@@ -1439,6 +1439,41 @@ static void _rt_prune_handle_map(HashMap<RTMMSurfaceKey, RID> &r_map, RTHandleMa
 // Per-frame preparation
 // ---------------------------------------------------------------------------
 
+// RT_MEM_STATS=N: every N frames, the merged MultiMesh entries (count, built, used in the last two frames, their
+// buffers' bytes) and the surfaces left out waiting for a capture, so a memory curve tells first builds from a leak:
+// first builds come with pending surfaces falling as entries grow; a leak grows entries without used ones growing.
+void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
+	static const int interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
+	if (interval <= 0) {
+		return;
+	}
+	if (p_frame % uint32_t(interval) != 0) {
+		mem_stats_pending_surfaces = 0;
+		return;
+	}
+	uint32_t count = 0, built = 0, used = 0, captured = 0;
+	uint64_t bytes = 0, used_bytes = 0;
+	for (const RID &rid : merged_mm_pool.get_owned_list()) {
+		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		if (!e) {
+			continue;
+		}
+		count++;
+		built += e->blas_built_once ? 1 : 0;
+		captured += e->capture.stamp != 0 ? 1 : 0;
+		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes;
+		bytes += b;
+		if (e->last_used_frame + 2 >= p_frame) {
+			used++;
+			used_bytes += b;
+		}
+	}
+	const double mb = 1.0 / (1024.0 * 1024.0);
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces));
+	mem_stats_pending_surfaces = 0;
+}
+
 void RenderRaytracing::prepare_frame() {
 	tlas_instances.clear();
 	tlas_transparent_instances.clear();
@@ -1456,6 +1491,8 @@ void RenderRaytracing::prepare_frame() {
 		}
 	});
 	_rt_prune_handle_map(shared_capture_entries, shared_capture_prune, deformed_pool);
+
+	_print_mem_stats(current_frame);
 
 	_rt_sweep_pool(merged_mm_sweep, merged_mm_pool, [&](RID p_handle, RTMergedMMEntry &p_entry) {
 		if (_rt_merged_mm_entry_expired(p_entry, current_frame)) {
@@ -6638,6 +6675,7 @@ void RTTlasBuilder::finish() {
 	if (pending_surface_count > 0) {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
+	rt.mem_stats_pending_surfaces += pending_surface_count;
 }
 
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).

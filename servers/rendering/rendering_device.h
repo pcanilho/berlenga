@@ -2234,6 +2234,13 @@ private:
 	// RD_MEMORY_REPORT=N logs every N frames which textures hold video memory, split into per-viewport render buffers
 	// (the candidates for transient aliasing) and everything else. Decides whether aliasing is worth building.
 	uint32_t memory_report_interval = 0;
+	// Parallel recording and async compute follow their project settings at run time unless an environment
+	// variable overrides them (RD_PARALLEL_RECORDING, RD_ASYNC_COMPUTE).
+	bool recording_settings_follow = false;
+	bool async_settings_follow = false;
+	SafeFlag recording_settings_dirty;
+	void _on_project_settings_changed();
+	void _update_recording_settings();
 	void _log_memory_report();
 
 public:

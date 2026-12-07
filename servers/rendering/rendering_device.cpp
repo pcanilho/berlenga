@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
@@ -9516,10 +9517,31 @@ uint64_t RenderingDevice::get_video_memory_usage() const {
 	return usage;
 }
 
+void RenderingDevice::_on_project_settings_changed() {
+	recording_settings_dirty.set();
+}
+
+void RenderingDevice::_update_recording_settings() {
+	if (recording_settings_follow) {
+		const bool parallel = bool(GLOBAL_GET("rendering/rendering_device/parallel_command_recording")) && device.type != RenderingContextDriver::DEVICE_TYPE_CPU;
+		draw_graph.set_parallel_recording(parallel, 0);
+	}
+	if (async_settings_follow && async_compute_queue) {
+		// The queue exists only if async compute was on at launch; the setting can then turn its use off and on.
+		const bool async = GLOBAL_GET("rendering/rendering_device/async_compute");
+		draw_graph.set_async_compute(async ? async_compute_queue_family : RDD::CommandQueueFamilyID());
+	}
+}
+
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
 	_stall_for_frame(frame);
+
+	if (recording_settings_dirty.is_set()) {
+		recording_settings_dirty.clear();
+		_update_recording_settings();
+	}
 
 	if (command_pool_reset_enabled) {
 		GodotProfileZoneGrouped(_profile_zone, "driver->command_pool_reset");
@@ -10106,6 +10128,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		}
 		draw_graph.set_parallel_recording(parallel_recording, parallel_recording_force ? 1 : 0);
 		draw_graph.set_async_compute(async_compute_queue ? async_compute_queue_family : RDD::CommandQueueFamilyID());
+		// Without an environment override both follow their settings at run time too, so an A/B can switch them
+		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
+		recording_settings_follow = parallel_recording_env.is_empty();
+		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
+		if (is_main_instance && (recording_settings_follow || async_settings_follow) && ProjectSettings::get_singleton()) {
+			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
+		}
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
 		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2);
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
