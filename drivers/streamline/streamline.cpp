@@ -44,6 +44,7 @@ void Streamline::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_parameter", "parameter_type", "value"), &Streamline::set_parameter);
 	ClassDB::bind_method(D_METHOD("get_capability", "capability_type"), &Streamline::get_capability);
 	ClassDB::bind_method(D_METHOD("get_frame_generation_state"), &Streamline::get_frame_generation_state);
+	ClassDB::bind_method(D_METHOD("get_latency_report"), &Streamline::get_latency_report);
 	ClassDB::bind_method(D_METHOD("get_super_resolution_modes", "target_size"), &Streamline::get_super_resolution_modes);
 	ClassDB::bind_method(D_METHOD("get_super_resolution_state"), &Streamline::get_super_resolution_state);
 	ClassDB::bind_method(D_METHOD("get_super_resolution_scale", "target_size", "mode"), &Streamline::get_super_resolution_scale);
@@ -52,6 +53,8 @@ void Streamline::_bind_methods() {
 	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_REFLEX_FRAME_LIMIT_US);
 	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSS_PRESET);
 	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSS_RR_PRESET);
+	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSSG_MULTIPLIER);
+	BIND_ENUM_CONSTANT(STREAMLINE_PARAM_DLSSG_UI);
 
 	BIND_ENUM_CONSTANT(STREAMLINE_CAPABILITY_DLSS);
 	BIND_ENUM_CONSTANT(STREAMLINE_CAPABILITY_DLSS_G);
@@ -91,6 +94,11 @@ void Streamline::update_project_settings() {
 	set_parameter(STREAMLINE_PARAM_REFLEX_FRAME_LIMIT_US, (double)GLOBAL_GET("rendering/streamline/reflex_frame_limit_us"));
 	set_parameter(STREAMLINE_PARAM_DLSS_PRESET, GLOBAL_GET("rendering/streamline/dlss_preset"));
 	set_parameter(STREAMLINE_PARAM_DLSS_RR_PRESET, GLOBAL_GET("rendering/streamline/dlss_ray_reconstruction_preset"));
+	// rendering/streamline/frame_generation: 0 Off, 1 2x, 2 3x, 3 4x, 4 Max. Off leaves the multiplier at 2x for
+	// a script that turns Viewport.frame_generation on itself.
+	const int fg_setting = (int)GLOBAL_GET("rendering/streamline/frame_generation");
+	set_parameter(STREAMLINE_PARAM_DLSSG_MULTIPLIER, fg_setting >= 4 ? 0 : MAX(2, fg_setting + 1));
+	set_parameter(STREAMLINE_PARAM_DLSSG_UI, (bool)GLOBAL_GET("rendering/streamline/frame_generation_ui"));
 #endif
 }
 
@@ -223,6 +231,17 @@ void Streamline::set_parameter(StreamlineParameterType p_parameter_type, const V
 			}
 			break;
 		}
+		case StreamlineParameterType::STREAMLINE_PARAM_DLSSG_MULTIPLIER: {
+			// Frames to generate per rendered frame is the multiplier less one; 0 asks for the most the GPU allows
+			// (DLSSGState::numFramesToGenerateMax: 1 on RTX 40, 3 on RTX 50 with Streamline 2.10).
+			const int multiplier = (int)p_value;
+			StreamlineContext::get().dlssg_frames_requested = multiplier <= 0 ? 0 : CLAMP(multiplier - 1, 1, 3);
+			break;
+		}
+		case StreamlineParameterType::STREAMLINE_PARAM_DLSSG_UI: {
+			StreamlineContext::get().dlssg_ui = (bool)p_value;
+			break;
+		}
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_PRESET: {
 			if (p_value.is_string()) {
 				String preset = p_value;
@@ -286,8 +305,58 @@ Dictionary Streamline::get_frame_generation_state() {
 	state["generate_max"] = (int)sl_state.numFramesToGenerateMax;
 	state["min_size"] = (int)sl_state.minWidthOrHeight;
 	state["vram_mb"] = (int)(sl_state.estimatedVRAMUsageInBytes / (1024 * 1024));
+	// Frames generated per rendered frame as set, and the multiplier that gives (frames shown per rendered frame).
+	state["generated"] = (int)ctx.dlssg_frames_active;
+	state["multiplier"] = (int)ctx.dlssg_frames_active + 1;
+	state["ui_tagged"] = ctx.dlssg_ui_tagged;
 #endif
 	return state;
+}
+
+Dictionary Streamline::get_latency_report() {
+	// Reflex latency report (sl::ReflexState::frameReport, the last 64 rendered frames; NVAPI
+	// NV_LATENCY_RESULT_PARAMS). Times are microseconds. "sim_to_render_end" is the Reflex SDK's game-to-render
+	// latency (simulation start to the GPU finishing the frame); "sim_to_present_end" stops at the present
+	// call's return. Neither includes the display: PC latency proper comes from FrameView (PCL markers).
+	Dictionary report;
+	report["valid"] = false;
+#ifdef STREAMLINE_ENABLED
+	_THREAD_SAFE_METHOD_
+	StreamlineContext &ctx = StreamlineContext::get();
+	if (!ctx.is_game || ctx.slReflexGetState == nullptr || !ctx.streamline_capabilities.reflex_available) {
+		return report;
+	}
+	sl::ReflexState reflex_state{};
+	if (ctx.slReflexGetState(reflex_state) != sl::Result::eOk || !reflex_state.latencyReportAvailable) {
+		return report;
+	}
+	double sum_render = 0.0;
+	double sum_present = 0.0;
+	double sum_gpu_frame = 0.0;
+	double sum_gpu_active = 0.0;
+	int count = 0;
+	for (int i = 0; i < sl::kReflexFrameReportCount; i++) {
+		const sl::ReflexReport &r = reflex_state.frameReport[i];
+		if (r.frameID == 0 || r.simStartTime == 0 || r.gpuRenderEndTime < r.simStartTime || r.presentEndTime < r.simStartTime) {
+			continue;
+		}
+		sum_render += (double)(r.gpuRenderEndTime - r.simStartTime);
+		sum_present += (double)(r.presentEndTime - r.simStartTime);
+		sum_gpu_frame += (double)r.gpuFrameTimeUs;
+		sum_gpu_active += (double)r.gpuActiveRenderTimeUs;
+		count++;
+	}
+	if (count == 0) {
+		return report;
+	}
+	report["valid"] = true;
+	report["frames"] = count;
+	report["sim_to_render_end_us"] = sum_render / count;
+	report["sim_to_present_end_us"] = sum_present / count;
+	report["gpu_frame_us"] = sum_gpu_frame / count;
+	report["gpu_active_render_us"] = sum_gpu_active / count;
+#endif
+	return report;
 }
 
 Array Streamline::get_super_resolution_modes(const Vector2i &p_target) {
