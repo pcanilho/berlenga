@@ -188,6 +188,14 @@ vec4 clamp_history(ivec2 px, vec4 p_prev) {
 					h = max(h, v);
 				}
 			}
+			if (layer.misc.w > 0.5) {
+				// 8x8 and 16x16 (pixels reprojected at their own depth): the box widened by half its range. Built from single
+				// noisy samples 8 pixels apart, the bare box pulled converged history toward their extremes every frame
+				// (frozen clouds: 40.7 dB off 4x4, 42.3 dB widened); the reprojection, not the clamp, now follows the motion.
+				vec4 e = 0.5 * (h - l);
+				l -= e;
+				h += e;
+			}
 			float w = (cx == 0 ? 1.0 - f.x : f.x) * (cy == 0 ? 1.0 - f.y : f.y);
 			lo += l * w;
 			hi += h * w;
