@@ -11,6 +11,10 @@ struct RTCaptureDraw {
 	vec4 dead_position; // xyz in capture space.
 	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST.
 	uint rest_tbn_offset; // In uints.
+	float dice_spacing_per_metre; // A diced capture's point spacing per metre of distance (0 when not diced).
+	float dice_spacing; // Added (orthographic views).
+	uint skip_first; // Drawn records collapsed to dead_position (diced on their own), in rt_capture_skip.
+	uint skip_count;
 	uint pad0;
 	uint pad1;
 };
@@ -30,6 +34,20 @@ layout(set = RT_CAPTURE_UNIFORM_SET, binding = 1, std430) restrict writeonly buf
 	uint data[];
 }
 rt_capture_output;
+
+layout(set = RT_CAPTURE_UNIFORM_SET, binding = 2, std430) restrict readonly buffer RTCaptureSkip {
+	uint data[];
+}
+rt_capture_skip;
+
+bool rt_capture_skipped(RTCaptureDraw p_draw, uint p_instance) {
+	for (uint i = 0u; i < p_draw.skip_count; i++) {
+		if (rt_capture_skip.data[p_draw.skip_first + i] == p_instance) {
+			return true;
+		}
+	}
+	return false;
+}
 
 uint rt_capture_pack_unorm2(vec2 p_value) {
 	uvec2 v = uvec2(clamp(ivec2(p_value * 65535.0), ivec2(0), ivec2(0xFFFF)));
@@ -89,12 +107,19 @@ void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_of
 	}
 }
 
+// Metres between a diced capture's points at p_distance from the camera; 0 for captures of a mesh's own vertices.
+float rt_capture_displacement_spacing(float p_distance) {
+	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
+	return draw.dice_spacing_per_metre * p_distance + draw.dice_spacing;
+}
+
 // p_culled is set for instances the particle system hid with a non-finite transform. Their points collapse to
 // dead_position: Vulkan requires primitives active at BLAS build time to stay active on refit, so they can't be NaN.
 // The p_rest_* inputs are vertex()'s inputs taken to view space by the transform raster applies after vertex().
 void rt_capture_store(vec3 p_vertex, vec3 p_normal, vec3 p_tangent, vec3 p_binormal, vec3 p_rest_vertex, vec3 p_rest_normal, vec3 p_rest_tangent, vec3 p_rest_binormal, bool p_culled) {
 	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
 	uint idx = uint(INSTANCE_INDEX) * draw.vertex_count + uint(VERTEX_INDEX);
+	p_culled = p_culled || (draw.skip_count > 0u && rt_capture_skipped(draw, uint(INSTANCE_INDEX)));
 
 	rt_capture_store_block(draw, idx, draw.position_offset, draw.tbn_offset, p_vertex, p_normal, p_tangent, p_binormal, p_culled);
 	if (bool(draw.flags & RT_CAPTURE_FLAG_REST)) {

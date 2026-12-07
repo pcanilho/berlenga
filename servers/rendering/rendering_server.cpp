@@ -3303,6 +3303,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_cast_shadows_setting", "instance", "shadow_casting_setting"), &RenderingServer::instance_geometry_set_cast_shadows_setting);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_shadow_renderers", "instance", "renderers"), &RenderingServer::instance_geometry_set_shadow_renderers);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_rt_blas_update", "instance", "update"), &RenderingServer::instance_geometry_set_rt_blas_update);
+	ClassDB::bind_method(D_METHOD("instance_set_streaming_cell", "instance", "cell_id"), &RenderingServer::instance_set_streaming_cell);
+	ClassDB::bind_method(D_METHOD("instance_set_rt_prewarm", "instance", "prewarm"), &RenderingServer::instance_set_rt_prewarm);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_override", "instance", "material"), &RenderingServer::instance_geometry_set_material_override);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_overlay", "instance", "material"), &RenderingServer::instance_geometry_set_material_overlay);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_visibility_range", "instance", "min", "max", "min_margin", "max_margin", "fade_mode"), &RenderingServer::instance_geometry_set_visibility_range);
@@ -3945,8 +3947,16 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
+	GLOBAL_DEF_RST("rendering/pathtracing/tessellated_displacement", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/displacement_clusters", false);
+	GLOBAL_DEF("rendering/pathtracing/cluster_merged_multimesh", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/displacement_dice_rate", PROPERTY_HINT_RANGE, "0.25,64,0.01,suffix:px"), 2.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_triangle_budget", PROPERTY_HINT_RANGE, "0,67108864,1,or_greater"), 4194304);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_multimesh_copies", PROPERTY_HINT_RANGE, "0,1024,1,or_greater"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/blas_prewarm_margin", PROPERTY_HINT_RANGE, "0,1000,0.5,or_greater,suffix:m"), 32.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/blas_prewarm_triangle_budget", PROPERTY_HINT_RANGE, "0,67108864,1,or_greater"), 524288);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);
 	GLOBAL_DEF("rendering/pathtracing/transparency_at_output_size", true);
@@ -3978,6 +3988,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_mode", PROPERTY_HINT_ENUM, "Automatic,Opt-in,Disabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/vertex_capture_rest_distance", PROPERTY_HINT_RANGE, "0,1000,0.5,or_greater,suffix:m"), 10.0);
 	GLOBAL_DEF("rendering/pathtracing/tet_cages", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/share_capture_indices", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/deformed_mesh_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,3600,1"), 60);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);
