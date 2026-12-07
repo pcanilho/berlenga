@@ -1771,3 +1771,16 @@ Measured (CPU renderer, sky bench, low sun, cover 0.6, 600 frames at 30 fps, aga
   or the sample pattern.
 Both stay options, off by default; 4 x 4 unchanged (74 dB against the build before, the CPU renderer's own run-to-run
 difference).
+
+Where the rest of the 8 x 8 difference comes from (7 Dec 2026, same bench):
+- 4 x 4 is not a true image of drifting clouds either: its history does not follow the drift and its min/max clamp
+  pulls it to this frame's samples, and with the clamp removed 4 x 4 itself moves 37 dB. Two reasonable temporal
+  filters differ that much on drifting cloud, so the gate against 4 x 4 measures the filters' difference as well as
+  any loss.
+- Frozen clouds (--wind=0, cloud_evolution off, 900 frames), where every block size should converge to one image:
+  without the clamp 8 x 8 matches 4 x 4 at 44.0 dB; with it, 40.7 dB; 4 x 4 with and without its clamp differ by
+  39 dB. So the bias is the clamp's: a min/max box of single noisy samples 8 pixels apart pulls converged history
+  toward their extremes. 8 x 8 and 16 x 16 now widen the box by half its range (their pixels follow the clouds through
+  the depth reprojection, so the clamp only has to catch change): frozen 42.3 dB, drifting 37.2 dB, turning 37.8 dB.
+- Left for the 4090: whether the remaining difference is visible. next-batch-clouds.md carries still and turning shots
+  of both for a side-by-side look.
