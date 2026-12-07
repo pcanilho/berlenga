@@ -100,7 +100,7 @@ segmentation used in parallel direct volume rendering (front-to-back "over" is a
 segmentation in DVR: US patent 10304235; per-segment compositing in distributed volume rendering, Wang et al., LDAV
 2014). Contract with the clouds thread:
 
-- A sky shader that reads `REPROJECTION_SEGMENT` gets `rendering/environment/sky/march_segments` (default 4, env
+- A sky shader that reads `REPROJECTION_SEGMENT` gets `rendering/environment/sky/march_segments` (default 1 until the 4090 A/B, env
   `RD_SKY_SEGMENTS`) invocations per pixel in its compute passes: workgroup 8 x 8 x K, each z its own 2 x 2 quads.
 - Segment s marches its own stretch (s of `REPROJECTION_SEGMENTS`) from transmittance 1, and writes COLOR as its
   premultiplied in-scattered light and ALPHA as 1 minus its transmittance. The background goes in the last segment.
@@ -115,6 +115,10 @@ Lavapipe (docs/bench/async_sky, 150 frames at 30 fps): band and screen passes as
 forced async byte-identical to compute, the band inside the async scope. Segmented slab sky (`--segments`): raster vs
 K=1 65.5 dB, K=1 vs K=4 67.6 dB (max 1/255), K=4 forced async byte-identical. Weather sky (docs/bench/sky --sky
 --reproject): compute vs raster 59.4 dB (13 isolated pixels over 8/255 in the noisy march), async identical to compute.
+
+Clouds sky with the segmented march (5cea757d, lavapipe): K=4 vs K=1 49.5 dB, about 3x the work, because segments
+behind thick cloud march from transmittance 1 and cannot terminate early. Default stays 1 until the 4090 A/B
+(RD_SKY_SEGMENTS=4 vs 1); early termination across segments is the clouds thread's research.
 
 ## Later
 
