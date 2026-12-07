@@ -92,7 +92,8 @@ GPU timings go on the PC bench list at the end.
 
 - **Fewer, earlier pipeline compiles.** Count shader variants per system, drop dead specialisations,
   and precompile the pipelines a scene will need at load (Unreal 5's PSO precaching; Godot 4.4's
-  ubershader + background specialisation). Cloud-measurable as compile count, ms and RSS.
+  ubershader + background specialisation). Cloud-measurable as compile count, ms and RSS. Path tracing
+  pipelines: [pipeline-precompilation.md](pipeline-precompilation.md) (recorded variants, parallel hit groups).
 
 ## Latest work (2025–2026) and what it means here
 
@@ -667,6 +668,14 @@ the pieces. The whole blended pass (delta, flow, deposit, input at every node) i
 (stored properties and `hash_result` before the pass, tile grid and spacing); `cache_stages` turns it off with the
 others. Cloud, valley layout, trees: warm generate 15.5 s to 5.5 s, no piece stored on the warm launch (every later key
 that hashes the tile grids matched, so they came out byte for byte), weather state hash unchanged.
+
+Unpaged ground heights (issue 431, 6 Dec): a world small enough to keep its whole height grid in memory (not paged)
+sampled the generator for every chunk on every launch, about 16 to 19 s of warm setup on the cloud, nearly all of it
+`TerrainGenerator3D::_ground_detail` (all-thread gdb profile). Those heights now go in the world cache as the floats
+computed (stage `land_heights_f`, per chunk and per 4 m grid row), under the paged pieces' key (the generator's stored
+properties, `hash_result`, placement and dimensions) plus a marker for the float format; a touch-up drops the key for
+both. Cloud, valley layout: the full grid's MD5 (16,785,409 values) matches cold and warm, ground 19.2 s to 1.5 s,
+warm setup 107 s to 86 s.
 
 ## Undrawn frames (viewport disable_3d)
 
