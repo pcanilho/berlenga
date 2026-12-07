@@ -6,7 +6,9 @@ extends Node3D
 #   --test           checks, print PASS/FAIL, quit
 #   --raster         raster only (default path traced)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
-#                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
+#                    --taa, --spp, --frames, --out and any --set=<setting>:<value> (e.g. a raster and a path traced pair,
+#                    or realtime A/Bs of per-frame settings); the scene args stay on the command line.
+#                    tools/split_shot_log.py LOG cuts the launch's log into one log per shot for tools/perf_gate.py
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
@@ -260,7 +262,17 @@ var t_frames := 0
 # shot's render arguments (GRASS_SHOT_KEYS), e.g. "--raster --taa --frames=40 --out=a.png" then "--frames=20
 # --spp=64 --out=a_pt.png": the scene is built once from the command line, each later shot draws --frames more frames
 # (path traced: and then until no surface waits) and saves. A key a line leaves out takes the command line's value.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out"]
+# --set=<setting>:<value> (any number per line) changes a setting for that shot only; the next shot gets the launch's
+# value back. Only settings the renderer reads every frame belong there (a restart setting needs its own launch).
+# With --realtime every shot is timed (GRASS_REALTIME) and stays at 1 sample at the --realtime scale; each shot starts
+# with "GRASS_SHOT i of N out=PATH", and tools/split_shot_log.py cuts the launch's log into one log per shot (named
+# after its --out) for tools/perf_gate.py. Time A/Bs against each other in one launch, never against a lone launch,
+# and not the first shot (it carries the scene's warm-up): start the file with a throwaway shot.
+# Stills from different shots are not a pixel A/B: the plants and the sky keep moving from shot to shot (lavapipe,
+# 7 Dec: two shots with the same settings differ by 8/255 on average over the grass), so gate such pairs with
+# --min-psnr 0 and check the image with a frozen-frame comparison of its own.
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set"]
+var _shot_set_saved := {} # setting path -> the launch's value, while a shot overrides it
 var _shots: Array = []
 var _shot_i := 0
 var _shot_cmd := {} # the render arguments as the command line gave them
@@ -4547,6 +4559,15 @@ func _load_shots(p_path: String) -> bool:
 			if not tok.begins_with("--") or not GRASS_SHOT_KEYS.has(kv[0]):
 				push_error("--shots: %s line %d: '%s' is not a shot key (%s); scene arguments go on the command line, one launch per scene" % [p_path, ln, tok, ", ".join(GRASS_SHOT_KEYS)])
 				return false
+			if kv[0] == "set":
+				var sv := (kv[1] if kv.size() > 1 else "").split(":", true, 1)
+				if sv.size() != 2 or not ProjectSettings.has_setting(sv[0]):
+					push_error("--shots: %s line %d: '%s' needs --set=<existing setting>:<value>" % [p_path, ln, tok])
+					return false
+				var sets: Array = shot.get("set", [])
+				sets.append(sv)
+				shot["set"] = sets
+				continue
 			shot[kv[0]] = kv[1] if kv.size() > 1 else "1"
 		if not shot.has("out") and out.is_empty():
 			push_error("--shots: %s line %d needs --out" % [p_path, ln])
@@ -4557,6 +4578,7 @@ func _load_shots(p_path: String) -> bool:
 		return false
 	_apply_shot(_shots[0], 0)
 	print("GRASS_SHOTS %d from %s" % [_shots.size(), p_path])
+	print("GRASS_SHOT 1 of %d out=%s %s" % [_shots.size(), out, str(_shots[0])])
 	return true
 
 
@@ -4568,6 +4590,8 @@ var _raster_scale := 1.0
 
 
 func _pt_scaling() -> void:
+	if realtime > 0.0:
+		return # --realtime: DLSS at its scale in both modes, set with the environment.
 	if not raster and not OS.get_environment("GRASS_DIAG").contains("nodlss"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = 1.0
@@ -4580,9 +4604,16 @@ func _pt_scaling() -> void:
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
-	spp = int(p_shot.get("spp", _shot_cmd["spp"]))
+	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
 	frames = p_from + int(p_shot.get("frames", _shot_cmd["frames"]))
 	out = String(p_shot.get("out", _shot_cmd["out"]))
+	# This shot's settings over the launch's: the previous shot's put back first.
+	for k in _shot_set_saved:
+		ProjectSettings.set_setting(k, _shot_set_saved[k])
+	_shot_set_saved.clear()
+	for sv in p_shot.get("set", []):
+		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
+		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
 	_pt_scaling()
 
 
@@ -4594,7 +4625,7 @@ func _next_shot() -> void:
 		_shot_env.pathtracing_samples_per_pixel = spp
 	_pt_scaling()
 	t_frames = 0
-	print("GRASS_SHOT %d of %d: %s" % [_shot_i + 1, _shots.size(), str(_shots[_shot_i])])
+	print("GRASS_SHOT %d of %d out=%s %s" % [_shot_i + 1, _shots.size(), out, str(_shots[_shot_i])])
 	set_process(true)
 
 
