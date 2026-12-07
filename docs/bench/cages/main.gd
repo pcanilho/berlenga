@@ -9,6 +9,8 @@ extends Node3D
 #   --loose=N     MeshInstance3D columns behind the camera (default 60)
 #   --spp=N       path tracing samples (default 1)
 #   --out=FILE    save the last frame
+#   --clusters=0|1  captured surfaces traced from cluster BLASes rebuilt every frame (default 1, where the GPU has
+#                 them) or from refitted BLASes under the update budget (0)
 # Prints CAGE_BENCH: mean frame time over frames 60 to 90 and memory at frame 90.
 
 var frames := 0
@@ -27,6 +29,7 @@ func _init() -> void:
 		elif a.begins_with("--loose="): n_loose = int(a.substr(8))
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--out="): out = a.substr(6)
+		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_mode", 0)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", mode == "cage")
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 0.0 if mode == "full" else 1.0)

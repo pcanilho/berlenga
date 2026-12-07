@@ -3331,6 +3331,23 @@
 			[b]Note:[/b] [member rendering/mesh_lod/lod_change/threshold_pixels] does not affect [GeometryInstance3D] visibility ranges (also known as "manual" LOD or hierarchical LOD).
 			[b]Note:[/b] This property is only read when the project starts. To adjust the automatic LOD threshold at runtime, set [member Viewport.mesh_lod_threshold] on the root [Viewport].
 		</member>
+		<member name="rendering/mesh_shading/cpu_devices" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the mesh shading raster path also runs on a CPU Vulkan device (such as lavapipe), which emulates task and mesh shaders far slower than the vertex path. Meant for testing the path without a GPU.
+			[b]Note:[/b] This property is only read when the project starts.
+		</member>
+		<member name="rendering/mesh_shading/meshlets" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and the GPU supports mesh shading, every static triangle surface is split into meshlets (64 vertices, 124 triangles, with bounding spheres and normal cones) on worker threads after it is added, for the mesh shading raster path. Skinned and blend shape surfaces, and surfaces whose vertices or indices are later edited in place, keep the vertex path.
+			[b]Note:[/b] This property is only read when the project starts.
+		</member>
+		<member name="rendering/mesh_shading/occlusion_culling" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/mesh_shading/opaque_passes] is on, a farthest-depth pyramid is built from the depth prepass and the opaque colour pass skips every meshlet that lies behind it, before any of its vertices run. Only meshlets the depth test would reject are skipped. Needs the depth prepass and no MSAA. Forward+ only.
+		</member>
+		<member name="rendering/mesh_shading/opaque_passes" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/mesh_shading/meshlets] built meshlets, the camera's depth prepass and opaque colour pass draw static meshes with task and mesh shaders, skipping meshlets outside the view or facing away from the camera. Passes with lightmaps, multiview or transparency keep the vertex path. Forward+ only.
+		</member>
+		<member name="rendering/mesh_shading/shadow_passes" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/mesh_shading/meshlets] built meshlets, shadow passes draw static meshes with task and mesh shaders: each meshlet outside the light's view, or facing away from it, is skipped before any of its vertices run. Materials that move vertices skip the culling but still use the path. Forward+ only.
+		</member>
 		<member name="rendering/occlusion_culling/bvh_build_quality" type="int" setter="" getter="" default="2">
 			The [url=https://en.wikipedia.org/wiki/Bounding_volume_hierarchy]Bounding Volume Hierarchy[/url] quality to use when rendering the occlusion culling buffer. Higher values will result in more accurate occlusion culling, at the cost of higher CPU usage. See also [member rendering/occlusion_culling/occlusion_rays_per_thread].
 			[b]Note:[/b] This property is only read when the project starts. To adjust the BVH build quality at runtime, use [method RenderingServer.viewport_set_occlusion_culling_build_quality].
@@ -3349,6 +3366,12 @@
 		</member>
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
+		</member>
+		<member name="rendering/pathtracing/blas_prewarm_margin" type="float" setter="" getter="" default="32.0">
+			Distance, in meters, ahead of a visibility switch at which the path tracer builds the bottom-level acceleration structures of a mesh that is still hidden: an instance outside its [member GeometryInstance3D.visibility_range_end] (or inside its begin), or one whose [member GeometryInstance3D.visibility_parent] still shows, gets them built once the camera is this close to showing it. An HLOD swap or a streamed cell then traces at once instead of building every original on the frame it appears. Builds stay under [member rendering/pathtracing/blas_prewarm_triangle_budget]. [code]0.0[/code] prewarms only instances flagged with [method RenderingServer.instance_set_rt_prewarm].
+		</member>
+		<member name="rendering/pathtracing/blas_prewarm_triangle_budget" type="int" setter="" getter="" default="524288">
+			Triangles of new bottom-level acceleration structures the path tracer builds per frame for hidden instances it prewarms (see [member rendering/pathtracing/blas_prewarm_margin]). The rest wait for later frames. [code]0[/code] turns prewarming off.
 		</member>
 		<member name="rendering/pathtracing/debug_heatmap_max_ticks" type="float" setter="" getter="" default="100000.0">
 			Elapsed device clock ticks mapped to purple in [constant Environment.RT_DEBUG_TIMING_HEATMAP]. Zero ticks map to green, with cyan halfway through the range. Larger durations saturate at purple. Adjust this to the scene and GPU; Vulkan does not define a portable clock period for shader clocks. Measures all samples per pixel together.
@@ -3427,6 +3450,21 @@
 		<member name="rendering/pathtracing/clearcoat" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces the clear coat of materials ([member BaseMaterial3D.clearcoat_enabled], or [code]CLEARCOAT[/code] in a shader) as the rasterizer shades it: a thin glossy dielectric layer over the surface, reflecting about 4% of light head-on and more at grazing angles, on the mesh's normal without the normal map. Its reflections, lights and bounce rays are all traced, and the surface under it receives the light it lets through. [member BaseMaterial3D.clearcoat_texture] scales the coat by its red channel and its roughness by its green channel, as the rasterizer does. When disabled, coats are ignored, as Godot's path tracer did before.
 		</member>
+		<member name="rendering/pathtracing/cluster_acceleration_structures" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], animated surfaces the path tracer captures (wind-animated plants and other [code]vertex()[/code] motion, per instance or as a merged MultiMesh) are traced from cluster acceleration structures (RTX Mega Geometry, Vulkan [code]VK_NV_cluster_acceleration_structure[/code]) and rebuilt on the GPU every frame, instead of refitting a triangle BLAS under [member rendering/pathtracing/dynamic_blas_update_triangle_budget]. A mesh surface is cut into clusters once, from templates built the first time it is captured; until then it keeps the classic BLAS. Positions are lossless, so the traced triangles are the same; only the staleness goes. Read every frame: switching it off returns animated surfaces to the classic BLAS. Ignored when the device lacks the extension.
+		</member>
+		<member name="rendering/pathtracing/cluster_lod" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a captured surface whose mesh has a cluster LOD hierarchy (built with the GPU-driven cluster data) is traced, on cluster acceleration structures, from the clusters fine enough for the camera's view: each frame and per instance, every part of the mesh takes the coarsest level whose simplification error stays under [member rendering/pathtracing/cluster_lod_pixel_error] on screen, as Nanite and RTX Mega Geometry pick them. Off-screen parts are measured the same way, so shadows and reflections keep their detail near the camera. Surfaces with an opacity micromap keep their full mesh. Read every frame. Ignored without [member rendering/pathtracing/cluster_acceleration_structures].
+		</member>
+		<member name="rendering/pathtracing/cluster_lod_budget_mb" type="float" setter="" getter="" default="2048.0">
+			Memory, in MiB, that the cluster acceleration structures of animated surfaces should stay under. Past 85% of it, [member rendering/pathtracing/cluster_lod] coarsens the cut a little every frame (2%) until they fit, and it returns to [member rendering/pathtracing/cluster_lod_pixel_error] once they fall under 70%. [code]0.0[/code] sets no budget.
+		</member>
+		<member name="rendering/pathtracing/cluster_lod_pixel_error" type="float" setter="" getter="" default="1.0">
+			The largest simplification error, in pixels of the output height, that [member rendering/pathtracing/cluster_lod] lets a cluster show. Lower keeps finer clusters further away.
+		</member>
+		<member name="rendering/pathtracing/cluster_merged_multimesh" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], with [member rendering/pathtracing/cluster_acceleration_structures], captured [MultiMesh] merges (animated copies traced as one BLAS) also trace cluster BLASes, which means capturing, merging and instantiating every copy every frame. Off by default: at meadow scale that is tens of millions of points a frame and more video memory than a 24 GB card holds. Off, merges keep the update budget and plain BLASes; single animated copies still trace clusters. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/cull_max_distance" type="float" setter="" getter="" default="0.0">
 			Distance in meters past which geometry outside the camera's view is left out of path tracing, so it casts no shadows or reflections and bounces no light. What the camera sees is always traced. [code]0.0[/code] uses the camera's far distance, as Godot does. In large worlds a shorter distance lowers acceleration-structure build time and memory.
 		</member>
@@ -3439,6 +3477,12 @@
 		<member name="rendering/pathtracing/offscreen_record_cull" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], MultiMeshes that set [method RenderingServer.multimesh_set_rt_offscreen_cull] leave out of path tracing their instances outside the camera's view that look smaller than their set angle, as film renderers do with sub-pixel detail. Turn off to compare, or to keep every instance in reflections.
 		</member>
+		<member name="rendering/pathtracing/partitioned_tlas" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], every top-level acceleration structure is partitioned (Vulkan [code]VK_NV_partitioned_acceleration_structure[/code]): it keeps its instances between frames, grouped by square ground cells of [member rendering/pathtracing/partitioned_tlas_cell_size], and each frame sends only the instances that changed, so only the cells they are in are rebuilt. Instances that change every frame, such as plants swaying in the wind or moving objects, are kept apart in one shared partition so they don't rebuild their cell each frame; they return to their cell after a second still. A changed mesh level of detail on an instance that didn't move only swaps its BLAS. Traced images are the same. Ignored when the device lacks the extension. Moving tetrahedral cages ([member rendering/pathtracing/tet_cages]) are written by the GPU into the shared partition every frame. Changing this setting requires restarting the application.
+		</member>
+		<member name="rendering/pathtracing/partitioned_tlas_cell_size" type="float" setter="" getter="" default="128.0">
+			Size in meters of the square ground cells that group instances into partitions of a partitioned top-level acceleration structure (see [member rendering/pathtracing/partitioned_tlas]). Smaller cells rebuild less when one instance changes; larger cells trace a little faster. Read when an acceleration structure is created.
+		</member>
 		<member name="rendering/pathtracing/persistent_instances" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], each traced mesh instance keeps its acceleration-structure instances and geometry data from frame to frame, and only instances that changed (moved, changed material, mesh, layers or visibility) are written again. In scenes with many static objects this removes most of the path tracer's per-object CPU work each frame. A changed material rewrites only the instances that use it; changing a mesh, the shadow-caster masks of the lights or the camera's cull mask, or moving the relative origin, rewrites them all once. A MultiMesh above [member rendering/pathtracing/multimesh_merged_blas_max_triangles] keeps its per-record instances the same way, and writes them all again in a frame where any record changes. Skinned, blend-shape, vertex-captured, billboard and mesh-LOD surfaces, merged MultiMeshes and particles are written every frame as before. When disabled, every instance is written every frame, as Godot does.
 		</member>
@@ -3447,6 +3491,12 @@
 		</member>
 		<member name="rendering/pathtracing/ser_coherence_hints" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together. Reordering only regroups work, so the image is unchanged.
+		</member>
+		<member name="rendering/pathtracing/share_capture_indices" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a deformed or vertex-captured mesh traced by the path tracer reads the mesh's own index buffer instead of a private copy, since deforming moves vertices and never indices. Lossless; saves the index memory of every captured or skinned surface. Generated displacement meshes and swept-sphere strands keep their copy.
+		</member>
+		<member name="rendering/pathtracing/tessellated_displacement" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], surfaces whose shader writes [code]DISPLACEMENT[/code] in [code]vertex()[/code] are traced finely tessellated: every frame their triangles are split to [member rendering/pathtracing/displacement_dice_rate] on screen (the tessellation pattern of Karis, "How to tessellate", 2026) and the material's own [code]vertex()[/code] displaces every generated point, so the path tracer sees the displaced relief rather than only the mesh's vertices. Raster draws the same dice meshes (an indexed indirect draw in every pass, shadows included), so both show the same relief. Crack-free across shared edges. Applies to mesh instances and to the nearest copies of a [MultiMesh] (see [member rendering/pathtracing/displacement_multimesh_copies]); other copies, particles and skinned surfaces displace at their own vertices. Needs a device with ray tracing (buffer device addresses on mesh buffers).
 		</member>
 		<member name="rendering/pathtracing/tet_cages" type="bool" setter="" getter="" default="false">
 			Path traces static surfaces whose shader has [code]render_mode rt_vertex_far_rest[/code] through a tetrahedral cage (Gruen et al., "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026): the mesh's bounds are cut into a grid, each cell holding geometry into six tetrahedra, and each tetrahedron's piece of the mesh gets one BLAS, built once and shared by every instance of the mesh. Each tetrahedron is one TLAS instance. Cages are built on the CPU when a surface is first traced, one a frame; the plain mesh stands in meanwhile. Out of view, where [member rendering/pathtracing/vertex_capture_rest_distance] would rest such a surface, its cage moves instead: the cage's corners go through the material's [code]vertex()[/code] each frame, and each tetrahedron follows its four corners, so shadows and bounced light keep the sway without a BLAS per instance. Skinned and blend-shape surfaces still rest. In development.
@@ -3520,11 +3570,20 @@
 		<member name="rendering/pathtracing/opacity_micromap_max_level" type="int" setter="" getter="" default="10">
 			The finest subdivision level of an opacity micromap triangle (4^level micro-triangles), also capped by the device. Each level past it costs four times the memory of a triangle that needs it. See [member rendering/pathtracing/opacity_micromaps].
 		</member>
+		<member name="rendering/pathtracing/displacement_dice_rate" type="float" setter="" getter="" default="2.0">
+			Pixels each edge segment spans when the path tracer dices a displacing surface (see [member rendering/pathtracing/tessellated_displacement]): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle. Lower values trace finer displaced detail at more cost. Unreal Engine's Nanite tessellation dices at 2 pixels by default.
+		</member>
+		<member name="rendering/pathtracing/displacement_multimesh_copies" type="int" setter="" getter="" default="64">
+			The copies of a displacing [MultiMesh] surface the path tracer dices in a view (see [member rendering/pathtracing/tessellated_displacement]): those whose triangles span the most pixels, once their edges would span more than [member rendering/pathtracing/displacement_dice_rate]. Each is diced, captured and built on its own every frame and traced as an instance of its own; the other copies keep the displacement at their mesh's vertices. 0 dices no [MultiMesh] copies.
+		</member>
+		<member name="rendering/pathtracing/displacement_triangle_budget" type="int" setter="" getter="" default="4194304">
+			The triangles the dicing of all displacing surfaces in a view may add (see [member rendering/pathtracing/tessellated_displacement]). Each surface's dice mesh is sized to what it needed at the dice rate a few frames before, with a quarter of headroom; when the needs exceed the budget it is shared out in proportion, and a surface over its share coarsens its rate until it fits, so memory stays bounded. At 2 pixels a segment, a 1080p view's visible surfaces need about a million triangles, and the off-screen ones that reflections and shadows reach take the rest.
+		</member>
 		<member name="rendering/pathtracing/opacity_micromap_scale" type="float" setter="" getter="" default="2.0">
 			The alpha texels one opacity micromap micro-triangle covers; a triangle's level follows its area in texels. Lower values resolve cutout edges finer at more memory. See [member rendering/pathtracing/opacity_micromaps].
 		</member>
 		<member name="rendering/pathtracing/opacity_micromaps" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], static surfaces whose StandardMaterial3D uses alpha scissor get an opacity micromap (Vulkan [code]VK_EXT_opacity_micromap[/code]), baked on the GPU from the material's albedo alpha the first time they are traced. Ray traversal then skips the cut-out parts and accepts the solid parts of leaves, grass and fences without running the any-hit shader; only micro-triangles a cutout edge crosses still run it. The micromap is exact for the path tracer's alpha test, so the image does not change. Applies to single-surface and grouped static meshes and to MultiMeshes traced one instance per element; skinned, blend shape, custom shader, triplanar, transparent and faded surfaces, mesh LOD levels and merged MultiMeshes keep the any-hit alone. Off asks for no extension. Ignored when the device lacks the extension.
+			If [code]true[/code], static surfaces whose StandardMaterial3D uses alpha scissor get an opacity micromap (Vulkan [code]VK_EXT_opacity_micromap[/code]), baked on the GPU from the material's albedo alpha the first time they are traced. Ray traversal then skips the cut-out parts and accepts the solid parts of leaves, grass and fences without running the any-hit shader; only micro-triangles a cutout edge crosses still run it. The micromap is exact for the path tracer's alpha test, so the image does not change. Applies to single-surface and grouped static meshes, to MultiMeshes traced one instance per element, and to surfaces animated by [code]vertex()[/code] (wind) at mesh LOD level 0, including their cluster acceleration structures. Custom shaders get one when they declare [code]render_mode rt_opacity_albedo[/code], which says their cutout is BaseMaterial3D's ([code]texture_albedo[/code] alpha times [code]albedo[/code] alpha at the UV1 transform, against [code]alpha_scissor_threshold[/code]); if they can discard elsewhere, only the cut-out parts are skipped. Skinned, blend shape, triplanar, transparent and faded surfaces, other mesh LOD levels and merged MultiMeshes keep the any-hit alone. Off asks for no extension. Ignored when the device lacks the extension.
 		</member>
 		<member name="rendering/pathtracing/parallel_planning" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer plans its per-frame instance records on the worker thread pool once a viewport has at least 256 instances. Instances that need to create or modify shared resources are deferred and planned serially afterwards, so the result matches serial planning. Disable this to plan on the render thread only, for example to rule out threading issues while debugging.

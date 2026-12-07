@@ -802,6 +802,8 @@ public:
 	// Renderers that draw this instance's shadow while its cast shadows setting is not off.
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers) = 0;
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) = 0;
+	virtual void instance_set_streaming_cell(RID p_instance, int p_cell_id) = 0;
+	virtual void instance_set_rt_prewarm(RID p_instance, bool p_prewarm) = 0;
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode) = 0;
