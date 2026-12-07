@@ -229,7 +229,7 @@ Point read_point(uint p_index) {
 	p.uv2 = rows.src.uv2_byte_offset != OFFSET_NONE ? fetch_uv_vertex(rows.src, rows.src.uv2_byte_offset, rows.src.uv2_scale_packed, p_index) : vec2(0.0);
 	if (rows.src.color_byte_offset != OFFSET_NONE) {
 		Uint32Buffer attr = Uint32Buffer(rows.src.attribute_address);
-		p.color = unpackUnorm4x8(attr.v[p_index * (rows.src.attribute_stride >> 2u) + (rows.src.color_byte_offset >> 2u)]);
+		p.color = unpackUnorm4x8(attr.v[rt_attribute_vertex(rows.src, p_index) * (rows.src.attribute_stride >> 2u) + (rows.src.color_byte_offset >> 2u)]);
 	} else {
 		p.color = vec4(1.0);
 	}

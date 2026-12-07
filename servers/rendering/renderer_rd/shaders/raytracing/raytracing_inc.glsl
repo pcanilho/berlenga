@@ -497,6 +497,8 @@ const uint FLAG_REST = 256u;
 const uint FLAG_INSTANCE_XFORM = 512u;
 // A cage tet entry shared by a MultiMesh's records: the record comes from the cage record table (rt_cage_records).
 const uint FLAG_CAGE_RECORD = 1024u;
+// A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
+const uint FLAG_SHARED_ATTRIBUTES = 2048u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)
