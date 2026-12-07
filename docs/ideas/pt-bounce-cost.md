@@ -112,6 +112,20 @@ material uses them for a cheaper branch yet.
    not only the first bounce, with NRC's spread test in place of the half-cell rule. This adds light that the
    bounce limit cuts today (more correct, but a visible change), so it ships behind a setting and a decision card.
 
+   Built behind `rendering/pathtracing/radiance_cache_every_bounce` (off; RT_PARAM_RADIANCE_CACHE = 2, no new
+   rt_param), from the SHaRC 1.4 integration guide (NVIDIA-RTX/SHARC docs/Integration.md):
+   - Training: one pixel in 16 (SHaRC: 4% of paths, one per 5x5 block). Each training path records up to 4 rough
+     vertices (SHARC_PROPOGATION_DEPTH 4), each learning its own suffix's light.
+   - Training paths end in the cache past a depth drawn per pixel and frame, 1/2/3 bounces at 25/50/25%
+     (SHaRC's cache resampling, round(lerp(1, 3, u))). The cells then learn light past the bounce limit.
+   - Query: at every non-primary rough hit, not only bounce 1, when the path's footprint there (ray cone, or the
+     segment after a diffuse scatter) covers half a cell. SHaRC continues tracing when the segment is shorter than a
+     voxel and admits glossy spread 2 l sqrt(0.5 a^2 / (1 - a^2)); here the cone stands in for that.
+   - The shiny-cell rule and the before-material read apply at every bounce in this mode.
+   - Training paths also end in the cache wherever the bounce limits would end them (max bounces, or the second
+     diffuse bounce). Without this, vertices near the limit teach their cells only their direct light, and the
+     room shot came out 6% darker than the cache without every bounce instead of brighter.
+
 Fog: the cache is off under environment fog on main; the ReSTIR branch (PR 439) keeps surface light alone in the
 cells and applies each segment's fog. Step 1 applies the segment's fog the same way as the late read, so it works
 there unchanged once both land.
@@ -134,3 +148,13 @@ Cloud (lavapipe, 480x270, 4 spp, grass bench with --terrain-material, GRASS_DIAG
 - Time (trace pass, median of "PT Trace Begin"): main 876 ms, both parts off 881 ms, early read on 919 ms. Lavapipe noise is about +-7%, so this says nothing either way; the 4090 A/B (pc-jobs batch-6dec, 1j, through tools/perf_gate.py) decides.
 - Fog: the cache is off under environment fog on main, so step 1 only pays on fogged scenes once PR 439 (fog-aware cache) lands.
 
+Step 3, radiance cache at every bounce (branch claude/project-thread-12zdzf-sharc, setting off by default), lavapipe
+480x270:
+
+- Identity: setting off, cache off, byte-identical to PR 440.
+- Closed room (showcase --shot=room, 4 spp, 16 frames), blurred (10x10) PSNR against a 128 spp cache-off reference
+  (mean 15.5): no cache 31.0 dB (mean 11.1), cache as today 33.1 dB (12.1), every bounce 35.5 dB (13.4). The first
+  version, before training paths ended in the cache at the bounce limit, was 32.2 dB and darker (11.4).
+- Grass bench (nofog, no grass, terrain material): within the cache's run-to-run spread (54 dB at 4 spp, 50 dB at
+  1 spp); bounce 2 from open ground mostly reaches the sky. With grass on, about 1% of pixels end at bounce 2 or later.
+- Time: within lavapipe noise; the PC jobs are in pc-jobs/next-batch-rc-every-bounce.md.
