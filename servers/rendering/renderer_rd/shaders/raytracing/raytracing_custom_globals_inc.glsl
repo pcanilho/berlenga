@@ -41,6 +41,7 @@ bool rt_front_facing = true;
 vec2 rt_screen_uv = vec2(0.0);
 vec4 rt_frag_coord = vec4(0.0);
 bool rt_in_shadow_pass = false;
+float rt_stochastic_random = 0.5; // STOCHASTIC_RANDOM, from the path's random state (raytracing_custom_fragment_inc.glsl)
 float alpha_antialiasing_edge = 0.0;
 vec2 alpha_texture_coordinate = vec2(0.0);
 // Vertex-stage built-ins with no RT equivalent; writes are discarded.
