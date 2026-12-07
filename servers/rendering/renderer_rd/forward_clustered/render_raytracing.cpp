@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/math/math_funcs.h"
 #include "core/math/math_funcs_binary.h"
+#include "core/math/random_pcg.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/templates/radix_sort.h"
@@ -580,6 +581,19 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		cage_shader.pipeline = RD::get_singleton()->compute_pipeline_create(cage_shader.version_shader);
 	}
 
+	// The sky's importance map for its light sample.
+	{
+		Vector<String> sky_modes;
+		sky_modes.push_back("\n");
+		sky_modes.push_back("\n#define USE_RADIANCE_OCTMAP_ARRAY\n");
+		sky_importance_shader.shader.initialize(sky_modes);
+		sky_importance_shader.version = sky_importance_shader.shader.version_create();
+		for (int i = 0; i < 2; i++) {
+			sky_importance_shader.version_shader[i] = sky_importance_shader.shader.version_get_shader(sky_importance_shader.version, i);
+			sky_importance_shader.pipeline[i] = RD::get_singleton()->compute_pipeline_create(sky_importance_shader.version_shader[i]);
+		}
+	}
+
 	_omm_initialize();
 }
 
@@ -621,6 +635,9 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
+	}
+	if (sky_importance_shader.version.is_valid()) {
+		sky_importance_shader.shader.version_free(sky_importance_shader.version);
 	}
 }
 
@@ -713,6 +730,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	}
 	if (p_state->indirect_reuse_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
+	}
+	if (p_state->sky_importance_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->sky_importance_buffer);
 	}
 	if (p_state->params_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->params_buffer);
@@ -2734,6 +2754,112 @@ void RenderRaytracing::_update_cage_table() {
 	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
 	_rt_update_or_grow_storage(cage_rest_buffer, cage_rest_capacity, cage_table_rest.ptr(), cage_table_rest.size() * sizeof(float), "RT cage rest inverses");
 	_rt_update_or_grow_storage(cage_blas_buffer, cage_blas_capacity, cage_table_blas.ptr(), cage_table_blas.size() * sizeof(uint32_t), "RT cage BLAS addresses");
+}
+
+// Pairing tables for paired spatial reuse (ReSTIR PT Enhanced, Lin, Kettunen and Wyman, I3D 2026, section 3.1): each
+// texel holds the offset to its partner, and the partner's offset points back, so a pixel and its partner share the
+// two shifts the pair's spatial reuse needs. Built as the paper does: consecutive pixels share a link index, tiled
+// 2 x 2 shuffles (every other one offset by a texel diagonally, wrapping) random-walk the links, and the pixels left
+// holding the same link pair up, their offsets close to normal with standard deviation sigma. Long links across the
+// edge wrap, so the table tiles. Independent tables; sigma = sqrt(8 / (9 pi)) R matches the mean distance of the
+// uniform disk of radius R the reuse used before (R = 16 px). Tables 3 to 7 serve neighbour selection only
+// (rendering/pathtracing/indirect_reuse_neighbor_selection) and reach R = 30 px, the radius Junkins et al. (HPG 2026)
+// recommend once neighbours are chosen by compatibility (wider reuse keeps the extra correlation down). Each texel:
+// table t's (dx, dy) as int8 in uint t / 2, low half for even t.
+void RenderRaytracing::_rt_ir_pairing_tables(uint32_t *r_dst) {
+	const int n = RT_INDIRECT_REUSE_PAIR_SIZE;
+	LocalVector<int32_t> link;
+	link.resize(n * n);
+	LocalVector<int32_t> first;
+	first.resize(n * n / 2);
+	for (int table = 0; table < RT_INDIRECT_REUSE_PAIR_TABLES; table++) {
+		const double radius = table < 3 ? 16.0 : 30.0;
+		const double sigma = Math::sqrt(8.0 / (9.0 * Math::PI)) * radius;
+		const int shuffles = int(sigma * sigma / 2.0 + 1.46 / sigma + 1.76 / (sigma * sigma) + 0.656 / (sigma * sigma * sigma) + 0.5);
+		RandomPCG rng(0x9e3779b97f4a7c15ull + uint64_t(table) * 0x632be59bd9b4e019ull);
+		for (int i = 0; i < n * n; i++) {
+			link[i] = i / 2;
+		}
+		for (int it = 0; it < shuffles; it++) {
+			const int o = it & 1;
+			for (int by = 0; by < n; by += 2) {
+				for (int bx = 0; bx < n; bx += 2) {
+					int idx[4];
+					for (int k = 0; k < 4; k++) {
+						idx[k] = ((by + o + (k >> 1)) % n) * n + (bx + o + (k & 1)) % n;
+					}
+					// Fisher-Yates over the block's four links.
+					for (int k = 3; k > 0; k--) {
+						const int j = int(rng.rand() % uint32_t(k + 1));
+						SWAP(link[idx[k]], link[idx[j]]);
+					}
+				}
+			}
+		}
+		for (int i = 0; i < n * n / 2; i++) {
+			first[i] = -1;
+		}
+		for (int i = 0; i < n * n; i++) {
+			const int l = link[i];
+			if (first[l] < 0) {
+				first[l] = i;
+				continue;
+			}
+			const int a = first[l];
+			int dx = (i % n) - (a % n);
+			int dy = (i / n) - (a / n);
+			dx = dx > n / 2 ? dx - n : (dx < -n / 2 ? dx + n : dx);
+			dy = dy > n / 2 ? dy - n : (dy < -n / 2 ? dy + n : dy);
+			const uint32_t to_i = (uint32_t(uint8_t(int8_t(dx)))) | (uint32_t(uint8_t(int8_t(dy))) << 8);
+			const uint32_t to_a = (uint32_t(uint8_t(int8_t(-dx)))) | (uint32_t(uint8_t(int8_t(-dy))) << 8);
+			const int word = table / 2;
+			const int shift = (table & 1) * 16;
+			r_dst[a * RT_INDIRECT_REUSE_PAIR_UINTS + word] |= to_i << shift;
+			r_dst[i * RT_INDIRECT_REUSE_PAIR_UINTS + word] |= to_a << shift;
+		}
+	}
+}
+
+// The sky's importance map for its light sample (sky_importance.glsl; raytracing_sky_nee_inc.glsl): one workgroup
+// reads the radiance map the trace's miss shader reads and writes the map's levels, before the trace.
+void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array) {
+	RD *rd = RD::get_singleton();
+	const int variant = p_array ? 1 : 0;
+	if (!sky_importance_shader.pipeline[variant].is_valid()) {
+		return;
+	}
+	if (!p_state->sky_importance_buffer.is_valid()) {
+		p_state->sky_importance_buffer = rd->storage_buffer_create(RT_SKY_IMPORTANCE_FLOATS * sizeof(float));
+		rd->set_resource_name(p_state->sky_importance_buffer, "RT Sky Importance");
+	}
+	Vector<RD::Uniform> uniforms;
+	{
+		RD::Uniform u(RD::UNIFORM_TYPE_TEXTURE, 0, p_radiance_texture);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u(RD::UNIFORM_TYPE_SAMPLER, 1, RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, p_state->sky_importance_buffer);
+		uniforms.push_back(u);
+	}
+	RID uniform_set = rd->uniform_set_create(uniforms, sky_importance_shader.version_shader[variant], 0, /*p_linear_pool=*/true);
+	ERR_FAIL_COND_MSG(!uniform_set.is_valid(), "Couldn't bind the sky importance pass.");
+	const struct {
+		float border_size;
+		uint32_t size;
+		uint32_t levels;
+		uint32_t pad;
+	} push = { p_border_size, uint32_t(RT_SKY_IMPORTANCE_SIZE), uint32_t(RT_SKY_IMPORTANCE_LEVELS), 0 };
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, sky_importance_shader.pipeline[variant]);
+	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch(list, 1, 1, 1);
+	rd->compute_list_end();
+	rd->free_rid(uniform_set);
 }
 
 // Writes this view's cage block (tet_cage_transforms.glsl): the TLAS records of its animated tets and the cage record
@@ -8761,7 +8887,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		memset((void *)rt_light_scratch.ptr(), 0, RT_LIGHTS_MAX * sizeof(RT_LightData));
 		RT_LightData *rt_light_data = rt_light_scratch.ptr();
 		const bool light_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse");
-		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, light_reuse ? &rt_light_instances_scratch : nullptr);
+		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
+		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, (light_reuse || indirect_reuse) ? &rt_light_instances_scratch : nullptr);
 		// Light positions are relative to the anchor (gather_lights), so is the grid.
 		build_light_grid(rt_light_data, rt_light_count, p_render_data->scene_data->cam_transform.origin - p_state->rt_origin, rt_light_grid_scratch);
 		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, rt_light_grid_scratch);
@@ -8834,24 +8961,31 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			}
 		}
 		// Indirect light reuse (ReSTIR GI, raytracing_indirect_reuse_inc.glsl): two frames of
-		// per-pixel reservoirs, the slot written turning every frame, and this frame's surface
-		// records. Off where the first bounce segment can scatter (environment fog; the shader
+		// per-pixel reservoirs, the slot written turning every frame, the temporal pass's, and this
+		// frame's surface records. Off where the first bounce segment can scatter (environment fog; the shader
 		// also checks gas volumes and a camera in a medium).
-		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
 		if (indirect_reuse) {
 			const Size2i size = rb->get_internal_size();
-			const uint64_t uints = RT_INDIRECT_REUSE_HEADER + uint64_t(size.width) * uint64_t(size.height) * (2 * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD);
-			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size) {
+			const uint64_t pixels = uint64_t(size.width) * uint64_t(size.height);
+			const bool select = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_neighbor_selection");
+			const uint32_t pair_vis = select ? RT_INDIRECT_REUSE_PAIR_VIS_SELECT : RT_INDIRECT_REUSE_PAIR_VIS;
+			const uint64_t pair_table_at = RT_INDIRECT_REUSE_HEADER + pixels * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD + pair_vis);
+			const uint64_t remap_at = pair_table_at + uint64_t(RT_INDIRECT_REUSE_PAIR_SIZE) * RT_INDIRECT_REUSE_PAIR_SIZE * RT_INDIRECT_REUSE_PAIR_UINTS;
+			const uint64_t uints = remap_at + RT_LIGHTS_MAX + uint64_t(RT_INDIRECT_REUSE_GUIDE_ENTRIES) * RT_INDIRECT_REUSE_GUIDE_UINTS;
+			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size || p_state->indirect_reuse_pair_vis != pair_vis) {
 				if (p_state->indirect_reuse_buffer.is_valid()) {
 					RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
 				}
 				Vector<uint8_t> zeros;
 				zeros.resize(uints * sizeof(uint32_t));
 				zeros.fill(0);
+				_rt_ir_pairing_tables((uint32_t *)zeros.ptrw() + pair_table_at);
 				p_state->indirect_reuse_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 				RD::get_singleton()->set_resource_name(p_state->indirect_reuse_buffer, "RT Indirect Reuse");
 				p_state->indirect_reuse_size = size;
+				p_state->indirect_reuse_pair_vis = pair_vis;
 				p_state->indirect_reuse_history = false;
+				p_state->indirect_reuse_lights.clear();
 			}
 			if (p_state->indirect_reuse_origin != p_state->rt_origin) {
 				// Stored positions are relative to the old anchor.
@@ -8859,12 +8993,30 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			}
 			p_state->indirect_reuse_origin = p_state->rt_origin;
 			p_state->indirect_reuse_slot ^= 1u;
-			const uint32_t header[4] = { 0u, 0u, uint32_t(size.width), uint32_t(size.height) };
+			// Reservoirs keep light samples by index (step 2, slice 4b): last frame's index -> this frame's + 1 (0: gone),
+			// as light reuse renumbers its lights.
+			const uint32_t prev_lights = MIN(p_state->indirect_reuse_lights.size(), (uint32_t)RT_LIGHTS_MAX);
+			const uint32_t header[4] = { 0u, prev_lights, uint32_t(size.width), uint32_t(size.height) };
 			RD::get_singleton()->buffer_update(p_state->indirect_reuse_buffer, 0, sizeof(header), header);
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u));
+			if (prev_lights > 0) {
+				HashMap<RID, uint32_t> now;
+				for (uint32_t i = 0; i < rt_light_instances_scratch.size(); i++) {
+					now.insert(rt_light_instances_scratch[i], i + 1);
+				}
+				LocalVector<uint32_t> &remap = rt_light_reuse_header_scratch;
+				remap.resize(prev_lights);
+				for (uint32_t i = 0; i < prev_lights; i++) {
+					HashMap<RID, uint32_t>::ConstIterator it = now.find(p_state->indirect_reuse_lights[i]);
+					remap[i] = it ? it->value : 0u;
+				}
+				RD::get_singleton()->buffer_update(p_state->indirect_reuse_buffer, remap_at * sizeof(uint32_t), prev_lights * sizeof(uint32_t), remap.ptr());
+			}
+			p_state->indirect_reuse_lights = rt_light_instances_scratch;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding") ? 8u : 0u) + (select ? 16u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_duplication_cap") ? 0u : 32u));
 			p_state->indirect_reuse_history = true;
 		} else if (p_state) {
 			p_state->indirect_reuse_history = false;
+			p_state->indirect_reuse_lights.clear();
 			if (p_state->indirect_reuse_buffer.is_valid()) {
 				RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
 				p_state->indirect_reuse_buffer = RID();
@@ -9399,6 +9551,29 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 7;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.append_id(radiance_texture);
+		uniforms.push_back(u);
+	}
+
+	// Binding 55: the sky's importance map for its light sample (raytracing_sky_nee_inc.glsl), rebuilt from the
+	// radiance map above before the trace. A small stand-in while off, which the shader never reads (its length
+	// fails rt_sky_nee_active()).
+	{
+		const bool sky_nee = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SKY_NEE_ENABLED) != 0;
+		RID sky_rid = (p_render_data && p_render_data->environment.is_valid()) ? owner->environment_get_sky(p_render_data->environment) : RID();
+		if (sky_nee && sky_rid.is_valid()) {
+			const bool use_octmap_array = owner->is_using_radiance_octmap_array();
+			RID radiance_texture = use_octmap_array ? owner->sky.sky_get_radiance_texture_rd(sky_rid) : owner->sky.sky_get_radiance_2d_texture_rd(sky_rid);
+			if (radiance_texture.is_valid()) {
+				_update_sky_importance(p_state, radiance_texture, owner->sky.sky_get_uv_border_size(sky_rid), use_octmap_array);
+			}
+		} else if (p_state->sky_importance_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(p_state->sky_importance_buffer);
+			p_state->sky_importance_buffer = RID();
+		}
+		RD::Uniform u;
+		u.binding = 55;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->sky_importance_buffer.is_valid() ? p_state->sky_importance_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
 	}
 
