@@ -2249,7 +2249,12 @@ float tm_rd_pom_shadow(vec3 q, float depth, vec3 n, vec3 l, float h, float e, fl
 	c += R"(
 void fragment() {
 	vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(wp, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
+	// Bounce level of detail (docs/ideas/pt-bounce-cost.md): past a diffuse bounce the path tracer's sample stands
+	// for RAY_PATH_FOOTPRINT of ground, so every footprint below is at least that and the detail fades to its mean as it
+	// does from afar. 0 on camera rays and after a mirror or glossy scatter (and in raster): their own pixel's.
+)";
+	c += bounce_lod ? "\tfloat tm_lod_fp = RAY_IS_DIFFUSE && !RAY_IS_PRIMARY ? RAY_PATH_FOOTPRINT : 0.0;\n" : "\tfloat tm_lod_fp = 0.0;\n";
+	c += R"(	if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(wp, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
 		discard;
 	}
 	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -2272,7 +2277,7 @@ void fragment() {
 	vec3 tm_dpx, tm_dpy;
 	{
 		vec3 v = wp - CAMERA_POSITION_WORLD;
-		float cone = length(v) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+		float cone = max(length(v) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y), tm_lod_fp);
 		v = normalize(v);
 		vec3 t1 = cross(v, tm_pn);
 		t1 = dot(t1, t1) > 1e-8 ? normalize(t1) : normalize(cross(tm_pn, vec3(1.0, 0.0, 0.0) + vec3(0.0, 0.0, 1.0) * step(0.9, abs(tm_pn.x))));
@@ -2285,7 +2290,7 @@ void fragment() {
 	// The slope bands widen with the pixel's footprint: a far hill's mesh normal wanders by more than the band
 	// within a pixel or two, and a narrow band drew thin rock-coloured lines along its slope contours there (the
 	// far "swirls"). Close up they are as before.
-	float tm_fp0 = length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+	float tm_fp0 = max(length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y), tm_lod_fp);
 	float tm_sb = 1.0 + 2.0 * smoothstep(0.05, 0.6, tm_fp0);
 	// The slope thresholds and the geology's rock edge are broken by noise (5 m and 1.3 m, the fine one faded out
 	// as the pixel grows): taken as they are, rock and soil met along smooth contours, a clean cut-out edge between
@@ -2589,7 +2594,7 @@ void fragment() {
 	// pixel far off spans many of the stones and patches whose heights decide the blend, so it takes their mix. A
 	// fixed band cut thin slivers and squiggles wherever two layers' weights were close (talus edges, rock
 	// exposure), which beat into moire on far slopes.
-	float tm_hb_fp = length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+	float tm_hb_fp = max(length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y), tm_lod_fp);
 	float tm_hb_depth = mix(tm_blend_depth, max(tm_blend_depth, 1.0), smoothstep(0.1, 1.0, tm_hb_fp));
 	for (int i = 0; i < 5; i++) {
 		float b = w[i] > 1e-3 ? max(hb[i] - top + tm_hb_depth, 0.0) : 0.0;
@@ -2614,7 +2619,7 @@ void fragment() {
 	vec3 tm_macro_n = wn; // the surface's own normal, without the layers' fine bump
 	if (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0) {
 		// Cliff and bank relief: the face's normal per pixel (see tm_cl_normal), with the layers' own detail on top.
-		float cl_fp = length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+		float cl_fp = max(length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y), tm_lod_fp);
 		// The beds (2.4 m and thicker, with 0.6 m lips) and joint blocks cannot be drawn once a pixel spans half the
 		// thinnest of them: differenced over the footprint, each lip still turned a band of normals, and from a
 		// kilometre the face drew as a regular stack of horizontal lines (read as a texture stretched from above).
@@ -2761,7 +2766,7 @@ void fragment() {
 		c += R"(	// The generator's erosion detail below the vertex spacing, faded out where a pixel covers it.
 	// The footprint's long axis (stretched by 1 / cos of the view to the ground, up to 10 times): a face seen edge-on
 	// under a side sun drew the detail's octaves as fine diagonal hatching while the cone's width alone kept them.
-	float footprint = length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+	float footprint = max(length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y), tm_lod_fp);
 	footprint /= max(abs(dot(normalize(wp - CAMERA_POSITION_WORLD), wn)), 0.1);
 	// The detail's gullies run by the surface's own slope, not by the layers' fine bump (procedural clods or a scan's
 	// normal map): fed those, the gullies' direction turned every few centimetres and drew blobs with hard rims, a
@@ -2776,7 +2781,7 @@ void fragment() {
 		// ray tracing): the cone's width across the view, stretched by 1 / cos along it. No screen derivatives, so
 		// the path tracer (which has none) filters exactly as the raster does.
 		vec3 rd_v = wp - CAMERA_POSITION_WORLD;
-		float rd_cone = length(rd_v) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+		float rd_cone = max(length(rd_v) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y), tm_lod_fp);
 		rd_v = normalize(rd_v);
 		vec3 rd_t1 = cross(rd_v, wn);
 		rd_t1 = dot(rd_t1, rd_t1) > 1e-8 ? normalize(rd_t1) : normalize(cross(wn, vec3(1.0, 0.0, 0.0) + vec3(0.0, 0.0, 1.0) * step(0.9, abs(wn.x))));
@@ -2840,7 +2845,7 @@ void fragment() {
 			if (max(gc_cov.x, max(gc_cov.y, gc_cov.z)) > 0.002) {
 				vec3 gc_view = gc_v / max(gc_d, 1e-4);
 				float gc_cv = max(abs(dot(gc_view, wn)), 0.05);
-				float gc_fp = gc_d * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y) / sqrt(max(gc_cv, 0.1)); // across and along the view, their mean
+				float gc_fp = max(gc_d * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y) / sqrt(max(gc_cv, 0.1)), tm_lod_fp); // across and along the view, their mean
 				// Seen from the side the grains stand up off the bed and hide it (a grain about 0.6 of its width tall), and
 				// a low sun puts the bed between them in their shade: the aggregate's view and light dependence (Meng et
 				// al. 2015), as Poisson cover of grains whose shadow and silhouette lengthen with the tangent of the angle.
@@ -3525,7 +3530,7 @@ void fragment() {
 		TANGENT = normalize((VIEW_MATRIX * vec4(snow_t, 0.0)).xyz);
 		BINORMAL = normalize((VIEW_MATRIX * vec4(cross(sn, snow_t), 0.0)).xyz);
 		float snow_pix = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
-		float snow_fp = PROJECTION_MATRIX[3][3] != 0.0 ? snow_pix : length(VERTEX) * snow_pix;
+		float snow_fp = PROJECTION_MATRIX[3][3] != 0.0 ? snow_pix : max(length(VERTEX) * snow_pix, tm_lod_fp);
 		snow_glint_apply(wp, wn, snow_fp, snow, snow_wet, VIEW_MATRIX, TANGENT, BINORMAL, NORMAL, NORMAL_MAP, NORMAL_MAP_DEPTH, CLEARCOAT, CLEARCOAT_ROUGHNESS);
 	}
 )";
@@ -3913,6 +3918,7 @@ MAT_SETTER_CODE(bool, snow_enabled)
 MAT_SETTER_CODE(bool, ground_deform_enabled)
 MAT_SETTER(float, far_start, MAX(p_value, 0.0f))
 MAT_SETTER_CODE(bool, far_start_from_vegetation)
+MAT_SETTER_CODE(bool, bounce_lod)
 MAT_SETTER_CODE(bool, cliff_self_shadow)
 MAT_SETTER(float, far_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_start, MAX(p_value, 0.0f))
@@ -4127,6 +4133,7 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::FLOAT, far_start, get_far_start, PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, far_fade, get_far_fade, PROPERTY_HINT_RANGE, "1,2000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::BOOL, far_start_from_vegetation, is_far_start_from_vegetation, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::BOOL, bounce_lod, is_bounce_lod, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, canopy_far_enabled, is_canopy_far_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, canopy_start_from_trees, is_canopy_start_from_trees, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, canopy_start, get_canopy_start, PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m")
