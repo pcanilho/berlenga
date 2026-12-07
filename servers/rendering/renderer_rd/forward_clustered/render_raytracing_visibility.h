@@ -49,6 +49,8 @@ struct RTSchedulerItem {
 	RSE::RTBlasUpdate blas_update = RSE::RT_BLAS_UPDATE_AUTO;
 	AABB aabb;
 	uint32_t triangle_count = 0;
+	// Updated every frame outside the budgets: its BLAS is a cluster BLAS (RTClusters), rebuilt every frame anyway.
+	bool every_frame = false;
 };
 
 constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance, RSE::RTBlasUpdate p_shader) {
