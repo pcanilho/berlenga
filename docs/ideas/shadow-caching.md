@@ -157,3 +157,20 @@ instance covers; instance shader parameters bump the version too (they may shape
 Cloud result (bench defaults, 4 cascades, plants sway 0.02 m, 240 frames, means after frame 100): shadow objects
 1,730 -> 1,161, primitives 1.23 M -> 0.50 M (uncached 4,059 / 1.86 M). Worst 256 px tile against uncached 45.6 dB
 with and without the bound (the turning sun's margin, unchanged); bound against no bound 61.5 dB.
+
+## Near cascades on grass: different sampling, not a loss (7 Dec 2026)
+
+On the grass bench (dense sub-texel blades, static sun and camera), cached near cascades against uncached give a
+worst 256 px tile of 45.2 dB: sparse speckle on near blade edges. Ruled out: depth slack (45.3 at 1 step) and
+16-bit depth (45.3 with 32-bit). The cause is the texel grid. A cached cascade's window has a quantized size and
+whole-unit origin, so its texel phase differs slightly from the camera-fit uncached window. Sub-texel blades then
+alias differently. Clipmap shadow systems make the same choice for the same reason. UE5 Virtual Shadow Maps use
+fixed power-of-two clipmap levels
+(https://dev.epicgames.com/documentation/unreal-engine/virtual-shadow-maps-in-unreal-engine), as do Blender EEVEE
+Next's sun clipmaps (https://developer.blender.org/docs/features/eevee/modules/shadow/) and Stratus SVSM, which
+doubles each ring's extent and shifts its origin with the camera
+(https://ktstephano.github.io/rendering/stratusgfx/svsm). None of them reproduces a camera-fit cascade's texels.
+Judged against a ground truth (the same frames with 16384 px, 32-bit shadows, uncached), every variant scores the
+same worst tile: uncached 31.82 dB, cached 31.84, cached with the plants' shadow LODs 31.84, far cascades only
+31.82. The cache adds no error; against uncached, the tile test is measuring two equally valid samplings of
+sub-texel geometry. For scenes like this, the gate should compare against a high-resolution reference.
