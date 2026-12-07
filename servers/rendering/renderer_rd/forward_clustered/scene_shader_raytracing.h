@@ -198,7 +198,7 @@ public:
 	static constexpr int RT_PARAM_PLIGHT_BOUNCE = 28;
 	static constexpr int RT_PARAM_PLIGHT_TILE = 29;
 	static constexpr int RT_PARAM_LIGHT_VISIBILITY = 30; // 1: light selection reads and feeds the light visibility memory (binding 44).
-	static constexpr int RT_PARAM_RADIANCE_CACHE = 31; // 1: bounce paths read and train the radiance cache (binding 45).
+	static constexpr int RT_PARAM_RADIANCE_CACHE = 31; // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (binding 45).
 	// Background for camera rays that miss when the environment shows a color, not a sky (linear, energy applied).
 	static constexpr int RT_PARAM_BG_COLOR_R = 32;
 	static constexpr int RT_PARAM_BG_COLOR_G = 33;
