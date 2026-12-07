@@ -1806,3 +1806,12 @@ map changes every 16 frames (0.27 s at 60 fps; clouds drift a few metres), and i
 camera moves 50 m, the sun turns, the material or the exposure changes (Unreal's real-time sky capture is time-sliced
 the same way, its cost spread over several frames; Epic's sky light docs). On the 4090 the map is a fixed 256 square
 beside a 2560 x 1440 view, so the gain there is smaller; next-batch-clouds.md section D has the 4-band line.
+
+## Sky cost: a bound before each cloud's bumps (7 Dec 2026; issue 435)
+
+wc_cells adds three bumps to each cloud's outline (five hashes and a sine and cosine each). They only raise the
+outline, each at most to 1 / 0.6, so a cloud that cannot beat the best cloud so far even with them is passed, and a
+sample already past the clamp at 1 without them (a cloud's core, where the in-cloud steps spend their time) skips them
+(cloud_cell_bound, on; exact). Lavapipe, fixed 30 fps: the cloud pass -2 to -6%, inside this bench's run-to-run spread
+(two runs of the same build differ by 4% and 78 dB; on against off 74 to 76 dB, the same floor). next-batch-clouds.md
+section C has the off line for the 4090.
