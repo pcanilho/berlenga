@@ -438,6 +438,9 @@
 		<member name="season_source" type="NodePath" setter="set_season_source" getter="get_season_source" default="NodePath(&quot;&quot;)">
 			Path to a [WeatherMap3D] whose season ([method WeatherMap3D.get_season]) turns the sward through the year: once a second its greenness ([method season_greenness]) raises the blades' and the ground's dryness towards all thatch (effective dryness [code]dryness + (1 - dryness) (1 - green) season_response[/code]), and the far colour is measured again when that moves by more than 0.05. Empty: [member dryness] as set.
 		</member>
+		<member name="shadow_lods" type="bool" setter="set_shadow_lods" getter="is_shadow_lods" default="true">
+			Blades drawn into the sun's shadow cascades with fewer rows where a cascade's texel is coarse enough: a shadow mesh with the blade's vertices and LODs keyed by how far a coarse blade strays from the full one (any lean, the arch, the tallest and widest blade), so each cascade takes the coarsest whose error stays within one texel (the camera's mesh LOD rule, in texels). The camera, its depth prepass and the path tracer draw the full blade. Plain blades only (not crops).
+		</member>
 		<member name="snowmelt" type="bool" setter="set_snowmelt" getter="is_snowmelt" default="true">
 			The sward after a long snow lie: where the season's snowpack (the weather's degree-day pack, by height) lay more than about 20 days, blades lie matted flat in swirls and pale for about three weeks after the melt; past about 45 days, grey snow mould patches (Typhula, a few cm to 30 cm) show as grey lint that dries to straw and greens over in a few weeks. Snow-drift noise moves the lie by metres. Off for crops.
 		</member>
