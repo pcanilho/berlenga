@@ -1699,6 +1699,15 @@ class RenderRaytracing {
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
 	} rest_view;
+	// The capture memory budget's state for this frame (_update_capture_budget).
+	struct CaptureBudget {
+		uint32_t frame = UINT32_MAX;
+		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		bool over = false;
+	} capture_budget;
+	void _update_capture_budget(const RenderDataRD *p_render_data);
+	bool cage_allowed(const void *p_surf) const;
 	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
 	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
 	// through the cage. Each tet is one TLAS instance.
@@ -1818,6 +1827,8 @@ class RenderRaytracing {
 	bool _resolve_captured_mm(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RID &r_entry, RTSchedulerAction &r_action, RTMergeBakeInputs &r_bake);
 	void _snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count);
 	void _free_merged_mm_entry(RID p_handle);
+	void _print_mem_stats(uint32_t p_frame);
+	uint32_t mem_stats_pending_surfaces = 0; // Summed over the frame's views for RT_MEM_STATS.
 	RID &_shared_merged_mm_handle(const RTInstanceSource &p_source, uint32_t p_surface_key);
 
 	// Dynamic BLAS scheduling (particles, camera-dependent MultiMesh, vertex captures). Budgets are shared by all viewports of a frame.
