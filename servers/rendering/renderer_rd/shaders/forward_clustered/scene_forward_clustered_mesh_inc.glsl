@@ -23,7 +23,7 @@
 #define MESH_FLAG_CULL 1 // Frustum culling: the material moves no vertex.
 #define MESH_FLAG_CULL_BACK 2 // Normal cone culling too: back faces are culled and the winding is not flipped.
 #define MESH_FLAG_CULL_FRONT 4 // Normal cone culling of meshlets facing only the camera: front faces are culled.
-#define MESH_FLAG_HIZ 8 // Occlusion against this frame's prepass depth pyramid (mesh_hiz.glsl).
+#define MESH_FLAG_HIZ 8 // Occlusion against this frame's prepass depth pyramid (depth_pyramid.glsl).
 #define MESH_FLAG_HIZ_PREV 16 // Prepass phase 1: occlusion against last frame's pyramid, hidden meshlets listed.
 #define MESH_FLAG_RECHECK 32 // Prepass phase 2: draws the listed meshlets that this frame's pyramid leaves in view.
 
