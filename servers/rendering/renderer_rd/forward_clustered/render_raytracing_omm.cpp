@@ -213,10 +213,7 @@ RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surfac
 		return nullptr; // Everything is cut: the any-hit is all there is to it.
 	}
 
-	RID mesh = surf->owner->data->base;
-	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
-		mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(mesh);
-	}
+	RID mesh = RenderRaytracing::surface_mesh(surf);
 	if (mesh.is_null()) {
 		return nullptr;
 	}

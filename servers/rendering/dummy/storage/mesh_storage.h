@@ -152,6 +152,8 @@ public:
 	virtual String mesh_get_path(RID p_mesh) const override { return String(); }
 
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override {}
+	virtual void mesh_set_ray_proxy_mesh(RID p_mesh, RID p_ray_proxy_mesh) override {}
+	virtual void mesh_set_ray_proxy_size(RID p_mesh, float p_size) override {}
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) override;
 	virtual void mesh_clear(RID p_mesh) override;

@@ -1871,6 +1871,7 @@ void main() {
 				}
 			}
 #endif
+			const uint ray_mask = bounce == 0u ? RT_VIS_MASK : RT_PATH_BOUNCE_MASK(ps.packed_bounces_flags);
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -1881,7 +1882,7 @@ void main() {
 			for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
 				hitObjectEXT hitObject;
-				hitObjectTraceRayEXT(hitObject, tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				hitObjectTraceRayEXT(hitObject, tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 				// surfaces share the default material's, whose shading then branches on the material. Two bits for
 				// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -1894,7 +1895,7 @@ void main() {
 				reorderThreadEXT(hitObject, ser_hint, 2u);
 				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-				traceRayEXT(tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				traceRayEXT(tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 				if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 					break;

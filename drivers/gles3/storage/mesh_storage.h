@@ -337,6 +337,9 @@ public:
 	virtual String mesh_get_path(RID p_mesh) const override;
 
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
+	// The compatibility renderer has no path tracer: ray proxies only matter to RD's.
+	virtual void mesh_set_ray_proxy_mesh(RID p_mesh, RID p_ray_proxy_mesh) override {}
+	virtual void mesh_set_ray_proxy_size(RID p_mesh, float p_size) override {}
 
 	virtual void mesh_clear(RID p_mesh) override;
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) override;
