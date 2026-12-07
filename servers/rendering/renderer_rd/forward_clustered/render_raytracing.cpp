@@ -3642,8 +3642,11 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
-		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale.
-		item.every_frame = dice_surface || clusters.is_ready(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->surface);
+		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale. Not captured merges unless
+		// they trace clusters (cluster_merged_multimesh): a meadow's merges every frame are tens of millions of points
+		// (4090, 7 Dec: 107 M captured vertices, 41 GB, frames of 30 s), so they keep the update budget.
+		const bool cluster_capture = !merged || GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_merged_multimesh");
+		item.every_frame = dice_surface || (cluster_capture && clusters.is_ready(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->surface));
 		dynamic_items.push_back(item);
 		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, capture_transform, source.dead_position });
 	}
@@ -6076,7 +6079,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	// flush before the TLAS build, copy r's clusters numbered after r * prim_count triangles as the replicated indices.
 	const bool was_cluster = entry.cluster_instance != nullptr;
 	RID cluster_blas;
-	if (p_inputs.captured && indexed && clusters.is_enabled()) {
+	// Off by default: every copy's clusters are instantiated and built every frame, which a meadow's merges can't afford
+	// in time or memory (see the scheduler's every_frame above).
+	if (p_inputs.captured && indexed && clusters.is_enabled() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_merged_multimesh")) {
 		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.merged_vtx_buffer, vertex_count, instance_count);
 	}
 	if (was_cluster && !cluster_blas.is_valid()) {
