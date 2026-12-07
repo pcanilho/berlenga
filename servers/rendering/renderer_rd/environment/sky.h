@@ -367,7 +367,7 @@ public:
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;
-	int realtime_time_slices = 4; // rendering/reflections/sky_reflections/realtime_time_slices
+	int realtime_time_slices = 16; // rendering/reflections/sky_reflections/realtime_time_slices
 	bool realtime_filter_per_cycle = true; // rendering/reflections/sky_reflections/realtime_filter_per_cycle
 
 	Sky *dirty_sky_list = nullptr;
