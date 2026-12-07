@@ -337,6 +337,13 @@ blend per pixel, which filters them at the full 16x (no blur across the short ax
 two (the coarser level's page is no longer read), and a level serves only footprints of 1 to 2 texels, so fewer pages
 are wanted.
 
+Cloud check (S1, 960, lavapipe, 59386137): opaque pass 38% cheaper with VT on than off (CPU device, indicative
+only; a 4x cache changed it by under 1%); the debug view shows most of the wall reading pages and the grazing strip
+past 8:1 per pixel. The dark lines in the PC's worst tile are the rock's own cracks: VT off rendered at 1920 and
+box-filtered to 960 (a 2x supersampled reference) shows them in the same places, and against that reference VT on
+scores 33.3 dB on the wall and the per-pixel blend 30.1 dB (whole frame 33.2 vs 31.2). The per-pixel path fades them
+on grazing walls (its footprint's long axis); the pages keep them as the reference does.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
