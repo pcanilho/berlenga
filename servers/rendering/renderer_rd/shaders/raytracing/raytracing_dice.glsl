@@ -26,8 +26,17 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // MODE_COUNT: triangles the split triangles need at the dice rate. MODE_SCALE: one thread, the rate's scale that
 // brings that within the budget. MODE_SPLIT: one base triangle a thread: its corners into the base region, then, when
 // split, its points and triangles reserved and one record per sub-triangle. MODE_SPLIT_ARGS: one thread, MODE_EMIT's
-// indirect dispatch. MODE_EMIT: one sub-triangle record a thread. MODE_ARGS: one thread, the capture draw's indirect
-// arguments.
+// indirect dispatch. MODE_EMIT: one sub-triangle record a thread. MODE_CLUSTER_BASE: one base triangle a thread, its
+// cluster list entry (below). MODE_ARGS: one thread, the capture draw's indirect arguments. MODE_CLUSTER_RECORDS: one
+// cluster list entry a thread, run by the path tracer once the capture's positions are copied.
+//
+// Cluster lists (job.cluster_capacity > 0; "Step 3b" in the note): every pattern written is one cluster, instantiated
+// from a template built once per table config and winding (RTDisplacementDicer::_dice_build_templates). A list entry is
+// (template, first vertex, first triangle): MODE_EMIT adds one per sub-triangle record; MODE_CLUSTER_BASE one per run of
+// 64 whole base triangles (the combined template over their corners) or, in a run with a split triangle, one per whole
+// base triangle. MODE_CLUSTER_RECORDS turns the list into the driver's instantiation records over the trace's copy of
+// the positions, with the first triangle as cluster ID offset, so gl_PrimitiveID + gl_ClusterIDNV is the dice mesh's
+// triangle and hits read the dice mesh as with a plain BLAS.
 
 #include "raytracing_inc.glsl"
 
@@ -56,7 +65,7 @@ layout(set = 0, binding = 2, std430) restrict buffer Counters {
 	uint vertex_alloc; // Points taken past the base region.
 	uint triangle_alloc; // Triangles taken past the base region.
 	uint record_count; // Sub-triangle records taken.
-	uint pad0;
+	uint cluster_count; // Cluster list entries taken.
 	uint pad1;
 	uint pad2;
 	uint dispatch_args[4]; // MODE_EMIT's indirect dispatch (x, y, z), then padding.
@@ -66,6 +75,7 @@ layout(set = 0, binding = 2, std430) restrict buffer Counters {
 	uint pad3;
 	uint pad4;
 	uint pad5;
+	uint cluster_dispatch[4]; // MODE_CLUSTER_RECORDS' indirect dispatch (x, y, z), then padding.
 }
 counters;
 
@@ -88,7 +98,7 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Job {
 	uint orthogonal; // Pixels a unit don't fall with distance.
 	uint stats_slot; // In stats; 0xFFFFFFFF for none.
 	uint first_instance; // The capture draw's first instance: a MultiMesh record diced on its own.
-	uint pad1;
+	uint cluster_capacity; // Cluster list entries; 0 without cluster templates.
 	uint pad2;
 }
 job;
@@ -109,6 +119,52 @@ layout(set = 0, binding = 6, std430) restrict buffer DstIndices {
 	uint v[];
 }
 dst_indices;
+
+// Template indices: the table config's two windings first (2 * config, + 1 mirrored), then these.
+#define TEMPLATE_SINGLE (2u * CONFIG_COUNT)
+#define TEMPLATE_COMBINED (2u * CONFIG_COUNT + 1u)
+#define COMBINED_TRIANGLES 64u
+
+#if defined(MODE_EMIT) || defined(MODE_CLUSTER_BASE) || defined(MODE_CLUSTER_RECORDS)
+// Template, first vertex, first triangle, unused.
+layout(set = 0, binding = 9, std430) restrict buffer ClusterList {
+	uvec4 entries[];
+}
+cluster_list;
+
+void add_cluster(uint p_template, uint p_first_vertex, uint p_first_triangle) {
+	uint slot = atomicAdd(counters.cluster_count, 1u);
+	if (slot < job.cluster_capacity) {
+		cluster_list.entries[slot] = uvec4(p_template, p_first_vertex, p_first_triangle, 0u);
+	}
+}
+#endif
+
+#ifdef MODE_CLUSTER_RECORDS
+// The instantiation's record count (word 0), the bottom-level record (words 4 to 7), then from word
+// CLUSTER_RECORD_WORDS0 one VkClusterAccelerationStructureInstantiateClusterInfoNV (8 words) per entry.
+layout(set = 0, binding = 10, std430) restrict writeonly buffer ClusterRecords {
+	uint words[];
+}
+cluster_records;
+
+#define CLUSTER_RECORD_WORDS0 64u
+
+layout(push_constant, std430) uniform ClusterParams {
+	uvec2 vertex_address; // float3 positions of the dice mesh's points, as the trace copied them.
+	uvec2 template_address; // Template 0; template i at + i * template_stride.
+	uvec2 clas_addresses; // The uint64 array the instantiation writes each cluster's address to.
+	uint template_stride;
+	uint pad;
+}
+cluster_params;
+
+uvec2 add64(uvec2 a, uint b) {
+	uint carry;
+	uint lo = uaddCarry(a.x, b, carry);
+	return uvec2(lo, a.y + carry);
+}
+#endif
 
 struct Point {
 	vec3 position;
@@ -526,6 +582,18 @@ uint pattern_vertices(uvec3 f) {
 	return table.words[config * 4u + 3u];
 }
 
+#ifdef MODE_CLUSTER_BASE
+// Whether MODE_SPLIT wrote base triangle t as itself (its corners 3t, 3t + 1, 3t + 2), not left it (0, 0, 0) for its
+// split triangles.
+bool written_whole(uint t) {
+	uint slot = t * 3u + 1u;
+	uint value = rows.dst.index_format == 0u ? (dst_indices.v[slot >> 1u] >> ((slot & 1u) * 16u)) & 0xFFFFu : dst_indices.v[slot];
+	return value == slot;
+}
+
+shared uint run_split;
+#endif
+
 bool is_split(in Base b) {
 	return b.F.x > 1u || b.F.y > 1u || b.F.z > 1u;
 }
@@ -602,6 +670,64 @@ void main() {
 		counters.indexed_args[2] = 0u;
 		counters.indexed_args[3] = 0u;
 		counters.indexed_args[4] = job.first_instance;
+		counters.cluster_dispatch[0] = (min(counters.cluster_count, job.cluster_capacity) + 63u) / 64u;
+		counters.cluster_dispatch[1] = 1u;
+		counters.cluster_dispatch[2] = 1u;
+	}
+	return;
+#endif
+#ifdef MODE_CLUSTER_BASE
+	{
+		// A workgroup is one run of 64 base triangles: no early return before the barriers.
+		uint t = gl_GlobalInvocationID.x;
+		bool whole = t < job.base_triangles && written_whole(t);
+		if (gl_LocalInvocationIndex == 0u) {
+			run_split = 0u;
+		}
+		barrier();
+		if (!whole) {
+			atomicOr(run_split, 1u);
+		}
+		barrier();
+		if (run_split == 0u) {
+			if (gl_LocalInvocationIndex == 0u) {
+				add_cluster(TEMPLATE_COMBINED, t * 3u, t);
+			}
+		} else if (whole) {
+			add_cluster(TEMPLATE_SINGLE, t * 3u, t);
+		}
+	}
+	return;
+#endif
+#ifdef MODE_CLUSTER_RECORDS
+	{
+		uint count = min(counters.cluster_count, job.cluster_capacity);
+		uint i = gl_GlobalInvocationID.x;
+		if (i == 0u) {
+			cluster_records.words[0] = count;
+			// VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV: count, stride, references.
+			cluster_records.words[4] = count;
+			cluster_records.words[5] = 8u;
+			cluster_records.words[6] = cluster_params.clas_addresses.x;
+			cluster_records.words[7] = cluster_params.clas_addresses.y;
+		}
+		if (i >= count) {
+			return;
+		}
+		uvec4 entry = cluster_list.entries[i];
+		uvec2 template_address = add64(cluster_params.template_address, entry.x * cluster_params.template_stride);
+		// The positions are 12 bytes apart: a 32-bit byte offset holds any dice mesh (vertex_capacity * 64 fits).
+		uvec2 vertex_address = add64(cluster_params.vertex_address, entry.y * 12u);
+		uint w = CLUSTER_RECORD_WORDS0 + i * 8u;
+		// VkClusterAccelerationStructureInstantiateClusterInfoNV.
+		cluster_records.words[w + 0u] = entry.z; // clusterIdOffset.
+		cluster_records.words[w + 1u] = 0u; // geometryIndexOffset (24 bits), reserved.
+		cluster_records.words[w + 2u] = template_address.x;
+		cluster_records.words[w + 3u] = template_address.y;
+		cluster_records.words[w + 4u] = vertex_address.x;
+		cluster_records.words[w + 5u] = vertex_address.y;
+		cluster_records.words[w + 6u] = 12u; // strideInBytes (64 bits).
+		cluster_records.words[w + 7u] = 0u;
 	}
 	return;
 #endif
@@ -756,6 +882,9 @@ void main() {
 		uint packed = table.words[job.table_triangle_base + first_triangle + i];
 		uvec3 tri = uvec3(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu) + vertex_base;
 		write_triangle(triangle_base + i, mirrored ? tri.xzy : tri);
+	}
+	if (job.cluster_capacity > 0u) {
+		add_cluster(config * 2u + (mirrored ? 1u : 0u), vertex_base, triangle_base);
 	}
 #endif
 }

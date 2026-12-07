@@ -1149,6 +1149,8 @@ struct RTDeformedCacheEntry {
 	uint32_t lss_point_count = 0;
 	uint32_t lss_segment_count = 0;
 	bool lss_checked = false; // The surface's index layout was checked (since its last BLAS rebuild).
+	// ptr->blas is a dice mesh's cluster BLAS (RTDisplacementDicer::get_cluster_blas()), owned by the dicer.
+	bool dice_cluster = false;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.

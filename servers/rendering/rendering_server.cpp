@@ -4064,6 +4064,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_budget_mb", PROPERTY_HINT_RANGE, "0,8192,1,or_greater"), 512);
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/tessellated_displacement", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/displacement_clusters", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/displacement_dice_rate", PROPERTY_HINT_RANGE, "0.25,64,0.01,suffix:px"), 2.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_triangle_budget", PROPERTY_HINT_RANGE, "0,67108864,1,or_greater"), 4194304);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_multimesh_copies", PROPERTY_HINT_RANGE, "0,1024,1,or_greater"), 64);

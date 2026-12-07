@@ -161,6 +161,10 @@ static uint64_t _rt_buffer_address(RID p_buffer, uint64_t p_cached_address, RID 
 
 // The entry owns every buffer its BLAS reads, so the BLAS is freed here exactly once, before its inputs.
 static void _release_deformed_entry(RTDeformedCacheEntry &r_entry) {
+	if (r_entry.dice_cluster && r_entry.ptr) {
+		r_entry.ptr->blas = RID(); // The dicer's.
+	}
+	r_entry.dice_cluster = false;
 	if (r_entry.ptr) {
 		if (r_entry.ptr->blas.is_valid() && !RD::get_singleton()->acceleration_structure_is_valid(r_entry.ptr->blas)) {
 			r_entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
@@ -2332,7 +2336,10 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	}
 	// Reallocate owned storage if the surface grew.
 	if (entry.owned_vb_full_capacity < full_size) {
-		if (entry.ptr && entry.ptr->blas.is_valid()) {
+		if (entry.ptr && entry.dice_cluster) {
+			entry.ptr->blas = RID(); // The dicer's cluster BLAS; its next use reads the new copy.
+			entry.blas_built_once = false;
+		} else if (entry.ptr && entry.ptr->blas.is_valid()) {
 			_free_rid_if_valid(entry.ptr->blas);
 			entry.blas_built_once = false;
 		}
@@ -2382,7 +2389,53 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.prev_pos_current = true;
 	}
 
-	if (needs_new_blas) {
+	// A dice mesh's cluster BLAS (RTDisplacementDicer::get_cluster_blas()): instantiated from the tessellation
+	// patterns' templates over owned_vb_full every frame by the dicer, so no BLAS build or refit is queued.
+	const bool was_cluster = entry.dice_cluster;
+	RID cluster_blas;
+	if (p_source.dice_surface && dicer && !is_2d) {
+		cluster_blas = dicer->get_cluster_blas(p_mesh_surface, entry.owned_vb_full);
+	}
+	if (was_cluster && !cluster_blas.is_valid()) {
+		// Back to a plain BLAS.
+		if (entry.ptr) {
+			entry.ptr->blas = RID();
+		}
+		entry.blas_built_once = false;
+		needs_new_blas = true;
+	}
+	entry.dice_cluster = cluster_blas.is_valid();
+
+	if (cluster_blas.is_valid()) {
+		if (!entry.ptr) {
+			entry.ptr = memnew(RTSurfaceData);
+		}
+		if (!was_cluster) {
+			if (entry.ptr->blas.is_valid() && !rd->acceleration_structure_is_valid(entry.ptr->blas)) {
+				entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
+			}
+			_free_rid_if_valid(entry.ptr->blas); // A plain BLAS.
+			_free_rid_if_valid(entry.lss_points);
+			_free_rid_if_valid(entry.lss_segments);
+			needs_new_blas = true;
+		}
+		if (needs_new_blas) {
+			cache_misses++;
+			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows.
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
+			entry.cached_lod = lod;
+			entry.cached_omm_serial = omm_serial;
+			blas_transform_pool.release(entry.ptr->blas_transform);
+			RD::AccelerationStructureGeometry unused;
+			_fill_surface_blas_geometry(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, entry.ptr, unused, lod);
+		} else if (data_changed) {
+			cache_misses++;
+		} else {
+			cache_hits++;
+		}
+		entry.ptr->blas = cluster_blas;
+		entry.blas_built_once = true;
+	} else if (needs_new_blas) {
 		cache_misses++;
 		if (!entry.ptr) {
 			entry.ptr = memnew(RTSurfaceData);
@@ -7741,6 +7794,18 @@ static void _rt_keyed_changes(LocalVector<uint32_t> &r_changed, uint32_t p_end, 
 
 Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, const LocalVector<RID> &p_dirty_blas_list, const LocalVector<RID> &p_dirty_blas_update_list) {
 	RENDER_TIMESTAMP("Acceleration Structure Build");
+
+	// Every cluster BLAS this frame's TLAS references, after the captures and merges that wrote their positions.
+	if (clusters.is_enabled()) {
+		RENDER_TIMESTAMP("Cluster Acceleration Structures");
+		const Error cluster_err = clusters.flush();
+		ERR_FAIL_COND_V_MSG(cluster_err != OK, cluster_err, "Cluster acceleration structure build failed; skipping path tracing for this frame.");
+	}
+	// Diced surfaces' cluster BLASes (tessellation pattern templates), after the copies of their captured points.
+	if (dicer) {
+		const Error dice_err = dicer->flush_clusters();
+		ERR_FAIL_COND_V_MSG(dice_err != OK, dice_err, "Tessellation cluster build failed; skipping path tracing for this frame.");
+	}
 
 	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
 	if (persistent) {
