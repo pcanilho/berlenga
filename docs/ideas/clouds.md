@@ -1834,3 +1834,31 @@ iterations, each in-cloud sample with its light reads). Fewer rays no longer hel
 (stage 2), shorter worst-case marches, more rays in flight (a ray split into segments composited front to back, as a
 froxel integration is, or the pass on the async compute queue beside other work). Lavapipe is throughput-bound, so it
 measures stage 2 but not these; next-batch-clouds.md section F has the 4090's own split.
+
+## Sky cost: the march split into segments, and where each pixel's cost goes (7 Dec 2026; issue 435)
+
+The 4090's sky passes are bound by their longest marches (above). The engine's async compute sky now runs a sky shader
+that reads REPROJECTION_SEGMENT as K invocations a pixel (rendering/environment/sky/march_segments, default 4; ray
+segmentation in parallel volume rendering, docs/ideas/async-sky.md). The march side: each segment takes a run of whole
+long steps of the cumulus march, so its samples lie on the one-segment lattice, starts from transmittance 1 and clips
+its last step at the stretch's end. The mid and high layers, rain shafts, dust and lake snow go in the last segment from
+under or inside the cumulus, in the first from above; the air behind goes in the last. ALPHA is now the opacity in every
+pass (the engine composites by it); the full resolution pass reads 1 - HALF_RES_COLOR.a.
+
+Lavapipe, sky bench low sun cover 0.6, 480 x 270, 60 frames at a fixed 30 fps: raster against the build before 99 dB
+(unchanged); compute K=1 against raster 65 dB; K=4 against K=1 49.5 dB (48.6 dB worst tile; the light and detail gates
+that read the running transmittance see 1 at each segment's start), and three times the work: a segment behind thick
+cloud cannot stop early or drop its light reads, since it does not know the cloud in front. The CPU renderer is
+throughput bound, so this is its worst case; on the 4090 the extra work fills idle lanes and the A/B there decides
+(next-batch-clouds.md: RD_SKY_SEGMENTS=1 against 4). Next, from the parallel volume rendering literature: early ray
+termination across segments (the front segments' opacity passed back), researched before it is built.
+
+Cost per pixel (WeatherSkyMaterial cloud_debug_cost 1, sky bench --debug-cost --no-reprojection: iterations, cloud
+samples and density reads per pixel, calibrated by a ramp): mean 40 iterations, p99 131, max 217 (of 768 allowed);
+cloud samples mean 7.6, p99 41; density reads mean 119, p99 641, max 838. About 12 density reads per cloud sample go
+to its light (two detailed near reads, the coarse sun march, the grid, the sky occlusion's four), so the longest pixels
+are those with many cloud samples, each with its light; the 32-lane wave's slowest pixel averages 49 iterations and
+137 reads. Unreal's caps for comparison: 768 view samples a ray (r.VolumetricCloud.ViewRaySampleMaxCount), the count
+growing with the path to 15 km (DistanceToSampleMaxCount), a mean-transmittance stop. cloud_refine_relax 3 trims the
+p99 iterations 6% (131 to 123). The 4090 split gained grid64 (the light grid read at 64 m: the most a finer baked light
+could save) and noocc (sky occlusion off) to price those reads there.
