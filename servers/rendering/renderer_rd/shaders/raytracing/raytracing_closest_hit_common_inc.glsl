@@ -1490,7 +1490,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 	vec3 spec_origin = offset_ray_origin(p_hit_pos, spec_dir, gl_HitTEXT);
 	rayQueryEXT spec_rq;
 	// A/B: TerminateOnFirstHit stops at whichever hit traversal finds first, not the closest.
-	rayQueryInitializeEXT(spec_rq, tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, 10000.0);
+	rayQueryInitializeEXT(spec_rq, tlas, RT_INDIRECT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, 10000.0);
 	while (rayQueryProceedEXT(spec_rq)) {
 		if (RT_RQ_IS_TRIANGLE(spec_rq) &&
 				ray_query_alpha_test(
