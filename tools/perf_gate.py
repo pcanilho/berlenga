@@ -6,7 +6,8 @@
                                [--min-psnr 45]
 
 Reads the logs the benches write with --gpu-profile:
-  - every "GPU PROFILE (total X ms):" block; each pass is taken as its median over the blocks of the run,
+  - the settled "GPU PROFILE (total X ms):" blocks (the timed window of a realtime run, then leading blocks more than
+    10% off the run's final GPU total dropped: warm-up); each pass and the total are taken as their medians there,
   - the timing lines REALTIME / GRASS_REALTIME (mean_ms, median_ms, p95_ms) and RESULT (frame/gpu medians).
 Prints one table, pass by pass, and fails (exit 1) when the after run is slower than the before run by more than
 both --tol-pct percent and --tol-ms milliseconds on the GPU total, the frame median, or any single pass.
@@ -17,6 +18,7 @@ A change that is meant to look different (a new feature) passes --min-psnr 0 and
 """
 
 import argparse
+import math
 import re
 import statistics
 import sys
@@ -28,41 +30,62 @@ TIMING_PREFIXES = ("REALTIME ", "GRASS_REALTIME ", "RESULT ")
 
 
 def parse(path):
-    passes = {}
-    totals = []
+    """Per-pass medians over the settled profile blocks (see settled_blocks), the GPU total's median over the same
+    blocks, the timing lines, and how many blocks were used."""
+    blocks = []  # (total, {pass: ms}, index of the timing line seen before this block)
     timings = {}
+    rt_at = None  # (block count when the realtime line printed, frames, mean_ms)
     current = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.rstrip("\r\n")
             m = PROFILE_HEAD.match(line)
             if m:
-                if current:
-                    for k, v in current.items():
-                        passes.setdefault(k, []).append(v)
-                totals.append(float(m.group(1)))
                 current = {}
+                blocks.append((float(m.group(1)), current))
                 continue
             if current is not None:
                 m = PROFILE_LINE.match(line)
                 if m:
                     current[m.group(1).strip()] = current.get(m.group(1).strip(), 0.0) + float(m.group(2))
                     continue
-                for k, v in current.items():
-                    passes.setdefault(k, []).append(v)
                 current = None
             for p in TIMING_PREFIXES:
                 if line.startswith(p):
-                    for k, v in KV.findall(line):
+                    kv = dict(KV.findall(line))
+                    for k, v in kv.items():
                         if k.endswith("_ms") or k.endswith("_median") or k.endswith("_p95"):
                             timings[p.strip() + "." + k] = float(v)
-    if current:
-        for k, v in current.items():
+                    if "frames" in kv and "mean_ms" in kv and rt_at is None:
+                        rt_at = (len(blocks), float(kv["frames"]), float(kv["mean_ms"]))
+    used = settled_blocks(blocks, rt_at)
+    passes = {}
+    for _, cur in used:
+        for k, v in cur.items():
             passes.setdefault(k, []).append(v)
-    blocks = len(totals)
     # A pass missing from some blocks ran 0 ms there.
-    med = {k: statistics.median(v + [0.0] * (blocks - len(v))) for k, v in passes.items()}
-    return (statistics.median(totals) if totals else None), med, timings, blocks
+    med = {k: statistics.median(v + [0.0] * (len(used) - len(v))) for k, v in passes.items()}
+    return (statistics.median([t for t, _ in used]) if used else None), med, timings, len(used)
+
+
+def settled_blocks(blocks, rt_at):
+    """The profile blocks (one a second) that describe the measured frames, not the warm-up.
+
+    With a realtime timing line (frames=N mean_ms=M): only the blocks of its timed window, the last ceil(N * M / 1000)
+    before it. Then, in every case, leading blocks are dropped while the GPU total is more than 10% off the median of
+    the last third (sky reprojection filling, caches training, captures and BLAS builds still running). At least 3
+    blocks are kept when there are 3."""
+    if rt_at is not None:
+        n, frames, mean = rt_at
+        k = max(1, math.ceil(frames * mean / 1000.0))
+        blocks = blocks[max(0, n - k) : n]
+    if len(blocks) < 3:
+        return blocks
+    tail = statistics.median([t for t, _ in blocks[-max(1, len(blocks) // 3) :]])
+    i = 0
+    while i < len(blocks) - 3 and abs(blocks[i][0] - tail) > 0.1 * tail:
+        i += 1
+    return blocks[i:]
 
 
 def worse(before, after, tol_pct, tol_ms):
