@@ -21,7 +21,7 @@
 // early read off). This is how NVIDIA's SHaRC (RTXGI) and Lumen's surface cache save the material and lighting work
 // at the hits they end (docs/ideas/pt-bounce-cost.md).
 //
-// Every bounce (rendering/pathtracing/radiance_cache_every_bounce, RT_PARAM_RADIANCE_CACHE 2, off by default): SHaRC's
+// Every bounce (rendering/pathtracing/radiance_cache_every_bounce, RT_PARAM_RADIANCE_CACHE 2, on by default): SHaRC's
 // full rules (NVIDIA SHARC 1.4, docs/Integration.md). A training path records up to RT_RC_MAX_RECORDS rough vertices,
 // each learning the light of its own suffix, and past a depth of 1 to 3 bounces drawn per path (SHaRC's cache
 // resampling, 25/50/25) it ends in the cache itself, so cells learn light beyond the bounce limit for the cost of a

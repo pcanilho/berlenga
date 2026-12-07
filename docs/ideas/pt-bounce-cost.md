@@ -148,7 +148,7 @@ Cloud (lavapipe, 480x270, 4 spp, grass bench with --terrain-material, GRASS_DIAG
 - Time (trace pass, median of "PT Trace Begin"): main 876 ms, both parts off 881 ms, early read on 919 ms. Lavapipe noise is about +-7%, so this says nothing either way; the 4090 A/B (pc-jobs batch-6dec, 1j, through tools/perf_gate.py) decides.
 - Fog: the cache is off under environment fog on main, so step 1 only pays on fogged scenes once PR 439 (fog-aware cache) lands.
 
-Step 3, radiance cache at every bounce (branch claude/project-thread-12zdzf-sharc, setting off by default), lavapipe
+Step 3, radiance cache at every bounce (branch claude/project-thread-12zdzf-sharc, setting on by default since 7 Dec, Paulo), lavapipe
 480x270:
 
 - Identity: setting off, cache off, byte-identical to PR 440.

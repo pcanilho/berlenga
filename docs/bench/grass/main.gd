@@ -15,7 +15,7 @@ extends Node3D
 #   --no-rc-before-material  rendering/pathtracing/radiance_cache_before_material off: the radiance cache is read only
 #                    after the material (A/B of docs/ideas/pt-bounce-cost.md, step 1)
 #   --rc-every-bounce  rendering/pathtracing/radiance_cache_every_bounce on: SHaRC's rules, the cache read at every
-#                    bounce and trained deeper (docs/ideas/pt-bounce-cost.md, step 3)
+#                    bounce and trained deeper (default since 7 Dec; docs/ideas/pt-bounce-cost.md, step 3)
 #   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
 #   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
 #                    every frame (realtime timings are only valid with every plant moving)
