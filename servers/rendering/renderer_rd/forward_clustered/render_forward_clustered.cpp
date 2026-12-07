@@ -2558,6 +2558,11 @@ void RenderForwardClustered::_visibility_stats_print() {
 			forward_lanes > 0.0 ? resolve_lanes / forward_lanes : 0.0, resolve_lanes > 0.0 ? forward_lanes / resolve_lanes : 0.0));
 }
 
+bool RenderForwardClustered::_mm_cull_stats_enabled() {
+	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_MM_CULL_STATS") == "1";
+	return stats;
+}
+
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	RendererRD::MeshStorage::get_singleton()->process_cluster_builds(); // Clusters the workers finished (step 5).
 	_visibility_stats_print(); // the last render's measurement (a read back: benches only)
@@ -2567,7 +2572,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_render_data->reflection_probe.is_null() && p_render_data->scene_data->view_count == 1 && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
 	c.view_valid = false;
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
-	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_MM_CULL_STATS") == "1";
+	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
 		const Vector<uint8_t> counts = RD::get_singleton()->buffer_get_data(c.counter_buffer, 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		const uint32_t *kept = reinterpret_cast<const uint32_t *>(counts.ptr());
@@ -2586,6 +2591,42 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 			bands_text += (b ? "," : "") + itos(per_band[b]);
 		}
 		print_line(vformat("MM_CULL jobs=%d commands=%d instances=%d drawn=%d (%.1f%%) lod_bands=%s", c.jobs_dispatched, c.commands_dispatched, total, drawn, total ? 100.0 * double(drawn) / double(total) : 0.0, bands_text));
+		// Per view: instances and triangles the GPU kept, and the share whose material discards (alpha-tested
+		// fragments: no early depth, the fragment shader runs for every covered sample).
+		const uint32_t stat_n = MIN(c.stat_command_view.size(), c.command_counters.size());
+		HashMap<uint32_t, Vector3i> per_view; // x instances, y triangles (thousands), z alpha triangles (thousands)
+		LocalVector<uint32_t> order;
+		for (uint32_t i = 0; i < stat_n; i++) {
+			const uint32_t k = kept[c.command_counters[i]];
+			const uint32_t v = c.stat_command_view[i];
+			if (!per_view.has(v)) {
+				per_view[v] = Vector3i();
+				order.push_back(v);
+			}
+			const uint64_t tris = uint64_t(k) * c.stat_command_tris[i];
+			Vector3i &acc = per_view[v];
+			acc.x += int(k);
+			acc.y += int(tris / 1000);
+			acc.z += c.stat_command_alpha[i] ? int(tris / 1000) : 0;
+		}
+		// The heaviest draws: triangles per instance, kept instances, band, the job's first LOD and instance count.
+		LocalVector<Pair<uint64_t, uint32_t>> heavy;
+		for (uint32_t i = 0; i < stat_n; i++) {
+			heavy.push_back(Pair<uint64_t, uint32_t>(uint64_t(kept[c.command_counters[i]]) * c.stat_command_tris[i], i));
+		}
+		heavy.sort_custom<PairSort<uint64_t, uint32_t>>();
+		for (uint32_t h = 0; h < MIN(heavy.size(), 12u); h++) {
+			const uint32_t i = heavy[heavy.size() - 1 - h].second;
+			const uint32_t counter = c.command_counters[i];
+			const MultiMeshCull::Job &job = c.jobs[counter / MM_CULL_MAX_BANDS];
+			const uint32_t v = c.stat_command_view[i];
+			print_line(vformat("MM_CULL_HEAVY %s ktris=%d tris_per=%d kept=%d of %d band=%d lod_first=%d", (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : ""), heavy[heavy.size() - 1 - h].first / 1000, c.stat_command_tris[i], kept[counter], job.count, counter % MM_CULL_MAX_BANDS, job.lod_first));
+		}
+		for (uint32_t v : order) {
+			const Vector3i &acc = per_view[v];
+			const String name = (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : "");
+			print_line(vformat("MM_CULL_VIEW %s instances=%d ktris=%d alpha_ktris=%d", name, acc.x, acc.y, acc.z));
+		}
 	}
 	if (stats && c.cluster_jobs_dispatched > 0) {
 		const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(c.cluster_command_buffer, 0, (c.cluster_job_capacity + c.cluster_commands_used) * sizeof(uint32_t));
@@ -2616,6 +2657,11 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.recull_cluster_begin = c.recull_cluster_end = 0;
 	c.commands.clear();
 	c.command_counters.clear();
+	c.stat_command_view.clear();
+	c.stat_command_tris.clear();
+	c.stat_command_alpha.clear();
+	c.stat_views.clear();
+	c.stat_shadow_views = 0;
 	c.list_used = 0;
 	c.jobs_dispatched = 0;
 	c.commands_dispatched = 0;
@@ -2739,6 +2785,9 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	c.view_origin = p_transform.origin;
 	c.view_id++;
 	c.view_valid = true;
+	if (_mm_cull_stats_enabled()) {
+		c.stat_views.push_back(p_shadow ? vformat("shadow%d", c.stat_shadow_views++) : String("camera"));
+	}
 }
 
 bool RenderForwardClustered::_mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const {
@@ -2887,6 +2936,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.commands.push_back(0);
 		c.commands.push_back(b * job.count); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
+		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
+			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
+			c.stat_command_tris.push_back(c.commands[c.commands.size() - 5] / 3);
+			c.stat_command_alpha.push_back(p_surface->shader && (p_surface->shader->uses_alpha_clip || (p_surface->shader->uses_discard && !p_surface->shader->discard_only_camera_cutout)) ? 1 : 0);
+		}
 	}
 	r_list_offset = job.list_offset;
 	r_bands = bands;

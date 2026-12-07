@@ -1117,6 +1117,13 @@ protected:
 		HashMap<uint64_t, uint32_t> job_of; // (instance, view) -> job
 		LocalVector<uint32_t> commands; // 5 uints each
 		LocalVector<uint32_t> command_counters;
+		// BERLENGA_MM_CULL_STATS=1 per view: each command's view (index into stat_views x 2, + 1 for the motion list),
+		// triangles per instance, and 1 when its material discards (alpha scissor or discard).
+		LocalVector<uint32_t> stat_command_view;
+		LocalVector<uint32_t> stat_command_tris;
+		LocalVector<uint8_t> stat_command_alpha;
+		LocalVector<String> stat_views;
+		uint32_t stat_shadow_views = 0;
 		uint32_t list_used = 0;
 		uint32_t jobs_dispatched = 0;
 		uint32_t commands_dispatched = 0;
@@ -1182,6 +1189,7 @@ protected:
 		bool cluster_supported = false;
 	} mm_cull;
 
+	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
