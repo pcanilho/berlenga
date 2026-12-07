@@ -9,9 +9,11 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // The TLAS records of the tets of animated tetrahedral cages (render_raytracing.cpp, _write_cage_transforms;
 // docs/ideas/tetrahedral-cages.md). Each tet's transform is T = O * A * G * M^-1, with M^-1 the rest tet's inverse, A
 // the captured tet [c1 - c0, c2 - c0, c3 - c0 | c0], G the tet grown about its centre so rays can't slip between
-// neighbours, and O capture space to trace space. Records are written in the layout Vulkan and D3D12 share: the 3x4
-// row-major transform, custom index (24 bits) and mask, hit group offset (24 bits) and flags, the BLAS address. One
-// workgroup per job: a cage of one drawn instance.
+// neighbours, and O capture space to trace space. Records are written in the layout Vulkan and D3D12 share (16 words):
+// the 3x4 row-major transform, custom index (24 bits) and mask, hit group offset (24 bits) and flags, the BLAS address.
+// With partitioned TLASes, as Vulkan's partitioned write records (26 words, VK_NV_partitioned_acceleration_structure):
+// the transform, an unused explicit box, id, mask, hit group offset, flags, instance index (params.key_base + record),
+// partition (global) and the BLAS address. One workgroup per job: a cage of one drawn instance.
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Arena {
 	float v[]; // Captured corners, float3 per point, packed.
@@ -45,7 +47,7 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Jobs {
 };
 
 layout(set = 0, binding = 4, std430) restrict writeonly buffer Records {
-	uint words[]; // 16 per record.
+	uint words[]; // params.record_words per record.
 }
 records;
 
@@ -62,8 +64,8 @@ record_table;
 layout(push_constant, std430) uniform Params {
 	uint job_count;
 	float growth;
-	uint pad0;
-	uint pad1;
+	uint key_base; // Partitioned records: instance index of record 0.
+	uint record_words; // 16, or 26 for partitioned write records.
 }
 params;
 
@@ -94,18 +96,32 @@ void main() {
 		mat4 m_inv = rows_to_mat4(rest.rows[tet * 3u], rest.rows[tet * 3u + 1u], rest.rows[tet * 3u + 2u]);
 		mat4 t_rows = transpose(o * a * g * m_inv);
 		uint record = job.record_first + t;
-		uint w = record * 16u;
+		uint w = record * params.record_words;
 		for (uint r = 0u; r < 3u; r++) {
 			records.words[w + r * 4u] = floatBitsToUint(t_rows[r].x);
 			records.words[w + r * 4u + 1u] = floatBitsToUint(t_rows[r].y);
 			records.words[w + r * 4u + 2u] = floatBitsToUint(t_rows[r].z);
 			records.words[w + r * 4u + 3u] = floatBitsToUint(t_rows[r].w);
 		}
-		records.words[w + 12u] = (job.mask_word & 0xFF000000u) | ((job.entry_base + t) & 0x00FFFFFFu);
-		records.words[w + 13u] = job.sbt_flags_word;
 		uvec2 address = blas.addresses[tet];
-		records.words[w + 14u] = address.x;
-		records.words[w + 15u] = address.y;
+		if (params.record_words == 26u) {
+			for (uint b = 12u; b < 18u; b++) {
+				records.words[w + b] = 0u; // explicitAABB: unused (no explicit-box flag).
+			}
+			records.words[w + 18u] = (job.entry_base + t) & 0x00FFFFFFu;
+			records.words[w + 19u] = job.mask_word >> 24u;
+			records.words[w + 20u] = job.sbt_flags_word & 0x00FFFFFFu;
+			records.words[w + 21u] = (job.sbt_flags_word >> 24u) & 0xFu;
+			records.words[w + 22u] = params.key_base + record;
+			records.words[w + 23u] = 0xFFFFFFFFu; // VK_PARTITIONED_ACCELERATION_STRUCTURE_PARTITION_INDEX_GLOBAL_NV
+			records.words[w + 24u] = address.x;
+			records.words[w + 25u] = address.y;
+		} else {
+			records.words[w + 12u] = (job.mask_word & 0xFF000000u) | ((job.entry_base + t) & 0x00FFFFFFu);
+			records.words[w + 13u] = job.sbt_flags_word;
+			records.words[w + 14u] = address.x;
+			records.words[w + 15u] = address.y;
+		}
 		record_table.mm_records[record] = job.mm_record;
 	}
 }
