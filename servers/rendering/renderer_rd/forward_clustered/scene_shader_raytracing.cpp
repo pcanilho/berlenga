@@ -115,6 +115,13 @@ bool SceneShaderRaytracing::use_inline_shadow_rays() {
 	return bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET("rendering/pathtracing/use_simple_shadows"));
 }
 
+// Inline shadow rays hand custom hit groups' candidates to their shadow callables instead of tracing the ray again
+// through the pipeline (rendering/pathtracing/inline_shadow_callables, read once: the pipelines are built with them).
+bool SceneShaderRaytracing::_shadow_callables_enabled() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_callables")) && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
+	return enabled;
+}
+
 void SceneShaderRaytracing::ShaderData::set_code(const String &p_code) {
 	code = p_code;
 
@@ -420,6 +427,7 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	Vector<RD::ShaderStageSPIRVData> base_non_hit_stages;
 	RD::ShaderStageSPIRVData base_any_hit_stage;
 	bool base_any_hit_valid = false;
+	bool has_callables = false; // Every hit group gets a shadow callable (VariantCompileContext::call_template).
 
 	struct SlotInput {
 		RID existing_per_hg_shader;
@@ -430,6 +438,7 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 		String ch_src;
 		String ah_src;
 		String is_src;
+		String call_src; // Its own shadow callable: with its own any-hit, in variants that have callables.
 	};
 	LocalVector<SlotInput> slots;
 
@@ -1637,6 +1646,16 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 		inject_define(sources, "#define RT_DECALS_ENABLED\n");
 	}
 
+	// The shadow callable, for inline shadow rays' custom hit group candidates (raytracing_shadow_inline_inc.glsl):
+	// only variants that trace them inline have it; the others drop the stage.
+	const bool has_callables = (p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && _shadow_callables_enabled() &&
+			sources.size() > RD::SHADER_STAGE_CALLABLE && !sources[RD::SHADER_STAGE_CALLABLE].is_empty();
+	if (has_callables) {
+		inject_define(sources, "#define RT_INLINE_SHADOW_CALLABLES\n");
+	} else if (sources.size() > RD::SHADER_STAGE_CALLABLE) {
+		sources.write[RD::SHADER_STAGE_CALLABLE] = String();
+	}
+
 	// Procedural templates come from intersection stage; strip from base HG0 path.
 	String intersection_source_template;
 	if (sources.size() > RD::SHADER_STAGE_INTERSECTION) {
@@ -1657,6 +1676,13 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	VariantCompileContext &ctx = r_ctx;
 	ctx.ch_template = base_ch_src.insert(base_ch_src.find("\n", base_ch_ver) + 1, custom_hg_define);
 	ctx.ah_template = base_ah_src.insert(base_ah_src.find("\n", base_ah_ver) + 1, custom_hg_define);
+	ctx.has_callables = has_callables;
+	if (has_callables) {
+		const String &base_call_src = sources[RD::SHADER_STAGE_CALLABLE];
+		const int base_call_ver = base_call_src.find("#version");
+		ERR_FAIL_COND_V(base_call_ver < 0, false);
+		ctx.call_template = base_call_src.insert(base_call_src.find("\n", base_call_ver) + 1, custom_hg_define);
+	}
 	if (!intersection_source_template.is_empty()) {
 		int base_is_ver = intersection_source_template.find("#version");
 		if (base_is_ver >= 0) {
@@ -1970,7 +1996,12 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	RD::HitGroup hg0_default;
 	hg0_default.closest_hit_shader = base_hit_ps;
 	hg0_default.any_hit_shader = base_hit_ps;
-	const RD::HitGroup empty_hg;
+	RD::HitGroup empty_hg;
+	if ((p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && _shadow_callables_enabled()) {
+		// The base shader has the shadow callable (_prepare_variant_sources()): every hit record gets a callable record.
+		hg0_default.callable_shader = base_hit_ps;
+		empty_hg.callable_shader = base_hit_ps;
+	}
 
 	// HG[0]=default, HG[1]=empty until rebuild maps custom slots.
 	LocalVector<RD::HitGroup> hit_groups;
@@ -2043,6 +2074,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->base_non_hit_stages = ctx.base_non_hit_stages;
 	task->base_any_hit_stage = ctx.base_any_hit_stage;
 	task->base_any_hit_valid = ctx.base_any_hit_valid;
+	task->has_callables = ctx.has_callables;
 	{
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = 0;
@@ -2161,6 +2193,17 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
 			si.ah_src = s;
+			if (ctx.has_callables && !entry.is_procedural) {
+				// Its any-hit's code again, for inline shadow rays (scene_raytracing_raygen.glsl #[callable]).
+				String c = ctx.call_template;
+				c = c.replace("/* RT_CUSTOM_FRAGMENT_GLOBALS */", entry.fragment_globals);
+				c = c.replace("/* RT_CUSTOM_FRAGMENT_FUNCTION */", fragment_function);
+				c = c.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", uniform_members);
+				c = c.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
+				c = c.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
+				c = c.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
+				si.call_src = c;
+			}
 		}
 		if (entry.is_procedural && !ctx.is_template.is_empty()) {
 			String s = ctx.is_template;
@@ -2454,6 +2497,19 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 			sd.shader_stage = RD::SHADER_STAGE_ANY_HIT;
 			sd.spirv = ah_spirv;
 			custom_stages.push_back(sd);
+			if (!si.call_src.is_empty()) {
+				Vector<uint8_t> call_spirv = _compile_spirv_cached(RD::SHADER_STAGE_CALLABLE, si.call_src, &error, serialize);
+				if (call_spirv.is_empty()) {
+					_dump_failed_shader(si.call_src, vformat("hg%d_v%x_callable", i, p_task->rt_flags), error);
+					p_task->new_per_hg_shaders[i] = RID();
+					p_task->new_ready_mask[i] = false;
+					return;
+				}
+				RD::ShaderStageSPIRVData call_sd;
+				call_sd.shader_stage = RD::SHADER_STAGE_CALLABLE;
+				call_sd.spirv = call_spirv;
+				custom_stages.push_back(call_sd);
+			}
 		} else if (p_task->base_any_hit_valid) {
 			custom_stages.push_back(p_task->base_any_hit_stage);
 		}
@@ -2536,9 +2592,16 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	RD::HitGroup hg0_default;
 	hg0_default.closest_hit_shader = base_hit_ps;
 	hg0_default.any_hit_shader = base_hit_ps;
+	if (p_task->has_callables) {
+		hg0_default.callable_shader = base_hit_ps;
+	}
 
-	// No-op HG: failed / pending slots + trailing SBT sentinel (never default material).
-	const RD::HitGroup empty_hg;
+	// No-op HG: failed / pending slots + trailing SBT sentinel (never default material). Its shadow callable is the
+	// base one, so every callable record is valid.
+	RD::HitGroup empty_hg;
+	if (p_task->has_callables) {
+		empty_hg.callable_shader = base_hit_ps;
+	}
 
 	// Layout: [0] default [1..n-1] custom or empty [n] sentinel.
 	LocalVector<RD::HitGroup> hit_groups;
@@ -2555,6 +2618,11 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		hg.any_hit_shader = p_task->slots[i].has_custom_any_hit ? custom_ps : base_hit_ps;
 		if (p_task->slots[i].is_procedural) {
 			hg.intersection_shader = custom_ps;
+		}
+		if (p_task->has_callables) {
+			// The any-hit's code as a callable: its own beside its own any-hit, else the base one, as hg.any_hit_shader.
+			const bool own_callable = p_task->slots[i].has_custom_any_hit && !p_task->slots[i].is_procedural;
+			hg.callable_shader = own_callable ? custom_ps : base_hit_ps;
 		}
 		hit_groups[i] = hg;
 	}

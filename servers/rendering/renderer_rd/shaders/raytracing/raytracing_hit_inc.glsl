@@ -100,7 +100,7 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 	}
 }
 
-#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION) || defined(RT_STAGE_CALLABLE)
 #ifndef RT_HIT_PRIMITIVE_ID
 #define RT_HIT_PRIMITIVE_ID gl_PrimitiveID
 #endif
@@ -117,6 +117,10 @@ void get_triangle_indices(in GeometryData geom, out uint i0, out uint i1, out ui
 // Raster FRONT_FACING of a triangle hit: the winding of the triangle vertex() output, as seen from the ray origin.
 bool rt_triangle_front_facing(in GeometryData geom) {
 	return (gl_HitKindEXT == gl_HitKindFrontFacingTriangleEXT) != ((geom.flags & FLAG_FACING_INVERTED) != 0u);
+}
+#elif defined(RT_STAGE_CALLABLE)
+bool rt_triangle_front_facing(in GeometryData geom) {
+	return rt_call_front_facing != ((geom.flags & FLAG_FACING_INVERTED) != 0u);
 }
 #endif
 
