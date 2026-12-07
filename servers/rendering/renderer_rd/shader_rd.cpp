@@ -181,7 +181,7 @@ void ShaderRD::setup(const char *p_vertex_code, const char *p_fragment_code, con
 	base_sha256 = tohash.as_string().sha256_text();
 }
 
-void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit_code, const char *p_closest_hit_code, const char *p_miss_code, const char *p_intersection_code, const char *p_name) {
+void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit_code, const char *p_closest_hit_code, const char *p_miss_code, const char *p_intersection_code, const char *p_name, const char *p_callable_code) {
 	name = p_name;
 
 	pipeline_type = RD::PIPELINE_TYPE_RAYTRACING;
@@ -200,6 +200,9 @@ void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit
 	if (p_intersection_code) {
 		_add_stage(p_intersection_code, STAGE_TYPE_INTERSECTION);
 	}
+	if (p_callable_code) {
+		_add_stage(p_callable_code, STAGE_TYPE_CALLABLE);
+	}
 
 	StringBuilder tohash;
 	tohash.append("[GodotVersionNumber]");
@@ -216,6 +219,11 @@ void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit
 	tohash.append(p_miss_code ? p_miss_code : "");
 	tohash.append("[Intersection]");
 	tohash.append(p_intersection_code ? p_intersection_code : "");
+	if (p_callable_code) {
+		// Only shaders that have one: the others' cache keys stay as they were.
+		tohash.append("[Callable]");
+		tohash.append(p_callable_code);
+	}
 	tohash.append("[DebugInfo]");
 	tohash.append(Engine::get_singleton()->is_generate_spirv_debug_info_enabled() ? "1" : "0");
 
@@ -384,6 +392,13 @@ Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, Compil
 			StringBuilder builder;
 			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_INTERSECTION]);
 			stage_sources.write[RD::SHADER_STAGE_INTERSECTION] = builder.as_string();
+		}
+
+		if (!stage_templates[STAGE_TYPE_CALLABLE].chunks.is_empty()) {
+			// Callable stage.
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_CALLABLE]);
+			stage_sources.write[RD::SHADER_STAGE_CALLABLE] = builder.as_string();
 		}
 	} else {
 		{
@@ -593,6 +608,18 @@ RenderingServerTypes::ShaderNativeSourceCode ShaderRD::version_get_native_source
 
 			RenderingServerTypes::ShaderNativeSourceCode::Version::Stage stage;
 			stage.name = "intersection";
+			stage.code = builder.as_string();
+
+			source_code.versions.write[i].stages.push_back(stage);
+		}
+		if (pipeline_type == RD::PIPELINE_TYPE_RAYTRACING && !stage_templates[STAGE_TYPE_CALLABLE].chunks.is_empty()) {
+			// Callable stage.
+
+			StringBuilder builder;
+			_build_variant_code(builder, i, version, stage_templates[STAGE_TYPE_CALLABLE]);
+
+			RenderingServerTypes::ShaderNativeSourceCode::Version::Stage stage;
+			stage.name = "callable";
 			stage.code = builder.as_string();
 
 			source_code.versions.write[i].stages.push_back(stage);

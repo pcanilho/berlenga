@@ -226,7 +226,7 @@ MaterialUV material_uv_channel_from_world(MaterialUVChannel ch, vec2 mesh_uv,
 	vec3 object_normal = vec3(0.0);
 
 	if (ch.triplanar && ch.object_space) {
-		mat4 world_to_model = mat4(gl_WorldToObjectEXT);
+		mat4 world_to_model = mat4(RT_WORLD_TO_OBJECT);
 		object_pos = (world_to_model * vec4(world_pos, 1.0)).xyz;
 		object_normal = normalize(mat3(world_to_model) * world_normal);
 	}
@@ -296,7 +296,7 @@ void material_uv_triplanar_tangents(MaterialUV muv, out vec3 tangent, out vec3 b
 	if (muv.object_space) {
 		// Match compute_hit_data: normalized columns keep uniformly scaled
 		// instances from skewing the frame.
-		mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
+		mat3 model_rotation = mat3(RT_OBJECT_TO_WORLD);
 		mat3 object_to_world = mat3(
 				normalize(model_rotation[0]),
 				normalize(model_rotation[1]),
