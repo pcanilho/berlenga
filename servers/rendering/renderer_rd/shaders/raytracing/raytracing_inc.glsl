@@ -394,6 +394,10 @@ bool is_sample_zero(uint packed) {
 }
 
 // Shadow ray flag (bit 25) - indicates this ray is a shadow/occlusion test
+// Shadow ray input (with SHADOW_RAY_FLAG only; on peel rays the bit is PEEL_FIRST_LAYER_FLAG): the sky's visibility
+// ray (raytracing_sky_nee_inc.glsl), which stops where a bounce ray would: glass, water, back-lit leaves and blended
+// surfaces block it (a bounce ray finds the sky past them from its own vertex there), only cut-out holes let it through.
+const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
 uint set_shadow_ray(uint packed) {
 	return packed | SHADOW_RAY_FLAG;
