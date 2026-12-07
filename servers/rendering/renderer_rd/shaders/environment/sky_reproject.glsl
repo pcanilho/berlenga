@@ -24,9 +24,15 @@ layout(set = 0, binding = 2, rgba16f) uniform restrict writeonly image2D dest;
 layout(set = 0, binding = 3, std140) uniform Layer {
 	vec4 offset; // xyz: the camera's move less the layer's drift since last frame, in this frame's view space (m); w: on
 	vec4 up; // xyz: the world's up in this frame's view space; w: the layer's height over the camera (m)
-	vec4 misc; // x: the farthest distance taken (m), y: the block (4 or 8), z: 16x16 settled (tiles not drawn hold alpha -1)
+	vec4 misc; // x: the farthest distance taken (m), y: the block (4 or 8), z: 16x16 settled (tiles not drawn hold alpha -1), w: depths on
 }
 layer;
+
+// Each pixel's distance to what it shows (the sky shader's REPROJECTION_DEPTH, m; 0 unknown or clear sky), with 8x8
+// and 16x16: this frame's drawn pixels, last frame's resolve, and this frame's resolve.
+layout(set = 0, binding = 4) uniform sampler2D new_depth;
+layout(set = 0, binding = 5) uniform sampler2D depth_history;
+layout(set = 0, binding = 6, r32f) uniform restrict writeonly image2D depth_dest;
 
 layout(push_constant, std430) uniform Params {
 	vec4 to_prev_view[3]; // this frame's view space to last frame's (columns)
@@ -70,35 +76,65 @@ vec4 sample_history(vec2 uv) {
 	return max(c, vec4(0.0)); // the filter's negative lobes can ring below zero
 }
 
-// Last frame's colour for this pixel, if last frame saw it.
-bool reproject(ivec2 px, out vec4 r_color) {
-	r_color = vec4(0.0);
-	if (params.history_valid == 0u) {
-		return false;
-	}
-	vec2 ndc = (vec2(px) + 0.5) / vec2(params.size) * 2.0 - 1.0;
-	vec3 view = vec3((ndc.x + params.projection.x) / params.projection.y, (ndc.y + params.projection.z) / params.projection.w, -1.0);
-	if (layer.offset.w > 0.5) {
-		// The point where the direction meets the layer (a plane at its height; past misc.x, as at infinity), seen
-		// from last frame's camera before the layer drifted: the clouds' parallax and their drift both followed, so a
-		// pixel waiting for its next sample keeps up with them.
-		vec3 v = normalize(view);
-		float h = dot(v, layer.up.xyz);
-		float d = layer.misc.x;
-		if (layer.up.w * h > 1e-4) {
-			d = min(layer.up.w / h, layer.misc.x);
-		}
-		view = v * d + layer.offset.xyz;
-	}
+// Where a view direction at distance d (m; 0 at infinity) lay in last frame's screen, drifted with the layer.
+bool prev_screen(vec3 p_view, float p_d, out vec2 r_uv) {
+	vec3 view = p_d > 0.0 ? normalize(p_view) * p_d + layer.offset.xyz : p_view;
 	vec3 prev_view = mat3(params.to_prev_view[0].xyz, params.to_prev_view[1].xyz, params.to_prev_view[2].xyz) * view;
+	r_uv = vec2(0.0);
 	if (prev_view.z >= -1e-5) {
 		return false;
 	}
 	vec2 prev_ndc = vec2(prev_view.x / -prev_view.z * params.prev_projection.y - params.prev_projection.x,
 			prev_view.y / -prev_view.z * params.prev_projection.w - params.prev_projection.z);
-	vec2 prev_uv = prev_ndc * 0.5 + 0.5;
-	if (any(lessThan(prev_uv, vec2(0.0))) || any(greaterThan(prev_uv, vec2(1.0)))) {
+	r_uv = prev_ndc * 0.5 + 0.5;
+	return all(greaterThanEqual(r_uv, vec2(0.0))) && all(lessThanEqual(r_uv, vec2(1.0)));
+}
+
+// Last frame's colour for this pixel, if last frame saw it; and its distance, carried with it.
+bool reproject(ivec2 px, out vec4 r_color, out float r_depth) {
+	r_color = vec4(0.0);
+	r_depth = 0.0;
+	if (params.history_valid == 0u) {
 		return false;
+	}
+	vec2 ndc = (vec2(px) + 0.5) / vec2(params.size) * 2.0 - 1.0;
+	vec3 view = vec3((ndc.x + params.projection.x) / params.projection.y, (ndc.y + params.projection.z) / params.projection.w, -1.0);
+	float d = 0.0;
+	if (layer.offset.w > 0.5 && layer.misc.w < 0.5) {
+		// The point where the direction meets the layer (a plane at its height; past misc.x, as at infinity), seen
+		// from last frame's camera before the layer drifted: the clouds' parallax and their drift both followed, so a
+		// pixel waiting for its next sample keeps up with them.
+		vec3 v = normalize(view);
+		float h = dot(v, layer.up.xyz);
+		d = layer.misc.x;
+		if (layer.up.w * h > 1e-4) {
+			d = min(layer.up.w / h, layer.misc.x);
+		}
+	}
+	vec2 prev_uv;
+	bool on = prev_screen(view, d, prev_uv);
+	if (layer.misc.w > 0.5 && on) {
+		// The pixel's own distance, read from last frame's depths where its direction landed, then once more where that
+		// distance lands (a fixed-point step; a cloud's depth changes slowly across it). Clear sky (no depth) stays at
+		// infinity: it neither drifts nor shows parallax. Through the plane it slid with the wind, and tiles drawn at
+		// different moments then showed as a checker in the clear sky.
+		for (int i = 0; i < 2; i++) {
+			float dh = texelFetch(depth_history, clamp(ivec2(prev_uv * vec2(params.size)), ivec2(0), params.size - 1), 0).r;
+			if (dh <= 0.0) {
+				break;
+			}
+			d = dh;
+			on = prev_screen(view, d, prev_uv);
+			if (!on) {
+				break;
+			}
+		}
+	}
+	if (!on) {
+		return false;
+	}
+	if (layer.misc.w > 0.5) {
+		r_depth = texelFetch(depth_history, clamp(ivec2(prev_uv * vec2(params.size)), ivec2(0), params.size - 1), 0).r;
 	}
 	r_color = sample_history(prev_uv);
 	r_color.rgb *= params.history_scale; // alpha is the clouds' transmittance, not light
@@ -152,6 +188,14 @@ vec4 clamp_history(ivec2 px, vec4 p_prev) {
 					h = max(h, v);
 				}
 			}
+			if (layer.misc.w > 0.5) {
+				// 8x8 and 16x16 (pixels reprojected at their own depth): the box widened by half its range. Built from single
+				// noisy samples 8 pixels apart, the bare box pulled converged history toward their extremes every frame
+				// (frozen clouds: 40.7 dB off 4x4, 42.3 dB widened); the reprojection, not the clamp, now follows the motion.
+				vec4 e = 0.5 * (h - l);
+				l -= e;
+				h += e;
+			}
 			float w = (cx == 0 ? 1.0 - f.x : f.x) * (cy == 0 ? 1.0 - f.y : f.y);
 			lo += l * w;
 			hi += h * w;
@@ -178,7 +222,9 @@ void main() {
 	ivec2 q = px / block;
 	ivec2 o = px % block;
 	vec4 prev;
-	bool seen = reproject(px, prev);
+	float prev_depth;
+	bool seen = reproject(px, prev, prev_depth);
+	bool depths = layer.misc.w > 0.5;
 	if (seen) {
 		prev = clamp_history(px, prev);
 	}
@@ -195,11 +241,25 @@ void main() {
 		vec4 fresh = texelFetch(new_samples, q, 0);
 		float w = 1.0 / float(min(max(params.drawn, 1u), 12u));
 		imageStore(dest, px, seen ? mix(prev, fresh, w) : fresh);
+		if (depths) {
+			// A drawn pixel's distance: its own, settling as its colour does; where this sample met no cloud (an edge's
+			// jitter), the distance it had.
+			float fd = texelFetch(new_depth, q, 0).r;
+			imageStore(depth_dest, px, vec4(fd > 0.0 ? (seen && prev_depth > 0.0 ? mix(prev_depth, fd, w) : fd) : (seen ? prev_depth : 0.0)));
+		}
 		return;
 	}
 	if (seen) {
 		imageStore(dest, px, prev);
+		if (depths) {
+			imageStore(depth_dest, px, vec4(prev_depth));
+		}
 		return;
+	}
+	if (depths) {
+		// Not seen: the nearest drawn pixel's distance.
+		vec2 g = (vec2(px) - vec2(params.offset)) / layer.misc.y;
+		imageStore(depth_dest, px, vec4(texelFetch(new_depth, clamp(ivec2(round(g)), ivec2(0), params.low_size - 1), 0).r));
 	}
 
 	// Not seen last frame: this frame's samples, bilinear between the blocks' drawn pixels.

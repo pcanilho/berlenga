@@ -212,6 +212,7 @@ void main() {
 
 	vec3 color = vec3(0.0, 0.0, 0.0);
 	float alpha = 1.0; // Only available to subpasses
+	float reprojection_depth = 0.0; // the reprojection's per-pixel depth: unused here
 	vec4 half_res_color = vec4(1.0);
 	vec4 quarter_res_color = vec4(1.0);
 	vec4 custom_fog = vec4(0.0);

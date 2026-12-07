@@ -1629,6 +1629,7 @@ uniform float cloud_turret_strength = 0.9;
 // The cumulus cells' size (m): each holds at most one cloud (State::cell_size).
 uniform float cloud_cell_size = 1200.0;
 uniform bool cloud_cell_prune = true; // wc_cells' neighbour test (an A/B switch for profiling; exact either way)
+uniform bool cloud_cell_bound = true; // wc_cells' bound before a cloud's bumps (an A/B switch for profiling; exact either way)
 // The cells' reach (WeatherMap3D bakes it each frame): per texel of the cell lattice (q, cell units, 8 texels a cell),
 // bit (j + 1) * 3 + (i + 1) set where neighbour (i, j) of the texel's cell can hold a cloud reaching into the texel,
 // now or a few frames on (the largest outline the cell's draw can have). wc_cells walks only those: the same clouds,
@@ -2513,7 +2514,22 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 			float rr = hh < 0.45 ? 1.0 : sqrt(max(1.0 - k * k, 0.0));
 			rr *= mix(0.85, 1.0, smoothstep(0.0, 0.12, hh));
 			float env = (rr - u * p_warp) / 0.6;
-			for (int b = 0; b < 3; b++) {
+			// Born thin, then dissolving: the outline shrinks into the noise from the edges in.
+			float decay = smoothstep(0.75, 1.0, age);
+			float born = smoothstep(0.0, 0.08, age);
+			float base_soft = smoothstep(0.0, 0.07, hh);
+			// The bumps below only raise env, each at most to 1 / 0.6 (its middle): a cloud that cannot beat the best so
+			// far even with them, or that is already past the clamp at 1 without them, skips them (cloud_cell_bound;
+			// exact, the same env either way).
+			bool bumps = true;
+			if (cloud_cell_bound) {
+				float env_max = clamp((max(env, 1.0 / 0.6) * born - 1.2 * decay) * keep, 0.0, 1.0) * base_soft;
+				if (env_max <= best) {
+					continue;
+				}
+				bumps = (env * born - 1.2 * decay) * keep < 1.0;
+			}
+			for (int b = 0; bumps && b < 3; b++) {
 				float a = TAU * wc_hash2(sx + 31 * b, sz + 577);
 				float off = 0.3 * wc_hash2(sx - 97 * b, sz + 1499);
 				vec2 cb = centre + vec2(cos(a), sin(a)) * (off * r);
@@ -2525,9 +2541,7 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 				float d = sqrt(dot(dq, dq) + dy * dy);
 				env = max(env, (1.0 - d * p_warp) / 0.6);
 			}
-			// Born thin, then dissolving: the outline shrinks into the noise from the edges in.
-			float decay = smoothstep(0.75, 1.0, age);
-			env = clamp((env * smoothstep(0.0, 0.08, age) - 1.2 * decay) * keep, 0.0, 1.0) * smoothstep(0.0, 0.07, hh); // the sagged base's softness; keep: cells_at()
+			env = clamp((env * born - 1.2 * decay) * keep, 0.0, 1.0) * base_soft; // the sagged base's softness; keep: cells_at()
 			if (env > best) {
 				r_decay = decay;
 				best = env;

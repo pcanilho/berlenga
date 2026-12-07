@@ -147,6 +147,11 @@ layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 #GLOBALS
 
 layout(location = 0) out vec4 frag_color;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+// The distance to what the pixel shows (REPROJECTION_DEPTH; 0 where unknown or clear), for the reprojection's
+// resolve (sky_reproject.glsl). Only the 8x8 and 16x16 reprojection binds a target for it.
+layout(location = 1) out float frag_reprojection_depth;
+#endif
 
 #ifdef USE_DEBANDING
 // https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare
@@ -264,6 +269,7 @@ void main() {
 
 	vec3 color = vec3(0.0, 0.0, 0.0);
 	float alpha = 1.0; // Only available to subpasses
+	float reprojection_depth = 0.0;
 	vec4 half_res_color = vec4(1.0);
 	vec4 quarter_res_color = vec4(1.0);
 	vec4 custom_fog = vec4(0.0);
@@ -310,6 +316,9 @@ void main() {
 
 	frag_color.rgb = color;
 	frag_color.a = alpha;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+	frag_reprojection_depth = reprojection_depth;
+#endif
 
 	// Apply environment 'brightness' setting separately before fog to ensure consistent luminance.
 	frag_color.rgb = frag_color.rgb * params.brightness_multiplier;
