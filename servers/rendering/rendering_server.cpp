@@ -3911,6 +3911,18 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/threaded_cull_minimum_instances", PROPERTY_HINT_RANGE, "32,65536,1"), 1000);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
+	GLOBAL_DEF("rendering/gpu_driven/cluster_culling", true);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/gpu_driven/cluster_culling_min_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 4096);
+	GLOBAL_DEF("rendering/gpu_driven/color_pass_occlusion", true);
+	GLOBAL_DEF("rendering/gpu_driven/cluster_lod", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
+	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling", true);
+	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
+	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
+	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_lod", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_visibility_range", true);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);

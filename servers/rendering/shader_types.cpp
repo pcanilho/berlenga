@@ -129,6 +129,33 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["CUSTOM2"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["CUSTOM3"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].can_discard = false;
+
+	// Instance state (docs/ideas/gpu-driven-plants.md): what the shader's instance_state() wrote for this MultiMesh record
+	// this frame (or, in the previous-frame call, for the previous frame). VALID is false where nothing wrote it: work
+	// the values out in vertex() instead.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_0"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_1"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_2"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_3"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_VALID"] = constt(ShaderLanguage::TYPE_BOOL);
+
+	// instance_state(): run in compute once per MultiMesh record per frame, before any pass draws it. Writes STATE_0 to
+	// STATE_3, which vertex() reads as INSTANCE_STATE_0 to INSTANCE_STATE_3. Per-plant work (a wind sample at the
+	// root, maps under the plant) done here instead of once per vertex per pass.
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["INDEX"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["INSTANCE_COLOR"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["MAIN_CAM_INV_VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_0"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_1"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_2"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_3"] = ShaderLanguage::TYPE_VEC4;
+	// CULL: true leaves the record out of this frame's culled raster draws (it would draw nothing: a blade thinned to
+	// zero size). The path tracer is not affected.
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["CULL"] = ShaderLanguage::TYPE_BOOL;
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].main_function = true;
+
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].main_function = true;
 
 	//builtins
