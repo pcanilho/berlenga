@@ -1878,3 +1878,12 @@ calls it with t = 1 before the loop (a hidden segment marches nothing), after ea
 long step, and its light detail, lighting LOD, sky occlusion, step relax and stop gates read the segment's transmittance
 times the front's. Lavapipe, same shot: compute K=1 unchanged (99 dB); K=4 shared 50.1 dB against K=1 and +96% half
 pass time, against +180% unshared (49.5 dB). The 4090 A/B (section F: K=4 shared, K=4 unshared, K=1, raster) decides.
+
+A fixed-resolution sparse sky, proposed by the optimisation survey (7 Dec 2026): a march at a resolution independent of the
+upscaler's scale, reused over 8 to 16 frames, and the radiance map a small cubemap a face a frame (Horizon Zero Dawn about
+2 ms; Assassin's Creed Shadows cited, but no published sky or cloud cost or method was found: the GDC 2025 talk's content
+is not online). Already in place: the 8x8 block marches one pixel in 64 a frame and reuses each over 64 frames at its own
+cloud depth (16x16 settled, one in 256, an option), and the radiance map's band is time-sliced over 16 frames and filtered
+once a cycle. The 4090 logs say pixel count is not the cost: a quarter of the rays (settled) cost the same as 8x8, and the
+radiance band at four times the pixels 1.5 times. Fewer rays at a fixed lower resolution would not shorten the frame;
+shorter worst-case rays (segments, above) and cheaper samples would. Section F measures both.
