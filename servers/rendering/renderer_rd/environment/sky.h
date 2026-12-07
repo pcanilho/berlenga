@@ -110,10 +110,11 @@ private:
 		SKY_VERSION_MAX
 	};
 
-	// The sky's compute variants (single view only; the radiance map passes stay raster for now).
+	// The sky's compute variants (single view; of the radiance map passes, the time-sliced half resolution band).
 	enum SkyComputeVersion {
 		SKY_COMPUTE_VERSION_HALF_RES,
 		SKY_COMPUTE_VERSION_QUARTER_RES,
+		SKY_COMPUTE_VERSION_OCTMAP_HALF_RES, // A time-sliced band of the radiance map's half resolution pass.
 		SKY_COMPUTE_VERSION_MAX
 	};
 	static constexpr uint32_t SKY_COMPUTE_SET_OUTPUT = 4; // The compute variants' storage images (after SKY_SET_FOG).
@@ -323,6 +324,7 @@ public:
 		SkyComputeShaderRD shader;
 		bool supported = false; // The device and the sky's format allow the compute variants.
 		bool main_queue = false; // RD_SKY_ASYNC=compute: the compute variants on the main queue (to prove the images).
+		int segments = 1; // Invocations per pixel for shaders using REPROJECTION_SEGMENT (march_segments, RD_SKY_SEGMENTS).
 	} sky_compute;
 
 	// How the lower resolution passes run this frame: raster draws, the compute variant on the main queue, or the
@@ -333,7 +335,9 @@ public:
 		SKY_RES_COMPUTE_ASYNC,
 	};
 	SkyResMode _res_mode(const SkyShaderData *p_shader_data) const;
-	void _compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier);
+	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;
+	// p_band: for the radiance map's band, the rows drawn of the p_size map (the whole target otherwise).
+	void _compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, const Rect2i &p_band = Rect2i(), float p_border_size = 0.0f);
 
 	struct Sky {
 		static inline const int REAL_TIME_SIZE = 256;
@@ -374,6 +378,7 @@ public:
 		Size2i octmap_half_size;
 		int octmap_slice = 0;
 		bool octmap_half_filled = false;
+		bool octmap_half_storage = false; // Made for the compute variant's band (storage) rather than as a draw target.
 		float octmap_full_multiplier = 0.0f; // the luminance x brightness multiplier at the last whole redraw
 		Vector3 octmap_full_position;
 		Vector3 octmap_full_sun;

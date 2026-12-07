@@ -144,6 +144,15 @@ layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 #define AT_QUARTER_RES_PASS false
 #endif
 
+// REPROJECTION_SEGMENT and REPROJECTION_SEGMENTS: a compute pass may march each ray with several invocations, each
+// over its own stretch, composited front to back (sky.cpp, SKY_SEGMENTED). Raster passes march the whole ray.
+#ifndef SKY_SEGMENT_COUNT
+#define SKY_SEGMENT_COUNT 1
+#endif
+#ifndef SKY_COMPUTE
+#define sky_segment_index 0u
+#endif
+
 #GLOBALS
 
 layout(location = 0) out vec4 frag_color;
@@ -215,6 +224,57 @@ float atan2_approx(float y, float x) {
 	r = y < 0.0 ? -r : r;
 
 	return r;
+}
+
+// What follows the sky() code: brightness, fog, the luminance multiplier. A function so the compute variant's
+// segmented march (sky.cpp, SKY_SEGMENTED) runs it once on the segments' composite.
+void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_normal, vec2 uv, vec4 custom_fog) {
+	frag_color.rgb = color;
+	frag_color.a = alpha;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+	frag_reprojection_depth = reprojection_depth;
+#endif
+
+	// Apply environment 'brightness' setting separately before fog to ensure consistent luminance.
+	frag_color.rgb = frag_color.rgb * params.brightness_multiplier;
+
+#if !defined(DISABLE_FOG) && !defined(USE_CUBEMAP_PASS)
+
+	// Draw "fixed" fog before volumetric fog to ensure volumetric fog can appear in front of the sky.
+	if (sky_scene_data.fog_enabled) {
+		vec4 fog = fog_process(cube_normal, frag_color.rgb);
+		frag_color.rgb = mix(frag_color.rgb, fog.rgb, fog.a * sky_scene_data.fog_sky_affect);
+	}
+
+	if (sky_scene_data.volumetric_fog_enabled) {
+		vec4 fog = volumetric_fog_process(uv);
+		if (sky_scene_data.fog_use_legacy_blending) {
+			frag_color.rgb = mix(frag_color.rgb, fog.rgb, (1.0 - fog.a) * sky_scene_data.volumetric_fog_sky_affect);
+		} else {
+			fog.rgb = frag_color.rgb * fog.a + fog.rgb;
+			frag_color.rgb = mix(frag_color.rgb, fog.rgb, sky_scene_data.volumetric_fog_sky_affect);
+		}
+	}
+
+	if (custom_fog.a > 0.0) {
+		frag_color.rgb = mix(frag_color.rgb, custom_fog.rgb, custom_fog.a);
+	}
+
+#endif // DISABLE_FOG
+
+	// For mobile renderer we're multiplying by 0.5 as we're using a UNORM buffer.
+	// For both mobile and clustered, we also bake in the exposure value for the environment and camera.
+	frag_color.rgb = frag_color.rgb * params.luminance_multiplier;
+
+	// Blending is disabled for Sky, so alpha doesn't blend.
+	// Alpha is used for subsurface scattering so make sure it doesn't get applied to Sky.
+	if (!AT_CUBEMAP_PASS && !AT_HALF_RES_PASS && !AT_QUARTER_RES_PASS) {
+		frag_color.a = 0.0;
+	}
+
+#ifdef USE_DEBANDING
+	frag_color.rgb += interleaved_gradient_noise(gl_FragCoord.xy) * params.luminance_multiplier;
+#endif
 }
 
 void main() {
@@ -314,50 +374,10 @@ void main() {
 #CODE : SKY
 	}
 
-	frag_color.rgb = color;
-	frag_color.a = alpha;
-#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
-	frag_reprojection_depth = reprojection_depth;
-#endif
-
-	// Apply environment 'brightness' setting separately before fog to ensure consistent luminance.
-	frag_color.rgb = frag_color.rgb * params.brightness_multiplier;
-
-#if !defined(DISABLE_FOG) && !defined(USE_CUBEMAP_PASS)
-
-	// Draw "fixed" fog before volumetric fog to ensure volumetric fog can appear in front of the sky.
-	if (sky_scene_data.fog_enabled) {
-		vec4 fog = fog_process(cube_normal, frag_color.rgb);
-		frag_color.rgb = mix(frag_color.rgb, fog.rgb, fog.a * sky_scene_data.fog_sky_affect);
-	}
-
-	if (sky_scene_data.volumetric_fog_enabled) {
-		vec4 fog = volumetric_fog_process(uv);
-		if (sky_scene_data.fog_use_legacy_blending) {
-			frag_color.rgb = mix(frag_color.rgb, fog.rgb, (1.0 - fog.a) * sky_scene_data.volumetric_fog_sky_affect);
-		} else {
-			fog.rgb = frag_color.rgb * fog.a + fog.rgb;
-			frag_color.rgb = mix(frag_color.rgb, fog.rgb, sky_scene_data.volumetric_fog_sky_affect);
-		}
-	}
-
-	if (custom_fog.a > 0.0) {
-		frag_color.rgb = mix(frag_color.rgb, custom_fog.rgb, custom_fog.a);
-	}
-
-#endif // DISABLE_FOG
-
-	// For mobile renderer we're multiplying by 0.5 as we're using a UNORM buffer.
-	// For both mobile and clustered, we also bake in the exposure value for the environment and camera.
-	frag_color.rgb = frag_color.rgb * params.luminance_multiplier;
-
-	// Blending is disabled for Sky, so alpha doesn't blend.
-	// Alpha is used for subsurface scattering so make sure it doesn't get applied to Sky.
-	if (!AT_CUBEMAP_PASS && !AT_HALF_RES_PASS && !AT_QUARTER_RES_PASS) {
-		frag_color.a = 0.0;
-	}
-
-#ifdef USE_DEBANDING
-	frag_color.rgb += interleaved_gradient_noise(gl_FragCoord.xy) * params.luminance_multiplier;
+#ifdef SKY_SEGMENTED
+	// One segment of a segmented march: the compute main() composites the segments, then calls sky_finish().
+	sky_segment_out(color, alpha, reprojection_depth, cube_normal, uv, custom_fog);
+#else
+	sky_finish(color, alpha, reprojection_depth, cube_normal, uv, custom_fog);
 #endif
 }

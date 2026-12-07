@@ -6,6 +6,8 @@ extends Node3D
 #   --res=WxH       window size (default 960x540)
 # Compare RD_SKY_ASYNC=0 (raster), RD_SKY_ASYNC=compute (compute on the main queue) and RD_SKY_ASYNC=1 with
 # RD_ASYNC_COMPUTE=force (async queue; on one-queue devices the split submissions run without overlap).
+# --segments: the cloud slab sky (sky_segments.gdshader), which marches by REPROJECTION_SEGMENT; compare
+# RD_SKY_SEGMENTS=1 against the default (4) and against RD_SKY_ASYNC=0.
 # --time-frames=N: also print the mean frame time of N frames (GPU time from the viewport, profiling off).
 
 var kv := {}
@@ -31,7 +33,7 @@ func _ready() -> void:
 	await noise.changed
 
 	var mat := ShaderMaterial.new()
-	mat.shader = load("res://sky_test.gdshader")
+	mat.shader = load("res://sky_segments.gdshader" if kv.has("segments") else "res://sky_test.gdshader")
 	mat.set_shader_parameter("noise_tex", noise)
 	var sky := Sky.new()
 	sky.sky_material = mat

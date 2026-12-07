@@ -83,8 +83,40 @@ newer engine release note moves sky work to async compute in another way.
   pass its own level, which keeps the join right after the fork). PC job in
   /mnt/project-files/fork/pc-jobs/next-batch-async-sky.md.
 
+## The radiance map's half band
+
+With realtime time slicing the octahedral radiance map draws its half resolution pass in bands of rows, one band a
+frame, and composes the map only when the last band lands. The band (SKY_COMPUTE_VERSION_OCTMAP_HALF_RES: USE_CUBEMAP_PASS +
+USE_HALF_RES_PASS) runs as compute in the same async scope as the screen passes, so it overlaps the pre-pass, shadows
+and opaque pass and joins at the sky draw. On the frames between composes nothing reads it, so a scope of its own
+that joins at the end of the frame would overlap more (later). params.projection carries the map's size and the band's rows; the dispatch starts on an even
+row so the 2 x 2 quads, and so the derivatives, match the raster pass's.
+
+## Segmented march (REPROJECTION_SEGMENT, REPROJECTION_SEGMENTS)
+
+The 4090 sky passes are latency bound: a quarter of the rays costs as much as all of them, because each thread's march
+is long and serial. Splitting each ray into K stretches marched by K threads, then compositing them, is the ray
+segmentation used in parallel direct volume rendering (front-to-back "over" is associative, Porter and Duff 1984; ray
+segmentation in DVR: US patent 10304235; per-segment compositing in distributed volume rendering, Wang et al., LDAV
+2014). Contract with the clouds thread:
+
+- A sky shader that reads `REPROJECTION_SEGMENT` gets `rendering/environment/sky/march_segments` (default 4, env
+  `RD_SKY_SEGMENTS`) invocations per pixel in its compute passes: workgroup 8 x 8 x K, each z its own 2 x 2 quads.
+- Segment s marches its own stretch (s of `REPROJECTION_SEGMENTS`) from transmittance 1, and writes COLOR as its
+  premultiplied in-scattered light and ALPHA as 1 minus its transmittance. The background goes in the last segment.
+- The compute main composites in shared memory, front to back, then runs brightness, fog and the luminance multiplier
+  once on the result (sky_finish() in sky.glsl). ALPHA out = 1 minus the product of the transmittances.
+- REPROJECTION_DEPTH: the nearest segment with alpha above 0.01 and a depth, else the nearest that wrote any.
+- A segment that discards adds nothing; segment 0 discarding drops the pixel (the 16x16 settled turn).
+- Raster passes and GL Compatibility: `REPROJECTION_SEGMENT` 0, `REPROJECTION_SEGMENTS` 1, so the same code marches the
+  whole ray. A shader that does not read REPROJECTION_SEGMENT is unchanged.
+
+Lavapipe (docs/bench/async_sky, 150 frames at 30 fps): band and screen passes as compute vs raster 71.6 dB (max 1/255);
+forced async byte-identical to compute, the band inside the async scope. Segmented slab sky (`--segments`): raster vs
+K=1 65.5 dB, K=1 vs K=4 67.6 dB (max 1/255), K=4 forced async byte-identical. Weather sky (docs/bench/sky --sky
+--reproject): compute vs raster 59.4 dB (13 isolated pixels over 8/255 in the noisy march), async identical to compute.
+
 ## Later
 
-- The radiance map bands (USE_CUBEMAP_PASS) on the same path: the clouds note measures the reflection band at 8 to
-  12 ms. They are read by the opaque pass, so they overlap the pre-pass and shadows only.
-- Segmented cloud marches (a ray split front to back) as a second lever for the longest rays (clouds thread).
+- The radiance band in its own scope, joining at the end of the frame on non-compose frames.
+- Cross-group async edges (two scopes that depend on each other could share the queue in fork order).

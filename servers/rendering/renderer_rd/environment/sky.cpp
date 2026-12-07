@@ -101,12 +101,36 @@ bool SkyComputeShaderRD::setup_from_sky(const ShaderRD &p_sky_shader) {
 	// the driver renames the extension for KHR-only devices). The extension directive goes before any code.
 	const String prelude = String("#VERSION_DEFINES\n") +
 			"#extension GL_NV_compute_shader_derivatives : require\n"
-			"layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
+			"#ifndef SKY_SEGMENT_COUNT\n"
+			"#define SKY_SEGMENT_COUNT 1\n"
+			"#endif\n"
+			// The quads are 2 x 2 in x and y within each z: each segment (z) has its own derivatives.
+			"layout(local_size_x = 8, local_size_y = 8, local_size_z = SKY_SEGMENT_COUNT) in;\n"
 			"layout(derivative_group_quadsNV) in;\n"
 			"#define SKY_COMPUTE\n"
+			"#define sky_segment_index gl_LocalInvocationID.z\n"
 			"vec2 uv_interp;\n"
 			"vec4 sky_frag_coord;\n"
-			"bool sky_discarded = false;\n";
+			"bool sky_discarded = false;\n"
+			"#ifdef SKY_SEGMENTED\n"
+			// Each segment's premultiplied colour and alpha (1 - its transmittance), and REPROJECTION_DEPTH; what
+			// sky_finish() needs besides, kept from segment 0.
+			"shared vec4 sky_segment_color[SKY_SEGMENT_COUNT][64];\n"
+			"shared float sky_segment_depth[SKY_SEGMENT_COUNT][64];\n"
+			"bool sky_segment_written = false;\n"
+			"vec3 sky_segment_cube_normal;\n"
+			"vec2 sky_segment_uv;\n"
+			"vec4 sky_segment_custom_fog;\n"
+			"void sky_segment_out(vec3 p_color, float p_alpha, float p_depth, vec3 p_cube_normal, vec2 p_uv, vec4 p_custom_fog) {\n"
+			"	uint lid = gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y;\n"
+			"	sky_segment_color[gl_LocalInvocationID.z][lid] = vec4(p_color, p_alpha);\n"
+			"	sky_segment_depth[gl_LocalInvocationID.z][lid] = p_depth;\n"
+			"	sky_segment_written = true;\n"
+			"	sky_segment_cube_normal = p_cube_normal;\n"
+			"	sky_segment_uv = p_uv;\n"
+			"	sky_segment_custom_fog = p_custom_fog;\n"
+			"}\n"
+			"#endif\n";
 	if (!code.contains("#VERSION_DEFINES\n")) {
 		return false;
 	}
@@ -116,32 +140,78 @@ bool SkyComputeShaderRD::setup_from_sky(const ShaderRD &p_sky_shader) {
 	// passes. Invocations past the edge still run (their quads need them for derivatives) but store nothing.
 	code += R"(
 layout(set = 4, binding = 0, rgba16f) uniform restrict writeonly image2D sky_out_color;
-#ifdef USE_HALF_RES_PASS
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS)
+#define SKY_OUT_DEPTH
 layout(set = 4, binding = 1, r32f) uniform restrict writeonly image2D sky_out_depth;
 #endif
 
 void main() {
-	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+#ifdef USE_CUBEMAP_PASS
+	// A band of rows of the radiance map (time slicing): params.projection holds the map's size and the band's first
+	// and last row; the dispatch starts on an even row so the quads match the raster pass's.
+	vec2 size = params.projection.xy;
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(params.projection.z) & ~1);
+	bool store = pixel.y >= int(params.projection.z) && pixel.y < int(params.projection.w);
+#else
 	vec2 size = params.border_size;
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	bool store = true;
+#endif
 	sky_frag_coord = vec4(vec2(pixel) + 0.5, 0.0, 1.0);
 	uv_interp = sky_frag_coord.xy / size * 2.0 - 1.0;
 	frag_color = vec4(0.0);
-#ifdef USE_HALF_RES_PASS
+#ifdef SKY_OUT_DEPTH
 	frag_reprojection_depth = 0.0;
 #endif
 	sky_main();
-	if (any(greaterThanEqual(vec2(pixel), size))) {
+#ifdef SKY_SEGMENTED
+	// Segmented march: front to back over the segments (the "over" operator is associative, so each segment marched
+	// from transmittance 1 composites exactly). A segment that discards adds nothing; segment 0 discarding drops the
+	// pixel, as the 16x16 settled turn does for all of them. REPROJECTION_DEPTH: the nearest segment with alpha above
+	// 1%, else the nearest that wrote one. Every invocation reaches the barrier: discard only returns from sky_main().
+	uint lid = gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y;
+	if (!sky_segment_written) {
+		sky_segment_color[gl_LocalInvocationID.z][lid] = vec4(0.0, 0.0, 0.0, -1.0);
+		sky_segment_depth[gl_LocalInvocationID.z][lid] = 0.0;
+	}
+	memoryBarrierShared();
+	barrier();
+	if (gl_LocalInvocationID.z != 0u) {
+		return;
+	}
+	if (!sky_discarded) {
+		vec3 sum = vec3(0.0);
+		float transmittance = 1.0;
+		float depth = 0.0;
+		float any_depth = 0.0;
+		for (int s = 0; s < SKY_SEGMENT_COUNT; s++) {
+			vec4 c = sky_segment_color[s][lid];
+			if (c.a < 0.0) {
+				continue;
+			}
+			float d = sky_segment_depth[s][lid];
+			if (d > 0.0) {
+				any_depth = any_depth > 0.0 ? any_depth : d;
+				depth = (depth == 0.0 && c.a > 0.01) ? d : depth;
+			}
+			sum += transmittance * c.rgb;
+			transmittance *= 1.0 - c.a;
+		}
+		sky_finish(sum, 1.0 - transmittance, depth > 0.0 ? depth : any_depth, sky_segment_cube_normal, sky_segment_uv, sky_segment_custom_fog);
+	}
+#endif
+	if (!store || any(greaterThanEqual(vec2(pixel), size))) {
 		return;
 	}
 	if (sky_discarded) {
 		// What the raster pass's clear leaves there (alpha -1: not drawn this frame, for the resolve).
 		frag_color = vec4(0.0, 0.0, 0.0, -1.0);
-#ifdef USE_HALF_RES_PASS
+#ifdef SKY_OUT_DEPTH
 		frag_reprojection_depth = 0.0;
 #endif
 	}
 	imageStore(sky_out_color, pixel, frag_color);
-#ifdef USE_HALF_RES_PASS
+#ifdef SKY_OUT_DEPTH
 	imageStore(sky_out_depth, pixel, vec4(frag_reprojection_depth));
 #endif
 }
@@ -176,12 +246,14 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	uses_quarter_res = false;
 	uses_position = false;
 	uses_light = false;
+	bool uses_segments = false;
 
 	actions.render_mode_flags["use_half_res_pass"] = &uses_half_res;
 	actions.render_mode_flags["half_res_reprojection"] = &uses_half_res_reprojection;
 	actions.render_mode_flags["use_quarter_res_pass"] = &uses_quarter_res;
 
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["REPROJECTION_SEGMENT"] = &uses_segments;
 	actions.usage_flag_pointers["POSITION"] = &uses_position;
 	actions.usage_flag_pointers["LIGHT0_ENABLED"] = &uses_light;
 	actions.usage_flag_pointers["LIGHT0_ENERGY"] = &uses_light;
@@ -255,7 +327,14 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 		for (const KeyValue<String, String> &E : gen_code.code) {
 			compute_code[E.key] = SkyComputeShaderRD::convert_code(E.value);
 		}
-		compute_shader.version_set_compute_code(compute_version, compute_code, gen_code.uniforms, SkyComputeShaderRD::convert_code(gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]), gen_code.defines);
+		// A shader that marches by REPROJECTION_SEGMENT gets several invocations per pixel in its compute passes,
+		// composited front to back (rendering/environment/sky/march_segments).
+		Vector<String> compute_defines = gen_code.defines;
+		const int segments = scene_singleton->sky.sky_compute.segments;
+		if (uses_segments && segments > 1) {
+			compute_defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", segments));
+		}
+		compute_shader.version_set_compute_code(compute_version, compute_code, gen_code.uniforms, SkyComputeShaderRD::convert_code(gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]), compute_defines);
 		if (compute_shader.version_is_valid(compute_version)) {
 			// The pipelines are made on first use (SkyRD::_compute_sky), as the raster ones are on first draw.
 			for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
@@ -663,6 +742,7 @@ void SkyRD::Sky::free_octmap_half() {
 	octmap_half_fb = RID();
 	octmap_half_size = Size2i();
 	octmap_half_filled = false;
+	octmap_half_storage = false;
 }
 
 void SkyRD::Sky::free() {
@@ -925,9 +1005,16 @@ void SkyRD::init() {
 				Vector<String> compute_modes;
 				compute_modes.push_back("\n#define USE_HALF_RES_PASS\n"); // SKY_COMPUTE_VERSION_HALF_RES
 				compute_modes.push_back("\n#define USE_QUARTER_RES_PASS\n"); // SKY_COMPUTE_VERSION_QUARTER_RES
+				compute_modes.push_back("\n#define USE_CUBEMAP_PASS\n#define USE_HALF_RES_PASS\n"); // SKY_COMPUTE_VERSION_OCTMAP_HALF_RES
 				sky_compute.shader.initialize(compute_modes, defines);
 				sky_compute.supported = true;
 				sky_compute.main_queue = env == "compute";
+				sky_compute.segments = GLOBAL_GET("rendering/environment/sky/march_segments");
+				const String env_segments = OS::get_singleton()->get_environment("RD_SKY_SEGMENTS");
+				if (!env_segments.is_empty()) {
+					sky_compute.segments = env_segments.to_int();
+				}
+				sky_compute.segments = CLAMP(sky_compute.segments, 1, 8);
 			}
 			print_verbose(vformat("Sky: compute variants of the lower resolution passes %s.", sky_compute.supported ? "on" : "off"));
 		}
@@ -998,6 +1085,9 @@ void SkyRD::init() {
 		actions.renames["REPROJECTION_FRAME"] = "sky_scene_data.frame_number";
 		actions.renames["REPROJECTION_BLOCK"] = "sky_scene_data.reprojection_block";
 		actions.renames["REPROJECTION_PERIOD"] = "sky_scene_data.reprojection_period";
+		// The segmented march (async-sky.md): 0 and 1 in raster passes, the invocation's segment in a compute pass.
+		actions.renames["REPROJECTION_SEGMENT"] = "sky_segment_index";
+		actions.renames["REPROJECTION_SEGMENTS"] = "uint(SKY_SEGMENT_COUNT)";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
 		actions.custom_samplers["RADIANCE"] = "SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
@@ -1578,21 +1668,28 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			// sky's material, the exposure baked into it, the camera's position or the sun.
 			const Size2i half_size = sky->reflection.layers[0].mipmaps[1].size;
 			const bool sliced = realtime_time_slices > 1 && sky_mode == RSE::SKY_MODE_REALTIME && half_size.x > 0 && half_size.y >= realtime_time_slices;
+			// The band of a time-sliced map can be the compute variant, on the async compute queue (async-sky.md): no
+			// pass reads the band in the frames between the cycle's compositions, so it runs beside the whole frame.
+			const SkyResMode band_mode = sliced ? _octmap_band_mode(shader_data) : SKY_RES_RASTER;
+			const bool band_compute = band_mode != SKY_RES_RASTER;
 			if (!sliced) {
 				sky->free_octmap_half();
-			} else if (sky->octmap_half_size != half_size || sky->octmap_half.is_null()) {
+			} else if (sky->octmap_half_size != half_size || sky->octmap_half.is_null() || sky->octmap_half_storage != band_compute) {
 				sky->free_octmap_half();
 				RD::TextureFormat tf;
 				tf.format = texture_format;
 				tf.width = half_size.x;
 				tf.height = half_size.y;
-				tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+				tf.usage_bits = (band_compute ? RD::TEXTURE_USAGE_STORAGE_BIT : RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT) | RD::TEXTURE_USAGE_SAMPLING_BIT;
 				sky->octmap_half = RD::get_singleton()->texture_create(tf, RD::TextureView());
 				RD::get_singleton()->set_resource_name(sky->octmap_half, "Sky Octmap Half-Resolution (time-sliced)");
-				Vector<RID> fb_textures;
-				fb_textures.push_back(sky->octmap_half);
-				sky->octmap_half_fb = RD::get_singleton()->framebuffer_create(fb_textures);
+				if (!band_compute) {
+					Vector<RID> fb_textures;
+					fb_textures.push_back(sky->octmap_half);
+					sky->octmap_half_fb = RD::get_singleton()->framebuffer_create(fb_textures);
+				}
 				sky->octmap_half_size = half_size;
+				sky->octmap_half_storage = band_compute;
 			}
 			if (sliced) {
 				const float multiplier = p_luminance_multiplier * p_brightness_multiplier;
@@ -1620,12 +1717,23 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 					sky->octmap_slice = (k + 1) % realtime_time_slices;
 					compose_radiance = !realtime_filter_per_cycle || sky->octmap_slice == 0;
 				}
-				// The render area is the band; the viewport stays the whole map so the directions are unchanged.
-				octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->octmap_half_fb, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, Rect2(band));
-				RD::get_singleton()->draw_list_set_viewport(octmap_draw_list, Rect2(Vector2(), half_size));
-				RD::get_singleton()->draw_list_enable_scissor(octmap_draw_list, Rect2(band));
-				_render_sky(octmap_draw_list, p_time, sky->octmap_half_fb, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
-				RD::get_singleton()->draw_list_end();
+				if (band_compute) {
+					if (band_mode == SKY_RES_COMPUTE_ASYNC) {
+						RD::get_singleton()->set_async_compute_scope(true);
+					}
+					RID compute_texture_set = sky->get_textures(SKY_TEXTURE_SET_OCTMAP_HALF_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES], p_render_buffers);
+					_compute_sky(shader_data, material, SKY_COMPUTE_VERSION_OCTMAP_HALF_RES, compute_texture_set, sky->octmap_half, RID(), half_size, p_time, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, band, sky->uv_border_size);
+					if (band_mode == SKY_RES_COMPUTE_ASYNC) {
+						RD::get_singleton()->set_async_compute_scope(false);
+					}
+				} else {
+					// The render area is the band; the viewport stays the whole map so the directions are unchanged.
+					octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->octmap_half_fb, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, Rect2(band));
+					RD::get_singleton()->draw_list_set_viewport(octmap_draw_list, Rect2(Vector2(), half_size));
+					RD::get_singleton()->draw_list_enable_scissor(octmap_draw_list, Rect2(band));
+					_render_sky(octmap_draw_list, p_time, sky->octmap_half_fb, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
+					RD::get_singleton()->draw_list_end();
+				}
 			} else {
 				octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->reflection.layers[0].mipmaps[1].framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 				_render_sky(octmap_draw_list, p_time, sky->reflection.layers[0].mipmaps[1].framebuffer, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
@@ -1712,7 +1820,17 @@ SkyRD::SkyResMode SkyRD::_res_mode(const SkyShaderData *p_shader_data) const {
 	return RD::get_singleton()->has_async_compute_for_images() ? SKY_RES_COMPUTE_ASYNC : SKY_RES_RASTER;
 }
 
-void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier) {
+SkyRD::SkyResMode SkyRD::_octmap_band_mode(const SkyShaderData *p_shader_data) const {
+	if (!sky_compute.supported || texture_format != RD::DATA_FORMAT_R16G16B16A16_SFLOAT || p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES].is_null()) {
+		return SKY_RES_RASTER;
+	}
+	if (sky_compute.main_queue) {
+		return SKY_RES_COMPUTE;
+	}
+	return RD::get_singleton()->has_async_compute_for_images() ? SKY_RES_COMPUTE_ASYNC : SKY_RES_RASTER;
+}
+
+void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, const Rect2i &p_band, float p_border_size) {
 	RD *rd = RD::get_singleton();
 	const RID shader = p_shader_data->compute_shaders[p_version];
 	if (p_shader_data->compute_pipelines[p_version].is_null() || !rd->compute_pipeline_is_valid(p_shader_data->compute_pipelines[p_version])) {
@@ -1733,6 +1851,19 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	push_constant.time = p_time;
 	push_constant.border_size[0] = p_size.x;
 	push_constant.border_size[1] = p_size.y;
+	const bool octmap = p_version == SKY_COMPUTE_VERSION_OCTMAP_HALF_RES;
+	Size2i dispatch_size = p_size;
+	if (octmap) {
+		// The radiance map pass has no projection: it carries the map's size and the band; border_size is the map's.
+		push_constant.projection[0] = p_size.x;
+		push_constant.projection[1] = p_size.y;
+		push_constant.projection[2] = p_band.position.y;
+		push_constant.projection[3] = p_band.position.y + p_band.size.y;
+		push_constant.border_size[0] = p_border_size;
+		push_constant.border_size[1] = 1.0f - p_border_size * 2.0f;
+		const int first_row = p_band.position.y & ~1;
+		dispatch_size = Size2i(p_size.x, p_band.position.y + p_band.size.y - first_row);
+	}
 	push_constant.luminance_multiplier = p_luminance_multiplier;
 	push_constant.brightness_multiplier = p_brightness_multiplier;
 	store_transform_3x3(p_orientation, push_constant.orientation);
@@ -1743,7 +1874,7 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	const RID material_set = p_material->get_parameters_uniform_set_for_shader(shader, SKY_SET_MATERIAL, p_shader_data->texture_uniforms, p_shader_data->ubo_size, true);
 	const RID fog_set = cache->get_cache(shader, SKY_SET_FOG, RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 0, sky_scene_state.fog_texture));
 	RID output_set;
-	if (p_version == SKY_COMPUTE_VERSION_HALF_RES) {
+	if (p_version == SKY_COMPUTE_VERSION_HALF_RES) { // The only variant with REPROJECTION_DEPTH's target.
 		output_set = cache->get_cache(shader, SKY_COMPUTE_SET_OUTPUT, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 0, p_color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, p_depth));
 	} else {
 		output_set = cache->get_cache(shader, SKY_COMPUTE_SET_OUTPUT, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 0, p_color));
@@ -1760,7 +1891,7 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	rd->compute_list_bind_uniform_set(compute_list, output_set, SKY_COMPUTE_SET_OUTPUT);
 	rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(SkyPushConstant));
 	// Whole 2 x 2 quads, as a fragment shader's (the extra invocations store nothing).
-	rd->compute_list_dispatch_threads(compute_list, (p_size.x + 1) & ~1, (p_size.y + 1) & ~1, 1);
+	rd->compute_list_dispatch_threads(compute_list, (dispatch_size.x + 1) & ~1, (dispatch_size.y + 1) & ~1, 1);
 	rd->compute_list_end();
 }
 
