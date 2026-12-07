@@ -2393,7 +2393,8 @@ bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out
 	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
 	// per pixel, never a coarser page's blur.
 	if (found == 0 || lv0 > int(l0)) {
-		r0 = r1 = r2 = r3 = vec4(0.0);
+		r0 = r1 = r2 = vec4(0.0);
+		r3 = vec4(0.0, 0.0, 0.0, 1.0); // a: why not (the debug view): 1 the level not resident
 		return false;
 	}
 	if (found == 1) {
@@ -2416,7 +2417,9 @@ bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out
 		vec2 off = abs(got - dep);
 		off = (p_side < 0 ? min(off, 1.0 - off) : off) * 264.0;
 		if (off.x > 4.0) {
-			r0 = r1 = r2 = r3 = vec4(0.0);
+			r0 = r1 = r2 = vec4(0.0);
+			float baked = mix(textureGrad(terrain_vt_atlas1, uv0, dx0, dy0).a, textureGrad(terrain_vt_atlas2, uv0, dx0, dy0).g, bc);
+			r3 = vec4(got.x, dep.x, 0.0, baked > 0.999 ? 2.0 : 3.0); // 2 another face's depth, 3 not baked there (rg: the page's and the pixel's depth, for the debug view)
 			return false;
 		}
 		t = off.y > 4.0 ? 0.0 : t;
@@ -2430,7 +2433,7 @@ bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out
 	vec2 a5 = mix(textureGrad(terrain_vt_atlas5, uv0, dx0, dy0).rg, textureGrad(terrain_vt_atlas5, uv1, dx1, dy1).rg, t);
 	r1 = vec4(a1.rg, mix(a1.ba, a2, bc));
 	r2 = vec4(a3.rg, mix(a3.ba, a4, bc));
-	r3 = vec4(a5, down, 0.0); // b: over 0.5 where the normal looks down
+	r3 = vec4(a5, down, r1.a > 0.999 ? 0.0 : 3.0); // b: over 0.5 where the normal looks down; a: 3 not baked there
 	// Texels with no ground under them (the page's edge past the landscape, a side page's empty sky) are not baked:
 	// the blend per pixel.
 	return r1.a > 0.999;
@@ -2444,7 +2447,7 @@ void fragment() {
 	// does from afar. 0 on camera rays and after a mirror or glossy scatter (and in raster): their own pixel's.
 )";
 	c += bounce_lod ? "\tfloat tm_lod_fp = RAY_IS_DIFFUSE && !RAY_IS_PRIMARY ? RAY_PATH_FOOTPRINT : 0.0;\n" : "\tfloat tm_lod_fp = 0.0;\n";
-	c += R"(	if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(wp, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
+	c += R"(	if (!IN_SHADOW_PASS && !IN_BAKE_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(wp, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
 		discard;
 	}
 	// Shadow maps and a depth pre-pass without normals keep only depth: none of the colour work below.
@@ -2458,6 +2461,16 @@ void fragment() {
 	if (dot(tm_proj_n, tm_proj_n) > 0.25) {
 		vec3 pn = normalize(mat3(MODEL_MATRIX) * tm_proj_n);
 		tm_pn = normalize(mix(wn, pn, smoothstep(0.0, 0.15, wn.y - pn.y)));
+	}
+	// A side page's bake (its camera's back is the side's normal) keeps only the faces that read that side's pages: the
+	// pixels whose projection looks most along it (as below, where the pages are read). The bake pass draws both sides
+	// of every face, so without this the camera's first face in the slab was as often a back face, the far wall of a
+	// gully or another fold, and the faces that read the page found another face's depth.
+	if (IN_BAKE_PASS && terrain_vt_params2.w > 0.5 && INV_VIEW_MATRIX[2].y < 0.5) {
+		vec3 bk_side = abs(tm_pn.x) >= abs(tm_pn.z) ? vec3(sign(tm_pn.x), 0.0, 0.0) : vec3(0.0, 0.0, sign(tm_pn.z));
+		if (tm_pn.y >= max(abs(tm_pn.x), abs(tm_pn.z)) || dot(bk_side, INV_VIEW_MATRIX[2].xyz) < 0.5) {
+			discard;
+		}
 	}
 	// Biplanar projection from 35 degrees (cos 0.82), not the cliff slope (50): below that both of Quilez's weights
 	// fall on the top axis anyway (the second axis's weight is zero under 35 degrees, so gentle ground costs no second
@@ -2520,6 +2533,7 @@ void fragment() {
 	// surfaces at a point) and keep their ledges' sun shadow per pixel (below the blend).
 	bool tm_vt = false;
 	int tm_vt_side = -1;
+	float tm_vt_why = -1.0; // the debug view's: -1 not tried, 0 read, else tm_vt_sample's reason (r3.a)
 	bool tm_vt_relief = tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0;
 	if (!IN_BAKE_PASS && terrain_vt_params.w > 0.5 && tm_pn.y > terrain_vt_params2.y TM_VT_GATE) {
 		// A face that looks more along x or z than up reads that side's pages (the dominant triplanar axis).
@@ -2527,7 +2541,9 @@ void fragment() {
 			tm_vt_side = abs(tm_pn.x) >= abs(tm_pn.z) ? (tm_pn.x > 0.0 ? 0 : 1) : (tm_pn.z > 0.0 ? 2 : 3);
 		}
 		vec4 vt0, vt1, vt2, vt3;
-		if (tm_vt_sample(tm_vt_side, tm_vt_relief, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3)) {
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3);
+		tm_vt_why = vt_ok ? 0.0 : vt3.a;
+		if (vt_ok) {
 			tm_vt = vt3.g < 0.004;
 			TM_VT_SCREE_GATE
 			if (tm_vt) {
@@ -3850,6 +3866,11 @@ void fragment() {
 	// 70, cyan to 80, orange past 80.
 	const int vt_debug = int(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/debug_view", 0));
 	const String vt_steep = vt_debug == 2 ? "(tm_pn.y > 0.5 ? vec3(0.7, 0.1, 0.1) : (tm_pn.y > 0.342 ? vec3(0.1, 0.1, 0.7) : (tm_pn.y > 0.174 ? vec3(0.1, 0.6, 0.6) : vec3(0.8, 0.4, 0.0))))" : "vec3(0.7, 0.1, 0.1)";
+	// Side: pixels that look along x or z by why they read no side page: teal read, orange the level not resident,
+	// blue another face's depth, red not baked there, yellow kept per pixel after the read (scree, till), grey not tried.
+	if (vt_debug == 3) {
+		c = c.replace("TM_VT_DEBUG", "if (tm_vt_side >= 0) { ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? vec3(0.1, 0.5, 0.6) : (tm_vt_why < -0.5 ? vec3(0.4) : (tm_vt_why < 0.5 ? vec3(0.7, 0.7, 0.1) : (tm_vt_why < 1.5 ? vec3(0.8, 0.4, 0.0) : (tm_vt_why < 2.5 ? vec3(0.1, 0.1, 0.7) : vec3(0.7, 0.1, 0.1))))), 0.85); }");
+	}
 	c = c.replace("TM_VT_DEBUG", vt_debug > 0 ? "ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? (tm_vt_side >= 0 ? vec3(0.1, 0.5, 0.6) : vec3(0.1, 0.6, 0.1)) : (tm_pn.y <= terrain_vt_params2.y ? " + vt_steep + " : (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0 ? vec3(0.7, 0.1, 0.7) : vec3(0.7, 0.7, 0.1))), 0.85);" : "");
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");

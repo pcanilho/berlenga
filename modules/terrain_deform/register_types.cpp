@@ -54,7 +54,7 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	GLOBAL_DEF("rendering/terrain/virtual_texture/compression", true);
 	// Debug tint, read when the ground shader is built (start-up): Reasons, the ground read from the pages green and
 	// why the rest keeps the blend per pixel; Slope, the steep faces kept per pixel by their slope band.
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/debug_view", PROPERTY_HINT_ENUM, "Off,Reasons,Slope"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/debug_view", PROPERTY_HINT_ENUM, "Off,Reasons,Slope,Side"), 0);
 	// Faces steeper than this keep the layer blend per pixel.
 	// Faces that look more along x or z than up are paged in that axis's plane (side pages); off, faces past 50 degrees
 	// keep the blend per pixel.

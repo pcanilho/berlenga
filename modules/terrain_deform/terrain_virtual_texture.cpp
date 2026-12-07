@@ -21,6 +21,7 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/io/image.h"
 #include "core/os/os.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
@@ -477,7 +478,14 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		for (int l = 0; l < levels; l++) {
 			t += vformat(" %d:%d/%d", l, top[l], sidec[l]);
 		}
-		print_line(t + vformat(" out of view %d, hash dropped %d", out_view, side_hash_dropped));
+		int side_res = 0, side_baked = 0;
+		for (const KeyValue<uint64_t, int> &kv : resident) {
+			if (_key_side(kv.key) >= 0) {
+				side_res++;
+				side_baked += slots[kv.value].baked ? 1 : 0;
+			}
+		}
+		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d", out_view, side_hash_dropped, side_res, side_baked));
 	}
 	// Wanted pages already held stay; the rest queue for a bake.
 	LocalVector<Vector2> missing;
@@ -504,6 +512,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	PackedFloat64Array rects;
 	const int budget = ready ? bake_budget : MAX(bake_budget, int(missing.size()));
 	int baked = 0;
+	bool full = false; // no slot for a missing page: none for any worth less either (the list is by worth)
 	for (uint32_t i = 0; i < missing.size() && baked < budget; i++) {
 		const uint64_t k = want_keys[uint32_t(missing[i].y)];
 		const int l = _key_level(k);
@@ -511,6 +520,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		int slot = -1;
 		if (const int *s = resident.getptr(k)) {
 			slot = *s; // held but stale: baked again in place
+		} else if (full) {
+			continue;
 		} else if (!free_slots.is_empty()) {
 			slot = free_slots[free_slots.size() - 1];
 			free_slots.resize(free_slots.size() - 1);
@@ -535,7 +546,11 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 			}
 			if (slot < 0) {
-				break; // every held page is worth as much: the rest wait (their pixels keep the blend per pixel)
+				// Every held page is worth as much: the rest wait (their pixels keep the blend per pixel). The stale
+				// pages held further down the list still bake again in place: with more pages wanted than the atlas
+				// holds, a break here left every page baked while the ground streamed in coarse never rebaked.
+				full = true;
+				continue;
 			}
 			const int ol = _key_level(slots[slot].key);
 			if (_key_side(slots[slot].key) >= 0) {
@@ -796,6 +811,16 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 			proj.set_orthogonal(-half, half, -half, half, 0.0, size);
 		}
 		rs->scenario_bake_material(p_scenario, p_material, box, cam, proj, rd_fb, Rect2i(0, 0, SLOT, SLOT));
+		// Debug: TERRAIN_VT_DUMP=<dir> writes the first side pages' bake layers 0 and 3 as PNGs.
+		static int dumped = 0;
+		if (side >= 0 && dumped < 16 && OS::get_singleton()->has_environment("TERRAIN_VT_DUMP")) {
+			const String dir = OS::get_singleton()->get_environment("TERRAIN_VT_DUMP");
+			for (int ly : { 0, 2, 3 }) {
+				Ref<Image> im = Image::create_from_data(SLOT, SLOT, false, Image::FORMAT_RGBA8, rd->texture_get_data(rd_scratch[ly], 0));
+				im->save_png(dir.path_join(vformat("side%d_s%d_v%d_b%.4f_%.4f_%.4f_w%.5f_l%d.png", dumped, side, p_bakes[j * 3], box.position.x, box.position.y, box.position.z, box.size.x, ly)));
+			}
+			dumped++;
+		}
 		const Vector3 to((slot % p_atlas_pages) * SLOT, (slot / p_atlas_pages) * SLOT, 0);
 		if (rd_compressed) {
 			_bc_page(rd, to);
@@ -989,6 +1014,19 @@ void TerrainVirtualTexture::invalidate(const Rect2 &p_rect) {
 			} else {
 				level_dirty[_key_level(kv.key)] = true;
 			}
+		}
+	}
+}
+
+// The landscape's mesh under p_rect changed (a level of detail switched, a chunk or tile drawn anew) by up to p_change
+// metres. A page holds the surface as it was drawn when baked: a side page's depth, the relief's wrapped height and
+// every page's normals. Pages whose texel is finer than twice the change bake again; for coarser ones the change is
+// under half a texel. They read as they were until then (a side page or relief pixel whose depth no longer matches
+// takes the blend per pixel meanwhile).
+void TerrainVirtualTexture::invalidate_geometry(const Rect2 &p_rect, real_t p_change) {
+	for (KeyValue<uint64_t, int> &kv : resident) {
+		if (_texel(_key_level(kv.key)) < 2.0 * p_change && _page_plan(kv.key).intersects(p_rect)) {
+			slots[kv.value].stale = true;
 		}
 	}
 }

@@ -927,6 +927,13 @@ void Landscape3D::_apply_target() {
 		}
 		e->users++;
 		e->last_used = frame;
+		if (virtual_texture.is_valid()) {
+			// As for a chunk (_set_chunk_mesh): a tile is off the reference grid by its own error.
+			const Tile &tl = tiles[d][ti];
+			const real_t tsize = chunk_quads * spacing * real_t(1 << d);
+			const Vector3 tc = _tile_corner(d, ti);
+			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)));
+		}
 		td.mesh_key = key;
 		td.mask = target_tile_masks[k];
 		if (bk > 0) {
@@ -2010,6 +2017,21 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 	}
 	e->users++;
 	e->last_used = frame;
+	if (virtual_texture.is_valid()) {
+		// The VT's pages hold the mesh as drawn when they baked. The same heights at another level move the surface
+		// by at most the two levels' errors (and the relief, drawn at level 0 only); new heights or a chunk drawn
+		// anew, by anything.
+		real_t change = 1e9;
+		if (c.mesh_key != UINT64_MAX && (c.mesh_key >> 36) == (key >> 36)) {
+			change = MAX(c.error[MIN(c.lod, 7)], c.error[MIN(p_level, 7)]);
+			if (MIN(c.lod, p_level) == 0) {
+				change = MAX(change, MAX(cliff_relief, bank_relief));
+			}
+		}
+		const real_t size = chunk_quads * spacing;
+		const Rect2 r(origin.x + (p_chunk % cw) * size, origin.y + (p_chunk / cw) * size, size, size);
+		virtual_texture->invalidate_geometry(r.grow(spacing + MAX(cliff_relief, bank_relief)), change);
+	}
 	c.mesh_key = key;
 	c.lod = p_level;
 	c.mask = p_mask;

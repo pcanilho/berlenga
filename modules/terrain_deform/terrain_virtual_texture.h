@@ -233,6 +233,7 @@ public:
 	void update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height);
 	// Pages under p_rect (world xz) are baked again (terrain edits, the stand map, cover and season changes).
 	void invalidate(const Rect2 &p_rect);
+	void invalidate_geometry(const Rect2 &p_rect, real_t p_change);
 	void invalidate_all();
 	// Drops every page and the GPU resources, and turns the material's pages off.
 	void clear();
