@@ -1749,3 +1749,69 @@ Measured (6 Dec 2026, CPU renderer, sky bench low sun, cover 0.6, 600 frames at 
   the pass writes the transmittance-weighted cloud distance beside its colour, and the resolve reprojects each pixel
   with it (drift and camera move both), which is what a longer refresh period needs.
 - 4 x 4 is unchanged by all of it (99 dB against the build before).
+
+## Sky cost: each pixel reprojected at its own cloud distance (7 Dec 2026; issue 435)
+
+The 8 x 8 and 16 x 16 options now carry each pixel's distance to its clouds (the sky shader writes it as
+REPROJECTION_DEPTH, the transmittance-weighted distance the march already keeps for the air in front; a second target
+of the half-res pass), and the resolve reprojects each pixel at that distance, drifted with the wind, reading last
+frame's depths where its direction lands and once more where that distance lands (as Unreal's volumetric render
+target keeps its tracing depth). Clear sky has no depth and stays at infinity: through the layer plane it slid with the
+wind, and tiles drawn at different moments showed as a checker in clear sky. The running mean's window is held to the
+same time as 4 x 4's (about 6 s: 3 revisits at 8 x 8, each sample taken whole at 16 x 16), where 12 revisits had
+reached 13 s and 51 s back.
+
+Measured (CPU renderer, sky bench, low sun, cover 0.6, 600 frames at 30 fps, against 4 x 4):
+- 8 x 8: -47% still, -51% turning; worst tile 36.7 dB still, 37.3 dB turning (were 36.0 and 35.4).
+- 16 x 16 settled: -81% still, -82% turning; 32.5 dB still, 26.0 dB turning (were 32.0 and 24.7).
+- The floor: 4 x 4 against itself one revisit later (frame 616) is 50.4 dB; 8 x 8 against itself one revisit later
+  (frame 664) 42.3 dB. 8 x 8 against 4 x 4 at the same moments stays near 37 dB, so beyond its own grain (fewer
+  samples a pixel) a systematic difference remains: the sunlit gaps and lit edges come out dimmer. A shift between the
+  two images explains almost none of it (0.2 dB). To find next: whether it is the history clamp over the wider spacing
+  or the sample pattern.
+Both stay options, off by default; 4 x 4 unchanged (74 dB against the build before, the CPU renderer's own run-to-run
+difference).
+
+Where the rest of the 8 x 8 difference comes from (7 Dec 2026, same bench):
+- 4 x 4 is not a true image of drifting clouds either: its history does not follow the drift and its min/max clamp
+  pulls it to this frame's samples, and with the clamp removed 4 x 4 itself moves 37 dB. Two reasonable temporal
+  filters differ that much on drifting cloud, so the gate against 4 x 4 measures the filters' difference as well as
+  any loss.
+- Frozen clouds (--wind=0, cloud_evolution off, 900 frames), where every block size should converge to one image:
+  without the clamp 8 x 8 matches 4 x 4 at 44.0 dB; with it, 40.7 dB; 4 x 4 with and without its clamp differ by
+  39 dB. So the bias is the clamp's: a min/max box of single noisy samples 8 pixels apart pulls converged history
+  toward their extremes. 8 x 8 and 16 x 16 now widen the box by half its range (their pixels follow the clouds through
+  the depth reprojection, so the clamp only has to catch change): frozen 42.3 dB, drifting 37.2 dB, turning 37.8 dB.
+- Left for the 4090: whether the remaining difference is visible. next-batch-clouds.md carries still and turning shots
+  of both for a side-by-side look.
+
+## Sky cost: the radiance map composed once a cycle (7 Dec 2026; issue 435)
+
+Inside "Setup Sky" (new timestamps: Sky Octmap Quarter Res, Sky Octmap Half Res, Sky Octmap, Sky Radiance Filter), on
+the CPU renderer's sky bench: the half-res octmap band 220 ms (the clouds, a quarter of the map a frame), the filter
+107 ms, the full-res octmap 3 ms, the quarter-res 11 ms; the view's cloud pass is 225 ms beside them. The band is
+time-sliced already (realtime_time_slices 4, as Unreal's real-time sky capture), but the full pass and the filter ran
+every frame over a map whose half-res part had changed by one band. They now run once the cycle's last band is drawn
+(rendering/reflections/sky_reflections/realtime_filter_per_cycle, on): the filter -55 to -71%, the full octmap -56 to
+-69%; the frame 71 dB (fixed sun) and 59 dB (SkyClock sun) against every frame. The map changes every 4 frames instead
+of a band a frame. On the 4090 at 2560 x 1440 the view's pass dominates (the map is a fixed 256 square), so this is
+worth about a millisecond there; next-batch-clouds.md section D measures it.
+
+## Sky cost: the radiance map's clouds over 16 frames (7 Dec 2026; issue 435)
+
+With the map composed once a cycle, a longer cycle cuts the half-res band (the clouds) and the filter together. Same
+bench, fixed 30 fps, against 4 bands: 8 bands the half-res octmap -34%, GPU total -8.5%, 69 dB; 16 bands -61%, GPU
+total -16%, 66 dB (worst tile 66 dB). realtime_time_slices now defaults to 16. What it costs is lag, not detail: the
+map changes every 16 frames (0.27 s at 60 fps; clouds drift a few metres), and it is still drawn whole when the
+camera moves 50 m, the sun turns, the material or the exposure changes (Unreal's real-time sky capture is time-sliced
+the same way, its cost spread over several frames; Epic's sky light docs). On the 4090 the map is a fixed 256 square
+beside a 2560 x 1440 view, so the gain there is smaller; next-batch-clouds.md section D has the 4-band line.
+
+## Sky cost: a bound before each cloud's bumps (7 Dec 2026; issue 435)
+
+wc_cells adds three bumps to each cloud's outline (five hashes and a sine and cosine each). They only raise the
+outline, each at most to 1 / 0.6, so a cloud that cannot beat the best cloud so far even with them is passed, and a
+sample already past the clamp at 1 without them (a cloud's core, where the in-cloud steps spend their time) skips them
+(cloud_cell_bound, on; exact). Lavapipe, fixed 30 fps: the cloud pass -2 to -6%, inside this bench's run-to-run spread
+(two runs of the same build differ by 4% and 78 dB; on against off 74 to 76 dB, the same floor). next-batch-clouds.md
+section C has the off line for the 4090.

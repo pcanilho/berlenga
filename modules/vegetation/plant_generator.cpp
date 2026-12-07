@@ -8308,6 +8308,7 @@ void PlantGenerator::free_shaders() {
 	shaders[1].unref();
 	shaders[2].unref();
 	impostor_shader.unref();
+	impostor_shader_filtered.unref();
 }
 
 // Climber leaves for the trees' vines, one leaf per mesh (docs/ideas/plant-generator.md,
