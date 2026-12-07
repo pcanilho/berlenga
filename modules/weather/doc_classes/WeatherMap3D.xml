@@ -1147,6 +1147,12 @@
 				Shader code that computes the same wind as [method get_wind_at]: the global uniform declarations, then [code]vec3 weather_wind(vec3 world_position, float height_above_ground)[/code]. Paste it into a spatial or canvas shader (or build it in) and leave out any global uniforms the shader already declares.
 			</description>
 		</method>
+		<method name="get_wind_speed_bound" qualifiers="const">
+			<return type="float" />
+			<description>
+				A wind speed (m/s) that nothing the wind bends feels above: the fastest cell's mean wind at 10 m plus three standard deviations each of the gusts and the gust patches, plus the fastest vortex's swirl. Plants size their GeometryInstance3D [code]vertex_motion_bound[/code] from it.
+			</description>
+		</method>
 		<method name="get_wind_texture" qualifiers="const">
 			<return type="Texture2D" />
 			<description>
