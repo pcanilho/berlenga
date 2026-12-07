@@ -1872,3 +1872,9 @@ coherence), conservatively. For the sky that maps to two engine options, both th
 in chunks with the front segments' transmittance shared between chunks (Moloney's update, a barrier a chunk), or last
 frame's transmittance at each segment's start read back per pixel (Gao's temporal coherence) to seed the gates and stop
 segments hidden last frame. Neither is built until the 4090 says whether K=4's extra work costs there.
+
+The engine's continuous version of Moloney's update landed (segment_front_transmittance, 9efdd6eb). The cumulus march
+calls it with t = 1 before the loop (a hidden segment marches nothing), after each cloud sample and every fourth clear
+long step, and its light detail, lighting LOD, sky occlusion, step relax and stop gates read the segment's transmittance
+times the front's. Lavapipe, same shot: compute K=1 unchanged (99 dB); K=4 shared 50.1 dB against K=1 and +96% half
+pass time, against +180% unshared (49.5 dB). The 4090 A/B (section F: K=4 shared, K=4 unshared, K=1, raster) decides.

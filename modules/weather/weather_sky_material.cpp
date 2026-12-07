@@ -468,6 +468,16 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	int dbg_iter = 0;
 	int dbg_samp = 0;
 	int dbg_eval = 0;
+	// Early termination across segments (docs/ideas/async-sky.md; Moloney et al. 2011's occlusion passed between pieces):
+	// the transmittance of the segments in front, 1 for a whole ray. The gates that read how much of the pixel still
+	// shows (light detail, lighting LOD, sky occlusion, the stop) read this segment's transmittance times it, so a
+	// segment behind thick cloud marches as the whole ray would there. A segment hidden from the start marches nothing.
+	float front = segment_front_transmittance(1.0);
+	float vis = front;
+	if (front < 0.01) {
+		r_depth = t1;
+		return vec4(0.0, 0.0, 0.0, 1.0);
+	}
 	for (int i = 0; i < max_iter; i++) {
 		if (t > seg_t1) {
 			break;
@@ -477,7 +487,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// Inside cloud the short step also stays under 0.4% of the distance (100 m at 25 km): at a grazing view the long
 		// steps run to 600 m, a third of that still stepped through a thin hard-edged layer (a shelf, a far deck) in a
 		// handful of samples, which no amount of jitter averaging settled into anything smoother than a grain.
-		float st = fine ? min(min(ds_fine, max(40.0, 0.004 * t)) * mix(1.0, cloud_refine_relax, smoothstep(0.7, 0.15, transmittance)), ds) : ds;
+		float st = fine ? min(min(ds_fine, max(40.0, 0.004 * t)) * mix(1.0, cloud_refine_relax, smoothstep(0.7, 0.15, vis)), ds) : ds;
 		vec3 pl = ro + rd * t;
 		vec3 p = vec3(cam.x + rd.x * t, length(pl) - PLANET_RADIUS, cam.z + rd.z * t);
 		vec2 ct = wc_cover_type(p.xz);
@@ -507,6 +517,14 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 					st = max(st, floor(jump / ds) * ds);
 				}
 			}
+			if (p_segs > 1 && (i & 3) == 3) {
+				// Clear air: the front may have closed meanwhile.
+				front = segment_front_transmittance(transmittance);
+				vis = transmittance * front;
+				if (vis < 0.01) {
+					break;
+				}
+			}
 			t += st;
 			continue;
 		}
@@ -527,14 +545,14 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		float d = 0.0;
 		int coarse = light_steps;
 		float step_l = 25.0;
-		if (transmittance > 0.15 && cloud_light_near > 0.5) {
+		if (vis > 0.15 && cloud_light_near > 0.5) {
 			vec3 l0p = p + sun_dir * 8.0;
 			vec3 l1p = p + sun_dir * 40.0;
 			// The detail read at the billows' scale (64 m and up, four pixels' footprint far away): the billows
 			// shade each other, while the finest noise shading itself showed as a grain over far cloud faces.
 			float fp = max(64.0, 4.0 * min(st, t * p_pixel));
 			// cloud_light_lod 2: every other sample keeps the last, once three parts in four of the pixel are hidden.
-			near_reuse = cloud_light_lod >= 2 && transmittance < 0.35 && !near_reuse;
+			near_reuse = cloud_light_lod >= 2 && vis < 0.35 && !near_reuse;
 			if (near_reuse) {
 				tau_near = near_tau;
 			} else {
@@ -645,8 +663,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// Sky light from above is cut by the cloud over the point (Nubis Cubed scales its ambient by the summed
 		// density toward the sky; SunshineClouds2 reads the density one step up): one coarse read 100 m above,
 		// so undersides and the lee of towers darken while the tops stay open to the sky.
-		float up_tau = transmittance > 0.15 ? wc_extinction(p + vec3(0.0, 100.0, 0.0), ct, false, 100.0) * 100.0 : 2.0 * (1.0 - hf);
-		dbg_eval += transmittance > 0.15 ? 1 : 0;
+		float up_tau = vis > 0.15 ? wc_extinction(p + vec3(0.0, 100.0, 0.0), ct, false, 100.0) * 100.0 : 2.0 * (1.0 - hf);
+		dbg_eval += vis > 0.15 ? 1 : 0;
 		float sky_vis = mix(0.5, 1.0, exp(-up_tau));
 		// Sky visibility over a turret's reach (cloud_sky_occlusion_reach, 250 m): the transmittance toward four points
 		// of the upper hemisphere (up, and 35 degrees up toward the camera and either side), as ambient occlusion is
@@ -654,10 +672,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// from the summed density toward the sky). A crest sees open sky and stays bright, a crease between turrets sees
 		// cloud on every side and darkens: the turrets stand in relief on a face the sun does not reach, where one read
 		// straight up left a storm tower's shaded wall a single flat tone.
-		float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (transmittance > 0.5 ? 0.25 : 0.5) : -1.0;
-		if (cloud_sky_occlusion_reach > 0.0 && transmittance > 0.15 && abs(t - occ_t) < occ_keep) {
+		float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (vis > 0.5 ? 0.25 : 0.5) : -1.0;
+		if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15 && abs(t - occ_t) < occ_keep) {
 			sky_vis = occ_v;
-		} else if (cloud_sky_occlusion_reach > 0.0 && transmittance > 0.15) {
+		} else if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15) {
 			float L = cloud_sky_occlusion_reach;
 			vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
 			vec3 sv = vec3(-hv.z, 0.0, hv.x);
@@ -732,7 +750,9 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		radiance += transmittance * light * (1.0 - tr);
 		depth_sum += t * transmittance * (1.0 - tr);
 		transmittance *= tr;
-		if (transmittance < 0.01) {
+		front = segment_front_transmittance(transmittance);
+		vis = transmittance * front;
+		if (vis < 0.01) {
 			break;
 		}
 		t += st;
