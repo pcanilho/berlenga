@@ -7,7 +7,8 @@ extends Node3D
 # Compare RD_SKY_ASYNC=0 (raster), RD_SKY_ASYNC=compute (compute on the main queue) and RD_SKY_ASYNC=1 with
 # RD_ASYNC_COMPUTE=force (async queue; on one-queue devices the split submissions run without overlap).
 # --segments: the cloud slab sky (sky_segments.gdshader), which marches by REPROJECTION_SEGMENT; compare
-# RD_SKY_SEGMENTS=1 against the default (4) and against RD_SKY_ASYNC=0.
+# RD_SKY_SEGMENTS=4 against 1 and against RD_SKY_ASYNC=0; RD_SKY_SEGMENT_SHARE=0 turns early termination across
+# segments off. --density=D thickens the slab (default 0.004).
 # --time-frames=N: also print the mean frame time of N frames (GPU time from the viewport, profiling off).
 
 var kv := {}
@@ -35,6 +36,10 @@ func _ready() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://sky_segments.gdshader" if kv.has("segments") else "res://sky_test.gdshader")
 	mat.set_shader_parameter("noise_tex", noise)
+	if kv.has("cost"):
+		mat.set_shader_parameter("show_cost", true)
+	if kv.has("density"):
+		mat.set_shader_parameter("density", float(kv["density"]))
 	var sky := Sky.new()
 	sky.sky_material = mat
 	sky.process_mode = Sky.PROCESS_MODE_REALTIME

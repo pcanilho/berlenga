@@ -120,6 +120,35 @@ Clouds sky with the segmented march (5cea757d, lavapipe): K=4 vs K=1 49.5 dB, ab
 behind thick cloud march from transmittance 1 and cannot terminate early. Default stays 1 until the 4090 A/B
 (RD_SKY_SEGMENTS=4 vs 1); early termination across segments is the clouds thread's research.
 
+## Early ray termination across segments (segment_front_transmittance)
+
+A split ray loses early termination: a segment behind thick cloud starts at transmittance 1 and marches to its end
+(the clouds sky: K=4 did 3x the work on lavapipe). Research (also in docs/ideas/clouds.md): sort-last parallel volume
+rendering loses it (Moloney, Ament, Weiskopf, Moller, Sort-First Parallel Volume Rendering, IEEE TVCG 2011, sec. 5.1);
+pipelined hardware passes the accumulated opacity back so later stages stop (US 6654012, Early ray termination in a
+parallel pipelined volume rendering system); Moloney passes occlusion between pieces with a depth buffer updated
+between chunks; Gao, Shen et al. (IEEE Vis 2004) reuse last time step's visibility. No newer source (2024-2026) changes
+this: current GPU volume renderers keep each ray in one thread and stop it at an opacity threshold (Rauter et al.,
+IEEE VIS 2024, 0.98).
+
+Built: Moloney's occlusion update made continuous. The segments of a pixel share one workgroup, so each publishes its
+own running transmittance to shared memory (atomicMin on the float bits, monotone) and reads the product of the
+segments in front of it, with no barrier. A stale value is a larger one, so the product is an upper bound of the front's
+final transmittance and stopping on it is conservative: the light skipped is at most threshold x what remains. The same
+value fixes the gates that read the running transmittance (detail and light reads), which saw 1 at each segment start.
+Gao's temporal reuse was not taken: with the 8x8 block a pixel is drawn every 64 frames, so last frame's visibility per
+segment would be 64 frames old on drifting cloud, and wrong where cloud thins.
+
+Shader side: `segment_front_transmittance(t)` (stage function of sky()) publishes t, the segment's own transmittance
+from 1, and returns the front's; stop when `t * front` falls below the threshold, and check once with t = 1 before the
+loop (a segment wholly hidden marches nothing). 1 in raster, at K=1 and with
+`rendering/environment/sky/march_segments_share` off (env `RD_SKY_SEGMENT_SHARE=0`).
+
+Lavapipe, slab sky at density 0.02 (`--segments --density=0.02 --cost`, steps summed over segments): K=1 38.0 steps a
+pixel, K=4 unshared 47.7 (+26%), K=4 shared 38.0 (lavapipe runs a group's segments in order up to the barrier, so the
+front is final: the best case). Images: K=4 shared vs K=1 69.3 dB, unshared 60.5 dB; forced async byte-identical. On a
+GPU the segments run together, so the saving lies between; the 4090 A/B decides.
+
 ## Later
 
 - The radiance band in its own scope, joining at the end of the frame on non-compose frames.

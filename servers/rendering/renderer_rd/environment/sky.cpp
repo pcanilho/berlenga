@@ -130,6 +130,24 @@ bool SkyComputeShaderRD::setup_from_sky(const ShaderRD &p_sky_shader) {
 			"	sky_segment_uv = p_uv;\n"
 			"	sky_segment_custom_fog = p_custom_fog;\n"
 			"}\n"
+			"#ifdef SKY_SEGMENT_SHARE\n"
+			// Each segment's running transmittance (float bits), read and written with atomics, without barriers:
+			// a stale value is a larger one, so the product stays an upper bound (Moloney et al. 2011's occlusion
+			// updates between chunks, made continuous).
+			"shared uint sky_segment_share[SKY_SEGMENT_COUNT][64];\n"
+			"float sky_segment_front_transmittance(float p_segment_transmittance) {\n"
+			"	uint lid = gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y;\n"
+			"	uint z = gl_LocalInvocationID.z;\n"
+			"	if (z + 1u < uint(SKY_SEGMENT_COUNT)) {\n"
+			"		atomicMin(sky_segment_share[z][lid], floatBitsToUint(clamp(p_segment_transmittance, 0.0, 1.0)));\n"
+			"	}\n"
+			"	float front = 1.0;\n"
+			"	for (uint s = 0u; s < z; s++) {\n"
+			"		front *= uintBitsToFloat(atomicOr(sky_segment_share[s][lid], 0u));\n"
+			"	}\n"
+			"	return front;\n"
+			"}\n"
+			"#endif\n"
 			"#endif\n";
 	if (!code.contains("#VERSION_DEFINES\n")) {
 		return false;
@@ -162,6 +180,11 @@ void main() {
 	frag_color = vec4(0.0);
 #ifdef SKY_OUT_DEPTH
 	frag_reprojection_depth = 0.0;
+#endif
+#ifdef SKY_SEGMENT_SHARE
+	sky_segment_share[gl_LocalInvocationID.z][gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y] = floatBitsToUint(1.0);
+	memoryBarrierShared();
+	barrier();
 #endif
 	sky_main();
 #ifdef SKY_SEGMENTED
@@ -333,6 +356,9 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 		const int segments = scene_singleton->sky.sky_compute.segments;
 		if (uses_segments && segments > 1) {
 			compute_defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", segments));
+			if (scene_singleton->sky.sky_compute.segment_share) {
+				compute_defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
+			}
 		}
 		compute_shader.version_set_compute_code(compute_version, compute_code, gen_code.uniforms, SkyComputeShaderRD::convert_code(gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]), compute_defines);
 		if (compute_shader.version_is_valid(compute_version)) {
@@ -1015,6 +1041,11 @@ void SkyRD::init() {
 					sky_compute.segments = env_segments.to_int();
 				}
 				sky_compute.segments = CLAMP(sky_compute.segments, 1, 8);
+				sky_compute.segment_share = GLOBAL_GET("rendering/environment/sky/march_segments_share");
+				const String env_share = OS::get_singleton()->get_environment("RD_SKY_SEGMENT_SHARE");
+				if (!env_share.is_empty()) {
+					sky_compute.segment_share = env_share.to_int() != 0;
+				}
 			}
 			print_verbose(vformat("Sky: compute variants of the lower resolution passes %s.", sky_compute.supported ? "on" : "off"));
 		}
@@ -1088,6 +1119,7 @@ void SkyRD::init() {
 		// The segmented march (async-sky.md): 0 and 1 in raster passes, the invocation's segment in a compute pass.
 		actions.renames["REPROJECTION_SEGMENT"] = "sky_segment_index";
 		actions.renames["REPROJECTION_SEGMENTS"] = "uint(SKY_SEGMENT_COUNT)";
+		actions.renames["segment_front_transmittance"] = "sky_segment_front_transmittance";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
 		actions.custom_samplers["RADIANCE"] = "SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";

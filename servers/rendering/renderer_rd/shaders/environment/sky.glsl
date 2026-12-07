@@ -152,6 +152,12 @@ layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 #ifndef SKY_COMPUTE
 #define sky_segment_index 0u
 #endif
+#ifndef SKY_SEGMENT_SHARE
+// segment_front_transmittance(): nothing in front of a whole ray, or segments that do not share (sky.cpp).
+float sky_segment_front_transmittance(float p_segment_transmittance) {
+	return 1.0;
+}
+#endif
 
 #GLOBALS
 
