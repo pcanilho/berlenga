@@ -102,7 +102,7 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 
 #if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
 #ifndef RT_HIT_PRIMITIVE_ID
-#define RT_HIT_PRIMITIVE_ID gl_PrimitiveID
+#define RT_HIT_PRIMITIVE_ID RT_GL_PRIMITIVE_ID
 #endif
 // Convenience wrapper using the hit's primitive (hit shaders only).
 void get_triangle_indices(in GeometryData geom, out uint i0, out uint i1, out uint i2) {
