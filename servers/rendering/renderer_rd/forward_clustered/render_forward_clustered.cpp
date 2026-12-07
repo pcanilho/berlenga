@@ -181,48 +181,6 @@ void RenderForwardClustered::_mesh_hiz_reserve(uint32_t p_entries, uint32_t p_dr
 	}
 }
 
-bool RenderForwardClustered::_build_mesh_hiz(Ref<RenderSceneBuffersRD> p_render_buffers) {
-	static const StringName hiz_scope = SNAME("mesh_hiz");
-	static const StringName hiz_name = SNAME("hiz");
-
-	const Size2i full_size = p_render_buffers->get_internal_size();
-	// Power-of-two levels, so every level halves exactly: texel x of level k covers full-resolution pixels
-	// [x * 2^(k+1), (x + 1) * 2^(k+1)). Texels past the image repeat its edge.
-	const Size2i size = Size2i(Math::next_power_of_2(uint32_t(MAX(1, (full_size.x + 1) / 2))), Math::next_power_of_2(uint32_t(MAX(1, (full_size.y + 1) / 2))));
-	const uint32_t mipmaps = Math::get_shift_from_power_of_2(uint32_t(MAX(size.x, size.y))) + 1;
-	if (!p_render_buffers->has_texture(hiz_scope, hiz_name)) {
-		p_render_buffers->create_texture(hiz_scope, hiz_name, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, size, 1, mipmaps);
-	}
-	RID depth = p_render_buffers->get_depth_texture(0);
-	ERR_FAIL_COND_V(depth.is_null(), false);
-
-	RD::get_singleton()->draw_command_begin_label("Mesh Shading HiZ");
-	RID nearest = RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
-	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	Size2i source_size = full_size;
-	Size2i dest_size = size;
-	for (uint32_t mip = 0; mip < mipmaps; mip++) {
-		const uint32_t mode = mip == 0 ? 0 : 1;
-		RID shader = mesh_hiz.shader.version_get_shader(mesh_hiz.shader_version, mode);
-		RD::Uniform u_source = mip == 0 ? RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, depth })) : RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 0, p_render_buffers->get_texture_slice(hiz_scope, hiz_name, 0, mip - 1));
-		RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 1, p_render_buffers->get_texture_slice(hiz_scope, hiz_name, 0, mip));
-		RID uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_source, u_dest);
-		int32_t push[4] = { source_size.x, source_size.y, dest_size.x, dest_size.y };
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, mesh_hiz.pipelines[mode]);
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
-		RD::get_singleton()->compute_list_set_push_constant(compute_list, push, sizeof(push));
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, dest_size.x, dest_size.y, 1);
-		RD::get_singleton()->compute_list_add_barrier(compute_list);
-		source_size = dest_size;
-		dest_size = Size2i(MAX(1, dest_size.x / 2), MAX(1, dest_size.y / 2));
-	}
-	RD::get_singleton()->compute_list_end();
-	RD::get_singleton()->draw_command_end_label();
-
-	mesh_hiz.texture = p_render_buffers->get_texture(hiz_scope, hiz_name);
-	return true;
-}
-
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr2(RendererRD::FSR2Effect *effect) {
 	if (fsr2_context == nullptr) {
 		fsr2_context = effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size());
@@ -528,24 +486,21 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
 			// Phase 2 of the camera's two-phase prepass (step 5e) draws only what phase 1 left to it: the opaque list's
-			// GPU-culled MultiMeshes (flag 8) and cluster draws (flag 4).
-			if (mm_cull.prepass_phase == 2) {
-				bool phase_two = false;
-				if (element_info.cull_command != 0) {
+			// GPU-culled MultiMeshes (flag 8) and cluster draws (flag 4), and the mesh shading draws phase 1 listed
+			// meshlets for. Both test against the same pyramid of phase 1's depth.
+			if (mm_cull.prepass_phase == 2 || mesh_hiz.phase == 2) {
+				bool phase_two = mesh_hiz.phase == 2 && i < mesh_hiz.element_slot.size() && mesh_hiz.element_slot[i] != UINT32_MAX;
+				if (mm_cull.prepass_phase == 2 && element_info.cull_command != 0) {
 					const uint32_t job = mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS;
 					phase_two = (mm_cull.jobs[job].flags & 8) && mm_cull.jobs[job].reject_offset != 0xFFFFFFFF;
 				}
-				if (element_info.cluster_job != 0) {
+				if (mm_cull.prepass_phase == 2 && element_info.cluster_job != 0) {
 					const MultiMeshCull::ClusterJob &cj = mm_cull.cluster_jobs[element_info.cluster_job - 1];
 					phase_two = phase_two || ((cj.flags & 4) && cj.drawn_bits != 0xFFFFFFFF);
 				}
 				if (!phase_two) {
 					continue;
 				}
-			}
-			// Phase 2 of the mesh shading prepass (its own pyramid) redraws only the draws phase 1 listed meshlets for.
-			if (mesh_hiz.phase == 2 && (i >= mesh_hiz.element_slot.size() || mesh_hiz.element_slot[i] == UINT32_MAX)) {
-				continue;
 			}
 		}
 
@@ -812,8 +767,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				}
 			}
 			if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
-				if (mesh_hiz.phase == 2) {
-					continue; // Phase 1 drew it whole.
+				if (mesh_hiz.phase == 2 && i < mesh_hiz.element_slot.size() && mesh_hiz.element_slot[i] != UINT32_MAX) {
+					continue; // Listed by the mesh path, which draws it in phase 2.
 				}
 			}
 		}
@@ -3426,7 +3381,7 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 		occlusion_data[16] = built->screen_texels.x;
 		occlusion_data[17] = built->screen_texels.y;
 		occlusion_data[18] = built->levels;
-		occlusion_data[19] = 1.0;
+		occlusion_data[19] = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") ? 1.0 : 0.0;
 		rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
 		return built->texture;
 	}
@@ -3435,7 +3390,9 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 	float occlusion_data[20] = {};
 	// A partial render region leaves the depth outside it stale: a pyramid of it could hide what straddles the edge.
 	const bool full_region = p_render_buffers.is_valid() && (p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), p_render_buffers->get_internal_size()));
-	if (p_have_depth && full_region && p_render_data->scene_data->view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling")) {
+	// Built for the GPU-driven culling, or for the mesh shading path's occlusion alone (its UBO then says disabled).
+	const bool mm_occlusion = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling");
+	if (p_have_depth && full_region && p_render_data->scene_data->view_count == 1 && (mm_occlusion || mesh_hiz.want_pyramid)) {
 		const Size2i depth_size = p_render_buffers->get_internal_size();
 		// Power-of-two level 0 so the render buffers' halving (rounded down) halves every level exactly
 		// (depth_pyramid.glsl). In a non-square pyramid the short axis stops at 1 and repeats.
@@ -3495,7 +3452,7 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 		occlusion_data[16] = depth_size.x * 0.5;
 		occlusion_data[17] = depth_size.y * 0.5;
 		occlusion_data[18] = levels;
-		occlusion_data[19] = 1.0;
+		occlusion_data[19] = mm_occlusion ? 1.0 : 0.0;
 	}
 	rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
 	if (pyramid.is_valid()) {
@@ -4256,12 +4213,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		mesh_hiz.texture = RID();
 		mesh_hiz.phase = 0;
+		mesh_hiz.want_pyramid = mesh_occlusion;
 		if (mesh_occlusion) {
-			// Phase 1 tests against last frame's pyramid, seen from last frame's camera (the scene data holds it only
-			// when motion vectors are computed); without both the prepass draws in one phase.
-			static const StringName hiz_scope = SNAME("mesh_hiz");
-			static const StringName hiz_name = SNAME("hiz");
-			mesh_hiz.prev_texture = p_render_data->scene_data->calculate_motion_vectors && rb->has_texture(hiz_scope, hiz_name) ? rb->get_texture(hiz_scope, hiz_name) : RID();
+			// Phase 1 tests against last frame's depth pyramid (the camera's one, _depth_pyramid_update(), shared with
+			// the GPU-driven MultiMesh culling), seen from last frame's camera (the scene data holds it only when motion
+			// vectors are computed, and it is the pyramid's camera only when the pyramid is last frame's); without both
+			// the prepass draws in one phase.
+			const DepthPyramid last = get_depth_pyramid(rb);
+			const bool last_frame = last.texture.is_valid() && last.frame + 1 == RSG::rasterizer->get_frame_number() && last.screen_texels == Vector2(rb->get_internal_size()) * 0.5;
+			mesh_hiz.prev_texture = p_render_data->scene_data->calculate_motion_vectors && last_frame ? last.texture : RID();
 			if (mesh_hiz.prev_texture.is_valid()) {
 				_mesh_hiz_reserve(mesh_hiz.list_wanted, mesh_hiz.slots_wanted);
 				RD::get_singleton()->buffer_clear(mesh_hiz.recheck_args, 0, mesh_hiz.slot_capacity * 16);
@@ -4287,14 +4247,21 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
-		if (mm_cull.two_phase_ran) {
-			// Two-phase prepass occlusion (step 5e), phase 2: what phase 1 hid behind last frame's pyramid and shows
-			// against the pyramid of phase 1's depth, so the prepass depth is exact; the final pyramid then serves the
-			// colour pass's re-cull and next frame's phase 1.
-			_mm_cull_dispatch_phase_two(p_render_data, rb);
+		// One phase 2 for the whole prepass: the GPU-driven MultiMesh and cluster culling (step 5e) and the mesh
+		// shading path both left to it what phase 1 hid behind last frame's pyramid. One pyramid of phase 1's depth,
+		// one pass drawing what shows against it, so the prepass depth is exact; the final pyramid then serves the
+		// colour pass's re-cull and next frame's phase 1.
+		const bool mesh_phase_two = mesh_hiz.phase == 1 && mesh_hiz.slots_used > 0;
+		if (mm_cull.two_phase_ran || mesh_phase_two) {
+			if (mm_cull.two_phase_ran) {
+				_mm_cull_dispatch_phase_two(p_render_data, rb); // Builds the pyramid of phase 1's depth.
+			} else {
+				_depth_pyramid_update(p_render_data, rb, true, true);
+			}
 			static const bool skip_phase_two = OS::get_singleton()->get_environment("BERLENGA_PREPASS_SKIP_PHASE2") == "1"; // tests only: shows what phase 1 hid
 			if (!skip_phase_two) {
-				mm_cull.prepass_phase = 2;
+				mm_cull.prepass_phase = mm_cull.two_phase_ran ? 2 : 0;
+				mesh_hiz.phase = mesh_phase_two ? 2 : 0;
 				RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Phase 2)");
 				_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DRAW_DEFAULT_ALL, depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 				RD::get_singleton()->draw_command_end_label();
@@ -4302,20 +4269,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 			_depth_pyramid_update(p_render_data, rb, true, true);
 		}
-		if (mesh_hiz.phase == 1) {
-			if (mesh_hiz.slots_used > 0) {
-				// Phase 2: this frame's pyramid from phase 1's depth; the listed meshlets it leaves in view are drawn.
-				mesh_hiz.phase = 0;
-				RENDER_TIMESTAMP("Mesh Shading HiZ (Phase 1)");
-				_build_mesh_hiz(rb);
-				mesh_hiz.texture = RID();
-				mesh_hiz.phase = 2;
-				RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Phase 2)");
-				_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DRAW_DEFAULT_ALL, depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
-				RD::get_singleton()->draw_command_end_label();
-			}
-			mesh_hiz.phase = 0;
-		}
+		mesh_hiz.phase = 0;
 
 		RD::get_singleton()->draw_command_end_label();
 
@@ -4371,12 +4325,16 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	_mm_cull_dispatch_occlusion(p_render_data, rb, depth_pre_pass && !use_msaa && !is_reflection_probe);
 
 	// Mesh shading occlusion: the colour pass's task stage skips meshlets behind the prepass depth, which the
-	// colour pass's depth test would reject anyway (docs/ideas/raster-mesh-shader-clusters.md, step 5).
+	// colour pass's depth test would reject anyway (docs/ideas/raster-mesh-shader-clusters.md, step 5). The pyramid
+	// is the one _mm_cull_dispatch_occlusion() just built (or phase 2 left) from this frame's whole prepass depth.
 	mesh_hiz.texture = RID();
 	if (mesh_occlusion) {
-		RENDER_TIMESTAMP("Mesh Shading HiZ");
-		_build_mesh_hiz(rb);
+		const DepthPyramid pyramid = get_depth_pyramid(rb);
+		if (pyramid.texture.is_valid() && pyramid.frame == RSG::rasterizer->get_frame_number()) {
+			mesh_hiz.texture = pyramid.texture;
+		}
 	}
+	mesh_hiz.want_pyramid = false;
 
 	RENDER_TIMESTAMP("Render Opaque Pass");
 
@@ -6076,7 +6034,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		uniforms.push_back(u);
 	}
 	{
-		// Mesh shading occlusion pyramid (mesh_hiz.glsl); black (never occluding) outside the opaque colour pass.
+		// Mesh shading occlusion pyramid (the camera depth pyramid, depth_pyramid.glsl); black (never occluding) outside the prepass and the opaque colour pass.
 		RD::Uniform u;
 		u.binding = 44;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
@@ -7757,16 +7715,8 @@ RenderForwardClustered::RenderForwardClustered() {
 		mm_cull.receiver_box_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_BOX_MAX * 2 * 4 * sizeof(float));
 	}
 
-	/* Mesh shading HiZ */
+	/* Mesh shading occlusion lists (the pyramid is the GPU-driven culling's) */
 	{
-		Vector<String> modes;
-		modes.push_back("\n#define MODE_FROM_DEPTH\n");
-		modes.push_back("\n");
-		mesh_hiz.shader.initialize(modes);
-		mesh_hiz.shader_version = mesh_hiz.shader.version_create();
-		for (int i = 0; i < 2; i++) {
-			mesh_hiz.pipelines[i] = RD::get_singleton()->compute_pipeline_create(mesh_hiz.shader.version_get_shader(mesh_hiz.shader_version, i));
-		}
 		_mesh_hiz_reserve(1, 1);
 	}
 
@@ -7956,7 +7906,6 @@ RenderForwardClustered::~RenderForwardClustered() {
 	RD::get_singleton()->free_rid(best_fit_normal.texture);
 	best_fit_normal.shader.version_free(best_fit_normal.shader_version);
 	oit_resolve.shader.version_free(oit_resolve.shader_version);
-	mesh_hiz.shader.version_free(mesh_hiz.shader_version); // Frees its pipelines too.
 	RD::get_singleton()->free_rid(mesh_hiz.recheck_list);
 	RD::get_singleton()->free_rid(mesh_hiz.recheck_args);
 
