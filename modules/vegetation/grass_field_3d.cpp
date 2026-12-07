@@ -23,6 +23,7 @@
 #include "modules/world/world_contracts.h"
 #include "tree_generator.h"
 #include "vegetation_voxel_lod.h"
+#include "vegetation_motion_bound.h"
 #include "deer_beds.h"
 #include "fairy_rings.h"
 #include "vegetation_fire.h"
@@ -32,6 +33,7 @@
 
 #include "core/config/engine.h"
 #include "core/math/geometry_2d.h"
+#include "core/math/geometry_3d.h"
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -151,10 +153,31 @@ const uint16_t *blue_ranks() {
 	return ranks;
 }
 
+// The turn or mirror of the 64-cell block holding cell (x, z) (blue_rank()).
+uint32_t blue_block_sym(int p_x, int p_z) {
+	return cell_hash(p_x >> 6, p_z >> 6, 0x27D4EB2Fu) & 7u;
+}
+
+// blue_rank() with the block's symmetry already known: loops over a tile's cells take it once a block.
+float blue_rank_sym(const uint16_t *p_ranks, int p_x, int p_z, uint32_t p_sym) {
+	int x = p_x & (BLUE_SIZE - 1);
+	int z = p_z & (BLUE_SIZE - 1);
+	if (p_sym & 1u) {
+		x = BLUE_SIZE - 1 - x;
+	}
+	if (p_sym & 2u) {
+		z = BLUE_SIZE - 1 - z;
+	}
+	if (p_sym & 4u) {
+		SWAP(x, z);
+	}
+	return (float(p_ranks[z * BLUE_SIZE + x]) + 0.5f) / float(BLUE_SIZE * BLUE_SIZE);
+}
+
 // A cell's rank in [0, 1): the mask, turned or mirrored per 64-cell block so it does not repeat.
 float blue_rank(int p_x, int p_z) {
 	const uint16_t *ranks = blue_ranks();
-	const uint32_t sym = cell_hash(p_x >> 6, p_z >> 6, 0x27D4EB2Fu) & 7u;
+	const uint32_t sym = blue_block_sym(p_x, p_z);
 	int x = p_x & (BLUE_SIZE - 1);
 	int z = p_z & (BLUE_SIZE - 1);
 	if (sym & 1u) {
@@ -325,6 +348,111 @@ void GrassField3D::_fit_tile_size(int p_cap, int p_tris) {
 	}
 }
 
+// The blade's shadow LODs: rows of the blade_segments strip dropped, each LOD keyed by the largest distance from a full
+// blade's vertex to the coarse blade's matching edge (its silhouette error), so a cascade takes a LOD while that error
+// stays within one texel, the mesh LOD rule the camera uses with pixels (mesh_surface_get_lod(): key / floor <=
+// threshold, the floor one texel at the default threshold). The shape is the vertex shader's: the length-preserving bend
+// (Jahrmann and Wimmer 2017) at every lean up to its 1.45 rad cap (a trampled or lodged blade), the arch when blade_arch
+// is on, the tallest blade (p_height) at its widest (p_width), and the taper to the tip.
+Dictionary GrassField3D::_blade_shadow_lods(int p_segments, float p_height, float p_width, float p_arch) {
+	struct Shape {
+		float ang = 0.0f;
+		float arch = 0.0f; // 0: the plain bend
+	};
+	LocalVector<Shape> shapes;
+	for (int a = 0; a <= 29; a++) {
+		shapes.push_back({ 1.45f * float(a) / 29.0f, 0.0f });
+		if (p_arch > 0.0f) {
+			for (int k = 1; k <= 4; k++) {
+				shapes.push_back({ 1.45f * float(a) / 29.0f, p_arch * 1.5f * 1.6f * float(k) / 4.0f });
+			}
+		}
+	}
+	// A blade point in the bending plane: x along the lean, y up, z across (the width, side -0.5..0.5).
+	auto point = [&](const Shape &p_shape, float p_t, float p_side) {
+		Vector3 c;
+		if (p_shape.arch > 0.0f) {
+			const float b0 = p_shape.ang * 0.3f;
+			const float b1 = MIN(p_shape.ang + p_shape.arch, 2.5f);
+			const float db = b1 - b0;
+			const float bt = b0 + db * p_t;
+			const Vector2 arc = Math::abs(db) > 1e-3f ? Vector2(Math::cos(b0) - Math::cos(bt), Math::sin(bt) - Math::sin(b0)) / db : Vector2(Math::sin(b0), Math::cos(b0)) * p_t;
+			c = Vector3(arc.x, arc.y, 0.0f) * p_height;
+		} else {
+			const float ang = p_shape.ang;
+			const Vector3 tip = Vector3(Math::sin(ang), Math::cos(ang), 0.0f) * p_height;
+			const Vector3 mid = Vector3(0.18f * Math::sin(ang), 0.62f * Math::cos(ang * 0.35f), 0.0f) * p_height;
+			c = 2.0f * p_t * (1.0f - p_t) * mid + p_t * p_t * tip;
+		}
+		const float taper = 1.0f - 0.9f * p_t * p_t;
+		return c + Vector3(0.0f, 0.0f, p_side * p_width * taper);
+	};
+	Dictionary lods;
+	float last = 0.0f;
+	for (int coarse = p_segments - 1; coarse >= 1; coarse--) {
+		LocalVector<int> rows;
+		for (int i = 0; i < coarse; i++) {
+			const int r = int(Math::round(float(i) * float(p_segments) / float(coarse)));
+			if (rows.is_empty() || r > rows[rows.size() - 1]) {
+				rows.push_back(r);
+			}
+		}
+		rows.push_back(p_segments); // The tip.
+		float error = 0.0f;
+		for (const Shape &shape : shapes) {
+			for (uint32_t k = 0; k + 1 < rows.size(); k++) {
+				const int r0 = rows[k];
+				const int r1 = rows[k + 1];
+				for (int j = r0 + 1; j < r1; j++) {
+					for (int e = 0; e < 2; e++) {
+						const float side = e == 0 ? -0.5f : 0.5f;
+						const Vector3 full = point(shape, float(j) / float(p_segments), side);
+						const Vector3 a = point(shape, float(r0) / float(p_segments), side);
+						const Vector3 b = r1 == p_segments ? point(shape, 1.0f, 0.0f) : point(shape, float(r1) / float(p_segments), side);
+						error = MAX(error, full.distance_to(Geometry3D::get_closest_point_to_segment(full, a, b)));
+					}
+				}
+			}
+		}
+		const float key = error;
+		if (key <= last) {
+			continue;
+		}
+		last = key;
+		PackedInt32Array idx;
+		for (uint32_t k = 0; k + 2 < rows.size(); k++) {
+			const int a = rows[k] * 2;
+			const int b = rows[k + 1] * 2;
+			idx.append_array(PackedInt32Array({ a, b, a + 1, a + 1, b, b + 1 }));
+		}
+		const int a = rows[rows.size() - 2] * 2;
+		idx.append_array(PackedInt32Array({ a, p_segments * 2, a + 1 }));
+		lods[key] = idx;
+	}
+	return lods;
+}
+
+// Shadow-only LODs (docs/ideas/gpu-driven-plants.md, step 5h): the blade's own vertices with fewer rows, drawn only into
+// the sun's cascades, each picked by the cascade's texel (rendering/mesh_lod/lod_change/shadow_texel_lod). A shadow
+// caster LOD apart from the visual one, as Horizon's vegetation (Guerrilla, GDC 2018) and Unreal's advice for foliage
+// shadows (LOD clamping in the shadow pass, Fortnite's VSM 2023); the camera, its depth prepass (LOD 0 of the same
+// vertices) and the path tracer keep the full blade.
+void GrassField3D::_update_blade_shadow_mesh() {
+	if (blade_mesh.is_null() || !blade_mesh_plain) {
+		return;
+	}
+	if (!shadow_lods || blade_segments < 2) {
+		blade_mesh->set_shadow_mesh(Ref<ArrayMesh>());
+		return;
+	}
+	const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
+	Ref<ArrayMesh> shadow;
+	shadow.instantiate();
+	shadow->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, blade_mesh->surface_get_arrays(0), TypedArray<Array>(), _blade_shadow_lods(blade_segments, h, blade_width * 2.8f, blade_arch));
+	shadow->set_custom_aabb(blade_mesh->get_custom_aabb());
+	blade_mesh->set_shadow_mesh(shadow);
+}
+
 void GrassField3D::_ensure_resources() {
 	if (blade_mesh.is_null() && crop != CROP_NONE) {
 		blade_mesh = _make_crop_mesh(false);
@@ -371,6 +499,8 @@ void GrassField3D::_ensure_resources() {
 		// Bent and scaled in the shader: bounds for the tallest blade bent any way.
 		const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
 		blade_mesh->set_custom_aabb(AABB(Vector3(-h, -0.05f, -h), Vector3(2.0f * h, h + 0.1f, 2.0f * h)));
+		blade_mesh_plain = true;
+		_update_blade_shadow_mesh();
 		// The path tracer merges a MultiMesh into one BLAS only under a triangle cap; above it every
 		// blade becomes its own TLAS record, far slower to build and trace (grass.md, stage 3).
 		const int tris = 2 * (blade_segments - 1) + 1;
@@ -723,6 +853,27 @@ vec3 grass_wind_ambient(vec3 wp, float h, float time, float omega0, float jitter
 }
 vec3 grass_wind(vec3 wp, float h, float time, float omega0, float jitter) {
 	return grass_wind_ambient(wp, h, time, omega0, jitter) + fire_wind_at(wp.xz);
+}
+
+// Run once per blade per frame in compute (docs/ideas/gpu-driven-plants.md): a blade that vertex() shrinks to nothing,
+// past the outer band or thinned out of a far ring, is left out of the culled draws, so none of its vertices run.
+// The same tests as vertex() below, with a margin so only blades certain to be gone are dropped.
+void instance_state() {
+	vec3 base_w = MODEL_MATRIX[3].xyz;
+	bool gone = false;
+	if (INSTANCE_CUSTOM.y < 0.0) {
+		float rd = max(length(base_w.xz - fade_band.xy), 1e-3);
+		float rk = min(ring_band.x * ring_band.x / (rd * rd), 1.0);
+		float near_keep = fade_band.w > 0.0 ? clamp((fade_band.z - rd) / fade_band.w, 0.0, 1.0) : 0.0;
+		float far_keep = ring_band.z > 0.0 ? clamp((ring_band.y - rd) / ring_band.z, 0.0, 1.0) : 1.0;
+		float rank = exp2(-floor(INSTANCE_CUSTOM.w) / 1024.0);
+		gone = rk * (1.0 - near_keep) * far_keep / rank < 0.999;
+	} else if (fade_band.w > 0.0) {
+		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
+		float order = floor(INSTANCE_CUSTOM.w) / 256.0;
+		gone = keep_b * 1.15 < order - 0.001;
+	}
+	CULL = gone;
 }
 )";
 	if (crop != CROP_NONE) {
@@ -2148,6 +2299,7 @@ void GrassField3D::_update_mow_state(int p_day) {
 		meadows[i].rain_sent = meadows[i].rain;
 		img->set_pixel(int(i), 0, Color(meadows[i].current, meadows[i].row_angle, meadows[i].rain, 1.0f));
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (mow_state_texture.is_valid()) {
 		mow_state_texture->update(img);
 	} else {
@@ -2931,6 +3083,7 @@ void GrassField3D::_crop_ground_step() {
 				slot++;
 			}
 		}
+		_motion_bump_tiles();
 		if (crop_plots_texture.is_valid() && crop_plots_texture->get_size() == Vector2(256, 4)) {
 			crop_plots_texture->update(img);
 		} else {
@@ -3212,6 +3365,7 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	for (int i = 0; i < 64; i++) {
 		img->set_pixel(i, 0, Color(i >= 1 && uint32_t(i - 1) < plots.size() && i <= MAX_PLOTS ? plots[i - 1].current : crop_stage, 0, 0));
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (crop_stage_texture.is_valid()) {
 		crop_stage_texture->update(img);
 	} else {
@@ -3528,16 +3682,30 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	LocalVector<float> cand;
 	const bool rocks = _tile_has_obstacles(x0, z0);
 	const bool holed = !holes.is_empty() && holes.any_in(Rect2(x0, z0, tile_size, tile_size).grow(OBSTACLE_MARGIN));
+	// The rocks over the tile's blade cells on a 1 m grid (VegetationObstaclePatch): the same answers as
+	// obstacle_grid.blocks() without its hashed buckets per blade, and the blue-noise block's symmetry taken once a
+	// block. Together they were most of a tile's CPU time (the whole bench field's candidates 153 -> 53 ms).
+	VegetationObstaclePatch rock_patch;
+	if (rocks) {
+		rock_patch.build(obstacle_grid, Rect2(ix0 * cell, iz0 * cell, (ix1 - ix0 + 1) * cell, (iz1 - iz0 + 1) * cell), OBSTACLE_MARGIN);
+	}
+	const uint16_t *ranks = blue_ranks();
 	for (int iz = iz0; iz < iz1; iz++) {
+		int sym_block = INT32_MIN;
+		uint32_t sym = 0;
 		for (int ix = ix0; ix < ix1; ix++) {
-			const float rank = blue_rank(ix, iz);
+			if ((ix >> 6) != sym_block) {
+				sym_block = ix >> 6;
+				sym = blue_block_sym(ix, iz);
+			}
+			const float rank = blue_rank_sym(ranks, ix, iz, sym);
 			if (rank >= keep) {
 				continue;
 			}
 			if (rocks) {
 				// The blade's root as the shader places it (the same hash), kept out of the rocks.
 				const uint32_t hj = cell_hash(ix, iz, 0x85EBCA6Bu);
-				if (obstacle_grid.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell), OBSTACLE_MARGIN)) {
+				if (rock_patch.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell))) {
 					continue;
 				}
 			}
@@ -4729,6 +4897,7 @@ void GrassField3D::_read_graze(TerrainDataMap3D *p_map) {
 		return;
 	}
 	const Ref<Image> img = Image::create_from_data(nx, ny, false, Image::FORMAT_RG8, data);
+	_motion_bump_tiles();
 	if (graze_texture.is_valid() && graze_nx == nx && graze_ny == ny) {
 		graze_texture->update(img);
 	} else {
@@ -4945,6 +5114,7 @@ void GrassField3D::_lodge_upload() {
 			img->set_pixel(x, y, Color(d.x * 0.5f + 0.5f, d.y * 0.5f + 0.5f, lodge_amt[i], 1.0f));
 		}
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (lodge_texture.is_valid()) {
 		lodge_texture->update(img);
 	} else {
@@ -5129,6 +5299,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			img->set_pixel(x, y, cells[y * FLOOD_N + x]);
 		}
 	}
+	_motion_bump_tiles();
 	if (flood_texture.is_valid() && flood_texture->get_width() == FLOOD_N) {
 		flood_texture->update(img);
 	} else {
@@ -5275,6 +5446,7 @@ void GrassField3D::_publish_burn_flush() {
 		w[i] = uint8_t(CLAMP(a < 0.0f ? 0.0f : 1.0f - Math::smoothstep(0.0f, 1.5f, a), 0.0f, 1.0f) * 255.0f + 0.5f);
 	}
 	const Ref<Image> img = Image::create_from_data(burn_nx, burn_ny, false, Image::FORMAT_R8, data);
+	_motion_bump_tiles();
 	if (burn_flush_texture.is_valid() && burn_flush_texture->get_width() == burn_nx && burn_flush_texture->get_height() == burn_ny) {
 		burn_flush_texture->update(img);
 	} else {
@@ -7466,6 +7638,12 @@ void GrassField3D::set_blade_arch(float p_arch) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("blade_arch", blade_arch);
 	}
+	_update_blade_shadow_mesh(); // The arch bends the blade between rows: the shadow LODs' errors follow it.
+}
+
+void GrassField3D::set_shadow_lods(bool p_enabled) {
+	shadow_lods = p_enabled;
+	_update_blade_shadow_mesh();
 }
 
 void GrassField3D::set_ground_tint(const Color &p_color) {
@@ -7657,6 +7835,63 @@ void GrassField3D::_trample_step(double p_delta) {
 	}
 }
 
+// The bound every swaying tile and ring declares: how far the blade shader moves a blade from rest in the strongest
+// wind the weather can blow here (WeatherMap3D.get_wind_speed_bound()), through get_bend_bounds(). Without a weather
+// map, or with a snowpack (it presses the sward without telling which blades), the hard caps, which hold whatever
+// presses the blades. Checked twice a second; it steps up at once and down only after a real drop.
+void GrassField3D::_motion_bound_step(double p_delta) {
+	motion_bound_clock -= p_delta;
+	if (motion_bound_clock > 0.0) {
+		return;
+	}
+	motion_bound_clock = 0.5;
+	float speed = 0.0f; // the hard caps
+	const WeatherMap3D *wm = WeatherMap3D::get_active();
+	const WorldSnow *snow = WorldContracts::snow();
+	if (wm && !(snow && snow->has_provider())) {
+		speed = MAX(wm->get_wind_speed_bound(), 0.01f);
+	}
+	motion_bound = VegetationMotionBound::settle(motion_bound, float(get_bend_bounds(speed)["offset"]));
+	for (KeyValue<Vector2i, Tile> &kv : tiles) {
+		VegetationMotionBound::set_bound(kv.value.mmi, motion_bound);
+	}
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		VegetationMotionBound::set_bound(kv.value.mmi, motion_bound);
+	}
+}
+
+void GrassField3D::_motion_bump_tiles() const {
+	for (const KeyValue<Vector2i, Tile> &kv : tiles) {
+		VegetationMotionBound::bump(kv.value.mmi);
+	}
+	for (const KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		VegetationMotionBound::bump(kv.value.mmi);
+	}
+}
+
+void GrassField3D::_motion_bump_rect(const Rect2 &p_rect) {
+	const auto meets = [&](GeometryInstance3D *p_gi) {
+		if (!p_gi || !p_gi->is_inside_tree()) {
+			return false;
+		}
+		const AABB box = p_gi->get_global_transform().xform(p_gi->get_aabb());
+		return Rect2(box.position.x, box.position.z, box.size.x, box.size.z).intersects(p_rect, true);
+	};
+	for (KeyValue<Vector2i, Tile> &kv : tiles) {
+		if (meets(kv.value.mmi)) {
+			VegetationMotionBound::bump(kv.value.mmi);
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		if (meets(kv.value.mmi)) {
+			VegetationMotionBound::bump(kv.value.mmi);
+		}
+	}
+	if (is_inside_tree()) {
+		VegetationMotionBound::bump_pressable_in(get_tree(), p_rect);
+	}
+}
+
 void GrassField3D::_trample_upload() {
 	if (material.is_null()) {
 		return;
@@ -7674,6 +7909,15 @@ void GrassField3D::_trample_upload() {
 	for (int i = 0; i < res * res; i++) {
 		w[i * 2 + 0] = Math::make_half_float(trample[i].x);
 		w[i * 2 + 1] = Math::make_half_float(trample[i].y);
+	}
+	{
+		// The texels this upload changes, in the world, redraw the cached shadows of what they bend: the tiles here
+		// and every pressable plant (PlantGenerator's shader reads the same map). A bent blade reaches past its root
+		// by its height.
+		Rect2 dirty;
+		if (VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty)) {
+			_motion_bump_rect(dirty.grow(MAX(blade_height.x, blade_height.y) * 1.2f));
+		}
 	}
 	if (trample_image.is_valid() && trample_image->get_width() == res) {
 		trample_image->set_data(res, res, false, Image::FORMAT_RGH, data);
@@ -7769,6 +8013,7 @@ void GrassField3D::update_at(const Vector3 &p_center) {
 void GrassField3D::rebuild() {
 	generation++;
 	blade_mesh.unref();
+	blade_mesh_plain = false;
 	crop_mesh_far.unref();
 	material.unref();
 	ground_baked = false;
@@ -7884,6 +8129,7 @@ void GrassField3D::_notification(int p_what) {
 			if (trample_enabled && !trample.is_empty() && !still_frozen) {
 				_trample_step(get_process_delta_time());
 			}
+			_motion_bound_step(get_process_delta_time());
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
 				if (wm->has_provider()) {
@@ -8514,6 +8760,7 @@ void GrassField3D::_bind_methods() {
 	GRASS_BIND(set_view_facing, get_view_facing, "facing")
 	GRASS_BIND(set_fibre_shading, get_fibre_shading, "amount")
 	GRASS_BIND(set_blade_arch, get_blade_arch, "arch")
+	GRASS_BIND(set_shadow_lods, is_shadow_lods, "enabled")
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &GrassField3D::set_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_shot"), &GrassField3D::is_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_frozen"), &GrassField3D::is_still_frozen);
@@ -8620,6 +8867,7 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "still_shot"), "set_still_shot", "is_still_shot");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fibre_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_fibre_shading", "get_fibre_shading");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blade_arch", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_blade_arch", "get_blade_arch");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_lods"), "set_shadow_lods", "is_shadow_lods");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lean", PROPERTY_HINT_RANGE, "0,1.4,0.01,radians_as_degrees"), "set_lean", "get_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "base_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_base_color", "get_base_color");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "tip_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_tip_color", "get_tip_color");
