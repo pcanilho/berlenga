@@ -1744,6 +1744,11 @@ public:
 		// to dst_addresses (which then needs only BUFFER_CREATION_DEVICE_ADDRESS_BIT).
 		RID implicit_storage;
 		uint64_t implicit_offset = 0;
+		// Optional: a uint32 at count_offset in this buffer (BUFFER_CREATION_DEVICE_ADDRESS_BIT, filled by GPU
+		// commands or buffer_update()) is the number of records to build, at most `count` (which then is the limit the
+		// buffers are sized for). Lets compute passes decide the work without a readback.
+		RID count_buffer;
+		uint64_t count_offset = 0;
 	};
 
 	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;

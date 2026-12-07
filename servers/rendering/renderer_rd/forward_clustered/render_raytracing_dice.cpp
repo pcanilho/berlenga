@@ -26,6 +26,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tess_table.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -50,7 +51,8 @@ struct DiceParams {
 	uint32_t orthogonal;
 	uint32_t stats_slot;
 	uint32_t first_instance;
-	uint32_t pad[2];
+	uint32_t cluster_capacity;
+	uint32_t pad;
 };
 static_assert(sizeof(DiceParams) == 112);
 
@@ -61,8 +63,33 @@ void _dice_free_rid(RID &r_rid) {
 	}
 }
 
-// Eight counters, the emit pass's indirect dispatch, the capture's point draw arguments, the raster's indexed ones.
-constexpr uint32_t DICE_COUNTER_BYTES = 96;
+// Eight counters, the emit pass's indirect dispatch, the capture's point draw arguments, the raster's indexed ones,
+// the cluster records pass's indirect dispatch.
+constexpr uint32_t DICE_COUNTER_BYTES = 112;
+constexpr uint32_t DICE_CLUSTER_DISPATCH_OFFSET = 96;
+// A job's cluster records (raytracing_dice.glsl, MODE_CLUSTER_RECORDS): the count, the bottom-level record, then the
+// instantiation records.
+constexpr uint32_t DICE_CLUSTER_COUNT_OFFSET = 0;
+constexpr uint32_t DICE_CLUSTER_BLAS_RECORD_OFFSET = 16;
+constexpr uint32_t DICE_CLUSTER_RECORDS_OFFSET = 256;
+constexpr uint32_t DICE_CLUSTER_RECORD_SIZE = 32; // VkClusterAccelerationStructureInstantiateClusterInfoNV.
+constexpr uint32_t DICE_CLUSTER_BLAS_RECORD_SIZE = 16; // VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV.
+constexpr uint32_t DICE_COMBINED_TRIANGLES = 64;
+
+// Push constants of MODE_CLUSTER_RECORDS.
+struct DiceClusterParams {
+	uint32_t vertex_address[2];
+	uint32_t template_address[2];
+	uint32_t clas_addresses[2];
+	uint32_t template_stride;
+	uint32_t pad;
+};
+static_assert(sizeof(DiceClusterParams) == 32);
+
+uint64_t _dice_align_up(uint64_t p_value, uint64_t p_alignment) {
+	const uint64_t alignment = MAX(p_alignment, uint64_t(1));
+	return (p_value + alignment - 1) / alignment * alignment;
+}
 constexpr uint32_t DICE_DISPATCH_OFFSET = 32;
 constexpr uint32_t DICE_ARGS_OFFSET = 48;
 constexpr uint32_t DICE_INDEXED_ARGS_OFFSET = 64;
@@ -107,8 +134,10 @@ void RTDisplacementDicer::_dice_initialize() {
 	modes.push_back("\n#define MODE_SPLIT\n");
 	modes.push_back("\n#define MODE_SPLIT_ARGS\n");
 	modes.push_back("\n#define MODE_EMIT\n");
+	modes.push_back("\n#define MODE_CLUSTER_BASE\n");
 	modes.push_back("\n#define MODE_ARGS\n");
-	dice_shader.shader.initialize(modes);
+	modes.push_back("\n#define MODE_CLUSTER_RECORDS\n");
+	dice_shader.shader.initialize(modes, "\n#define CONFIG_COUNT " + itos(RTTessTable::get_config_count()) + "u\n");
 	dice_shader.version = dice_shader.shader.version_create();
 	for (int i = 0; i < DiceShader::MODE_MAX; i++) {
 		dice_shader.version_shader[i] = dice_shader.shader.version_get_shader(dice_shader.version, i);
@@ -145,6 +174,14 @@ void RTDisplacementDicer::_dice_initialize() {
 	}
 	dice_owner = this;
 	dice_available = dice_table.is_valid() && dice_stats.is_valid();
+
+	// The cluster records pass writes Vulkan's record layouts itself.
+	const RDD::ClusterAccelerationStructureCapabilities &caps = rd->get_cluster_acceleration_structure_capabilities();
+	clusters_wanted = bool(GLOBAL_GET("rendering/pathtracing/displacement_clusters")) && caps.supported &&
+			caps.instantiate_record_size == DICE_CLUSTER_RECORD_SIZE && caps.bottom_level_record_size == DICE_CLUSTER_BLAS_RECORD_SIZE;
+	// A check that runs on devices without clusters (BERLENGA_DICE_CLUSTER_CHECK=1): the dice passes write their cluster
+	// lists, read back and rebuilt from the templates' indices against the dice mesh (_dice_check_clusters()).
+	cluster_check = OS::get_singleton()->has_environment("BERLENGA_DICE_CLUSTER_CHECK");
 }
 
 void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
@@ -159,6 +196,9 @@ void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
 	_dice_free_rid(r_job.params);
 	_dice_free_rid(r_job.counters);
 	_dice_free_rid(r_job.records);
+	_dice_free_clusters(r_job);
+	_dice_free_rid(r_job.cluster_list);
+	r_job.cluster_capacity = 0;
 	if (r_job.mesh.is_valid()) {
 		RendererRD::MeshStorage::get_singleton()->mesh_free(r_job.mesh);
 		r_job.mesh = RID();
@@ -176,6 +216,15 @@ void RTDisplacementDicer::_dice_finalize() {
 	}
 	_dice_free_rid(dice_table);
 	_dice_free_rid(dice_stats);
+	for (RID *buffer : { &template_storage, &cluster_scratch, &blas_records, &blas_addresses }) {
+		_dice_free_rid(*buffer);
+	}
+	cluster_scratch_capacity = 0;
+	blas_records_capacity = 0;
+	blas_addresses_capacity = 0;
+	template_address = 0;
+	templates_failed = false;
+	cluster_pending.clear();
 	if (dice_owner == this) {
 		dice_owner = nullptr;
 	}
@@ -338,24 +387,44 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	// One record a sub-triangle; every sub-triangle takes at least one of the budget's triangles.
 	job.records = rd->storage_buffer_create(MAX(job.extra_triangles, 1u) * 16);
 	rd->set_resource_name(job.records, "RT dice records");
-	const RID dst_vertices = mesh_storage->mesh_surface_get_vertex_buffer(job.surface);
-	const RID dst_attributes = mesh_storage->mesh_surface_get_attribute_buffer(job.surface);
-	const RID dst_indices = mesh_storage->mesh_surface_get_index_buffer(job.surface, 0);
+	// One cluster per whole base triangle at most, and one per sub-triangle record.
+	const uint64_t cluster_capacity = uint64_t(base) + extra_triangles;
+	if ((clusters_wanted || cluster_check) && !templates_failed && cluster_capacity * DICE_CLUSTER_RECORD_SIZE + DICE_CLUSTER_RECORDS_OFFSET <= UINT32_MAX) {
+		job.cluster_list = rd->storage_buffer_create(uint32_t(cluster_capacity * 16));
+		if (job.cluster_list.is_valid()) {
+			rd->set_resource_name(job.cluster_list, "RT dice cluster list");
+			job.cluster_capacity = uint32_t(cluster_capacity);
+		}
+	}
 	for (int m = 0; m < DiceShader::MODE_MAX; m++) {
-		Vector<RD::Uniform> uniforms;
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, dst_vertices));
-		// No attributes to write: any buffer, never written.
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, dst_attributes.is_valid() ? dst_attributes : job.counters));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, dst_indices));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, job.records));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, dice_stats));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, job.rows));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, dice_table));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, job.counters));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, job.params));
-		job.uniform_sets[m] = rd->uniform_set_create(uniforms, dice_shader.version_shader[m], 0);
+		if (m == DiceShader::MODE_CLUSTER_RECORDS) {
+			continue; // Made with the records buffer (_dice_job_clusters()).
+		}
+		job.uniform_sets[m] = rd->uniform_set_create(_dice_uniforms(job), dice_shader.version_shader[m], 0);
 	}
 	return job.surface;
+}
+
+// Set 0 of every dice pass but MODE_CLUSTER_RECORDS, which adds binding 10.
+Vector<RD::Uniform> RTDisplacementDicer::_dice_uniforms(const DiceJob &p_job) const {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID dst_vertices = mesh_storage->mesh_surface_get_vertex_buffer(p_job.surface);
+	const RID dst_attributes = mesh_storage->mesh_surface_get_attribute_buffer(p_job.surface);
+	const RID dst_indices = mesh_storage->mesh_surface_get_index_buffer(p_job.surface, 0);
+	Vector<RD::Uniform> uniforms;
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, dst_vertices));
+	// No attributes to write: any buffer, never written.
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, dst_attributes.is_valid() ? dst_attributes : p_job.counters));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, dst_indices));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, p_job.records));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, dice_stats));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, p_job.rows));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, dice_table));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, p_job.counters));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, p_job.params));
+	// Without cluster templates the list is never written (cluster_capacity 0): any buffer.
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, p_job.cluster_list.is_valid() ? p_job.cluster_list : p_job.records));
+	return uniforms;
 }
 
 // Pixels a unit spans at unit distance (or at any distance, orthographic) in p_render_data's view: the output height,
@@ -413,6 +482,7 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 		params.orthogonal = orthogonal ? 1u : 0u;
 		params.stats_slot = job->stats_slot;
 		params.first_instance = job->first_instance;
+		params.cluster_capacity = job->cluster_capacity;
 		rd->buffer_update(job->params, 0, sizeof(params), &params);
 		rd->buffer_clear(job->counters, 0, DICE_COUNTER_BYTES);
 		rd->buffer_clear(mesh_storage->mesh_surface_get_index_buffer(job->surface, 0), 0, job->index_bytes);
@@ -424,28 +494,36 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 
 	RD::get_singleton()->draw_command_begin_label("RT Dice");
 	RD::ComputeListID list = rd->compute_list_begin();
-	for (int pass = 0; pass < DiceShader::MODE_MAX; pass++) {
+	for (int pass = 0; pass < DiceShader::MODE_CLUSTER_RECORDS; pass++) {
 		const DiceShader::Mode mode = DiceShader::Mode(pass);
 		rd->compute_list_bind_compute_pipeline(list, dice_shader.pipeline[mode]);
 		for (const RTCaptureRequest &request : p_requests) {
 			const DiceJob *job = request.dice_surface ? dice_jobs.getptr(DiceKey{ request.surf, request.dice_record }) : nullptr;
-			if (!job || job->surface != request.dice_surface) {
+			if (!job || job->surface != request.dice_surface || (mode == DiceShader::MODE_CLUSTER_BASE && job->cluster_capacity == 0)) {
 				continue;
 			}
 			rd->compute_list_bind_uniform_set(list, job->uniform_sets[mode], 0);
 			if (mode == DiceShader::MODE_EMIT) {
 				rd->compute_list_dispatch_indirect(list, job->counters, DICE_DISPATCH_OFFSET);
 			} else {
-				const bool per_triangle = mode == DiceShader::MODE_COUNT || mode == DiceShader::MODE_SPLIT;
+				const bool per_triangle = mode == DiceShader::MODE_COUNT || mode == DiceShader::MODE_SPLIT || mode == DiceShader::MODE_CLUSTER_BASE;
 				rd->compute_list_dispatch_threads(list, per_triangle ? job->base_triangles : 1u, 1, 1);
 			}
 		}
-		if (pass + 1 < DiceShader::MODE_MAX) {
+		if (pass + 1 < DiceShader::MODE_CLUSTER_RECORDS) {
 			rd->compute_list_add_barrier(list);
 		}
 	}
 	rd->compute_list_end();
 	RD::get_singleton()->draw_command_end_label();
+	if (cluster_check) {
+		for (const RTCaptureRequest &request : p_requests) {
+			const DiceJob *job = request.dice_surface ? dice_jobs.getptr(DiceKey{ request.surf, request.dice_record }) : nullptr;
+			if (job && job->surface == request.dice_surface && job->cluster_capacity > 0) {
+				_dice_check_clusters(*job);
+			}
+		}
+	}
 	dice_desired_previous = dice_desired_current;
 	dice_desired_current = 0;
 	if (!dice_stats_pending && RSG::rasterizer->get_frame_number() - dice_stats_frame >= DICE_STATS_INTERVAL) {
@@ -549,4 +627,442 @@ bool RTDisplacementDicer::get_dice_indexed_args(const void *p_surf, uint32_t p_r
 void RTDisplacementDicer::set_view(const RenderDataRD *p_render_data) {
 	dice_view_px = _dice_pixels_per_unit(p_render_data, dice_view_orthogonal);
 	dice_view_camera = p_render_data->scene_data->cam_transform.origin;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Cluster templates ("Step 3b" in docs/ideas/tessellated-displacement.md, after NVIDIA's vk_tessellated_clusters):
+// every pattern the dicing writes is one cluster, instantiated each frame from a template built once, so a diced
+// surface's BLAS is a cluster BLAS built from its instantiated clusters instead of a full BLAS rebuild over the dice
+// mesh's capacity.
+
+namespace {
+
+struct DiceTemplateRange {
+	uint32_t first_index;
+	uint32_t triangles;
+	uint32_t vertices;
+};
+
+// The templates' 16-bit indices, in template order (raytracing_dice.glsl's template indices).
+void _dice_template_indices(LocalVector<uint16_t> &r_indices, LocalVector<DiceTemplateRange> &r_ranges) {
+	const uint32_t configs = RTTessTable::get_config_count();
+	for (uint32_t c = 0; c < configs; c++) {
+		const RTTessTable::Pattern pattern = RTTessTable::get_pattern(c);
+		for (int mirrored = 0; mirrored < 2; mirrored++) {
+			r_ranges.push_back({ r_indices.size(), pattern.triangle_count, pattern.vertex_count });
+			for (uint32_t t = 0; t < pattern.triangle_count; t++) {
+				uint32_t tri[3];
+				RTTessTable::get_triangle(pattern.first_triangle + t, tri);
+				r_indices.push_back(uint16_t(tri[0]));
+				r_indices.push_back(uint16_t(mirrored ? tri[2] : tri[1]));
+				r_indices.push_back(uint16_t(mirrored ? tri[1] : tri[2]));
+			}
+		}
+	}
+	r_ranges.push_back({ r_indices.size(), 1, 3 });
+	for (uint16_t k = 0; k < 3; k++) {
+		r_indices.push_back(k);
+	}
+	r_ranges.push_back({ r_indices.size(), DICE_COMBINED_TRIANGLES, DICE_COMBINED_TRIANGLES * 3 });
+	for (uint32_t k = 0; k < DICE_COMBINED_TRIANGLES * 3; k++) {
+		r_indices.push_back(uint16_t(k));
+	}
+}
+
+} // namespace
+
+void RTDisplacementDicer::_dice_free_clusters(DiceJob &r_job) {
+	RD *rd = RD::get_singleton();
+	RID &set = r_job.uniform_sets[DiceShader::MODE_CLUSTER_RECORDS];
+	if (set.is_valid() && rd->uniform_set_is_valid(set)) {
+		rd->free_rid(set);
+	}
+	set = RID();
+	// The view first: it reads the storage.
+	for (RID *buffer : { &r_job.blas, &r_job.blas_storage, &r_job.clas_storage, &r_job.clas_addresses, &r_job.cluster_records }) {
+		_dice_free_rid(*buffer);
+	}
+	r_job.blas_address = 0;
+	r_job.cluster_frame = UINT64_MAX;
+}
+
+// Templates 2c and 2c + 1: table config c's pattern and its mirror (raytracing_dice.glsl writes a mirrored pattern's
+// triangles as xzy); then one whole triangle (a base triangle's corners) and 64 independent ones (a run of whole base
+// triangles), as the sample's combined templates batch low tessellation.
+Error RTDisplacementDicer::_dice_build_templates() {
+	RD *rd = RD::get_singleton();
+	const RDD::ClusterAccelerationStructureCapabilities &caps = rd->get_cluster_acceleration_structure_capabilities();
+	LocalVector<uint16_t> indices;
+	LocalVector<DiceTemplateRange> ranges;
+	_dice_template_indices(indices, ranges);
+	const uint32_t count = ranges.size();
+
+	RD::ClusterOperationLimits limits;
+	limits.operation = RD::CLUSTER_OPERATION_BUILD_TEMPLATES;
+	limits.max_count = count;
+	uint64_t total_triangles = 0;
+	uint64_t total_vertices = 0;
+	for (const DiceTemplateRange &range : ranges) {
+		limits.max_cluster_triangles = MAX(limits.max_cluster_triangles, range.triangles);
+		limits.max_cluster_vertices = MAX(limits.max_cluster_vertices, range.vertices);
+		total_triangles += range.triangles;
+		total_vertices += range.vertices;
+	}
+	ERR_FAIL_COND_V_MSG(limits.max_cluster_triangles > caps.max_triangles_per_cluster || limits.max_cluster_vertices > caps.max_vertices_per_cluster, ERR_UNAVAILABLE, "Tessellation patterns exceed the device's cluster limits.");
+	limits.max_total_triangles = uint32_t(total_triangles);
+	limits.max_total_vertices = uint32_t(total_vertices);
+	template_max_triangles = limits.max_cluster_triangles;
+	template_max_vertices = limits.max_cluster_vertices;
+
+	// Explicit destinations, every template the worst case of one.
+	RD::ClusterOperationLimits one = limits;
+	one.max_count = 1;
+	one.max_total_triangles = limits.max_cluster_triangles;
+	one.max_total_vertices = limits.max_cluster_vertices;
+	uint64_t template_size = 0;
+	uint64_t scratch_size = 0;
+	uint64_t unused = 0;
+	rd->cluster_get_build_sizes(one, template_size, unused);
+	rd->cluster_get_build_sizes(limits, unused, scratch_size);
+	ERR_FAIL_COND_V(template_size == 0, ERR_CANT_CREATE);
+	const uint64_t stride = _dice_align_up(template_size, caps.template_alignment);
+	const uint64_t bytes = stride * count + caps.template_alignment;
+	ERR_FAIL_COND_V(bytes > UINT32_MAX || stride > UINT32_MAX, ERR_OUT_OF_MEMORY);
+	template_storage = rd->storage_buffer_create(uint32_t(bytes), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT);
+	ERR_FAIL_COND_V(!template_storage.is_valid(), ERR_CANT_CREATE);
+	rd->set_resource_name(template_storage, "RT dice cluster templates");
+	template_address = _dice_align_up(rd->buffer_get_device_address(template_storage), caps.template_alignment);
+	template_stride = uint32_t(stride);
+
+	const BitField<RD::BufferCreationBits> input_bits = RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
+	const uint32_t index_bytes = indices.size() * sizeof(uint16_t);
+	RID index_buffer = rd->storage_buffer_create(_dice_align_up(index_bytes, 4), {}, 0, input_bits);
+	const uint32_t record_size = caps.template_record_size;
+	RID record_buffer = rd->storage_buffer_create(count * record_size, {}, 0, input_bits);
+	RID address_buffer = rd->storage_buffer_create(count * uint32_t(sizeof(uint64_t)), {}, 0, input_bits);
+	if (!cluster_scratch.is_valid() || cluster_scratch_capacity < scratch_size) {
+		_dice_free_rid(cluster_scratch);
+		cluster_scratch = rd->storage_buffer_create(uint32_t(MAX(scratch_size, uint64_t(256))), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+		cluster_scratch_capacity = cluster_scratch.is_valid() ? MAX(scratch_size, uint64_t(256)) : 0;
+	}
+	Error err = ERR_CANT_CREATE;
+	if (index_buffer.is_valid() && record_buffer.is_valid() && address_buffer.is_valid() && cluster_scratch.is_valid()) {
+		rd->buffer_update(index_buffer, 0, index_bytes, indices.ptr());
+		const uint64_t index_address = rd->buffer_get_device_address(index_buffer);
+		LocalVector<uint8_t> records;
+		records.resize(count * record_size);
+		LocalVector<uint64_t> addresses;
+		addresses.resize(count);
+		for (uint32_t i = 0; i < count; i++) {
+			RD::ClusterTemplateRecord record;
+			record.cluster_id = 0; // Each instantiation's offset is its first triangle in the dice mesh.
+			record.triangle_count = ranges[i].triangles;
+			record.vertex_count = ranges[i].vertices;
+			record.index_address = index_address + uint64_t(ranges[i].first_index) * sizeof(uint16_t);
+			// As RTClusters' templates: one any-hit call per surface for shadow coverage.
+			record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
+			rd->cluster_encode_template(record, records.ptr() + uint64_t(i) * record_size);
+			addresses[i] = template_address + uint64_t(i) * stride;
+		}
+		rd->buffer_update(record_buffer, 0, count * record_size, records.ptr());
+		rd->buffer_update(address_buffer, 0, count * uint32_t(sizeof(uint64_t)), addresses.ptr());
+		RD::ClusterBuildInfo build;
+		build.limits = limits;
+		build.count = count;
+		build.records = record_buffer;
+		build.dst_addresses = address_buffer;
+		build.scratch = cluster_scratch;
+		err = rd->cluster_build(build);
+	}
+	// Freed once the frame's commands ran; the templates keep no reference to their indices.
+	for (RID buffer : { index_buffer, record_buffer, address_buffer }) {
+		if (buffer.is_valid()) {
+			rd->free_rid(buffer);
+		}
+	}
+	if (err != OK) {
+		_dice_free_rid(template_storage);
+		template_address = 0;
+	}
+	return err;
+}
+
+// The job's records, CLAS block and cluster BLAS storage for its capacity; false when they can't be made.
+bool RTDisplacementDicer::_dice_job_clusters(DiceJob &r_job) {
+	if (r_job.blas.is_valid()) {
+		return true;
+	}
+	RD *rd = RD::get_singleton();
+	const RDD::ClusterAccelerationStructureCapabilities &caps = rd->get_cluster_acceleration_structure_capabilities();
+	const BitField<RD::BufferCreationBits> input_bits = RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
+	const BitField<RD::BufferCreationBits> storage_bits = RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT;
+	const uint32_t capacity = r_job.cluster_capacity;
+
+	r_job.cluster_records = rd->storage_buffer_create(DICE_CLUSTER_RECORDS_OFFSET + capacity * DICE_CLUSTER_RECORD_SIZE, {}, 0, input_bits);
+	r_job.clas_addresses = rd->storage_buffer_create(capacity * uint32_t(sizeof(uint64_t)), {}, 0, input_bits);
+
+	RD::ClusterOperationLimits instantiate;
+	instantiate.operation = RD::CLUSTER_OPERATION_INSTANTIATE;
+	instantiate.implicit_destinations = true;
+	instantiate.max_count = capacity;
+	instantiate.max_cluster_triangles = template_max_triangles;
+	instantiate.max_cluster_vertices = template_max_vertices;
+	instantiate.max_total_triangles = r_job.base_triangles + r_job.extra_triangles;
+	instantiate.max_total_vertices = r_job.vertex_capacity;
+	uint64_t clas_size = 0;
+	uint64_t unused = 0;
+	rd->cluster_get_build_sizes(instantiate, clas_size, unused);
+	RD::ClusterOperationLimits level;
+	level.operation = RD::CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL;
+	level.max_count = 1;
+	level.max_total_clusters = capacity;
+	level.max_clusters_per_blas = capacity;
+	uint64_t blas_size = 0;
+	rd->cluster_get_build_sizes(level, blas_size, unused);
+	const uint64_t clas_bytes = clas_size + caps.cluster_alignment;
+	const uint64_t blas_bytes = blas_size + caps.bottom_level_alignment;
+	if (clas_size == 0 || blas_size == 0 || clas_bytes > UINT32_MAX || blas_bytes > UINT32_MAX || !r_job.cluster_records.is_valid() || !r_job.clas_addresses.is_valid()) {
+		_dice_free_clusters(r_job);
+		return false;
+	}
+	r_job.clas_storage = rd->storage_buffer_create(uint32_t(clas_bytes), {}, 0, storage_bits);
+	r_job.blas_storage = rd->storage_buffer_create(uint32_t(blas_bytes), {}, 0, storage_bits);
+	if (!r_job.clas_storage.is_valid() || !r_job.blas_storage.is_valid()) {
+		_dice_free_clusters(r_job);
+		return false;
+	}
+	rd->set_resource_name(r_job.cluster_records, "RT dice cluster records");
+	rd->set_resource_name(r_job.clas_addresses, "RT dice CLAS addresses");
+	rd->set_resource_name(r_job.clas_storage, "RT dice CLAS");
+	rd->set_resource_name(r_job.blas_storage, "RT dice cluster BLAS");
+	const uint64_t base = rd->buffer_get_device_address(r_job.blas_storage);
+	const uint64_t offset = _dice_align_up(base, caps.bottom_level_alignment) - base;
+	r_job.blas_address = base + offset;
+	r_job.blas = rd->blas_create_from_cluster(r_job.blas_storage, offset);
+
+	Vector<RD::Uniform> uniforms = _dice_uniforms(r_job);
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, r_job.cluster_records));
+	r_job.uniform_sets[DiceShader::MODE_CLUSTER_RECORDS] = rd->uniform_set_create(uniforms, dice_shader.version_shader[DiceShader::MODE_CLUSTER_RECORDS], 0);
+	if (!r_job.blas.is_valid() || !r_job.uniform_sets[DiceShader::MODE_CLUSTER_RECORDS].is_valid()) {
+		_dice_free_clusters(r_job);
+		return false;
+	}
+	return true;
+}
+
+RID RTDisplacementDicer::get_cluster_blas(const void *p_dice_surface, RID p_positions) {
+	if (!clusters_wanted || templates_failed || p_dice_surface == nullptr || !p_positions.is_valid()) {
+		return RID();
+	}
+	DiceJob *job = nullptr;
+	DiceKey key;
+	for (KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
+		if (kv.value.surface == p_dice_surface) {
+			job = &kv.value;
+			key = kv.key;
+			break;
+		}
+	}
+	if (!job || job->cluster_capacity == 0 || !job->cluster_list.is_valid()) {
+		return RID();
+	}
+	RD *rd = RD::get_singleton();
+	if (!template_storage.is_valid()) {
+		if (_dice_build_templates() != OK) {
+			templates_failed = true;
+			ERR_PRINT("Tessellation cluster templates failed to build; diced surfaces trace plain BLASes.");
+			return RID();
+		}
+	}
+	if (!_dice_job_clusters(*job)) {
+		return RID();
+	}
+
+	// The list the last dicing wrote, as instantiation records over the trace's copy of the positions.
+	DiceClusterParams params = {};
+	const uint64_t vertex_address = rd->buffer_get_device_address(p_positions);
+	const uint64_t clas_addresses = rd->buffer_get_device_address(job->clas_addresses);
+	params.vertex_address[0] = uint32_t(vertex_address);
+	params.vertex_address[1] = uint32_t(vertex_address >> 32);
+	params.template_address[0] = uint32_t(template_address);
+	params.template_address[1] = uint32_t(template_address >> 32);
+	params.clas_addresses[0] = uint32_t(clas_addresses);
+	params.clas_addresses[1] = uint32_t(clas_addresses >> 32);
+	params.template_stride = template_stride;
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, dice_shader.pipeline[DiceShader::MODE_CLUSTER_RECORDS]);
+	rd->compute_list_bind_uniform_set(list, job->uniform_sets[DiceShader::MODE_CLUSTER_RECORDS], 0);
+	rd->compute_list_set_push_constant(list, &params, sizeof(params));
+	rd->compute_list_dispatch_indirect(list, job->counters, DICE_CLUSTER_DISPATCH_OFFSET);
+	rd->compute_list_end();
+
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (job->cluster_frame != frame) {
+		job->cluster_frame = frame;
+		cluster_pending.push_back(key);
+	}
+	return job->blas;
+}
+
+Error RTDisplacementDicer::flush_clusters() {
+	if (cluster_pending.is_empty()) {
+		return OK;
+	}
+	RD *rd = RD::get_singleton();
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	LocalVector<DiceJob *> jobs;
+	for (const DiceKey &key : cluster_pending) {
+		DiceJob *job = dice_jobs.getptr(key);
+		if (job && job->cluster_frame == frame && job->blas.is_valid()) {
+			jobs.push_back(job);
+		}
+	}
+	cluster_pending.clear();
+	if (jobs.is_empty()) {
+		return OK;
+	}
+
+	RD::ClusterOperationLimits level;
+	level.operation = RD::CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL;
+	level.max_count = jobs.size();
+	uint64_t total_clusters = 0;
+	LocalVector<RD::ClusterOperationLimits> limits;
+	uint64_t scratch_size = 0;
+	uint64_t unused = 0;
+	for (DiceJob *job : jobs) {
+		RD::ClusterOperationLimits instantiate;
+		instantiate.operation = RD::CLUSTER_OPERATION_INSTANTIATE;
+		instantiate.implicit_destinations = true;
+		instantiate.max_count = job->cluster_capacity;
+		instantiate.max_cluster_triangles = template_max_triangles;
+		instantiate.max_cluster_vertices = template_max_vertices;
+		instantiate.max_total_triangles = job->base_triangles + job->extra_triangles;
+		instantiate.max_total_vertices = job->vertex_capacity;
+		uint64_t size = 0;
+		rd->cluster_get_build_sizes(instantiate, unused, size);
+		scratch_size = MAX(scratch_size, size);
+		limits.push_back(instantiate);
+		total_clusters += job->cluster_capacity;
+		level.max_clusters_per_blas = MAX(level.max_clusters_per_blas, job->cluster_capacity);
+	}
+	ERR_FAIL_COND_V(total_clusters > UINT32_MAX, ERR_OUT_OF_MEMORY);
+	level.max_total_clusters = uint32_t(total_clusters);
+	uint64_t level_scratch = 0;
+	rd->cluster_get_build_sizes(level, unused, level_scratch);
+	scratch_size = MAX(scratch_size, level_scratch);
+
+	const BitField<RD::BufferCreationBits> input_bits = RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
+	const auto ensure = [&](RID &r_buffer, uint64_t &r_capacity, uint64_t p_size, BitField<RD::BufferCreationBits> p_bits, const char *p_name) {
+		if (r_buffer.is_valid() && r_capacity >= p_size) {
+			return true;
+		}
+		_dice_free_rid(r_buffer);
+		const uint64_t size = MAX(p_size + p_size / 2, uint64_t(256));
+		ERR_FAIL_COND_V(size > UINT32_MAX, false);
+		r_buffer = rd->storage_buffer_create(uint32_t(size), {}, 0, p_bits);
+		r_capacity = r_buffer.is_valid() ? size : 0;
+		ERR_FAIL_COND_V(!r_buffer.is_valid(), false);
+		rd->set_resource_name(r_buffer, p_name);
+		return true;
+	};
+	ERR_FAIL_COND_V(!ensure(cluster_scratch, cluster_scratch_capacity, scratch_size, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT, "RT dice cluster scratch"), ERR_OUT_OF_MEMORY);
+	ERR_FAIL_COND_V(!ensure(blas_records, blas_records_capacity, uint64_t(jobs.size()) * DICE_CLUSTER_BLAS_RECORD_SIZE, input_bits, "RT dice cluster BLAS records"), ERR_OUT_OF_MEMORY);
+	ERR_FAIL_COND_V(!ensure(blas_addresses, blas_addresses_capacity, uint64_t(jobs.size()) * sizeof(uint64_t), input_bits, "RT dice cluster BLAS addresses"), ERR_OUT_OF_MEMORY);
+
+	// Each job's clusters, as many as its dicing listed (the count its records pass wrote).
+	LocalVector<uint64_t> addresses;
+	for (uint32_t i = 0; i < jobs.size(); i++) {
+		DiceJob *job = jobs[i];
+		RD::ClusterBuildInfo build;
+		build.limits = limits[i];
+		build.count = job->cluster_capacity;
+		build.records = job->cluster_records;
+		build.records_offset = DICE_CLUSTER_RECORDS_OFFSET;
+		build.dst_addresses = job->clas_addresses;
+		build.scratch = cluster_scratch;
+		build.implicit_storage = job->clas_storage;
+		build.count_buffer = job->cluster_records;
+		build.count_offset = DICE_CLUSTER_COUNT_OFFSET;
+		const Error err = rd->cluster_build(build);
+		ERR_FAIL_COND_V(err != OK, err);
+		rd->buffer_copy(job->cluster_records, blas_records, DICE_CLUSTER_BLAS_RECORD_OFFSET, i * DICE_CLUSTER_BLAS_RECORD_SIZE, DICE_CLUSTER_BLAS_RECORD_SIZE);
+		addresses.push_back(job->blas_address);
+	}
+	rd->buffer_update(blas_addresses, 0, addresses.size() * sizeof(uint64_t), addresses.ptr());
+	// Every job's cluster BLAS in one build.
+	RD::ClusterBuildInfo build;
+	build.limits = level;
+	build.count = jobs.size();
+	build.records = blas_records;
+	build.dst_addresses = blas_addresses;
+	build.scratch = cluster_scratch;
+	return rd->cluster_build(build);
+}
+
+// Reads back a job's dicing (a stall: checks only) and rebuilds every listed cluster's triangles from its template's
+// indices plus its first vertex, as the instantiation does: they must be exactly the dice mesh's written triangles, each
+// once, at its own index (first triangle + the template's triangle), so cluster hits shade the right triangle.
+void RTDisplacementDicer::_dice_check_clusters(const DiceJob &p_job) {
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const Vector<uint8_t> counters = rd->buffer_get_data(p_job.counters, 0, DICE_COUNTER_BYTES);
+	const Vector<uint8_t> list = rd->buffer_get_data(p_job.cluster_list, 0, p_job.cluster_capacity * 16);
+	const Vector<uint8_t> index_data = rd->buffer_get_data(mesh_storage->mesh_surface_get_index_buffer(p_job.surface, 0), 0, p_job.index_bytes);
+	ERR_FAIL_COND(counters.size() < int(DICE_COUNTER_BYTES) || list.size() < int(p_job.cluster_capacity * 16));
+	const uint32_t *c = reinterpret_cast<const uint32_t *>(counters.ptr());
+	const uint32_t listed = c[5]; // cluster_count
+	const uint32_t clusters = MIN(listed, p_job.cluster_capacity);
+	const uint32_t triangle_capacity = p_job.base_triangles + p_job.extra_triangles;
+	const bool wide = uint64_t(index_data.size()) >= uint64_t(triangle_capacity) * 12;
+	const auto index_at = [&](uint64_t p_slot) -> uint32_t {
+		return wide ? reinterpret_cast<const uint32_t *>(index_data.ptr())[p_slot] : uint32_t(reinterpret_cast<const uint16_t *>(index_data.ptr())[p_slot]);
+	};
+
+	LocalVector<uint16_t> indices;
+	LocalVector<DiceTemplateRange> ranges;
+	_dice_template_indices(indices, ranges);
+	LocalVector<uint8_t> covered;
+	covered.resize(triangle_capacity);
+	memset(covered.ptr(), 0, triangle_capacity);
+	uint32_t mismatches = 0;
+	uint32_t doubled = 0;
+	uint32_t bad = 0;
+	uint64_t cluster_triangles = 0;
+	const uint32_t *entries = reinterpret_cast<const uint32_t *>(list.ptr());
+	for (uint32_t i = 0; i < clusters; i++) {
+		const uint32_t tmpl = entries[i * 4];
+		const uint32_t first_vertex = entries[i * 4 + 1];
+		const uint32_t first_triangle = entries[i * 4 + 2];
+		if (tmpl >= ranges.size() || uint64_t(first_triangle) + ranges[tmpl].triangles > triangle_capacity) {
+			bad++;
+			continue;
+		}
+		const DiceTemplateRange &range = ranges[tmpl];
+		cluster_triangles += range.triangles;
+		for (uint32_t t = 0; t < range.triangles; t++) {
+			const uint32_t triangle = first_triangle + t;
+			doubled += covered[triangle] ? 1 : 0;
+			covered[triangle] = 1;
+			for (uint32_t k = 0; k < 3; k++) {
+				const uint32_t expected = index_at(uint64_t(triangle) * 3 + k);
+				const uint32_t built = first_vertex + indices[range.first_index + t * 3 + k];
+				mismatches += expected != built ? 1 : 0;
+			}
+		}
+	}
+	// Every written (non-degenerate) triangle must be some cluster's.
+	uint32_t written = 0;
+	uint32_t uncovered = 0;
+	for (uint32_t t = 0; t < triangle_capacity; t++) {
+		const uint32_t a = index_at(uint64_t(t) * 3);
+		const uint32_t b = index_at(uint64_t(t) * 3 + 1);
+		const uint32_t d = index_at(uint64_t(t) * 3 + 2);
+		if (a == b && b == d) {
+			continue;
+		}
+		written++;
+		uncovered += covered[t] ? 0 : 1;
+	}
+	print_line(vformat("DICE_CLUSTER_CHECK clusters=%d listed=%d cluster_triangles=%d written_triangles=%d mismatched_indices=%d uncovered=%d doubled=%d bad=%d",
+			clusters, listed, cluster_triangles, written, mismatches, uncovered, doubled, bad));
 }
