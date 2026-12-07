@@ -14,6 +14,8 @@
 #   --trace           print each frame that built BLASes
 #   --out=PATH        still at the end (default user://prewarm.png)
 # Prints BLAS_PREWARM_BENCH frames=.. built_max=.. built_total=.. cpu_max_ms=.. cpu_ms=.. gpu_max_ms=.. gpu_ms=..
+#   switches=.. gpu_switch_max_ms=.. gpu_switch_ms=.. gpu_other_max_ms=.. (the switch frames and the 4 after them, where
+#   measured GPU times of the switch land, against the rest of the run: the run's max mostly comes from elsewhere)
 extends Node3D
 
 var _args := {}
@@ -105,8 +107,20 @@ func _ready() -> void:
 	var gpu_max := 0.0
 	var cpu := 0.0
 	var gpu := 0.0
+	# Per-frame GPU times and the frames where a cell switches to its originals: the peak that matters is the switch's,
+	# and measured times arrive a few frames late (timestamp queries are read back frames later), so a window follows it.
+	var gpu_frames := PackedFloat32Array()
+	var switch_frames := PackedInt32Array()
+	var shown := 0
 	for f in frames:
 		cam.position.z -= 1.0
+		var now_shown := 0
+		for cell in _cells:
+			if cam.position.distance_to(cell[0].position) < switch_m:
+				now_shown += 1
+		if now_shown != shown:
+			switch_frames.append(f)
+			shown = now_shown
 		if _args.has("flag"):
 			for cell in _cells:
 				# A streamer's view: the cell is loaded and its stand-in still shows, within twice the switch.
@@ -125,7 +139,27 @@ func _ready() -> void:
 		gpu += g
 		cpu_max = maxf(cpu_max, c)
 		gpu_max = maxf(gpu_max, g)
+		gpu_frames.append(g)
 	var out := _arg("out", "user://prewarm.png")
 	get_viewport().get_texture().get_image().save_png(out)
-	print("BLAS_PREWARM_BENCH frames=%d built_max=%d built_total=%d cpu_max_ms=%.3f cpu_ms=%.3f gpu_max_ms=%.3f gpu_ms=%.3f out=%s" % [frames, built_max, built_total, cpu_max, cpu / frames, gpu_max, gpu / frames, out])
+	# Switch windows: frames f..f+4 of each switch. Elsewhere: every other frame (trace-origin shifts, noise).
+	const WINDOW := 5
+	var in_window := PackedByteArray()
+	in_window.resize(frames)
+	for sf in switch_frames:
+		for k in WINDOW:
+			if sf + k < frames:
+				in_window[sf + k] = 1
+	var switch_max := 0.0
+	var switch_sum := 0.0
+	var switch_n := 0
+	var other_max := 0.0
+	for i in frames:
+		if in_window[i]:
+			switch_max = maxf(switch_max, gpu_frames[i])
+			switch_sum += gpu_frames[i]
+			switch_n += 1
+		else:
+			other_max = maxf(other_max, gpu_frames[i])
+	print("BLAS_PREWARM_BENCH frames=%d built_max=%d built_total=%d cpu_max_ms=%.3f cpu_ms=%.3f gpu_max_ms=%.3f gpu_ms=%.3f switches=%d gpu_switch_max_ms=%.3f gpu_switch_ms=%.3f gpu_other_max_ms=%.3f out=%s" % [frames, built_max, built_total, cpu_max, cpu / frames, gpu_max, gpu / frames, switch_frames.size(), switch_max, switch_sum / maxi(switch_n, 1), other_max, out])
 	get_tree().quit()
