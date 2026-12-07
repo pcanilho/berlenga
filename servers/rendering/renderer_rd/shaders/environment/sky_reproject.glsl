@@ -137,7 +137,7 @@ bool reproject(ivec2 px, out vec4 r_color, out float r_depth) {
 		r_depth = texelFetch(depth_history, clamp(ivec2(prev_uv * vec2(params.size)), ivec2(0), params.size - 1), 0).r;
 	}
 	r_color = sample_history(prev_uv);
-	r_color.rgb *= params.history_scale; // alpha is the clouds' transmittance, not light
+	r_color.rgb *= params.history_scale; // alpha is the sky shader's coverage (opacity), not light
 	return true;
 }
 
@@ -282,7 +282,7 @@ void main() {
 				}
 			}
 		}
-		imageStore(dest, px, wsum > 0.0 ? sum / wsum : vec4(0.0, 0.0, 0.0, 1.0));
+		imageStore(dest, px, wsum > 0.0 ? sum / wsum : vec4(0.0)); // no sample near: nothing, fully transparent (ALPHA is opacity)
 		return;
 	}
 	imageStore(dest, px, textureLod(new_samples, low_uv, 0.0));
