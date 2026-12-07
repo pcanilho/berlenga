@@ -97,6 +97,11 @@ ShaderTypes::ShaderTypes() {
 	// True while the vertex function runs a second time for last frame's position (motion vectors).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["PREVIOUS_FRAME"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_PATH_TRACER"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in render_material()'s bake pass (RenderingServer.scenario_bake_material), where the fragment's BAKE_OUTPUT0..3
+	// go to the attachments instead of its albedo, normal, ORM and emission (runtime virtual texture pages).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_BAKE_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in passes that keep only depth (shadow maps, a depth pre-pass without normals): a material can skip its colour work.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_DEPTH_ONLY_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	// False when the camera cut-out cannot reach this draw (a constant for the pipeline: its discard compiles out).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["CAMERA_CUTOUT_REACH"] = constt(ShaderLanguage::TYPE_BOOL);
 	// True in the path tracer's any-hit pass, which reads only the coverage and the light let through.
@@ -228,6 +233,10 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["AO"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["AO_LIGHT_AFFECT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["EMISSION"] = ShaderLanguage::TYPE_VEC3;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT0"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT1"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT2"] = ShaderLanguage::TYPE_VEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT3"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["EMISSION_INDIRECT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["TRANSMISSION"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["IOR"] = ShaderLanguage::TYPE_FLOAT;
