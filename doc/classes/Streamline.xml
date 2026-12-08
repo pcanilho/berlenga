@@ -19,7 +19,13 @@
 		<method name="get_frame_generation_state">
 			<return type="Dictionary" />
 			<description>
-				Returns the state of DLSS Frame Generation: [code]active[/code], and while active its [code]status[/code] (0 when working, else the DLSS-G failure flags), [code]presented[/code] (frames presented since the previous call), [code]generate_max[/code], [code]min_size[/code] and [code]vram_mb[/code].
+				Returns the state of DLSS Frame Generation: [code]active[/code], and while active its [code]status[/code] (0 when working, else the DLSS-G failure flags), [code]presented[/code] (frames presented since the previous call), [code]generate_max[/code], [code]min_size[/code], [code]vram_mb[/code], [code]generated[/code] (frames generated per rendered frame as set), [code]multiplier[/code] ([code]generated[/code] plus one) and [code]ui_tagged[/code] (whether the HUD-less and UI buffers were handed over, see [member ProjectSettings.rendering/streamline/frame_generation_ui]).
+			</description>
+		</method>
+		<method name="get_latency_report">
+			<return type="Dictionary" />
+			<description>
+				Returns NVIDIA Reflex's latency report averaged over its last 64 frames: [code]valid[/code], and when valid [code]frames[/code], [code]sim_to_render_end_us[/code] (simulation start to the GPU finishing the frame, Reflex's game-to-render latency), [code]sim_to_present_end_us[/code] (simulation start to the present returning), [code]gpu_frame_us[/code] and [code]gpu_active_render_us[/code], in microseconds. Needs Reflex running (frame generation turns it on). The display's own latency is not included.
 			</description>
 		</method>
 		<method name="get_super_resolution_modes">
@@ -66,6 +72,12 @@
 		<constant name="STREAMLINE_PARAM_DLSS_RR_PRESET" value="3" enum="StreamlineParameterType">
 			The default DLSS Ray Reconstruction preset to use.
 			Valid values: ?,D,E,F,G,H,I,J,K,L,M,N,O
+		</constant>
+		<constant name="STREAMLINE_PARAM_DLSSG_MULTIPLIER" value="4" enum="StreamlineParameterType">
+			DLSS Frame Generation multiplier, frames shown per rendered frame: [code]2[/code], [code]3[/code] or [code]4[/code]; [code]0[/code] for the most the GPU allows. Applies from the next frame while frame generation runs. Set from [member ProjectSettings.rendering/streamline/frame_generation] at startup.
+		</constant>
+		<constant name="STREAMLINE_PARAM_DLSSG_UI" value="5" enum="StreamlineParameterType">
+			Whether frame generation gets the HUD-less colour and the UI colour and alpha ([code]bool[/code]). Set from [member ProjectSettings.rendering/streamline/frame_generation_ui] at startup.
 		</constant>
 		<constant name="STREAMLINE_CAPABILITY_DLSS" value="0" enum="StreamlineCapabilityType">
 			Whether Streamline reports that NVIDIA DLSS upscaling is supported.
