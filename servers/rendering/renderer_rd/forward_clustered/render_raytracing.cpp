@@ -1628,11 +1628,27 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 			singles_blas_bytes += rd->acceleration_structure_get_memory_size(e->ptr->blas);
 		}
 	}
+	// The merged entries by kind: captured (per-copy positions every frame), clusters, and rest-pose merges (a bake of
+	// every copy at rest), each with its triangles, so bytes per triangle show what the BLASes really take.
+	struct MergedKind {
+		uint32_t entries = 0;
+		uint64_t triangles = 0;
+		uint64_t vtx_bytes = 0;
+		uint64_t prev_bytes = 0;
+		uint64_t blas_bytes = 0;
+	};
+	MergedKind kinds[3]; // Rest, captured, clusters.
 	for (const RID &rid : merged_mm_pool.get_owned_list()) {
 		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
 		if (!e) {
 			continue;
 		}
+		MergedKind &kind = kinds[e->cluster_instance ? 2 : (e->capture.stamp != 0 ? 1 : 0)];
+		kind.entries++;
+		kind.triangles += e->surface_valid ? e->surface.geometry.primitive_count : 0;
+		kind.vtx_bytes += e->vtx_capacity_bytes;
+		kind.prev_bytes += e->prev_pos_capacity_bytes;
+		kind.blas_bytes += e->cluster_instance ? 0 : rd->acceleration_structure_get_memory_size(e->blas);
 		count++;
 		built += e->blas_built_once ? 1 : 0;
 		captured += e->capture.stamp != 0 ? 1 : 0;
@@ -1657,6 +1673,13 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
 	print_line(vformat("RT_MEM_STATS frame=%d cages=%d cage_blas_mb=%.1f", p_frame, cages, cage_blas_bytes * mb));
+	const char *kind_names[3] = { "rest", "captured", "clusters" };
+	for (uint32_t k = 0; k < 3; k++) {
+		const MergedKind &kind = kinds[k];
+		print_line(vformat("RT_MEM_MERGED frame=%d kind=%s entries=%d triangles=%d vtx_mb=%.1f prev_mb=%.1f blas_mb=%.1f blas_b_per_tri=%.1f vtx_b_per_tri=%.1f",
+				p_frame, kind_names[k], kind.entries, int64_t(kind.triangles), kind.vtx_bytes * mb, kind.prev_bytes * mb, kind.blas_bytes * mb,
+				kind.triangles ? double(kind.blas_bytes) / double(kind.triangles) : 0.0, kind.triangles ? double(kind.vtx_bytes) / double(kind.triangles) : 0.0));
+	}
 	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
 			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, merged_blas_bytes * mb, singles, singles_used, singles_bytes * mb, singles_blas_bytes * mb, mem_stats_pending_surfaces, capture_budget.over ? "yes" : "no", capture_budget.budget * mb, capture_budget.estimate * mb, capture_budget.reserved * mb, capture_budget.reserved_near * mb, capture_budget.reserved_never * mb, capture_budget.ratio, capture_budget.measured * mb,
 			capture_budget.distance_squared < Math::INF ? Math::sqrt(capture_budget.distance_squared) : -1.0f));
@@ -6703,7 +6726,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.vtx_capacity_bytes = merged_vtx_bytes;
 		entry.merged_vtx_buffer = rd->vertex_buffer_create(merged_vtx_bytes, {}, gpu_buf_flags);
 		ERR_FAIL_COND_V(!entry.merged_vtx_buffer.is_valid(), false);
-		rd->set_resource_name(entry.merged_vtx_buffer, "RT MM merged vtx [" + itos(cache_key) + "]");
+		rd->set_resource_name(entry.merged_vtx_buffer, String(p_inputs.captured ? "RT MM merged vtx captured [" : "RT MM merged vtx [") + itos(cache_key) + "]");
 	}
 
 	// --- Shared replicated index buffer (every merge of this surface and LOD) ---
@@ -6936,7 +6959,8 @@ bool RenderRaytracing::_build_merged_mm_blas(
 				RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT;
 		entry.blas = rd->blas_create({ &as_geom, 1 }, as_flags);
 		ERR_FAIL_COND_V(!entry.blas.is_valid(), false);
-		rd->set_resource_name(entry.blas, "RT MM merged BLAS [" + itos(cache_key) + "]");
+		// RD_MEMORY_REPORT groups by the name before " [": static merges, and the ones rebuilt or refitted often.
+		rd->set_resource_name(entry.blas, String(transient ? (p_inputs.captured ? "RT MM merged BLAS captured [" : "RT MM merged BLAS transient [") : "RT MM merged BLAS [") + itos(cache_key) + "]");
 		if (attach_omm) {
 			omm->deformed_blases.push_back(entry.blas); // Keeps the micromap while a persistent TLAS slot traces it.
 		}
