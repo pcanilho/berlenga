@@ -272,9 +272,12 @@ void RenderingServerDefault::_finish() {
 		free_rid(test_cube);
 	}
 
+	print_verbose("RenderingServer: finalizing the canvas.");
 	RSG::canvas->finalize();
 	memdelete(RSG::canvas);
+	print_verbose("RenderingServer: finalizing the rasterizer.");
 	RSG::rasterizer->finalize();
+	print_verbose("RenderingServer: rasterizer finalized.");
 	memdelete(RSG::viewport);
 	memdelete(RSG::rasterizer);
 	memdelete(RSG::scene);
