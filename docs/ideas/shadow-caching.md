@@ -174,3 +174,62 @@ Judged against a ground truth (the same frames with 16384 px, 32-bit shadows, un
 same worst tile: uncached 31.82 dB, cached 31.84, cached with the plants' shadow LODs 31.84, far cascades only
 31.82. The cache adds no error; against uncached, the tile test is measuring two equally valid samplings of
 sub-texel geometry. For scenes like this, the gate should compare against a high-resolution reference.
+
+## Meadow on the 4090: what is left in the cascades (8 Dec 2026)
+
+Nsight on the integration build 40c39c52 (bamboo meadow, wind 7 m/s, 1440p at 0.75; PR 448, the plants' motion
+bounds and shadow blade LODs all in and on): the four cascades take 9.1 ms (3.28, 3.46, 1.85, 0.52) over 5,787
+draws, 37-44% SM, warps absent 81-85%. The GPU waits on submission and vertex work, not on pixels. The cache
+works: each cascade shows its layer copy, about 0.018 ms. There is little left to cache, because almost every
+caster here sways (bamboo, grass, plants) and sways too far to count as still (see above).
+What the newest sources do about non-cacheable casters:
+- Fewer passes per caster. UE5's non-Nanite VSM path draws instances once into all the pages and clipmap levels
+  that need them, and filters small objects out of coarse pages; Fortnite's VSM write-up names "needless vertex
+  processing" as the non-Nanite cost
+  (https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4). EEVEE Next
+  first drew one instance per tile with viewport and layer indices, then went to one view per LOD to cut
+  instances (https://projects.blender.org/blender/blender/pulls/110979). Here that means one GPU-culled indirect
+  draw per batch for all four cascades: each cascade's cull appends to one buffer, and the vertex shader routes
+  each instance to its cascade's viewport (Vulkan multiViewport, already enabled, plus shaderOutputViewportIndex).
+  Draws fall by up to 4x and the shadow pass becomes one render pass, not four.
+- Small-caster filtering per cascade, as in UE (the coarse-page small-object filter; CSM r.Shadow.RadiusThreshold):
+  a caster whose bounds cover under about a texel in a cascade is dropped there. This changes the picture
+  slightly, so it is judged with perf_gate --ref against the 16384 px reference.
+- Cheaper sway in the shadow pass. Fortnite made World Position Offset "as cheap as possible", mostly precomputed.
+  The plants' instance state (PR 441 step 1) already computes wind once per plant per frame; what remains is the
+  vertex shader's own cost, which belongs to the plants owner.
+
+### Single-pass cascades: design draft (8 Dec)
+- Scope: only the per-frame part, the casters drawn over the cascades each frame (moving, swaying, and
+  everything when a cascade is not cached). Still-layer page redraws stay one pass per cascade, since they are
+  few.
+- Order: copy every cascade's cached layer into the atlas first, then run one render pass over the whole atlas.
+- Routing without multi-viewport: the RD builds pipelines with one viewport, and
+  shaderOutputViewportIndex/Layer is not enabled. So each instance carries its cascade index. The vertex shader
+  takes that cascade's view-projection from the scene UBO (four matrices), then applies the clip-space scale and
+  offset of its atlas rectangle (the same `to_rect` as the cached pages). Four gl_ClipDistance planes clip it to
+  the rectangle. Clip distances are core Vulkan (shaderClipDistance), lavapipe included. This is the atlas form
+  of EEVEE Next's first approach (one view per tile, clipped).
+- Culling: each cascade's GPU cull (PR 441's per-view MultiMesh cull, on the plants' merged 32 m raster blocks)
+  appends to one indirect record per batch, with the cascade index per record. One indirect draw then covers
+  all four cascades. CPU-listed meshes get one element per (surface, cascade) sorted together, so the draw
+  count follows the materials, not the cascades.
+- Per-cascade state that differs: depth bias and normal bias (pushed per instance from the cascade), pancaking
+  (per cascade z), and LOD (each cascade's own texel LOD, chosen in the cull).
+- Proof: byte-identical atlas against four passes with the cache off and on (rt_memory-style identity on the
+  shadow_cache bench), then the meadow PC job (draws and ms per cascade).
+
+### Single-pass cascades: built (8 Dec)
+- Setting `rendering/lights_and_shadows/directional_shadow/single_pass_cascades` (on). A light's cached cascades
+  copy their layers in first, then draw what moves in one render pass over their atlas region.
+- The cascades' scene data sit in a ShadowViews storage buffer (set 1 binding 49, std140: four clip rectangles,
+  then one SceneData per cascade). Instance flags bits 0-1 carry the cascade; bit 16 says a culled MultiMesh
+  record takes it from CullListViews (binding 48, the plants' cull layout). Spec constant bit 16 of packed_1.
+- Depth bias, normal bias and pancaking come from each cascade's own scene data, LOD from each cascade's list, so
+  nothing per cascade is lost.
+- Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw; MultiMesh
+  and cluster draws keep their own until the multi-view cull jobs land. A/B env BERLENGA_SHADOW_VIEW_MERGE=0.
+- Cloud proof (shadow_cache bench, cached, sun turning 0.05 deg a frame, 170 frames): off, on, and on without
+  merging are byte-identical; shadow draw calls 57.9 -> 45.3 a frame (-22%). Render passes per light 4 -> 1.
+- Next: the multi-view MultiMesh cull jobs (one job, several cascades, records tagged per view), then the meadow
+  on the 4090.

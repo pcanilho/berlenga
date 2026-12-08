@@ -1411,6 +1411,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		memcpy(&instance_data.compressed_aabb_position[3], &cull_list, sizeof(uint32_t));
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
+		if (fill_instance_capture && i + p_offset >= fill_instance_capture_from) {
+			(*fill_instance_capture)[i + p_offset - fill_instance_capture_from] = instance_data;
+		}
 
 		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || cluster_job != 0 || raster_diced;
 
@@ -5569,6 +5572,18 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	const uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
 	uint32_t uniform_buffer_index = 0;
 	bool flip_cull = false;
+	struct MergeKey {
+		uint64_t key1;
+		uint64_t key2;
+		uint32_t index;
+		bool mergeable;
+		bool mirror;
+	};
+	thread_local LocalVector<MergeKey> keys;
+	thread_local LocalVector<SceneState::InstanceData> capture;
+	thread_local LocalVector<SceneState::InstanceData> view_capture;
+	keys.clear();
+	capture.clear();
 	for (uint32_t v = 0; v < p_count; v++) {
 		const ShadowViewPending &view = p_views[v];
 		const double sx = double(view.rect.size.x) / region.size.x;
@@ -5650,12 +5665,98 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		_mm_cull_set_view(view.projection, view.transform, true, &scene_data);
 		mm_cull.view_receiver_mask = view.receiver_mask;
 		fill_instance_flags_or = v << INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT;
+		view_capture.resize(list_size);
+		fill_instance_capture = &view_capture;
+		fill_instance_capture_from = list_from;
 		_fill_instance_data(RENDER_LIST_SECONDARY, view.render_info ? view.render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, list_from, list_size, false);
+		fill_instance_capture = nullptr;
 		fill_instance_flags_or = 0;
+		// What the merge below needs of each element: its data and its keys (the surface's own are the last view's).
+		for (uint32_t i = 0; i < list_size; i++) {
+			const GeometryInstanceSurfaceDataCache *surface = render_list[RENDER_LIST_SECONDARY].elements[list_from + i];
+			capture.push_back(view_capture[i]);
+			MergeKey key;
+			key.key1 = surface->sort.sort_key1;
+			key.key2 = surface->sort.sort_key2;
+			key.index = list_from + i - render_list_from;
+			const RenderElementInfo &info = render_list[RENDER_LIST_SECONDARY].element_info[list_from + i];
+			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && !surface->is_raster_diced() && surface->owner->instance_count <= 1;
+			key.mirror = surface->owner->mirror;
+			keys.push_back(key);
+		}
 		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 		_mm_cull_clear_view();
 
 		flip_cull = view.reverse_cull_face != view.flip_y;
+	}
+	// Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw, each instance
+	// carrying its cascade (still casters whose draws aren't culled jobs; the MultiMesh and cluster draws keep their own,
+	// first, in the order they were filled). Depth is the nearest whatever the order, so the image is unchanged.
+	static const bool merge_views = !OS::get_singleton()->has_environment("BERLENGA_SHADOW_VIEW_MERGE") || OS::get_singleton()->get_environment("BERLENGA_SHADOW_VIEW_MERGE") != "0";
+	const uint32_t merged_count = keys.size();
+	if (merge_views && p_count > 1 && merged_count > 1) {
+		RenderList &rl = render_list[RENDER_LIST_SECONDARY];
+		struct MergeOrder {
+			_FORCE_INLINE_ bool operator()(const MergeKey &a, const MergeKey &b) const {
+				if (a.mergeable != b.mergeable) {
+					return b.mergeable;
+				}
+				if (!a.mergeable) {
+					return a.index < b.index;
+				}
+				if (a.key2 != b.key2) {
+					return a.key2 < b.key2;
+				}
+				if (a.key1 != b.key1) {
+					return a.key1 < b.key1;
+				}
+				if (a.mirror != b.mirror) {
+					return b.mirror;
+				}
+				return a.index < b.index;
+			}
+		};
+		uint32_t draws_before = 0;
+		for (uint32_t i = 0; i < merged_count; i++) {
+			draws_before += (i == 0 || rl.element_info[render_list_from + i - 1].repeat == 1) ? 1 : 0;
+		}
+		SortArray<MergeKey, MergeOrder> sorter;
+		sorter.sort(keys.ptr(), merged_count);
+		thread_local LocalVector<GeometryInstanceSurfaceDataCache *> elements;
+		thread_local LocalVector<RenderElementInfo> infos;
+		elements.resize(merged_count);
+		infos.resize(merged_count);
+		for (uint32_t i = 0; i < merged_count; i++) {
+			elements[i] = rl.elements[render_list_from + keys[i].index];
+			infos[i] = rl.element_info[render_list_from + keys[i].index];
+		}
+		SceneState::InstanceData *gpu = scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY];
+		uint32_t draws_after = 0;
+		uint32_t run_from = 0;
+		for (uint32_t i = 0; i < merged_count; i++) {
+			rl.elements[render_list_from + i] = elements[i];
+			rl.element_info[render_list_from + i] = infos[i];
+			gpu[render_list_from + i] = capture[keys[i].index];
+			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
+			if (!same) {
+				for (uint32_t j = run_from; j < i; j++) {
+					rl.element_info[render_list_from + j].repeat = i - j;
+				}
+				run_from = i;
+				draws_after++;
+			}
+		}
+		for (uint32_t j = run_from; j < merged_count; j++) {
+			rl.element_info[render_list_from + j].repeat = merged_count - j;
+		}
+		if (p_views[0].render_info) {
+			p_views[0].render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += int(draws_after) - int(draws_before);
+		}
+	} else {
+		// As filled (and again if a later view's fill grew the buffer and filled it anew with that view's state).
+		for (uint32_t i = 0; i < merged_count; i++) {
+			scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY][render_list_from + i] = capture[i];
+		}
 	}
 	for (uint32_t v = p_count; v < 4; v++) {
 		rects[v * 4 + 0] = 1.0;
