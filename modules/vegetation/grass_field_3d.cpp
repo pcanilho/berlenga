@@ -4112,6 +4112,7 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		const float ring_size = RING_TILE * float(1 << w.key.z);
 		_rocks_for(Rect2(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size));
 		// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
+		tile_builds.y++;
 		_build_ring_tile(w.key, MAX(w.d - 0.25f * RING_TILE * float(1 << w.key.z), 0.0f), p_map, tile);
 		ring_tiles.insert(w.key, tile);
 	}
@@ -4679,6 +4680,7 @@ void fragment() {
 			shell_tiles.erase(w.key);
 		}
 		ShellTile tile;
+		tile_builds.z++;
 		_build_shell_tile(w.key, w.cells, p_map, tile);
 		shell_tiles.insert(w.key, tile);
 	}
@@ -6830,6 +6832,7 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 			tiles.erase(w.tile);
 		}
 		_rocks_for(Rect2(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size));
+		tile_builds.x++;
 		_build_tile(w.tile, _lod_for(w.d), map);
 		built++;
 	}
@@ -8878,6 +8881,7 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_shell_column_count"), &GrassField3D::get_shell_column_count);
 	ClassDB::bind_method(D_METHOD("get_shell_tile_count"), &GrassField3D::get_shell_tile_count);
 	ClassDB::bind_method(D_METHOD("get_build_time_msec"), &GrassField3D::get_build_time_msec);
+	ClassDB::bind_method(D_METHOD("get_tile_builds"), &GrassField3D::get_tile_builds);
 	ClassDB::bind_method(D_METHOD("get_material"), &GrassField3D::get_material);
 
 	ClassDB::bind_method(D_METHOD("set_editor_preview", "enable"), &GrassField3D::set_editor_preview);

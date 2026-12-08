@@ -23,6 +23,12 @@
 				Days since the hay meadow of [member hay_meadows] over [param position] was mown, or -1 outside them or before their mowing day.
 			</description>
 		</method>
+		<method name="get_tile_builds" qualifiers="const">
+			<return type="Vector3i" />
+			<description>
+				Returns how many tiles the field has built since it was made: near blade tiles (x), far ring tiles (y) and far shell tiles (z). A rise between frames shows a frame that built tiles (a camera crossing, a rebuild).
+			</description>
+		</method>
 		<method name="mown_days_at" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />

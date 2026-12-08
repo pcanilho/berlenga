@@ -4629,11 +4629,20 @@ func _next_shot() -> void:
 func _time_realtime() -> void:
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
+	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	for i in time_frames:
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
 		last = now
+		if grass and grass.get_tile_builds() != tb:
+			print("GRASS_TILE_BUILDS frame %d: %s more (near, ring, shell), %.1f ms" % [i, str(grass.get_tile_builds() - tb), ms[ms.size() - 1]])
+			tb = grass.get_tile_builds()
+	# Every frame's time, in order: a pattern (every other frame slow, a run of slow frames) tells hitches apart.
+	var each := PackedStringArray()
+	for v in ms:
+		each.append("%.1f" % v)
+	print("GRASS_REALTIME_FRAMES " + " ".join(each))
 	var sorted := ms.duplicate()
 	sorted.sort()
 	var mean := 0.0
@@ -4656,11 +4665,15 @@ func _time_raster() -> void:
 	var gpu := PackedFloat64Array()
 	var wall := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
+	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	for i in raster_time:
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		wall.append((now - last) / 1000.0)
 		last = now
+		if grass and grass.get_tile_builds() != tb:
+			print("GRASS_TILE_BUILDS frame %d: %s more (near, ring, shell), %.1f ms" % [i, str(grass.get_tile_builds() - tb), wall[wall.size() - 1]])
+			tb = grass.get_tile_builds()
 		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 	gpu.sort()
 	wall.sort()

@@ -538,6 +538,7 @@ private:
 	Ref<ShaderMaterial> material;
 	int blade_count = 0;
 	double build_msec = 0.0;
+	Vector3i tile_builds; // Near tiles, far ring tiles and shell tiles built since the field was made (stats).
 
 	// Far colour bake (docs/ideas/vegetation-lod-streaming.md, section 4): a patch of these blades
 	// rendered in a private world, then a white ground under the same light; their ratio is the
@@ -874,6 +875,7 @@ public:
 	int get_shell_column_count() const { return shell_column_count; }
 	int get_shell_tile_count() const { return shell_tiles.size(); }
 	double get_build_time_msec() const { return build_msec; }
+	Vector3i get_tile_builds() const { return tile_builds; }
 	Ref<ShaderMaterial> get_material() const { return material; }
 
 	~GrassField3D();
