@@ -391,6 +391,27 @@
 				Submits [param draw_list] for rendering on the GPU with the given parameters stored in the [param buffer] at [param offset]. Parameters being integers: vertex count, instance count, first vertex, first instance. And when using indices: index count, instance count, first index, vertex offset, first instance. Buffer must have been created with [constant STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT] flag.
 			</description>
 		</method>
+		<method name="draw_list_draw_mesh_tasks">
+			<return type="void" />
+			<param index="0" name="draw_list" type="int" />
+			<param index="1" name="x" type="int" />
+			<param index="2" name="y" type="int" default="1" />
+			<param index="3" name="z" type="int" default="1" />
+			<description>
+				Draws with the bound mesh shading pipeline: [param x] by [param y] by [param z] task workgroups, or mesh workgroups when the pipeline has no task stage. Needs [method is_mesh_shading_supported]. No vertex array or index array is used.
+			</description>
+		</method>
+		<method name="draw_list_draw_mesh_tasks_indirect">
+			<return type="void" />
+			<param index="0" name="draw_list" type="int" />
+			<param index="1" name="buffer" type="RID" />
+			<param index="2" name="offset" type="int" default="0" />
+			<param index="3" name="draw_count" type="int" default="1" />
+			<param index="4" name="stride" type="int" default="0" />
+			<description>
+				Like [method draw_list_draw_mesh_tasks], with [param draw_count] group counts read from [param buffer] at [param offset]: three integers each (x, y, z), [param stride] bytes apart (0 means 12). The buffer must have been created with [constant STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT].
+			</description>
+		</method>
 		<method name="draw_list_enable_scissor">
 			<return type="void" />
 			<param index="0" name="draw_list" type="int" />
@@ -810,6 +831,12 @@
 			<description>
 				Creates a new index buffer. It can be accessed with the RID that is returned.
 				Once finished with your RID, you will want to free the RID using the RenderingDevice's [method free_rid] method.
+			</description>
+		</method>
+		<method name="is_mesh_shading_supported" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if render pipelines can use task and mesh shader stages ([constant SHADER_STAGE_TASK], [constant SHADER_STAGE_MESH]). On Vulkan, requires [code]VK_EXT_mesh_shader[/code] and its [code]meshShader[/code] feature.
 			</description>
 		</method>
 		<method name="limit_get" qualifiers="const">
@@ -2794,7 +2821,13 @@
 		<constant name="SHADER_STAGE_INTERSECTION" value="9" enum="ShaderStage">
 			Intersection shader stage. The intersection shader for triangles is built-in. This can be used to compute ray intersections with primitives that are not triangles.
 		</constant>
-		<constant name="SHADER_STAGE_MAX" value="10" enum="ShaderStage">
+		<constant name="SHADER_STAGE_TASK" value="10" enum="ShaderStage">
+			Task shader stage (mesh shading). Optional: it decides how many mesh workgroups to launch and passes them a payload, for example after culling meshlets.
+		</constant>
+		<constant name="SHADER_STAGE_MESH" value="11" enum="ShaderStage">
+			Mesh shader stage (mesh shading). Replaces the vertex stage: each workgroup writes its own vertices and primitives.
+		</constant>
+		<constant name="SHADER_STAGE_MAX" value="12" enum="ShaderStage">
 			Represents the size of the [enum ShaderStage] enum.
 		</constant>
 		<constant name="SHADER_STAGE_VERTEX_BIT" value="1" enum="ShaderStage">
@@ -2826,6 +2859,12 @@
 		</constant>
 		<constant name="SHADER_STAGE_INTERSECTION_BIT" value="512" enum="ShaderStage">
 			Intersection shader stage bit (see also [constant SHADER_STAGE_INTERSECTION]).
+		</constant>
+		<constant name="SHADER_STAGE_TASK_BIT" value="1024" enum="ShaderStage">
+			Task shader stage bit (see also [constant SHADER_STAGE_TASK]).
+		</constant>
+		<constant name="SHADER_STAGE_MESH_BIT" value="2048" enum="ShaderStage">
+			Mesh shader stage bit (see also [constant SHADER_STAGE_MESH]).
 		</constant>
 		<constant name="SHADER_LANGUAGE_GLSL" value="0" enum="ShaderLanguage">
 			Khronos' GLSL shading language (used natively by OpenGL and Vulkan). This is the language used for core Godot shaders.
@@ -2870,9 +2909,6 @@
 		<constant name="SUPPORTS_SHADER_DEVICE_CLOCK" value="14" enum="Features">
 			Support for a device-wide shader clock. On Vulkan, requires [code]VK_KHR_shader_clock[/code] and its [code]shaderDeviceClock[/code] feature. Clock ticks are coherent across ray tracing calls and shader invocation reordering, but their period is implementation-dependent.
 		</constant>
-		<constant name="SUPPORTS_VERTEX_PIPELINE_STORES" value="15" enum="Features">
-			Support for storage buffer writes from vertex shaders. On Vulkan, requires the [code]vertexPipelineStoresAndAtomics[/code] feature.
-		</constant>
 		<constant name="SUPPORTS_RAYTRACING_INVOCATION_REORDER" value="16" enum="Features">
 			Support for shader execution reordering in ray tracing pipelines. On Vulkan, requires [code]VK_EXT_ray_tracing_invocation_reorder[/code] and its [code]rayTracingInvocationReorder[/code] feature. The path tracer uses it only when this is supported.
 		</constant>
@@ -2881,6 +2917,8 @@
 		</constant>
 		<constant name="SUPPORTS_COMPUTE_SHADER_DERIVATIVES" value="18" enum="Features">
 			Support for derivatives in compute shaders over 2x2 quads of a workgroup ([code]dFdx[/code], [code]fwidth[/code] and implicit level of detail texture reads). On Vulkan, requires [code]VK_KHR_compute_shader_derivatives[/code] or [code]VK_NV_compute_shader_derivatives[/code] and its [code]computeDerivativeGroupQuads[/code] feature. Shaders enable it with [code]#extension GL_NV_compute_shader_derivatives[/code] and [code]layout(derivative_group_quadsNV) in;[/code].
+		<constant name="SUPPORTS_VERTEX_PIPELINE_STORES" value="15" enum="Features">
+			Support for storage buffer writes from vertex shaders. On Vulkan, requires the [code]vertexPipelineStoresAndAtomics[/code] feature.
 		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.

@@ -186,6 +186,98 @@ struct VegetationObstacles {
 	}
 };
 
+// The obstacles over one rect, indexed on a dense grid of small cells, for many point tests in it (a grass tile's
+// candidate blades): no hashing per point, and each cell lists only the discs that can reach into it. blocks()
+// answers exactly as VegetationObstacles::blocks() with the same margin (the same distance, in the same float steps),
+// and asks the whole grid for a point outside the rect.
+struct VegetationObstaclePatch {
+	const VegetationObstacles *source = nullptr;
+	Vector2 origin;
+	float cell = 1.0f;
+	float margin = 0.0f;
+	int nx = 0;
+	int nz = 0;
+	LocalVector<uint32_t> start; // nx * nz + 1 offsets into refs
+	LocalVector<uint32_t> refs; // indices into source->items
+
+	void build(const VegetationObstacles &p_source, const Rect2 &p_rect, float p_margin, float p_cell = 1.0f) {
+		source = &p_source;
+		origin = p_rect.position;
+		cell = p_cell;
+		margin = p_margin;
+		nx = MAX(int(Math::ceil(p_rect.size.x / cell)), 1);
+		nz = MAX(int(Math::ceil(p_rect.size.y / cell)), 1);
+		// Two passes over the discs, counting then filling, so a tile makes two arrays and no list per cell.
+		start.resize(nx * nz + 1);
+		for (uint32_t &v : start) {
+			v = 0;
+		}
+		refs.clear();
+		const float reach = p_source.max_radius + p_margin;
+		const Vector2i b0(int(Math::floor((p_rect.position.x - reach) / VegetationObstacles::CELL)), int(Math::floor((p_rect.position.y - reach) / VegetationObstacles::CELL)));
+		const Vector2i b1(int(Math::floor((p_rect.position.x + p_rect.size.x + reach) / VegetationObstacles::CELL)), int(Math::floor((p_rect.position.y + p_rect.size.y + reach) / VegetationObstacles::CELL)));
+		for (int pass = 0; pass < 2; pass++) {
+			// Every disc whose centre's bucket can reach the rect, as VegetationObstacles::clearance() looks them up.
+			for (int bz = b0.y; bz <= b1.y; bz++) {
+				for (int bx = b0.x; bx <= b1.x; bx++) {
+					const LocalVector<uint32_t> *bucket = p_source.grid.getptr(Vector2i(bx, bz));
+					if (!bucket) {
+						continue;
+					}
+					for (uint32_t i : *bucket) {
+						const Vector4 &o = p_source.items[i];
+						// The cells the disc, grown by the margin and a little for rounding, can touch.
+						const float r = float(o.w) + p_margin + 1e-3f;
+						const int cx0 = MAX(int(Math::floor((float(o.x) - r - origin.x) / cell)), 0);
+						const int cz0 = MAX(int(Math::floor((float(o.z) - r - origin.y) / cell)), 0);
+						const int cx1 = MIN(int(Math::floor((float(o.x) + r - origin.x) / cell)), nx - 1);
+						const int cz1 = MIN(int(Math::floor((float(o.z) + r - origin.y) / cell)), nz - 1);
+						for (int cz = cz0; cz <= cz1; cz++) {
+							for (int cx = cx0; cx <= cx1; cx++) {
+								if (pass == 0) {
+									start[cz * nx + cx + 1]++; // counts, shifted by one for the prefix sum
+								} else {
+									refs[start[cz * nx + cx]++] = i; // start[] runs as each cell's write cursor
+								}
+							}
+						}
+					}
+				}
+			}
+			if (pass == 0) {
+				for (int c = 0; c < nx * nz; c++) {
+					start[c + 1] += start[c];
+				}
+				refs.resize(start[nx * nz]);
+			} else {
+				// The cursors ended at each cell's end, the next cell's start: shift back by one.
+				for (int c = nx * nz; c > 0; c--) {
+					start[c] = start[c - 1];
+				}
+				start[0] = 0;
+			}
+		}
+	}
+
+	bool blocks(const Vector2 &p_xz) const {
+		const int cx = int(Math::floor((p_xz.x - origin.x) / cell));
+		const int cz = int(Math::floor((p_xz.y - origin.y) / cell));
+		if (cx < 0 || cz < 0 || cx >= nx || cz >= nz) {
+			return source->blocks(p_xz, margin);
+		}
+		const int c = cz * nx + cx;
+		for (uint32_t k = start[c]; k < start[c + 1]; k++) {
+			const Vector4 &o = source->items[refs[k]];
+			const Vector2 to(p_xz.x - float(o.x), p_xz.y - float(o.z));
+			const float d = to.length() - float(o.w); // as clearance(): a float, then compared
+			if (d < margin) {
+				return true;
+			}
+		}
+		return false;
+	}
+};
+
 // The rocks of a RockField3D (its get_obstacles()) fetched as the plant fields need them, in square chunks, instead
 // of one world-wide array: a field asks for the rocks round the tiles it is about to place, on the main thread
 // (RockField3D places its stone cells there), and the chunks are kept. A stone belongs to the chunk its centre is in

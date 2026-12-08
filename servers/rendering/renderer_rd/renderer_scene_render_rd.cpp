@@ -1657,6 +1657,7 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 		render_data.render_info = r_render_info;
 		if (p_rt_cull) {
 			render_data.rt_instances = p_rt_cull->instances;
+			render_data.rt_prewarm_instances = p_rt_cull->prewarm;
 			render_data.rt_lights = p_rt_cull->lights;
 			render_data.rt_decals = p_rt_cull->decals;
 		}
