@@ -135,7 +135,7 @@ rt_streaming_index;
 // RT_MaterialData::uniform_address (a pointer into this buffer); the binding is
 // never read by name. It exists so the render graph orders material uniform
 // updates before the trace and waits for the pool's upload.
-layout(set = 0, binding = 56, std430) restrict readonly buffer RTMaterialUniformPool {
+layout(set = 0, binding = 60, std430) restrict readonly buffer RTMaterialUniformPool {
 	uint data[];
 }
 rt_material_uniform_pool;

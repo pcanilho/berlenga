@@ -2082,7 +2082,7 @@ class RenderRaytracing {
 
 	// Material UBO sub-allocation pool. One large device-address buffer divided
 	// into fixed-size slots; a material larger than one slot takes a run of
-	// adjacent slots. The pool is bound in the trace's uniform set (binding 56)
+	// adjacent slots. The pool is bound in the trace's uniform set (binding 60)
 	// so the render graph orders every update before the trace and waits for
 	// the initial upload: hit shaders only read it through BDA.
 	RID mat_ubo_pool_buffer;

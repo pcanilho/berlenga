@@ -10229,14 +10229,14 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		uniforms.push_back(u);
 	}
 
-	// Binding 56: the custom material uniform pool. Hit shaders read it only by
+	// Binding 60: the custom material uniform pool. Hit shaders read it only by
 	// address (RT_MaterialData::uniform_address); binding it makes the render
 	// graph see the trace as a reader, so material updates land before the trace
 	// (with a barrier) and the pool's first upload is waited on.
 	{
 		mat_ubo_pool_ensure_initialized();
 		RD::Uniform u;
-		u.binding = 56;
+		u.binding = 60;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(mat_ubo_pool_buffer.is_valid() && _material_uniform_guards() ? mat_ubo_pool_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
