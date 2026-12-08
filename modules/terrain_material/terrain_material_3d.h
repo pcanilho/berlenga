@@ -177,6 +177,7 @@ private:
 	void _layer_changed();
 	void _update_params();
 	void _keep_own_shader();
+	String _generate_shader_code() const;
 
 protected:
 	static void _bind_methods();

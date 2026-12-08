@@ -877,6 +877,8 @@ protected:
 		bool uses_transparent = false;
 		bool uses_depth = false;
 		bool can_use_lightmap = false;
+		bool uses_oit = false; // blend_oit: drawn in the weighted blended OIT pass.
+		bool uses_screen_texture = false; // Drawn depth-only with its own material by the refraction second layer.
 	};
 
 	struct GlobalPipelineData {
@@ -897,6 +899,9 @@ protected:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
+				uint32_t use_extra_passes : 1; // rendering/shader_compiler/precompile_extra_passes
+				uint32_t use_refraction_second_layer : 1;
+				uint32_t use_transparency_layer : 1; // path tracing with DLSS Ray Reconstruction
 			};
 		};
 	};
