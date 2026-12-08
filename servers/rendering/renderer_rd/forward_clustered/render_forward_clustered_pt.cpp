@@ -678,13 +678,35 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			const uint32_t sample_begin = whole ? 0u : uint32_t(s0);
 			const uint32_t sample_end = whole ? 0u : (s0 + run_samples >= spp ? UINT32_MAX : uint32_t(s0 + run_samples));
 			for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
-				const uint32_t band[4] = { y, (uint32_t)height, sample_begin, sample_end };
+				const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, 0u, 0u, 0u };
 				RD::get_singleton()->raytracing_list_set_push_constant(raytracing_list, band, sizeof(band));
 				RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
 			}
 			RD::get_singleton()->raytracing_list_end();
 		}
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)));
+
+		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
+		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
+		// pass resamples with this frame's partners' and shades. Each is one dispatch of the same pipeline over the whole frame, raygen branching on the pass,
+		// in a list of its own so it runs after the last.
+		if (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) {
+			// One timestamp a pass, so a GPU profile splits the reuse cost.
+			static const char *pass_names[3] = { "Pathtracer Reuse Temporal", "Pathtracer Reuse Pair", "Pathtracer Reuse Spatial" };
+			for (uint32_t pass = 1; pass <= 3; pass++) {
+				RENDER_TIMESTAMP(pass_names[pass - 1]);
+				RD::RaytracingListID reuse_list = RD::get_singleton()->raytracing_list_begin();
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(reuse_list, rt_pipeline);
+				RD::get_singleton()->raytracing_list_bind_uniform_set(reuse_list, rt_uniform_set, 0);
+				if (bindless_set.is_valid()) {
+					RD::get_singleton()->raytracing_list_bind_uniform_set(reuse_list, bindless_set, 1);
+				}
+				const uint32_t band[8] = { 0u, (uint32_t)height, 0u, 0u, pass, 0u, 0u, 0u };
+				RD::get_singleton()->raytracing_list_set_push_constant(reuse_list, band, sizeof(band));
+				RD::get_singleton()->raytracing_list_trace_rays(reuse_list, 0, hit_sbt, (uint32_t)width, (uint32_t)height, 1);
+				RD::get_singleton()->raytracing_list_end();
+			}
+		}
 
 		RD::get_singleton()->draw_command_end_label();
 
