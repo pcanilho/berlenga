@@ -58,8 +58,24 @@ struct Job {
 	// pyramid, as a count then the records; 0xFFFFFFFF: none kept.
 	uint reject_offset;
 	uint receiver_mask; // step 5f: a directional cascade's receiver mask the records cull against, 0xFFFFFFFF: none
-	uint pad_j1;
-	uint pad_j2;
+	// Step 5j, visible-record filter: the list offset of the camera's prepass job whose records the marks are keyed by
+	// (offset + record); 0xFFFFFFFF: not filtered.
+	uint visible_base;
+	// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own view;
+	// else bits 0-23 the first JobView, bits 24-27 how many (2-4). Each view tests its own planes, receiver mask and
+	// LOD band; the records it keeps go to list_offset + band * count * views, the view beside each in CullListViews.
+	uint views;
+};
+
+// A view of a multi-view job: its planes, LOD band edges ([1].w its shadow LOD floor) and receiver mask, in place
+// of the job's own.
+struct JobView {
+	vec4 planes[6];
+	vec4 lod_edge[2];
+	uint plane_count;
+	uint receiver_mask;
+	uint pad0;
+	uint pad1;
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
@@ -113,6 +129,24 @@ layout(set = 0, binding = 9, std430) restrict readonly buffer ReceiverGrids {
 	uint data[];
 }
 receiver_grids;
+
+// Step 5j, the visible-record filter: a bit per list slot (a prepass job's list offset + record) set when a
+// pixel of the camera's prepass kept a triangle of that record (MODE_MARK, from the triangle IDs).
+layout(set = 0, binding = 10, std430) restrict buffer VisibleMarks {
+	uint data[];
+}
+visible_marks;
+
+// Multi-view jobs: the view of each list entry, at the entry's own index (the scene shader reads it at binding 48).
+layout(set = 0, binding = 11, std430) restrict buffer CullListViews {
+	uint data[];
+}
+cull_list_views;
+
+layout(set = 0, binding = 12, std430) restrict readonly buffer JobViews {
+	JobView data[];
+}
+job_views;
 
 uint receiver_orderable(float p_value) {
 	uint b = floatBitsToUint(p_value);
@@ -206,6 +240,14 @@ clusters;
 
 #endif
 
+#ifdef MODE_MARK
+
+/* SET 2: THE CAMERA PREPASS'S TRIANGLE IDS (scene_forward_clustered.glsl, MODE_VISIBILITY_IDS) */
+
+layout(set = 2, binding = 0, rg32ui) uniform restrict readonly uimage2D visibility_ids;
+
+#endif
+
 #if defined(MODE_CULL) || defined(MODE_CLUSTER)
 
 /* SET 2: THE DEPTH PYRAMID (step 2b) */
@@ -274,7 +316,7 @@ layout(push_constant, std430) uniform Params {
 	uint command_count;
 	uint run;
 	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
-	uint pad0;
+	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
 	uint pad1;
 	uint pad2;
 	uint pad3;
@@ -311,72 +353,100 @@ void main() {
 	mat3 am = mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz));
 	vec3 extent = am * half_size + vec3(j.aabb_position.w);
 
-	bool visible = true;
-	// The material's instance_state() said it draws nothing this frame (CULL).
-	if (j.cull_flags != 0xFFFFFFFFu && states.data[0].w == j.state_time && states.data[j.cull_flags + index / 4u][index % 4u] > 0.5) {
-		visible = false;
-	}
-	for (uint p = 0u; visible && p < j.plane_count; p++) {
-		vec4 pl = j.planes[p];
-		float r = dot(abs(pl.xyz), extent);
-		if (dot(pl.xyz, centre) - pl.w > r) {
+	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
+	for (uint view = 0u; view < view_count; view++) {
+		// The view's own bands (pad0 first, pad1 last): the LODs its own job would span from its instance LOD.
+		uvec2 view_bands = uvec2(0u, j.lod_bands - 1u);
+		if (j.views != 0u) {
+			JobView jv = job_views.data[(j.views & 0xFFFFFFu) + view];
+			j.planes = jv.planes;
+			j.plane_count = jv.plane_count;
+			j.lod_edge = jv.lod_edge;
+			j.receiver_mask = jv.receiver_mask;
+			view_bands = uvec2(jv.pad0, jv.pad1);
+		}
+		bool visible = true;
+		// The material's instance_state() said it draws nothing this frame (CULL).
+		if (j.cull_flags != 0xFFFFFFFFu && states.data[0].w == j.state_time && states.data[j.cull_flags + index / 4u][index % 4u] > 0.5) {
 			visible = false;
-			break;
 		}
-	}
-	// Step 5f: in a masked directional cascade, a record whose shadow lands on nothing the camera sees.
-	if (visible && j.receiver_mask != 0xFFFFFFFFu && !shadow_received(j.receiver_mask, centre, extent)) {
-		visible = false;
-	}
-	// Step 4: the instance's visibility range, per record. Measured to the record's origin, which every form of a
-	// plant (near, far, hull cells) shares, so a record fading out of one form fades into the next by the same amount.
-	// The fade rides in the list entry's top byte for the fragment's dither (scene_forward_clustered.glsl): bit 7 set
-	// fades in, bits 0-6 the share faded, 0 for a record fully in range.
-	uint fade = 0u;
-	if ((j.flags & 6u) != 0u) {
-		float d = distance(m[3].xyz, j.lod_eye.xyz);
-		if ((j.flags & 4u) != 0u && d > j.range.z) {
-			visible = visible && d < j.range.w;
-			float s = smoothstep(0.0, 1.0, (d - j.range.z) / max(j.range.w - j.range.z, 1e-6));
-			fade = uint(round(s * 127.0));
-		} else if ((j.flags & 2u) != 0u && d < j.range.y) {
-			visible = visible && d > j.range.x;
-			float s = smoothstep(0.0, 1.0, (d - j.range.x) / max(j.range.y - j.range.x, 1e-6));
-			fade = 0x80u | uint(round(s * 127.0));
-		}
-		if (fade == 0x80u || fade == 127u) {
-			visible = false; // Faded in by nothing or out entirely: no pixel keeps it.
-		}
-	}
-	// Flag 1: drawn after the prepass only (the motion list). Flag 8: the opaque list, re-culled after the prepass
-	// for the colour pass, and in the camera's two-phase prepass culled against last frame's pyramid (phase 1, which
-	// lists what it hides) then this frame's (phase 2, which appends what shows after phase 1's records).
-	bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || j.reject_offset != 0xFFFFFFFFu);
-	if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
-		visible = false;
-		if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
-			uint r = atomicAdd(lists.data[j.reject_offset], 1u);
-			lists.data[j.reject_offset + 1u + r] = index;
-		}
-	}
-	if (visible) {
-		// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
-		// distance to the nearest point of its box, times the multiplier, at least the floor), with the record's own
-		// scale on the mesh's error as the instance's scale is. The box carries the margin, so it errs finer.
-		uint band = 0u;
-		if (j.lod_bands > 1u) {
-			vec3 gap = max(max((centre - extent) - j.lod_eye.xyz, j.lod_eye.xyz - (centre + extent)), vec3(0.0));
-			float rec_scale = max(max(length(rec[0].xyz), length(rec[1].xyz)), length(rec[2].xyz));
-			float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w) / max(rec_scale, 1e-6);
-			for (uint b = 1u; b < j.lod_bands; b++) {
-				if (eff < j.lod_edge[(b - 1u) >> 2u][(b - 1u) & 3u]) {
-					break;
-				}
-				band = b;
+		for (uint p = 0u; visible && p < j.plane_count; p++) {
+			vec4 pl = j.planes[p];
+			float r = dot(abs(pl.xyz), extent);
+			if (dot(pl.xyz, centre) - pl.w > r) {
+				visible = false;
+				break;
 			}
 		}
-		uint slot = atomicAdd(counters.data[j.counter + band], 1u);
-		lists.data[j.list_offset + band * j.count + slot] = index | (fade << 24u);
+		// Step 5f: in a masked directional cascade, a record whose shadow lands on nothing the camera sees.
+		if (visible && j.receiver_mask != 0xFFFFFFFFu && !shadow_received(j.receiver_mask, centre, extent)) {
+			visible = false;
+		}
+		// Step 4: the instance's visibility range, per record. Measured to the record's origin, which every form of a
+		// plant (near, far, hull cells) shares, so a record fading out of one form fades into the next by the same amount.
+		// The fade rides in the list entry's top byte for the fragment's dither (scene_forward_clustered.glsl): bit 7 set
+		// fades in, bits 0-6 the share faded, 0 for a record fully in range.
+		uint fade = 0u;
+		if ((j.flags & 6u) != 0u) {
+			float d = distance(m[3].xyz, j.lod_eye.xyz);
+			if ((j.flags & 4u) != 0u && d > j.range.z) {
+				visible = visible && d < j.range.w;
+				float s = smoothstep(0.0, 1.0, (d - j.range.z) / max(j.range.w - j.range.z, 1e-6));
+				fade = uint(round(s * 127.0));
+			} else if ((j.flags & 2u) != 0u && d < j.range.y) {
+				visible = visible && d > j.range.x;
+				float s = smoothstep(0.0, 1.0, (d - j.range.x) / max(j.range.y - j.range.x, 1e-6));
+				fade = 0x80u | uint(round(s * 127.0));
+			}
+			if (fade == 0x80u || fade == 127u) {
+				visible = false; // Faded in by nothing or out entirely: no pixel keeps it.
+			}
+		}
+		// Flag 1: drawn after the prepass only (the motion list). Flag 8: the opaque list, re-culled after the prepass
+		// for the colour pass, and in the camera's two-phase prepass culled against last frame's pyramid (phase 1, which
+		// lists what it hides) then this frame's (phase 2, which appends what shows after phase 1's records).
+		bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || j.reject_offset != 0xFFFFFFFFu);
+		if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
+			visible = false;
+			if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
+				uint r = atomicAdd(lists.data[j.reject_offset], 1u);
+				lists.data[j.reject_offset + 1u + r] = index;
+			}
+		}
+		if (visible) {
+			// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
+			// distance to the nearest point of its box, times the multiplier, at least the floor), with the record's own
+			// scale on the mesh's error as the instance's scale is. The box carries the margin, so it errs finer.
+			uint band = 0u;
+			if (j.lod_bands > 1u) {
+				vec3 gap = max(max((centre - extent) - j.lod_eye.xyz, j.lod_eye.xyz - (centre + extent)), vec3(0.0));
+				float rec_scale = max(max(length(rec[0].xyz), length(rec[1].xyz)), length(rec[2].xyz));
+				float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w) / max(rec_scale, 1e-6);
+				for (uint b = 1u; b < j.lod_bands; b++) {
+					if (eff < j.lod_edge[(b - 1u) >> 2u][(b - 1u) & 3u]) {
+						break;
+					}
+					band = b;
+				}
+			}
+			band = clamp(band, view_bands.x, view_bands.y);
+			// Step 5j: after the prepass, a record none of whose triangles a prepass pixel kept draws nothing in the colour
+			// or motion pass, whose depth test against the prepass's depth rejects every fragment it would draw (Haar and
+			// Aaltonen 2015 and Horizon Forbidden West's foliage prepass: what the prepass shows is all that is shaded).
+			bool kept = true;
+			if (params.visible_filter != 0u && j.visible_base != 0xFFFFFFFFu && ((j.flags & 1u) != 0u || params.run == RUN_RECULL)) {
+				uint key = j.visible_base + index;
+				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
+			}
+			if (kept) {
+				uint slot = atomicAdd(counters.data[j.counter + band], 1u);
+				uint at = j.list_offset + band * j.count * view_count + slot;
+				lists.data[at] = index | (fade << 24u);
+				if (j.views != 0u) {
+					cull_list_views.data[at] = view;
+				}
+			}
+		}
 	}
 #elif defined(MODE_CLUSTER)
 	ClusterJob cj = cluster_jobs.data[params.job];
@@ -488,6 +558,21 @@ void main() {
 	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
 	// is how far the cluster's own list sits past it.
 	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : 0u;
+#elif defined(MODE_MARK)
+	// Step 5j: one thread per pixel of the prepass's triangle IDs (job, command_count: the size). A GPU-culled record's
+	// key rides in y with bit 31 set (scene_forward_clustered.glsl).
+	uvec2 px = gl_GlobalInvocationID.xy;
+	if (px.x >= params.job || px.y >= params.command_count) {
+		return;
+	}
+	uint y = imageLoad(visibility_ids, ivec2(px)).y;
+	if ((y & 0x80000000u) != 0u) {
+		uint key = y & 0x7FFFFFFFu;
+		uint bit = 1u << (key & 31u);
+		if ((visible_marks.data[key >> 5u] & bit) == 0u) {
+			atomicOr(visible_marks.data[key >> 5u], bit);
+		}
+	}
 #else
 	// job: the first command of this dispatch; command_count: one past its last.
 	uint c = params.job + gl_GlobalInvocationID.x;

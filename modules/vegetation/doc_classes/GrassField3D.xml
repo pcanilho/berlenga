@@ -23,6 +23,18 @@
 				Days since the hay meadow of [member hay_meadows] over [param position] was mown, or -1 outside them or before their mowing day.
 			</description>
 		</method>
+		<method name="get_ray_shell_triangles" qualifiers="const">
+			<return type="int" />
+			<description>
+				Triangles in the blade tiles' path tracing stand-ins (see [member ray_shells]) built so far and not freed.
+			</description>
+		</method>
+		<method name="get_tile_builds" qualifiers="const">
+			<return type="Vector3i" />
+			<description>
+				Returns how many tiles the field has built since it was made: near blade tiles (x), far ring tiles (y) and far shell tiles (z). A rise between frames shows a frame that built tiles (a camera crossing, a rebuild).
+			</description>
+		</method>
 		<method name="mown_days_at" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -303,8 +315,11 @@
 		<member name="base_color" type="Color" setter="set_base_color" getter="get_base_color" default="Color(0.1, 0.2, 0.05, 1)">
 			Blade colour at the root.
 		</member>
+		<member name="blade_pose_state" type="bool" setter="set_blade_pose_state" getter="is_blade_pose_state" default="true">
+			With [member blade_state]: the instance state holds each blade's whole pose (its height, width, lean after the wind, trampling, snow, lodging, deer beds, flood, fire and hay, its outer-band scale and its ground lifts: 96 bytes a blade), so every pass's vertex only bends the blade. Off: only the wind and the terracette step (32 bytes a blade), the rest worked out per vertex. A different shader: changing it rebuilds the field.
+		</member>
 		<member name="blade_state" type="bool" setter="set_blade_state" getter="is_blade_state" default="true">
-			Each blade's wind (the weather's gust waves through the blade's oscillator) and its terracette step worked out once per blade per frame in compute (the MultiMesh instance state), not for each of its vertices in every pass. Same formulas; off for an A/B. Plain blades only (not crops); the Forward+ renderer.
+			Each blade's wind (the weather's gust waves through the blade's oscillator) and its terracette step, or its whole pose ([member blade_pose_state]), worked out once per blade per frame in compute (the MultiMesh instance state), not for each of its vertices in every pass. Same formulas; off for an A/B. Plain blades only (not crops); the Forward+ renderer.
 		</member>
 		<member name="burn_recovery" type="float" setter="set_burn_recovery" getter="get_burn_recovery" default="2.0">
 			Years the sward takes to grow back over burnt ground ([code]WorldFire.burn_age_at[/code]): gone on a fresh burn, short sparse blades first (a fifth of their height at five months, about half by a year), full cover after this many years (2: a year after a grassland wildfire bare ground is up by half). The rules' [member PlantSpecies.burn_recovery] wins when it is set. 0 leaves the grass blind to fire. The ages are read once a bake, so a live fire shows after the next [method rebuild].
@@ -368,6 +383,9 @@
 		</member>
 		<member name="far_rings" type="bool" setter="set_far_rings" getter="is_far_rings" default="true">
 			Past the near tiles, one set of wider blades with fewer vertices out to [member far_ring_range], thinned with the square of the distance by each blade's own rank and widened to keep the sward's cover (Ghost of Tsushima, Wohllaib GDC 2021). They fade in over the near tiles' outer band, so no ring or seam shows. Only the widest meadow field (not a crop) grows them.
+		</member>
+		<member name="ray_shells" type="bool" setter="set_ray_shells" getter="is_ray_shells" default="true">
+			If [code]true[/code], each blade tile gets a static sward shell (the far shell's columns at the blades' mean height and colour) as its path tracing stand-in, through [method RenderingServer.instance_set_ray_proxy_instance] when the renderer has it: diffuse bounces trace the shell, and far enough out (a camera pixel as wide as the sward is tall) every ray does while the tile's blades leave the path tracer. Only acts with [member ProjectSettings.rendering/pathtracing/ray_proxies] on. Raster never draws the shells.
 		</member>
 		<member name="far_shell" type="bool" setter="set_far_shell" getter="is_far_shell" default="true">
 			Past the far rings, the sward as voxel columns standing on the ground out to [member far_shell_range]: real geometry in the far ground's own colour, so raster and the path tracer see the same shape. It rises out of the ground as the rings thin out and sinks back at its end.
