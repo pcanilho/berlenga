@@ -31,6 +31,12 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #ifdef USE_SER
 #extension GL_EXT_shader_invocation_reorder : enable
 #endif
+#if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
+#extension GL_EXT_ray_query : enable
+#ifdef RT_LSS
+#extension GL_NV_linear_swept_spheres : require
+#endif
+#endif
 
 #define GLSL 1
 #define RT_STAGE_RAYGEN 1
@@ -60,12 +66,49 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // clang-format on
 #include "raytracing_entry_material_inc.glsl"
 
-// The light API for the transparent pass's light cache (plight_update).
+// The light API for the transparent pass's light cache (plight_update), the media's in-scattering and the lights of
+// surfaces the raygen shades itself.
 #extension GL_EXT_nonuniform_qualifier : require
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 #include "raytracing_hair_inc.glsl"
 #include "brdf_inc.glsl"
+#if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
+// Its shadow rays inline too (rendering/pathtracing/raygen_inline_shadows; raytracing_shadow_inline_inc.glsl), as the
+// closest-hit's: the candidates' materials decided in the loop, custom hit groups through their shadow callables, only
+// procedural primitives traced. A traced ray from the raygen spills the raygen's own large live state around it.
+vec2 rt_raygen_bary = vec2(0.0); // The hit attribute helpers need these; the inline loop passes its candidate's own.
+int rt_raygen_primitive = 0;
+#define attribs rt_raygen_bary
+#define RT_HIT_PRIMITIVE_ID rt_raygen_primitive
+// Hit built-ins the material helpers name in code the loop never reaches (it passes the candidate's transforms).
+#undef RT_HIT_GEOMETRY_IDX
+#undef RT_OBJECT_TO_WORLD
+#undef RT_WORLD_TO_OBJECT
+#undef RT_WORLD_RAY_ORIGIN
+#undef RT_WORLD_RAY_DIRECTION
+#undef RT_HIT_T
+#undef RT_INSTANCE_ID
+#define RT_HIT_GEOMETRY_IDX 0u
+#define RT_OBJECT_TO_WORLD mat4x3(1.0)
+#define RT_WORLD_TO_OBJECT mat4x3(1.0)
+#define RT_WORLD_RAY_ORIGIN vec3(0.0)
+#define RT_WORLD_RAY_DIRECTION vec3(0.0, 0.0, 1.0)
+#define RT_HIT_T 0.0
+#define RT_INSTANCE_ID 0
+#define RT_HIT_ATTRIBS_DECLARED
+#include "raytracing_hit_inc.glsl"
+// clang-format off
+layout(set = 0, binding = 4, std430) readonly buffer MotionIndexBuffer {
+	int motion_indices[];
+};
+layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
+	InstanceMotionData motion_transforms[];
+};
+// clang-format on
+#include "raytracing_material_eval_inc.glsl"
+#else
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
+#endif
 #include "raytracing_lights_inc.glsl"
 
 struct ContinuationReservoir {

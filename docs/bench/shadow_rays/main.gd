@@ -12,6 +12,7 @@ extends Node3D
 #     --scene=forest --custom       the cards cut and back-lit by a ShaderMaterial (custom hit group), as plants are
 #     --scene=forest --albedo-opacity  the cards are BaseMaterial3D code with render_mode rt_opacity_albedo (inline:
 #                                   hit group 0's alpha test against its threshold, no callable)
+#     --haze                        aerosol haze medium: the raygen's own haze light samples trace shadow rays
 #     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
 #     --frames=N                    frames rendered before the still and timing (8)
@@ -68,6 +69,12 @@ func _ready() -> void:
 	out = args.get("out", out)
 	_log("shadow rays %s" % mode)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+
+	if args.has("haze"):
+		# --haze: WeatherMap3D's aerosol haze medium (extinction 1/m, albedo, scale height m, base m) and reach, so
+		# every path segment takes a haze light sample: shadow rays the raygen traces itself.
+		RenderingServer.global_shader_parameter_add("weather_haze_medium", RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(0.03, 0.9, 50.0, 0.0))
+		RenderingServer.global_shader_parameter_add("weather_haze_reach", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 200.0)
 
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
