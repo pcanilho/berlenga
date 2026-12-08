@@ -1080,6 +1080,9 @@ protected:
 	LocalVector<ShadowViewPending> shadow_view_pending;
 	uint32_t fill_instance_flags_or = 0; // OR'd into every instance's flags by _fill_instance_data()
 	RID shadow_views_bind; // the ShadowViews buffer for the render pass uniform set being made
+	// Single-pass cascades: _fill_instance_data() also keeps a copy of each instance's data from this element on.
+	LocalVector<SceneState::InstanceData> *fill_instance_capture = nullptr;
+	uint32_t fill_instance_capture_from = 0;
 	void _render_shadow_flush_views();
 	void _render_shadow_append_views(const ShadowViewPending *p_views, uint32_t p_count);
 	RID _shadow_views_buffer(uint32_t p_index);
