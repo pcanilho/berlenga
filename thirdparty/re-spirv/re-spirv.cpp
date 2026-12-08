@@ -49,6 +49,7 @@ namespace respv {
         case SpvOpTypeRuntimeArray:
         case SpvOpTypeStruct:
         case SpvOpTypePointer:
+        case SpvOpTypeForwardPointer:
         case SpvOpTypeFunction:
         case SpvOpConstantTrue:
         case SpvOpConstantFalse:
@@ -294,6 +295,14 @@ namespace respv {
         case SpvOpControlBarrier:
             rOperandWordStart = 1;
             rOperandWordCount = 3;
+            rOperandWordStride = 1;
+            rOperandWordSkip = UINT32_MAX;
+            rOperandWordSkipString = false;
+            return true;
+        case SpvOpTypeForwardPointer:
+            // The pointer type it declares ahead (defined later): a use, so that type stays while this does.
+            rOperandWordStart = 1;
+            rOperandWordCount = 1;
             rOperandWordStride = 1;
             rOperandWordSkip = UINT32_MAX;
             rOperandWordSkipString = false;
@@ -1744,6 +1753,14 @@ namespace respv {
             }
         }
 
+        // Space was reserved for the decorations of every function result, but a parameter of an inlined function is
+        // replaced by its argument and never written (glslang decorates a parameter that points to a
+        // PhysicalStorageBuffer pointer with AliasedPointer): drop the words left unused, or the module holds zero
+        // words where an instruction should start.
+        if ((dstInlinedDecorationWordIndex != UINT32_MAX) && (dstInlinedDecorationWordIndex < dstInlinedDecorationWordIndexMax)) {
+            inlinedSpirvWords.erase(inlinedSpirvWords.begin() + dstInlinedDecorationWordIndex, inlinedSpirvWords.begin() + dstInlinedDecorationWordIndexMax);
+        }
+
         return true;
     }
 
@@ -1843,6 +1860,9 @@ namespace respv {
         thread_local std::vector<uint32_t> loopMergeInstructionStack;
         thread_local std::vector<bool> preOrderVisitedBlocks;
         thread_local std::vector<bool> postOrderVisitedBlocks;
+        thread_local std::vector<bool> forwardPointerIds;
+        forwardPointerIds.clear();
+        forwardPointerIds.resize(results.size(), false);
         loopMergeBlockStack.clear();
         loopMergeInstructionStack.clear();
         preOrderVisitedBlocks.clear();
@@ -1916,6 +1936,17 @@ namespace respv {
                     }
 
                     uint32_t resultIndex = results[operandId].instructionIndex;
+                    if (opCode == SpvOpTypeForwardPointer) {
+                        forwardPointerIds[operandId] = true;
+                    }
+                    else if (forwardPointerIds[operandId] && (resultIndex > i)) {
+                        // A use of a pointer type declared ahead by OpTypeForwardPointer (a struct holding a
+                        // PhysicalStorageBuffer pointer to itself): the pointer type depends on this instruction,
+                        // so this edge would close a cycle. The OpTypeForwardPointer keeps the pointer type alive.
+                        operandWordIndex += operandWordStride;
+                        continue;
+                    }
+
                     instructionAdjacentListIndices[resultIndex] = addToList(i, instructionAdjacentListIndices[resultIndex], listNodes);
                     operandWordIndex += operandWordStride;
                 }
@@ -2419,6 +2450,18 @@ namespace respv {
         else {
             c.optimizedData.resize(c.shader.inlinedSpirvWords.size() * sizeof(uint32_t));
             memcpy(c.optimizedData.data(), c.shader.inlinedSpirvWords.data(), c.optimizedData.size());
+        }
+
+        // A pointer type declared ahead by OpTypeForwardPointer is used (by its struct) before the instruction that
+        // defines it is evaluated: it is a type, never a constant.
+        const uint32_t *words = reinterpret_cast<const uint32_t *>(c.optimizedData.data());
+        for (const Instruction &instruction : c.shader.instructions) {
+            if (SpvOp(words[instruction.wordIndex] & 0xFFFFU) == SpvOpTypeForwardPointer) {
+                const uint32_t pointerId = words[instruction.wordIndex + 1];
+                if (pointerId < c.resolutions.size()) {
+                    c.resolutions[pointerId].type = Resolution::Type::Variable;
+                }
+            }
         }
 
         return true;
