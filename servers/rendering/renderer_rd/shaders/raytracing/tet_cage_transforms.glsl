@@ -83,7 +83,7 @@ layout(push_constant, std430) uniform Params {
 	int lod_mode; // -2: errors are measured for the CPU's next pick.
 	float lod_tolerance; // Allowed error per metre of distance.
 	vec3 camera; // Trace space.
-	uint pad;
+	uint row_offset; // Persistent instance rows before this frame's: added to every custom index.
 }
 params;
 
@@ -163,7 +163,7 @@ void main() {
 			records.words[w + r * 4u + 2u] = floatBitsToUint(t_rows[r].z);
 			records.words[w + r * 4u + 3u] = floatBitsToUint(t_rows[r].w);
 		}
-		records.words[w + 12u] = (job.mask_word & 0xFF000000u) | ((job.entry_base + lv.z + t) & 0x00FFFFFFu);
+		records.words[w + 12u] = (job.mask_word & 0xFF000000u) | ((job.entry_base + lv.z + t + params.row_offset) & 0x00FFFFFFu);
 		records.words[w + 13u] = job.sbt_flags_word;
 		uvec2 address = blas.addresses[tet];
 		records.words[w + 14u] = address.x;
