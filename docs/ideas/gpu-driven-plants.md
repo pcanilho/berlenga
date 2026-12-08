@@ -106,6 +106,24 @@ Expected: the wind's cost leaves the per-vertex passes entirely (for a 600k-tria
 (2 + 1 + cascades) evaluations become one per plant). Checks: raster and PT frames before and after at 100%
 (cloud), and the bamboo raster realtime run with the GPU profile on the PC.
 
+**Built, 1b (8 Dec): trees' leaf wind and the far impostors once per plant.** After step 1 (plants) and 3d/3f
+(grass), two wind users still sampled the weather per vertex in every pass:
+- **Tree leaf flutter** (`TreeGenerator._flutter_material`): the full `weather_wind()` (gust waves, three curl-noise
+  eddies, four vortices, terrain and shelter maps) at every leaf vertex, in the prepass, colour, motion and every
+  shadow cascade, only to scale the flutter by the speed. Its `instance_state()` now samples the speed over the
+  tree's root at four heights a factor 3.3 apart (1, 3.3, 10.9, 35.9 m) into STATE_0; `vertex()` reads it back by the
+  leaf's height above the root, linear in log height (the wind profile is logarithmic in height). This is the form of
+  Unreal 5.7's Dynamic Wind for Nanite foliage (Epic docs, 2025-2026): the wind is sampled per simulated bone, not per
+  vertex. Each leaf keeps its own phase and rate. What is lost is the wind's variation across one crown at one height
+  (gust waves are about 10 m long at 6 m/s): flutter amplitude only, millimetres. Beech stand on lavapipe, 8 m/s
+  weather wind, raster: 65.1 dB vs the per-vertex wind (149 px differ).
+- **Far impostors** (`plant_impostor.cpp`): the plant's mean lean wind and far scale were sampled at the root by each
+  of the quad's vertices. Its `instance_state()` writes them exactly as PlantGenerator's (STATE_0 = wind in the
+  plant's frame, far scale).
+Both fall back to the inline formulas where no state is written (single rigged trees, path tracer hit shaders).
+Previous halves come from step 1, so their two-call motion vectors stay as before. Bench: `trees --stands --plot=N
+--weather-wind=U [--no-instance-state]`, `vegetation --far-trees --weather-wind=U [--no-instance-state]`.
+
 ### Step 2: GPU culling into indirect draws (raster)
 
 **2a, built (6 Dec): per-instance view culling.** While a camera or shadow pass's render list is filled, each
@@ -215,6 +233,96 @@ the same frame to the byte as before the change (the inline path is untouched). 
 the same wind sum. Lavapipe frame time (wall, 6 live frames, median, two rounds): 7.86 s before, 5.59 s after (-29%);
 10.6 s with no instance state at all. Lavapipe runs vertices on the CPU, so this is the vertex share only; the PC A/B
 (`next-batch-gpu-driven.md`, `raster_noblade_state`) gives the 4090's number.
+
+**Built, 3f (8 Dec): the blade's whole pose once per blade per frame.** The motion pass (15 to 21 ms of the 4090's
+82 ms meadow frame, the largest pass after the sky) is the colour pass of everything that sways, and it runs
+`vertex()` twice (this frame and last). From the cull stats, a 1080p meadow frame draws about 200k blades of 10
+vertices in it, so about 4 M `vertex()` calls against about 1.5 M fragment lanes; every depth and shadow pass runs
+the same vertex work again. After 3d the wind was per blade, but the rest of the pose was still per vertex: the
+stand (season, burn, grazing, drylands with their noise, mowing, fairy-ring noise, terracettes), trampling, snow,
+the melt swirl, ruts, dormancy, lodging, deer beds, flood combing, fire, hay, the outer band's or far ring's scale
+and the ground lifts.
+
+Research (newest first): Unreal 5.7 (Nov 2025) moved Nanite foliage from World Position Offset to GPU skinning,
+because WPO "is generally not suitable for Nanite due to its increased rendering cost", and added an experimental
+per-pixel motion-vector offset so the previous frame's offset is not worked out by a second vertex evaluation
+(Looman, "Unreal Engine 5.7 performance highlights"). Ghost of Tsushima (Wohllaib, GDC 2021) and AMD's mesh-shader
+grass (GPUOpen 2024) keep everything about a blade except its curve parameter in per-blade data. So: the pose per
+blade, the vertex only bends.
+
+Built: `grass_blade_pose()` works out the whole pose; `instance_state()` writes it as STATE_0 to STATE_2 (lean and
+turn, height, width; bitten share, band scale, flags, ground sink; hay shift and lift, terracette step), each half
+at its own time. `vertex()` reads it and only bends, tapers, widens to the camera and lifts; what the fragment needs
+(grazing, hay, cut, fairy ring, melt, flood, snow cover) comes from the same function called for those outputs only,
+which a depth or shadow pass drops entirely. 96 bytes a blade per half against 3d's 32.
+`GrassField3D.blade_pose_state` (on) chooses it; off keeps 3d (a different shader: the field rebuilds). Bench
+`--blade-wind-state` (3d) and `--no-blade-state` (neither).
+
+Cloud, grass bench as 3d: off is byte-identical to before 3d; `--blade-wind-state` is byte-identical to the 3d build;
+the pose differs from before in 20 pixels by 1/255. Lavapipe frame (two rounds, min): 3d 6.54 and 6.37 s, 3f 6.28 and
+6.16 s (-3%). Lavapipe shades on the CPU, where the fragment work dominates; the 4090's split comes from the frame
+graph thread's pipeline statistics (next-batch-motion-diag.md) and the PC A/B lines.
+
+**Measured and not built, 3e (8 Dec): one batched dispatch for the tile fill.** The 4090's meadow raster ran 82 ms
+median, 162 ms at the 95th percentile, and tile crossings were the suspect. Ghost of Tsushima (GDC 2021) and Unreal's
+GPU PCG (5.7) keep blades on the GPU and group their dispatches, which was the planned fix. Measured first on the cloud
+(`BERLENGA_GRASS_TILE_PROF=1`; bench `GRASS_TILE_BUILDS`, `GRASS_REALTIME_FRAMES`, `GRASS_DOLLY`):
+- The bamboo shot's camera is still. No tile was built in its timed frames, and the frame times were flat (median
+  42.1 s, min 41.4 s on lavapipe). The slow frames on the 4090 are something else; the new per-frame list in
+  GRASS_REALTIME_FRAMES will show their pattern on the next run.
+- Walking (`--dolly`, 0.3 m a frame): a near tile costs 0.1 to 0.2 ms of CPU (candidates about 0.07, fill dispatch
+  queued 0.03 to 0.07, node 0.01). Batching the dispatches would save hundredths of a millisecond.
+- The 24 to 77 ms the update seemed to spend freeing a replaced tile is `RendererSceneCull::free()` running
+  `update_dirty_instances()` (11 to 36 ms here) for every instance dirtied that frame. That runs before the frame is
+  drawn anyway, so the tiles move the work earlier and add none. Far rings: the same 20 to 30 ms on the frames that
+  free a ring tile.
+Not built. Who dirties so many instances each frame is a question for the next CPU profile on the PC (the meadow is
+GPU-bound there).
+
+**Built, 3g (8 Dec): last frame's position from the one vertex() call.** The motion pass (15 to 21 ms of the 4090's
+82 ms meadow) runs `vertex()` twice per vertex: once for last frame at `PREV_TIME` with last frame's transforms, and
+once for this frame. The two calls share nothing the compiler can merge, because last frame's call reads its own vertex
+stream, transform and MultiMesh record.
+
+Research (newest first):
+- Unreal 5.7 (Nov 2025) added an experimental per-pixel "Motion Vector World Offset" output
+  (`r.Velocity.PixelShaderMotionVectorWorldOffset.Supported`). It works only in a separate velocity pass for
+  non-Nanite meshes, and a forum thread (2025) reports that it does nothing. It is an approximation the material
+  supplies.
+- Unreal's `PreviousFrameSwitch` lets a material give its own expression for last frame's offset. It still runs in
+  a second evaluation.
+- Unity 6 URP has two modes for shader motion vectors. "Time-Based" runs the vertex graph twice, current and
+  previous time, as Godot does. "Custom" adds a vertex output: "a 3D local object space offset for each vertex from
+  where it was in the previous frame", applied before the projection. One call.
+So the established one-call form is a material output for last frame's position, in object space, projected by the
+engine with last frame's transforms. That is what is built, exact rather than approximated.
+
+- Builtins (vertex): `PREVIOUS_VERTEX` (write), `PREVIOUS_VERTEX_WANTED`, `INSTANCE_STATE_PREVIOUS_0` to `_3` with
+  `INSTANCE_STATE_PREVIOUS_VALID` (last frame's half of the instance state), `PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX`.
+  `PREV_TIME` already existed. Mobile, Compatibility and the path tracer map them to false or a dummy.
+- Template (scene_forward_clustered.glsl): a material that writes `PREVIOUS_VERTEX` skips the previous-frame call
+  where the vertex stream, the instance transform and the MultiMesh record (all fields) equal last frame's. It then
+  projects `PREVIOUS_VERTEX` with last frame's transform, record and camera, in the order the second call used
+  (`previous_vertex_clip()`). Everything else takes the two calls as before, for example a tile whose buffer was just
+  written or a moving instance. The first build without the record test differed in 36,000 px, because records
+  rewritten in the first frames were read as this frame's.
+- Grass: `grass_blade_point()` (bend, arch, taper, view widening, fade, steps) runs once with this frame's pose and
+  once with last frame's (the state's previous half, else `grass_blade_pose()` at `PREV_TIME`). The blade's
+  setup and fragment values are shared.
+- PlantGenerator plants: `plant_pose()` (card reduction, leaf wind, bend, trample, snow, sway, far scale, fire,
+  ruts) runs at both times. Their hashes, trample reads and rest pose are the same expressions in both, so the
+  compiler keeps one copy.
+- Not changed: crops, tree leaf flutter (trees thread), impostors. They keep two calls.
+- Setting `rendering/gpu_driven/motion_previous_vertex` (on, read every frame). Benches (grass, plants, landscape):
+  `--no-motion-previous-vertex`.
+
+Cloud, grass bench with TAA (motion vectors on), 14 frames at fixed fps:
+- Off is byte-identical to the 3f build (1 px by 1/255).
+- On vs off: 79.7 dB, 364 px differ, worst 8/255. Debug runs that compared both paths per vertex found every motion
+  vector within 1e-4 NDC (0.05 px) except flower heads in just-rewritten records, which the record test now sends to
+  the two calls.
+Lavapipe shades on the CPU, so its timing says nothing about a vertex-bound pass. The 4090's Render Motion Pass time
+and pipeline statistics (vs invocations) decide it.
 
 ### Step 4: far forms chosen on the GPU
 
@@ -455,6 +563,62 @@ Frame PSNR 57.9 dB, worst 256 px tile 53.3 dB (gate 45). Not taken: contact shad
 keeps their covered area (Ghost of Tsushima's distance thinning applied per texel) was tried and left out: at the
 meadow's texels it changes which texels a blade covers, a different noise, not a bounded error.
 
+### The motion pass: what it is and what it costs (8 Dec, cloud)
+
+Godot's "Render Motion Pass" is not an extra pass. With upscaling, every surface that moves (anything animated in
+`vertex()`: all wind foliage) leaves the opaque colour pass (`color_pass_inclusion_mask`) and is shaded in full in this
+pass, with the motion vector target bound; static pixels get their motion from the camera. It is the base-pass form of
+Unreal's `r.VelocityOutputPass` (1: velocity in the base pass; Unreal's default 0 writes it in the depth pass) and what
+Helio's GPU-driven foliage (Aug 2026) does: velocity in the main foliage raster with the wind evaluated twice. So the
+15 to 21 ms on the 7 Dec 4090 meadow is the wind plants' colour pass, and the only motion-vector-specific work in it is
+the second `vertex()` call, which step 3g removes.
+
+Lavapipe pipeline statistics (grass bench, 640x360 at 0.75 with FSR2 so the pass runs, RD_PIPELINE_STATS=1): the
+motion pass runs 4.35 M vertex invocations, 2.15 M rasterised triangles and 61 k fragment invocations; the depth
+prepass about the same vertex work (4.9 M) for 310 k fragments. About 35 triangles per covered pixel: the pass is
+vertex-bound on lavapipe, and at the 4090's 1080p internal size still about 4 vertex calls per fragment. The 4090 split
+(`next-batch-motion-diag.md`, vertex-only mode) on a build with 3d, 3f and 3g decides the next cut.
+
+Tried and not kept: camera LODs for blades (5h's silhouette-error rows on the blade mesh itself, picked per blade by
+the mesh LOD rule). With a 1 px error the still meadow fell to 35.3 dB (worst tile 30.4): a far blade is thinner than a
+pixel, so a sub-pixel move of its edge flips whole pixels, a different noise rather than a bounded error (as 5h's
+per-cascade thinning). At a quarter pixel the frames are identical because no blade within the grass range qualifies
+(4 segment blades, a few cm of error). Patch kept in fork/patches/grass-camera-lods-5i-rejected.patch.
+
+### Step 5j: the visible-record filter (built, 8 Dec)
+
+The motion pass is vertex-bound on far grass (above), so the cut must drop whole records before the vertex stage,
+not pixels after it. What current engines do there:
+
+- Shade only what a visibility prepass kept. Horizon Forbidden West draws its foliage into a visibility buffer
+  pre-pass and shades from it in compute (Guerrilla, "Adventures with Deferred Texturing in Horizon Forbidden West",
+  GDC 2022); Nanite shades from its visibility buffer the same way (Karis et al. 2021). The depth-prepass form of the
+  same rule is what the cinevva survey of foliage overdraw (May 2026) finds in Unreal, Frostbite and Decima.
+- Cull per instance and cluster in compute before one indirect draw (Haar and Aaltonen 2015; Wihlidal 2016): already
+  steps 2, 2b and 5a here. Their test is a box against a depth pyramid, which keeps any blade whose box reaches past
+  the farthest depth of its footprint: in a sward almost every far box does.
+- Raster sub-pixel triangles in compute (Nanite's software rasterizer). It changes how every blade is drawn and
+  shaded, so it is the visibility buffer's question (below), not a cut that keeps the frame exact.
+- Ghost of Yotei (Sucker Punch, PlayStation Blog, Oct 2025): compute jobs occlusion-cull, allocate and fill the draw
+  records, at instance level (the table above); nothing newer is published on its grass.
+
+Built: the camera's prepass, when it already writes normals and roughness, also writes triangle IDs (the
+`MODE_VISIBILITY_IDS` version). A GPU-culled record's ID carries its key: its job's list offset plus the record. A
+compute pass over the IDs then sets a bit per key that some pixel kept. After the prepass, the opaque jobs' re-cull and
+the motion jobs add a record to their lists only when its bit is set: the record of the opaque job each surface drew
+from in the prepass. A record whose every fragment lost the prepass's depth test would lose the colour or motion
+pass's test too, so the frame does not change. Ties at exactly equal depth are the only case where it could, and the
+lavapipe frames show none. A job is filtered only when every element drawing from it on both sides is in the prepass,
+draws its records whole (no cluster draws) and is opaque. Alpha and OIT draws, shadows, MSAA, VoxelGI, several views and
+reflection probes are left as they were. Setting `rendering/gpu_driven/visible_record_filter` (on, read every frame).
+The bench flag is `--no-visible-record-filter` (grass, plants, landscape, rocks). The grass bench takes
+`GRASS_DIAG=ssao,fsr2` for the check.
+
+Lavapipe, grass bench, 640x360, FSR 2 at half scale, SSAO, wind 7 m/s, `--fixed-fps 30`: the motion pass draws
+13,592 records and 53 k triangles instead of 258,608 and 1,423 k (-96%), and the frames are byte-identical. With no
+normal-roughness prepass (no SSAO, SSR, SSIL or SDFGI) the filter stays off: forcing that prepass for the IDs costs a
+target the colour pass may outweigh, which the PC line measures before any such switch.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
@@ -485,6 +649,9 @@ triangles is where it pays).
 - Wihlidal, "Optimizing the Graphics Pipeline with Compute", GDC 2016, gdcvault.com/play/1023109
 - Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021 Advances.
 - Sucker Punch, "Ghost of Yotei: tech deep dive", PlayStation Blog, 23 Oct 2025.
+- Guerrilla, "Adventures with Deferred Texturing in Horizon Forbidden West", GDC 2022,
+  guerrilla-games.com/read/adventures-with-deferred-texturing-in-horizon-forbidden-west
+- cinevva, "How modern engines beat foliage overdraw", May 2026, app.cinevva.com/blog/2026-05-11-foliage-overdraw
 - Brucks, "Octahedral Impostors", shaderbits.com, 2018.
 - Kapoulkine, "Billions of triangles in minutes", Sep 2025, zeux.io/2025/09/30/billions-of-triangles-in-minutes/
 - NVIDIA, vk_lod_clusters (RTX Mega Geometry sample), github.com/nvpro-samples/vk_lod_clusters
@@ -501,3 +668,8 @@ triangles is where it pays).
   unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4
 - Guerrilla, "Between Tech and Art: The Vegetation of Horizon Zero Dawn", GDC 2018.
 - Jahrmann and Wimmer, "Responsive Real-Time Grass Rendering for General 3D Scenes", I3D 2017.
+- Unity, "Motion vectors shader support" (URP, Unity 6.6 manual): Time-Based and Custom modes,
+  docs.unity.com/en-us/engine/6000.6/manual/cameras/urp/motion-vectors/shader-support
+- Epic Games, UMaterialExpressionMotionVectorWorldOffsetOutput (UE 5.7 API); forum "Motion Vector World Offset node is
+  not working", forums.unrealengine.com/t/motion-vector-world-offset-node-is-not-working/2695444
+- Epic forums, "How to use the Previous Frame Switch node?", forums.unrealengine.com/t/how-to-use-the-previous-frame-switch-node/392081
