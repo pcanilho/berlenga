@@ -563,6 +563,28 @@ Frame PSNR 57.9 dB, worst 256 px tile 53.3 dB (gate 45). Not taken: contact shad
 keeps their covered area (Ghost of Tsushima's distance thinning applied per texel) was tried and left out: at the
 meadow's texels it changes which texels a blade covers, a different noise, not a bounded error.
 
+### The motion pass: what it is and what it costs (8 Dec, cloud)
+
+Godot's "Render Motion Pass" is not an extra pass. With upscaling, every surface that moves (anything animated in
+`vertex()`: all wind foliage) leaves the opaque colour pass (`color_pass_inclusion_mask`) and is shaded in full in this
+pass, with the motion vector target bound; static pixels get their motion from the camera. It is the base-pass form of
+Unreal's `r.VelocityOutputPass` (1: velocity in the base pass; Unreal's default 0 writes it in the depth pass) and what
+Helio's GPU-driven foliage (Aug 2026) does: velocity in the main foliage raster with the wind evaluated twice. So the
+15 to 21 ms on the 7 Dec 4090 meadow is the wind plants' colour pass, and the only motion-vector-specific work in it is
+the second `vertex()` call, which step 3g removes.
+
+Lavapipe pipeline statistics (grass bench, 640x360 at 0.75 with FSR2 so the pass runs, RD_PIPELINE_STATS=1): the
+motion pass runs 4.35 M vertex invocations, 2.15 M rasterised triangles and 61 k fragment invocations; the depth
+prepass about the same vertex work (4.9 M) for 310 k fragments. About 35 triangles per covered pixel: the pass is
+vertex-bound on lavapipe, and at the 4090's 1080p internal size still about 4 vertex calls per fragment. The 4090 split
+(`next-batch-motion-diag.md`, vertex-only mode) on a build with 3d, 3f and 3g decides the next cut.
+
+Tried and not kept: camera LODs for blades (5h's silhouette-error rows on the blade mesh itself, picked per blade by
+the mesh LOD rule). With a 1 px error the still meadow fell to 35.3 dB (worst tile 30.4): a far blade is thinner than a
+pixel, so a sub-pixel move of its edge flips whole pixels, a different noise rather than a bounded error (as 5h's
+per-cascade thinning). At a quarter pixel the frames are identical because no blade within the grass range qualifies
+(4 segment blades, a few cm of error). Patch kept in fork/patches/grass-camera-lods-5i-rejected.patch.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
