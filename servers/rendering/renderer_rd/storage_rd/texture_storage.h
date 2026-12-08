@@ -46,7 +46,11 @@ namespace RendererRD {
 class LightStorage;
 class MaterialStorage;
 
+class FrameGenerationUI;
+
 class TextureStorage : public RendererTextureStorage {
+	FrameGenerationUI *frame_generation_ui = nullptr; // Made on first use (DLSS Frame Generation UI inputs).
+
 public:
 	const int SAMPLERS_BINDING_FIRST_INDEX = 4;
 
@@ -450,6 +454,11 @@ private:
 
 		bool is_transparent = false;
 		bool use_hdr = false;
+
+		// DLSS Frame Generation UI inputs (render_target_frame_generation_capture_hudless).
+		RID fg_hudless;
+		RID fg_ui;
+		bool fg_captured = false;
 		bool use_debanding = false;
 
 		bool sdf_enabled = false;
@@ -943,6 +952,9 @@ public:
 
 	virtual void render_target_set_override(RID p_render_target, RID p_color_texture, RID p_depth_texture, RID p_velocity_texture, RID p_velocity_depth_texture) override;
 	virtual RID render_target_get_override_color(RID p_render_target) const override;
+
+	virtual bool render_target_frame_generation_capture_hudless(RID p_render_target, DisplayServerEnums::WindowID p_screen) override;
+	virtual void render_target_frame_generation_tag_ui(RID p_render_target) override;
 	virtual RID render_target_get_override_depth(RID p_render_target) const override;
 	RID render_target_get_override_depth_slice(RID p_render_target, const uint32_t p_layer) const;
 	virtual RID render_target_get_override_velocity(RID p_render_target) const override;
