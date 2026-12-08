@@ -1676,6 +1676,9 @@ uint32_t SceneShaderRaytracing::_compile_context_key(uint32_t p_rt_flags) {
 	if (p_rt_flags & RT_FLAG_DECALS_ENABLED) {
 		key |= 1u << 29;
 	}
+	if (p_rt_flags & RT_FLAG_HYBRID_GI) {
+		key |= 1u << 28;
+	}
 	return key;
 }
 
@@ -1869,6 +1872,9 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 		inject_define(sources, "#define RT_INLINE_SHADOW_CALLABLES\n");
 	} else if (sources.size() > RD::SHADER_STAGE_CALLABLE) {
 		sources.write[RD::SHADER_STAGE_CALLABLE] = String();
+	}
+	if (p_rt_flags & RT_FLAG_HYBRID_GI) {
+		inject_define(sources, "#define RT_HYBRID_GI\n");
 	}
 
 	// Procedural templates come from intersection stage; strip from base HG0 path.
