@@ -280,6 +280,9 @@ public:
 	int wanted_last_frame = 0;
 	int side_hash_dropped = 0; // resident side pages with no free entry within the probes // pages the view wanted (more than the atlas holds: the rest read coarser levels)
 	uint64_t baked_total = 0;
+	uint64_t stale_total = 0; // bakes of a held page in place (stale, or held unbaked)
+	uint64_t stats_baked_mark = 0;
+	uint64_t stats_stale_mark = 0;
 
 	~TerrainVirtualTexture();
 };

@@ -29,6 +29,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 // Betsy's block compressors (Godot's texture importer), built into this module where the importer is not.
 #include "modules/betsy/alpha_stitch.glsl.gen.h"
@@ -587,7 +588,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		for (uint32_t i = 0; i < wants.size(); i++) {
 			asked += wants[i].x < 1.0f ? 1 : 0;
 		}
-		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d, feedback %s asked %d (cells %d)", out_view, side_hash_dropped, side_res, side_baked, feedback_active ? "on" : "off", asked, feedback_cells));
+		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d, feedback %s asked %d (cells %d), bakes last 60 frames %d (%d stale)", out_view, side_hash_dropped, side_res, side_baked, feedback_active ? "on" : "off", asked, feedback_cells, int(baked_total - stats_baked_mark), int(stale_total - stats_stale_mark)));
+		stats_baked_mark = baked_total;
+		stats_stale_mark = stale_total;
 	}
 	// Wanted pages already held stay; the rest queue for a bake.
 	LocalVector<Vector2> missing;
@@ -622,6 +625,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		int slot = -1;
 		if (const int *s = resident.getptr(k)) {
 			slot = *s; // held but stale: baked again in place
+			stale_total++;
 		} else if (full) {
 			continue;
 		} else if (!free_slots.is_empty()) {
@@ -895,6 +899,10 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 	// camera looking down; a side page, one looking against its side's normal from the slab's outer face, so the
 	// faces that look that way are the ones it sees (back faces culled).
 	const int count = p_bakes.size() / 3;
+	// --gpu-profile: the pages' bakes, mips and compression as their own line (until the next timestamp).
+	if (count > 0) {
+		RENDER_TIMESTAMP("Terrain VT Bake");
+	}
 	for (int j = 0; j < count; j++) {
 		const int slot = p_bakes[j * 3 + 1];
 		const int side = p_bakes[j * 3 + 2];
@@ -953,6 +961,9 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		}
 	}
 
+	if (count > 0) {
+		RENDER_TIMESTAMP("Terrain VT Tables");
+	}
 	if (p_dirty_levels && !p_indirection.is_empty()) {
 		rd->texture_update(rd_indirection, 0, p_indirection);
 	}
