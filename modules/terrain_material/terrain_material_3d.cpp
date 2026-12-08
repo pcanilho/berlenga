@@ -1602,8 +1602,17 @@ vec3 tm_cl_normal(vec3 p, vec3 nb, vec3 k, float e) {
 	vec3 t2 = cross(t1, nb);
 	vec3 a = p + t1 * e, b = p - t1 * e, c = p + t2 * e, d = p - t2 * e;
 	float tn = length(nb.xz) / max(nb.y, 1e-3);
-	vec3 du = (a + m * tm_cl_disp(a, k, tn)) - (b + m * tm_cl_disp(b, k, tn));
-	vec3 dv = (c + m * tm_cl_disp(c, k, tn)) - (d + m * tm_cl_disp(d, k, tn));
+	// One call site in a loop kept a loop: four calls were four inlined copies of the whole relief (beds, joints,
+	// noise), most of the ground shader's code, which outgrew the GPU's instruction cache (Nsight: "No Instructions"
+	// the top stall of the ground's draw; NVIDIA 2024, reducing instruction cache misses).
+	// Summed with signs, not stored in an array indexed by the loop (local memory on some GPUs).
+	vec3 du = vec3(0.0), dv = vec3(0.0);
+	[[dont_unroll]] for (int i = 0; i < 4; i++) {
+		vec3 q = i == 0 ? a : (i == 1 ? b : (i == 2 ? c : d));
+		vec3 tp = q + m * tm_cl_disp(q, k, tn);
+		du += i == 0 ? tp : (i == 1 ? -tp : vec3(0.0));
+		dv += i == 2 ? tp : (i == 3 ? -tp : vec3(0.0));
+	}
 	vec3 nn = cross(dv, du); // faces along nb while the displaced frame keeps its orientation
 	float l2 = dot(nn, nn);
 	if (l2 <= 1e-12) {
@@ -1651,7 +1660,7 @@ float tm_cl_shadow(vec3 p, vec3 nb, vec3 k, vec3 l, float e, float j) {
 	float t_max = clamp(4.0 * (k.x + k.y + k.z) / rise, 1.0, 16.0);
 	float vis = 1.0;
 	const int STEPS = 12;
-	for (int i = 0; i < STEPS; i++) {
+	[[dont_unroll]] for (int i = 0; i < STEPS; i++) {
 		float u = (float(i) + j) / float(STEPS);
 		float t = max(t_max * u * u, 2.0 * e);
 		vec3 q = s0 + l * t;
@@ -1845,7 +1854,7 @@ vec3 tm_rd_worley(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	float f1 = 8.0, f2 = 8.0, id = 0.0;
-	for (int z = -1; z <= 1; z++) {
+	[[dont_unroll]] for (int z = -1; z <= 1; z++) {
 		for (int y = -1; y <= 1; y++) {
 			for (int x = -1; x <= 1; x++) {
 				vec3 o = vec3(float(x), float(y), float(z));
@@ -1871,7 +1880,7 @@ vec4 tm_rd_worley2(vec3 p, out vec3 n, out vec3 c, out vec3 cb) {
 	vec3 f = fract(p);
 	float f1 = 8.0, f2 = 8.0, id1 = 0.0, id2 = 0.0;
 	vec3 c1 = vec3(0.0), c2 = vec3(0.0);
-	for (int z = -1; z <= 1; z++) {
+	[[dont_unroll]] for (int z = -1; z <= 1; z++) {
 		for (int y = -1; y <= 1; y++) {
 			for (int x = -1; x <= 1; x++) {
 				vec3 o = vec3(float(x), float(y), float(z));
@@ -2104,10 +2113,16 @@ vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float bloc
 	// Within the pixel: a step wider than it reached across a stone's foot from the bed (or onto the bed from a
 	// side) and flipped the normal from pixel to pixel, a saw-tooth fringe along the stones' bases.
 	float e = max(0.0015, 0.5 * wmax * tm_rock_detail_scale);
-	vec2 h0 = tm_rd_height(p, face, scree, blocks, dx, dy);
-	float hx = tm_rd_height(p + vec3(e, 0.0, 0.0), face, scree, blocks, dx, dy).x;
-	float hy = tm_rd_height(p + vec3(0.0, e, 0.0), face, scree, blocks, dx, dy).x;
-	float hz = tm_rd_height(p + vec3(0.0, 0.0, e), face, scree, blocks, dx, dy).x;
+	// The four heights from one call site (see tm_cl_normal): four inlined copies of the joints, stones and gravel.
+	vec2 h0 = vec2(0.0);
+	vec3 hxyz = vec3(0.0);
+	[[dont_unroll]] for (int i = 0; i < 4; i++) {
+		vec3 o = i == 1 ? vec3(1.0, 0.0, 0.0) : (i == 2 ? vec3(0.0, 1.0, 0.0) : (i == 3 ? vec3(0.0, 0.0, 1.0) : vec3(0.0)));
+		vec2 hh = tm_rd_height(p + o * e, face, scree, blocks, dx, dy);
+		h0 = i == 0 ? hh : h0;
+		hxyz += o * hh.x; // each axis's own sample (no vector indexed by the loop)
+	}
+	float hx = hxyz.x, hy = hxyz.y, hz = hxyz.z;
 	vec3 grad = vec3(hx - h0.x, hy - h0.x, hz - h0.x) / e;
 	vec3 sg = grad - n * dot(n, grad);
 	// Once a pixel spans more than a few centimetres no detail tilts the normal past about 35 degrees: block edges
@@ -3956,6 +3971,11 @@ void fragment() {
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && !TM_VT_ANY) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
+	// Setting rendering/terrain/compact_loops (shader build time, on): off, the loops written [[dont_unroll]] are left
+	// to the compiler, which may unroll them (the size before, for A/B).
+	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/compact_loops", true))) {
+		c = c.replace("[[dont_unroll]] ", "");
+	}
 	return c;
 }
 

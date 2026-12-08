@@ -1089,6 +1089,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
 		actions.renames["IN_RAY_TRACING"] = "false";
 		actions.renames["IN_DEPTH_ONLY_PASS"] = "SHADER_IN_DEPTH_ONLY_PASS";
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_forward_clustered_inc.glsl
 		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
 		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";

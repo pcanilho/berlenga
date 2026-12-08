@@ -456,3 +456,25 @@ Order, when VRAM becomes the limit:
 1. Inference on load for every scan (disk and download about 5x smaller, no shader change, any GPU).
 2. Inference on sample in the bake pass only, the fallback on BC: needs the SDK's shader library in Godot's
    shading language or a compute bake, and the beta's licence checked before shipping.
+
+## The ground shader's size (8 Dec)
+
+Nsight on the 4090 (landscape S1, raster, shader profiler): one fragment shader, the ground's, took 97% of the
+opaque pass (one 31 ms indirect draw), 182k SASS instructions, top stall "No Instructions" (41%): instruction-cache
+misses, not memory (DRAM 2%) nor registers. NVIDIA's note on the stall ("Improving GPU Performance by Reducing
+Instruction Cache Misses", 2024): the hot code's footprint, mostly from unrolling, overflows the cache as warps drift
+apart; cut unrolling of the large loops. Most S1 pixels already read pages ("Reasons" view), so the per-pixel blend is
+not the cost; the code's size is.
+
+Measured on the same GLSL with RADV (navi31, offline, the size proxy; tools rt_shader_stats with vert/frag): 143.7k
+instructions, 735 KB. Each function stubbed in turn: the cliff relief (tm_cl_normal) and rock detail
+(tm_rock_detail) each inline their height four times for central differences, about 32k together; the mud block
+(about 54k) and ripples are large but gated off at S1.
+
+Built: shading language `[[dont_unroll]]` (SPIR-V DontUnroll on Forward+, plain loops elsewhere) and those four
+taps from one call site in a kept loop, plus the Worley and ledge-shadow loops: 111.98k instructions, 571 KB (-22%),
+the same arithmetic (summed with signs: a first version kept the taps in an array indexed by the loop, local
+memory on GPUs, and lavapipe's LLVM never finished compiling it). Cloud S1 (lavapipe, 960, 10 settled frames): Render
+Opaque Pass median 3,651 -> 3,104 ms (-15%; two launches of the old build differ by 0.6%), image 39.7 dB against the
+old build where two old launches give 41.5 dB, same TAA edge noise, no structure. Setting
+rendering/terrain/compact_loops (on) leaves the loops to the compiler when off, for a PC A/B in one build.

@@ -58,6 +58,10 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// TerrainMaterial3D's feature switches (geology, dune tone, granule ripples, bare soil, face multiplanar) compiled
 	// into its shader rather than read as uniforms. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/compiled_features", true);
+	// TerrainMaterial3D's large loops (the relief's and rock detail's four height samples, Worley cells, the ledge
+	// shadow) kept as loops ([[dont_unroll]]): the ground's fragment shader about a fifth smaller, against
+	// instruction-cache misses. Off: the compiler may unroll them (A/B). Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/compact_loops", true);
 	// Diagnostic only (frames lose detail): the path tracer's ground hit shader without the blend per pixel, to measure
 	// what its registers cost. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/pt_pages_only_test", false);
