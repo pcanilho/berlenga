@@ -185,13 +185,49 @@ fallback's second trace, not 4090 costs).
 - PC (4090): A/B pairs in `/mnt/project-files/fork/pc-jobs/next-batch-rayquery.md`, judged by
   `tools/perf_gate.py`.
 
+## Opaque shadow traversal (8 Dec)
+
+Newest source: NVIDIA, "Real-Time Path Tracing in Games: Best Practices for Performance and Scalability" (June
+2026, NVIDIA-RTX/Whitepapers pt_performance_whitepaper): shadow and visibility rays should use minimal opacity
+handling and skip closest-hit shading; separate opaque, alpha-tested and blended content; ask of every any-hit
+whether the content can be opaque, split or converted to OMM. Arm's GPU Best Practices (ray tracing chapter) says
+the same for mobile: flag geometry opaque wherever possible so traversal never returns it. Older background: Will
+Usher, "Faster Shadow Rays on RTX" (2019).
+
+What the fork did: shadow rays (traced and inline) used `NoOpaque`, because the opaque geometry flag only meant "not
+alpha scissor": glass, back-lit, blended and faded surfaces carried it so camera rays skip their any-hit, yet shadow
+rays must filter through them. So every shadow candidate, 9 in 10 of them plain opaque, came back to the any-hit or
+the query loop to be accepted, and opacity micromaps' opaque states were turned back into "run the any-hit" on
+shadow rays.
+
+Built (setting `rendering/pathtracing/opaque_shadow_traversal`, restart, on):
+- `_rt_geometry_opaque()` (render_raytracing.cpp): the geometry flag and the instance's force-opaque flag only for a
+  surface that lets no light through: not alpha scissor, transparent, instance fade, transmissive, back-lit or a
+  custom shader's transmitted shadow (the flags the any-hit reads).
+- Shadow rays drop `NoOpaque` (`RT_SHADOW_OPACITY_RAY_FLAGS`, traced and inline, and the shadow queries of the
+  lights' include); hardware accepts opaque geometry in traversal and ends the ray. The volumetric fog's queries
+  keep `NoOpaque` (no define there).
+- Every other ray accepts the surfaces that lost the flag at once in the any-hit (`!alpha_scissor &&
+  !is_shadow_ray`), exactly as the flag did. Cost: those rays now launch an any-hit on glass, blended and back-lit
+  unscissored surfaces; the A/B shows whether that matters.
+- Opacity micromaps now pay off on shadow rays too (their opaque micro-triangles end the ray in traversal). A
+  custom shader with a transmitted shadow bakes its opaque states as unknown-opaque.
+
+Lavapipe, on vs off (640x360, 16 spp): casters `--custom` 69.1 dB traced / 75.6 dB inline, 0 px over 30;
+forest `--custom` 56.1 / 53.2 dB, equal means. Same-mode run-to-run noise is 55-71 dB, so the image is unchanged.
+
+## rt_opacity_albedo shaders without a callable (8 Dec)
+
+A custom shader with `render_mode rt_opacity_albedo` (its cut-out is BaseMaterial3D's, texture_albedo.a * albedo.a
+at UV1 against alpha_scissor_threshold) whose only discard is the camera cut-out, that bounds no medium and is no
+swept-sphere or procedural shader gets `RT_MaterialData::shadow_opacity.albedo` (the struct grew 176 -> 192 bytes,
+std430 rounds to vec4 alignment) and its threshold as fp16. The inline loop then runs hit group 0's alpha test
+against that threshold instead of the shader's callable. Its back light does not matter here: a scissored surface
+casts a plain shadow in the any-hit too. Bench `--scene=forest --albedo-opacity`: traced (the shader's any-hit) vs
+inline 54.4 dB, equal means (noise 55-56 dB); a debug build forcing the threshold to 2 removed every leaf shadow, so
+the path is taken.
+
 ## Next steps (not built)
 
-1. Custom hit groups with `rt_opacity_albedo` decided inline without a call (after the Mega Geometry branch
-   merges), and their micromaps (OMM) attached so most leaf candidates never reach the loop.
-2. Opaque traversal: mark transmissive, back-lit, transparent and faded surfaces non-opaque in the BLAS and TLAS
-   and drop `NoOpaque` from shadow rays, so opaque micro-triangles of 4-state micromaps skip the candidate
-   return as well (Indiana Jones' shadow-ray gain). Touches camera rays (those surfaces would run the any-hit
-   there), so it needs its own A/B.
-3. Next event estimation moved out of the closest-hit into raygen, so no hit shader traces: recursion depth 1
+1. Next event estimation moved out of the closest-hit into raygen, so no hit shader traces: recursion depth 1
    (AMD) and no live state across a nested trace (NVIDIA).
