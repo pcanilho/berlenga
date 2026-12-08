@@ -1992,3 +1992,21 @@ the two passes are separate async groups that can already overlap; 1 and 2 wait 
 The per-pass serial costs and the one-wave reading stand, so 3 and 4 are the work.
 Cloud checks: pixel-identical frames for 1 and 2, the frame graph's RD_GRAPH_STATS for the barrier, and warpmodel.py on
 the cost maps for 3 and 4.
+
+### 8 Dec evening: segments on the 4090, workgroups, and a sample budget
+
+The PC's segments test (40c39c52) made the sky much slower: Sky Half Res (Reprojected) 12.5 ms at K=1, 68.9 at K=4,
+70.9 at K=4 without sharing, 120.7 at K=8; the octmap band 8.0, 15.4, 14.3, 25.4. The segments are the workgroup's z, so
+they run on the same SMs as K=1 while the split about doubles the work (lavapipe +96%). The octmap band shows the real
+bound: 1,024 rays in 8x8 groups is 16 workgroups, so about 16 of the 4090's 128 SMs get sky work at all. That fits the
+earlier 4090 numbers (4x the rays through 4x the groups cost 1.85x; 4x the octmap rows 1.5x) and the landscape's same
+pass at 36% SM against the meadow's 2-3%. So the lever is more workgroups for the same rays: RD_SKY_GROUP=8x4|4x4 (the
+compute passes' workgroup; default 8x8), frames identical on lavapipe (4x4 99 dB; 8x4 75.6 dB, the runs' own spread).
+Splitting a pass into row bands would not give short async dispatches (each band's rays still run to their end on few
+SMs); bounded dispatches need the march split in time with the ray's state kept between dispatches (wavefront path
+tracing: Laine, Karras and Aila, HPG 2013), the next design if the frame graph's async coupling needs it (NVIDIA,
+"Advanced API Performance: Async Compute and Overlap": don't use long async workloads unless they finish before the sync
+queue depends on them).
+A per-ray sample budget (past N in-cloud samples the fine steps take the long step) was tried and dropped: inside thick
+cloud the long steps still sample, so even a budget of 1 left the longest rays' samples (53) and reads (838) unchanged; a
+real cap needs growing steps, a visible change.

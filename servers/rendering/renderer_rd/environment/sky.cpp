@@ -104,8 +104,14 @@ bool SkyComputeShaderRD::setup_from_sky(const ShaderRD &p_sky_shader) {
 			"#ifndef SKY_SEGMENT_COUNT\n"
 			"#define SKY_SEGMENT_COUNT 1\n"
 			"#endif\n"
+			// The workgroup's pixels (RD_SKY_GROUP): 8 x 8 by default; 8 x 4 or 4 x 4 make 2 or 4 times the groups of
+			// the same pixels, so a small pass (a time-sliced band) reaches more SMs (docs/ideas/clouds.md, 8 Dec).
+			"#ifndef SKY_GROUP_X\n"
+			"#define SKY_GROUP_X 8\n"
+			"#define SKY_GROUP_Y 8\n"
+			"#endif\n"
 			// The quads are 2 x 2 in x and y within each z: each segment (z) has its own derivatives.
-			"layout(local_size_x = 8, local_size_y = 8, local_size_z = SKY_SEGMENT_COUNT) in;\n"
+			"layout(local_size_x = SKY_GROUP_X, local_size_y = SKY_GROUP_Y, local_size_z = SKY_SEGMENT_COUNT) in;\n"
 			"layout(derivative_group_quadsNV) in;\n"
 			"#define SKY_COMPUTE\n"
 			"#define sky_segment_index gl_LocalInvocationID.z\n"
@@ -115,14 +121,14 @@ bool SkyComputeShaderRD::setup_from_sky(const ShaderRD &p_sky_shader) {
 			"#ifdef SKY_SEGMENTED\n"
 			// Each segment's premultiplied colour and alpha (1 - its transmittance), and REPROJECTION_DEPTH; what
 			// sky_finish() needs besides, kept from segment 0.
-			"shared vec4 sky_segment_color[SKY_SEGMENT_COUNT][64];\n"
-			"shared float sky_segment_depth[SKY_SEGMENT_COUNT][64];\n"
+			"shared vec4 sky_segment_color[SKY_SEGMENT_COUNT][SKY_GROUP_X * SKY_GROUP_Y];\n"
+			"shared float sky_segment_depth[SKY_SEGMENT_COUNT][SKY_GROUP_X * SKY_GROUP_Y];\n"
 			"bool sky_segment_written = false;\n"
 			"vec3 sky_segment_cube_normal;\n"
 			"vec2 sky_segment_uv;\n"
 			"vec4 sky_segment_custom_fog;\n"
 			"void sky_segment_out(vec3 p_color, float p_alpha, float p_depth, vec3 p_cube_normal, vec2 p_uv, vec4 p_custom_fog) {\n"
-			"	uint lid = gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y;\n"
+			"	uint lid = gl_LocalInvocationID.x + uint(SKY_GROUP_X) * gl_LocalInvocationID.y;\n"
 			"	sky_segment_color[gl_LocalInvocationID.z][lid] = vec4(p_color, p_alpha);\n"
 			"	sky_segment_depth[gl_LocalInvocationID.z][lid] = p_depth;\n"
 			"	sky_segment_written = true;\n"
@@ -134,9 +140,9 @@ bool SkyComputeShaderRD::setup_from_sky(const ShaderRD &p_sky_shader) {
 			// Each segment's running transmittance (float bits), read and written with atomics, without barriers:
 			// a stale value is a larger one, so the product stays an upper bound (Moloney et al. 2011's occlusion
 			// updates between chunks, made continuous).
-			"shared uint sky_segment_share[SKY_SEGMENT_COUNT][64];\n"
+			"shared uint sky_segment_share[SKY_SEGMENT_COUNT][SKY_GROUP_X * SKY_GROUP_Y];\n"
 			"float sky_segment_front_transmittance(float p_segment_transmittance) {\n"
-			"	uint lid = gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y;\n"
+			"	uint lid = gl_LocalInvocationID.x + uint(SKY_GROUP_X) * gl_LocalInvocationID.y;\n"
 			"	uint z = gl_LocalInvocationID.z;\n"
 			"	if (z + 1u < uint(SKY_SEGMENT_COUNT)) {\n"
 			"		atomicMin(sky_segment_share[z][lid], floatBitsToUint(clamp(p_segment_transmittance, 0.0, 1.0)));\n"
@@ -182,7 +188,7 @@ void main() {
 	frag_reprojection_depth = 0.0;
 #endif
 #ifdef SKY_SEGMENT_SHARE
-	sky_segment_share[gl_LocalInvocationID.z][gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y] = floatBitsToUint(1.0);
+	sky_segment_share[gl_LocalInvocationID.z][gl_LocalInvocationID.x + uint(SKY_GROUP_X) * gl_LocalInvocationID.y] = floatBitsToUint(1.0);
 	memoryBarrierShared();
 	barrier();
 #endif
@@ -192,7 +198,7 @@ void main() {
 	// from transmittance 1 composites exactly). A segment that discards adds nothing; segment 0 discarding drops the
 	// pixel, as the 16x16 settled turn does for all of them. REPROJECTION_DEPTH: the nearest segment with alpha above
 	// 1%, else the nearest that wrote one. Every invocation reaches the barrier: discard only returns from sky_main().
-	uint lid = gl_LocalInvocationID.x + 8u * gl_LocalInvocationID.y;
+	uint lid = gl_LocalInvocationID.x + uint(SKY_GROUP_X) * gl_LocalInvocationID.y;
 	if (!sky_segment_written) {
 		sky_segment_color[gl_LocalInvocationID.z][lid] = vec4(0.0, 0.0, 0.0, -1.0);
 		sky_segment_depth[gl_LocalInvocationID.z][lid] = 0.0;
@@ -356,6 +362,9 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 		// composited front to back (rendering/environment/sky/march_segments).
 		Vector<String> compute_defines = gen_code.defines;
 		const int segments = scene_singleton->sky.sky_compute.segments;
+		if (scene_singleton->sky.sky_compute.group_x != 8 || scene_singleton->sky.sky_compute.group_y != 8) {
+			compute_defines.push_back(vformat("\n#define SKY_GROUP_X %d\n#define SKY_GROUP_Y %d\n", scene_singleton->sky.sky_compute.group_x, scene_singleton->sky.sky_compute.group_y));
+		}
 		if (uses_segments && segments > 1) {
 			compute_defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", segments));
 			if (scene_singleton->sky.sky_compute.segment_share) {
@@ -1055,6 +1064,14 @@ void SkyRD::init() {
 					sky_compute.segments = env_segments.to_int();
 				}
 				sky_compute.segments = CLAMP(sky_compute.segments, 1, 8);
+				// RD_SKY_GROUP=8x4|4x4: the compute passes' workgroup (8x8 by default; an A/B switch, issue 435).
+				const String env_group = OS::get_singleton()->get_environment("RD_SKY_GROUP");
+				if (env_group == "8x4") {
+					sky_compute.group_y = 4;
+				} else if (env_group == "4x4") {
+					sky_compute.group_x = 4;
+					sky_compute.group_y = 4;
+				}
 				sky_compute.segment_share = GLOBAL_GET("rendering/environment/sky/march_segments_share");
 				const String env_share = OS::get_singleton()->get_environment("RD_SKY_SEGMENT_SHARE");
 				if (!env_share.is_empty()) {

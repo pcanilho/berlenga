@@ -326,6 +326,8 @@ public:
 		bool supported = false; // The device and the sky's format allow the compute variants.
 		bool main_queue = false; // RD_SKY_ASYNC=compute: the compute variants on the main queue (to prove the images).
 		bool segment_share = true; // Early termination across segments (march_segments_share, RD_SKY_SEGMENT_SHARE).
+		int group_x = 8; // The compute passes' workgroup in pixels (RD_SKY_GROUP).
+		int group_y = 8;
 		int segments = 1; // Invocations per pixel for shaders using REPROJECTION_SEGMENT (march_segments, RD_SKY_SEGMENTS).
 	} sky_compute;
 
