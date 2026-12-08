@@ -110,3 +110,19 @@ pipeline, after the shadow texel LOD work (trees.md 9f).
 
 Parity: raster with and without mesh shading must match at 100% crop. The same triangles are drawn, and culling only
 removes meshlets that draw nothing.
+
+## 4090 loss and fix (8 Dec)
+
+The 7 Dec bamboo raster A/B put the mesh path at +11% frame median (depth prepass +42%, motion pass +13%). Two
+causes, both against the vendors' guidance:
+- Wind plants took the mesh path although their materials move vertices (not mesh_cull_safe), so no meshlet was ever
+  culled: the path only redid the fixed-function vertex pipeline, which NVIDIA lists as not recommended ("Advanced API
+  Performance: Mesh Shaders"). Such surfaces now stay on the vertex path; on the bamboo patch bench that is 208 draws.
+- Task workgroups were one row per copy (ceil(meshlets / 32) x copies), so a one-meshlet leaf card used 1 lane of 32
+  and launched one mesh workgroup; AMD asks for 32-64 elements per amplification group, as groups that launch little
+  mesh work starve the mesh stage (GPUOpen, "Mesh shaders: optimization and best practices", 2024). Task lanes now
+  walk the draw's (copy, meshlet) pairs, meshlet fastest (y holds rows past the x limit), and the payload is the
+  first pair plus one byte per survivor: 36 bytes, down from 256 (NVIDIA: under 108).
+No newer public source (2025-26) changes this guidance that I could find. BERLENGA_MESH_STATS=N prints draws, task
+groups, pairs and lane use every N frames, with what one row per copy would have launched. Lavapipe mesh_shadows
+checks (default, --only=shadow|opaque|occlusion, --flip, --count=2000) match the old build.

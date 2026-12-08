@@ -118,8 +118,16 @@ void mesh_fetch_vertex(MeshFetch f, uint p_vertex) {
 void vertex_main();
 
 void main() {
-	const uint meshlet = mesh_payload.meshlets[gl_WorkGroupID.x];
-	mesh_instance_offset = mesh_payload.instance_offsets[gl_WorkGroupID.x];
+	const uint pair = mesh_payload.first + ((mesh_payload.lanes[gl_WorkGroupID.x >> 2] >> ((gl_WorkGroupID.x & 3u) * 8u)) & 0xFFu);
+	uint meshlet;
+	if (bool(draw_call.mesh_flags & MESH_FLAG_RECHECK)) {
+		const uvec2 e = mesh_recheck_list.data[draw_call.mesh_recheck_offset + pair];
+		mesh_instance_offset = e.x;
+		meshlet = draw_call.meshlet_first + e.y;
+	} else {
+		mesh_instance_offset = pair / max(draw_call.meshlet_count, 1u);
+		meshlet = draw_call.meshlet_first + pair - mesh_instance_offset * draw_call.meshlet_count;
+	}
 	MeshWords m = MeshWords(draw_call.meshlet_address);
 	const uint r = MESH_HEADER_WORDS + meshlet * MESH_RECORD_WORDS;
 	const uint first_vertex = m.w[r + 5];

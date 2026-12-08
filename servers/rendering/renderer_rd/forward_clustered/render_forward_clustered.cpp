@@ -43,6 +43,19 @@
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
+// BERLENGA_MESH_STATS=N: every N frames, mesh path draws, task workgroups and (copy, meshlet) pairs since the last line
+// (device-independent: lane use = pairs / (groups x 32)), and draws the vertex path kept as uncullable.
+static SafeNumeric<uint64_t> mesh_stat_draws;
+static SafeNumeric<uint64_t> mesh_stat_groups;
+static SafeNumeric<uint64_t> mesh_stat_pairs;
+static SafeNumeric<uint64_t> mesh_stat_uncullable;
+static SafeNumeric<uint64_t> mesh_stat_groups_per_copy; // What one workgroup row per copy (before 8 Dec) launched.
+static uint64_t mesh_stat_take(SafeNumeric<uint64_t> &r_counter) {
+	const uint64_t value = r_counter.get();
+	r_counter.sub(value);
+	return value;
+}
+
 #include "modules/modules_enabled.gen.h"
 
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
@@ -690,7 +703,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || p_pass_mode == PASS_MODE_COLOR) {
 			// Mesh shading: meshlets culled in the task stage (docs/ideas/raster-mesh-shader-clusters.md). Static
-			// triangle surfaces only; anything else, or a pipeline still compiling, takes the vertex path below.
+			// triangle surfaces only; anything else, or a pipeline still compiling, takes the vertex path below. A
+			// material that moves its vertices can't have its meshlets culled (mesh_cull_safe), and a mesh path that
+			// culls nothing only redoes the fixed-function vertex pipeline (NVIDIA, "Advanced API Performance: Mesh
+			// Shaders": not recommended), so it stays on the vertex path; on the 4090 bamboo shot it cost +11%.
 			// Shadow passes and the camera's opaque passes switch apart; the depth prepass and the colour pass may
 			// mix paths per surface, as both write an invariant position.
 			uint64_t meshlet_address = 0;
@@ -699,7 +715,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			const uint32_t mesh_instances = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
 			const RDD::MeshShaderCapabilities &mesh_caps = RD::get_singleton()->get_mesh_shader_capabilities();
 			const bool mesh_pass_on = shadow_pass ? GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/shadow_passes") : GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes");
-			if (_mesh_shadows_supported() && mesh_pass_on && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !raster_diced && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && !(surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && mesh_instances <= mesh_caps.max_task_work_group_count[1] && uint64_t(meshlet_count + 31) / 32 * mesh_instances <= mesh_caps.max_task_work_group_total_count) {
+			if (_mesh_shadows_supported() && mesh_pass_on && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !raster_diced && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && !(surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1])) {
 				if (!scene_shader.shader.is_group_enabled(SceneShaderForwardClustered::SHADER_GROUP_MESH)) {
 					scene_shader.shader.enable_group(SceneShaderForwardClustered::SHADER_GROUP_MESH);
 				}
@@ -737,7 +753,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						mesh_push.meshlet_address[1] = uint32_t(meshlet_address >> 32);
 						mesh_push.meshlet_first = meshlet_first;
 						mesh_push.meshlet_count = meshlet_count;
-						if (shader->mesh_cull_safe) {
+						mesh_push.mesh_instance_count = mesh_instances;
+						{
 							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
 							// Normal cones skip meshlets that face only the culled way (shadow passes cull front faces).
 							// A counter-clockwise front face swaps which side the culled face is.
@@ -776,12 +793,22 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						if (mesh_push.mesh_flags & 32) {
 							RD::get_singleton()->draw_list_draw_mesh_tasks_indirect(draw_list, mesh_hiz.recheck_args, mesh_push.mesh_recheck_slot * 16, 1, 16);
 						} else {
-							RD::get_singleton()->draw_list_draw_mesh_tasks(draw_list, (meshlet_count + 31) / 32, mesh_instances, 1);
+							// Task lanes walk the draw's (copy, meshlet) pairs, 32 a workgroup; rows past the x limit go to y.
+							const uint64_t groups = (uint64_t(meshlet_count) * mesh_instances + 31) / 32;
+							const uint32_t groups_x = uint32_t(MIN(groups, uint64_t(mesh_caps.max_task_work_group_count[0])));
+							const uint32_t groups_y = uint32_t((groups + groups_x - 1) / groups_x);
+							RD::get_singleton()->draw_list_draw_mesh_tasks(draw_list, groups_x, groups_y, 1);
+							mesh_stat_groups.add(groups);
+							mesh_stat_pairs.add(uint64_t(meshlet_count) * mesh_instances);
+							mesh_stat_groups_per_copy.add(uint64_t((meshlet_count + 31) / 32) * mesh_instances);
 						}
+						mesh_stat_draws.increment();
 						i += element_info.repeat - 1;
 						continue;
 					}
 				}
+			} else if (!shader->mesh_cull_safe && _mesh_shadows_supported() && mesh_pass_on) {
+				mesh_stat_uncullable.increment();
 			}
 			if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
 				if (mesh_hiz.phase == 2) {
@@ -2466,6 +2493,17 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 }
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
+	{
+		static const int64_t mesh_stats = OS::get_singleton()->get_environment("BERLENGA_MESH_STATS").to_int(); // Frames between lines.
+		static uint64_t mesh_stats_frame = 0;
+		if (mesh_stats > 0 && RSG::rasterizer->get_frame_number() >= mesh_stats_frame + uint64_t(mesh_stats)) {
+			mesh_stats_frame = RSG::rasterizer->get_frame_number();
+			const uint64_t groups = mesh_stat_take(mesh_stat_groups);
+			const uint64_t pairs = mesh_stat_take(mesh_stat_pairs);
+			const uint64_t groups_per_copy = mesh_stat_take(mesh_stat_groups_per_copy);
+			print_line(vformat("MESH_STATS draws=%d task_groups=%d meshlet_pairs=%d lane_use=%.3f per_copy_groups=%d per_copy_lane_use=%.3f vertex_path_uncullable=%d", mesh_stat_take(mesh_stat_draws), groups, pairs, groups ? double(pairs) / double(groups * 32) : 0.0, groups_per_copy, groups_per_copy ? double(pairs) / double(groups_per_copy * 32) : 0.0, mesh_stat_take(mesh_stat_uncullable)));
+		}
+	}
 	scene_state.used_uniform_buffer_count = 0;
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
