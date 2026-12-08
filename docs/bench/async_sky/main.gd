@@ -10,6 +10,10 @@ extends Node3D
 # RD_SKY_SEGMENTS=4 against 1 and against RD_SKY_ASYNC=0; RD_SKY_SEGMENT_SHARE=0 turns early termination across
 # segments off. --density=D thickens the slab (default 0.004).
 # --time-frames=N: also print the mean frame time of N frames (GPU time from the viewport, profiling off).
+# --pt: path traced, the screen sky behind the boxes and through a half see-through pane (pt-sky-after-trace.md);
+# --ab: in one launch (still sky), shots off/on/off of rendering/pathtracing/sky_after_trace to --out with _off, _on,
+# _off2 before .png; off vs off2 is the noise floor. --ab-setting=PATH switches another bool setting instead
+# (rendering/pathtracing/sky_after_trace_mask: the after-trace sky's depth mask).
 
 var kv := {}
 var cam: Camera3D
@@ -38,6 +42,8 @@ func _ready() -> void:
 	mat.set_shader_parameter("noise_tex", noise)
 	if kv.has("cost"):
 		mat.set_shader_parameter("show_cost", true)
+	if kv.has("pt") or kv.has("ab"):
+		mat.set_shader_parameter("time_scale", 0.0) # a still sky: A/B shots compare
 	if kv.has("density"):
 		mat.set_shader_parameter("density", float(kv["density"]))
 	var sky := Sky.new()
@@ -47,6 +53,9 @@ func _ready() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
+	if kv.has("pt"):
+		env.pathtracing_enabled = true
+		env.pathtracing_sky_shader_enabled = true
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -60,11 +69,34 @@ func _ready() -> void:
 		box.position = Vector3(-4 + i * 2, -1.5 + i * 0.4, -8)
 		add_child(box)
 
+	if kv.has("pt"):
+		# Sky seen through a blended layer: the sky weight goes through the transparency peel.
+		var pane := MeshInstance3D.new()
+		pane.mesh = QuadMesh.new()
+		pane.mesh.size = Vector2(6, 3)
+		pane.position = Vector3(2, 1.5, -6)
+		var glass := StandardMaterial3D.new()
+		glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		glass.albedo_color = Color(0.3, 0.6, 1.0, 0.5)
+		glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+		pane.material_override = glass
+		add_child(pane)
+
 	cam = Camera3D.new()
 	cam.fov = 70
 	add_child(cam)
 	cam.make_current()
 
+	if kv.has("pt"):
+		# Two traced frames, then until no pipeline or ray tracing shader compiles and no surface is pending.
+		var mask := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+		var waited := 0
+		var start := Time.get_ticks_msec()
+		while waited < 2 or ((int(RenderingServer.get_rendering_not_ready_reasons()) & mask) != 0 and Time.get_ticks_msec() - start < 900000):
+			_pose(0)
+			await RenderingServer.frame_post_draw
+			waited += 1
+		print("ASYNC_SKY_PT_READY frames=%d" % waited)
 	var frames := int(kv.get("frames", "48"))
 	for f in frames:
 		_pose(f)
@@ -79,6 +111,17 @@ func _ready() -> void:
 			await RenderingServer.frame_post_draw
 			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp)
 		print("ASYNC_SKY_TIME gpu_ms=%.3f frames=%d" % [gpu / n, n])
+	if kv.has("ab"):
+		var base := String(kv.get("out", "/tmp/ab.png")).trim_suffix(".png")
+		for shot in [["off", false], ["on", true], ["off2", false]]:
+			ProjectSettings.set_setting(String(kv.get("ab-setting", "rendering/pathtracing/sky_after_trace")), shot[1])
+			for f in frames:
+				_pose(frames - 1)
+				await RenderingServer.frame_post_draw
+			get_viewport().get_texture().get_image().save_png(base + "_" + shot[0] + ".png")
+			print("ASYNC_SKY_AB ", shot[0])
+		get_tree().quit()
+		return
 	if kv.has("out"):
 		get_viewport().get_texture().get_image().save_png(kv["out"])
 		print("ASYNC_SKY_OUT ", kv["out"])

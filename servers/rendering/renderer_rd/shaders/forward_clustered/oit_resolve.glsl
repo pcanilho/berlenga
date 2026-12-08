@@ -31,7 +31,12 @@ layout(location = 0) out vec4 frag_color;
 void main() {
 	ivec2 pos = ivec2(gl_FragCoord.xy);
 	vec4 accum = texelFetch(oit_accum, pos, 0);
+#ifdef OIT_EXTINCTION
+	// Summed optical depth: the product of (1 - alpha) is exp(-sum).
+	float reveal = exp(-texelFetch(oit_reveal, pos, 0).r);
+#else
 	float reveal = texelFetch(oit_reveal, pos, 0).r;
+#endif
 	vec3 average_color = accum.rgb / max(accum.a, 1e-4);
 	frag_color = vec4(average_color * (1.0 - reveal), 1.0 - reveal);
 }

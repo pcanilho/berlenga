@@ -363,8 +363,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// Set below and consumed by the sky block further down, which draws the real
 	// sky shader into the RT sky texture before the trace dispatch.
 	bool pt_sky_screen = false;
+	// The screen sky drawn after the trace instead (docs/ideas/pt-sky-after-trace.md): misses leave it out and keep a
+	// weight, so the trace no longer waits for the sky's passes, which run beside it on the async queue.
+	bool pt_sky_after_trace = false;
+	bool pt_sky_detached = false; // Sky passes left beside the trace (set_async_sky_detached).
 
 	const bool rt_available = rb_data.is_valid() && raytracing && raytracing->get_shader();
+	// The radiance map's time-sliced band left beside the trace (async-sky.md, "Band beside the trace").
+	const bool pt_sky_band_beside = rt_available && RenderRaytracing::sky_band_beside_trace_wanted();
 	if (rt_available) {
 		RENDER_TIMESTAMP("Build Acceleration Structures");
 		RID rt_environment = p_render_data->environment.is_valid() ? p_render_data->environment : RID();
@@ -390,6 +396,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			raytracing->rt_ensure_sky_texture(rb.ptr());
 			pt_sky_screen = raytracing->rt_has_sky_texture(rb.ptr());
 		}
+		// One view (the composite reads view 0) and no debug view (their misses show the sky itself).
+		pt_sky_after_trace = pt_sky_screen && RenderRaytracing::sky_after_trace_wanted() && rb->get_view_count() == 1 &&
+				environment_get_pathtracing_debug_mode(rt_environment) == 0;
+		raytracing->rt_ensure_sky_weight_texture(rb.ptr(), pt_sky_after_trace);
 
 		_record_rt_captures(p_render_data, rt_flags, samplers, scene_uniform_buffer_index);
 		rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);
@@ -398,6 +408,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				raytracing->build_decal_volumes(rt_state, p_render_data);
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
+			rt_state->sky_after_trace = pt_sky_after_trace;
 			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -479,6 +490,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 			sky_brightness_multiplier *= bg_energy_multiplier;
 
+			// With the screen sky after the trace, its lower resolution passes go on a queue of their own beside it.
+			const bool sky_screen_lane = pt_sky_after_trace && RendererRD::SkyRD::screen_scope_available();
+			sky.set_res_buffers_async_scope(sky_screen_lane ? RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN : RD::ASYNC_COMPUTE_SCOPE_SKY);
+
 			RID sky_rid = environment_get_sky(p_render_data->environment);
 			if (sky_rid.is_valid()) {
 				sky.update_radiance_buffers(rb, p_render_data->environment, p_render_data->scene_data->cam_transform.origin, time, sky_luminance_multiplier, sky_brightness_multiplier);
@@ -493,6 +508,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				sky.update_res_buffers(rb, p_render_data->environment, time, sky_luminance_multiplier, sky_brightness_multiplier);
 			}
 
+			sky.set_res_buffers_async_scope(RD::ASYNC_COMPUTE_SCOPE_SKY);
 			RD::get_singleton()->draw_command_end_label();
 		}
 
@@ -537,6 +553,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Pathtraced transparency leaves no raster surface to receive decals.
 		_setup_lights_cluster_decals(p_render_data, pt_directional_light_count, pt_positional_light_count, !pt_transparency);
 
+		const bool band_beside = pt_sky_band_beside;
+		if ((pt_sky_after_trace || band_beside) && (!RSG::utilities->capturing_timestamps || RD::get_singleton()->is_profiling_async())) {
+			// The screen sky's passes run beside the trace: this barrier and the trace's timestamps don't wait for
+			// them, its draw after the trace does (pt-sky-after-trace.md). So does the radiance map's time-sliced band,
+			// which nothing in the trace reads. Per-pass profiling keeps each pass timed (async-aware profiling times
+			// them on their own lane).
+			RD::get_singleton()->set_async_sky_detached(pt_sky_after_trace, band_beside);
+			pt_sky_detached = true;
+		}
 		if (rt_available) {
 			// The fog and the trace read what the batch built. Recorded this late so the work above can overlap the builds.
 			RD::get_singleton()->untracked_barrier();
@@ -554,7 +579,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// it for primary-ray misses, so the background matches the raster sky
 	// exactly (and stays inside the denoiser's input, unlike a post-trace
 	// composite). Indirect rays keep using the octmap.
-	if (pt_sky_screen && draw_sky) {
+	if (pt_sky_screen && !pt_sky_after_trace && draw_sky) {
 		RID sky_fb = raytracing->rt_get_sky_framebuffer(rb.ptr());
 		if (sky_fb.is_valid()) {
 			RENDER_TIMESTAMP("Render Sky (Pathtraced Primary Rays)");
@@ -663,6 +688,35 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		RD::get_singleton()->draw_command_end_label();
 
+		// The screen sky after the trace: its draw joins the sky's passes, which ran beside the trace, then sky x the
+		// trace's weight goes into the traced colour before anything reads it. Undrawn (draw_sky off), the texture
+		// holds what it held, as the trace would have read it.
+		if (pt_sky_after_trace) {
+			RID sky_fb = raytracing->rt_get_sky_framebuffer(rb.ptr());
+			if (draw_sky && sky_fb.is_valid() && RenderRaytracing::sky_after_trace_mask_wanted()) {
+				// Shade only where camera rays reached the sky: the weight's alpha becomes a depth mask that the sky's
+				// own depth test reads, so the hardware rejects covered pixels before the sky shader runs.
+				const RID mask_source = raytracing->rt_get_sky_mask_source(rb.ptr());
+				const RID mask_fb = raytracing->rt_get_sky_mask_framebuffer(rb.ptr());
+				const RID masked_fb = raytracing->rt_get_sky_masked_framebuffer(rb.ptr());
+				if (mask_source.is_valid() && mask_fb.is_valid() && masked_fb.is_valid()) {
+					RENDER_TIMESTAMP("PT Sky Mask");
+					copy_effects->copy_r32f_to_depth_fb(mask_source, mask_fb, Rect2i(0, 0, rb->get_internal_size().x, rb->get_internal_size().y));
+					sky_fb = masked_fb;
+				}
+			}
+			if (draw_sky && sky_fb.is_valid()) {
+				RENDER_TIMESTAMP("Render Sky (Pathtraced Primary Rays, After Trace)");
+				RD::get_singleton()->draw_command_begin_label("Draw Sky (Pathtraced Primary Rays, After Trace)");
+				RD::DrawListID sky_draw_list = RD::get_singleton()->draw_list_begin(sky_fb, RD::DRAW_IGNORE_COLOR_ALL);
+				sky.draw_sky(sky_draw_list, rb, p_render_data->environment, sky_fb, time, sky_luminance_multiplier, sky_brightness_multiplier);
+				RD::get_singleton()->draw_list_end();
+				RD::get_singleton()->draw_command_end_label();
+			}
+			RENDER_TIMESTAMP("PT Sky Composite");
+			raytracing->sky_after_trace_composite(rb.ptr());
+		}
+
 		// Copy RT depth (R32F storage image) to D32F depth buffer after tracing.
 		if (rb_data.is_valid() && raytracing->rt_has_depth_texture(rb.ptr())) {
 			RENDER_TIMESTAMP("Copy RT Depth (R32F -> D32F)");
@@ -683,6 +737,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 	}
 
+	if (pt_sky_detached) {
+		// The band stays detached for the barrier below too: it writes only its own texture.
+		RD::get_singleton()->set_async_sky_detached(false, pt_sky_band_beside);
+	}
 	if (rt_state) {
 		// The captures and merges of later views, and other systems in later frames (particles, MultiMeshes, mesh
 		// updates), rewrite buffers the fog and the trace read through device addresses.

@@ -151,6 +151,7 @@ private:
 		bool uses_half_res_reprojection = false;
 		bool uses_quarter_res = false;
 		bool uses_light = false;
+		bool uses_radiance = false; // RADIANCE read: the lower resolution passes bind the radiance map only then.
 
 		virtual void set_code(const String &p_Code);
 		virtual bool is_animated() const;
@@ -336,6 +337,7 @@ public:
 		SKY_RES_COMPUTE_ASYNC,
 	};
 	SkyResMode _res_mode(const SkyShaderData *p_shader_data) const;
+	RD::AsyncComputeScope res_async_scope = RD::ASYNC_COMPUTE_SCOPE_SKY;
 	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;
 	// p_band: for the radiance map's band, the rows drawn of the p_size map (the whole target otherwise).
 	void _compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, const Rect2i &p_band = Rect2i(), float p_border_size = 0.0f);
@@ -376,6 +378,12 @@ public:
 		// realtime_time_slices): its own texture, kept between frames, drawn one band of rows a frame.
 		RID octmap_half;
 		RID octmap_half_fb;
+		// Time-sliced maps: the quarter resolution pass drawn into its own texture, read by the band and the
+		// composition, instead of the radiance map's third mip (a slice: reading it next to the trace's read of the
+		// whole map tied the band to the trace; and between compositions it overwrote a level the trace samples).
+		RID octmap_quarter;
+		RID octmap_quarter_fb;
+		Size2i octmap_quarter_size;
 		Size2i octmap_half_size;
 		int octmap_slice = 0;
 		bool octmap_half_filled = false;
@@ -386,6 +394,7 @@ public:
 		SkyMaterialData *octmap_full_material = nullptr;
 
 		void free_octmap_half();
+		void free_octmap_quarter();
 
 		// State to track when radiance octmap needs updating.
 		SkyMaterialData *prev_material = nullptr;
@@ -396,7 +405,9 @@ public:
 
 		void free();
 
-		RID get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers);
+		// p_radiance false: the shader doesn't read RADIANCE, so the radiance map isn't bound (no false ordering against
+		// the passes that write it; pt-sky-after-trace.md).
+		RID get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_radiance = true);
 		bool set_radiance_size(int p_radiance_size);
 		int get_radiance_size() const;
 		bool set_mode(RSE::SkyMode p_mode);
@@ -436,6 +447,15 @@ public:
 	void setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_size);
 	void update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 	void update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
+	// The async scope the lower resolution passes record in: the sky's, or the screen sky's when the path tracer draws
+	// it after its trace (pt-sky-after-trace.md). Set before update_res_buffers().
+	void set_res_buffers_async_scope(RD::AsyncComputeScope p_scope) { res_async_scope = p_scope; }
+	// The screen sky's scope is on and the device has a queue for it: rendering/rendering_device/async_compute_sky_screen,
+	// RD_SKY_SCREEN_ASYNC=0/1 overrides it.
+	static bool screen_scope_available();
+	// The real-time radiance filter goes on the lighting async queue: rendering/environment/sky/async_radiance_filter,
+	// RD_SKY_FILTER_ASYNC=0/1 overrides it; needs compute filtering and the lighting lanes.
+	static bool radiance_filter_async_available();
 	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 
 	void invalidate_sky(Sky *p_sky);

@@ -63,6 +63,9 @@ void WeatherMap3D::_spray_follow(Vector3 p_center) {
 			f->resize(n * n);
 			f->fill(0.0f);
 		}
+		spray.ground.fill(Math::NaN);
+		spray.ground_retry.resize(n * n);
+		spray.ground_retry.fill(0);
 		spray.image.unref();
 		spray.texture.unref();
 		spray.global_added = false;
@@ -72,19 +75,22 @@ void WeatherMap3D::_spray_follow(Vector3 p_center) {
 		return;
 	}
 	if (spray.valid) {
+		spray.ground_retry.fill(0); // stand-ins that move keep their value until the next full read
 		// Keep what overlaps (the film and salt stay where they lie); the sources outside are new.
 		const Vector2i d = o - spray.origin;
 		if (Math::abs(d.x) >= n || Math::abs(d.y) >= n) {
 			spray.film.fill(0.0f);
 			spray.salt.fill(0.0f);
+			spray.ground.fill(Math::NaN);
 		} else {
 			for (Vector<float> *f : { &spray.film, &spray.salt, &spray.breaking, &spray.ground }) {
 				Vector<float> old = *f;
 				float *w = f->ptrw();
+				const float outside = f == &spray.ground ? Math::NaN : 0.0f; // ground: read when its row comes up
 				for (int z = 0; z < n; z++) {
 					for (int x = 0; x < n; x++) {
 						const int sx = x + d.x, sz = z + d.y;
-						w[z * n + x] = (sx >= 0 && sz >= 0 && sx < n && sz < n) ? old[sz * n + sx] : 0.0f;
+						w[z * n + x] = (sx >= 0 && sz >= 0 && sx < n && sz < n) ? old[sz * n + sx] : outside;
 					}
 				}
 			}
@@ -111,10 +117,15 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 	const bool ground_known = wg->has_provider() || wg->get_script_instance();
 	float *b = spray.breaking.ptrw();
 	float *g = spray.ground.ptrw();
+	uint8_t *retry = spray.ground_retry.ptrw();
 	// The rows in scan order (the band wraps past the last row to the first): ground first, on this thread, then
 	// every cell's water in one batch (producers that allow it read on workers), then the breaking on the wet cells.
 	const int rows = MIN(p_rows, n);
 	const int first_row = spray.source_row;
+	// The ground under a cell barely moves (snow, ruts): read once when the cell comes into the square, then again in
+	// the first full sweep after GROUND_REREAD_S of weather time (Spray::ground_age). The water is read on every sweep
+	// (the tide, a rising river).
+	const bool reread_ground = spray.ground_rereading;
 	LocalVector<Vector3> points;
 	LocalVector<float> wh;
 	points.resize(rows * n);
@@ -125,11 +136,16 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 			const int i = z * n + x;
 			const float wx = (spray.origin.x + x + 0.5f) * spray.cell;
 			const float wz = (spray.origin.y + z + 0.5f) * spray.cell;
-			float gh = ground_known ? wg->height_at(Vector3(wx, ground_height + 5000.0f, wz)) : -Math::INF;
-			if (!Math::is_finite(gh)) {
-				gh = ground_height;
+			float gh = g[i];
+			if (reread_ground || Math::is_nan(gh) || retry[i]) {
+				gh = ground_known ? wg->height_at(Vector3(wx, ground_height + 5000.0f, wz)) : -Math::INF;
+				// No ground there yet: a stand-in, and this cell (not the whole square) is read again on the next sweep.
+				retry[i] = !Math::is_finite(gh);
+				if (retry[i]) {
+					gh = ground_height;
+				}
+				g[i] = gh;
 			}
-			g[i] = gh;
 			points[r * n + x] = Vector3(wx, gh + 0.01f, wz);
 		}
 	}
@@ -150,6 +166,11 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 		if (spray.source_row >= n) {
 			spray.source_row = 0;
 			spray.sources_valid = true;
+			// The next sweep reads the ground again once it is GROUND_REREAD_S old.
+			spray.ground_rereading = spray.ground_age >= Spray::GROUND_REREAD_S;
+			if (spray.ground_rereading) {
+				spray.ground_age = 0.0f;
+			}
 		}
 	}
 	bool any = false;
@@ -165,6 +186,7 @@ void WeatherMap3D::_spray_step(double p_weather_dt) {
 	}
 	_spray_follow(_follow_position());
 	const int n = spray.n;
+	spray.ground_age += float(p_weather_dt);
 	// Sources: all at once the first time, then a band of rows per update so the water's changes come through.
 	_spray_sources(spray.sources_valid ? MAX(n / 16, 1) : n);
 	const float dt = float(p_weather_dt);

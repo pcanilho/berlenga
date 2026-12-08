@@ -321,6 +321,12 @@ const uint SSS_ENTER_FLAG = (1u << 19);
 const uint SSS_PROBE_FLAG = (1u << 20);
 // Probe output: the probe left through a back face.
 const uint SSS_PROBE_BACK_FACE_FLAG = (1u << 21);
+// Raygen input, with CAUSTIC_PHOTON_FLAG (never with SSS_PROBE_FLAG, so the bit is free on the way in): a probe that
+// only asks where a medium's surface is (rt_water_sky_direct(), rt_medium_gap_start()). With RT_MEDIUM_PROBE_LIGHT a
+// custom closest hit runs its material's IN_ANY_HIT branch for it, the light path the shader keeps for any-hit
+// (coverage, transmission, IOR, the medium), not the whole surface: NVIDIA's ray tracing best practices, simplified
+// shading where the result needs less than primary visibility.
+const uint MEDIUM_PROBE_FLAG = SSS_PROBE_BACK_FACE_FLAG;
 // Medium code bit: the rest is the TLAS geometry entry of the medium's surface, whose material holds the
 // medium (scattering included). Codes without it carry the extinction inline (rt_medium_absorption()).
 // Either way the code read as a float is a normal finite number, so the payload carries it unchanged.

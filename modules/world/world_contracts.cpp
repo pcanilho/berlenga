@@ -470,8 +470,7 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 	LocalVector<float> below;
 	above.resize(p_count);
 	below.resize(p_count);
-	auto take = [&](const WorldWaterProvider *p_w, int p_i) {
-		const float h = p_w->contract_water_height_at(p_positions[p_i]);
+	auto merge = [&](float h, int p_i) {
 		if (!Math::is_finite(h)) {
 			return;
 		}
@@ -485,7 +484,7 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 		above[i] = Math::INF;
 		below[i] = -Math::INF;
 		for (const WorldWaterProvider *w : serial) {
-			take(w, i);
+			merge(w->contract_water_height_at(p_positions[i]), i);
 		}
 	}
 	constexpr int CHUNK = 64;
@@ -493,9 +492,11 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 	auto job = [&](uint32_t p_chunk) {
 		const int first = int(p_chunk) * CHUNK;
 		const int last = MIN(first + CHUNK, p_count);
+		float h[CHUNK];
 		for (const WorldWaterProvider *w : parallel) {
+			w->contract_water_heights_at(p_positions + first, last - first, h);
 			for (int i = first; i < last; i++) {
-				take(w, i);
+				merge(h[i - first], i);
 			}
 		}
 	};

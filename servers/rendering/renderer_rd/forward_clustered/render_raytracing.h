@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -54,6 +55,9 @@
 #define RB_TEX_RT_DEPTH SNAME("rt_depth")
 #define RB_TEX_RT_MEDIUM SNAME("rt_medium")
 #define RB_TEX_RT_SKY SNAME("rt_sky")
+#define RB_TEX_RT_SKY_WEIGHT SNAME("rt_sky_weight")
+#define RB_TEX_RT_SKY_MASK SNAME("rt_sky_mask")
+#define RB_TEX_RT_SKY_MASK_SOURCE SNAME("rt_sky_mask_source")
 
 #define RB_SCOPE_RT_TIMING SNAME("rt_timing")
 #define RB_TEX_RT_TIMING SNAME("ticks")
@@ -1514,6 +1518,9 @@ struct RTViewportState {
 	// Set per frame: the screen-space sky texture was drawn and primary-ray
 	// misses should read it instead of the prefiltered radiance octmap.
 	bool sky_screen_enabled = false;
+	// Set per frame with it: the screen sky is drawn after the trace (docs/ideas/pt-sky-after-trace.md). Misses leave
+	// it out and write their throughput to RB_TEX_RT_SKY_WEIGHT; sky_after_trace_composite() adds sky x weight.
+	bool sky_after_trace = false;
 	Color default_bg_color; // The viewport clear color (ENV_BG_CLEAR_COLOR), from update_scene_ubo().
 	// The transparent pass's traced light cache (#72): two image pairs, written in turn.
 	RID light_cache[4];
@@ -1667,6 +1674,23 @@ class RenderRaytracing {
 		uint32_t surface_counter = 0;
 		uint32_t last_used_frame = 0;
 		uint64_t piece_triangles = 0;
+		// Levels (docs/ideas/cage-lod.md): L0, coarser grids, then the rigid level (one tet: a BLAS over all of L0's
+		// pieces, moved by the affine of a reference tet near the mesh's bottom). Their tets follow each other in
+		// tet_blas, tet_geometry, tet_center, tet_corners and tet_rest_inverse: level l's are [level_first[l],
+		// level_first[l + 1]). The captured corners are L0's, then those only coarser levels use.
+		LocalVector<uint32_t> level_first;
+		LocalVector<RID> level_meshes; // Coarser levels' piece meshes.
+		LocalVector<RTGeometrySources> level_sources;
+		RID rigid_blas;
+		uint32_t fine_corners = 0;
+		// Per level from 1 on and L0 corner: four corners and weights that interpolate the corner in that level
+		// (first corner UINT32_MAX when none of its tets holds it).
+		LocalVector<uint32_t> interp_corners;
+		LocalVector<float> interp_weights;
+		uint32_t level_table_first = 0; // First level in the shared level table (cage_level_buffer).
+		uint32_t interp_table_first = 0; // First interpolation in the shared table (cage_interp_buffer).
+		uint32_t level_count() const { return level_first.is_empty() ? 0 : level_first.size() - 1; }
+		uint32_t level_tet_count(uint32_t p_level) const { return level_first[p_level + 1] - level_first[p_level]; }
 		bool tried = false; // Its build ran (false while queued).
 		bool built = false; // Its build ran and gave a cage; else the plain mesh is traced.
 	};
@@ -1691,15 +1715,19 @@ class RenderRaytracing {
 	struct CageJob {
 		float o[12] = {}; // Capture space to trace space, rows.
 		uint32_t corner_word = 0;
-		uint32_t tet_first = 0;
-		uint32_t tet_count = 0;
+		uint32_t level_first = 0; // First of its cage's levels in the level table.
+		uint32_t level_count = 0;
 		uint32_t record_first = 0;
 		uint32_t entry_base = 0;
 		uint32_t mask_word = 0; // The record's id and mask word, mask bits only.
 		uint32_t sbt_flags_word = 0; // The record's hit group offset and flags word.
 		uint32_t mm_record = 0; // Its MultiMesh record, for shared entries (RT_GEOM_FLAG_CAGE_RECORD).
+		uint32_t record_count = 0; // Its level's tet count.
+		uint32_t fine_corners = 0;
+		uint32_t level = 0; // Picked on the CPU from read-back errors (docs/ideas/cage-lod.md).
+		uint32_t pad = 0;
 	};
-	static_assert(sizeof(CageJob) == 80, "Must match Job in tet_cage_transforms.glsl.");
+	static_assert(sizeof(CageJob) == 96, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
 	// Tet entries shared by every record of a MultiMesh surface, by (surface, mirrored): their first entry.
@@ -1713,6 +1741,40 @@ class RenderRaytracing {
 	LocalVector<uint32_t> cage_table_corners; // Scratch for the shared tet table.
 	LocalVector<float> cage_table_rest;
 	LocalVector<uint32_t> cage_table_blas; // Per table tet, its BLAS address as the record holds it (two words).
+	LocalVector<uint32_t> cage_table_levels; // Per level: first table tet, tet count, first tet within its cage, first interpolation.
+	LocalVector<uint32_t> cage_table_interp; // Per interpolation: four corners, then four weights' bits.
+	RID cage_level_buffer;
+	RID cage_interp_buffer;
+	uint32_t cage_level_capacity = 0;
+	uint32_t cage_interp_capacity = 0;
+	// Cage level of detail (docs/ideas/cage-lod.md): rendering/pathtracing/tet_cage_lod, tet_cage_lod_pixel_error,
+	// env RT_CAGE_LOD (-1 keeps L0, 0 to 3 forces a level). Set per view in build_tlas.
+	int32_t cage_lod_mode = -2; // -2: pick by error; -1: L0; 0 on: that level (clamped).
+	float cage_lod_tolerance = 0.0f; // Pixel error times the size of a pixel at 1 m.
+	Vector3 cage_lod_camera; // Trace space.
+	// Per drawn copy (surface, drawn instance), its level and the last frame it was traced; the cage pass writes each
+	// job's level errors and distance, read back a few frames later to pick the next levels.
+	struct CageLod {
+		uint8_t level = 0;
+		uint32_t frame = 0;
+	};
+	HashMap<uint64_t, CageLod> cage_lod_levels;
+	LocalVector<uint64_t> cage_job_keys; // Per job this view.
+	struct CageLodReadback {
+		uint64_t ticket = 0;
+		PackedByteArray data;
+	};
+	struct CageLodPending {
+		LocalVector<uint64_t> keys;
+		float tolerance = 0.0f;
+	};
+	HashMap<uint64_t, CageLodPending> cage_lod_pending;
+	LocalVector<CageLodReadback> cage_lod_readbacks;
+	uint64_t cage_lod_next_ticket = 1;
+	RID cage_error_buffer;
+	uint32_t cage_error_capacity = 0;
+	static void _on_cage_errors_read(const PackedByteArray &p_data, uint64_t p_ticket);
+	void _apply_cage_lod_readbacks();
 	RID cage_tet_buffer;
 	RID cage_rest_buffer;
 	RID cage_blas_buffer;
@@ -1734,6 +1796,12 @@ class RenderRaytracing {
 		RID version_shader;
 		RID pipeline;
 	} cage_shader;
+	struct SkyCompositeShader {
+		RaytracingSkyCompositeShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} sky_composite_shader;
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	bool _write_cage_transforms(RTViewportState *p_state);
@@ -2183,6 +2251,7 @@ public:
 	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
 	// The view is_rest_surface() measures against: the camera of p_render_data.
 	void set_rest_view(const RenderDataRD *p_render_data);
+	void _update_cage_lod(const RenderDataRD *p_render_data);
 	// The cage p_surf (a static surface whose shader has rt_vertex_far_rest) is traced through while
 	// rendering/pathtracing/tet_cages is on, or null: not caged, or its cage is queued (r_pending) and the plain mesh
 	// stands in meanwhile.
@@ -2192,7 +2261,7 @@ public:
 	// Adds the tets of p_cage as records of the cage block, animated from its corners captured for drawn instance
 	// p_drawn_instance; p_capture_to_world takes capture space to world space. Their custom indices start at
 	// p_entry_base; p_mask, p_sbt_offset and p_flags as the CPU's records take them. Returns the job's first record.
-	uint32_t add_cage_job(const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
+	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
@@ -2242,6 +2311,21 @@ public:
 	bool rt_has_sky_texture(RenderSceneBuffersRD *p_render_buffers) const;
 	RID rt_get_sky_texture(RenderSceneBuffersRD *p_render_buffers) const;
 	RID rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buffers) const;
+	// The sky after the trace: rendering/pathtracing/sky_after_trace (RT_SKY_AFTER_TRACE=0/1 overrides it), with a
+	// single view. The weight texture is made on first use.
+	static bool sky_after_trace_wanted();
+	void rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used);
+	// The after-trace sky's depth mask (pt-sky-after-trace.md "Sky mask"): the weight's alpha is 0 where camera rays
+	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)
+	// rejects every other pixel before shading, as the raster sky's test against scene depth does.
+	static bool sky_after_trace_mask_wanted();
+	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
+	static bool sky_band_beside_trace_wanted();
+	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
+	RID rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // The mask alone.
+	RID rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // Sky colour + the mask.
+	// Adds the screen sky, drawn after the trace, times the trace's sky weight to the traced colour.
+	void sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers);
 
 	// The light cache this frame's trace wrote, for the transparent pass: false when off.
 	bool rt_get_light_cache(const RenderDataRD *p_render_data, RID &r_irradiance, RID &r_direction, float &r_near, float &r_far) const;

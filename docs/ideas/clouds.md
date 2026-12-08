@@ -1915,3 +1915,38 @@ frame 56.5 dB against the computed probes (55.1 dB worst 256 px tile, over the g
 against a base in the same session (lavapipe's spread is about 4%, and its texture reads cost almost what the cloud
 evaluations do, as the parked voxel shape showed). The 4090, where a texture tap is far cheaper than a cloud evaluation,
 decides: next-batch-clouds.md section F, shot skyvis.
+
+## Sky cost: fewer long steps on grazing paths (8 Dec 2026; issue 435)
+
+A grazing path through the deck takes up to three times cloud_steps long steps (the count grows with the root of the
+path past 5 km), the longest marches of the frame. Unreal ramps its view samples with the traced distance up to a cap
+reached at 15 km (r.VolumetricCloud.DistanceToSampleMaxCount, ViewRaySampleMaxCount 768); Nubis Cubed lengthens its
+steps with the root of the distance from the camera. cloud_steps_grazing_max (default 3, today's frame) caps the growth.
+CPU renderer, sky bench low sun cover 0.6: 2 -5% half-res pass, 65 dB; 1.5 -14%, 55.7 dB (worst tile 55.5, over the
+gate). The far deck's steps were finer than its aerial perspective shows. The 4090 decides (section F: grazing2,
+grazing15); a default change waits for its numbers and a path traced frame.
+The three switches together (baked sky light, grazing cap 1.5, fine-step relax 3), same shot: half-res pass -17% to -23%
+against the two bases either side, the radiance band -13%, 48.6 dB (47.3 dB worst tile, over the gate). Section F: stack.
+
+## Sky cost: the cell table (8 Dec 2026; issue 435)
+
+Pricing the parts of a cloud sample on the CPU renderer by evaluating each twice: the detail erosion's texture reads +5%
+on the half-res pass (+16% on the radiance band); the cumulus cell search so large that its doubled shader ran the
+compiler out of memory. Each sample walks up to nine neighbouring cells (fewer with the cells' reach mask) and for each
+that can reach it draws the cell's cloud from about twenty hashes, reads the cover noise at the cell's middle in sparse
+skies, and with storms its type and base.
+
+Horizon's answer is a 2D weather map read once a sample (Schneider 2015, 2017), which presumes a continuous coverage
+field; Nubis Cubed bakes the whole density into voxels. This sky's cumulus are discrete clouds with their own outlines,
+heights and lives, so the exact equivalent is a table of each cell's draw, the per-instance data a renderer keeps in a
+buffer instead of deriving it per vertex. WeatherMap3D.cloud_cell_table (off by default; needs the cells' reach mask): each frame a
+canvas shader runs wc_cell_params and wc_cell_bump (the same functions the march falls back to) for the 64 x 64 cells
+of the mask's window and stores, 7 texels a cell: the cloud's middle, size and draw; its age and height and sag hashes;
+its frame offset hashes and the cover at the cell's middle; its type and base at its middle (with storms); its three
+bumps. wc_cells fetches them; a cell outside the window, or a table baked for another evolve, is drawn as before.
+The same clouds to the table's half floats (a cloud's middle within 0.3 m). Off until the 4090 A/B; bench --cell-table,
+sky material cloud_cell_table_on 0 to read the draws computed in the same launch.
+Measured (CPU renderer, sky bench low sun cover 0.6, two pairs): 55.7 dB against the draws computed (57.8 dB worst
+tile); the half-res pass -2% and -11%, the radiance band -3% and -12% (lavapipe's texel fetches cost much of what the
+hashes do; the 4090 decides, section F shot celltable). With it off the frame is 70 dB from the build before (the bump
+offset now multiplied in another order).
