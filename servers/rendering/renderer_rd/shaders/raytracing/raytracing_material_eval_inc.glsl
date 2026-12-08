@@ -108,7 +108,7 @@ float rt_path_footprint() {
 	float w = rt_cone_footprint_log2 > -1e29 ? exp2(rt_cone_footprint_log2) : 0.0;
 	uint f = payload.packed_bounces_flags;
 	if (!is_shadow_ray(f) && get_total_bounces(f) > 0u && rt_ray_is_diffuse(f)) {
-		w = max(w, gl_HitTEXT);
+		w = max(w, RT_HIT_T);
 	}
 	return w;
 }
@@ -242,12 +242,31 @@ MaterialUV material_uv_channel_from_world(MaterialUVChannel ch, vec2 mesh_uv,
 	vec3 object_normal = vec3(0.0);
 
 	if (ch.triplanar && ch.object_space) {
-		mat4 world_to_model = mat4(gl_WorldToObjectEXT);
+		mat4 world_to_model = mat4(RT_WORLD_TO_OBJECT);
 		object_pos = (world_to_model * vec4(world_pos, 1.0)).xyz;
 		object_normal = normalize(mat3(world_to_model) * world_normal);
 	}
 
 	return material_uv_compute(ch, mesh_uv, object_pos, object_normal, world_pos, world_normal);
+}
+
+// material_uv_channel_from_world() for a hit that is not this stage's own (an inline shadow ray's candidate):
+// its world-to-object transform is passed in, and the base level is read, as the any-hit reads it.
+MaterialUV material_uv_channel_from_world_base_lod(MaterialUVChannel ch, vec2 mesh_uv,
+		vec3 world_pos, vec3 world_normal, mat4x3 p_world_to_object) {
+	vec3 object_pos = vec3(0.0);
+	vec3 object_normal = vec3(0.0);
+
+	if (ch.triplanar && ch.object_space) {
+		mat4 world_to_model = mat4(p_world_to_object);
+		object_pos = (world_to_model * vec4(world_pos, 1.0)).xyz;
+		object_normal = normalize(mat3(world_to_model) * world_normal);
+	}
+
+	MaterialUV muv = material_uv_compute(ch, mesh_uv, object_pos, object_normal, world_pos, world_normal);
+	muv.cone_grad = false;
+	muv.cone_lod = RT_TEXTURE_LOD_BASE;
+	return muv;
 }
 
 MaterialUV material_uv_from_world(MaterialData mat, GeometryData geom, vec2 mesh_uv,
@@ -293,7 +312,7 @@ void material_uv_triplanar_tangents(MaterialUV muv, out vec3 tangent, out vec3 b
 	if (muv.object_space) {
 		// Match compute_hit_data: normalized columns keep uniformly scaled
 		// instances from skewing the frame.
-		mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
+		mat3 model_rotation = mat3(RT_OBJECT_TO_WORLD);
 		mat3 object_to_world = mat3(
 				normalize(model_rotation[0]),
 				normalize(model_rotation[1]),
