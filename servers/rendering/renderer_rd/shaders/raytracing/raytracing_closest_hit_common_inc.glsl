@@ -138,6 +138,15 @@ layout(set = 0, binding = 54, std430) restrict readonly buffer RTStreamingIndex 
 }
 rt_streaming_index;
 
+// The custom material uniform pool. Custom hit shaders read their uniforms through
+// RT_MaterialData::uniform_address (a pointer into this buffer); the binding is
+// never read by name. It exists so the render graph orders material uniform
+// updates before the trace and waits for the pool's upload.
+layout(set = 0, binding = 60, std430) restrict readonly buffer RTMaterialUniformPool {
+	uint data[];
+}
+rt_material_uniform_pool;
+
 // After rt_texture_cone(): the footprint in the material's UV1, as the derivatives raster sees.
 void rt_streaming_report(uint p_geometry_idx) {
 	if (rt_cone_width <= 0.0) {
