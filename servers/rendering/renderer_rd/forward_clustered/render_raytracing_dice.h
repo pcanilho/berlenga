@@ -110,6 +110,8 @@ public:
 	bool templates_failed = false;
 	bool cluster_check = false; // BERLENGA_DICE_CLUSTER_CHECK: lists written and checked on any device.
 	void _dice_check_clusters(const DiceJob &p_job);
+	bool output_hash = false; // BERLENGA_DICE_HASH: each dicing's dice mesh read back and hashed (parity checks).
+	void _dice_print_hash(const DiceJob &p_job);
 	RID template_storage;
 	uint64_t template_address = 0;
 	uint32_t template_stride = 0;
