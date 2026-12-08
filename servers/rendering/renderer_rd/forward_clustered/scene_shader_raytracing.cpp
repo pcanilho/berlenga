@@ -1658,6 +1658,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_skip_unlit) {
 		inject_define(sources, "#define RT_SHADOW_SKIP_UNLIT\n");
 	}
+	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
+	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
+	if (raygen_inline_shadows) {
+		inject_define(sources, "#define RT_RAYGEN_INLINE_SHADOWS\n");
+	}
 
 	// The shadow callable, for inline shadow rays' custom hit group candidates (raytracing_shadow_inline_inc.glsl):
 	// only variants that trace them inline have it; the others drop the stage.

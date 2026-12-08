@@ -100,7 +100,8 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 	}
 }
 
-#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION) || defined(RT_STAGE_CALLABLE)
+// Other stages that include this define RT_HIT_PRIMITIVE_ID themselves (the raygen's inline shadow rays: never called).
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION) || defined(RT_STAGE_CALLABLE) || defined(RT_HIT_PRIMITIVE_ID)
 #ifndef RT_HIT_PRIMITIVE_ID
 #define RT_HIT_PRIMITIVE_ID gl_PrimitiveID
 #endif
