@@ -78,3 +78,19 @@ Deferred (8 Dec): at the 4090's default 6 GB the bamboo reserve (~3.3 GB estimat
 this only buys capture quality for farther plants, not the memory bound. The capture draw covers every copy anyway; a
 split needs chunk bounds from copy transforms that GPU-written MultiMeshes don't keep on the CPU. Revisit if a PC
 log shows reserved x ratio near the budget (RT_MEM_STATS reserved_mb, ratio).
+
+## Static merges trace from the source mesh (8 Dec)
+
+The 4090 meadow (40c39c52) holds about 3.8 GB of static rest-pose merges: every copy's triangles in one BLAS per
+chunk, plus the baked vertex buffer (float3 position and packed TBN, 20 bytes a vertex of every copy). A built
+acceleration structure no longer reads its inputs (Vulkan: geometry is consumed by the build; only a refit or rebuild
+reads it again), and the hit already knows the copy (primitive / divisor) and has the record buffer for colours and
+custom data. With `rendering/pathtracing/multimesh_merged_source_vertices`, a merge whose bake has not changed for 30
+frames lets its baked buffer go (`RenderingDevice::blas_release_input_buffer()`, which drops the BLAS's dependency on
+it and forbids further builds); hits read the source mesh's vertex v and put it in node space with copy r's record
+transform, exactly as `multimesh_merge.glsl` baked it (`rt_source_vertex()`, `RT_GEOM_FLAG_SOURCE_VERTICES`). Any
+change (records, LOD, structure) frees that BLAS and bakes and builds a new one. Cloud (lavapipe, merges forced on with
+`RT_MERGE_ON_CPU=1`): rest vertex memory 1.6 MB -> 0 on the ray_proxies bushes, image means equal to 0.003 (noise
+only: rounding decorrelates the samples), and a record moved at frame 60 rebakes and lets go again 30 frames later.
+Off until the meadow A/B on the 4090 (VRAM and trace ms, `next-batch-meadow-vram.md`). The BLAS itself (the larger
+part) is untouched: instancing the rest copies (`multimesh_merged_blas_max_triangles`) is the lever for that.

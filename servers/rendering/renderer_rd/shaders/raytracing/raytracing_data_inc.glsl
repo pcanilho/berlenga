@@ -71,6 +71,22 @@ struct GeometryData {
 	uint custom_layout;
 };
 
+// FLAG_SOURCE_VERTICES: vertex p_index of a static merged MultiMesh (copy r's vertex v at r * V + v, as the replicated
+// indices number them) is the source mesh's vertex v, placed in the merge's node space by copy r's record transform,
+// as multimesh_merge.glsl baked it into the BLAS. Returns v; r_basis and r_origin are the record's transform.
+uint rt_source_vertex(in GeometryData geom, uint p_index, out mat3 r_basis, out vec3 r_origin) {
+	uint copies = max(geom.primitive_count / max(geom.instance_data_primitive_divisor, 1u), 1u);
+	uint vertices = max(geom.vertex_count / copies, 1u);
+	uint stride = geom.instance_data_layout & 0xffu;
+	FloatBuffer d = FloatBuffer(geom.instance_data_address + uint64_t((p_index / vertices) * stride) * 4ul);
+	vec4 row0 = vec4(d.v[0], d.v[1], d.v[2], d.v[3]);
+	vec4 row1 = vec4(d.v[4], d.v[5], d.v[6], d.v[7]);
+	vec4 row2 = vec4(d.v[8], d.v[9], d.v[10], d.v[11]);
+	r_basis = transpose(mat3(row0.xyz, row1.xyz, row2.xyz));
+	r_origin = vec3(row0.w, row1.w, row2.w);
+	return p_index % vertices;
+}
+
 // ============================================================================
 // PER-INSTANCE MOTION DATA (matches C++ RT_InstanceMotionData, 48 bytes)
 // ============================================================================

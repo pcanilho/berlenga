@@ -36,6 +36,13 @@ struct HitData {
 vec3 fetch_object_position(in GeometryData geom, uint idx) {
 	Uint32Buffer vb = Uint32Buffer(geom.vertex_address);
 	uint stride_words = max(geom.position_stride >> 2, 1u);
+	if ((geom.flags & FLAG_SOURCE_VERTICES) != 0u) {
+		mat3 basis;
+		vec3 origin;
+		uint v = rt_source_vertex(geom, idx, basis, origin);
+		vec3 p = vec3(uintBitsToFloat(vb.v[v * stride_words]), uintBitsToFloat(vb.v[v * stride_words + 1u]), uintBitsToFloat(vb.v[v * stride_words + 2u]));
+		return basis * p + origin;
+	}
 	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
 		uint w0 = vb.v[idx * stride_words];
 		uint w1 = vb.v[idx * stride_words + 1u];
