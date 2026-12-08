@@ -1609,8 +1609,24 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		mem_stats_pending_surfaces = 0;
 		return;
 	}
+	RD *rd = RD::get_singleton();
 	uint32_t count = 0, built = 0, used = 0, captured = 0;
-	uint64_t bytes = 0, used_bytes = 0;
+	uint64_t bytes = 0, used_bytes = 0, merged_blas_bytes = 0;
+	// Single copies (captured, skinned, diced): their own buffers and BLASes.
+	uint32_t singles = 0, singles_used = 0;
+	uint64_t singles_bytes = 0, singles_blas_bytes = 0;
+	for (const RID &rid : deformed_pool.get_owned_list()) {
+		const RTDeformedCacheEntry *e = deformed_pool.get_or_null(rid);
+		if (!e) {
+			continue;
+		}
+		singles++;
+		singles_used += e->last_used_frame + 2 >= p_frame ? 1 : 0;
+		singles_bytes += uint64_t(e->owned_vb_full_capacity) + e->prev_pos_vb_capacity + uint64_t(e->owned_ib_index_count) * (e->owned_ib_format == RD::INDEX_BUFFER_FORMAT_UINT16 ? 2u : 4u);
+		if (e->ptr && !e->cluster_instance && !e->dice_cluster) {
+			singles_blas_bytes += rd->acceleration_structure_get_memory_size(e->ptr->blas);
+		}
+	}
 	for (const RID &rid : merged_mm_pool.get_owned_list()) {
 		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
 		if (!e) {
@@ -1621,14 +1637,15 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		captured += e->capture.stamp != 0 ? 1 : 0;
 		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes; // Attributes and indices are shared per surface.
 		bytes += b;
+		merged_blas_bytes += e->cluster_instance ? 0 : rd->acceleration_structure_get_memory_size(e->blas);
 		if (e->last_used_frame + 2 >= p_frame) {
 			used++;
 			used_bytes += b;
 		}
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
-	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d budget_over=%s estimate_mb=%.1f budget_distance=%.1f",
-			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces, capture_budget.over ? "yes" : "no", capture_budget.estimate * mb,
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, merged_blas_bytes * mb, singles, singles_used, singles_bytes * mb, singles_blas_bytes * mb, mem_stats_pending_surfaces, capture_budget.over ? "yes" : "no", capture_budget.budget * mb, capture_budget.estimate * mb, capture_budget.reserved * mb, capture_budget.reserved_near * mb, capture_budget.reserved_never * mb, capture_budget.ratio, capture_budget.measured * mb,
 			capture_budget.distance_squared < Math::INF ? Math::sqrt(capture_budget.distance_squared) : -1.0f));
 	mem_stats_pending_surfaces = 0;
 }
@@ -1651,6 +1668,7 @@ void RenderRaytracing::prepare_frame() {
 	});
 	_rt_prune_handle_map(shared_capture_entries, shared_capture_prune, deformed_pool);
 
+	_measure_capture_memory(current_frame);
 	_print_mem_stats(current_frame);
 
 	// Over the capture budget, merged entries of rested surfaces go after a short while instead of the cache's TTL, so
@@ -2412,6 +2430,31 @@ void RenderRaytracing::set_rest_view(const RenderDataRD *p_render_data) {
 	_update_capture_budget(p_render_data);
 }
 
+// The capture budget's calibration: the resident captured merged entries' real bytes (their vertex and previous
+// position buffers and their BLAS, as the driver allocated or compacted it) over the budget's estimate of the same
+// entries. Unreal's ray tracing geometry pool counts the same way: what the BLASes actually take.
+void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
+	if (capture_budget.budget == 0) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	uint64_t measured = 0;
+	uint64_t estimated = 0;
+	for (const RID &rid : merged_mm_pool.get_owned_list()) {
+		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->cluster_instance || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
+			continue;
+		}
+		measured += uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes + rd->acceleration_structure_get_memory_size(e->blas);
+		estimated += e->estimate_bytes;
+	}
+	capture_budget.measured = measured;
+	// Too few bytes to judge (the first captures): keep the last ratio.
+	if (estimated >= 16ull * 1024 * 1024) {
+		capture_budget.ratio = CLAMP(float(double(measured) / double(estimated)), 0.25f, 16.0f);
+	}
+}
+
 // rendering/pathtracing/vertex_capture_memory_budget_mb (docs/ideas/capture-memory-budget.md): the per-copy geometry of
 // captured plants in view (each copy's positions and normals, and its BLAS) is capped as Unreal caps resident ray
 // tracing geometry (r.RayTracing.ResidentGeometryMemoryPoolSizeInMB). The nearest far-rest surfaces in view keep their
@@ -2425,6 +2468,9 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	capture_budget.frame = frame;
 	capture_budget.distance_squared = Math::INF;
 	capture_budget.over = false;
+	capture_budget.budget = 0;
+	capture_budget.reserved_near = 0;
+	capture_budget.reserved_never = 0;
 	int64_t budget_mb = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/vertex_capture_memory_budget_mb");
 	static const String budget_env = OS::get_singleton()->get_environment("RT_CAPTURE_BUDGET_MB"); // A/B override.
 	if (!budget_env.is_empty()) {
@@ -2439,6 +2485,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		budget_mb = MAX(int64_t(device_budget / 4 / (1024 * 1024)), int64_t(1024));
 	}
 	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
+	capture_budget.budget = budget;
 
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RTVertexCapture::Mode mode = read_capture_mode();
@@ -2449,6 +2496,15 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	};
 	LocalVector<Candidate> candidates;
 	uint64_t total = 0;
+	uint64_t reserved = 0;
+	struct ReservedItem {
+		uint64_t bytes = 0;
+		String what;
+		bool operator()(const ReservedItem &p_a, const ReservedItem &p_b) const { return p_a.bytes > p_b.bytes; }
+	};
+	static const int mem_stats_interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
+	const bool list_reserved = mem_stats_interval > 0 && frame % uint32_t(mem_stats_interval * 4) == 0;
+	LocalVector<ReservedItem> reserved_list;
 	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
 	const float rest_distance_squared = rest_view.distance * rest_view.distance;
 	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
@@ -2460,12 +2516,10 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		const AABB &aabb = inst->transformed_aabb;
 		const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
 		const float distance_squared = nearest.distance_squared_to(rest_view.camera);
-		if (distance_squared <= rest_distance_squared) {
-			continue; // Never rests: not the budget's to move.
-		}
-		if (!rest_view.planes.is_empty() && !aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8)) {
-			continue; // Off view: rests already.
-		}
+		// Within the rest distance nothing rests, and off view far-rest surfaces rest already; captures that stay
+		// whatever the budget does (those, and surfaces that never rest) are reserved out of it first.
+		const bool near = distance_squared <= rest_distance_squared;
+		const bool in_view = rest_view.planes.is_empty() || aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
 		uint32_t copies = 1;
 		if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
 			RTInstanceSource source;
@@ -2475,34 +2529,64 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 			copies = source.count;
 		}
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
-			if (!surf->shader || !surf->shader->rt_capture.far_rest || !is_capture_surface(surf, mode)) {
+			if (!surf->shader || surf->rt_ray_proxy || !is_capture_surface(surf, mode)) {
 				continue;
+			}
+			const bool far_rest = surf->shader->rt_capture.far_rest;
+			if (far_rest && !near && !in_view) {
+				continue; // Rests already.
 			}
 			// Per copy: float3 position and two packed directions a vertex, and a BLAS of about 64 bytes a triangle
 			// (the size a compacted triangle BLAS takes; NVIDIA's best practices put builds at 50-100 B a triangle).
+			// The measured ratio below corrects both to what the device really allocates.
 			const uint64_t vertices = mesh_storage->mesh_surface_get_vertex_count(surf->surface);
 			const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surf->surface, 0);
 			const uint64_t triangles = index_count > 0 ? index_count / 3 : vertices / 3;
+			const uint64_t bytes = uint64_t(copies) * (vertices * 20 + triangles * 64);
+			if (!far_rest || near) {
+				reserved += bytes;
+				(far_rest ? capture_budget.reserved_near : capture_budget.reserved_never) += bytes;
+				if (list_reserved) {
+					reserved_list.push_back({ bytes, vformat("%s v=%d t=%d copies=%d d=%.1f", far_rest ? "near" : "never", vertices, triangles, copies, Math::sqrt(distance_squared)) });
+				}
+				continue;
+			}
 			Candidate c;
 			c.distance_squared = distance_squared;
-			c.bytes = uint64_t(copies) * (vertices * 20 + triangles * 64);
+			c.bytes = bytes;
 			total += c.bytes;
 			candidates.push_back(c);
 		}
 	}
 	capture_budget.estimate = total;
-	if (total <= budget) {
+	capture_budget.reserved = reserved;
+	if (list_reserved) {
+		// RT_MEM_STATS: the biggest captures the budget cannot rest.
+		reserved_list.sort_custom<ReservedItem>();
+		for (uint32_t i = 0; i < MIN(reserved_list.size(), 8u); i++) {
+			print_line(vformat("RT_MEM_RESERVED %.1f MB %s", double(reserved_list[i].bytes) / (1024.0 * 1024.0), reserved_list[i].what));
+		}
+	}
+	// On measured bytes: the estimates times what the resident entries really take per estimated byte.
+	const double ratio = capture_budget.ratio;
+	const double room = double(budget) - double(reserved) * ratio;
+	if (double(total) * ratio <= room) {
 		return;
 	}
 	capture_budget.over = true;
 	candidates.sort();
 	if (OS::get_singleton()->is_stdout_verbose() && frame % 120 == 0) {
-		print_line(vformat("Path tracing: captured plants in view need ~%d MB, over the %d MB budget: the farthest rest.", int64_t(total / (1024 * 1024)), budget_mb));
+		print_line(vformat("Path tracing: captured plants in view need ~%d MB (estimate x %.2f measured), over the %d MB budget: the farthest rest.", int64_t(double(total) * ratio / (1024 * 1024)), ratio, budget_mb));
 	}
-	uint64_t sum = 0;
+	if (room <= 0.0) {
+		// The captures that cannot rest fill the budget alone: every far-rest surface in view rests.
+		capture_budget.distance_squared = rest_distance_squared;
+		return;
+	}
+	double sum = 0.0;
 	for (const Candidate &c : candidates) {
-		sum += c.bytes;
-		if (sum > budget) {
+		sum += double(c.bytes) * ratio;
+		if (sum > room) {
 			capture_budget.distance_squared = c.distance_squared;
 			break;
 		}
@@ -6464,6 +6548,11 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	uint32_t prim_count = indexed ? (index_count / 3) : (vertex_count / 3);
 	const uint32_t instance_count = p_source.count;
 	uint64_t surface_format = mesh_storage->mesh_surface_get_format(p_mesh_surface);
+	{
+		const uint32_t index_count_lod0 = mesh_storage->mesh_surface_get_index_count(p_mesh_surface, 0);
+		const uint64_t triangles = index_count_lod0 > 0 ? index_count_lod0 / 3 : vertex_count / 3;
+		entry.estimate_bytes = uint64_t(instance_count) * (uint64_t(vertex_count) * 20 + triangles * 64);
+	}
 
 	// Detect whether the bake inputs changed since our last bake. Without this
 	// we'd re-merge + refit every frame even for fully-static MultiMeshes, which
