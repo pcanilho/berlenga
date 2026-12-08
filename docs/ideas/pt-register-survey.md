@@ -58,8 +58,9 @@ Compute passes (199 distinct compute shaders in the meadow run). All are light e
 
 | Shader | VGPRs | Spilled VGPRs | Scratch (B) | Instructions | Owner |
 | --- | --- | --- | --- | --- | --- |
-| tet_cage_transforms.glsl (identified by its 10 set-0 bindings and 64-wide groups) | 256 | 4 | 79 360 | 8.5 k | cage LOD (tet_cages is off by default) |
+| raytracing_dice.glsl, MODE_EMIT (tessellated displacement, off by default) | 256 | 4 | 79 360 | 8.5 k | Mega Geometry (fix in progress) |
 | multimesh_cull.glsl (identified by sets 0-2 and 64-wide groups) | 48 | 0 | 19 456 | 0.9 k | GPU-driven plants |
+| tet_cage_transforms.glsl, for reference | 48 | 0 | 0 | | cage LOD |
 | next worst: 180 VGPRs, no scratch | | | | | |
 
 ## Findings
@@ -88,8 +89,10 @@ Compute passes (199 distinct compute shaders in the meadow run). All are light e
    material. The biplanar layers and the VT and side-page paths are all inlined. Candidates: a cheaper bounce path
    (the RAY_PATH_FOOTPRINT bounce LOD already fades the detail; past the first diffuse bounce the layers could
    collapse to the VT page or the mean colour), and fewer texture paths live at once. Owner: terrain VT.
-4. **Tet cage transforms use 256 VGPRs and 79 KB scratch per wave.** That is a large local array. It is off by
-   default; fix it before tet_cages goes on. Owner: cage LOD.
+4. **The displacement dicer's emit pass uses 256 VGPRs and 79 KB scratch per wave.** That is
+   `raytracing_dice.glsl` in MODE_EMIT (tessellated displacement, off by default). The Mega Geometry thread is
+   fixing it. The first version of this survey named the tet cage shader: the dump has no shader names and both
+   have the same binding count. `tet_cage_transforms.glsl` uses 48 VGPRs and no scratch.
 5. **The stack is 1.0-1.3 KB per thread everywhere.** The deepest groups are the base closest hit (1312 B in the
    meadow) and the terrain (1248 B). The single shadow site added 80 B; the shadow queue could pack to about 52 B
    if the 4090 shows stack pressure.
