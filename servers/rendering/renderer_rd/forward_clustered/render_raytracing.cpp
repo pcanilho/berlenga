@@ -10115,7 +10115,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		RD::Uniform u;
 		u.binding = 29;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		u.append_id(composite ? rb->get_depth_texture() : fallback);
+		// The ray-traced GI tier gathers from the raster depth (render_forward_clustered_pt.cpp, _render_rt_gi()).
+		const bool hybrid_gi = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_HYBRID_GI) != 0;
+		u.append_id((composite || hybrid_gi) ? rb->get_depth_texture() : fallback);
 		uniforms.push_back(u);
 
 		u = RD::Uniform();
@@ -10174,6 +10176,29 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		uniforms.push_back(u);
 	} else if (rb->has_texture(RB_SCOPE_RT_TIMING, RB_TEX_RT_TIMING)) {
 		rb->clear_context(RB_SCOPE_RT_TIMING);
+	}
+
+	// Bindings 57-59: the ray-traced GI tier's gather (RT_FLAG_HYBRID_GI): the raster normal-roughness buffer and the
+	// raw sample images the renderer made for this frame (RB_SCOPE_RT_GI). Compiled in only with the flag.
+	if (p_rt_flags & SceneShaderRaytracing::RT_FLAG_HYBRID_GI) {
+		ERR_FAIL_COND_V(!rb_data->has_normal_roughness() || !rb->has_texture(RB_SCOPE_RT_GI, RB_TEX_RT_GI_RAW_RADIANCE), RID());
+		RD::Uniform u;
+		u.binding = 57;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.append_id(rb_data->get_normal_roughness());
+		uniforms.push_back(u);
+
+		u = RD::Uniform();
+		u.binding = 58;
+		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		u.append_id(rb->get_texture(RB_SCOPE_RT_GI, RB_TEX_RT_GI_RAW_RADIANCE));
+		uniforms.push_back(u);
+
+		u = RD::Uniform();
+		u.binding = 59;
+		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		u.append_id(rb->get_texture(RB_SCOPE_RT_GI, RB_TEX_RT_GI_RAW_DIRECTION));
+		uniforms.push_back(u);
 	}
 
 	// Bindings 36-38: decal volumes, compiled in only with RT_FLAG_DECALS_ENABLED. Textures are bindless (set 1).

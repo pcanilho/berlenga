@@ -1267,6 +1267,9 @@ public:
 
 		// Raytracing: wider AABB cull volume for TLAS and light gathering.
 		bool rt_enabled = false;
+		// The ray-traced instance lists are gathered: path tracing, or a raster frame's ray-traced GI tier
+		// (docs/ideas/raster-selective-rt-tier.md), which keeps raster shadows (rt_enabled false).
+		bool rt_gather = false;
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance
 		// stay out of the TLAS (rendering/pathtracing/cull_min_size); 0 keeps them.

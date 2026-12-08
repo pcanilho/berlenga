@@ -1186,7 +1186,140 @@ float rt_cutout_tmin(vec3 p_origin, vec3 p_dir, inout uint r_rng) {
 	return max(hi, 0.001);
 }
 
+#ifdef RT_HYBRID_GI
+// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): a raster frame's diffuse final gather. One
+// cosine-distributed ray per block of RT_LAUNCH_SIZE-to-screen pixels (2x2 at quarter resolution) from the raster
+// G-buffer, as AC Shadows (Leblanc and Conte, SIGGRAPH 2025 Advances) and idTech8 (Sousa, SIGGRAPH 2025 Advances)
+// gather. The ray enters the path loop as a first bounce, so its hit is shaded by the same closest hit as the path
+// traced frame and the radiance cache ends it where it can (SHaRC: query on every hit but the primary one). The
+// start point takes no light here: the raster frame lights it directly.
+// Bindings 57-59 (allocated 8 Dec): the raster normal-roughness buffer (view-space normal) and the raw sample, read
+// by the denoiser (shaders/effects/rt_gi_denoise.glsl), which projects it to L1 SH with the gather normal.
+layout(set = 0, binding = 57) uniform texture2D hgi_normal_roughness;
+layout(set = 0, binding = 58, rgba16f) uniform writeonly image2D hgi_raw_radiance; // rgb incoming radiance, a 1 = valid
+layout(set = 0, binding = 59, rgba16f) uniform writeonly image2D hgi_raw_direction; // xyz world direction, w hit distance
+
+// The full-resolution pixel a block gathers from this frame: a different one each frame, in a per-block order, so
+// the history covers the block (must match rt_gi_gather_pixel() in rt_gi_denoise.glsl).
+ivec2 rt_hgi_gather_pixel(uvec2 p_block, uint p_k, uint p_frame, ivec2 p_full) {
+	uint h = p_block.x * 73856093u ^ p_block.y * 19349663u;
+	h = (h ^ (h >> 13u)) * 0x5bd1e995u;
+	uint o = (p_frame + (h >> 7u)) % (p_k * p_k);
+	return min(ivec2(p_block * p_k) + ivec2(o % p_k, o / p_k), p_full - 1);
+}
+
+void rt_hybrid_gi_main() {
+	const uvec2 block = RT_LAUNCH_ID.xy;
+	const ivec2 full = textureSize(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), 0);
+	const uint k = max(1u, (uint(full.x) + RT_LAUNCH_SIZE.x - 1u) / RT_LAUNCH_SIZE.x);
+	const uint frame_index = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+	if (rt_rc_enabled()) {
+		rt_rc_resolve(block.y * RT_LAUNCH_SIZE.x + block.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+	}
+	const ivec2 pixel = rt_hgi_gather_pixel(block, k, frame_index, full);
+	const float depth = texelFetch(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
+	if (depth <= 0.0) { // reverse Z: nothing drawn (sky)
+		imageStore(hgi_raw_radiance, ivec2(block), vec4(0.0));
+		imageStore(hgi_raw_direction, ivec2(block), vec4(0.0, 0.0, 1.0, -1.0));
+		return;
+	}
+	const vec2 d = (vec2(pixel) + 0.5) / vec2(full) * 2.0 - 1.0;
+	mat4 inv_view = transpose(mat4(scene_data_block.data.inv_view_matrix[0],
+			scene_data_block.data.inv_view_matrix[1],
+			scene_data_block.data.inv_view_matrix[2],
+			vec4(0.0, 0.0, 0.0, 1.0)));
+	vec4 view_h = scene_data_block.data.inv_projection_matrix * vec4(d, depth, 1.0);
+	vec3 view_pos = view_h.xyz / view_h.w;
+	vec3 x = (inv_view * vec4(view_pos, 1.0)).xyz;
+	vec3 n_view = texelFetch(sampler2D(hgi_normal_roughness, SAMPLER_NEAREST_CLAMP), pixel, 0).xyz * 2.0 - 1.0;
+	vec3 n = normalize(mat3(inv_view) * normalize(n_view));
+	const float dist = length(view_pos);
+
+	uint rng = init_rng(uvec2(pixel), frame_index, 0u);
+	vec3 local = sampleHemisphere(rand2(rng));
+	const vec3 gather_dir = normalize(rotatePoint(invertRotation(getRotationToZAxis(n)), local));
+	vec3 ray_dir = gather_dir;
+	// Off the reconstructed surface by the depth buffer's error at that distance, as AC Shadows starts its diffuse
+	// rays at t = 0.05 m; plus the usual floating-point offset.
+	vec3 ray_origin = offset_ray_origin(x + n * (0.004 + 0.0015 * dist), n, dist);
+
+	PathState ps;
+	ps.bsdf_pdf = 0.0; // the start took no light sample: emissive hits and the sky count whole
+	ps.radiance = vec3(0.0);
+	ps.throughput = vec3(1.0);
+	ps.packed_bounces_flags = inc_diffuse_bounce(0u) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
+	ps.rng_state = rng;
+	ps.hit_t = -1.0;
+	ps.offset_normal = n;
+	ps.next_ray_dir = ray_dir;
+	// The block's footprint at the start, widened by the spread over each segment (texture level of detail).
+	float cone_width = rt_cone_spread_angle() * dist * float(k);
+
+	const uint max_bounces = max(RT_GET_MAX_BOUNCES(), 1u);
+	bool rc_has = false;
+	vec3 rc_pos = vec3(0.0);
+	vec3 rc_normal = vec3(0.0, 1.0, 0.0);
+	vec3 rc_radiance = vec3(0.0);
+	vec3 rc_throughput = vec3(1.0);
+	float first_hit_t = -1.0;
+	[[dont_unroll]] for (uint bounce = 1u; bounce <= max_bounces; bounce++) {
+		vec3 throughput_entry = ps.throughput;
+		vec3 radiance_pre = ps.radiance;
+		ps.hit_t = -1.0;
+		path_pack(payload, ps);
+		payload_set_cone_width(payload, cone_width);
+		traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		ps = path_unpack(payload);
+		if (bounce == 1u) {
+			first_hit_t = ps.hit_t;
+		}
+		// Radiance cache training (as the path tracer's raygen): the first bounce's surface, the light and
+		// throughput before it.
+		if ((ps.packed_bounces_flags & RT_RC_ELIGIBLE_FLAG) != 0u) {
+			ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
+			if (!rc_has && ps.hit_t > 0.0) {
+				rc_has = true;
+				rc_pos = ray_origin + ray_dir * ps.hit_t;
+				rc_normal = ps.offset_normal;
+				rc_radiance = radiance_pre;
+				rc_throughput = throughput_entry;
+			}
+		}
+		// Media and subsurface walks are the path traced frame's (the raygen walks them): the gather ends there.
+		if ((ps.packed_bounces_flags & SSS_ENTER_FLAG) != 0u || is_path_terminated(ps.packed_bounces_flags) || ps.hit_t <= 0.0 ||
+				!russian_roulette_survives(bounce + 1u, ps)) {
+			break;
+		}
+		if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
+			ps.packed_bounces_flags &= ~MEDIUM_CHANGE_FLAG;
+			ps.bsdf_pdf = 0.0;
+		}
+		vec3 hit_pos = ray_origin + ray_dir * ps.hit_t;
+		cone_width += rt_cone_spread_angle() * ps.hit_t;
+		ray_origin = offset_ray_origin(hit_pos, ps.offset_normal, ps.hit_t);
+		ray_dir = ps.next_ray_dir;
+	}
+	if (rc_has) {
+		vec3 t = rc_throughput;
+		vec3 past = ps.radiance - rc_radiance;
+		vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
+		uint rc_rng = init_rng(uvec2(pixel), frame_index, 7919u);
+		rt_rc_write(rc_pos, rc_normal, l, rc_rng);
+	}
+	vec3 radiance = clamp(ps.radiance, vec3(0.0), vec3(60000.0));
+	if (any(isnan(radiance)) || any(isinf(radiance))) {
+		radiance = vec3(0.0);
+	}
+	imageStore(hgi_raw_radiance, ivec2(block), vec4(radiance, 1.0));
+	imageStore(hgi_raw_direction, ivec2(block), vec4(gather_dir, first_hit_t));
+}
+#endif // RT_HYBRID_GI
+
 void main() {
+#ifdef RT_HYBRID_GI
+	rt_hybrid_gi_main();
+	return;
+#endif
 #ifdef RT_TIMING_ENABLED
 	uvec2 start_clock = clockRealtime2x32EXT();
 #endif
