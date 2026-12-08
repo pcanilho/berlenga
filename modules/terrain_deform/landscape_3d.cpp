@@ -5491,8 +5491,12 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		if (vt_material.is_valid() && vt_material->is_connected(CoreStringName(changed), changed)) {
 			vt_material->disconnect(CoreStringName(changed), changed);
 		}
+		if (vt_material.is_valid()) {
+			vt_material->call("set_vt_driven", false);
+		}
 		vt_material = material;
 		vt_material->connect(CoreStringName(changed), changed);
+		vt_material->call("set_vt_driven", true); // bounces may read pages only (TerrainMaterial3D TM_VT_ANY)
 		virtual_texture->invalidate_all();
 	}
 	virtual_texture->set_atlas_pages(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/cache_pages")));
@@ -5583,6 +5587,7 @@ void Landscape3D::_clear_virtual_texture() {
 		if (vt_material->is_connected(CoreStringName(changed), changed)) {
 			vt_material->disconnect(CoreStringName(changed), changed);
 		}
+		vt_material->call("set_vt_driven", false);
 		vt_material.unref();
 	}
 	if (vt_owner == this) {

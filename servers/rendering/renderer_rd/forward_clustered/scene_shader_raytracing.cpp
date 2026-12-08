@@ -2412,6 +2412,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["PREVIOUS_FRAME"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "true";
 		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_RAY_TRACING"] = "true";
 		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
 		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";

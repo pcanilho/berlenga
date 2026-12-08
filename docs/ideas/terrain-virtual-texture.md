@@ -418,6 +418,27 @@ RAY_IS_PRIMARY false and the blend replaced by the coarsest page, so the bounce 
 keeps its full detail. Costs: SBT stride 2, twice the hit-group compiles (pipeline precompile thread), the core's
 traceRayEXT calls take an sbtRecordOffset.
 
+### Feedback and a smaller cache; bounces without the blend (8 Dec, afternoon)
+
+Smaller cache: S1 at 960 with cache_pages 20 (400 slots, 259 MB instead of 373 MB), debug view Reasons, one launch:
+with feedback 80% of the ground's pixels read pages, without it 61% (the rest by distance was spent on pages the view
+never shows). Lavapipe's opaque time is flat (-0.7%); the PC decides whether the smaller cache is free.
+
+Bounces without the blend (rendering/terrain/virtual_texture/bounce_pages_only, build time, on): a path-traced
+bounce takes whatever page serves it (coarser down to the coarsest, no anisotropy or depth refusal) and never runs the
+blend per pixel. With PR 454's bounce hit groups (RAY_IS_PRIMARY compiled false) the blend folds out of the bounce
+shader; with one hit group it is a run-time test. Only for a material a Landscape3D's virtual texture bakes
+(TerrainMaterial3D.vt_driven, set by Landscape3D): elsewhere there are no pages and the blend stays.
+New built-in IN_RAY_TRACING (true in path-traced hit shaders, false in raster) for compile-time splits.
+
+Register cost of the blend (RADV navi31, rt_shader_stats, grass bench with the ground marked VT-driven): the terrain
+closest hit spills 37.9 k VGPRs with the blend and 19.3 k without it (pt_pages_only_test, a diagnostic that drops the
+blend from every path-traced hit), code size 2.17 MB to 1.17 MB. That is what the bounce hit group gets once PR 454
+lands. NVIDIA's guidance (RTX best practices, 2022/2023): separate hit shaders per material model rather than an
+uber-shader, simpler shading for secondary hits. Its ray tracing pipelines appear to run every shader with one
+register count (Nsight shows the same #Reg for raygen and hits), so the gain is in spill traffic more than occupancy:
+the PC measures it before a primary-hit split (the blend as a callable with its own allocation) is built.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel

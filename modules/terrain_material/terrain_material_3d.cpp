@@ -2393,7 +2393,9 @@ void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) 
 // near the camera: the coarser page only blurs what the bounce blurs anyway (Assassin's Creed Shadows shades its
 // terrain hits from a world-space atlas round the camera, Advances 2025; Unreal swaps in cheaper hit materials with
 // its Ray Tracing Quality Switch).
-bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key) {
+// p_any (no blend per pixel to fall back on): no anisotropy or depth refusal, unbaked texels taken, coarser pages
+// down to the coarsest; a slightly wrong page beats the material's defaults.
+bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key) {
 	r_key = uvec2(0u);
 	vec2 dx, dy;
 	tm_vt_axes(p_side, p_dx, p_dy, dx, dy);
@@ -2402,7 +2404,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, vec3 p_wp, vec3 p_dx
 	// Footprints more anisotropic than the pages' borders allow (terrain_vt_params2.x, at most 7.5 for 8-texel
 	// borders: the hardware filter would reach into the next slot's page, thin dark seams) keep the blend per pixel,
 	// which filters them at the full anisotropy; at a coarser level they would blur across the short axis.
-	if (max(la, lb) > terrain_vt_params2.x * min(la, lb)) {
+	if (!p_any && max(la, lb) > terrain_vt_params2.x * min(la, lb)) {
 		r0 = r1 = r2 = vec4(0.0);
 		r3 = vec4(0.0, 0.0, 0.0, 4.0); // a: 4 too anisotropic for the borders
 		return false;
@@ -2422,7 +2424,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, vec3 p_wp, vec3 p_dx
 			found = true;
 			break;
 		}
-		if (!p_coarser) {
+		if (!p_coarser && !p_any) {
 			break;
 		}
 		lv++;
@@ -2454,7 +2456,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, vec3 p_wp, vec3 p_dx
 		float got = mix(d0.b, d0.r, bc);
 		float off = abs(got - dep);
 		off = (side < 0 ? min(off, 1.0 - off) : off) * 272.0;
-		if (off > 4.0) {
+		if (off > 4.0 && !p_any) {
 			r0 = r1 = r2 = vec4(0.0);
 			float baked = mix(textureGrad(terrain_vt_atlas1, uv, gx, gy).a, textureGrad(terrain_vt_atlas2, uv, gx, gy).g, bc);
 			r3 = vec4(got, dep, 0.0, baked > 0.999 ? 2.0 : 3.0); // 2 another face's depth, 3 not baked there (rg: the page's and the pixel's depth, for the debug view)
@@ -2473,7 +2475,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, vec3 p_wp, vec3 p_dx
 	r3 = vec4(a5, down, r1.a > 0.999 ? 0.0 : 3.0); // b: over 0.5 where the normal looks down; a: 3 not baked there
 	// Texels with no ground under them (the page's edge past the landscape, a side page's empty sky) are not baked:
 	// the blend per pixel.
-	return r1.a > 0.999;
+	return r1.a > 0.999 || p_any;
 }
 )";
 	c += R"(
@@ -2572,21 +2574,24 @@ void fragment() {
 	int tm_vt_side = -1;
 	float tm_vt_why = -1.0; // the debug view's: -1 not tried, 0 read, else tm_vt_sample's reason (r3.a)
 	bool tm_vt_relief = tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0;
-	if (!IN_BAKE_PASS && terrain_vt_params.w > 0.5 && tm_pn.y > terrain_vt_params2.y TM_VT_GATE) {
+	// TM_VT_ANY: hits with no blend per pixel to fall back on (path-traced bounces with bounce_pages_only, whose hit
+	// group compiles RAY_IS_PRIMARY false and folds the blend away; every hit in the pages-only diagnostic) take
+	// whatever page serves them, down to the coarsest.
+	if (!IN_BAKE_PASS && terrain_vt_params.w > 0.5 && (TM_VT_ANY || (tm_pn.y > terrain_vt_params2.y TM_VT_GATE))) {
 		// A face that looks more along x or z than up reads that side's pages (the dominant triplanar axis).
 		if (mod(terrain_vt_params2.w, 2.0) > 0.5 && tm_pn.y < max(abs(tm_pn.x), abs(tm_pn.z))) {
 			tm_vt_side = abs(tm_pn.x) >= abs(tm_pn.z) ? (tm_pn.x > 0.0 ? 0 : 1) : (tm_pn.z > 0.0 ? 2 : 3);
 		}
 		vec4 vt0, vt1, vt2, vt3;
 		uvec2 vt_key;
-		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, TM_VT_COARSER, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key);
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, TM_VT_COARSER, TM_VT_ANY, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key);
 		// The page this pixel wanted, for the GPU page feedback (params2.w + 2: on).
 		if (terrain_vt_params2.w > 1.5) {
 			PAGE_FEEDBACK = vt_key;
 		}
 		tm_vt_why = vt_ok ? 0.0 : vt3.a;
 		if (vt_ok) {
-			tm_vt = vt3.g < 0.004;
+			tm_vt = vt3.g < 0.004 || TM_VT_ANY;
 			TM_VT_SCREE_GATE
 			if (tm_vt) {
 				albedo = vt0.rgb * vt0.rgb;
@@ -2607,7 +2612,11 @@ void fragment() {
 			}
 		}
 	}
-	if (!tm_vt) {
+	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
+	// it folds away at compile time, and with it its registers. The pages-only diagnostic
+	// (rendering/terrain/virtual_texture/pt_pages_only_test) does the same for every path-traced hit, to measure what
+	// the blend's registers cost the hits that read pages: it loses detail, not for frames anyone looks at.
+	if (!tm_vt && !TM_VT_ANY) {
 	float tm_sb = 1.0 + 2.0 * smoothstep(0.05, 0.6, tm_fp0);
 	// The slope thresholds and the geology's rock edge are broken by noise (5 m and 1.3 m, the fine one faded out
 	// as the pixel grows): taken as they are, rock and soil met along smooth contours, a clean cut-out edge between
@@ -3916,7 +3925,18 @@ void fragment() {
 	}
 	c = c.replace("TM_VT_DEBUG", vt_debug > 0 ? "ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? (tm_vt_side >= 0 ? vec3(0.1, 0.5, 0.6) : vec3(0.1, 0.6, 0.1)) : (tm_pn.y <= terrain_vt_params2.y ? " + vt_steep + " : (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0 ? vec3(0.7, 0.1, 0.7) : vec3(0.7, 0.7, 0.1))), 0.85);" : "");
 	// Path-traced diffuse bounces read coarser pages rather than the blend per pixel (tm_vt_sample).
-	c = c.replace("TM_VT_COARSER", bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_coarser", true)) ? "(tm_lod_fp > 0.0)" : "false");
+	String vt_any;
+	{
+		// Bounces fall back to coarser pages (the pages-only diagnostic: every path-traced hit, through TM_VT_ANY).
+		const bool pages_only = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/pt_pages_only_test", false));
+		const bool bounce = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_coarser", true));
+		c = c.replace("TM_VT_COARSER", bounce ? "(tm_lod_fp > 0.0)" : "false");
+		// Bounces without the blend (bounce_pages_only): with the bounce hit groups, RAY_IS_PRIMARY is false at compile
+		// time there and the blend folds away; with one hit group it is a run-time test and only saves the work.
+		const bool bounce_only = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_pages_only", true));
+		const bool vt_on = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true));
+		vt_any = !vt_on || !vt_driven ? "false" : (pages_only ? "IN_RAY_TRACING" : (bounce_only ? "(!RAY_IS_PRIMARY)" : "false"));
+	}
 	// The material's feature switches compiled in (specialisation, not a uniform branch): a switch that is off takes
 	// its code out of the shader, and with it the registers it held in every pass (the path tracer's hit shader
 	// most). Setting rendering/terrain/compiled_features (shader build time, on); off, they stay uniforms.
@@ -3934,7 +3954,8 @@ void fragment() {
 		}
 	}
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
-	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
+	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && !TM_VT_ANY) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
+	c = c.replace("TM_VT_ANY", vt_any);
 	return c;
 }
 
@@ -4290,6 +4311,12 @@ MAT_SETTER(const Color &, tundra_cover_color, p_value)
 MAT_SETTER_CODE(bool, face_multiplanar)
 MAT_SETTER_CODE(const String &, detail_code)
 MAT_SETTER_CODE(bool, grass_tint_enabled)
+void TerrainMaterial3D::set_vt_driven(bool p_driven) {
+	if (vt_driven != p_driven) {
+		vt_driven = p_driven;
+		update_shader();
+	}
+}
 // RockField3D's ground detail cover (see the shader's tm_gc_cover): null maps turn it off.
 void TerrainMaterial3D::set_ground_cover(const Ref<Texture2D> &p_near, const Ref<Texture2D> &p_far, const Rect2 &p_near_rect, const Rect2 &p_far_rect, const Vector3 &p_reach, const Vector3 &p_band, const Vector3 &p_size, const PackedColorArray &p_colors) {
 	cover_near = p_near;
@@ -4505,6 +4532,8 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::INT, detail_octaves, get_detail_octaves, PROPERTY_HINT_RANGE, "0,8")
 	BIND_PROP(Variant::STRING, detail_code, get_detail_code, PROPERTY_HINT_MULTILINE_TEXT, "")
 	BIND_PROP(Variant::BOOL, grass_tint_enabled, is_grass_tint_enabled, PROPERTY_HINT_NONE, "")
+	ClassDB::bind_method(D_METHOD("set_vt_driven", "driven"), &TerrainMaterial3D::set_vt_driven);
+	ClassDB::bind_method(D_METHOD("is_vt_driven"), &TerrainMaterial3D::is_vt_driven);
 	BIND_PROP(Variant::BOOL, rock_detail_enabled, is_rock_detail_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, rock_detail_scale, get_rock_detail_scale, PROPERTY_HINT_RANGE, "0.1,10,0.01")
 	BIND_PROP(Variant::FLOAT, scree_blocks_distance, get_scree_blocks_distance, PROPERTY_HINT_RANGE, "0,500,0.1,or_greater,suffix:m")

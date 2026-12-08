@@ -1087,6 +1087,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
+		actions.renames["IN_RAY_TRACING"] = "false";
 		actions.renames["IN_DEPTH_ONLY_PASS"] = "SHADER_IN_DEPTH_ONLY_PASS";
 		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
 		actions.renames["BAKE_OUTPUT1"] = "bake_output1";

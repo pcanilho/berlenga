@@ -100,6 +100,9 @@ ShaderTypes::ShaderTypes() {
 	// True in render_material()'s bake pass (RenderingServer.scenario_bake_material), where the fragment's BAKE_OUTPUT0..3
 	// go to the attachments instead of its albedo, normal, ORM and emission (runtime virtual texture pages).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_BAKE_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in the path tracer's hit shaders, false in every raster pass: a compile-time constant, so a material can
+	// leave raster-only or ray-only code out of the other's shader.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RAY_TRACING"] = constt(ShaderLanguage::TYPE_BOOL);
 	// True in passes that keep only depth (shadow maps, a depth pre-pass without normals): a material can skip its colour work.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_DEPTH_ONLY_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	// False when the camera cut-out cannot reach this draw (a constant for the pipeline: its discard compiles out).

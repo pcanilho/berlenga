@@ -58,6 +58,12 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// TerrainMaterial3D's feature switches (geology, dune tone, granule ripples, bare soil, face multiplanar) compiled
 	// into its shader rather than read as uniforms. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/compiled_features", true);
+	// Diagnostic only (frames lose detail): the path tracer's ground hit shader without the blend per pixel, to measure
+	// what its registers cost. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/pt_pages_only_test", false);
+	// Path-traced bounces read pages only (coarser ones down to the coarsest), never the blend per pixel: in the bounce
+	// hit groups (RAY_IS_PRIMARY false at compile time) the blend folds away. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_pages_only", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 24);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
 	// BC3 / BC5 pages compressed on the GPU as they bake (6 bytes a texel instead of 16).
