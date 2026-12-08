@@ -951,9 +951,15 @@ private:
 		bool sources_valid = false;
 		bool any_breaking = false;
 		int source_row = 0;
-		int ground_sweep = 0; // full source sweeps since the ground was last read everywhere
+		// The ground read everywhere again in the first sweep after GROUND_REREAD_S of weather time: NWS "heavy snow"
+		// is 10 cm in 12 h, its fiercest bursts 5 to 8 cm/h (weather.gov snowfall rate threat), so 10 min moves the
+		// ground about a centimetre at worst, far below a breaker's lift (the transport's rise test). Ruts likewise.
+		static constexpr float GROUND_REREAD_S = 600.0f;
+		float ground_age = 0.0f; // weather s since the last full read began
+		bool ground_rereading = false; // this sweep reads the ground everywhere
 		Vector<float> breaking; // m, WorldWater.breaking_at over water; -1 on land
 		Vector<float> ground; // m; NaN where not read yet
+		Vector<uint8_t> ground_retry; // 1 where the ground had no answer yet (ground holds a stand-in): read again next sweep
 		Vector<float> rate; // mm/h of spray settling
 		Vector<float> salt_rate; // g/m2/h
 		Vector<float> film; // mm of spray water on surfaces

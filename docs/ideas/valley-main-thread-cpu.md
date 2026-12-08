@@ -31,5 +31,23 @@ Headless S1 (frames per second averaged over about two minutes): 433 ms -> 212 m
 (5-6) -> 33 ms (7). Each cut also cuts the physics ticks the next frame owes. On the 4090 the GPU (about 95 ms raster
 realtime at 1440p, tier 2) and the render thread now set the frame; the landscape CPU job measures the split.
 
-Next: the grass flood map's high-water queries (each reads the ground four times for the beach slope; several grass
-fields each build the same map), the spray sources' relief reads, the mists' per-cell wall fade.
+Round 3 (8 Dec, night). Headless S1 steady frame (median over about two minutes) 28.6 ms on the integration build
+(the round 1-2 averages above include warm-up frames):
+8. Grass flood map: one per viewport, shared by every GrassField3D in it (the flyweight pattern: intrinsic state held
+   once, Gamma et al., Design Patterns, 1994). Every field built the same map round the same camera from the same
+   water; now the first field to step in a process frame moves the shared map on and the rest show its texture.
+9. Sea spray ground: the full reread came every 8 sweeps of 16 ticks, about 2 s, and one cell with no ground forced
+   it on every sweep. Now the ground is read again in the first sweep after 10 min of weather time (NWS heavy snow is
+   10 cm in 12 h, its worst bursts 5-8 cm/h: about 1 cm in 10 min, far below a breaker's lift), and a cell with no
+   ground retries alone.
+Result 28.6 -> 18.9 ms. The flood map is the same map; the spray differs only where the ground changes within 10 min.
+
+Seen on the way: headless runs print "Parameter rd is null" at terrain_virtual_texture.cpp _render_frame every frame
+(terrain VT branch; no RenderingDevice headless): a guard, not a cost on the GPU.
+
+Render thread: lavapipe cannot render the valley or the meadow on the 15 GB cloud (OOM-killed at about 8.8 GB while
+LLVM compiles pipelines, even with 2 worker threads), so the 4090 landscape CPU job's REALTIME_CPU split (main
+thread, render thread CPU, frame setup, GPU) decides the next step there.
+
+Next on the main thread: PhysXWaterSurface3D::_update_breakers (17% at one drawn frame per tick), the spray's
+transport sweep, WeatherMap3D::_update_cells, the mists' wall fade, GrassField3D::_trample_step.
