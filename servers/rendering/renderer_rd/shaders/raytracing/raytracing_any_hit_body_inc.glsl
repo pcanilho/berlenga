@@ -22,7 +22,10 @@
 	// Thin glass lets shadow rays through; other rays hit it as an opaque surface.
 	bool shadow_transmission = rt_material_feature(RT_MATERIAL_FEATURE_TRANSMISSION);
 	bool shadow_back_lighting = rt_material_feature(RT_MATERIAL_FEATURE_BACK_LIGHTING);
-	bool transmissive_shadow = !transparent && !alpha_scissor && is_shadow_ray(payload.packed_bounces_flags) &&
+	// The sky's visibility ray (SKY_SHADOW_FLAG) passes nothing a bounce ray would stop at: no light through glass,
+	// back-lit leaves or blended surfaces, which the bounce finds the sky past as vertices of their own.
+	bool light_shadow = is_shadow_ray(payload.packed_bounces_flags) && (payload.packed_bounces_flags & SKY_SHADOW_FLAG) == 0u;
+	bool transmissive_shadow = !transparent && !alpha_scissor && light_shadow &&
 			(((entry_flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u && shadow_transmission) || ((entry_flags & RT_MAT_FLAG_BACKLIT) != 0u && shadow_back_lighting) ||
 					((entry_flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && (shadow_transmission || shadow_back_lighting)));
 	if (!transparent && !alpha_scissor && !transmissive_shadow) {
@@ -34,7 +37,7 @@
 	// shoreline): decided once its fragment has run (below), where it passes the light through its medium as an
 	// unscissored one does. Taken as an opaque scissored caster, the sun reached a bed under water only past the
 	// water's own TLAS mask (water casts no raster shadows), with none of the water's absorption on the way down.
-	bool scissored_medium_candidate = alpha_scissor && !transparent && is_shadow_ray(payload.packed_bounces_flags) &&
+	bool scissored_medium_candidate = alpha_scissor && !transparent && light_shadow &&
 			(mat.flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && shadow_transmission;
 
 	uint i0, i1, i2;
@@ -165,7 +168,7 @@
 	// (1 - alpha) of it, tinted, in the throughput payload, the expected value of a
 	// coverage coin flip without its noise. Clear glass casts an even, light shadow.
 	// Geometries are built without duplicate any-hit calls, so each surface counts once.
-	if (transparent && is_shadow_ray(payload.packed_bounces_flags)) {
+	if (transparent && light_shadow) {
 		float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
 		if (shadow_alpha < 0.999) {
 			PathState shadow_ps = path_unpack(payload);
