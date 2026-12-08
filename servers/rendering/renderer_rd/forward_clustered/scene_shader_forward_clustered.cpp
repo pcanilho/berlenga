@@ -1266,6 +1266,12 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["INSTANCE_STATE_VALID"] = "instance_state_valid()";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
+		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "SHADER_IN_DEPTH_ONLY_PASS";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
