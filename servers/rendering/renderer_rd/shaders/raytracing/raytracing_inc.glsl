@@ -11,6 +11,22 @@
 #define RT_HIT_GEOMETRY_IDX (gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT)
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
 
+#ifdef RT_CLUSTERS
+// Cluster BLASes (RTX Mega Geometry, render_raytracing_clusters.cpp): a cluster's ID is the index of its first
+// triangle in the geometry (copy r of a merge adds r times the surface's triangle count), so the triangle's index
+// is the primitive within its cluster plus that. Plain BLASes report gl_ClusterIDNoneNV (-1).
+#extension GL_NV_cluster_acceleration_structure : require
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT)
+#define RT_GL_PRIMITIVE_ID (gl_PrimitiveID + max(gl_ClusterIDNV, 0))
+#endif
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) (rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed) + max(rayQueryGetIntersectionClusterIdNV(m_rq, m_committed), 0))
+#else
+#define RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed) rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed)
+#endif
+#ifndef RT_GL_PRIMITIVE_ID
+#define RT_GL_PRIMITIVE_ID gl_PrimitiveID
+#endif
+
 #ifdef RT_LSS
 // Linear swept spheres (strand hair on devices that have them, render_raytracing.cpp): segment j of a strand
 // surface is the round tube around triangles 4j..4j+3 of its two crossed strips (four vertices a point, the
@@ -25,11 +41,11 @@ vec2 rt_lss_barycentrics(float p_u) {
 }
 // Ray query candidates and commits that are swept spheres, as their strip triangle.
 #define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT || rayQueryIsLSSHitNV(m_rq, false))
-#define RT_RQ_PRIMITIVE(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_triangle(rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed), rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed))
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_triangle(rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed), rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed))
 #define RT_RQ_BARYCENTRICS(m_rq, m_committed) (rayQueryIsLSSHitNV(m_rq, m_committed) ? rt_lss_barycentrics(rayQueryGetIntersectionLSSHitValueNV(m_rq, m_committed)) : rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed))
 #else
 #define RT_RQ_IS_TRIANGLE(m_rq) (rayQueryGetIntersectionTypeEXT(m_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
-#define RT_RQ_PRIMITIVE(m_rq, m_committed) rayQueryGetIntersectionPrimitiveIndexEXT(m_rq, m_committed)
+#define RT_RQ_PRIMITIVE(m_rq, m_committed) RT_RQ_TRIANGLE_PRIMITIVE(m_rq, m_committed)
 #define RT_RQ_BARYCENTRICS(m_rq, m_committed) rayQueryGetIntersectionBarycentricsEXT(m_rq, m_committed)
 #endif
 
@@ -492,6 +508,10 @@ const uint FLAG_REST = 256u;
 const uint FLAG_INSTANCE_XFORM = 512u;
 // A cage tet entry shared by a MultiMesh's records: the record comes from the cage record table (rt_cage_records).
 const uint FLAG_CAGE_RECORD = 1024u;
+// A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
+const uint FLAG_SHARED_ATTRIBUTES = 2048u;
+// With FLAG_REST and FLAG_INSTANCE_XFORM: the rest block is the source mesh's V vertices in the copy's own space.
+const uint FLAG_REST_SOURCE = 4096u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

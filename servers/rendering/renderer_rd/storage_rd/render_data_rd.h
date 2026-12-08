@@ -103,6 +103,7 @@ public:
 
 	/* RT-extra: AABB-culled instances/lights outside frustum for TLAS and light gathering. */
 	const PagedArray<RenderGeometryInstance *> *rt_instances = nullptr;
+	const PagedArray<RenderGeometryInstance *> *rt_prewarm_instances = nullptr; // RTCullData::prewarm.
 	const PagedArray<RID> *rt_lights = nullptr;
 	const PagedArray<RID> *rt_decals = nullptr;
 };
