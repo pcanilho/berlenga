@@ -256,7 +256,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	p_render_data->cluster_size = current_cluster_builder->get_cluster_size();
 	p_render_data->cluster_max_elements = current_cluster_builder->get_max_cluster_elements();
 
-	_update_vrs(rb);
+	_update_vrs(rb, true); // Berlenga: adaptive VRS keeps path traced frames' raster overlays at full rate.
 
 	RENDER_TIMESTAMP("Setup 3D Scene");
 

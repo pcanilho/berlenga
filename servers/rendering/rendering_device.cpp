@@ -4520,6 +4520,7 @@ void RenderingDevice::_vrs_detect_method() {
 		case VRS_METHOD_FRAGMENT_SHADING_RATE:
 			vrs_format = DATA_FORMAT_R8_UINT;
 			vrs_texel_size = Vector2i(16, 16).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
+			vrs_max_fragment_size = fsr_capabilities.max_fragment_size.max(Size2i(1, 1));
 			break;
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
 			vrs_format = DATA_FORMAT_R8G8_UNORM;

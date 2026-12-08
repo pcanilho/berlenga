@@ -3969,8 +3969,14 @@
 		<member name="rendering/viewport/transparent_background" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], enables [member Viewport.transparent_bg] on the root viewport. This allows per-pixel transparency to be effective after also enabling [member display/window/size/transparent] and [member display/window/per_pixel_transparency/allowed].
 		</member>
-		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="0">
-			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values.
+		<member name="rendering/vrs/adaptive_environment_luminance" type="float" setter="" getter="" default="0.05">
+			With [b]Adaptive[/b] VRS, the ambient light added to a tile's mean luminance in the just-noticeable-difference threshold (Weber's law), so dark areas are not judged too sensitive. Read every frame.
+		</member>
+		<member name="rendering/vrs/adaptive_sensitivity" type="float" setter="" getter="" default="0.1">
+			With [b]Adaptive[/b] VRS, the contrast threshold [code]t[/code] of the just-noticeable difference: a tile shades at half rate along an axis when the estimated error of doing so is below [code]t * (mean luminance + environment luminance)[/code], and at quarter rate when 2.13 times that error is. Lower keeps more of the frame at full rate. [code]0[/code] shades everything at full rate (an off switch that is read every frame).
+		</member>
+		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="3">
+			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values. [b]Adaptive[/b] (the default) shades flat, low-contrast areas at a coarser rate; [b]Disabled[/b] attaches no shading rate image at all.
 		</member>
 		<member name="rendering/vrs/texture" type="String" setter="" getter="" default="&quot;&quot;">
 			If [member rendering/vrs/mode] is set to [b]Texture[/b], this is the path to default texture loaded as the VRS image.

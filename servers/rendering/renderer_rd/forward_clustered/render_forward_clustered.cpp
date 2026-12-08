@@ -2758,6 +2758,16 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
 	}
 
+	if (vrs && depth_pre_pass && !is_reflection_probe && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && rb->get_view_count() == 1 && rb->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE) {
+		// Berlenga: adaptive VRS, last frame's analysis reprojected with this frame's prepass depth and the camera
+		// motion (Yang et al. 2019, section 4; the motion vector debug view's reprojection), before the colour pass.
+		Projection correction;
+		correction.set_depth_correction(true, true, false);
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		Projection reprojection = (correction * sd->prev_cam_projection) * sd->prev_cam_transform.affine_inverse() * sd->cam_transform * (correction * sd->cam_projection).inverse();
+		vrs->adaptive_rate(rb, rb->get_depth_texture(), reprojection);
+	}
+
 	RENDER_TIMESTAMP("Render Opaque Pass");
 
 	RD::get_singleton()->draw_command_begin_label("Render Opaque Pass");
