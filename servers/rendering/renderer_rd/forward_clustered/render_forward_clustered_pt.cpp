@@ -706,7 +706,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			if (bindless_set.is_valid()) {
 				RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, bindless_set, 1);
 			}
-			const uint32_t band[4] = { 0u, RC_RESOLVE_SIDE, 0u, RT_LAUNCH_RC_RESOLVE };
+			const uint32_t band[8] = { 0u, RC_RESOLVE_SIDE, 0u, RT_LAUNCH_RC_RESOLVE, 0u, 0u, 0u, 0u };
 			RD::get_singleton()->raytracing_list_set_push_constant(resolve_list, band, sizeof(band));
 			RD::get_singleton()->raytracing_list_trace_rays(resolve_list, 0, hit_sbt, RC_RESOLVE_SIDE, RC_RESOLVE_SIDE, 1);
 			RD::get_singleton()->raytracing_list_end();
