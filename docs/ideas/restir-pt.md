@@ -514,6 +514,23 @@ Lavapipe, night street panning, 960x540 output at internal scale 0.5, 16 frames,
 30.90 / 41.00 (cap 4: 30.73 / 41.62; full cap: 30.21 / 40.40); 0.08 m a frame, 30.25 / 36.68 and 30.28 / 36.77. Two
 runs of the same reuse line agree within 0.01 dB. 32 spp means equal with and without (70.21), so no bias.
 
+## Spatial pass: each reservoir keeps its own target
+
+On the 4090 the spatial pass costs the most of the three reuse passes (about 5 ms at 1080p, tier 3) though it traces
+no ray: per pixel about 11 BSDF or light evaluations (with three partners: the canonical sample here, each partner's
+sample here and at its own surface, the canonical sample at each partner's surface, and the canonical sample again
+for its shading). Two of those repeat known values: each partner's target at its own surface was computed by the pass
+that chose its sample, and the canonical sample's here twice. RTXDI's ReSTIR PT keeps a reservoir's targetFunction for
+this (RTXDI-Library PT/SpatialResampling.hlsli); its DI pairwise code notes that naive reuse of the stored target was
+buggy there (DI/PairwiseStreaming.hlsli), so ours keeps exactly what rt_ir_target_own() would give: a light sample's
+target with its transmittance, a bounce's without (the combine's chosen target divided by the transmittance), in the
+reservoir word only hybrid samples used (-1 where unknown: the trace's, which the temporal pass evaluates). The
+canonical sample's colour here is evaluated once, for its target and its shading.
+
+Lavapipe per-pass timestamps (480x270, 1 spp, reuse on, average over frames): spatial pass metal room 39.8 -> 34.5 ms,
+canopy 38.8 -> 36.6, night street 55.0 -> 35.6 (that run's old number includes a cold start); images within 0.02 dB;
+64 spp means unchanged (night 83.17, metal room with Enhanced 10.99). Reuse off byte-identical.
+
 ## Neighbour selection by compatibility
 
 Junkins, Kettunen, Lin, Ramamoorthi and Wyman (HPG 2026, best paper) pick ReSTIR's spatial neighbours from a pool of K

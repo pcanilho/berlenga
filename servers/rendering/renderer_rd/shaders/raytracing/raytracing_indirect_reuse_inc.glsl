@@ -24,7 +24,8 @@
 //   Reservoir: x1 (relative to the anchor), x1's normal, direction to x2, distance to x2
 //   (0: sky), x2's normal, radiance (RGB9E5, rt_ir_pack_rgb()), W, M with the flags and stagnancy (one word), for a
 //   hybrid sample (step 3b-2: dir and dist then reach x3, x2's normal is x3's and the radiance comes from x3) its
-//   contribution at its surface (RGB9E5), the random number state of x1's lobe pick (step 3) and the path's seed.
+//   contribution at its surface (RGB9E5), otherwise its target at its own surface (float, -1: not known), the random
+//   number state of x1's lobe pick (step 3) and the path's seed.
 //   Record (closest hit -> raygen), 30 uints: 0-1 the diffuse lobe's weight before its cosine and Burley factor (half
 //   rgb) and roughness, 2 shading normal, 3 geometric normal, 4-5 where the surface was last frame (half offset) and
 //   its dielectric F0; 6 the roughness of the current sample's x2 (enhanced only, written by the first bounce's hit);
@@ -391,6 +392,9 @@ struct IRReservoir {
 	bool hybrid;
 	vec3 F; // its contribution at its surface (x1's BSDF over its density included)
 	uint seed; // the path's seed (per-segment streams, rt_ir_path_stream())
+	// Its target at its own surface as rt_ir_target_own() gives it, kept from the pass that chose it so the next pass
+	// need not evaluate it again (as RTXDI's ReSTIR PT keeps its reservoirs' targetFunction); < 0: not known.
+	float t;
 };
 
 // Whether the sample carries light (a hybrid sample may carry x2's own with none from x3).
@@ -521,7 +525,9 @@ IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	r.hybrid = (f & RT_IR_HYBRID_BIT) != 0u;
 	uint st = f >> RT_IR_STAGNANCY_SHIFT;
 	r.stagnancy = st == RT_IR_STAGNANCY_NONE ? -1.0 : float(st) / float(RT_IR_STAGNANCY_NONE - 1u);
-	r.F = rt_ir_unpack_rgb(rt_ir.data[b + 10u]);
+	// Word 10: a hybrid sample's contribution (its own target is that's luminance), else the own target.
+	r.F = r.hybrid ? rt_ir_unpack_rgb(rt_ir.data[b + 10u]) : vec3(0.0);
+	r.t = r.hybrid ? luminance(r.F) : uintBitsToFloat(rt_ir.data[b + 10u]);
 	r.lobe_rng = rt_ir.data[b + 11u];
 	r.seed = rt_ir.data[b + 12u];
 	return r;
@@ -542,7 +548,7 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 	uint st = r.stagnancy < 0.0 ? RT_IR_STAGNANCY_NONE : uint(round(clamp(r.stagnancy, 0.0, 1.0) * float(RT_IR_STAGNANCY_NONE - 1u)));
 	rt_ir.data[b + 9u] = min(r.M, 255u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT) | (r.rough ? RT_IR_ROUGH_BIT : 0u) |
 			(r.hybrid ? RT_IR_HYBRID_BIT : 0u) | (st << RT_IR_STAGNANCY_SHIFT);
-	rt_ir.data[b + 10u] = r.hybrid && has ? rt_ir_pack_rgb(r.F) : 0u;
+	rt_ir.data[b + 10u] = r.hybrid ? (has ? rt_ir_pack_rgb(r.F) : 0u) : floatBitsToUint(has && r.t >= 0.0 ? r.t : -1.0);
 	rt_ir.data[b + 11u] = r.lobe_rng;
 	rt_ir.data[b + 12u] = r.seed;
 }
@@ -749,6 +755,7 @@ IRFresh rt_ir_fresh_init() {
 	f.r.hybrid = false;
 	f.r.F = vec3(0.0);
 	f.r.seed = 0u;
+	f.r.t = -1.0;
 	f.w_sum = 0.0;
 	f.t = 0.0;
 	f.k = 0u;
@@ -782,6 +789,7 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.hybrid = false;
 	c.F = vec3(0.0);
 	c.seed = 0u;
+	c.t = -1.0;
 	// The path's density for the direction (all the surface's lobes, surface_continuation_pdf(), recorded by the
 	// hit), in area measure at x2 when it reached a surface.
 	float pdf = uintBitsToFloat(rt_ir.data[b + 14u]);
@@ -854,6 +862,7 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 	c.hybrid = false;
 	c.F = vec3(0.0);
 	c.seed = 0u;
+	c.t = -1.0;
 	vec3 d;
 	float dd;
 	float t = rt_ir_target_own(c, x1, surf, d, dd);
@@ -993,7 +1002,11 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 	vec3 c_dir;
 	float c_dist;
 	vec3 N = surf[0].N;
-	float t_cc = c.W > 0.0 && rt_ir_lit(c) ? rt_ir_target_own(c, x1, surf[0], c_dir, c_dist) : 0.0;
+	// The canonical sample's colour here, for its target and its shading (once); its target is kept from the pass
+	// before where known (the same surface, the same sample).
+	bool c_live = c.W > 0.0 && rt_ir_lit(c);
+	vec3 c_rgb = c_live ? rt_ir_target_rgb(c, x1, surf[0], c_dir, c_dist) : vec3(0.0);
+	float t_cc = !c_live ? 0.0 : (c.t >= 0.0 ? c.t : (c.dist < 0.0 ? luminance(c_rgb) * luminance(c.L) : luminance(c_rgb)));
 	// Step 4, vector weights (ReSTIR PT Enhanced, section 6.3): the shading sums every candidate's value here times
 	// its weight, sum m_i F(Y_i) W_i, the estimate with the choice of candidate marginalized out, so the colour of
 	// every candidate is kept rather than the luminance-chosen one's.
@@ -1052,7 +1065,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		}
 		vec3 d;
 		float dd;
-		float t_ii = rt_ir_target_own(r, r.x1, surf[i], d, dd);
+		float t_ii = r.t >= 0.0 ? r.t : rt_ir_target_own(r, r.x1, surf[i], d, dd);
 		float den = Mi * t_ii + Mc * t_ci;
 		float m = den > 0.0 ? Mi * t_ii / den / float(k) : 0.0;
 		float w = m * t_ci * r.W;
@@ -1069,10 +1082,8 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 	if (t_cc > 0.0) {
 		float w = canonical_mis * t_cc * c.W;
 		w_sum += w;
-		vec3 d;
-		float dd;
 		vec3 c_vis = c.dist < 0.0 ? c.L : (c.hybrid ? c.F / t_cc : vec3(1.0));
-		shade_sum += canonical_mis * c.W * rt_ir_shifted_rgb(c, rt_ir_target_rgb(c, x1, surf[0], d, dd), c_vis);
+		shade_sum += canonical_mis * c.W * rt_ir_shifted_rgb(c, c_rgb, c_vis);
 		if (w > 0.0 && rand(rng) * w_sum < w) {
 			chosen = 0u;
 			chosen_target = t_cc;
@@ -1101,6 +1112,9 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		out_r.dir = chosen_dir;
 		out_r.dist = s.dist > 0.0 ? chosen_dist : min(s.dist, 0.0);
 		out_r.W = w_sum / chosen_target;
+		// Its own target here (rt_ir_target_own()): a light sample's carries its transmittance, as chosen_target does;
+		// a bounce's does not.
+		out_r.t = s.dist < 0.0 ? chosen_target : chosen_target / max(luminance(chosen_vis), 1e-30);
 		r_vis = chosen_vis;
 		if (s.dist < 0.0) {
 			// A light sample keeps its transmittance from here.
@@ -1136,6 +1150,7 @@ IRReservoir rt_ir_empty(vec3 x1, vec3 N) {
 	r.hybrid = false;
 	r.F = vec3(0.0);
 	r.seed = 0u;
+	r.t = -1.0;
 	return r;
 }
 
@@ -1161,6 +1176,7 @@ void rt_ir_write_initial(vec3 x1, vec3 V, float p_eye_dist, IRFresh p_fresh, flo
 	fresh.n1 = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
 	fresh.M = 1u; // however many candidates built it (RTXDI)
 	fresh.W = p_fresh.w_sum > 0.0 ? p_fresh.w_sum / (float(p_fresh.k) * p_fresh.t) : 0.0;
+	fresh.t = -1.0; // the candidates' x1 may differ from the pixel's (several samples); the temporal pass evaluates it
 	rt_ir_store(rt_ir_state() & 1u, pixel, fresh);
 }
 
