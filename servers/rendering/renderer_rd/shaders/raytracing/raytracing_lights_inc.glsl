@@ -761,7 +761,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
-			p_shadow_mask, 0, 0, 0,
+			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	shadow_ps = path_unpack(payload);
@@ -787,7 +787,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 
 	traceRayEXT(tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
-			p_shadow_mask, 0, 0, 0,
+			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	// Unpack the colored visibility written by the miss shader.

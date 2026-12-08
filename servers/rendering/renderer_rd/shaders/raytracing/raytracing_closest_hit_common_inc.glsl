@@ -9,6 +9,12 @@
 //   SAMPLER_* (12 material samplers), rt_params, rt_depth_image, rt_prefiltered_dfg() (rt_dfg),
 //   DLSS-RR images (ifdef DLSS_RR_ENABLED)
 
+// Bounces the path made before this hit. In a bounce hit group (RT_BOUNCE_HIT_GROUP) a closest hit is always past
+// the camera's (see rt_ray_is_primary()), so it is at least 1 there and every first-hit branch compiles out.
+uint rt_hit_bounces(uint packed) {
+	return RT_BOUNCE_HIT_GROUP ? max(get_total_bounces(packed), 1u) : get_total_bounces(packed);
+}
+
 // ============================================================================
 // HIT DATA
 // ============================================================================
@@ -276,7 +282,7 @@ void rt_store_ndc_depth(vec3 hit_pos) {
 // Write NDC depth for primary ray hits (bounce 0, sample 0 only).
 // Peel rays defer to the dominant-layer logic in shade_and_bounce.
 void write_primary_hit_depth(vec3 hit_pos) {
-	if (get_total_bounces(payload.packed_bounces_flags) == 0u && is_sample_zero(payload.packed_bounces_flags) &&
+	if (rt_hit_bounces(payload.packed_bounces_flags) == 0u && is_sample_zero(payload.packed_bounces_flags) &&
 			(payload.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
 		rt_store_ndc_depth(hit_pos);
 	}
@@ -368,7 +374,7 @@ void rt_store_velocity(vec3 hit_pos) {
 // Write motion vectors for primary ray hits (bounce 0, sample 0 only).
 // Peel rays defer to the dominant-layer logic in shade_and_bounce.
 void write_primary_hit_velocity(vec3 hit_pos) {
-	if (get_total_bounces(payload.packed_bounces_flags) != 0u || !is_sample_zero(payload.packed_bounces_flags) ||
+	if (rt_hit_bounces(payload.packed_bounces_flags) != 0u || !is_sample_zero(payload.packed_bounces_flags) ||
 			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u) {
 		return;
 	}
@@ -639,7 +645,7 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 	if (material_debug_is_material_mode(vis_mode)) {
 		ps.radiance = material_debug_color(vis_mode, dbg);
 	} else if (vis_mode == 1) {
-		if (get_total_bounces(ps.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(ps.packed_bounces_flags) == 0u) {
 			ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
 			ps.hit_t = gl_HitTEXT;
 			ps.offset_normal = dbg.geometry_normal;
@@ -650,7 +656,7 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 			ps.radiance = dbg.geometry_normal * 0.5 + 0.5;
 		}
 	} else if (vis_mode == 13) {
-		if (get_total_bounces(ps.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(ps.packed_bounces_flags) == 0u) {
 			if (dbg.roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD) {
 				ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
 				ps.radiance = vec3(0.1, 0.1, 0.4);
@@ -1365,7 +1371,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 	if (surface_is_unshaded(h.geometry_idx)) {
 		return false;
 	}
-	uint total_bounces = get_total_bounces(ps.packed_bounces_flags);
+	uint total_bounces = rt_hit_bounces(ps.packed_bounces_flags);
 	uint diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
 	if (total_bounces >= RT_GET_MAX_BOUNCES() || diffuse_bounces >= MAX_DIFFUSE_BOUNCES) {
 		return false;
@@ -1436,7 +1442,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 			// same way, at any roughness): out through a pane's back face, or in and out of ice, the light keeps
 			// its bounces for what lies beyond. Raygen caps the extra segments (RT_PARAM_TRANSMISSION_BOUNCES).
 			// The first crossing counts, so "no bounces yet" still means the camera's own hit.
-			bool free_crossing = get_total_bounces(ps.packed_bounces_flags) > 0u && get_rt_param(RT_PARAM_TRANSMISSION_BOUNCES) > 0.0 &&
+			bool free_crossing = rt_hit_bounces(ps.packed_bounces_flags) > 0u && get_rt_param(RT_PARAM_TRANSMISSION_BOUNCES) > 0.0 &&
 					(ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) == 0u;
 			ps.packed_bounces_flags = (free_crossing ? ps.packed_bounces_flags : inc_total_bounce(ps.packed_bounces_flags)) & ~LAST_BOUNCE_DIFFUSE_FLAG;
 			if (material.roughness > SINGULAR_ROUGHNESS_MAX) {
@@ -1709,7 +1715,7 @@ bool rt_rc_pre_shiny = false;
 // bounce limits would end it, so the cell's light stands for the bounces cut there. Otherwise vertices the limit cuts
 // short would teach their cells less light than a full path brings (the cache came out darker than without it).
 bool rt_rc_training_ends(uint p_flags) {
-	uint b = get_total_bounces(p_flags);
+	uint b = rt_hit_bounces(p_flags);
 	return b > rt_rc_train_depth(RT_LAUNCH_ID.xy) || b >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES;
 }
 
@@ -1722,7 +1728,7 @@ bool rt_rc_end_before_material(HitData h) {
 	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u) {
 		return false; // under fog, a fog-disabled surface neither reads nor trains (as in shade_and_bounce())
 	}
-	uint bounces = get_total_bounces(flags);
+	uint bounces = rt_hit_bounces(flags);
 	bool every = rt_rc_every_bounce();
 	// Every bounce: the path's footprint here, the ray cone or, after a diffuse scatter, the segment (as
 	// rt_path_footprint(); the material has not set the cone yet), must cover half a cell, as SHaRC's voxel test.
@@ -1780,7 +1786,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 
 	// Subsurface scattering's light comes through the walk after a bounce, so where the path ends
 	// here (bounce limits, unshaded) or the ray is a transparency peel, the surface is plain diffuse.
-	bool path_ends = get_total_bounces(ps.packed_bounces_flags) >= RT_GET_MAX_BOUNCES() ||
+	bool path_ends = rt_hit_bounces(ps.packed_bounces_flags) >= RT_GET_MAX_BOUNCES() ||
 			get_diffuse_bounces(ps.packed_bounces_flags) >= MAX_DIFFUSE_BOUNCES;
 	if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || surface_is_unshaded(h.geometry_idx) || path_ends) {
 		m.subsurface = 0.0;
@@ -1872,7 +1878,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		depth_barrier = (mat_flags & RT_MAT_FLAG_DEPTH_DRAW_ALWAYS) != 0u;
 		material_alpha = clamp(m.alpha, 0.0, 1.0);
 		vec3 fogged_throughput = ps.throughput;
-		apply_segment_fog(gl_HitTEXT, mat_flags, get_total_bounces(ps.packed_bounces_flags) == 0u, branch_fog, fogged_throughput);
+		apply_segment_fog(gl_HitTEXT, mat_flags, rt_hit_bounces(ps.packed_bounces_flags) == 0u, branch_fog, fogged_throughput);
 		if (bclass == RT_BLEND_CLASS_MUL) {
 			// Mul contributes no light; its color folds into the scalar T.
 			peel_alpha = clamp(1.0 - luminance(m.albedo), 0.0, 1.0);
@@ -1886,7 +1892,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			shade_indirect = get_diffuse_bounces(ps.packed_bounces_flags) > 0u;
 		}
 	} else {
-		total_bounces = get_total_bounces(ps.packed_bounces_flags);
+		total_bounces = rt_hit_bounces(ps.packed_bounces_flags);
 		diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
 
 		// Indirect light reuse: the first bounce of a pixel whose first hit took the diffuse lobe
@@ -1995,7 +2001,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// Premult reflects at full strength at any alpha, so it always
 			// composites into the RR guides.
 			float dominant_alpha = get_rt_param(RT_PARAM_TRANSPARENCY_DOMINANT_LAYER_ALPHA);
-			bool primary_first_layer = get_total_bounces(ps.packed_bounces_flags) == 0u && is_sample_zero(ps.packed_bounces_flags) &&
+			bool primary_first_layer = rt_hit_bounces(ps.packed_bounces_flags) == 0u && is_sample_zero(ps.packed_bounces_flags) &&
 					(ps.packed_bounces_flags & PEEL_FIRST_LAYER_FLAG) != 0u;
 			bool dominant = depth_barrier || (dominant_alpha > 0.0 && peel_alpha >= dominant_alpha);
 			if (primary_first_layer && dominant) {
