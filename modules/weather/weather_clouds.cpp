@@ -1600,6 +1600,13 @@ uniform float cloud_turret_strength = 0.9;
 // The cumulus cells' size (m): each holds at most one cloud (State::cell_size).
 uniform float cloud_cell_size = 1200.0;
 uniform bool cloud_cell_prune = true; // wc_cells' neighbour test (an A/B switch for profiling; exact either way)
+// The cells' reach (WeatherMap3D bakes it each frame): per texel of the cell lattice (q, cell units, 8 texels a cell),
+// bit (j + 1) * 3 + (i + 1) set where neighbour (i, j) of the texel's cell can hold a cloud reaching into the texel,
+// now or a few frames on (the largest outline the cell's draw can have). wc_cells walks only those: the same clouds,
+// without the hashes and tests of the neighbours that cannot reach. info: the window's corner (cells), its width
+// (cells), on. Outside the window, or where the texel's corner (g, b) is not the window's, every neighbour is walked.
+uniform sampler2D cloud_cell_mask : filter_nearest, repeat_disable;
+uniform vec4 cloud_cell_mask_info = vec4(0.0);
 // Stratocumulus cells (State::sc_*): the wind's direction, the roll stretch along it, the cell size (m).
 uniform vec4 cloud_sc = vec4(1.0, 0.0, 1.0, 1800.0);
 // The high layer (State::high_*).
@@ -2364,6 +2371,35 @@ float wc_type_at(vec2 xz, float p_reach) {
 	return lake > 0.0 ? max(t, 0.75 * lake) : t;
 }
 
+// A cell's current cloud (cells_at() on the CPU): its age in its cycle and the cell its draw is hashed from.
+void wc_cell_draw(int cx, int cz, float p_evolve, out float r_age, out int r_sx, out int r_sz) {
+	r_age = 0.5;
+	r_sx = cx;
+	r_sz = cz;
+	if (p_evolve >= 0.0) {
+		float ph = p_evolve * mix(0.8, 1.25, wc_hash2(cx + 911, cz - 37)) + wc_hash2(cx - 511, cz + 263);
+		float kc = floor(ph);
+		r_age = ph - kc;
+		r_sx = cx + 7349 * int(kc);
+		r_sz = cz - 3203 * int(kc);
+	}
+}
+
+int wc_cell_mask(vec2 q) {
+	if (cloud_cell_mask_info.w < 0.5) {
+		return 511;
+	}
+	vec2 m = (q - cloud_cell_mask_info.xy) / cloud_cell_mask_info.z;
+	if (any(lessThan(m, vec2(0.0))) || any(greaterThanEqual(m, vec2(1.0)))) {
+		return 511;
+	}
+	vec4 t = texelFetch(cloud_cell_mask, ivec2(m * vec2(textureSize(cloud_cell_mask, 0))), 0);
+	if (abs(t.g - mod(cloud_cell_mask_info.x, 512.0) - 1.0) > 0.25 || abs(t.b - mod(cloud_cell_mask_info.y, 512.0) - 1.0) > 0.25) {
+		return 511;
+	}
+	return int(t.r + 0.5);
+}
+
 float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4 r_local, out float r_decay) {
 	r_hh = 0.0;
 	r_decay = 0.0;
@@ -2375,8 +2411,15 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	float grow = mix(1.0, 1.3, smoothstep(0.3, 0.7, ct.x));
 	bool varied = cloud_storm_count > 0 || cloud_lake.x > 0.0;
 	float best = 0.0;
+	int reach = wc_cell_mask(q);
+	if (reach == 0) {
+		return 0.0;
+	}
 	for (int j = -1; j <= 1; j++) {
 		for (int i = -1; i <= 1; i++) {
+			if ((reach & (1 << ((j + 1) * 3 + i + 1))) == 0) {
+				continue;
+			}
 			// A cell's cloud has its middle 0.15-0.85 into the cell and reaches at most 0.95 cells: a neighbour whose
 			// middles all lie further than that from the sample cannot hold it, so it is passed before any hash.
 			vec2 fq = q - vec2(g) - vec2(float(i), float(j));
@@ -2388,16 +2431,10 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 			int cz = g.y + j;
 			// Each cloud's life (cells_at() on the CPU): its own clock, a cycle each cloud lifetime give or take a
 			// fifth, offset per cell; each cycle draws a new cloud (position, size, presence) from the cell.
-			float age = 0.5;
-			int sx = cx;
-			int sz = cz;
-			if (cloud_evolve >= 0.0) {
-				float ph = cloud_evolve * mix(0.8, 1.25, wc_hash2(cx + 911, cz - 37)) + wc_hash2(cx - 511, cz + 263);
-				float kc = floor(ph);
-				age = ph - kc;
-				sx = cx + 7349 * int(kc);
-				sz = cz - 3203 * int(kc);
-			}
+			float age;
+			int sx;
+			int sz;
+			wc_cell_draw(cx, cz, cloud_evolve, age, sx, sz);
 			// Present where the cover (read here, not at the cloud's centre) beats the cell's own draw, fading over a
 			// margin: the cloud shrinks toward thinner cover instead of being cut off by a wall where it crosses it.
 			// Sparse skies read the cover at the cell's middle (cells_at() on the CPU): no blocky outlines.
