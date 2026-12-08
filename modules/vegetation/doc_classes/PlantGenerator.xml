@@ -497,6 +497,9 @@
 		<member name="lods" type="bool" setter="set_lods" getter="get_lods" default="true">
 			If [code]true[/code], distance LODs are generated (meshoptimizer), so plants far from the camera draw a fraction of their triangles.
 		</member>
+		<member name="ray_proxies" type="bool" setter="set_ray_proxies" getter="get_ray_proxies" default="true">
+			If [code]true[/code], a plant with leaf cards gets a static stand-in for the path tracer's wide secondary rays (the mesh's [code]ray_proxy_mesh[/code], where the engine has it): a quarter of its leaves, grown to keep their covered area, and its stems at their coarsest LOD within a leaf's length. Camera rays always see the plant itself.
+		</member>
 		<member name="petal_color" type="Color" setter="set_petal_color" getter="get_petal_color" default="Color(1, 0.78, 0.05, 1)">
 			Colour of the petals and florets.
 		</member>
