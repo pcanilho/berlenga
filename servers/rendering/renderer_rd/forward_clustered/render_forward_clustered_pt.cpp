@@ -673,6 +673,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// for the same reason. A thread per slot stripe; each part returns at once when its feature is off.
 		{
 			static constexpr uint32_t RC_RESOLVE_SIDE = 256;
+			// Its own entry in the GPU profile (--gpu-profile): the time up to "PT Trace Begin".
+			RD::get_singleton()->capture_timestamp("PT Cache Resolve");
 			RD::RaytracingListID resolve_list = RD::get_singleton()->raytracing_list_begin();
 			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(resolve_list, rt_pipeline);
 			RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, rt_uniform_set, 0);
