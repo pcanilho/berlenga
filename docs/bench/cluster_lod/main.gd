@@ -11,6 +11,8 @@
 #   --raster          raster instead of path traced
 #   --frames=N        frames before the still (default 240); the last half are timed
 #   --out=PATH        still path (default user://cluster_lod.png)
+# With BERLENGA_CLUSTER_LOD_STATS=1 the engine prints CLUSTER_LOD lines: triangles the cuts trace against full detail
+# (needs cluster acceleration structures; none on lavapipe).
 # Prints CLUSTER_LOD_BENCH frames=.. cpu_ms=.. gpu_ms=.. prims=.. at the end.
 extends Node3D
 
