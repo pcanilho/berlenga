@@ -350,5 +350,10 @@ casters `--custom` 55.2-57.3 dB (57.0), forest `--custom` 43.8 dB (44.6), means 
 
 ## Next steps (not built)
 
+0. A scene flag for "no procedural or swept-sphere caster" (RT_FLAG_SCENE_NO_*, scene feature elision) would drop the
+   traced fallback shadow ray from every closest hit. Measured on the forest base hit: 155 k -> 148 k instructions,
+   stack unchanged (the callable site sets it, at 816 B with `shadow_call_compact`; without the callable and the
+   fallback the hit needs 304 B, its private arrays). Needs a new specialization flag bit from the coordinator.
+
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
    recursion depth 1 and an explicit stack size where no procedural or swept-sphere caster is in the scene.
