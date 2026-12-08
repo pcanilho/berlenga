@@ -899,8 +899,44 @@ void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_rend
 	ERR_FAIL_NULL(p_render_buffers);
 	// Made on first use; it goes with the render buffers (a resize or the viewport's end).
 	if (p_used && !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT)) {
-		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1);
+		RD::TextureView view;
+		view.swizzle_r = RD::TEXTURE_SWIZZLE_A;
+		p_render_buffers->create_texture_view(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RB_TEX_RT_SKY_MASK_SOURCE, view);
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK, RD::DATA_FORMAT_D16_UNORM, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1);
 	}
+}
+
+bool RenderRaytracing::sky_after_trace_mask_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_MASK");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace_mask");
+}
+
+RID RenderRaytracing::rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	return p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) ? p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) : RID();
+}
+
+RID RenderRaytracing::rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
+}
+
+RID RenderRaytracing::rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!rt_has_sky_texture(p_render_buffers) || !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, rt_get_sky_texture(p_render_buffers), p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
 }
 
 void RenderRaytracing::sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers) {

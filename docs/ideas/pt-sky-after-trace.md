@@ -63,6 +63,24 @@ off vs on 28.10 dB, off vs off2 28.22 dB (the noise floor: 1 spp, no denoiser); 
 it. Sync validation (`--gpu-validation`, VK_KHRONOS_VALIDATION_VALIDATE_SYNC): no hazards over off/on/off.
 Lavapipe can't time the overlap; the 4090 job is pc-jobs/next-batch-sky-after-trace.md.
 
+## Sky mask (sky_after_trace_mask)
+
+The after-trace sky draw ran the sky shader at full resolution on every pixel, while the raster sky draws at the far
+plane with a depth test, so geometry rejects it before shading (Godot's sky pipelines: depth test
+GREATER_OR_EQUAL at depth 0, reverse Z). The path tracer has no raster depth that says where the sky shows: through
+glass, foliage cut-outs and media the first hit is not the last word. The trace knows exactly: the weight image's
+alpha is now 0 where camera rays reached the sky and 1 elsewhere. A view of the weight with alpha swizzled into
+red feeds the existing R32F-to-depth copy (CopyEffects COPY_DEPTH) into a D16 mask, and the sky draws into its
+target with that mask attached, so the hardware's early depth test drops covered pixels before the sky shader
+runs (the depth test is the standard sky-culling path; Vulkan runs early fragment tests when the shader writes no
+depth). The composite already skips weight-0 pixels, so stale sky there is never read. Setting
+rendering/pathtracing/sky_after_trace_mask (on, per frame), env RT_SKY_MASK.
+
+Lavapipe (async_sky --pt --ab --ab-setting=rendering/pathtracing/sky_after_trace_mask): on vs off 28.29 dB against
+a 28.17 dB off/off2 floor. Pipeline statistics: sky fragment invocations 518400 -> 494330, matching the boxes'
+coverage (the pane passes sky through and keeps it). Saving on the meadow = the full-res sky pass's time times the
+covered share; the pass's 4090 time is unmeasured, so no number until the PC job.
+
 ## Switch and test
 
 `rendering/pathtracing/sky_after_trace` (on, run time), env `RT_SKY_AFTER_TRACE=0/1`. Off with several views or a

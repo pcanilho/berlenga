@@ -1950,7 +1950,7 @@ void main() {
 								   : mix(vec3(1.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), heat_x * 2.0 - 1.0);
 		imageStore(image, ivec2(pixel), vec4(heat, 1.0));
 		if (sky_after_trace) {
-			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0));
+			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0, 0.0, 0.0, 1.0));
 		}
 		return;
 	}
@@ -1962,7 +1962,7 @@ void main() {
 		imageStore(image, ivec2(pixel), texelFetch(sampler2D(prepass_color_texture, SAMPLER_NEAREST_CLAMP), ivec2(pixel), 0));
 		imageStore(rt_depth_image, ivec2(pixel), vec4(composite_prepass_depth));
 		if (sky_after_trace) {
-			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0));
+			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0, 0.0, 0.0, 1.0));
 		}
 #ifdef RT_TIMING_ENABLED
 		store_path_timing(ivec2(pixel), start_clock);
@@ -1988,7 +1988,8 @@ void main() {
 		} else if (!last_run) {
 			final_sky_weight = total_sky_weight / float(sample_end);
 		}
-		imageStore(rt_sky_weight_image, ivec2(pixel), vec4(final_sky_weight, 0.0));
+		// Alpha: the after-trace sky's depth mask, 0 where camera rays reached the sky (it is drawn there), 1 elsewhere.
+		imageStore(rt_sky_weight_image, ivec2(pixel), vec4(final_sky_weight, any(greaterThan(final_sky_weight, vec3(0.0))) ? 0.0 : 1.0));
 	}
 
 	if (last_run && get_rt_param(RT_PARAM_PLIGHT_ENABLED) > 0.5) {

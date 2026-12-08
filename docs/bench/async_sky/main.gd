@@ -12,7 +12,8 @@ extends Node3D
 # --time-frames=N: also print the mean frame time of N frames (GPU time from the viewport, profiling off).
 # --pt: path traced, the screen sky behind the boxes and through a half see-through pane (pt-sky-after-trace.md);
 # --ab: in one launch (still sky), shots off/on/off of rendering/pathtracing/sky_after_trace to --out with _off, _on,
-# _off2 before .png; off vs off2 is the noise floor.
+# _off2 before .png; off vs off2 is the noise floor. --ab-setting=PATH switches another bool setting instead
+# (rendering/pathtracing/sky_after_trace_mask: the after-trace sky's depth mask).
 
 var kv := {}
 var cam: Camera3D
@@ -113,7 +114,7 @@ func _ready() -> void:
 	if kv.has("ab"):
 		var base := String(kv.get("out", "/tmp/ab.png")).trim_suffix(".png")
 		for shot in [["off", false], ["on", true], ["off2", false]]:
-			ProjectSettings.set_setting("rendering/pathtracing/sky_after_trace", shot[1])
+			ProjectSettings.set_setting(String(kv.get("ab-setting", "rendering/pathtracing/sky_after_trace")), shot[1])
 			for f in frames:
 				_pose(frames - 1)
 				await RenderingServer.frame_post_draw

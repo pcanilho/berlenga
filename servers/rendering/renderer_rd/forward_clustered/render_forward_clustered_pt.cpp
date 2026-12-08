@@ -687,6 +687,18 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// holds what it held, as the trace would have read it.
 		if (pt_sky_after_trace) {
 			RID sky_fb = raytracing->rt_get_sky_framebuffer(rb.ptr());
+			if (draw_sky && sky_fb.is_valid() && RenderRaytracing::sky_after_trace_mask_wanted()) {
+				// Shade only where camera rays reached the sky: the weight's alpha becomes a depth mask that the sky's
+				// own depth test reads, so the hardware rejects covered pixels before the sky shader runs.
+				const RID mask_source = raytracing->rt_get_sky_mask_source(rb.ptr());
+				const RID mask_fb = raytracing->rt_get_sky_mask_framebuffer(rb.ptr());
+				const RID masked_fb = raytracing->rt_get_sky_masked_framebuffer(rb.ptr());
+				if (mask_source.is_valid() && mask_fb.is_valid() && masked_fb.is_valid()) {
+					RENDER_TIMESTAMP("PT Sky Mask");
+					copy_effects->copy_r32f_to_depth_fb(mask_source, mask_fb, Rect2i(0, 0, rb->get_internal_size().x, rb->get_internal_size().y));
+					sky_fb = masked_fb;
+				}
+			}
 			if (draw_sky && sky_fb.is_valid()) {
 				RENDER_TIMESTAMP("Render Sky (Pathtraced Primary Rays, After Trace)");
 				RD::get_singleton()->draw_command_begin_label("Draw Sky (Pathtraced Primary Rays, After Trace)");

@@ -56,6 +56,8 @@
 #define RB_TEX_RT_MEDIUM SNAME("rt_medium")
 #define RB_TEX_RT_SKY SNAME("rt_sky")
 #define RB_TEX_RT_SKY_WEIGHT SNAME("rt_sky_weight")
+#define RB_TEX_RT_SKY_MASK SNAME("rt_sky_mask")
+#define RB_TEX_RT_SKY_MASK_SOURCE SNAME("rt_sky_mask_source")
 
 #define RB_SCOPE_RT_TIMING SNAME("rt_timing")
 #define RB_TEX_RT_TIMING SNAME("ticks")
@@ -2313,6 +2315,13 @@ public:
 	// single view. The weight texture is made on first use.
 	static bool sky_after_trace_wanted();
 	void rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used);
+	// The after-trace sky's depth mask (pt-sky-after-trace.md "Sky mask"): the weight's alpha is 0 where camera rays
+	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)
+	// rejects every other pixel before shading, as the raster sky's test against scene depth does.
+	static bool sky_after_trace_mask_wanted();
+	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
+	RID rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // The mask alone.
+	RID rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // Sky colour + the mask.
 	// Adds the screen sky, drawn after the trace, times the trace's sky weight to the traced colour.
 	void sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers);
 
