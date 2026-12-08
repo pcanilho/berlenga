@@ -573,6 +573,8 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	RD::ShaderStageSPIRVData base_any_hit_stage;
 	bool base_any_hit_valid = false;
 	bool has_callables = false; // Every hit group gets a shadow callable (VariantCompileContext::call_template).
+	bool bounce_hit_groups = false; // rendering/pathtracing/bounce_hit_groups when the build started.
+	LocalVector<uint32_t> bounce_hg; // Slot -> its bounce hit group in the pipeline, UINT32_MAX: none.
 
 	struct SlotInput {
 		RID existing_per_hg_shader;
@@ -2246,7 +2248,7 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 	RID new_pipeline = p_pipeline;
 
 	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = HIT_SBT_CAPACITY;
+	uint32_t sbt_size = HIT_SBT_CAPACITY * RT_SBT_RAY_TYPES;
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -2262,11 +2264,11 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 		return false;
 	}
 
-	// Instance slot i maps to HG min(i,1) until full rebuild (custom TLAS-skipped meanwhile).
+	// Instance slot i maps to HG min(i,1) until full rebuild (custom TLAS-skipped meanwhile), for both ray types.
 	LocalVector<uint32_t> indices;
 	indices.resize(sbt_size);
 	for (uint32_t i = 0; i < sbt_size; i++) {
-		indices[i] = (i == 0) ? 0 : 1;
+		indices[i] = (i / RT_SBT_RAY_TYPES == 0) ? 0 : 1;
 	}
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
@@ -2296,6 +2298,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->base_any_hit_stage = ctx.base_any_hit_stage;
 	task->base_any_hit_valid = ctx.base_any_hit_valid;
 	task->has_callables = ctx.has_callables;
+	task->bounce_hit_groups = GLOBAL_GET("rendering/pathtracing/bounce_hit_groups");
 	{
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = 0;
@@ -2705,6 +2708,41 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	}
 	hit_groups[n] = empty_hg;
 
+	// Bounce hit groups (rendering/pathtracing/bounce_hit_groups): each hit group again, built with
+	// RT_BOUNCE_HIT_GROUP true, after the sentinel. Rays past the camera's hit take them (the raygen's
+	// rt_sbt_ray_type()), so the driver compiles out every path for the camera's hit (RAY_IS_PRIMARY, the
+	// first-hit guide, depth and light reuse writes) and the bounce shader allocates for what bounces run.
+	// The camera's hits keep the full shader. The SBT interleaves the two: record 2 i + ray type.
+	LocalVector<uint32_t> &bounce_hg = p_task->bounce_hg;
+	bounce_hg.resize(n);
+	for (uint32_t i = 0; i < n; i++) {
+		bounce_hg[i] = UINT32_MAX;
+	}
+	if (p_task->bounce_hit_groups) {
+		Vector<RD::PipelineSpecializationConstant> bounce_spec = p_task->spec_constants;
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = RT_BOUNCE_HIT_GROUP_CONSTANT_ID;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		sc.bool_value = true;
+		bounce_spec.push_back(sc);
+		for (uint32_t i = 0; i < n; i++) {
+			const RD::HitGroup &primary = hit_groups[i];
+			if (!primary.closest_hit_shader.is_valid()) {
+				continue;
+			}
+			RD::HitGroup hg;
+			hg.closest_hit_shader = { primary.closest_hit_shader.shader, bounce_spec };
+			if (primary.any_hit_shader.is_valid()) {
+				hg.any_hit_shader = { primary.any_hit_shader.shader, bounce_spec };
+			}
+			if (primary.intersection_shader.is_valid()) {
+				hg.intersection_shader = { primary.intersection_shader.shader, bounce_spec };
+			}
+			bounce_hg[i] = hit_groups.size();
+			hit_groups.push_back(hg);
+		}
+	}
+
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
@@ -2765,7 +2803,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	}
 
 	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = MAX(n, HIT_SBT_CAPACITY);
+	uint32_t sbt_size = MAX(n, HIT_SBT_CAPACITY) * RT_SBT_RAY_TYPES;
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(p_task->new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -2783,11 +2821,14 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		return;
 	}
 
-	// Slots i >= n map to sentinel HG n.
+	// Record RT_SBT_RAY_TYPES * slot + ray type; slots >= n map to sentinel HG n. A slot without a bounce hit group
+	// (the setting off, or not built) answers bounces with its camera one, which is still exact.
 	LocalVector<uint32_t> indices;
 	indices.resize(sbt_size);
 	for (uint32_t i = 0; i < sbt_size; i++) {
-		indices[i] = (i < n) ? i : n;
+		const uint32_t slot = i / RT_SBT_RAY_TYPES;
+		const bool bounce = (i % RT_SBT_RAY_TYPES) == RT_SBT_RAY_TYPE_BOUNCE;
+		indices[i] = slot >= n ? n : (bounce && slot < p_task->bounce_hg.size() && p_task->bounce_hg[slot] != UINT32_MAX ? p_task->bounce_hg[slot] : slot);
 	}
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
