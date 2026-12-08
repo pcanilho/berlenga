@@ -1887,3 +1887,31 @@ cloud depth (16x16 settled, one in 256, an option), and the radiance map's band 
 once a cycle. The 4090 logs say pixel count is not the cost: a quarter of the rays (settled) cost the same as 8x8, and the
 radiance band at four times the pixels 1.5 times. Fewer rays at a fixed lower resolution would not shorten the frame;
 shorter worst-case rays (segments, above) and cheaper samples would. Section F measures both.
+
+## Sky cost: the sky's light from a baked field (8 Dec 2026; issue 435)
+
+Where an in-cloud sample's reads go (cost view above): two detailed near reads toward the sun, the coarse sun march and
+grid, one read 100 m up for the sky light, and four probes at the occlusion's reach (250 m) for the sky visibility. On
+the CPU renderer the sky light's reads are the largest share: the probes off -20% (42.7 dB), the 100 m read off -25%
+(36 dB); the near sun reads off -14% (36 dB). The sky light is a smooth quantity: each probe averages hundreds of metres.
+
+What the reference renderers do: Nubis Cubed (Schneider, Advances 2023) takes its ambient from the summed density toward
+the sky stored in its voxel grid, not from probes per sample; Unreal 5 keeps a cloud sky occlusion map (SkyAO,
+r.VolumetricCloud.SkyAO.*, 512 texels by default, 10 trace samples) for the sky light on the ground, and inside the
+cloud only scales its multiple scattering octaves; voxel cone tracing (Crassin et al. 2011) reads a prefiltered grid at
+the cone's width. No 2024 to 2026 shipped title or talk with a newer method was found (SIGGRAPH 2025 had no cloud talk).
+
+Built (WeatherMap3D.cloud_sky_vis, off until the 4090 and the frames pass; weather_cloud_sky_vis.cpp): the five reads
+baked round the camera once per cloud_shadow_interval into 64 m voxels (192 square, 12.3 km, 32 levels over the layer)
+by a canvas shader running the sky's own cloud functions, as the parked voxel shape was. Four voxels to a probe's reach,
+so the grid holds them without aliasing, where 48 m voxels could not hold the shape's 29 m octave. The view-dependent
+side probes (toward the camera and either side) come from three baked azimuths, 120 degrees apart, through a first
+order Fourier series (exact at the three). Past the grid, and blended over its outer tenth, the probes are computed as
+before; the read slides with the clouds' drift since the bake. Per sample: 4 texture taps in place of 5 cloud
+evaluations. cloud_sky_vis_grid 0 on the sky material reads the computed probes again (in-launch A/B).
+
+Measured (8 Dec 2026, CPU renderer, sky bench low sun cover 0.6, 60 frames at 30 fps; the field ready on frame 2): the
+frame 56.5 dB against the computed probes (55.1 dB worst 256 px tile, over the gate's 45), the half-res cloud pass -3%
+against a base in the same session (lavapipe's spread is about 4%, and its texture reads cost almost what the cloud
+evaluations do, as the parked voxel shape showed). The 4090, where a texture tap is far cheaper than a cloud evaluation,
+decides: next-batch-clouds.md section F, shot skyvis.
