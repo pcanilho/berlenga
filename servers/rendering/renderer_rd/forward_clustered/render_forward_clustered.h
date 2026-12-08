@@ -1100,6 +1100,7 @@ protected:
 		RID shader_version;
 		RID pipeline_cull;
 		RID pipeline_fill;
+		RID pipeline_mark; // step 5j: marks from the prepass's triangle IDs
 
 		struct Job {
 			float node[12];
@@ -1126,7 +1127,10 @@ protected:
 			// Two-phase prepass occlusion (flag 8): the list of records phase 1 hid (a count, then the records).
 			uint32_t reject_offset;
 			uint32_t receiver_mask; // step 5f: the masked directional cascade it culls against, 0xFFFFFFFF: none
-			uint32_t pad_j[2];
+			// Step 5j: list offset of the camera's prepass job whose marks filter this job after the prepass,
+			// 0xFFFFFFFF: none.
+			uint32_t visible_base;
+			uint32_t pad_j;
 		};
 		static_assert(sizeof(Job) == 304);
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
@@ -1198,6 +1202,17 @@ protected:
 		LocalVector<Job> jobs;
 		LocalVector<RID> job_multimesh;
 		HashMap<uint64_t, uint32_t> job_of; // (instance, view) -> job
+		// Step 5j, the visible-record filter (docs/ideas/gpu-driven-plants.md): after the camera's prepass, a culled
+		// record no prepass pixel kept is left out of the colour and motion passes. Per job: whether it may be filtered
+		// (every element drawing from it is in the prepass and draws it whole), and the prepass job its marks come from.
+		bool visible_filter_view = false; // the camera's lists of this frame are being filled with the filter on
+		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
+		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
+		LocalVector<uint8_t> job_visible_ok;
+		LocalVector<uint32_t> job_visible_source; // 0xFFFFFFFF: none yet, 0xFFFFFFFE: conflicting
+		HashMap<const void *, uint32_t> prepass_job_of_surface; // camera's opaque list: surface -> its job
+		RID mark_buffer; // a bit per list entry
+		uint32_t mark_capacity = 0; // uints
 		LocalVector<uint32_t> commands; // 5 uints each
 		LocalVector<uint32_t> command_counters;
 		// BERLENGA_MM_CULL_STATS=1 per view: each command's view (index into stat_views x 2, + 1 for the motion list),
@@ -1284,7 +1299,8 @@ protected:
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
-	void _mm_cull_dispatch();
+	// p_shadows: the shadow views' jobs (their own --gpu-profile label, "MultiMesh Cull (Shadows)").
+	void _mm_cull_dispatch(bool p_shadows = false);
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
 	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
 	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
@@ -1309,6 +1325,9 @@ protected:
 	} visibility_stats;
 	static bool _visibility_stats_enabled();
 	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers);
+	// Step 5j: notes an element's job for the visible-record filter, and the marks pass after the prepass.
+	void _mm_visible_note(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_job, uint32_t p_cluster_job);
+	void _mm_visible_marks(Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_stats_print();
 	RID _mm_cull_list_buffer() const;
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());
