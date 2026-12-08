@@ -2010,3 +2010,5 @@ queue depends on them).
 A per-ray sample budget (past N in-cloud samples the fine steps take the long step) was tried and dropped: inside thick
 cloud the long steps still sample, so even a budget of 1 left the longest rays' samples (53) and reads (838) unchanged; a
 real cap needs growing steps, a visible change.
+4090 (build 38918589, meadow raster, settled; Sky Half Res (Reprojected) and Sky Octmap Half Res): 8x8 12.7 and 8.1 ms,
+8x4 12.3 and 7.6, 4x4 9.1 and 6.5. 4x4 is the default (compute_group 2): about 5 ms a frame, identical frames.
