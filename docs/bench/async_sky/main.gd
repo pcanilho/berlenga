@@ -14,6 +14,7 @@ extends Node3D
 # --ab: in one launch (still sky), shots off/on/off of rendering/pathtracing/sky_after_trace to --out with _off, _on,
 # _off2 before .png; off vs off2 is the noise floor. --ab-setting=PATH switches another bool setting instead
 # (rendering/pathtracing/sky_after_trace_mask: the after-trace sky's depth mask).
+# --taa: TAA on (a frame tail for async_compute_frame_overlap).
 # --weather-sky: the engine's WeatherSkyMaterial (cover 0.6) on a default Sky instead of the test shader;
 # --sky-dirty moves its cover a little every frame so the radiance map updates every frame, as in play.
 
@@ -53,6 +54,10 @@ func _ready() -> void:
 	sky.sky_material = mat
 	sky.process_mode = Sky.PROCESS_MODE_REALTIME
 	sky.radiance_size = Sky.RADIANCE_SIZE_64
+	if kv.has("taa"):
+		# --taa: TAA on, so the frame has a tail (upscale/TAA and post) for the next frame's async sky to overlap
+		# (async-frame-overlap.md, rendering/rendering_device/async_compute_frame_overlap).
+		get_viewport().use_taa = true
 	if kv.has("weather-sky"):
 		# The engine's weather sky as the grass bench's meadow shot sets it (cover 0.6, the Sky's own defaults), to
 		# see which of its passes go async (RD_GRAPH_STATS=2/3).

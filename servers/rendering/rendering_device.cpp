@@ -7797,6 +7797,11 @@ RenderingDevice::ComputeListID RenderingDevice::compute_list_begin() {
 	return ID_TYPE_COMPUTE_LIST;
 }
 
+void RenderingDevice::mark_frame_tail() {
+	ERR_RENDER_THREAD_GUARD();
+	draw_graph.mark_frame_tail();
+}
+
 void RenderingDevice::compute_list_set_debug_name(ComputeListID p_list, const String &p_name) {
 	ERR_RENDER_THREAD_GUARD();
 	if (draw_graph.wants_list_names()) {
@@ -9622,6 +9627,9 @@ void RenderingDevice::_update_recording_settings() {
 	if (async_quiet_settings_follow) {
 		draw_graph.set_async_quiet(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue"));
 	}
+	if (frame_overlap_settings_follow) {
+		draw_graph.set_frame_overlap(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap"));
+	}
 }
 
 void RenderingDevice::_begin_frame(bool p_presented) {
@@ -9740,6 +9748,33 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 	thread_local LocalVector<RDD::SemaphoreID> wait_semaphores;
 	wait_semaphores = frames[frame].semaphores_to_wait_on;
 
+	// Frame overlap (async-frame-overlap.md): the previous frame signalled one semaphore per group where its tail
+	// began. This frame's early groups go to their queues first, each waiting on its own, beside that tail; the first
+	// main queue submission waits on the rest, so every one is waited once.
+	RDG::CommandBufferPool *previous_pool = frames.size() > 1 ? &frames[(frame + frames.size() - 1) % frames.size()].command_buffer_pool : nullptr;
+	const uint8_t early_groups = (previous_pool && previous_pool->tail_signalled && !buffer_pool.submissions.is_empty()) ? buffer_pool.early_groups : uint8_t(0);
+	// The prefix (the leading copies early groups read) goes first on their queue, after the previous tail began when
+	// it was signalled; the first main submission waits for it.
+	const int8_t prefix_group = buffer_pool.submissions.is_empty() ? int8_t(-1) : buffer_pool.prefix_group;
+	const bool previous_tail = previous_pool && previous_pool->tail_signalled;
+	if (prefix_group >= 0) {
+		const RDD::SemaphoreID prefix_wait = previous_tail ? previous_pool->tail_semaphores[RDG::ASYNC_GROUP_MAX] : RDD::SemaphoreID();
+		driver->command_queue_execute_and_present(async_compute_group_queues[prefix_group], prefix_wait ? VectorView<RDD::SemaphoreID>(prefix_wait) : VectorView<RDD::SemaphoreID>(), buffer_pool.prefix_buffer, buffer_pool.prefix_semaphore, RDD::FenceID(), {});
+		wait_semaphores.push_back(buffer_pool.prefix_semaphore);
+	} else if (previous_tail) {
+		wait_semaphores.push_back(previous_pool->tail_semaphores[RDG::ASYNC_GROUP_MAX]);
+	}
+	if (previous_tail) {
+		for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
+			if (early_groups & (1u << g)) {
+				driver->command_queue_execute_and_present(async_compute_group_queues[g], previous_pool->tail_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+			} else {
+				wait_semaphores.push_back(previous_pool->tail_semaphores[g]);
+			}
+		}
+		previous_pool->tail_signalled = false;
+	}
+
 	if (!buffer_pool.submissions.is_empty()) {
 		// A planned frame (parallel recording, async compute): its main queue submissions in order, the async compute
 		// batch between the fork and the join. Submissions on one queue are ordered by the barriers they record, as
@@ -9747,9 +9782,12 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 		DEV_ASSERT(command_buffer_count == 1);
 		buffer_pool.parallel_buffers_used = 0;
 		const uint32_t submission_count = buffer_pool.submissions.size();
+		// Groups planned early whose previous tail was not signalled fork from the first submission instead.
+		const uint8_t early_fallback = buffer_pool.early_groups & ~early_groups;
 		for (uint32_t i = 0; i < submission_count; i++) {
 			const RDG::CommandBufferPool::Submission &submission = buffer_pool.submissions[i];
 			const bool last = i == submission_count - 1;
+			const uint8_t signal_forks = submission.signal_async_forks | (i == 0 ? early_fallback : uint8_t(0));
 			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
 				if (submission.wait_async_joins & (1u << g)) {
 					wait_semaphores.push_back(buffer_pool.async_join_semaphores[g]);
@@ -9758,9 +9796,15 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			thread_local LocalVector<RDD::SemaphoreID> signal_semaphores;
 			signal_semaphores.clear();
 			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
-				if (submission.signal_async_forks & (1u << g)) {
+				if (signal_forks & (1u << g)) {
 					signal_semaphores.push_back(buffer_pool.async_fork_semaphores[g]);
 				}
+			}
+			if (submission.signal_tail && frames.size() > 1 && buffer_pool.tail_semaphores[0]) {
+				for (uint32_t g = 0; g <= RDG::ASYNC_GROUP_MAX; g++) {
+					signal_semaphores.push_back(buffer_pool.tail_semaphores[g]);
+				}
+				buffer_pool.tail_signalled = true;
 			}
 			if (last && p_dst_draw_semaphore_to_signal) {
 				signal_semaphores.push_back(p_dst_draw_semaphore_to_signal);
@@ -9774,7 +9818,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			// The groups forked here, in the async queue's order (the order of their forks).
 			for (uint32_t k = 0; k < buffer_pool.async_order_count; k++) {
 				const uint32_t g = buffer_pool.async_order[k];
-				if (submission.signal_async_forks & (1u << g)) {
+				if (signal_forks & (1u << g)) {
 					driver->command_queue_execute_and_present(async_compute_group_queues[g], buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
 				}
 			}
@@ -10164,6 +10208,20 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				}
 			}
 		}
+		if (async_compute_queue) {
+			// Which groups share a hardware queue (frame overlap: a group runs after its own queue's earlier work).
+			uint8_t lanes[RDG::ASYNC_GROUP_MAX] = {};
+			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
+				lanes[g] = uint8_t(g);
+				for (uint32_t h = 0; h < g; h++) {
+					if (async_compute_group_queues[h] == async_compute_group_queues[g]) {
+						lanes[g] = lanes[h];
+						break;
+					}
+				}
+			}
+			draw_graph.set_async_group_lanes(lanes);
+		}
 		print_verbose(vformat("RenderingDevice: async compute %s%s, %d queues.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off", async_compute_queue && async_compute_images_shared ? ", images too" : "", async_compute_queue ? 1 + async_compute_extra_queues.size() : 0));
 	}
 
@@ -10303,11 +10361,15 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String quiet_env = OS::get_singleton()->get_environment("RD_ASYNC_QUIET");
 		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
 		async_quiet_settings_follow = quiet_env.is_empty();
+		// Async groups beside the previous frame's tail (async-frame-overlap.md): RD_FRAME_OVERLAP=0/1 overrides the setting.
+		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
+		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
+		frame_overlap_settings_follow = overlap_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
 		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
-		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow) && ProjectSettings::get_singleton()) {
+		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow || frame_overlap_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
 		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
@@ -10911,6 +10973,16 @@ void RenderingDevice::finalize() {
 				driver->semaphore_free(buffer_pool.async_join_semaphores[g]);
 			}
 			buffer_pool.async_pool = RDD::CommandPoolID();
+		}
+		if (buffer_pool.tail_semaphores[0]) {
+			for (uint32_t g = 0; g <= RDG::ASYNC_GROUP_MAX; g++) {
+				driver->semaphore_free(buffer_pool.tail_semaphores[g]);
+				buffer_pool.tail_semaphores[g] = RDD::SemaphoreID();
+			}
+		}
+		if (buffer_pool.prefix_semaphore) {
+			driver->semaphore_free(buffer_pool.prefix_semaphore);
+			buffer_pool.prefix_semaphore = RDD::SemaphoreID();
 		}
 
 		for (uint32_t j = 0; j < frames[i].transfer_worker_semaphores.size(); j++) {

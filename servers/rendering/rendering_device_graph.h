@@ -34,6 +34,8 @@
 #include "servers/rendering/rendering_device_commons.h"
 #include "servers/rendering/rendering_device_driver.h"
 
+#include "core/templates/hash_set.h"
+
 #ifdef DEV_ENABLED
 #include "core/templates/rb_map.h"
 #endif
@@ -306,6 +308,7 @@ public:
 			uint32_t buffer_count = 0;
 			uint8_t signal_async_forks = 0; // Bit g: after it, the async queue runs async_buffers[g].
 			uint8_t wait_async_joins = 0; // Bit g: waits for async_buffers[g].
+			bool signal_tail = false; // After it, the frame's tail begins: signals tail_semaphores (frame overlap).
 		};
 		LocalVector<RDD::CommandBufferID> submit_buffers;
 		LocalVector<Submission> submissions;
@@ -318,6 +321,18 @@ public:
 		RDD::SemaphoreID async_join_semaphores[ASYNC_GROUP_MAX];
 		uint8_t async_order[ASYNC_GROUP_MAX] = {};
 		uint32_t async_order_count = 0;
+
+		// Frame overlap (async-frame-overlap.md): the submission where this frame's tail begins signals one semaphore
+		// per group; the next frame's early groups wait on theirs instead of a fork, and its first submission on the
+		// rest, so each is waited once. early_groups: this frame's groups that wait on the previous frame's tail.
+		// Entry ASYNC_GROUP_MAX is the prefix's: the frame's leading copies that feed early groups (prefix_buffer) run on
+		// prefix_group's queue after it and signal prefix_semaphore, which the first main submission waits on.
+		RDD::SemaphoreID tail_semaphores[ASYNC_GROUP_MAX + 1];
+		bool tail_signalled = false;
+		uint8_t early_groups = 0;
+		RDD::CommandBufferID prefix_buffer;
+		RDD::SemaphoreID prefix_semaphore;
+		int8_t prefix_group = -1; // -1: no prefix this frame.
 	};
 
 	struct WorkaroundsState {
@@ -947,6 +962,24 @@ private:
 	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
 	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
 	bool async_quiet = false; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
+	// Frame overlap (async-frame-overlap.md): async groups with no main queue producer start at the previous frame's
+	// tail (mark_frame_tail: before the upscale and Ray Reconstruction), beside that tail, when they touch nothing it
+	// uses. Tracker sets per frame (current, previous): the main queue commands recorded after the mark, and each
+	// group's commands.
+	bool frame_overlap = false;
+	int32_t frame_tail_command_index = -1;
+	uint32_t tracker_set_current = 0;
+	HashSet<ResourceTracker *> tail_trackers[2];
+	HashSet<ResourceTracker *> group_trackers[2][ASYNC_GROUP_MAX];
+	bool previous_tail_valid = false; // The previous frame was planned with a tail cut.
+	bool current_tail_valid = false;
+	uint8_t previous_late_groups = 0; // The previous frame's groups that joined after its tail cut.
+	uint8_t current_late_groups = 0;
+	uint8_t group_lanes[ASYNC_GROUP_MAX] = {}; // The hardware queue each group runs on (set_async_group_lanes).
+	uint64_t stats_early_groups = 0;
+	uint64_t stats_hoisted_commands = 0;
+	// Per command of this frame: it touches what the previous frame's tail or late groups used (frame overlap prefix).
+	LocalVector<uint8_t> command_tail_conflict;
 	struct AsyncScopeCommand {
 		int32_t command_index = -1;
 		int8_t group = -1;
@@ -1104,6 +1137,19 @@ public:
 	// so the main queue has work beside the group.
 	void set_async_fill(bool p_enabled) { async_fill = p_enabled; }
 	void set_async_quiet(bool p_enabled) { async_quiet = p_enabled; }
+	void set_frame_overlap(bool p_enabled) { frame_overlap = p_enabled; }
+	bool is_frame_overlap_enabled() const { return frame_overlap; }
+	// Where the frame's tail begins (the first call of a frame counts).
+	void mark_frame_tail() {
+		if (frame_overlap && frame_tail_command_index < 0) {
+			frame_tail_command_index = int32_t(command_count);
+		}
+	}
+	void set_async_group_lanes(const uint8_t *p_lanes) {
+		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+			group_lanes[g] = p_lanes[g];
+		}
+	}
 	// Print how frames were recorded (segments, async batch) every 120 frames; RenderingDevice sets it from RD_GRAPH_STATS.
 	// p_overlap_details (RD_GRAPH_STATS=2): on those frames also list what runs beside the async scope's group.
 	// p_critical_chains (RD_GRAPH_STATS=3): also print, for the first ray trace and the frame's last level, the chain
