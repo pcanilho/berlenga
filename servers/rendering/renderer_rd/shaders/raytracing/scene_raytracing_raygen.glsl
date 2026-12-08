@@ -1194,6 +1194,7 @@ void main() {
 		if (rt_rc_enabled()) {
 			rt_rc_resolve(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		}
+		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		return;
 	}
 #ifdef RT_TIMING_ENABLED

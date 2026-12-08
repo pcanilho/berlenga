@@ -668,8 +668,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as
 		// SHaRC resolves between its update and query passes: folded inside the trace, a path could read a cell before
-		// or after its thread had resolved it, and the image changed with the GPU's thread order. A thread per cache
-		// slot stripe; raygen returns at once when the cache is off.
+		// or after its thread had resolved it, and the image changed with the GPU's thread order. The light visibility
+		// memory folds the last trace's outcomes in the same dispatch (lights_vis_fold(), raytracing_lights_inc.glsl),
+		// for the same reason. A thread per slot stripe; each part returns at once when its feature is off.
 		{
 			static constexpr uint32_t RC_RESOLVE_SIDE = 256;
 			RD::RaytracingListID resolve_list = RD::get_singleton()->raytracing_list_begin();
