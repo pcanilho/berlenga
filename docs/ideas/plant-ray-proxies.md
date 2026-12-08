@@ -149,3 +149,52 @@ Bamboo's stand-in has 20% of the plant's triangles; a grove's static BLAS is sha
 - Epic Games forums, "Bad raytraced shadows with voxelised Nanite Foliage in 5.7",
   forums.unrealengine.com/t/bad-raytraced-shadows-with-voxelised-nanite-foliage-in-5-7/2696233
 - Cook, Halstead, Planck, Ryu, "Stochastic Simplification of Aggregate Detail", SIGGRAPH 2007.
+
+## Grass: a sward shell per blade tile (built 8 Dec, plant side)
+
+GrassField3D blades are shaped in vertex(), so they never rest and each tile is its own capture. The Mega Geometry
+thread's note (docs/ideas/grass-ray-standin.md on the cluster-LOD stack) and research: NVIDIA's HPG 2026 foliage paper
+stamps small distant plants into the terrain, Unreal 5.7 stops WPO in rays past a radius and traces Nanite Foliage's
+fallback, and nobody traces far blades one by one. The engine side is `RenderingServer.instance_set_ray_proxy_instance`
+(Mega, stack 630dcb57): a proxy instance that is never rastered takes the target's diffuse bounces, and inside the
+camera band it takes every ray while the target's blades leave the TLAS and the captures.
+
+The plant side's shell is the raster far shell's sward (`_shell_mesh()`: voxel columns, as Unreal 5.7's Nanite
+Foliage voxels and Loubet and Neyret 2017):
+- **Near areas:** one shell per 16 m area, built with 1 m columns from every meadow layer: the tallest layer's column
+  where several grow, the lower layers' where only they do. Mega asked for this union (8 Dec): nested shells per layer
+  would be two or three overlapping BLASes, and a ray stops at the outer one anyway. Each layer's near tiles link to
+  the area shell under their middle, through Mega's shared proxy (one proxy, many targets). The neighbouring areas'
+  shells cover a tile's edges.
+- **Far rings:** each ring tile (the widest field's only) gets a shell of its own, with 1.5 m columns and at most 42 a
+  side.
+- **Heights and colour:** heights come from the rules, the clumps and the season at the blades' mean height, as the
+  far shell's do. The colour is the far ground's `grass_ground()`.
+- **Faces:** static and opaque. Only the outer faces are front faces (`cull_back`), so a bounce ray leaving a blade
+  inside the sward passes out through the top and is not shut in.
+- **Lifetime:** an area shell lives under one of its linked tiles. It moves to another linked tile when that one
+  goes, and is freed with the last. Ring shells are children of their tile.
+- **Proxy size:** the sward's mean standing height (0.26 m on the grass bench), which is the shell's own shape
+  error. The raster takes its far shell at about the same distance (a 0.27 m pixel at 250 m at 1080p).
+- **Switch and debugging:** `GrassField3D.ray_shells` (on). It acts only with `rendering/pathtracing/ray_proxies`
+  on. `BERLENGA_RAY_PROXY_STATS=1` prints `GRASS_RAY_SHELL` per shell. `BERLENGA_RAY_SHELL_SHOW=1` builds the shells
+  without the link, so raster draws them and you can look at their shape.
+
+Grass bench (cloud): 56 shells, 35,442 triangles in all (the first build had a shell per layer tile: 227 shells,
+36,692 triangles), against about 9,000 blades per near tile. Raster frames are byte-identical with and without the
+shells, because the link never draws them.
+
+Path traced on lavapipe (stack build, 480x270, 2 spp, 12 frames, `--no-ray-shells` as the reference):
+- **Diffuse lane:** with the shell on the proxy's diffuse lane everywhere (Mega's first rule), the near sward comes
+  out 11 to 16% brighter (row means 22.9 vs 25.2 and 19.2 vs 22.3). A bounce ray leaving a blade hits the opaque
+  shell top from inside the blades' volume and sees lit grass colour where the blades would have shadowed it.
+- **Band-only rule:** outside the camera band the shell takes no rays and the target's exact blades keep the
+  diffuse lane; inside the band the shell takes every ray. Near rows then match (38.8 dB). Mega was asked (8 Dec) to
+  make this the rule for instance links; it is (stack a28c3b07bb, no flag). Rerun on that build: default band
+  vs no shells 94.1 dB on the near third (rows identical), camera band 1 px matches the local test at 89.7 dB.
+- **Band at 1 px with band-only:** far rows within about 3%, 8x8-smoothed 36.7 dB (2 spp noise bounds it; the 4090
+  gate at 45 dB is the judge). Merged BLAS 1,396 -> 1,328 MB, measured 1,776 -> 1,682 MB, with captures 2,500 ->
+  2,442 MB, pending surfaces 307 -> 0.
+
+Open: the 4090 A/B (lines in next-batch-gpu-driven.md) on a build with this branch and stack >= a28c3b07bb. Mega's
+camera-band size rule decides where the blades leave.

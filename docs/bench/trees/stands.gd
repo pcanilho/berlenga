@@ -24,6 +24,8 @@ extends Node3D
 #   --edge [--standard]  with --plot: from a fresh coupe across its edge (or at a standard 8 m off)
 #   --plot=N          render stand N (TreeGenerator.Stand) on the valley (--out=path.png, --raster, --spp=N)
 #   --wind=U          with --plot: rigged trees posed by a U m/s wind (TreeWind3D) at --time=T s
+#   --weather-wind=U  with --plot: a WeatherMap3D with a U m/s wind, so the leaves flutter (A/B of the per-tree wind)
+#   --no-instance-state  rendering/gpu_driven/instance_state off: per-vertex wind, the reference for the per-tree wind
 #   --far=R           with --plot: every species ranged R m and streamed (the far tail thins and widens past R/2)
 #   EDGE=1            env, with --plot: the stand with make_edge()'s mantle and edge trees
 #   AGE=y [KIND=k]    env, with --plot: the make_succession() stage at y years after disturbance kind k
@@ -93,6 +95,9 @@ var use_generator := false
 var north_america := false
 
 func run(args: Dictionary) -> void:
+	if args.has("no-instance-state"):
+		# rendering/gpu_driven/instance_state off: each vertex() works its wind out itself (A/B of the per-tree wind).
+		ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 	variants = int(args.get("variants", "1"))
 	gen = TreeGenerator.new()
 	# GSET="prop:value,prop:value" sets generator properties (a debugging switch).
@@ -1923,6 +1928,13 @@ func _render_plot(i: int, args: Dictionary) -> void:
 		await get_tree().process_frame
 		wind.set_time(float(args.get("time", "2")))
 		wind.update(0.0)
+	if args.has("weather-wind"):
+		# The weather's wind on the leaves (WeatherMap3D at U m/s): the leaf flutter reads it per tree in compute
+		# (instance_state(), gpu-driven-plants.md) or per vertex (BERLENGA bench --no-instance-state).
+		var wm := WeatherMap3D.new()
+		wm.wind_speed = float(args.get("weather-wind", "8"))
+		add_child(wm)
+		wm.snap_to_settings()
 	print("%s: %d plants" % [STAND_NAMES[i], f.get_plant_count()])
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
