@@ -1308,6 +1308,9 @@ private:
 		uint32_t raygen_shader_count = 0;
 		uint32_t miss_shader_count = 0;
 		uint32_t hit_group_count = 0;
+		// Per hit group, the pipeline group index of its callable shader (UINT32_MAX: none). Empty when no hit group
+		// has one.
+		Vector<uint32_t> hit_group_callable_groups;
 	};
 
 	Error _raytracing_pipeline_create_sbt_buffer(RDD::RaytracingPipelineID p_raytracing_pipeline, uint32_t p_raygen_shader_count, uint32_t p_miss_shader_count, Buffer &r_sbt_buffer);
@@ -1334,6 +1337,10 @@ public:
 		PipelineShader closest_hit_shader;
 		PipelineShader any_hit_shader;
 		PipelineShader intersection_shader;
+		// Optional. A hit SBT keeps a callable shader binding table beside its hit records: record i of it calls the
+		// callable of the hit group in hit record i, so a shader that only has an instance's hit SBT record offset (a
+		// ray query candidate's) runs that hit group's own code with executeCallableEXT(record offset, ...).
+		PipelineShader callable_shader;
 	};
 
 	RID raytracing_pipeline_create(Span<PipelineShader> p_raygen_shaders, Span<PipelineShader> p_miss_shaders, Span<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth);
@@ -1859,6 +1866,11 @@ private:
 		Vector<uint32_t> hit_group_indices;
 		uint32_t used_hit_group_count = 0;
 
+		// The callable records, one per hit record (RD::HitGroup::callable_shader); only when the pipeline has
+		// callables.
+		Vector<uint32_t> hit_group_callable_groups;
+		Buffer callable_buffer;
+
 		uint32_t first_dirty_index = UINT32_MAX;
 		uint32_t last_dirty_index = 0;
 
@@ -1872,7 +1884,7 @@ private:
 	RID_Owner<HitShaderBindingTable, true> hit_sbt_owner;
 
 	RDD::BufferID _hit_sbt_buffer_create(uint32_t p_buffer_size);
-	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt);
+	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt, RDD::ShaderBindingTable &r_callable_sbt);
 	void _hit_sbt_add_dirty_range(HitShaderBindingTable *p_hit_sbt, uint32_t p_offset, uint32_t p_count);
 
 public:
