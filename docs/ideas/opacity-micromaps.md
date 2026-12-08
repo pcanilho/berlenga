@@ -130,7 +130,7 @@ What the bake has to match in this fork (read from `scene_raytracing_raygen.glsl
 - Memory: 2 bits per micro-triangle; level 10 is 256 KB per distinct triangle at worst, so the UV
   deduplication and special indices matter. The 64 MB cap stops a pathological mesh.
 - Bake cost is a one-time cost per new mesh-texture pair, spread at 16 a frame.
-- Follow-ups worth doing later: merged MultiMeshes (grass under the merge cap), micromaps for mesh LOD levels (bake per LOD index buffer), deformed
+- Follow-ups worth doing later: merged MultiMeshes (built 8 Dec, below), micromaps for mesh LOD levels (bake per LOD index buffer), deformed
   BLASes (skinned trees near the camera), 2-state on indirect rays as Indiana Jones and Valence do, and
   `alpha_scissor_threshold` support in the path tracer (then the bake reads it too).
 
@@ -167,3 +167,29 @@ RT_OMM_2STATE_INDIRECT, and bounces, caustic photons and the closest hit's specu
 RT_INDIRECT_RAY_FLAGS. Camera and shadow rays keep the four-state micromap and the exact alpha test. Our unknown
 micro-triangles are promoted by the alpha at their centre (STATE_UNKNOWN_OPAQUE/TRANSPARENT), so the two-state form
 follows the texture rather than forcing everything opaque.
+
+## Merged MultiMeshes (8 Dec)
+
+A meadow's grass and small plants are merged MultiMesh BLASes (every copy's triangles in one BLAS, copy-major, so
+triangle `c * T + i` is copy c's triangle i of the source surface's LOD 0), and they carried no micromap: the
+path that bounces most through foliage paid the any-hit on every leaf card.
+
+Sources:
+- Khronos `VK_EXT_opacity_micromap`: a geometry's `VkAccelerationStructureTrianglesOpacityMicromapEXT` names the
+  micromap plus its own index buffer (`indexBuffer`, `indexStride`, `baseTriangle`), one index per triangle. Many
+  geometries and BLASes may reference one micromap; a stride of 0 would give every triangle the same index, so a
+  per-copy repeat needs its own index buffer.
+- Microsoft DirectX developer blog, post on opacity micromaps in D3D12 (Feb 2026): micromap arrays are meant to be shared across
+  geometries and instances, the per-triangle index buffer is the cheap per-use part.
+- Arm, opacity micromap evaluation on foliage assets (Oct 2026): foliage cards gain most, and the micromap
+  is in texture space, so it stays valid while the cards move (wind, vertex captures) as long as UVs stay fixed.
+
+Built: `_build_merged_mm_blas` takes the source surface's built micromap (`_omm_request` with the merge's material,
+flags and instance alpha, the same key as single surfaces, so no extra bakes), replicates its int32 per-primitive
+indices `copies` times into a buffer shared by every merge of that micromap (`rt_shared_omm_indices`, refcounted,
+grows by half, filled once by the merge shader's indices-only pass with no vertex offset), and attaches the micromap
+with every level's usage count multiplied by the copies. LOD 0 only (the micromap indexes LOD 0's triangles);
+particles, cluster merges and entries shared by instances with different materials (a MultiMesh under two
+material overrides: one entry, two micromaps) stay without. A new micromap is taken only where the merge may change
+its LOD (first view of the frame, not held, a new capture), as a BLAS rebuild. Off with `opacity_micromaps`.
+Cost: 4 bytes per merged triangle (a 2 M-triangle meadow merge: 8 MB, shared by every merge of the same surface).
