@@ -531,6 +531,24 @@ Lavapipe per-pass timestamps (480x270, 1 spp, reuse on, average over frames): sp
 canopy 38.8 -> 36.6, night street 55.0 -> 35.6 (that run's old number includes a cold start); images within 0.02 dB;
 64 spp means unchanged (night 83.17, metal room with Enhanced 10.99). Reuse off byte-identical.
 
+## Temporal pass: visibility shortcut
+
+The temporal pass traced two rays a pixel: last frame's sample from this surface and this frame's sample from last
+frame's surface. Shipped practice skips them for history of the same surface: ReSTIR GI (Ouyang et al. 2021) and
+RTXDI's ReSTIR GI temporal pass trace no temporal visibility at all, and RTXDI's ReSTIR DI temporal pass has an
+optional shortcut (enableVisibilityShortcut) that skips its ray when the history's sample was tested at that pixel
+last frame (RTXDI-Library DI/TemporalResampling.hlsli). Ours (rendering/pathtracing/indirect_reuse_temporal_visibility_
+shortcut, bit 7 of the reuse state, off by default): with history of this same surface (not the fallback, not dual
+motion vectors, no hybrid sample), the combine takes the transmittances given (as from the pair pass): 1 for a
+bounce, the stored transmittance for a light sample. Every sample we store was seen from its own x1 when chosen (a
+fresh path, or a shift whose ray was traced), which is the condition RTXDI's shortcut asks for. What it gives up: an
+occluder moving between the frames leaves its old shadow on that sample for a frame.
+
+Lavapipe, 480x270, 1 spp, 16 frames: temporal pass 38.4 -> 23.8 ms (night street), 35.9 -> 22.7 (canopy), 40.1 ->
+38.5 (metal room with Enhanced, where the duplication count's 16 taps dominate); images within 0.03 dB; 64 spp means
+unchanged (night 83.17; metal room 11.00 against 10.99). Reuse off byte-identical. A scene with a moving occluder is
+the PC check (lavapipe timings of the other passes vary by 10-20% between runs).
+
 ## Neighbour selection by compatibility
 
 Junkins, Kettunen, Lin, Ramamoorthi and Wyman (HPG 2026, best paper) pick ReSTIR's spatial neighbours from a pool of K

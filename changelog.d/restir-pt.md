@@ -4,6 +4,7 @@
 - Path guiding of the first bounce from the directions the reuse keeps (ReSTIR PG; rendering/pathtracing/indirect_reuse_guiding, off by default) (#439).
 - Compatibility-guided neighbour selection for the reuse's spatial pass (rendering/pathtracing/indirect_reuse_neighbor_selection, off by default) (#439).
 - Temporal fallback for indirect light reuse at disocclusions (rendering/pathtracing/indirect_reuse_temporal_fallback, off by default) (#439).
+- Temporal visibility shortcut for indirect light reuse (rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut, off by default) (#439).
 - A switch for the Enhanced rules' duplication cap (rendering/pathtracing/indirect_reuse_duplication_cap, on) (#439).
 
 ### Changed

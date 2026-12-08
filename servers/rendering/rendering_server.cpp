@@ -3923,6 +3923,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_neighbor_selection", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_duplication_cap", true);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_fallback", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut", false);
 	GLOBAL_DEF("rendering/pathtracing/sky_light_sampling", true);
 	GLOBAL_DEF("rendering/pathtracing/scene_feature_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/back_lighting", true);

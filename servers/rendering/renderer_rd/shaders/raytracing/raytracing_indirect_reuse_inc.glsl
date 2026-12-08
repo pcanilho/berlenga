@@ -105,6 +105,12 @@ bool rt_ir_temporal_fallback() {
 	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 64u) != 0u;
 }
 
+// rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut (state bit 7): the temporal pass traces no ray for
+// history of the same surface (rt_ir_temporal_pass()).
+bool rt_ir_temporal_visibility_shortcut() {
+	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 128u) != 0u;
+}
+
 uint rt_ir_pair_vis_uints() {
 	return rt_ir_selecting() ? RT_IR_PAIR_VIS_SELECT : RT_IR_PAIR_VIS;
 }
@@ -121,7 +127,7 @@ bool rt_ir_enabled() {
 }
 
 uint rt_ir_state() {
-	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap, bit 6: temporal fallback
+	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap, bit 6: temporal fallback, bit 7: temporal visibility shortcut
 }
 
 // rendering/pathtracing/indirect_reuse_enhanced: the ReSTIR PT Enhanced pieces (Lin, Kettunen and Wyman, I3D 2026).
@@ -990,7 +996,7 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 // a sample already checked from here by the pass before).
 // Returns the combined reservoir; r_vis: the transmittance to the sample chosen.
 #define RT_IR_MAX_CANDIDATES (1u + RT_IR_NEIGHBOURS)
-// p_paired: the transmittances were found by the pair pass (p_vis_here[i]: res[i]'s sample from here,
+// p_paired: the transmittances are given, found by the pair pass or taken by the temporal shortcut (p_vis_here[i]: res[i]'s sample from here,
 // p_vis_there[i]: the canonical sample from res[i]'s surface); otherwise they are traced here.
 // p_any_shift: the others are last frame's reservoir for this same surface, so any canonical sample shifts to it;
 // otherwise (spatial partners, the temporal fallback) only rough points, lights, the sky and hybrids do.
@@ -1214,6 +1220,7 @@ void rt_ir_temporal_pass() {
 
 	IRReservoir prev;
 	ivec2 prev_q = ivec2(floor(prev_px));
+	bool dual = false;
 	bool has_prev = history && rt_ir_load_prev(prev_q, prev_pos, N, eye_dist, prev);
 	if (history && !has_prev && rt_ir_enhanced() && all(greaterThanEqual(prev_q, ivec2(0))) && all(lessThan(prev_q, ivec2(RT_LAUNCH_SIZE.xy)))) {
 		// Step 4, dual motion vectors (Zeng et al. 2021, as ReSTIR PT Enhanced section 6.4 uses them): where this surface
@@ -1228,6 +1235,7 @@ void rt_ir_temporal_pass() {
 			if (dual_q != prev_q && rt_ir_load_prev(dual_q, prev_pos, N, eye_dist, prev)) {
 				has_prev = true;
 				prev_q = dual_q;
+				dual = true;
 			}
 		}
 	}
@@ -1288,9 +1296,21 @@ void rt_ir_temporal_pass() {
 	surf[1].N = has_prev ? prev.n1 : surf[0].N;
 	surf[1].Ng = surf[1].N;
 	vec3 vis;
-	vec3 none[RT_IR_MAX_CANDIDATES];
+	vec3 vis_here[RT_IR_MAX_CANDIDATES];
+	vec3 vis_there[RT_IR_MAX_CANDIDATES];
 	vec3 shade;
-	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, false, !fallback, none, none, rng, vis, shade) : fresh;
+	// Temporal visibility shortcut (rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut, state bit 7): with
+	// history found for this very surface, neither shift's ray is traced. Every stored sample was seen from its own x1
+	// when it was chosen (a fresh path, or a shift whose ray was traced), and both surfaces are this one within the
+	// surface test, so each sample's transmittance is taken as the one it carries: 1 for a bounce, the stored one for
+	// a light. Scene motion between the frames (a moving occluder) can make it stale for a frame. RTXDI's ReSTIR GI
+	// temporal pass traces no visibility at all, and its ReSTIR DI pass has the same optional shortcut
+	// (enableVisibilityShortcut, for history tested at that pixel last frame). The fallback and dual motion vectors
+	// (another surface) and hybrid samples (their shift replays a path) still trace.
+	bool shortcut = rt_ir_temporal_visibility_shortcut() && has_prev && !fallback && !dual && !prev.hybrid && !fresh.hybrid;
+	vis_here[1] = prev.dist < 0.0 ? prev.L : vec3(1.0);
+	vis_there[1] = fresh.dist < 0.0 ? fresh.L : vec3(1.0);
+	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, shortcut, !fallback, vis_here, vis_there, rng, vis, shade) : fresh;
 	// Carries last frame's smoothed stagnancy to the spatial pass (-1: none, start from this frame's).
 	t.stagnancy = has_prev ? prev.stagnancy : -1.0;
 	rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, t);
