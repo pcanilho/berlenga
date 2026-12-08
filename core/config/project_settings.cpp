@@ -1833,6 +1833,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST("rendering/rendering_device/parallel_command_recording", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/async_compute", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);

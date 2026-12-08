@@ -7798,6 +7798,13 @@ RenderingDevice::ComputeListID RenderingDevice::compute_list_begin() {
 	return ID_TYPE_COMPUTE_LIST;
 }
 
+void RenderingDevice::compute_list_set_debug_name(ComputeListID p_list, const String &p_name) {
+	ERR_RENDER_THREAD_GUARD();
+	if (draw_graph.wants_list_names()) {
+		draw_graph.name_compute_list(p_name);
+	}
+}
+
 void RenderingDevice::compute_list_bind_compute_pipeline(ComputeListID p_list, RID p_compute_pipeline) {
 	ERR_RENDER_THREAD_GUARD();
 
@@ -7814,6 +7821,10 @@ void RenderingDevice::compute_list_bind_compute_pipeline(ComputeListID p_list, R
 	compute_list.state.pipeline = p_compute_pipeline;
 
 	draw_graph.add_compute_list_bind_pipeline(pipeline->driver_id);
+	if (draw_graph.wants_list_names()) {
+		const Shader *shader = shader_owner.get_or_null(pipeline->shader);
+		draw_graph.name_compute_list("Unlabelled compute (" + (shader && !shader->name.is_empty() ? shader->name : "shader " + itos(pipeline->shader.get_id())) + ")");
+	}
 
 	if (compute_list.state.pipeline_shader != pipeline->shader) {
 		// Shader changed, so descriptor sets may become incompatible.
@@ -9609,6 +9620,9 @@ void RenderingDevice::_update_recording_settings() {
 	if (async_fill_settings_follow) {
 		draw_graph.set_async_fill(GLOBAL_GET("rendering/rendering_device/async_compute_fill"));
 	}
+	if (async_quiet_settings_follow) {
+		draw_graph.set_async_quiet(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue"));
+	}
 }
 
 void RenderingDevice::_begin_frame(bool p_presented) {
@@ -10096,7 +10110,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 			}
 		}
 		if (async_compute_queue) {
-			// One queue per long-lived lane: the AS batch and the sky share the first, the fog and the screen-space
+			// One queue per long-lived lane: the AS batch takes the first, the sky its own where there is one, the fog and the screen-space
 			// effects get their own where the family has more hardware queues (each group's barriers would otherwise
 			// wait for everything before it on a shared queue, so the opaque pass would wait for the sky's march).
 			// With one hardware queue they go async only when forced (a test of the split, not of the overlap).
@@ -10105,7 +10119,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 			}
 			const uint32_t hardware_queues = driver->command_queue_family_get_hardware_queue_count(async_compute_queue_family);
 			async_compute_lighting_lanes = hardware_queues >= 2 || force;
-			if (hardware_queues >= 2) {
+			// RD_ASYNC_COMPUTE_QUEUES=N: at most N async queues (groups beyond share the first), for A/Bs of the split.
+			const String queues_env = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE_QUEUES");
+			const uint32_t queue_cap = queues_env.is_empty() ? UINT32_MAX : uint32_t(MAX(1, queues_env.to_int()));
+			const auto may_add_queue = [&]() { return 1 + async_compute_extra_queues.size() < queue_cap; };
+			if (hardware_queues >= 2 && may_add_queue()) {
 				RDD::CommandQueueID fog_queue = driver->command_queue_create(async_compute_queue_family);
 				if (fog_queue) {
 					async_compute_extra_queues.push_back(fog_queue);
@@ -10114,7 +10132,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				} else {
 					async_compute_lighting_lanes = force;
 				}
-				if (fog_queue && hardware_queues >= 3) {
+				if (fog_queue && hardware_queues >= 3 && may_add_queue()) {
 					RDD::CommandQueueID screen_queue = driver->command_queue_create(async_compute_queue_family);
 					if (screen_queue) {
 						async_compute_extra_queues.push_back(screen_queue);
@@ -10126,12 +10144,21 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 			// fog the trace waits for: on a shared queue they would wait behind it. Its own hardware queue (virtual
 			// queues share the least used one), or forced.
 			async_compute_sky_screen_lane = force;
-			if (hardware_queues >= 2 + async_compute_extra_queues.size()) {
+			if (hardware_queues >= 2 + async_compute_extra_queues.size() && may_add_queue()) {
 				RDD::CommandQueueID sky_screen_queue = driver->command_queue_create(async_compute_queue_family);
 				if (sky_screen_queue) {
 					async_compute_extra_queues.push_back(sky_screen_queue);
 					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SKY_SCREEN] = sky_screen_queue;
 					async_compute_sky_screen_lane = true;
+				}
+			}
+			// The sky group (the radiance map, its time-sliced band) apart from the acceleration structure batch: on one
+			// queue the sky waited for every build (path tracer, 4090 trace 8 Dec: 5.3 ms of builds, then the band).
+			if (hardware_queues >= 2 + async_compute_extra_queues.size() && may_add_queue()) {
+				RDD::CommandQueueID sky_queue = driver->command_queue_create(async_compute_queue_family);
+				if (sky_queue) {
+					async_compute_extra_queues.push_back(sky_queue);
+					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE] = sky_queue;
 				}
 			}
 		}
@@ -10270,14 +10297,19 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String fill_env = OS::get_singleton()->get_environment("RD_ASYNC_FILL");
 		draw_graph.set_async_fill(fill_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_fill")) : fill_env.to_int() != 0);
 		async_fill_settings_follow = fill_env.is_empty();
+		// Copies and dispatches kept out of the async windows (frame-graph.md): RD_ASYNC_QUIET=0/1 overrides the setting.
+		const String quiet_env = OS::get_singleton()->get_environment("RD_ASYNC_QUIET");
+		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
+		async_quiet_settings_follow = quiet_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
 		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
-		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow) && ProjectSettings::get_singleton()) {
+		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
 		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
+		draw_graph.set_pass_census(uint32_t(MAX(0, OS::get_singleton()->get_environment("RD_PASS_CENSUS").to_int())));
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
 		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2, graph_stats_env.to_int() >= 3);
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");

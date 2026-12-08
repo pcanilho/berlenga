@@ -239,3 +239,46 @@ Lavapipe, async_sky bench `--weather-sky --sky-dirty --pt` (the engine's weather
 in play): the radiance band ("sky" group, fork after the quarter resolution octmap) runs beside levels 4 to 17 of 17
 including the trace, and the screen passes ("sky screen") beside levels 3 to 11, joining at the after-trace sky draw.
 The bamboo meadow shot itself is OOM-killed on lavapipe (13 GB), so its chains come from the 4090.
+
+## Pass census and grouped shadow copies (8 Dec)
+
+The 4090 Nsight capture of the meadow in raster (build 40c39c52) showed the GPU idle 92% of the frame. That capture ran with `--gpu-profile`, which keeps every async group on the main queue and puts a timestamp, so a wait for idle, between passes. Its idle, async and barrier findings therefore don't describe a normal frame. Its draw count does: 14,241 draws and 2,924 dispatches, with VTG warps at 4.5%. That points to a front end limited by submission, not to barriers.
+
+`RD_PASS_CENSUS=N` (env) prints the graph's own count per pass label, averaged over N frames: lists, draws, indirect calls, dispatches, pipeline binds, and barrier calls (full barriers counted separately). Barrier calls are counted where the graph emits them, one per dependency level, and assigned to the label of the level's first command.
+
+Grass meadow raster on lavapipe, 640x360, per frame:
+
+| pass | draws | binds | barriers |
+| --- | --- | --- | --- |
+| whole frame | 3,500-3,960 | 123-143 | 19-22 |
+| Shadow Render | 1,588-1,783 | 39-44 | 1.1 |
+| Prepass | ~963 | | |
+| Opaque | ~963 | | |
+| FarColourBake radiance updates | ~25 tiny compute lists | | |
+
+Barriers are not the serialiser: about 20 barrier calls per frame. Draw submission is.
+
+`group_shadow_cache_copies` (setting `rendering/lights_and_shadows/group_shadow_cache_copies`, env `RD_SHADOW_COPIES_GROUPED`) reorders `_render_shadow_end`. Passes without a copy draw first, then every cached cascade copies, then the dynamic draws go on top. Before, each copy sat between two cascades' draw passes. Lavapipe: on, off and on again in one launch are byte-identical. This scene copies about 0.5 times per frame, so the barrier saving only shows on the 4090.
+
+## Quiet async windows (8 Dec, clean 4090 traces)
+
+Clean Nsight traces (no `--gpu-profile`, build 40c39c52, fork/pc-results/8dec/nsight).
+
+Meadow raster, 53.5 ms. Graph labels mark each level by its first command, so a level's range also contains the barrier into the next level. Two main queue ranges at the frame's start are the following:
+
+- "Command Graph (L3) (Copy)" 8.88 ms and "Shadow Render (L3) (Copy)" 15.02 ms. These are buffer updates, with the async fill moving them beside the sky. Their lengths match the async sky passes: band 8.39 ms, view pass L4 15.47 ms.
+- During them, sync queue compute is 0.2% active and async compute 99%.
+
+The main queue therefore waits about 24 ms for the sky, then draws for about 30 ms, with no overlap. NVIDIA, "Advanced API Performance: Async Compute and Overlap": "WFIs during simultaneous compute on both queues can result in synchronization across the workloads", and "Don't use long async compute workloads unless they can finish comfortably before the dependency on the sync queue". A copy or dispatch on the main queue forces a wait for idle (a subchannel switch), and that waits for the async dispatch in flight. Hardware-accelerated GPU scheduling is on on the 4090 PC, which rules out the article's software-scheduling caveat about more than two queues.
+
+`async_compute_quiet_main_queue` (setting, env `RD_ASYNC_QUIET`, on) does two things:
+- The fill moves only draws beside groups.
+- Each group's fork moves past the run of main queue levels after it that hold only copies and dispatches (frame setup, instance state).
+
+Later main queue dispatches inside a window still wait for the async dispatch in flight. The full gain needs the cloud march split into dispatches of about 1 ms (clouds thread).
+
+Meadow PT 0.333: the unlabelled "Command Graph (L13)" of 5.3 ms is the acceleration structure batch. The label code tags no AS command type. It shared the first async queue with the sky group by design, so the band (11.5 ms) waited behind it. The sky group now gets its own queue where the family has one to spare. `RD_ASYNC_COMPUTE_QUEUES=N` caps the async queue count.
+
+Landscape S1 (4090 trace): 301 unlabelled compute ranges total 19.6 ms. Inside the "Render Setup" span they form a down-and-up ladder: two dispatches per level, each level after a labelled buffer upload, costs going 2.1 ms → 0.009 ms → 2.1 ms. NVIDIA Flow's RD backend (flow_context_rd.cpp) records exactly that shape, a constant upload then one dispatch per pass with no label, and the landscape runs PhysXFlow3D. It is the likely owner; the next trace confirms it. Compute lists recorded outside any label now take their shader's name in markers and in the census, and Flow names each pass from its debugLabel.
+
+4090 result (8 Dec, 38918589, meadow raster 0.75, in-launch A/B over 90 frames): quiet off gave median 39.00 ms and p95 48.10, quiet on 39.57 and 56.96. A second "on" shot gave p95 53.14, so p95 noise is about ±4 ms. The Nsight capture (35.0 ms) confirms the setup copies and instance state now run before the fork, and the 24 ms wait at frame start is gone. The depth pre-pass range grew from 3.7 to 7.5 ms, though: the MultiMesh cull dispatch before it syncs with the sky dispatches in flight (band 12.1 ms, view pass 16.3 ms). The wait moved and did not shrink. The setting is now off by default and should be retested once the clouds thread splits the sky passes into ~1 ms dispatches.

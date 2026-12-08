@@ -7533,11 +7533,16 @@ struct MakeSetJob {
 };
 
 // Species sets in the world cache (world_cache.h; issue 431): a set is a pure function of its call (the generators
-// draw from their own seeded hashes) and of the code, which the cache's key already holds (the executable's stamp), so
+// draw from their own seeded hashes) and of the code, which the cache's key already holds (the code's fingerprint), so
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
 const char *SET_STAGE = "plant_sets_v1";
+// One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
+// the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
+// piece there.
+const char *VARIANTS_STAGE = "plant_variants_v1";
+thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
 String set_temp_path(const String &p_name) {
@@ -7551,22 +7556,24 @@ String set_cache_name(const StringName &p_method, const Array &p_args) {
 	WorldCacheKey key(SET_STAGE);
 	const CharString m = String(p_method).utf8();
 	key.array(m.get_data(), m.length());
+	// Objects as their stored properties (a resource argument, such as make_bamboo_edge's grove, by what it holds, not
+	// by its instance id, which differs between launches and never matched).
 	int len = 0;
-	if (encode_variant(p_args, nullptr, len, false) != OK || len <= 0) {
+	if (encode_variant(p_args, nullptr, len, true) != OK || len <= 0) {
 		return String();
 	}
 	Vector<uint8_t> buf;
 	buf.resize(len);
-	if (encode_variant(p_args, buf.ptrw(), len, false) != OK) {
+	if (encode_variant(p_args, buf.ptrw(), len, true) != OK) {
 		return String();
 	}
 	key.array(buf.ptr(), buf.size());
 	return key.finish();
 }
 
-bool set_load(const String &p_name, Variant &r_result) {
+bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET_STAGE) {
 	Vector<uint8_t> bytes;
-	if (!WorldCache::load_any(SET_STAGE, p_name, bytes) || bytes.is_empty()) {
+	if (!WorldCache::load_any(p_stage, p_name, bytes) || bytes.is_empty()) {
 		return false;
 	}
 	const String path = set_temp_path(p_name);
@@ -7587,7 +7594,7 @@ bool set_load(const String &p_name, Variant &r_result) {
 	return true;
 }
 
-void set_store(const String &p_name, const Variant &p_result) {
+void set_store(const String &p_name, const Variant &p_result, const char *p_stage = SET_STAGE) {
 	Ref<Resource> holder;
 	holder.instantiate();
 	holder->set_meta(SNAME("set"), p_result);
@@ -7600,7 +7607,7 @@ void set_store(const String &p_name, const Variant &p_result) {
 	if (err == OK) {
 		const Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(path);
 		if (!bytes.is_empty()) {
-			WorldCache::store(SET_STAGE, p_name, bytes.ptr(), bytes.size());
+			WorldCache::store(p_stage, p_name, bytes.ptr(), bytes.size());
 		}
 	}
 	DirAccess::remove_absolute(path);
@@ -7678,13 +7685,53 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 }
 } // namespace
 
+// The live plant shaders for a set loaded from the cache (one compile per shader code), as make_sets shares them.
+static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[3], const Ref<Shader> &p_impostor) {
+	HashMap<String, Ref<Shader>> by_code;
+	for (const Ref<Shader> &sh : p_shaders) {
+		if (sh.is_valid()) {
+			by_code.insert(sh->get_code(), sh);
+		}
+	}
+	if (p_impostor.is_valid()) {
+		by_code.insert(p_impostor->get_code(), p_impostor);
+	}
+	HashSet<ObjectID> seen;
+	set_share_shaders(p_set, by_code, true, seen);
+}
+
+Variant PlantGenerator::_set_cached(const char *p_method, const Array &p_args, Variant (*p_make)(void *), void *p_user) {
+	if (in_set_job || !Thread::is_main_thread()) {
+		return p_make(p_user); // inside a cached set (its piece holds this), or on a worker (keys read resources)
+	}
+	const String name = set_cache_name(StringName(p_method), p_args);
+	Variant out;
+	if (!name.is_empty() && set_load(name, out)) {
+		_plant_shader(false);
+		_plant_shader(true);
+		_plant_shader(false, true);
+		_impostor_shader();
+		share_live_shaders(out, shaders, impostor_shader);
+		return out;
+	}
+	in_set_job = !name.is_empty();
+	out = p_make(p_user);
+	in_set_job = false;
+	if (!name.is_empty() && out.get_type() != Variant::NIL) {
+		set_store(name, out);
+	}
+	return out;
+}
+
 void PlantGenerator::_make_set_job(void *p_jobs, uint32_t p_index) {
 	MakeSetJob &job = static_cast<MakeSetJob *>(p_jobs)[p_index];
 	if (!job.cache_name.is_empty() && set_load(job.cache_name, job.result)) {
 		job.from_cache = true;
 		return;
 	}
+	in_set_job = !job.cache_name.is_empty();
 	_make_set_job_run(&job);
+	in_set_job = false;
 	if (!job.cache_name.is_empty() && job.error.is_empty() && job.result.get_type() != Variant::NIL) {
 		set_store(job.cache_name, job.result);
 	}
@@ -10052,6 +10099,31 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 }
 
 TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
+	// The world cache (docs/ideas/scene-cache.md): the variants are a pure function of this generator's stored
+	// properties (generate() reads nothing else; the season's bloom values are derived from the stored season) and of
+	// the code, so a later launch loads the same meshes and textures instead of growing them again.
+	String cache_name;
+	if (!in_set_job && p_count > 0 && WorldCache::is_enabled()) {
+		WorldCacheKey key(VARIANTS_STAGE);
+		if (key.object(this)) {
+			key.value(int32_t(p_count));
+			cache_name = key.finish();
+		}
+	}
+	if (!cache_name.is_empty()) {
+		Variant loaded;
+		if (set_load(cache_name, loaded, VARIANTS_STAGE) && loaded.get_type() == Variant::ARRAY && Array(loaded).size() == p_count) {
+			// Its materials take the live plant shaders (one compile per shader code), as cached sets do.
+			_plant_shader(false);
+			_plant_shader(true);
+			_plant_shader(false, true);
+			_impostor_shader();
+			share_live_shaders(loaded, shaders, impostor_shader);
+			TypedArray<ArrayMesh> out;
+			out.assign(Array(loaded));
+			return out;
+		}
+	}
 	TypedArray<ArrayMesh> res;
 	const int base = seed;
 	for (int i = 0; i < p_count; i++) {
@@ -10059,6 +10131,9 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 		res.push_back(generate());
 	}
 	seed = base;
+	if (!cache_name.is_empty()) {
+		set_store(cache_name, res, VARIANTS_STAGE);
+	}
 	return res;
 }
 

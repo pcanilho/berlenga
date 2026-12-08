@@ -1628,6 +1628,15 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 	const VectorView<RDD::AccelerationStructureBarrier> acceleration_structure_barriers = !are_acceleration_structure_barriers_empty ? r_barrier_group.acceleration_structure_barriers : VectorView<RDD::AccelerationStructureBarrier>();
 
 	driver->command_pipeline_barrier(p_command_buffer, r_barrier_group.src_stages, r_barrier_group.dst_stages, memory_barriers, buffer_barriers, texture_barriers, acceleration_structure_barriers);
+	if (census_period > 0 && p_sorted_commands_count > 0) {
+		// Attributed to the level's first command (its label).
+		const RecordedCommand *first = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_sorted_commands[0].index]]);
+		const String label = _census_label(first->label_index) + (first->type == RecordedCommand::TYPE_COMPUTE_LIST ? " [compute]" : (first->type == RecordedCommand::TYPE_DRAW_LIST ? " [draw]" : " [other]"));
+		MutexLock lock(census_mutex);
+		CensusRow &row = census_rows[label];
+		row.barrier_calls += 1;
+		row.full_barrier_calls += p_full_memory_barrier ? 1 : 0;
+	}
 
 	bool separate_texture_barriers = !r_barrier_group.normalization_barriers.is_empty() && !r_barrier_group.transition_barriers.is_empty();
 	if (separate_texture_barriers) {
@@ -1791,7 +1800,12 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				leads_to_group[index] = leads;
 				new_levels[index] = command_levels[index];
 				const bool pinned = command->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP || command->type == RecordedCommand::TYPE_DRIVER_CALLBACK || command->type == RecordedCommand::TYPE_FULL_BARRIER;
-				if (!leads && !pinned && has_reader && command_levels[index] < latest_fork) {
+				// Quiet windows (frame-graph.md): only draws move beside the groups. A copy or a dispatch there makes the main
+				// queue wait for idle while the async queue runs compute, and on NVIDIA that waits for the async dispatch
+				// in flight to drain ("WFIs during simultaneous compute on both queues can result in synchronization across
+				// the workloads", NVIDIA Advanced API Performance: Async Compute and Overlap).
+				const bool movable = !async_quiet || command->type == RecordedCommand::TYPE_DRAW_LIST;
+				if (!leads && !pinned && movable && has_reader && command_levels[index] < latest_fork) {
 					new_levels[index] = latest_fork;
 					fill_moved++;
 				}
@@ -1827,6 +1841,47 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			}
 		}
 	}
+	// Quiet windows: a group forks only after the run of main queue levels right after its fork that hold no draw
+	// (frame setup copies, instance state dispatches), so those run before the async work instead of syncing with it.
+	// Group commands never read main queue commands at or after their fork, so a later fork keeps every edge.
+	if (any_group && async_quiet) {
+		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+			if (!group_used[g]) {
+				continue;
+			}
+			uint32_t fork = group_fork[g];
+			// The level ordinal holding level value fork (values can skip after the fill).
+			uint32_t l = 0;
+			while (l + 1 < r_level_starts.size() && r_sorted_commands[r_level_starts[l]].level < fork) {
+				l++;
+			}
+			while (l + 1 < r_level_starts.size() && r_sorted_commands[r_level_starts[l]].level == fork && fork < group_join[g]) {
+				bool any_main = false;
+				bool any_draw = false;
+				for (uint32_t i = r_level_starts[l]; i < r_level_starts[l + 1]; i++) {
+					const int32_t index = r_sorted_commands[i].index;
+					if (command_groups[index] >= 0) {
+						continue;
+					}
+					const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[index]]);
+					any_main = true;
+					const bool quiet_type = command->type == RecordedCommand::TYPE_COMPUTE_LIST || command->type == RecordedCommand::TYPE_BUFFER_CLEAR || command->type == RecordedCommand::TYPE_BUFFER_COPY || command->type == RecordedCommand::TYPE_BUFFER_UPDATE || command->type == RecordedCommand::TYPE_TEXTURE_CLEAR_COLOR || command->type == RecordedCommand::TYPE_TEXTURE_CLEAR_DEPTH_STENCIL || command->type == RecordedCommand::TYPE_TEXTURE_COPY || command->type == RecordedCommand::TYPE_TEXTURE_UPDATE;
+					any_draw = any_draw || !quiet_type;
+				}
+				if (!any_main || any_draw) {
+					break;
+				}
+				l++;
+				fork = l + 1 < r_level_starts.size() ? r_sorted_commands[r_level_starts[l]].level : fork + 1;
+			}
+			fork = MIN(fork, group_join[g]);
+			if (fork != group_fork[g]) {
+				stats_quiet_levels += fork - group_fork[g];
+				group_fork[g] = fork;
+			}
+		}
+	}
+
 	if (stats_logging) {
 		stats_fill_moved += fill_moved;
 		bool scope_used = false;
@@ -2981,11 +3036,19 @@ void RenderingDeviceGraph::add_compute_list_begin(RDD::BreadcrumbMarker p_phase,
 	compute_instruction_list.breadcrumb = p_breadcrumb_data | (p_phase & ((1 << 16) - 1));
 #endif
 	compute_instruction_list.index++;
+	unlabelled_list_name = String();
+}
+
+void RenderingDeviceGraph::name_compute_list(const String &p_shader_name) {
+	if (unlabelled_list_name.is_empty()) {
+		unlabelled_list_name = p_shader_name.is_empty() ? String("Unlabelled compute") : p_shader_name;
+	}
 }
 
 void RenderingDeviceGraph::add_compute_list_bind_pipeline(RDD::PipelineID p_pipeline) {
 	ComputeListBindPipelineInstruction *instruction = reinterpret_cast<ComputeListBindPipelineInstruction *>(_allocate_compute_list_instruction(sizeof(ComputeListBindPipelineInstruction)));
 	instruction->type = ComputeListInstruction::TYPE_BIND_PIPELINE;
+	census_list.pipeline_binds++;
 	instruction->pipeline = p_pipeline;
 	compute_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 }
@@ -3014,6 +3077,7 @@ void RenderingDeviceGraph::add_compute_list_bind_uniform_sets(RDD::ShaderID p_sh
 void RenderingDeviceGraph::add_compute_list_dispatch(uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
 	ComputeListDispatchInstruction *instruction = reinterpret_cast<ComputeListDispatchInstruction *>(_allocate_compute_list_instruction(sizeof(ComputeListDispatchInstruction)));
 	instruction->type = ComputeListInstruction::TYPE_DISPATCH;
+	census_list.dispatches++;
 	instruction->x_groups = p_x_groups;
 	instruction->y_groups = p_y_groups;
 	instruction->z_groups = p_z_groups;
@@ -3022,6 +3086,7 @@ void RenderingDeviceGraph::add_compute_list_dispatch(uint32_t p_x_groups, uint32
 void RenderingDeviceGraph::add_compute_list_dispatch_indirect(RDD::BufferID p_buffer, uint32_t p_offset) {
 	ComputeListDispatchIndirectInstruction *instruction = reinterpret_cast<ComputeListDispatchIndirectInstruction *>(_allocate_compute_list_instruction(sizeof(ComputeListDispatchIndirectInstruction)));
 	instruction->type = ComputeListInstruction::TYPE_DISPATCH_INDIRECT;
+	census_list.dispatches++;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	compute_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
@@ -3070,7 +3135,69 @@ void RenderingDeviceGraph::add_compute_list_usages(VectorView<ResourceTracker *>
 	}
 }
 
+String RenderingDeviceGraph::_census_label(int32_t p_label_index) const {
+	return p_label_index >= 0 ? String::utf8(&command_label_chars[command_label_offsets[p_label_index]]) : String("(no label: run with --gpu-markers)");
+}
+
+void RenderingDeviceGraph::_census_add_list(bool p_compute) {
+	if (census_period == 0) {
+		return;
+	}
+	const String label = _census_label(command_label_index) + (p_compute ? " [compute]" : " [draw]");
+	MutexLock lock(census_mutex);
+	CensusRow &row = census_rows[label];
+	row.lists += 1;
+	row.draws += census_list.draws;
+	row.indirect_calls += census_list.indirect_calls;
+	row.indirect_draws += census_list.indirect_draws;
+	row.dispatches += census_list.dispatches;
+	row.pipeline_binds += census_list.pipeline_binds;
+	census_list = CensusRow();
+}
+
+void RenderingDeviceGraph::_census_print() {
+	MutexLock lock(census_mutex);
+	struct Entry {
+		String label;
+		CensusRow row;
+		bool operator<(const Entry &p_other) const {
+			return row.draws + row.indirect_calls + row.dispatches + row.barrier_calls > p_other.row.draws + p_other.row.indirect_calls + p_other.row.dispatches + p_other.row.barrier_calls;
+		}
+	};
+	LocalVector<Entry> entries;
+	CensusRow total;
+	for (const KeyValue<String, CensusRow> &E : census_rows) {
+		entries.push_back({ E.key, E.value });
+		total.lists += E.value.lists;
+		total.draws += E.value.draws;
+		total.indirect_calls += E.value.indirect_calls;
+		total.indirect_draws += E.value.indirect_draws;
+		total.dispatches += E.value.dispatches;
+		total.pipeline_binds += E.value.pipeline_binds;
+		total.barrier_calls += E.value.barrier_calls;
+		total.full_barrier_calls += E.value.full_barrier_calls;
+	}
+	entries.sort();
+	const double n = double(MAX(census_frames, 1u));
+	print_line(vformat("PASS CENSUS (per frame, mean of %d frames): lists %.1f, draws %.1f, indirect calls %.1f (%.1f draws), dispatches %.1f, pipeline binds %.1f, barrier calls %.1f (%.1f full)",
+			census_frames, total.lists / n, total.draws / n, total.indirect_calls / n, total.indirect_draws / n, total.dispatches / n, total.pipeline_binds / n, total.barrier_calls / n, total.full_barrier_calls / n));
+	for (uint32_t i = 0; i < entries.size() && i < 40; i++) {
+		const CensusRow &r = entries[i].row;
+		print_line(vformat("\t%s: lists %.1f, draws %.1f, indirect %.1f (%.1f draws), dispatches %.1f, binds %.1f, barriers %.1f (%.1f full)",
+				entries[i].label, r.lists / n, r.draws / n, r.indirect_calls / n, r.indirect_draws / n, r.dispatches / n, r.pipeline_binds / n, r.barrier_calls / n, r.full_barrier_calls / n));
+	}
+	census_rows.clear();
+	census_frames = 0;
+}
+
 void RenderingDeviceGraph::add_compute_list_end() {
+	// A list recorded outside any label is named after its first shader, so GPU markers and the census show its owner.
+	const bool shader_label = command_label_index < 0 && !unlabelled_list_name.is_empty() && wants_list_names();
+	if (shader_label) {
+		const CharString name = unlabelled_list_name.utf8();
+		begin_label(Span<char>(const_cast<char *>(name.get_data()), name.length()), Color(0.5, 0.5, 0.5, 1.0));
+	}
+	_census_add_list(true);
 	int32_t command_index;
 	uint32_t instruction_data_size = compute_instruction_list.data.size();
 	uint32_t command_size = sizeof(RecordedComputeListCommand) + instruction_data_size;
@@ -3080,6 +3207,9 @@ void RenderingDeviceGraph::add_compute_list_end() {
 	command->instruction_data_size = instruction_data_size;
 	memcpy(command->instruction_data(), compute_instruction_list.data.ptr(), instruction_data_size);
 	_add_command_to_graph(compute_instruction_list.command_trackers.ptr(), compute_instruction_list.command_tracker_usages.ptr(), compute_instruction_list.command_trackers.size(), command_index, command);
+	if (shader_label) {
+		end_label();
+	}
 }
 
 void RenderingDeviceGraph::add_draw_list_begin(FramebufferCache *p_framebuffer_cache, Rect2i p_region, VectorView<AttachmentOperation> p_attachment_operations, VectorView<RDD::RenderPassClearValue> p_attachment_clear_values, BitField<RDD::PipelineStageBits> p_stages, uint32_t p_breadcrumb, bool p_split_cmd_buffer) {
@@ -3105,6 +3235,7 @@ void RenderingDeviceGraph::add_draw_list_bind_index_buffer(RDD::BufferID p_buffe
 void RenderingDeviceGraph::add_draw_list_bind_pipeline(RDD::PipelineID p_pipeline, BitField<RDD::PipelineStageBits> p_pipeline_stage_bits) {
 	DrawListBindPipelineInstruction *instruction = reinterpret_cast<DrawListBindPipelineInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListBindPipelineInstruction)));
 	instruction->type = DrawListInstruction::TYPE_BIND_PIPELINE;
+	census_list.pipeline_binds++;
 	instruction->pipeline = p_pipeline;
 	draw_instruction_list.stages = draw_instruction_list.stages | p_pipeline_stage_bits;
 }
@@ -3171,6 +3302,7 @@ void RenderingDeviceGraph::add_draw_list_clear_attachments(VectorView<RDD::Attac
 void RenderingDeviceGraph::add_draw_list_draw(uint32_t p_vertex_count, uint32_t p_instance_count) {
 	DrawListDrawInstruction *instruction = reinterpret_cast<DrawListDrawInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW;
+	census_list.draws++;
 	instruction->vertex_count = p_vertex_count;
 	instruction->instance_count = p_instance_count;
 }
@@ -3178,6 +3310,7 @@ void RenderingDeviceGraph::add_draw_list_draw(uint32_t p_vertex_count, uint32_t 
 void RenderingDeviceGraph::add_draw_list_draw_indexed(uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index) {
 	DrawListDrawIndexedInstruction *instruction = reinterpret_cast<DrawListDrawIndexedInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndexedInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDEXED;
+	census_list.draws++;
 	instruction->index_count = p_index_count;
 	instruction->instance_count = p_instance_count;
 	instruction->first_index = p_first_index;
@@ -3186,6 +3319,8 @@ void RenderingDeviceGraph::add_draw_list_draw_indexed(uint32_t p_index_count, ui
 void RenderingDeviceGraph::add_draw_list_draw_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	DrawListDrawIndirectInstruction *instruction = reinterpret_cast<DrawListDrawIndirectInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndirectInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDIRECT;
+	census_list.indirect_calls++;
+	census_list.indirect_draws += p_draw_count;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	instruction->draw_count = p_draw_count;
@@ -3196,6 +3331,8 @@ void RenderingDeviceGraph::add_draw_list_draw_indirect(RDD::BufferID p_buffer, u
 void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	DrawListDrawIndexedIndirectInstruction *instruction = reinterpret_cast<DrawListDrawIndexedIndirectInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndexedIndirectInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT;
+	census_list.indirect_calls++;
+	census_list.indirect_draws += p_draw_count;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	instruction->draw_count = p_draw_count;
@@ -3281,6 +3418,7 @@ void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_
 }
 
 void RenderingDeviceGraph::add_draw_list_end() {
+	_census_add_list(false);
 	FramebufferCache *framebuffer_cache = draw_instruction_list.framebuffer_cache;
 	int32_t command_index;
 	uint32_t clear_values_size = sizeof(RDD::RenderPassClearValue) * draw_instruction_list.attachment_clear_values.size();
@@ -3719,10 +3857,13 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			}
 			level_starts.push_back(command_count);
 
+			if (census_period > 0 && ++census_frames >= census_period) {
+				_census_print();
+			}
 			if (stats_logging && ++stats_frames % 120 == 0) {
-				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
+				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
 						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames, stats_async_scope_frames,
-						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved,
+						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels,
 						stats_planned_frames ? stats_recorded_bytes / stats_planned_frames / 1024 : 0, double(stats_record_usec) / 120000.0, double(stats_segment_usec.get()) / 120000.0));
 				stats_record_usec = 0;
 				stats_segment_usec.set(0);

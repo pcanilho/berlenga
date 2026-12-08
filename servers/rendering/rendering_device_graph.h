@@ -911,6 +911,7 @@ private:
 	LocalVector<Color> command_label_colors;
 	LocalVector<uint32_t> command_label_offsets;
 	int32_t command_label_index = -1;
+	String unlabelled_list_name; // The current compute list's shader, while no label is open (name_compute_list).
 	DrawInstructionList draw_instruction_list;
 	ComputeInstructionList compute_instruction_list;
 	RaytracingInstructionList raytracing_instruction_list;
@@ -945,6 +946,7 @@ private:
 	bool async_compute = false;
 	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
 	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
+	bool async_quiet = false; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
 	struct AsyncScopeCommand {
 		int32_t command_index = -1;
 		int8_t group = -1;
@@ -975,6 +977,27 @@ private:
 	bool stats_logging = false;
 	bool stats_overlap_details = false;
 	bool stats_critical_chains = false;
+	// Pass census (RD_PASS_CENSUS=N): per labelled pass (labels need --gpu-markers), the draw and compute lists,
+	// direct and indirect draws, dispatches, pipeline binds and pipeline barrier calls recorded, printed every N frames
+	// as a per-frame mean. Finds where a front-end bound frame spends its commands.
+	struct CensusRow {
+		uint64_t lists = 0;
+		uint64_t draws = 0;
+		uint64_t indirect_calls = 0;
+		uint64_t indirect_draws = 0;
+		uint64_t dispatches = 0;
+		uint64_t pipeline_binds = 0;
+		uint64_t barrier_calls = 0;
+		uint64_t full_barrier_calls = 0;
+	};
+	uint32_t census_period = 0;
+	uint32_t census_frames = 0;
+	HashMap<String, CensusRow> census_rows;
+	BinaryMutex census_mutex;
+	CensusRow census_list; // The draw or compute list being recorded.
+	String _census_label(int32_t p_label_index) const;
+	void _census_add_list(bool p_compute);
+	void _census_print();
 	uint64_t stats_frames = 0;
 	uint64_t stats_planned_frames = 0;
 	uint64_t stats_segments = 0;
@@ -983,6 +1006,7 @@ private:
 	uint64_t stats_async_scope_missed = 0; // Frames with an async scope whose group stayed on the main queue.
 	uint64_t stats_async_scope_levels = 0; // Main queue levels between the scope group's fork and join, summed.
 	uint64_t stats_levels = 0; // Main queue levels of the frames with the scope group, summed.
+	uint64_t stats_quiet_levels = 0; // Main queue levels a fork was moved past (async_quiet), summed.
 	uint64_t stats_fill_moved = 0; // Main queue commands moved beside an async group (async_fill), summed.
 	uint64_t stats_lighting_frames = 0; // Frames whose fog or screen-space group ran on the async queue.
 	uint64_t stats_recorded_bytes = 0;
@@ -1079,10 +1103,12 @@ public:
 	// group's fork, feeds no async group, and whose readers all come at or after that fork moves to the fork's level,
 	// so the main queue has work beside the group.
 	void set_async_fill(bool p_enabled) { async_fill = p_enabled; }
+	void set_async_quiet(bool p_enabled) { async_quiet = p_enabled; }
 	// Print how frames were recorded (segments, async batch) every 120 frames; RenderingDevice sets it from RD_GRAPH_STATS.
 	// p_overlap_details (RD_GRAPH_STATS=2): on those frames also list what runs beside the async scope's group.
 	// p_critical_chains (RD_GRAPH_STATS=3): also print, for the first ray trace and the frame's last level, the chain
 	// of commands each waits for last (at each step the predecessor on the highest level), to find false waits.
+	void set_pass_census(uint32_t p_period) { census_period = p_period; }
 	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false) {
 		stats_logging = p_enabled;
 		stats_overlap_details = p_enabled && p_overlap_details;
@@ -1161,6 +1187,9 @@ public:
 	void add_texture_update(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, VectorView<RecordedBufferToTextureCopy> p_buffer_copies, VectorView<ResourceTracker *> p_buffer_trackers = VectorView<ResourceTracker *>());
 	void add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index, RDD::QueryPoolID p_statistics_pool = RDD::QueryPoolID());
 	void add_synchronization();
+	// Labels in use this frame (GPU markers) or the pass census on: unlabelled compute lists then get their shader's name.
+	bool wants_list_names() const { return command_label_index < 0 && (command_label_count > 0 || census_period > 0); }
+	void name_compute_list(const String &p_shader_name);
 	void begin_label(const Span<char> &p_label_name, const Color &p_color);
 	void end_label();
 	void end(bool p_reorder_commands, bool p_full_barriers, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool);

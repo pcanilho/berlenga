@@ -368,6 +368,10 @@ void WorldMapView::_notification(int p_what) {
 /* The panel */
 
 WorldMapPlugin::WorldMapPlugin() {
+	_build_panel();
+}
+
+void WorldMapPlugin::_build_panel() {
 	panel = memnew(VBoxContainer);
 	panel->set_name(TTRC("World Map"));
 	HBoxContainer *bar = memnew(HBoxContainer);
@@ -419,10 +423,21 @@ void WorldMapPlugin::_layer_toggled(bool p_on, uint32_t p_layer) {
 void WorldMapPlugin::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			if (panel == nullptr) {
+				_build_panel();
+			}
 			panel_button = add_control_to_bottom_panel(panel, TTR("World Map"));
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			// Out of the bottom panel the panel belongs to no tree, so it is freed here (EditorPlugin's documented
+			// contract for remove_control_from_bottom_panel). Left alive it outlived the editor: its controls' canvas
+			// items and theme resources leaked at exit, and the RIDs were released after their servers.
 			remove_control_from_bottom_panel(panel);
+			memdelete(panel);
+			panel = nullptr;
+			view = nullptr;
+			status = nullptr;
+			panel_button = nullptr;
 		} break;
 	}
 }
