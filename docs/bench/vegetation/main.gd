@@ -31,6 +31,7 @@ extends Node3D
 #   --far-trees[=off]  a 4 km valley of 12 m conifers streamed 150 m round a camera 30 m up looking up the valley, and
 #                    the octahedral impostor trees past them to 2 km (VegetationField3D.far_trees; off: without);
 #                    prints VEG_FAR_TREES and with --out saves the view (path traced unless --raster).
+#                    --weather-wind=U: a U m/s weather wind (the impostors lean); --no-instance-state: per-vertex wind.
 #                    VEG_FAR_BEECH=1: generated beech instead (TreeGenerator.make_species), under a stub season:
 #                    VEG_FAR_SEASON=winter (bare), autumn (turning earlier up the valley sides), else summer
 #   --stand=live     quick check: a streamed field of succession stages (meta succession_age / succession_kind); a
@@ -368,6 +369,15 @@ class FarSeasonStub extends WorldWeather:
 		return {"day_of_year": 190, "forcing": 1500.0, "chilling": 80.0, "senescence": 0.0}
 
 func _far_trees_run() -> void:
+	# --weather-wind=U: a WeatherMap3D wind, so the impostors lean (A/B of the per-plant wind with --no-instance-state).
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--weather-wind="):
+			var wm := WeatherMap3D.new()
+			wm.wind_speed = float(a.substr(15))
+			add_child(wm)
+			wm.snap_to_settings()
+		elif a == "--no-instance-state":
+			ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 	get_viewport().disable_3d = true # placing only
 	field.streaming = true
 	var budget: float = field.stream_budget_msec
