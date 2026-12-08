@@ -18,6 +18,11 @@ extends Node3D
 #     --frames=N                    frames rendered before the still and timing (8)
 #     --time=N                      then time N frames and print SHADOW_RAYS_BENCH (0: none)
 #     --out=FILE                    still (shadow_rays.png)
+#     --seq=K                       also save the K frames after the still as FILE_000.png ... (for frame means)
+#     --pan=M                       the camera moves M metres sideways every frame
+#     --mover=M                     a sphere moves M metres a frame across the lamp's light, its shadow sweeping the floor
+#     --power-cull[=T]              rendering/pathtracing/light_power_culling on, threshold T (0.002)
+#   rendering/pathtracing/shadow_penumbra_reuse is read at startup: put it in override.cfg.
 #
 # Casters, left to right, back row then front row:
 #   alpha scissor (checker alpha), alpha scissor triplanar, alpha scissor nearest filter, instance fade (opaque at
@@ -51,6 +56,11 @@ var time_frames := 0
 var n := 0
 var t0 := 0
 var out := "shadow_rays.png"
+var seq := 0
+var pan := 0.0
+var mover_speed := 0.0
+var cam: Camera3D
+var mover: MeshInstance3D
 
 
 func _log(s: String) -> void:
@@ -67,6 +77,13 @@ func _ready() -> void:
 	frames = int(args.get("frames", "8"))
 	time_frames = int(args.get("time", "0"))
 	out = args.get("out", out)
+	seq = int(args.get("seq", "0"))
+	pan = float(args.get("pan", "0"))
+	mover_speed = float(args.get("mover", "0"))
+	if args.has("power-cull"):
+		ProjectSettings.set_setting("rendering/pathtracing/light_power_culling", true)
+		if args["power-cull"] != "":
+			ProjectSettings.set_setting("rendering/pathtracing/light_power_cull_threshold", float(args["power-cull"]))
 	_log("shadow rays %s" % mode)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 
@@ -122,10 +139,18 @@ func _ready() -> void:
 	floor_mi.material_override = floor_mat
 	add_child(floor_mi)
 
-	var cam := Camera3D.new()
+	cam = Camera3D.new()
 	cam.position = Vector3(0, 5.0, 6.5)
 	add_child(cam)
 	cam.look_at(Vector3(0, 0.3, 0.0))
+	if mover_speed != 0.0:
+		mover = MeshInstance3D.new()
+		var ball := SphereMesh.new()
+		ball.radius = 0.35
+		ball.height = 0.7
+		mover.mesh = ball
+		mover.position = Vector3(-4.0, 1.2, 1.5)
+		add_child(mover)
 
 	if args.get("scene", "casters") == "forest":
 		_forest()
@@ -342,11 +367,21 @@ func _forest() -> void:
 
 func _process(_delta: float) -> void:
 	n += 1
+	if pan != 0.0:
+		cam.position.x += pan
+	if mover:
+		mover.position.x += mover_speed
+	if seq > 0 and n > frames and n <= frames + seq:
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png(out.get_basename() + "_%03d.png" % (n - frames - 1))
+		if n == frames + seq and time_frames <= 0:
+			get_tree().quit()
+		return
 	if n == frames:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(out)
 		_log("saved %s" % out)
-		if time_frames <= 0:
+		if time_frames <= 0 and seq <= 0:
 			get_tree().quit()
 			return
 		t0 = Time.get_ticks_usec()

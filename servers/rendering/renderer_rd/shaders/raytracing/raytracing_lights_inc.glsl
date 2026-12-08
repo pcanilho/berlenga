@@ -518,6 +518,35 @@ float lights_get_attenuation(LightSample ls, float inv_max_range, float decay) {
 	return atten;
 }
 
+// Light power culling (rendering/pathtracing/light_power_culling; RenderRaytracing::light_power_cull_radius()):
+// stochastic light culling (Tokuyoshi and Harada, JCGT 2016) as UE 5.8's MegaLights culls by power and falloff,
+// kept unbiased. With I(d) the light's luminance times its attenuation and T the threshold (the grid's word 11,
+// 0 when off), a light lights a point outright where I(d) >= T; below, only where I(d) >= xi * T, xi drawn per
+// light and frame (from its position bits, as the grid build draws it), and then divided by min(1, I(d) / T).
+// The light grid leaves a light out of the cells past that reach, so dim far lights stop taking candidates.
+// The factor to multiply a positional light's contribution at distance p_dist by.
+float lights_power_cull_xi(vec3 p_position) {
+	uint f = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+	uint h = lights_vis_hash(floatBitsToUint(p_position.x) ^ (f * 0x9e3779b9u));
+	h = lights_vis_hash(h ^ floatBitsToUint(p_position.y));
+	h = lights_vis_hash(h ^ floatBitsToUint(p_position.z));
+	return (float(h >> 8u) + 0.5) * (1.0 / 16777216.0);
+}
+
+float lights_power_cull(RTLightData light, float p_dist) {
+	float threshold = uintBitsToFloat(rt_light_grid[11]);
+	if (!(threshold > 0.0) || light.attenuation < 0.0 || light.max_range_squared <= 0.0) {
+		return 1.0;
+	}
+	LightSample ls;
+	ls.distance_sq = max(p_dist * p_dist, 1e-8);
+	float i = dot(abs(light.emission), vec3(0.2126, 0.7152, 0.0722)) * lights_get_attenuation(ls, light.inv_max_range, light.attenuation);
+	if (i >= threshold) {
+		return 1.0;
+	}
+	return i >= lights_power_cull_xi(light.position) * threshold ? threshold / i : 0.0;
+}
+
 // Per-light specular multiplier.
 float lights_get_specular_multiplier(float specular_amount, float roughness) {
 	if (specular_amount >= 0.0) {
@@ -848,6 +877,7 @@ bool rt_shadow_deferred(float p_visible, float p_scale, uint p_region, uint p_sl
 	rt_shadow_req[k].vis_slot = p_slot;
 	return true;
 }
+
 #endif
 
 // ============================================================================
@@ -931,6 +961,10 @@ float lights_target(RTLightData light, vec3 p, vec3 N, bool is_indirect_bounce, 
 		return 0.0;
 	}
 	float d = sqrt(d2);
+	float power_cull = lights_power_cull(light, d);
+	if (power_cull <= 0.0) {
+		return 0.0;
+	}
 	vec3 dir = to_l / max(d, 1e-4);
 	float slack = light.radius > 0.01 ? min(2.0 * light.radius / max(d, 1e-4), 1.0) : 0.0;
 	// Backlit and transmissive materials are lit from behind too.
@@ -948,7 +982,7 @@ float lights_target(RTLightData light, vec3 p, vec3 N, bool is_indirect_bounce, 
 		atten *= max(spot, slack > 0.0 ? 0.02 : 0.0);
 	}
 	// A floor so a light at its range's edge still gets picked now and then.
-	return lum * max(atten, 1e-6) * max(cos_n, 0.05);
+	return power_cull * lum * max(atten, 1e-6) * max(cos_n, 0.05);
 }
 
 // Picks a positional light by resampled importance sampling (Talbot, Cline & Egbert,
@@ -1340,7 +1374,7 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 	// Distance attenuation.
 	LightSample ls_atten;
 	ls_atten.distance_sq = dist_sq;
-	float atten = lights_get_attenuation(ls_atten, light.inv_max_range, light.attenuation) * spot_atten;
+	float atten = lights_get_attenuation(ls_atten, light.inv_max_range, light.attenuation) * spot_atten * lights_power_cull(light, dist);
 
 	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
 	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
@@ -1451,6 +1485,167 @@ vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V
 #endif
 }
 
+#ifdef RT_SHADOW_DEFER_NEE
+#ifdef RT_SHADOW_PENUMBRA_REUSE
+// Penumbra-only shadow rays at a camera ray's first hit (rendering/pathtracing/shadow_penumbra_reuse). UE 5.8's
+// MegaLights stops tracing more rays to a light where the pixel is not in its penumbra; one sample per light and
+// pixel leaves the path tracer no second ray within a frame, so the outcome is kept across frames instead. Each
+// pixel keeps, for the directional group and for the positional light it last sampled, whether its last traced
+// ray got fully through or was fully blocked, carried along the motion vectors every frame. A first hit that
+// samples one of them again, on the same surface, reuses that outcome without a ray when it is in no penumbra:
+// its own last two traced outcomes agree, and every pixel around its last position that knows that light saw the
+// same. Anything partial (leaves, glass, gas, a ray that drew a random number) and any disagreement counts as
+// penumbra and traces. An outcome is
+// reused for at most RT_PEN_REFRESH - 1 frames after its ray, so a shadow that arrives without crossing a
+// penumbra (a door shutting) shows within RT_PEN_REFRESH frames.
+//
+// In binding 44 after the visibility memory: [0] width, [1] height, [2] [3] rays traced and reused (counted with
+// BERLENGA_PENUMBRA_DEBUG=1 only), then two frames of three uints per pixel:
+// the directional word (bits 16-17 outcome: 1 through, 2 blocked; 18-19 agreeing traced outcomes in a row;
+// 24-31 the frame it was traced; 0-7 the frame the record was written), the positional word (the same, with the
+// light's index + 1 in bits 0-15), and the surface: the first hit's distance from the eye (fp16) and its normal
+// (octahedral as vec3_to_oct() maps it to [0, 1], 8 bits each).
+#define RT_PEN_BASE (RT_LIGHT_VIS_LIST_BASE + 9u * RT_LIGHT_VIS_LISTS)
+#define RT_PEN_STRIDE 3u
+#define RT_PEN_REFRESH 3u
+#define RT_PEN_RING 4 // the outer ring of neighbours, pixels out
+#define RT_PEN_NEIGHBOURS 8u // pixels around that must know the light and agree (of 16, on two rings)
+#define RT_PEN_DEPTH 0.02 // eye distance change allowed between frames, relative
+#define RT_PEN_NORMAL 0.9 // cosine the surface normal must keep
+#define RT_PEN_KEY_DIRECTIONAL 0xFFFFu
+uint rt_pen_req = 0xFFFFFFFFu;
+uint rt_pen_key = 0u;
+vec2 rt_pen_motion = vec2(0.0);
+vec3 rt_pen_eye = vec3(0.0);
+vec3 rt_pen_normal = vec3(0.0, 1.0, 0.0);
+
+bool rt_pen_enabled() {
+	return uint(rt_light_vis.data.length()) >= RT_PEN_BASE + 4u + 2u * RT_PEN_STRIDE * RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y &&
+			rt_light_vis.data[RT_PEN_BASE] == RT_LAUNCH_SIZE.x && rt_light_vis.data[RT_PEN_BASE + 1u] == RT_LAUNCH_SIZE.y;
+}
+
+uint rt_pen_index(uint p_slot, ivec2 p_pixel) {
+	return RT_PEN_BASE + 4u + RT_PEN_STRIDE * ((p_slot * RT_LAUNCH_SIZE.y + uint(p_pixel.y)) * RT_LAUNCH_SIZE.x + uint(p_pixel.x));
+}
+
+// The light request just queued is the first hit's light sample: p_key names its light.
+void rt_shadow_penumbra_tag(uint p_key, vec3 p_normal) {
+	if (!light_reuse_here || rt_shadow_req_count == 0u || !rt_pen_enabled()) {
+		return;
+	}
+	rt_pen_req = rt_shadow_req_count - 1u;
+	rt_pen_key = p_key;
+	rt_pen_motion = light_reuse_motion;
+	rt_pen_eye = light_reuse_eye;
+	rt_pen_normal = p_normal;
+}
+
+uint rt_pen_surface(float p_eye) {
+	return packHalf2x16(vec2(p_eye, 0.0)) | (packUnorm4x8(vec4(vec3_to_oct(rt_pen_normal), 0.0, 0.0)) << 16u);
+}
+
+bool rt_pen_same_surface(uint p_surface, float p_eye) {
+	float eye = unpackHalf2x16(p_surface).x;
+	vec3 n = oct_to_vec3(unpackUnorm4x8(p_surface >> 16u).xy * 2.0 - 1.0);
+	return abs(eye - p_eye) <= RT_PEN_DEPTH * p_eye && dot(n, rt_pen_normal) >= RT_PEN_NORMAL;
+}
+
+// Whether the record at p_index was written last frame (the directional word's low byte).
+bool rt_pen_written_last(uint p_index, uint p_frame) {
+	return (rt_light_vis.data[p_index] & 0xFFu) == ((p_frame - 1u) & 0xFFu);
+}
+
+// A word still in use this frame (traced within the last RT_PEN_REFRESH frames) for p_key: its outcome, else 0.
+uint rt_pen_word_state(uint p_word, uint p_key, uint p_frame) {
+	uint age = (p_frame - (p_word >> 24u)) & 0xFFu;
+	bool key_ok = p_key == RT_PEN_KEY_DIRECTIONAL || (p_word & 0xFFFFu) == p_key;
+	return key_ok && age >= 1u && age < RT_PEN_REFRESH ? (p_word >> 16u) & 3u : 0u;
+}
+
+// Traces or reuses request p_r (the first hit's light sample) and keeps this pixel's record. r_reused when no ray.
+vec3 rt_pen_resolve(RTShadowRequest p_r, inout uint rng_state, out bool r_reused) {
+	r_reused = false;
+	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+	uint prev_slot = 1u - (frame & 1u);
+	bool directional = rt_pen_key == RT_PEN_KEY_DIRECTIONAL;
+	uint wi = directional ? 0u : 1u;
+	float eye = distance(rt_pen_eye, p_r.origin);
+	ivec2 pp = ivec2(floor(vec2(RT_LAUNCH_ID.xy) + 0.5 + rt_pen_motion * vec2(RT_LAUNCH_SIZE.xy)));
+	uint prev_dir = 0u;
+	uint prev_pos = 0u;
+	bool inside = all(greaterThanEqual(pp, ivec2(0))) && all(lessThan(pp, ivec2(RT_LAUNCH_SIZE.xy)));
+	if (inside) {
+		uint i = rt_pen_index(prev_slot, pp);
+		if (rt_pen_written_last(i, frame) && rt_pen_same_surface(rt_light_vis.data[i + 2u], eye)) {
+			prev_dir = rt_light_vis.data[i];
+			prev_pos = rt_light_vis.data[i + 1u];
+		}
+	}
+	uint prev = directional ? prev_dir : prev_pos;
+	uint state = rt_pen_word_state(prev, rt_pen_key, frame);
+	if (state != 0u && ((prev >> 18u) & 3u) >= 2u && (prev >> 24u) != (frame & 0xFFu)) {
+		// No penumbra around: the pixels about its last position that know this light all saw the same.
+		// Two rings, 1 and RT_PEN_RING pixels out: an edge moving a few pixels a frame (a caster's shadow sweeping
+		// the floor) is still seen coming.
+		uint agree = 0u;
+		for (int ring = 0; ring < 2 && state != 0u; ring++) {
+			int r = ring == 0 ? 1 : RT_PEN_RING;
+			for (int k = 0; k < 8; k++) {
+				ivec2 q = pp + r * ivec2(k == 0 || k == 3 || k == 5 ? -1 : (k == 1 || k == 6 ? 0 : 1), k < 3 ? -1 : (k < 5 ? 0 : 1));
+				if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(RT_LAUNCH_SIZE.xy)))) {
+					continue;
+				}
+				uint qi = rt_pen_index(prev_slot, q);
+				if (!rt_pen_written_last(qi, frame) || !rt_pen_same_surface(rt_light_vis.data[qi + 2u], distance(rt_pen_eye, p_r.origin))) {
+					continue; // Another surface (or none): says nothing of this one's penumbra.
+				}
+				uint n = rt_pen_word_state(rt_light_vis.data[qi + wi], rt_pen_key, frame);
+				if (n == 0u) {
+					continue;
+				}
+				if (n != state) {
+					state = 0u; // A neighbour saw otherwise: penumbra.
+					break;
+				}
+				agree++;
+			}
+		}
+		if (agree < RT_PEN_NEIGHBOURS) {
+			state = 0u;
+		}
+	} else {
+		state = 0u;
+	}
+	vec3 t;
+	uint word;
+	if (state != 0u) {
+		r_reused = true;
+		t = vec3(state == 1u ? 1.0 : 0.0);
+		word = prev; // kept as it was: its frame still says when it was traced
+	} else {
+		uint rng_before = rng_state;
+		t = lights_trace_shadow_ray(p_r.origin, p_r.direction, p_r.max_dist, p_r.mask, rng_state);
+		// A ray that drew a random number decided something by chance (stochastic transparency, a fade): its outcome
+		// is one draw of a partial shadow, so it counts as penumbra however whole it came out.
+		uint traced = rng_state != rng_before ? 0u : (all(equal(t, vec3(1.0))) ? 1u : (all(equal(t, vec3(0.0))) ? 2u : 0u));
+		uint prev_state = rt_pen_word_state(prev, rt_pen_key, frame);
+		uint streak = traced == 0u ? 0u : (prev_state == traced ? min(((prev >> 18u) & 3u) + 1u, 3u) : 1u);
+		word = (directional ? 0u : rt_pen_key) | (traced << 16u) | (streak << 18u) | ((frame & 0xFFu) << 24u);
+	}
+	if (directional) {
+		word = (word & ~0xFFFFu) | (frame & 0xFFu);
+	} else {
+		prev_dir = (prev_dir & ~0xFFFFu) | (frame & 0xFFu);
+	}
+	uint i = rt_pen_index(frame & 1u, ivec2(RT_LAUNCH_ID.xy));
+	rt_light_vis.data[i] = directional ? word : prev_dir;
+	rt_light_vis.data[i + 1u] = directional ? prev_pos : word;
+	rt_light_vis.data[i + 2u] = rt_pen_surface(eye);
+	return t;
+}
+#endif
+#endif
+
 // NEE with one shadow ray to a single light selected among all lights.
 vec3 lights_evaluate_direct_lighting(
 		vec3 hit_pos,
@@ -1491,6 +1686,9 @@ vec3 lights_evaluate_direct_lighting(
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
 #ifdef RT_SHADOW_DEFER_NEE
 		if (rt_shadow_deferred(visible, 1.0 / max(select_pdf * group_pdf, 1e-10), region, has_positional ? RT_LIGHT_VIS_DIRECTIONAL : 0xFFFFFFFFu)) {
+#ifdef RT_SHADOW_PENUMBRA_REUSE
+			rt_shadow_penumbra_tag(RT_PEN_KEY_DIRECTIONAL, N);
+#endif
 			if (reuse && has_positional) {
 				lights_reuse_carry(hit_pos, N);
 			}
@@ -1518,6 +1716,9 @@ vec3 lights_evaluate_direct_lighting(
 			rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
 #ifdef RT_SHADOW_DEFER_NEE
 	if (rt_shadow_deferred(visible, 1.0 / max(select_pdf * group_pdf, 1e-10), region, idx)) {
+#ifdef RT_SHADOW_PENUMBRA_REUSE
+		rt_shadow_penumbra_tag(min(idx + 1u, 0xFFFEu), N);
+#endif
 		return vec3(0.0);
 	}
 #endif
@@ -1584,7 +1785,17 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 	rt_shadow_req_count = 0u;
 	for (uint k = 0u; k < n; k++) {
 		RTShadowRequest r = rt_shadow_req[k];
+#ifdef RT_SHADOW_PENUMBRA_REUSE
+		bool pen_reused = false;
+		vec3 t = k == rt_pen_req ? rt_pen_resolve(r, rng_state, pen_reused) : lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state);
+#ifdef RT_PEN_DEBUG
+		if (k == rt_pen_req) {
+			atomicAdd(rt_light_vis.data[RT_PEN_BASE + (pen_reused ? 3u : 2u)], 1u); // header counts (RenderRaytracing prints)
+		}
+#endif
+#else
 		vec3 t = lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state);
+#endif
 		if (r.opacity >= 0.0) {
 			// As lights_shadow_transmittance(): gas between the point and the light, then the light's opacity.
 			if (max(t.r, max(t.g, t.b)) > 0.0) {
@@ -1594,11 +1805,14 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 		}
 		vec3 tv = t * r.vscale;
 		vec3 c = max(tv.r, max(tv.g, tv.b)) > 0.0 ? r.weight * t : vec3(0.0);
-		if (r.vis_slot != 0xFFFFFFFFu) {
+		if (r.vis_slot != 0xFFFFFFFFu) { // a reused outcome too: the memory learns what it would have from the ray
 			lights_vis_record(r.region, r.vis_slot, max(tv.r, max(tv.g, tv.b)) > 0.5 && any(notEqual(c, vec3(0.0))));
 		}
 		sum += c;
 	}
+#ifdef RT_SHADOW_PENUMBRA_REUSE
+	rt_pen_req = 0xFFFFFFFFu;
+#endif
 	return sum;
 }
 #endif

@@ -1473,6 +1473,7 @@ struct RTViewportState {
 	// Light visibility memory (binding 44): a hash table of (place, light) -> recent
 	// shadow-ray hits and tries, which light selection reads. Kept across frames.
 	RID light_visibility_buffer;
+	Size2i light_visibility_pixels; // the per-pixel shadow outcomes after it (shadow_penumbra_reuse), 0 when none
 	RID radiance_cache_buffer;
 	// Water caustics map (binding 46): made when first enabled, kept.
 	RID caustics_buffer;
@@ -2294,7 +2295,10 @@ public:
 	uint32_t gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances = nullptr);
 	// The world grid of positional light lists the shaders pick lights from (layout in
 	// render_raytracing.cpp).
-	static void build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid);
+	static void build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid, uint32_t p_frame = 0, float p_power_cull_threshold = 0.0f);
+	// Light power culling (render_raytracing.cpp, before build_light_grid).
+	static float light_power_cull_xi(const float *p_position, uint32_t p_frame);
+	static float light_power_cull_radius(const RT_LightData &p_light, uint32_t p_frame, float p_threshold);
 	LocalVector<RT_LightData> rt_light_scratch;
 	LocalVector<uint32_t> rt_light_grid_scratch;
 	LocalVector<RID> rt_light_instances_scratch; // light instances by index (light reuse)

@@ -3921,6 +3921,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
+	GLOBAL_DEF("rendering/pathtracing/light_power_culling", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/light_power_cull_threshold", PROPERTY_HINT_RANGE, "0,0.1,0.0001"), 0.002);
+	GLOBAL_DEF_RST("rendering/pathtracing/shadow_penumbra_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
