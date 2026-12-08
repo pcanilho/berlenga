@@ -42,8 +42,8 @@ func _ready() -> void:
 	mat.set_shader_parameter("noise_tex", noise)
 	if kv.has("cost"):
 		mat.set_shader_parameter("show_cost", true)
-	if kv.has("pt"):
-		mat.set_shader_parameter("time_scale", 0.0)
+	if kv.has("pt") or kv.has("ab"):
+		mat.set_shader_parameter("time_scale", 0.0) # a still sky: A/B shots compare
 	if kv.has("density"):
 		mat.set_shader_parameter("density", float(kv["density"]))
 	var sky := Sky.new()

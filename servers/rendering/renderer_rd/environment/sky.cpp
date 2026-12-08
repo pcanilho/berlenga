@@ -1835,9 +1835,20 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 
 		if (sky_mode == RSE::SKY_MODE_REALTIME) {
 			RENDER_TIMESTAMP("Sky Radiance Filter");
+			// On the lighting async queue (async-sky.md, "Radiance filter on async compute"): the filter reads the
+			// octmap just composed and writes the map's levels, which the opaque pass and the trace read; it runs beside
+			// the depth pre-pass and the shadows (raster) or the acceleration structure builds (path tracer). Kept on
+			// the main queue when the sky's own screen passes read RADIANCE (they would wait for it there).
+			const bool filter_async = radiance_filter_async_available() && !shader_data->uses_radiance;
+			if (filter_async) {
+				RD::get_singleton()->set_async_compute_scope(true, RD::ASYNC_COMPUTE_SCOPE_FOG);
+			}
 			sky->reflection.create_reflection_fast_filter(sky_use_octmap_array);
 			if (sky_use_octmap_array) {
 				sky->reflection.update_reflection_mipmaps(0, sky->reflection.layers.size());
+			}
+			if (filter_async) {
+				RD::get_singleton()->set_async_compute_scope(false, RD::ASYNC_COMPUTE_SCOPE_FOG);
 			}
 		} else {
 			if (update_single_frame) {
@@ -1888,6 +1899,14 @@ SkyRD::SkyResMode SkyRD::_res_mode(const SkyShaderData *p_shader_data) const {
 	}
 	// Compute on the main queue would only trade raster for compute: the variants are for the async queue.
 	return RD::get_singleton()->has_async_compute_for_images(res_async_scope) ? SKY_RES_COMPUTE_ASYNC : SKY_RES_RASTER;
+}
+
+bool SkyRD::radiance_filter_async_available() {
+	static const String env = OS::get_singleton()->get_environment("RD_SKY_FILTER_ASYNC");
+	const bool enabled = env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/environment/sky/async_radiance_filter") : env.to_int() != 0;
+	RendererRD::CopyEffects *copy_effects = RendererRD::CopyEffects::get_singleton();
+	return enabled && copy_effects && !copy_effects->get_raster_effects().has_flag(RendererRD::CopyEffects::RASTER_EFFECT_OCTMAP) &&
+			RD::get_singleton()->has_async_compute_for_images(RD::ASYNC_COMPUTE_SCOPE_FOG);
 }
 
 bool SkyRD::screen_scope_available() {

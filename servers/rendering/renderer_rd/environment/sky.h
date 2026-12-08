@@ -453,6 +453,9 @@ public:
 	// The screen sky's scope is on and the device has a queue for it: rendering/rendering_device/async_compute_sky_screen,
 	// RD_SKY_SCREEN_ASYNC=0/1 overrides it.
 	static bool screen_scope_available();
+	// The real-time radiance filter goes on the lighting async queue: rendering/environment/sky/async_radiance_filter,
+	// RD_SKY_FILTER_ASYNC=0/1 overrides it; needs compute filtering and the lighting lanes.
+	static bool radiance_filter_async_available();
 	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 
 	void invalidate_sky(Sky *p_sky);

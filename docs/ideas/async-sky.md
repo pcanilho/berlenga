@@ -171,6 +171,24 @@ and raster). Gain on the 4090 = the band's time where it held the trace back (7 
 0.333, of which the band is the cloud march); unmeasured until the PC job. Setting
 rendering/pathtracing/sky_band_beside_trace (on, per frame), env RT_SKY_BAND_BESIDE_TRACE.
 
+## Radiance filter on async compute (async_radiance_filter)
+
+A real-time map composes its octmap and filters the roughness levels once per time-slice cycle
+(realtime_filter_per_cycle), all on the main queue ahead of the pre-pass: a spike every 16th frame. On the
+lavapipe bench the filter averages 5.8 ms a frame against 19.5 ms for the every-frame half resolution resolve,
+so a composition frame carries a large lump. The filter is compute (CopyEffects octmap downsample and filter) and
+only the opaque pass and the trace read its output, so it now runs in the lighting async scope (the fog's group and
+queue, async-lighting.md): raster, beside the depth pre-pass and the shadows, joining at the opaque pass; path
+tracer, beside the acceleration structure builds, joining at the barrier before the fog. Engines run the sky
+light's capture and filtering off the critical path the same way (Unreal's real-time sky capture time-slices both;
+async compute for image-based-light filtering is the standard use of the compute queue). Kept on the main queue
+when the sky shader reads RADIANCE (its own screen passes would wait for it) or the octmap effects are raster.
+Setting rendering/environment/sky/async_radiance_filter (on, per frame), env RD_SKY_FILTER_ASYNC.
+
+Lavapipe (async_sky --ab --ab-setting=rendering/environment/sky/async_radiance_filter, still sky,
+RD_ASYNC_COMPUTE=force): on vs off 42.3 dB against an off/off2 floor of 39.3 dB (the raster sky's reprojection
+jitter); the lighting group appears on composition frames only; no sync hazards raster or PT.
+
 ## Later
 
 - The radiance band in its own scope, joining at the end of the frame on non-compose frames.
