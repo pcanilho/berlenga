@@ -1107,8 +1107,13 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 		return vec3(0.0);
 	}
 	float w = rt_mis_power(pdf_l, surface_continuation_pdf(N, V, L, material));
+#ifdef RT_SHADOW_DEFER_NEE
+	rt_shadow_push(rt_shadow_origin(p_origin, L), L, max(dist * 0.999 - 0.002, 0.0), p_shadow_mask, -1.0, f * Le * (w / pdf_l), vec3(1.0));
+	return vec3(0.0);
+#else
 	vec3 vis = lights_trace_shadow_ray(rt_shadow_origin(p_origin, L), L, max(dist * 0.999 - 0.002, 0.0), p_shadow_mask, rng_state);
 	return f * Le * vis * (w / pdf_l);
+#endif
 }
 
 // The multiple importance sampling weight of emission a bounce ray found on p_geometry_idx at
@@ -1218,6 +1223,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
+#ifdef RT_SHADOW_DEFER_NEE
+	lit += rt_shadow_resolve(rng_state);
+#endif
 	return lit;
 }
 

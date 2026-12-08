@@ -2244,6 +2244,11 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 #include "raytracing_entry_material_inc.glsl"
 // Before the lights: inline shadow rays read their candidates' materials (raytracing_shadow_inline_inc.glsl).
 #include "raytracing_material_eval_inc.glsl"
+#ifdef RT_SHADOW_SINGLE_SITE
+// rendering/pathtracing/shadow_single_site: the closest hit's light samples queue their shadow rays and
+// shade_local_surface() traces them from one place (raytracing_lights_inc.glsl, rt_shadow_resolve()).
+#define RT_SHADOW_DEFER_NEE
+#endif
 #include "raytracing_lights_inc.glsl"
 // clang-format on
 
