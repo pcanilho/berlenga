@@ -425,6 +425,7 @@ protected:
 			uint32_t mesh_flags;
 			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
 			uint32_t mesh_recheck_slot;
+			uint32_t mesh_instance_count; // Task lanes walk meshlet_count x mesh_instance_count, meshlet fastest.
 		};
 
 		struct PushConstantUbershader {

@@ -41,6 +41,7 @@ layout(push_constant, std430) uniform DrawCall {
 	uint mesh_flags;
 	uint mesh_recheck_offset; // Prepass phase 2: the draw's first entry in mesh_recheck_list, its mesh_recheck_args record.
 	uint mesh_recheck_slot;
+	uint mesh_instance_count; // Copies drawn: task lanes walk meshlet_count x mesh_instance_count (meshlet fastest).
 #endif
 }
 draw_call;

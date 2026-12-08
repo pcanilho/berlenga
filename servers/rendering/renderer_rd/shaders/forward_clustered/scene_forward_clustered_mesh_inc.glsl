@@ -2,8 +2,13 @@
 // vertex template in its USE_MESH_SHADING variants, which ShaderRD builds twice: as the task stage
 // (MESH_SHADING_TASK) and as the mesh stage (MESH_SHADING_MESH, the vertex code itself, run once per meshlet vertex).
 //
-// A draw launches ceil(meshlet_count / 32) x instance_count task workgroups. Each task invocation tests one meshlet
-// (frustum, normal cone) and the workgroup launches one mesh workgroup per surviving meshlet. Meshlet data and the
+// A draw launches ceil(meshlet_count x instance_count / 32) task workgroups (split over y past the x limit): task lanes
+// walk the draw's (copy, meshlet) pairs, meshlet fastest, so a workgroup tests 32 meshlets even when each copy has one
+// or two (leaf cards, grass), as AMD's mesh shader guide asks of amplification groups (32-64 elements each; groups
+// that launch little mesh work starve the mesh stage). Each task invocation tests one meshlet (frustum, normal cone,
+// occlusion) and the workgroup launches one mesh workgroup per survivor. The payload holds the first pair and one byte
+// per survivor (36 bytes; NVIDIA asks for under 108): the mesh stage derives the copy and meshlet, or reads phase 2's
+// list entry. Meshlet data and the
 // vertex fetch layout come from the surface's meshlet buffer (mesh_storage_meshlets.cpp):
 //   header words 0-15: vertex buffer address, attribute buffer address, position stride, normal stream offset, normal
 //                      stride, attribute stride, attribute offsets (4 words), arrays present (+ compressed bit 16),
@@ -34,8 +39,8 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Mes
 // clang-format on
 
 struct MeshTaskPayload {
-	uint meshlets[MESH_TASK_GROUP];
-	uint instance_offsets[MESH_TASK_GROUP]; // Phase 2 of the prepass mixes instances in one workgroup.
+	uint first; // The workgroup's first (copy, meshlet) pair, or its first phase 2 list entry.
+	uint lanes[MESH_TASK_GROUP / 4]; // Surviving lanes, one byte each, in mesh workgroup order.
 };
 
 taskPayloadSharedEXT MeshTaskPayload mesh_payload;
@@ -50,6 +55,7 @@ uvec2 mesh_address_add(uvec2 p_address, uint p_bytes) {
 layout(local_size_x = MESH_TASK_GROUP) in;
 
 shared uint mesh_task_count;
+shared uint mesh_task_lanes[MESH_TASK_GROUP / 4];
 
 // Sphere against the six clip planes of projection * view * model (Gribb and Hartmann), in model space.
 bool mesh_sphere_in_frustum(mat4 p_clip_from_model, vec3 p_center, float p_radius) {
@@ -106,17 +112,22 @@ bool mesh_sphere_occluded(vec3 p_center, float p_radius, mat4 p_projection, vec2
 }
 
 void main() {
+	if (gl_LocalInvocationIndex < MESH_TASK_GROUP / 4) {
+		mesh_task_lanes[gl_LocalInvocationIndex] = 0u;
+	}
 	if (gl_LocalInvocationIndex == 0) {
 		mesh_task_count = 0;
 	}
 	barrier();
 
-	uint instance_offset = gl_WorkGroupID.y;
-	uint meshlet = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
-	bool visible = meshlet < draw_call.meshlet_count;
+	const uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+	const uint pair = group * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+	uint instance_offset = pair / max(draw_call.meshlet_count, 1u);
+	uint meshlet = pair - instance_offset * draw_call.meshlet_count;
+	bool visible = instance_offset < draw_call.mesh_instance_count;
 	if (bool(draw_call.mesh_flags & MESH_FLAG_RECHECK)) {
 		// Phase 2 of the prepass: the meshlets phase 1 listed, one group of 32 per task workgroup.
-		uint entry = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+		uint entry = pair;
 		visible = entry < mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 3];
 		if (visible) {
 			uvec2 e = mesh_recheck_list.data[draw_call.mesh_recheck_offset + entry];
@@ -200,8 +211,14 @@ void main() {
 
 	if (visible) {
 		uint slot = atomicAdd(mesh_task_count, 1);
-		mesh_payload.meshlets[slot] = draw_call.meshlet_first + meshlet;
-		mesh_payload.instance_offsets[slot] = instance_offset;
+		atomicOr(mesh_task_lanes[slot >> 2], gl_LocalInvocationIndex << ((slot & 3u) * 8u));
+	}
+	barrier();
+	if (gl_LocalInvocationIndex < MESH_TASK_GROUP / 4) {
+		mesh_payload.lanes[gl_LocalInvocationIndex] = mesh_task_lanes[gl_LocalInvocationIndex];
+	}
+	if (gl_LocalInvocationIndex == 0) {
+		mesh_payload.first = group * MESH_TASK_GROUP;
 	}
 	barrier();
 	EmitMeshTasksEXT(mesh_task_count, 1, 1);
