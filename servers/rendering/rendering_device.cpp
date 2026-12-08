@@ -9125,6 +9125,11 @@ void RenderingDevice::set_async_compute_scope(bool p_enable, AsyncComputeScope p
 	ERR_FAIL_INDEX(p_scope, ASYNC_COMPUTE_SCOPE_MAX);
 	static const RDG::AsyncGroup groups[ASYNC_COMPUTE_SCOPE_MAX] = { RDG::ASYNC_GROUP_SCOPE, RDG::ASYNC_GROUP_SCOPE_FOG, RDG::ASYNC_GROUP_SCOPE_SCREEN, RDG::ASYNC_GROUP_SCOPE_SKY_SCREEN };
 	const bool lane = p_scope == ASYNC_COMPUTE_SCOPE_SKY || (p_scope == ASYNC_COMPUTE_SCOPE_SKY_SCREEN ? async_compute_sky_screen_lane : async_compute_lighting_lanes);
+	if (!p_enable && async_scope_timestamped && draw_graph.get_async_scope() >= 0) {
+		// The lane's last interval ends here, on its own queue ('>' names are not printed as passes).
+		capture_timestamp(">end");
+	}
+	async_scope_timestamped = false;
 	draw_graph.set_async_scope(p_enable && async_compute_queue && lane, groups[p_scope]);
 }
 
@@ -10208,6 +10213,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
+		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
 		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2);
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
@@ -10478,9 +10484,18 @@ void RenderingDevice::capture_timestamp(const String &p_name) {
 	ERR_FAIL_COND_MSG(raytracing_list.active && raytracing_list.state.trace_count > 0, "Capturing timestamps during raytracing list creation is not allowed. Offending timestamp was: " + p_name);
 	ERR_FAIL_COND_MSG(frames[frame].timestamp_count >= max_timestamp_query_elements, vformat("Tried capturing more timestamps than the configured maximum (%d). You can increase this limit in the project settings under 'Debug/Settings' called 'Max Timestamp Query Elements'.", max_timestamp_query_elements));
 
-	draw_graph.add_capture_timestamp(frames[frame].timestamp_pool, frames[frame].timestamp_count, frames[frame].pipeline_statistics_pool);
+	// Async-aware profiling (RD_PROFILE_ASYNC=1): a timestamp in an async scope runs on the scope's queue and is named
+	// after its lane, "[sky] Sky Half Res"; the profile times each lane on its own (no pipeline statistics there).
+	const int32_t scope = draw_graph.is_profile_async() ? draw_graph.get_async_scope() : -1;
+	draw_graph.add_capture_timestamp(frames[frame].timestamp_pool, frames[frame].timestamp_count, scope >= 0 ? RDD::QueryPoolID() : frames[frame].pipeline_statistics_pool);
+	if (scope >= 0) {
+		static const char *const lane_names[RDG::ASYNC_GROUP_MAX] = { "as batch", "sky", "fog", "screen", "sky screen" };
+		async_scope_timestamped = true;
+		frames[frame].timestamp_names[frames[frame].timestamp_count] = vformat("[%s] %s", lane_names[scope], p_name);
+	} else {
+		frames[frame].timestamp_names[frames[frame].timestamp_count] = p_name;
+	}
 
-	frames[frame].timestamp_names[frames[frame].timestamp_count] = p_name;
 	frames[frame].timestamp_cpu_values[frames[frame].timestamp_count] = OS::get_singleton()->get_ticks_usec();
 	frames[frame].timestamp_count++;
 }

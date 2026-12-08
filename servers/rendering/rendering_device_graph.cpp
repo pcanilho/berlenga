@@ -366,6 +366,17 @@ RenderingDeviceGraph::RaytracingListInstruction *RenderingDeviceGraph::_allocate
 	return reinterpret_cast<RaytracingListInstruction *>(&raytracing_instruction_list.data[raytracing_list_data_offset]);
 }
 
+void RenderingDeviceGraph::_add_scope_command(int32_t p_command_index) {
+	AsyncScopeCommand scope_command;
+	scope_command.command_index = p_command_index;
+	scope_command.group = async_scope;
+	async_scope_commands.push_back(scope_command);
+	if (command_scope_group.size() <= uint32_t(p_command_index)) {
+		command_scope_group.resize_initialized(p_command_index + 1);
+	}
+	command_scope_group[p_command_index] = uint8_t(async_scope + 1);
+}
+
 void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_trackers, ResourceUsage *p_resource_usages, uint32_t p_resource_count, int32_t p_command_index, RecordedCommand *r_command) {
 	// Assign the next stages derived from the stages the command requires first.
 	r_command->next_stages = r_command->self_stages;
@@ -379,37 +390,57 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			case RecordedCommand::TYPE_BUFFER_COPY:
 			case RecordedCommand::TYPE_BUFFER_CLEAR:
 			case RecordedCommand::TYPE_BUFFER_UPDATE: {
-				AsyncScopeCommand scope_command;
-				scope_command.command_index = p_command_index;
-				scope_command.group = async_scope;
-				async_scope_commands.push_back(scope_command);
-				if (async_scope == ASYNC_GROUP_SCOPE_SKY_SCREEN) {
-					if (command_sky_scoped.size() <= uint32_t(p_command_index)) {
-						command_sky_scoped.resize_initialized(p_command_index + 1);
-					}
-					command_sky_scoped[p_command_index] = 1;
+				_add_scope_command(p_command_index);
+			} break;
+			case RecordedCommand::TYPE_CAPTURE_TIMESTAMP: {
+				// Async-aware profiling (RD_PROFILE_ASYNC): the timestamp goes on the scope's queue, between its passes.
+				if (profile_async) {
+					_add_scope_command(p_command_index);
 				}
 			} break;
 			default: {
 			} break;
 		}
 	}
-	// Recorded outside every scope, a timestamp or full barrier leaves the sky scope's commands out of what it waits for.
-	const bool skip_sky_scoped = sky_scope_detached && async_scope < 0 && !command_sky_scoped.is_empty();
-	const auto is_sky_scoped = [&](int32_t p_index) {
-		return uint32_t(p_index) < command_sky_scoped.size() && command_sky_scoped[p_index] != 0;
+	const auto scope_group_of = [&](int32_t p_index) -> int32_t {
+		return uint32_t(p_index) < command_scope_group.size() ? int32_t(command_scope_group[p_index]) - 1 : -1;
 	};
+	// Recorded outside every scope, a timestamp or full barrier leaves the sky scope's commands out of what it waits for.
+	const bool skip_sky_scoped = sky_scope_detached && async_scope < 0 && !command_scope_group.is_empty();
+	const auto is_sky_scoped = [&](int32_t p_index) {
+		return scope_group_of(p_index) == ASYNC_GROUP_SCOPE_SKY_SCREEN;
+	};
+	const bool scoped_timestamp = profile_async && async_scope >= 0 && r_command->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP;
 
 	if (command_label_index >= 0) {
 		// If a label is active, tag the command with the label.
 		r_command->label_index = command_label_index;
 	}
 
-	if (r_command->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP) {
-		// All previous commands starting from the previous timestamp should be adjacent to this command.
+	if (scoped_timestamp) {
+		// A timestamp on a scope's queue orders only that scope's commands: those since its last timestamp before it,
+		// the ones after it (below). The main queue's timestamps don't wait for it.
+		const int32_t previous = scope_timestamp_index[async_scope];
+		for (int64_t k = int64_t(async_scope_commands.size()) - 2; k >= 0; k--) {
+			const AsyncScopeCommand &scope_command = async_scope_commands[k];
+			if (scope_command.command_index <= previous) {
+				break;
+			}
+			if (scope_command.group == async_scope) {
+				_add_adjacent_command(scope_command.command_index, p_command_index, r_command);
+			}
+		}
+		if (previous >= 0) {
+			_add_adjacent_command(previous, p_command_index, r_command);
+		}
+		scope_timestamp_index[async_scope] = p_command_index;
+	} else if (r_command->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP) {
+		// All previous commands starting from the previous timestamp should be adjacent to this command. With
+		// async-aware profiling, not the scopes' commands, which keep timestamps of their own.
 		int32_t start_command_index = uint32_t(MAX(command_timestamp_index, 0));
 		for (int32_t i = start_command_index; i < p_command_index; i++) {
-			if (skip_sky_scoped && is_sky_scoped(i)) {
+			const int32_t group = scope_group_of(i);
+			if ((skip_sky_scoped && group == ASYNC_GROUP_SCOPE_SKY_SCREEN) || (profile_async && group >= 0)) {
 				continue;
 			}
 			_add_adjacent_command(i, p_command_index, r_command);
@@ -420,6 +451,10 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 	} else if (command_timestamp_index >= 0) {
 		// Timestamp command should be adjacent to this command.
 		_add_adjacent_command(command_timestamp_index, p_command_index, r_command);
+	}
+	if (!scoped_timestamp && async_scope >= 0 && scope_timestamp_index[async_scope] >= 0 && scope_group_of(p_command_index) == async_scope) {
+		// After the scope's last timestamp on its queue.
+		_add_adjacent_command(scope_timestamp_index[async_scope], p_command_index, r_command);
 	}
 
 	if (command_synchronization_pending) {
@@ -2526,8 +2561,11 @@ void RenderingDeviceGraph::begin() {
 	command_synchronization_index = -1;
 	frame_compute_list_commands.clear();
 	async_scope_commands.clear();
-	command_sky_scoped.clear();
+	command_scope_group.clear();
 	sky_scope_detached = false;
+	for (int32_t &index : scope_timestamp_index) {
+		index = -1;
+	}
 	command_synchronization_pending = false;
 	command_label_index = -1;
 	frames[frame].secondary_command_buffers_used = 0;

@@ -950,12 +950,18 @@ private:
 		int8_t group = -1;
 	};
 	LocalVector<AsyncScopeCommand> async_scope_commands; // This frame's commands recorded in an async scope.
-	// Per command this frame: recorded in the screen sky's async scope (ASYNC_GROUP_SCOPE_SKY_SCREEN). While sky_scope_detached is set,
+	// Per command this frame: the async scope group it was recorded in, plus one (0: none). While sky_scope_detached is set, for the screen sky's (ASYNC_GROUP_SCOPE_SKY_SCREEN),
 	// timestamps and full barriers recorded outside any scope don't wait for those (docs/ideas/pt-sky-after-trace.md):
 	// they write only tracked textures, so their readers find them by their own edges, and the path tracer's trace
 	// (between timestamps and behind a full barrier) runs beside them. Plain synchronizations (a buffer turning
 	// mutable) still wait for them.
-	LocalVector<uint8_t> command_sky_scoped;
+	LocalVector<uint8_t> command_scope_group;
+	// Async-aware profiling (RD_PROFILE_ASYNC=1): timestamps recorded in a scope go on its queue and order only its
+	// commands; the main queue's timestamps don't wait for scope commands. Per group, its last such timestamp.
+	bool profile_async = false;
+	static_assert(ASYNC_GROUP_MAX == 5, "scope_timestamp_index's initializer.");
+	int32_t scope_timestamp_index[ASYNC_GROUP_MAX] = { -1, -1, -1, -1, -1 };
+	void _add_scope_command(int32_t p_command_index);
 	bool synchronization_from_full_barrier = false;
 	bool sky_scope_detached = false;
 	bool replay_allows_split = true; // False while a planned frame records: split draw lists stay in their segment.
@@ -1058,8 +1064,12 @@ public:
 	// its own async queue where the hardware has several).
 	void set_async_scope(bool p_enabled, AsyncGroup p_group = ASYNC_GROUP_SCOPE) { async_scope = p_enabled && async_compute && p_group >= ASYNC_GROUP_SCOPE && p_group < ASYNC_GROUP_MAX ? int8_t(p_group) : int8_t(-1); }
 	// Timestamps and full barriers recorded from now on, outside any scope, leave this frame's sky scope commands out
-	// of what they wait for (see command_sky_scoped). Cleared at the end of the frame.
+	// of what they wait for (see command_scope_group). Cleared at the end of the frame.
 	void set_sky_scope_detached(bool p_detached) { sky_scope_detached = p_detached; }
+	void set_profile_async(bool p_enabled) { profile_async = p_enabled; }
+	bool is_profile_async() const { return profile_async; }
+	// The async scope group commands recorded now join (-1: none).
+	int32_t get_async_scope() const { return async_scope; }
 	// ALAP placement (async-lighting.md): in a planned frame with async groups, a main queue command that runs before a
 	// group's fork, feeds no async group, and whose readers all come at or after that fork moves to the fork's level,
 	// so the main queue has work beside the group.

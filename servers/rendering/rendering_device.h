@@ -1463,8 +1463,11 @@ public:
 	// From now until the frame ends (or it is turned off), timestamps and untracked barriers recorded outside any scope
 	// don't wait for the sky scope's commands, so work between them (the path tracer's trace) can run beside the sky's
 	// passes; readers of the sky's textures still wait for them (pt-sky-after-trace.md). Per-pass profiling leaves it
-	// off, so each sky pass keeps its own interval.
+	// off, so each sky pass keeps its own interval, unless the profile is async-aware.
 	void set_async_sky_detached(bool p_detached);
+	// RD_PROFILE_ASYNC=1: timestamps in an async scope run on its queue, named "[lane] pass"; main queue timestamps
+	// don't wait for scope commands, so profiles keep the async overlap (frame-graph.md).
+	bool is_profiling_async() const { return draw_graph.is_profile_async(); }
 
 private:
 	// BLAS compaction (NVIDIA's recipe): a static BLAS is built with ALLOW_COMPACTION, its compacted size is queried
@@ -2072,6 +2075,7 @@ private:
 	LocalVector<RDD::CommandQueueID> async_compute_extra_queues;
 	bool async_compute_lighting_lanes = false; // The fog and screen-space scopes may go async.
 	bool async_compute_sky_screen_lane = false; // The screen sky's scope has a queue of its own (or RD_ASYNC_COMPUTE=force).
+	bool async_scope_timestamped = false; // A timestamp went on the current async scope's lane (RD_PROFILE_ASYNC).
 	bool async_compute_images_shared = false; // Images may be used on the async queue (one family, or CONCURRENT).
 
 	/**************************/

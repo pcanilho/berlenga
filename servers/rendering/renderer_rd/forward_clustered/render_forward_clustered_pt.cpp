@@ -550,9 +550,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Pathtraced transparency leaves no raster surface to receive decals.
 		_setup_lights_cluster_decals(p_render_data, pt_directional_light_count, pt_positional_light_count, !pt_transparency);
 
-		if (pt_sky_after_trace && !RSG::utilities->capturing_timestamps) {
+		if (pt_sky_after_trace && (!RSG::utilities->capturing_timestamps || RD::get_singleton()->is_profiling_async())) {
 			// The screen sky's passes run beside the trace: this barrier and the trace's timestamps don't wait for
-			// them, its draw after the trace does (pt-sky-after-trace.md). Per-pass profiling keeps each pass timed.
+			// them, its draw after the trace does (pt-sky-after-trace.md). Per-pass profiling keeps each pass timed
+			// (async-aware profiling times them on their own lane).
 			RD::get_singleton()->set_async_sky_detached(true);
 		}
 		if (rt_available) {

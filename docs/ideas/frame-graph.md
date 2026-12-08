@@ -196,3 +196,26 @@ everything else. Cloud reading, rt_memory path traced at 1920x1080, no upscaler:
 frame to frame (TAA/DLSS inputs, accumulation), so they cannot share memory with anything; the transient share is a
 few MB. Aliasing is therefore held until the same report from the bamboo scene on the 4090 shows a large transient
 set. The bigger memory lever is acceleration structure memory (dynamic BLAS compaction, Indiana Jones 2025).
+
+## Async-aware GPU profiling (RD_PROFILE_ASYNC)
+
+Per-pass profiling (`--gpu-profile`) used to serialize every async group: a timestamp waits for every earlier
+command, so a profiled frame never showed the overlap the async scopes buy. Engines time each queue on its own
+track instead: Unreal 5.6's new GPU profiler records per-queue timelines in Insights, graphics and async compute
+side by side ([tutorial](https://forums.unrealengine.com/t/tutorial-new-gpu-profiler-and-rhi-submission-pipeline/2683365));
+PIX, Nsight Systems and the Radeon GPU Profiler do the same per hardware queue. Vulkan allows
+`vkCmdWriteTimestamp` on any queue with `timestampValidBits`, in one time domain per device.
+
+With `RD_PROFILE_ASYNC=1`:
+- a timestamp recorded inside an async scope joins the scope's group, so it runs on that queue and orders only the
+  scope's commands; it is named after its lane, `[sky screen] Sky Half Res Resolve`. Leaving a scope that recorded
+  a timestamp adds a `>end` marker, which closes the lane's last interval;
+- main queue timestamps no longer wait for scope commands;
+- the GPU PROFILE printer ends each interval at the next timestamp of the same lane, so lane passes and main passes
+  overlap in the listing; a main pass's interval includes any wait at the join;
+- the path tracer keeps the sky screen detached while profiling, so the trace still runs beside the sky.
+
+No pipeline statistics in scope timestamps (the queries run on the main queue). Lavapipe runs queue submissions in
+order, so the cloud profile shows the lanes but no overlap; the 4090 shows it. Lavapipe (async_sky bench, raster
+and `--pt`, `RD_ASYNC_COMPUTE=force`): sky screen group stays beside the opaque pass and the trace with profiling
+on, lane lines print, no sync hazards under `VK_KHRONOS_VALIDATION_VALIDATE_SYNC`.
