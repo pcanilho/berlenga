@@ -350,6 +350,8 @@ static bool _rt_ensure_prev_pos_buffer(RTMergedMMEntry &r_entry, uint32_t p_byte
 // prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
 // Frames a merged entry may sit unused before it is freed while the capture budget is exceeded.
 static constexpr uint32_t RT_BUDGET_EVICT_FRAMES = 30;
+// Frames a static merge's bake stays unchanged before it lets its baked vertices go (multimesh_merged_source_vertices).
+static constexpr uint32_t RT_SOURCE_VERTICES_QUIET_FRAMES = 30;
 
 static bool _rt_merged_mm_entry_expired(const RTMergedMMEntry &p_entry, uint32_t p_frame) {
 	static const uint32_t MM_BLAS_CACHE_TTL = (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_blas_cache_ttl_frames");
@@ -557,7 +559,8 @@ static uint64_t _rt_merged_triangle_count(const RTInstanceSource &p_source, void
 	// On a CPU device every MultiMesh is traced as instances over its shared mesh: a merged BLAS stores a copy of every
 	// instance's triangles (and its baked vertex buffer), which there is system memory, and its faster traversal is a
 	// graphics card's gain. The same triangles either way.
-	static const uint32_t MM_MERGED_BLAS_MAX_TRIANGLES = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU
+	// RT_MERGE_ON_CPU=1 keeps the GPU's merges on a CPU device, so cloud tests cover the merged path.
+	static const uint32_t MM_MERGED_BLAS_MAX_TRIANGLES = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && OS::get_singleton()->get_environment("RT_MERGE_ON_CPU").to_int() == 0
 			? MIN((uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles"), 256u)
 			: (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles");
 	if (!p_source.particles && !p_captured && (p_source.instanced || triangles > MM_MERGED_BLAS_MAX_TRIANGLES)) {
@@ -6978,6 +6981,18 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.blas_built_once = false;
 	};
 
+	// Static merges of plain 3D records trace from the source mesh once their bake is quiet
+	// (multimesh_merged_source_vertices): the baked vertex buffer was only the BLAS's build input. Any change bakes again.
+	const bool source_eligible = !p_source.particles && !p_inputs.captured && !billboarded && p_source.stride >= 12 &&
+			first_record_field >= 12 && p_source.gpu_buffer.is_valid() &&
+			!(surface_format & (RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES | RSE::ARRAY_FLAG_USE_2D_VERTICES)) &&
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/multimesh_merged_source_vertices");
+	if (entry.source_vertices && (structure_changed || !source_eligible || inputs_changed || p_action == RT_SCHEDULER_REBUILD)) {
+		release_blas(); // It can't be built again without its inputs: a new BLAS takes a new bake.
+		entry.source_vertices = false;
+		entry.surface_valid = false;
+	}
+
 	if (structure_changed) {
 		release_blas();
 		entry.last_mm_count = instance_count;
@@ -7021,7 +7036,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
 
 	// --- Grow / allocate merged vertex buffer ---
-	if (!entry.merged_vtx_buffer.is_valid() || entry.vtx_capacity_bytes < merged_vtx_bytes) {
+	if (!entry.source_vertices && (!entry.merged_vtx_buffer.is_valid() || entry.vtx_capacity_bytes < merged_vtx_bytes)) {
 		release_blas();
 		_free_rid_if_valid(entry.merged_vtx_buffer);
 		entry.vtx_capacity_bytes = merged_vtx_bytes;
@@ -7284,24 +7299,41 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		return false;
 	}
 
+	// A quiet static merge lets its baked vertices go: the hit reads the source mesh with each copy's transform. The
+	// BLAS stays built until the next change, which creates a new one from a new bake.
+	if (needs_rebake) {
+		entry.last_bake_frame = current_frame;
+	} else if (source_eligible && first_touch_this_frame && !entry.source_vertices && !entry.cluster_instance && entry.merged_vtx_buffer.is_valid() &&
+			current_frame - entry.last_bake_frame >= RT_SOURCE_VERTICES_QUIET_FRAMES &&
+			rd->blas_release_input_buffer(entry.blas, entry.merged_vtx_buffer) == OK) {
+		_free_rid_if_valid(entry.merged_vtx_buffer);
+		entry.vtx_capacity_bytes = 0;
+		_free_rid_if_valid(entry.prev_pos_buffer);
+		entry.prev_pos_capacity_bytes = 0;
+		entry.prev_pos_address = 0;
+		entry.source_vertices = true;
+		entry.surface_valid = false;
+	}
+
 	// --- Override the surface metadata filled above with the merged buffer layout and addresses.
 	if (!entry.surface_valid) {
 		entry.surface.is_compressed = false;
 		RT_GeometryData &geom = entry.surface.geometry;
 		RTGeometrySources &sources = entry.surface.sources;
 
-		// Point vertex address at merged buffer (positions + TBN all baked world-space).
-		geom.vertex_buffer_address = _rt_buffer_address(entry.merged_vtx_buffer, sources.vertex);
+		// Point vertex address at merged buffer (positions + TBN all baked world-space), or at the source mesh's V
+		// vertices (same layout) that each copy's record transform puts in node space.
+		geom.vertex_buffer_address = entry.source_vertices ? _rt_buffer_address(vtx_buf, sources.vertex) : _rt_buffer_address(entry.merged_vtx_buffer, sources.vertex);
 		geom.vertex_count = instance_count * vertex_count;
 		geom.position_stride = 12; // float3, uncompressed
 		geom.flags &= ~RT_GEOM_FLAG_COMPRESSED;
 		geom.flags |= RT_GEOM_FLAG_DEFORMED | (p_inputs.captured ? uint32_t(RT_GEOM_FLAG_CAPTURED) : 0u) | (has_rest ? uint32_t(RT_GEOM_FLAG_REST) : 0u) |
-				(rest_from_source ? uint32_t(RT_GEOM_FLAG_REST_SOURCE) : 0u);
+				(rest_from_source ? uint32_t(RT_GEOM_FLAG_REST_SOURCE) : 0u) | (entry.source_vertices ? uint32_t(RT_GEOM_FLAG_SOURCE_VERTICES) : 0u);
 		geom.rest_byte_offset = has_rest ? merged_block_bytes : RT_OFFSET_NONE;
 
 		// TBN section starts after all positions in the merged vertex buffer.
 		if (has_tbn) {
-			uint32_t tbn_base = instance_count * vertex_count * 12;
+			uint32_t tbn_base = entry.source_vertices ? src_tbn_byte_offset : instance_count * vertex_count * 12;
 			geom.normal_byte_offset = tbn_base;
 			geom.normal_stride = tbn_stride;
 			if (has_tangent) {
@@ -9104,8 +9136,9 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 	RT_GeometryData geom = merged_sd.geometry;
 	RTGeometrySources sources = merged_sd.sources;
 	MMInstanceData instance_data = p_instance_data;
-	if (instance_data.address == 0 && (geom.flags & RT_GEOM_FLAG_REST_SOURCE)) {
-		// The source rest pose needs each copy's transform, so the records are bound even without colours or custom data.
+	if (instance_data.address == 0 && (geom.flags & (RT_GEOM_FLAG_REST_SOURCE | RT_GEOM_FLAG_SOURCE_VERTICES))) {
+		// The source rest pose or vertices need each copy's transform, so the records are bound even without colours or
+		// custom data.
 		const uint64_t buffer_address = _rt_buffer_address(p_pending.source.gpu_buffer, instance_data.source);
 		ERR_FAIL_COND_V(buffer_address == 0, false);
 		instance_data.address = buffer_address + uint64_t(p_pending.source.current_offset) * instance_data.stride_bytes;

@@ -920,6 +920,7 @@ Error RenderingDevice::blas_build(RID p_blas) {
 
 	AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_blas);
 	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
+	ERR_FAIL_COND_V_MSG(blas->inputs_released, ERR_INVALID_PARAMETER, "BLAS let its inputs go; create a new one.");
 
 	Error err = _acceleration_structure_scratch_buffer_create(blas);
 	ERR_FAIL_COND_V(err != OK, err);
@@ -940,6 +941,25 @@ Error RenderingDevice::blas_build(RID p_blas) {
 	return OK;
 }
 
+Error RenderingDevice::blas_release_input_buffer(RID p_blas, RID p_buffer) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+	AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_blas);
+	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
+	ERR_FAIL_COND_V(blas->type != RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, ERR_INVALID_PARAMETER);
+	if (blas->invalidated) {
+		return ERR_UNAVAILABLE; // Not built yet: its inputs are still needed.
+	}
+	Buffer *buffer = _get_buffer_from_owner(p_buffer);
+	ERR_FAIL_NULL_V_MSG(buffer, ERR_INVALID_PARAMETER, "Buffer argument is not valid.");
+	if (buffer->draw_tracker != nullptr) {
+		blas->draw_trackers.erase(buffer->draw_tracker);
+	}
+	blas->untracked_buffers.erase(p_buffer);
+	_remove_dependency(p_blas, p_buffer);
+	blas->inputs_released = true;
+	return OK;
+}
+
 Error RenderingDevice::blas_update(RID p_blas) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 	ERR_FAIL_COND_V_MSG(_any_list_active(), ERR_INVALID_PARAMETER, ACCELERATION_STRUCTURE_BUILD_IN_LIST_ERROR);
@@ -948,6 +968,7 @@ Error RenderingDevice::blas_update(RID p_blas) {
 	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
 	// A refit reads the previous build; refitting a BLAS that never built would traverse uninitialized memory.
 	ERR_FAIL_COND_V_MSG(blas->invalidated, ERR_INVALID_PARAMETER, "BLAS has never been built; build it before updating it.");
+	ERR_FAIL_COND_V_MSG(blas->inputs_released, ERR_INVALID_PARAMETER, "BLAS let its inputs go; create a new one.");
 	if (blas->compacted && blas->compacted_frame == frames_drawn) {
 		// A batch of this frame copies it into compacted storage, and nothing orders this tracked refit after that
 		// untracked copy: build it instead, into full storage.
@@ -1404,6 +1425,7 @@ Error RenderingDevice::_blas_batch_add(RID p_blas, bool p_refit) {
 	ERR_FAIL_COND_V(blas->type != RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, ERR_INVALID_PARAMETER);
 	// The builds of a batch run concurrently, so a second build of the same BLAS would race the first.
 	ERR_FAIL_COND_V_MSG(blas->build_serial == acceleration_structure_build_serial, ERR_INVALID_PARAMETER, "BLAS appears more than once in the batch.");
+	ERR_FAIL_COND_V_MSG(blas->inputs_released, ERR_INVALID_PARAMETER, "BLAS let its inputs go; create a new one.");
 
 	// A refit reads the previous build, which a BLAS that never built doesn't have.
 	const bool refit = p_refit && !blas->invalidated;

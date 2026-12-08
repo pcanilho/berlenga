@@ -815,6 +815,10 @@ enum {
 	// With RT_GEOM_FLAG_REST and RT_GEOM_FLAG_INSTANCE_XFORM: the rest block is the source mesh's V vertices in its own
 	// space, read at rt_attribute_vertex(), instead of every copy's vertex() inputs in node space.
 	RT_GEOM_FLAG_REST_SOURCE = 4096u,
+	// A static merged MultiMesh that let its baked vertex buffer go once its BLAS was built: positions and TBN are the
+	// source mesh's V vertices (vertex_address), put in node space by copy r's record transform, r = vertex / V
+	// (rendering/pathtracing/multimesh_merged_source_vertices).
+	RT_GEOM_FLAG_SOURCE_VERTICES = 8192u,
 };
 
 // Facing state of the path traced triangles of one TLAS instance.
@@ -1278,6 +1282,9 @@ struct RTMergedMMEntry {
 	uint64_t last_omm_serial = 0; // RTOmmEntry::serial the BLAS carries, 0 for none.
 	// Instances sharing this entry asked for different micromaps (material overrides): it never carries one.
 	bool omm_conflict = false;
+	// The BLAS traces without merged_vtx_buffer (RT_GEOM_FLAG_SOURCE_VERTICES): the buffer was freed after the build.
+	bool source_vertices = false;
+	uint32_t last_bake_frame = 0; // Frame of the last bake; source_vertices waits until it is quiet.
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake

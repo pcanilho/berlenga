@@ -1454,6 +1454,8 @@ private:
 		bool compactable = false;
 		// BLAS: lives in compacted storage now.
 		bool compacted = false;
+		// BLAS: an input buffer was let go (blas_release_input_buffer()); it can be traced and compacted, never built again.
+		bool inputs_released = false;
 		// TLAS: acceleration_structure_compaction.relocation_serial when its instances last all pointed at current
 		// BLAS storage. Old storage stays alive until every TLAS has caught up with it.
 		uint64_t relocation_serial = 0;
@@ -1776,6 +1778,10 @@ public:
 
 	Error blas_build(RID p_blas);
 	Error blas_update(RID p_blas);
+	// Lets the built BLAS p_blas stop depending on its input buffer p_buffer, so p_buffer can be freed while the BLAS
+	// is traced (a structure keeps no reference to its inputs once built). The BLAS can't be built or refitted again.
+	// ERR_UNAVAILABLE, and nothing changes, while the BLAS was never built.
+	Error blas_release_input_buffer(RID p_blas, RID p_buffer);
 	Error tlas_build(RID p_tlas, Span<AccelerationStructureInstance> p_instances);
 
 	struct TLASBuild {
