@@ -80,6 +80,7 @@ public:
 	bool material_uv2_mode = false;
 	float emissive_exposure_normalization = 0.0;
 	bool shadow_pass = false;
+	bool stochastic_filtering = false; // SCENE_DATA_FLAGS_STOCHASTIC_FILTERING: the view is resolved temporally and the setting is on
 	uint32_t peel_flags = 0; // SCENE_DATA_FLAGS_PEEL_* for the next uniform buffer setup
 	static constexpr uint32_t PEEL_FRONT = 1 << 11; // SCENE_DATA_FLAGS_PEEL_FRONT
 	static constexpr uint32_t PEEL_BEHIND = 1 << 12; // SCENE_DATA_FLAGS_PEEL_BEHIND
@@ -132,6 +133,8 @@ private:
 		SCENE_DATA_FLAGS_PEEL_BEHIND = 1 << 12,
 		SCENE_DATA_FLAGS_PEEL_ACTIVE = 1 << 13, // the transparent pass, with a peeled screen copy
 		SCENE_DATA_FLAGS_PEEL_FRONT_COLOR = 1 << 14, // the front layer, in colour
+		// 1 << 15: the terrain virtual texture's bake pass (claude/project-thread-0w9aor).
+		SCENE_DATA_FLAGS_STOCHASTIC_FILTERING = 1 << 16, // STOCHASTIC_FILTERING (docs/ideas/stochastic-texture-filtering.md)
 		SCENE_DATA_FLAGS_MAX
 	};
 
