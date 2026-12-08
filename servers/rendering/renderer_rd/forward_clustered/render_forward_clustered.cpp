@@ -3084,6 +3084,12 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	if (multimesh && p_instance_job == 0xFFFFFFFF) {
 		return 0;
 	}
+	// Shadow passes, and the camera's depth prepass where the material has no vertex() of its own, draw the mesh's
+	// shadow mesh (surface_shadow: a Godot import's merged, position-only copy) with its own vertex buffer. The clusters
+	// index the full mesh's vertices, so they only hold for those passes when both meshes share their vertices.
+	if ((c.view_shadow || c.view_recull) && p_surface->surface_shadow != p_surface->surface && (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SHARED_SHADOW_MATERIAL)) {
+		return 0;
+	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const bool dag = mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface);
 	if (dag && !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod")) {
