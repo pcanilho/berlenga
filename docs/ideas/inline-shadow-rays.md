@@ -350,10 +350,12 @@ casters `--custom` 55.2-57.3 dB (57.0), forest `--custom` 43.8 dB (44.6), means 
 
 ## Next steps (not built)
 
-0. A scene flag for "no procedural or swept-sphere caster" (RT_FLAG_SCENE_NO_*, scene feature elision) would drop the
-   traced fallback shadow ray from every closest hit. Measured on the forest base hit: 155 k -> 148 k instructions,
-   stack unchanged (the callable site sets it, at 816 B with `shadow_call_compact`; without the callable and the
-   fallback the hit needs 304 B, its private arrays). Needs a new specialization flag bit from the coordinator.
+0. Built (8 Dec): `RT_FLAG_SCENE_NO_SHADOW_FALLBACK` (RT_FLAGS bit 20, scene feature elision), setting
+   `rendering/pathtracing/shadow_fallback_elision` (per frame, on). Set while no procedural instance exists (a counter
+   on their RT state), swept spheres are off and the shadow callables are on: the inline query then answers every
+   shadow ray and the traced fallback leaves the hit shaders. RADV, forest `--custom`: base closest hit 154.5 k ->
+   147.6 k instructions, custom leaf 53.3 k -> 46.0 k, spills flat, stack 816 -> 832 B (the callable site still sets
+   it; register allocation moved). Lavapipe on vs off: forest 45.2 dB, casters 61.3 dB (floors 44.6, 57.0).
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
    recursion depth 1 and an explicit stack size where no procedural or swept-sphere caster is in the scene.
