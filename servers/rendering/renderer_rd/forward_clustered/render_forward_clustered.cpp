@@ -2244,6 +2244,8 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	scene_state.used_uniform_buffer_count = 0;
+	// Page feedback: last frame's requests go back to the CPU, this frame writes a cleared buffer (once a frame).
+	page_feedback.begin_scene(RD::get_singleton()->get_frames_drawn());
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -4417,6 +4419,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		uniforms.push_back(u);
 	}
 #endif // MODULE_TEXTURE_STREAMING_ENABLED
+	{
+		// Page feedback: the page each pixel's material wants (PAGE_FEEDBACK, PageFeedbackRD).
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(page_feedback.get_uniform_rid());
+		uniforms.push_back(u);
+	}
 	for (int i = 0; i < 2; i++) {
 		// The path tracer's light cache for transparents (#72).
 		RD::Uniform u;

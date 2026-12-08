@@ -2266,7 +2266,7 @@ global uniform sampler2D terrain_vt_side_hash : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_indirection : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
 global uniform vec4 terrain_vt_params; // x level 0's texel (m), y levels, z the atlas's size (texels), w 1 when ready
-global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5, w 1 with side pages
+global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5, w 1 with side pages + 2 with page feedback
 
 // A side page's slot from the hash table (open addressing, 8 linear probes, as TerrainVirtualTexture builds it);
 // -1 when not resident. Entries: lateral, height and slab index; a = slot + 4096 (level * 4 + side), -1 empty.
@@ -2344,14 +2344,39 @@ bool tm_vt_find(int p_side, int p_level, vec3 p_wp, out vec2 r_uv, out float r_s
 	return true;
 }
 
+// The page key a pixel at p_wp wants at level p_level, for the GPU page feedback (PAGE_FEEDBACK, read back by
+// TerrainVirtualTexture): its 64-bit key (TerrainVirtualTexture::_key / _side_key, high word first) with the level
+// + 1 in the top 4 bits, so 0 is no request. None for the coarsest level (always resident).
+uvec2 tm_vt_key(int p_side, int p_level, vec3 p_wp) {
+	if (p_level < 0 || p_level >= int(terrain_vt_params.y) - 1) {
+		return uvec2(0u);
+	}
+	float ps = texelFetch(terrain_vt_levels, ivec2(p_level, 0), 0).z;
+	uint l1 = uint(p_level + 1) << 28u;
+	if (p_side < 0) {
+		ivec2 pg = ivec2(floor(p_wp.xz / ps));
+		uint x = uint(pg.x) & 0xFFFFFFFu;
+		uint z = uint(pg.y) & 0xFFFFFFFu;
+		return uvec2(l1 | (x >> 4u), (x << 28u) | z);
+	}
+	vec3 q = p_wp / ps;
+	vec3 qs = p_side < 2 ? q.zyx : q.xyz;
+	ivec3 pg = ivec3(floor(qs));
+	uint a = uint(pg.x) & 0x7FFFFu;
+	uint b = uint(pg.y) & 0x7FFFFu;
+	uint s = uint(pg.z) & 0x7FFFFu;
+	return uvec2(l1 | (uint(p_side + 1) << 25u) | (a << 6u) | (b >> 13u), (b << 19u) | s);
+}
+
 // The page at the pixel's footprint, in the bake's four layers: the level at the floor of the footprint's log2, read
 // once per atlas with the hardware's trilinear filter between the page and its second mip (id Tech 5; Call of
 // Duty's terrain keeps 2 mips in its physical textures). Its 8-texel borders hold the 8x anisotropic footprint.
 // Compressed (params2.z 1): atlas 0 is BC3 (albedo's root, roughness), the others BC5 pairs (normal x z; porosity,
 // baked; rock, scree; sand, bare; gully, till; depth, spare). Uncompressed, atlases 1 to 6 are the bake's layers 1,
 // 1, 2, 2, 3, 3 and each second pair is the layer's .ba.
-// p_side as tm_vt_find; p_dx and p_dy the footprint's world axes.
-bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
+// p_side as tm_vt_find; p_dx and p_dy the footprint's world axes. r_key: the page wanted (tm_vt_key), resident or not.
+bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key) {
+	r_key = uvec2(0u);
 	// The footprint in the page's own axes (u, v): from above x and -z; a side page its right and up.
 	vec2 dx, dy;
 	if (p_side < 0) {
@@ -2374,6 +2399,7 @@ bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out
 	}
 	float fp = max(min(la, lb), max(la, lb) / max(terrain_vt_params2.x, 1.0));
 	float lf = max(log2(max(fp, 1e-9) / terrain_vt_params.x), 0.0);
+	r_key = tm_vt_key(p_side, int(floor(lf)), p_wp);
 	vec2 uv;
 	float sc, dep;
 	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
@@ -2444,7 +2470,7 @@ void fragment() {
 	// pixels whose projection looks most along it (as below, where the pages are read). The bake pass draws both sides
 	// of every face, so without this the camera's first face in the slab was as often a back face, the far wall of a
 	// gully or another fold, and the faces that read the page found another face's depth.
-	if (IN_BAKE_PASS && terrain_vt_params2.w > 0.5 && INV_VIEW_MATRIX[2].y < 0.5) {
+	if (IN_BAKE_PASS && mod(terrain_vt_params2.w, 2.0) > 0.5 && INV_VIEW_MATRIX[2].y < 0.5) {
 		vec3 bk_side = abs(tm_pn.x) >= abs(tm_pn.z) ? vec3(sign(tm_pn.x), 0.0, 0.0) : vec3(0.0, 0.0, sign(tm_pn.z));
 		if (tm_pn.y >= max(abs(tm_pn.x), abs(tm_pn.z)) || dot(bk_side, INV_VIEW_MATRIX[2].xyz) < 0.5) {
 			discard;
@@ -2515,11 +2541,16 @@ void fragment() {
 	bool tm_vt_relief = tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0;
 	if (!IN_BAKE_PASS && terrain_vt_params.w > 0.5 && tm_pn.y > terrain_vt_params2.y TM_VT_GATE) {
 		// A face that looks more along x or z than up reads that side's pages (the dominant triplanar axis).
-		if (terrain_vt_params2.w > 0.5 && tm_pn.y < max(abs(tm_pn.x), abs(tm_pn.z))) {
+		if (mod(terrain_vt_params2.w, 2.0) > 0.5 && tm_pn.y < max(abs(tm_pn.x), abs(tm_pn.z))) {
 			tm_vt_side = abs(tm_pn.x) >= abs(tm_pn.z) ? (tm_pn.x > 0.0 ? 0 : 1) : (tm_pn.z > 0.0 ? 2 : 3);
 		}
 		vec4 vt0, vt1, vt2, vt3;
-		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3);
+		uvec2 vt_key;
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key);
+		// The page this pixel wanted, for the GPU page feedback (params2.w + 2: on).
+		if (terrain_vt_params2.w > 1.5) {
+			PAGE_FEEDBACK = vt_key;
+		}
 		tm_vt_why = vt_ok ? 0.0 : vt3.a;
 		if (vt_ok) {
 			tm_vt = vt3.g < 0.004;
@@ -3836,7 +3867,7 @@ void fragment() {
 		c = c.replace("terrain_vt_params.w > 0.5", "false");
 	}
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/side_pages", true))) {
-		c = c.replace("terrain_vt_params2.w > 0.5", "false");
+		c = c.replace("mod(terrain_vt_params2.w, 2.0) > 0.5", "false");
 	}
 	// rendering/terrain/virtual_texture/debug_view. Reasons: ground read from the pages green (side pages teal); kept
 	// per pixel, red a face past max_slope, magenta cliff or bank relief, yellow the rest (a page not baked, scree in

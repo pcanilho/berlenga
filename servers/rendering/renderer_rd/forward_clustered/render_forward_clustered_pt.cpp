@@ -123,6 +123,10 @@ using namespace RendererSceneRenderImplementation;
 
 void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	ERR_FAIL_NULL(p_render_data);
+	// Page feedback (RenderForwardClustered::_render_scene does the same; once a frame either way).
+	if (PageFeedbackRD *pf = PageFeedbackRD::get_singleton()) {
+		pf->begin_scene(RD::get_singleton()->get_frames_drawn());
+	}
 
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());

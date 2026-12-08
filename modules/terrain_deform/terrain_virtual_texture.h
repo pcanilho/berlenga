@@ -130,6 +130,19 @@ private:
 	void *fine_userdata = nullptr;
 	bool side_pages = true;
 	bool paused = false; // the shader reads no page and nothing bakes (A/B within one launch); pages stay resident
+	// GPU page feedback (PageFeedbackRD; Call of Duty's terrain, Advances 2023): the pages the colour pass asked for.
+	// In view they come first; the distance rule's in-view pages only fill the slots left (prefetch).
+	struct FeedbackEntry {
+		float hits = 0.0f; // decayed count of the cells that asked for it
+		uint64_t seen = 0; // the frame of the last readback that had it
+	};
+	bool feedback = true;
+	bool feedback_active = false; // a readback with terrain requests is recent: the feedback leads
+	uint64_t feedback_serial = 0;
+	uint64_t feedback_data_frame = 0; // the frame the last readback with requests arrived
+	int feedback_cells = 0; // requests in the last readback
+	HashMap<uint64_t, FeedbackEntry> feedback_keys;
+	void _feedback_take(int p_base);
 	bool side_dirty = true;
 	void _side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const;
 	bool levels_dirty = true;
@@ -242,6 +255,9 @@ public:
 	void set_side_pages(bool p_enabled);
 	void set_paused(bool p_paused) { paused = p_paused; }
 	bool is_paused() const { return paused; }
+	void set_feedback(bool p_feedback) { feedback = p_feedback; }
+	bool is_feedback() const { return feedback; }
+	int get_feedback_count() const { return feedback_active ? int(feedback_keys.size()) : 0; }
 	void set_max_slope(float p_degrees) { max_slope_cos = Math::cos(Math::deg_to_rad(CLAMP(p_degrees, 0.0f, 89.0f))); }
 
 	// Picks the pages the view wants, bakes the most wanted that are missing (within the budget) and publishes the

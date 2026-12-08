@@ -344,6 +344,39 @@ box-filtered to 960 (a 2x supersampled reference) shows them in the same places,
 scores 33.3 dB on the wall and the per-pixel blend 30.1 dB (whole frame 33.2 vs 31.2). The per-pixel path fades them
 on grazing walls (its footprint's long axis); the pages keep them as the reference does.
 
+### GPU page feedback (8 Dec)
+
+Snag: S1 wants 1529 pages at 960 x 540 (1188 side pages, 341 from above, 184 out of view; TERRAIN_VT_STATS) against
+576 slots. The distance rule asks for every page whose footprint band meets its distance range, with no occlusion:
+every steep face of a cell (each side, over its whole height range) counts, hidden or not.
+
+Research (latest first): Call of Duty's terrain (Etienne, Advances 2023) writes one 32-bit request per pixel of a
+240 x 136 feedback buffer in the opaque pass (desired mip, sector, quad-tree node), unsynchronised, read back 3 frames
+later; the CPU counts unique requests, sorts by popularity, rescues pages already visible, requests at most a third of
+the cache at once and recycles pages unrequested for 3 frames. Its ultra cache is 42 x 42 pages. Unreal's runtime and
+streaming virtual textures run the same loop (feedback buffer at a fraction of the screen, Feedback Resolution Factor;
+lower factors cost more and cut latency). id Tech 5 (van Waveren 2009, 2012) started it. A search for newer shipped
+schemes (2024-2026) found none that replace it. Battlefield 3's distance-only residency (ours so far) predates it.
+
+Built (behind rendering/terrain/virtual_texture/feedback, per frame, off until the cloud and PC A/Bs pass):
+- A spatial fragment output PAGE_FEEDBACK (uvec2): Forward+'s colour pass stores it for one pixel of each 8 x 8 cell,
+  a different one each frame (frame_number x 37 mod 64), into a storage buffer (set 1, binding 43; 480 x 270 cells
+  cover 3840 x 2160, 1 MB). Depth, bake, mobile, Compatibility and path-traced variants drop it.
+- PageFeedbackRD (servers/rendering/renderer_rd): 3 buffers, the one written last frame read back with
+  buffer_get_data_async, a cleared one bound for the next; requests = the non-zero cells.
+- The ground shader writes the 64-bit key of the page it wanted (level + 1 in the top bits), resident or not.
+- TerrainVirtualTexture keeps each asked-for page 90 frames past its last readback (one pixel in 64 a frame), ranks
+  them by a decayed count of the cells that asked, and wants them first. The distance rule stays: out of view for
+  path-traced bounces and shadows, and in view as a prefetch that only takes slots left over (its priority sits far
+  above the eviction margin, so it never evicts an asked-for page). No terrain requests for 90 frames (a path-traced
+  view without a colour pass, no ground in view): the distance rule alone, as before.
+
+Gotchas found building it: the swap runs at the start of the renderer's scene render (both the plain and the path
+tracer's entry points; a consumer's call_on_render_thread never reached it), and the path-tracing renderer replaces
+the plain one at start-up, so the old one's teardown must not clear the newer singleton. The landscape bench's settle
+frames are undrawn (disable_3d), so requests start with the first drawn frame. First S1 readbacks: ~7,900 requests a
+frame (of 8,100 cells at 960 x 540) naming ~200 distinct pages, against 1,529 pages by distance.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel

@@ -25,6 +25,7 @@
 #include "core/os/os.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
+#include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
@@ -270,6 +271,68 @@ void TerrainVirtualTexture::_side_range(const Rect2 &p_rect, float *r_lo, float 
 	}
 }
 
+// The latest readback's requests, decoded (the shader's tm_vt_key: the 64-bit page key with level + 1 in its top 4
+// bits, 0 no request) and kept while asked for within the last FEEDBACK_KEEP frames: each readback samples one
+// pixel in 64, so a page seen by a few cells may miss a readback or two.
+void TerrainVirtualTexture::_feedback_take(int p_base) {
+	static constexpr uint64_t FEEDBACK_KEEP = 90;
+	PageFeedbackRD *pf = PageFeedbackRD::get_singleton();
+	if (!pf) {
+		feedback_active = false;
+		return;
+	}
+	LocalVector<uint64_t> raw;
+	const uint64_t s = pf->take(feedback_serial, raw);
+	if (s != feedback_serial) {
+		feedback_serial = s;
+		HashMap<uint64_t, int> hits;
+		int cells = 0;
+		for (uint64_t v : raw) {
+			const int l1 = int(v >> 60);
+			if (l1 < 1 || l1 > p_base) {
+				continue; // not ours, torn or the coarsest level (always resident)
+			}
+			const uint64_t k = v - (uint64_t(1) << 60);
+			const int side = _key_side(k);
+			if (side >= SIDES || (side >= 0 && !side_pages)) {
+				continue;
+			}
+			if (side < 0) {
+				// From above, a page outside its level's window has no indirection entry.
+				const Vector2i p = _key_page(k) - origin[l1 - 1];
+				if (p.x < 0 || p.y < 0 || p.x >= WINDOW || p.y >= WINDOW) {
+					continue;
+				}
+			}
+			cells++;
+			hits[k]++;
+		}
+		for (KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+			kv.value.hits *= 0.75f;
+		}
+		for (const KeyValue<uint64_t, int> &kv : hits) {
+			FeedbackEntry &e = feedback_keys[kv.key];
+			e.hits += float(kv.value);
+			e.seen = frame;
+		}
+		feedback_cells = cells;
+		if (cells > 0) {
+			feedback_data_frame = frame;
+		}
+	}
+	LocalVector<uint64_t> gone;
+	for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+		if (frame - kv.value.seen > FEEDBACK_KEEP) {
+			gone.push_back(kv.key);
+		}
+	}
+	for (uint64_t k : gone) {
+		feedback_keys.erase(k);
+	}
+	// No terrain requests lately (the path tracer draws no colour pass, or no ground in view): the distance rule.
+	feedback_active = feedback_data_frame > 0 && frame - feedback_data_frame <= FEEDBACK_KEEP && !feedback_keys.is_empty();
+}
+
 void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height) {
 	// No RenderingDevice (headless, the dummy renderer, Compatibility): nothing to bake into.
 	if (!RenderingDevice::get_singleton() || p_scenario.is_null() || p_material.is_null() || p_world.size.x <= 0.0 || p_world.size.z <= 0.0 || p_viewport_height <= 0.0) {
@@ -278,6 +341,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	// Paused (rendering/terrain/virtual_texture/reads off): every pixel takes the blend per pixel through the same
 	// shader, so a bench can time reads on and off within one launch. Resuming publishes ready again.
 	if (paused) {
+		feedback_active = false;
+		feedback_keys.clear();
 		if (published_ready) {
 			published_ready = false;
 			RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_frame).bind(PackedInt32Array(), PackedFloat64Array(), PackedByteArray(), 0, PackedFloat32Array(), PackedFloat32Array(), p_scenario, p_material, atlas_pages, false, published_params2));
@@ -330,10 +395,32 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 
 	LocalVector<Vector2> wants; // x priority, y index into want_keys
 	LocalVector<uint64_t> want_keys;
+	HashSet<uint64_t> wanted; // each page once: a page the feedback asked for is not wanted again by distance
 	auto want = [&](uint64_t p_key, float p_priority) {
+		if (wanted.has(p_key)) {
+			return;
+		}
+		wanted.insert(p_key);
 		wants.push_back(Vector2(p_priority, float(want_keys.size())));
 		want_keys.push_back(p_key);
 	};
+	// The pages the view asked for (GPU feedback), most asked first: ahead of the distance rule's, whose in-view
+	// pages only take the slots left (a prefetch round the view; never evicting an asked-for page, their priority
+	// being far above the eviction margin). Out of the view the distance rule stays (path-traced bounces, shadows).
+	if (feedback && !paused) {
+		_feedback_take(levels - 1);
+		if (PageFeedbackRD *pf = PageFeedbackRD::get_singleton()) {
+			pf->request();
+		}
+	} else {
+		feedback_active = false;
+	}
+	const float in_view_base = feedback_active ? 1000.0f : 0.0f;
+	if (feedback_active) {
+		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+			want(kv.key, 1.0f / (1.0f + kv.value.hits));
+		}
+	}
 
 	// The coarsest level: the whole world, always.
 	{
@@ -407,7 +494,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				// pixels at most whatever its level, so the nearer within its band (d pix / t smaller) the more.
 				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): the shader never reads a
 				// coarser page (the blend per pixel instead), so a full atlas keeps the pages worth the most pixels.
-				want(_key(l, Vector2i(x, z)), float((in_view ? 0.0 : 5e5) + dn * pix / t));
+				want(_key(l, Vector2i(x, z)), float((in_view ? in_view_base : 5e5) + dn * pix / t));
 			}
 		}
 	}
@@ -469,7 +556,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 								continue;
 							}
 							side_seen.insert(k);
-							want(k, float((in_view ? 0.0 : 5e5) + dn * pix / t));
+							want(k, float((in_view ? in_view_base : 5e5) + dn * pix / t));
 						}
 					}
 				}
@@ -496,7 +583,11 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				side_baked += slots[kv.value].baked ? 1 : 0;
 			}
 		}
-		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d", out_view, side_hash_dropped, side_res, side_baked));
+		int asked = 0;
+		for (uint32_t i = 0; i < wants.size(); i++) {
+			asked += wants[i].x < 1.0f ? 1 : 0;
+		}
+		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d, feedback %s asked %d (cells %d)", out_view, side_hash_dropped, side_res, side_baked, feedback_active ? "on" : "off", asked, feedback_cells));
 	}
 	// Wanted pages already held stay; the rest queue for a bake.
 	LocalVector<Vector2> missing;
@@ -707,7 +798,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 	}
 
-	const Vector4 params2(anisotropy, max_slope_cos, 0.0, side_pages ? 1.0 : 0.0);
+	// w: 1 side pages, + 2 the shader writes page feedback.
+	const Vector4 params2(anisotropy, max_slope_cos, 0.0, (side_pages ? 1.0 : 0.0) + (feedback && PageFeedbackRD::get_singleton() ? 2.0 : 0.0));
 	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !side_hash.is_empty() || !rd_created || params2 != published_params2 || ready != published_ready) {
 		published_params2 = params2;
 		published_ready = ready;
@@ -1230,6 +1322,9 @@ void TerrainVirtualTexture::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_ready"), &TerrainVirtualTexture::is_ready);
 	ClassDB::bind_method(D_METHOD("get_baked_last_frame"), &TerrainVirtualTexture::get_baked_last_frame);
 	ClassDB::bind_method(D_METHOD("get_wanted_count"), &TerrainVirtualTexture::get_wanted_count);
+	ClassDB::bind_method(D_METHOD("get_feedback_count"), &TerrainVirtualTexture::get_feedback_count);
+	ClassDB::bind_method(D_METHOD("set_feedback", "feedback"), &TerrainVirtualTexture::set_feedback);
+	ClassDB::bind_method(D_METHOD("is_feedback"), &TerrainVirtualTexture::is_feedback);
 	ClassDB::bind_method(D_METHOD("invalidate", "rect"), &TerrainVirtualTexture::invalidate);
 	ClassDB::bind_method(D_METHOD("invalidate_all"), &TerrainVirtualTexture::invalidate_all);
 }

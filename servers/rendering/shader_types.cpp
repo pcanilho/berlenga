@@ -205,6 +205,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT1"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT2"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT3"] = ShaderLanguage::TYPE_VEC4;
+	// A page the material wants for this pixel (a virtual texture's request, 0 none), read back through PageFeedbackRD
+	// (Forward+ colour pass only; elsewhere written and dropped).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["PAGE_FEEDBACK"] = ShaderLanguage::TYPE_UVEC2;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["EMISSION_INDIRECT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["TRANSMISSION"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["IOR"] = ShaderLanguage::TYPE_FLOAT;

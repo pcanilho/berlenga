@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
@@ -98,6 +99,7 @@ protected:
 	/* Scene Shader */
 
 	SceneShaderForwardClustered scene_shader;
+	PageFeedbackRD page_feedback; // PAGE_FEEDBACK requests (virtual textures), set 1 binding 43
 
 public:
 	virtual bool supports_cached_shadows() const override { return true; }

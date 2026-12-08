@@ -1734,6 +1734,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output1 = vec4(0.0);
 	vec4 bake_output2 = vec4(0.0);
 	vec4 bake_output3 = vec4(0.0);
+	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -1870,6 +1871,24 @@ void fragment_shader(in SceneData scene_data) {
 	{
 #CODE : FRAGMENT
 	}
+
+#if defined(PAGE_FEEDBACK_USED) && !defined(MODE_RENDER_DEPTH)
+	// Page feedback (id Tech 5; Call of Duty's terrain, Advances 2023): one pixel of each 8 x 8 cell, a different one
+	// each frame, stores the page it wanted; the CPU reads the buffer back a few frames later. Unsynchronised like
+	// Call of Duty's: overlapping fragments of that pixel may leave either request.
+	if (page_feedback != uvec2(0u) && !SHADER_IN_BAKE_PASS && !gl_HelperInvocation) {
+		uvec2 fb_px = uvec2(gl_FragCoord.xy);
+		uint fb_pick = (scene_data.frame_number * 37u) & 63u;
+		if (((fb_px.x & 7u) | ((fb_px.y & 7u) << 3u)) == fb_pick) {
+			uvec2 fb_cell = fb_px >> 3u;
+			uint fb_w = (uint(scene_data.viewport_size.x) + 7u) >> 3u;
+			uint fb_i = fb_cell.y * fb_w + fb_cell.x;
+			if (fb_i < PAGE_FEEDBACK_CELLS) {
+				page_feedback_buffer.data[fb_i] = page_feedback;
+			}
+		}
+	}
+#endif
 
 	float roughness = roughness_highp;
 	float metallic = metallic_highp;

@@ -1305,6 +1305,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";

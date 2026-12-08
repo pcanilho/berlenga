@@ -1,0 +1,70 @@
+/**************************************************************************/
+/*  page_feedback_rd.h                                                    */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+
+#pragma once
+
+#include "core/os/mutex.h"
+#include "core/templates/safe_refcount.h"
+#include "core/templates/local_vector.h"
+#include "core/templates/rid.h"
+
+// Page feedback for virtual textures (id Tech 5, van Waveren 2009; Call of Duty's terrain, Etienne, Advances 2023;
+// Unreal's virtual texture feedback): a material writes PAGE_FEEDBACK, the page it wants at a pixel, and the colour
+// pass stores one pixel of each 8 x 8 cell (another each frame) in a storage buffer. The consumer reads the requests
+// a few frames later: the pages the view really shows, occluded and back-facing ones never asked for.
+// Forward+ only (RenderForwardClustered owns it); null elsewhere.
+class PageFeedbackRD {
+public:
+	static constexpr uint32_t CELLS = 480 * 270; // PAGE_FEEDBACK_CELLS: 8 x 8 cells up to 3840 x 2160
+	static constexpr int BUFFERS = 3;
+
+private:
+	static PageFeedbackRD *singleton;
+	RID buffers[BUFFERS];
+	bool in_flight[BUFFERS] = {};
+	int current = -1;
+
+	Mutex mutex;
+	LocalVector<uint64_t> latest; // the last readback's requests (non-zero cells)
+	uint64_t serial = 0;
+	SafeNumeric<uint64_t> requested_msec; // the last time a consumer asked (request())
+	uint64_t swapped_frame = UINT64_MAX;
+
+	void _create(int p_index);
+	static void _handle_data(const Vector<uint8_t> &p_data, int p_index);
+
+public:
+	static PageFeedbackRD *get_singleton() { return singleton; }
+
+	// Render thread: the buffer the colour pass writes this frame (set 1, binding 43).
+	RID get_uniform_rid();
+	// Render thread: reads back what the last frame wrote and gives the colour pass a cleared buffer.
+	void swap();
+	// Render thread, at the start of each scene render: swap() once a frame while a consumer asked within the last
+	// second, so nothing is read back while no one asks.
+	void begin_scene(uint64_t p_frame);
+	// Any thread, each frame a consumer wants requests.
+	void request();
+	// Any thread: the latest readback's requests (raw 64-bit values, high word first; 0 cells left out) and its serial
+	// (r_keys untouched when p_since is current).
+	uint64_t take(uint64_t p_since, LocalVector<uint64_t> &r_keys);
+
+	PageFeedbackRD();
+	~PageFeedbackRD();
+};
