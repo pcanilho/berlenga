@@ -31,6 +31,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
+#include "servers/rendering/rendering_device.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
 #include "scene/3d/camera_3d.h"
@@ -5472,7 +5473,7 @@ void Landscape3D::_vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo,
 
 void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	ProjectSettings *ps = ProjectSettings::get_singleton();
-	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && material.is_valid() && material->get_class_name() == StringName("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
+	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && RenderingDevice::get_singleton() && material.is_valid() && material->get_class_name() == StringName("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
 	if (!want || (vt_owner && vt_owner != this)) {
 		if (vt_owner == this) {
 			_clear_virtual_texture();

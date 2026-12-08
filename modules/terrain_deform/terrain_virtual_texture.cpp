@@ -271,7 +271,8 @@ void TerrainVirtualTexture::_side_range(const Rect2 &p_rect, float *r_lo, float 
 }
 
 void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height) {
-	if (p_scenario.is_null() || p_material.is_null() || p_world.size.x <= 0.0 || p_world.size.z <= 0.0 || p_viewport_height <= 0.0) {
+	// No RenderingDevice (headless, the dummy renderer, Compatibility): nothing to bake into.
+	if (!RenderingDevice::get_singleton() || p_scenario.is_null() || p_material.is_null() || p_world.size.x <= 0.0 || p_world.size.z <= 0.0 || p_viewport_height <= 0.0) {
 		return;
 	}
 	if (slots.size() != uint32_t(atlas_pages * atlas_pages)) {
@@ -708,7 +709,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, const PackedFloat32Array &p_side_hash, RID p_scenario, RID p_material, int p_atlas_pages, bool p_ready, const Vector4 &p_params2) {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	RenderingServer *rs = RenderingServer::get_singleton();
-	ERR_FAIL_NULL(rd);
+	if (!rd) {
+		return; // update() schedules nothing without one; a frame queued as the device went away
+	}
 	const int atlas_px = p_atlas_pages * SLOT;
 	if (!rd_created) {
 		RD::TextureFormat tf;
