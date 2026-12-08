@@ -216,7 +216,7 @@ void library_job(void *p_userdata, uint32_t p_index) {
 	g->set_fracture_pieces(job.fracture);
 	g->set_marks_scale(job.marks_scale);
 	// The world cache (world_cache.h): a library shape is the same bytes from the same inputs (and the same
-	// executable, in the key), so a later launch loads it instead of building it again. Not close-ups or fracture
+	// code, whose fingerprint the key holds), so a later launch loads it instead of building it again. Not close-ups or fracture
 	// pieces, built on demand and carrying more than the mesh.
 	const bool cacheable = !job.close_up && job.fracture == 0 && WorldCache::is_enabled();
 	String name;

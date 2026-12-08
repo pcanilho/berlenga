@@ -22,7 +22,7 @@
 		<method name="get_world_cache_stats" qualifiers="static">
 			<return type="Dictionary" />
 			<description>
-				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes the cache's oldest pieces, down to 80% of the cap.
+				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes the cache's least recently used pieces, down to 80% of the cap. [code]code[/code] is the start of the code fingerprint the keys hold ([code]"exe"[/code] when [code]BERLENGA_WORLD_CACHE_KEY=exe[/code] keys on the executable instead). [code]stages[/code] maps each stage to its [code]loaded[/code], [code]missed[/code] and [code]stored[/code] pieces, [code]stored_mb[/code], [code]load_s[/code] (time reading pieces) and [code]compute_s[/code] (time from each miss to its store, the stage computing it).
 			</description>
 		</method>
 		<method name="get_glacial_ela_used" qualifiers="const">
