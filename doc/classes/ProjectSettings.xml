@@ -3486,6 +3486,9 @@
 		<member name="rendering/pathtracing/shadow_ray_skip_unlit" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces no shadow ray toward a light that would add nothing to the point even if nothing were in the way (a lamp behind the surface, outside the material's lobe). The image is the same. If [code]false[/code], every light sample traces its shadow ray first. Changing this setting requires a restart.
 		</member>
+		<member name="rendering/pathtracing/shadow_resolve_at_end" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/shadow_single_site] is on, the closest hit shader traces its queued shadow rays at its very end, after it has picked the next ray, rather than straight after the light samples. Only the path's own state then has to be kept across the shadow rays, not the surface and its material. The rays are the same; only the order of the random numbers changes. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/simulated_gas" type="bool" setter="" getter="" default="true">
 			The path tracer traces simulated gas (smoke and fire from the PhysX module's Flow node) as a participating medium: light scatters inside it, it casts soft shadows, it shows in reflections, and fire emits light into the scene. The Flow volume nearest the camera is traced; the others keep Flow's own ray march. When disabled, all Flow volumes use Flow's ray march drawn over the path traced image. Has no effect without the PhysX module or without path tracing.
 		</member>
