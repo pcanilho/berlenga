@@ -534,6 +534,7 @@ private:
 	Ref<ArrayMesh> blade_mesh;
 	bool blade_mesh_plain = false; // blade_mesh is the plain strip (not a crop's), with shadow LODs.
 	bool shadow_lods = true;
+	bool blade_state = true; // The blade's wind worked out once per blade per frame in compute (instance_state()).
 	Ref<ShaderMaterial> material;
 	int blade_count = 0;
 	double build_msec = 0.0;
@@ -744,6 +745,8 @@ public:
 	float get_blade_arch() const { return blade_arch; }
 	void set_shadow_lods(bool p_enabled);
 	bool is_shadow_lods() const { return shadow_lods; }
+	void set_blade_state(bool p_enabled);
+	bool is_blade_state() const { return blade_state; }
 	void set_ground_tint(const Color &p_color);
 	Color get_ground_tint() const { return ground_tint; }
 	void set_ground_tint_enabled(bool p_enabled);

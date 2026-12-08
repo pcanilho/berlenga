@@ -181,6 +181,41 @@ bound the default meadow's farthest crop changed to 31 dB against full blades (s
 at four times the bound, which would pass the gate, no blade reaches the switch before the outer band fades it. Blades
 are 4 segments already, so there is nothing left to take; not built.
 
+**Built, 3d (8 Dec): the blade's wind once per blade per frame.** Step 1 left GrassField3D's blade wind in `vertex()`
+because its height chain was long. Tier 1 on the 4090 (7 Dec) left the meadow raster at 82 ms median, with the plant
+passes bound by their vertices: the motion pass fell from 54.2 to 15.4 ms when instance state and culling cut what each
+vertex does and how many run. What each blade vertex still worked out was the weather's wind through the blade's
+oscillator, `grass_weather_wind()`: 24 Kaimal gust waves (a texel fetch, a cosine and the transfer function each), the
+honami's two resonant waves, the shelter and patch terms. That is per blade, yet ran for each of a blade's 10
+vertices, twice in the motion pass, then in the depth prepass and in every cascade it reaches.
+
+Research (newest first):
+- Ghost of Yotei (PlayStation Blog tech deep dive, Oct 2025): instance processing almost wholly on the GPU, compute
+  jobs culling and filling draw records for runtime content like flower fields; double Tsushima's grass.
+- AMD GPUOpen, "Procedural grass rendering" (mesh shaders, Mar 2024): per-blade values (position, facing, height) worked
+  out once per blade, then each vertex only evaluates the Bezier at its parameter and projects it.
+- Alan Wake 2 (Kandar, GDC 2024): vegetation animated in compute once a frame; per-vertex wobble in the material was
+  dropped because it repeats work in every pass.
+- Unreal 5.7 Dynamic Wind for Nanite Foliage (Nov 2025, experimental): the wind simulated on the GPU per plant bone,
+  not offset per vertex in the material.
+- Ghost of Tsushima (Wohllaib, GDC 2021): the per-blade data, including its wind sample, is written by compute per
+  tile; the vertex shader reads it and bends the blade.
+
+Built: GrassField3D's `instance_state()` now works out the blade's stand (season, burn regrowth, grazing, drylands,
+mowing, fairy rings, terracettes: one shared `grass_blade_stand()`, so compute and `vertex()` get the same height),
+then its wind at two thirds of that height and its terracette step, and writes them as `STATE_0` (wind in the blade's
+frame, terracette lift). `vertex()` reads them when `INSTANCE_STATE_VALID`, else works them out as before (path tracer
+hit shaders, Mobile, no state pass). Blades the pass culls get no state. One vec4 a blade per half: 32 bytes a record.
+The crop tillers keep the cull-only state. Everything after the wind (trample, snow, melt, ruts, lodging, deer beds,
+flood, fire, hay) stays per vertex: each is a texture read or two, and only the wind was costly.
+
+Cloud, grass bench (`--weather --taa --raster --frames=14`, `--fixed-fps 30`, 960x540): `--no-instance-state` gives
+the same frame to the byte as before the change (the inline path is untouched). With the state, 19 pixels differ by
+1/255 (97 dB) under TAA and 4 without (104 dB): last-bit float differences between the compute and vertex compiles of
+the same wind sum. Lavapipe frame time (wall, 6 live frames, median, two rounds): 7.86 s before, 5.59 s after (-29%);
+10.6 s with no instance state at all. Lavapipe runs vertices on the CPU, so this is the vertex share only; the PC A/B
+(`next-batch-gpu-driven.md`, `raster_noblade_state`) gives the 4090's number.
+
 ### Step 4: far forms chosen on the GPU
 
 The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to

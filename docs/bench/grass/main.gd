@@ -16,6 +16,7 @@ extends Node3D
 #   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --no-shadow-lods  GrassField3D.shadow_lods off: every sun cascade draws the full blades (A/B)
+#   --no-blade-state  GrassField3D.blade_state off: each blade vertex works out its wind again (A/B)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
@@ -24,6 +25,7 @@ extends Node3D
 #   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
 #   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
 #                    every frame (realtime timings are only valid with every plant moving)
+#   --raster-time[=N]  before the still, the viewport's GPU time over N live frames (8) as GRASS_RASTER_TIME (raster A/Bs)
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
 #                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg adds DLSS frame generation
@@ -164,6 +166,7 @@ var test := false
 var raster := false
 var spp := 16
 var pt_debug := 0
+var raster_time := 0 # --raster-time[=N]: N live frames timed on the GPU before the still (see _time_raster()).
 var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the frames timed (see the header).
 var time_frames := 240
 var frame_gen := false
@@ -374,6 +377,11 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	get_tree().quit(code)
 	return true
 
+# --no-blade-state: every field, also those made later.
+func _no_blade_state(p_node: Node) -> void:
+	if p_node is GrassField3D:
+		p_node.blade_state = false
+
 # --no-shadow-lods: every field, also those made later.
 func _no_shadow_lods(p_node: Node) -> void:
 	if p_node is GrassField3D:
@@ -411,6 +419,7 @@ func _ready() -> void:
 		elif a == "--no-shadow-receiver-mask": ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
 		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 		elif a == "--no-shadow-lods": get_tree().node_added.connect(_no_shadow_lods)
+		elif a == "--no-blade-state": get_tree().node_added.connect(_no_blade_state)
 		elif a == "--weather": weather = true
 		elif a == "--fairy": fairy = true
 		elif a == "--deer-bed": deer_bed = true
@@ -556,6 +565,8 @@ func _ready() -> void:
 		elif a == "--realtime": realtime = 0.5
 		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
 		elif a.begins_with("--time-frames="): time_frames = int(a.substr(14))
+		elif a == "--raster-time": raster_time = 8
+		elif a.begins_with("--raster-time="): raster_time = int(a.substr(14))
 		elif a == "--fg": frame_gen = true
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a == "--tundra": tundra = 6.0
@@ -4397,6 +4408,8 @@ func _process(dt: float) -> void:
 		print("GRASS_STILL frozen grass=%s cover=%s memory %.0f MB" % [grass.is_still_frozen(), cover.is_still_frozen() if cover else "-", OS.get_static_memory_usage() / 1048576.0])
 	if realtime > 0.0:
 		await _time_realtime()
+	if raster_time > 0:
+		await _time_raster()
 	if prims:
 		await _print_prims()
 	# CPU and GPU memory at the capture (the path tracer's CPU copies of MultiMesh records count in static memory).
@@ -4631,6 +4644,28 @@ func _time_realtime() -> void:
 	var vp := get_viewport()
 	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+
+# --raster-time[=N] (8): the viewport's GPU render time over N live frames (the wind moving), for raster A/Bs of the
+# per-vertex work (docs/ideas/gpu-driven-plants.md). GRASS_RASTER_TIME: GPU median, wall median and min per frame
+# (lavapipe's GPU timestamps are not usable: compare wall times there, it renders on the CPU).
+func _time_raster() -> void:
+	var vp := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp, true)
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var gpu := PackedFloat64Array()
+	var wall := PackedFloat64Array()
+	var last := Time.get_ticks_usec()
+	for i in raster_time:
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		wall.append((now - last) / 1000.0)
+		last = now
+		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
+	gpu.sort()
+	wall.sort()
+	print("GRASS_RASTER_TIME frames=%d gpu_median_ms=%.2f wall_median_ms=%.1f wall_min_ms=%.1f" % [gpu.size(), gpu[gpu.size() / 2], wall[wall.size() / 2], wall[0]])
+	RenderingServer.viewport_set_measure_render_time(vp, false)
 
 # --sr-preset=X / --rr-preset=X: the DLSS Super Resolution / Ray Reconstruction model preset ('?' = the driver's
 # default, today transformer K for SR and D for RR); per-frame options, so set any time before the timed frames.
