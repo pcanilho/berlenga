@@ -1081,6 +1081,9 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 					if (blits == nullptr) {
 						blits = &blit_to_screen_list.insert(vp->viewport_to_screen, Vector<RenderingServerTypes::BlitToScreen>())->value;
 					}
+					// Berlenga: a transparent viewport drawn over another on the same screen composites over it (the
+					// boot splash over the root window) instead of replacing it.
+					blit.blend = vp->transparent_bg && !blits->is_empty();
 					blits->push_back(blit);
 				}
 			}
