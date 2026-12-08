@@ -19,6 +19,8 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint sample_end;
 }
 rt_launch_band;
+// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
+#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
 #define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
