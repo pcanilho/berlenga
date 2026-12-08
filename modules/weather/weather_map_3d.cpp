@@ -1847,6 +1847,7 @@ void WeatherMap3D::_notification(int p_what) {
 			_free_shafts();
 			_free_sky_view_table();
 			_free_cloud_cell_mask();
+			_free_cloud_cell_table();
 			_free_cloud_sky_vis();
 			_finish_shadow_bake(true);
 			_finish_sky_shadow_bake(true);
@@ -6055,6 +6056,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_sky_view_table"), &WeatherMap3D::is_sky_view_table);
 	ClassDB::bind_method(D_METHOD("set_cloud_cell_mask", "enabled"), &WeatherMap3D::set_cloud_cell_mask);
 	ClassDB::bind_method(D_METHOD("is_cloud_cell_mask"), &WeatherMap3D::is_cloud_cell_mask);
+	ClassDB::bind_method(D_METHOD("set_cloud_cell_table", "enabled"), &WeatherMap3D::set_cloud_cell_table);
+	ClassDB::bind_method(D_METHOD("is_cloud_cell_table"), &WeatherMap3D::is_cloud_cell_table);
 	ClassDB::bind_method(D_METHOD("set_cloud_sky_vis", "enabled"), &WeatherMap3D::set_cloud_sky_vis);
 	ClassDB::bind_method(D_METHOD("is_cloud_sky_vis"), &WeatherMap3D::is_cloud_sky_vis);
 	ClassDB::bind_method(D_METHOD("is_cloud_cover_map"), &WeatherMap3D::is_cloud_cover_map);
@@ -6531,6 +6534,7 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_cover_map"), "set_cloud_cover_map", "is_cloud_cover_map");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sky_view_table"), "set_sky_view_table", "is_sky_view_table");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_cell_mask"), "set_cloud_cell_mask", "is_cloud_cell_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_cell_table"), "set_cloud_cell_table", "is_cloud_cell_table");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_sky_vis"), "set_cloud_sky_vis", "is_cloud_sky_vis");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_visibility", PROPERTY_HINT_RANGE, "0.05,200,0.05,or_greater,suffix:km"), "set_haze_visibility", "get_haze_visibility");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_height", PROPERTY_HINT_RANGE, "10,5000,10,suffix:m"), "set_haze_height", "get_haze_height");

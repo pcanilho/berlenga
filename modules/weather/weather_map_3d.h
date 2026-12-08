@@ -705,6 +705,13 @@ private:
 	float cell_mask_evolve = 0.0f;
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
+	// The cell table (weather_cloud_cell_mask.cpp): each cell's draw in the mask's window, 7 texels a cell.
+	bool cloud_cell_table = false;
+	class SubViewport *cell_table_viewport = nullptr;
+	Ref<ShaderMaterial> cell_table_material;
+	LocalVector<StringName> cell_table_params;
+	void _update_cloud_cell_table(const Vector2 &p_corner, int p_cells);
+	void _free_cloud_cell_table();
 	// The clouds' sky visibility (weather_cloud_sky_vis.cpp): the sky light probes' optical depths baked round the camera.
 	static constexpr int kSkyVisResolution = 192; // texels across
 	static constexpr int kSkyVisLevels = 32; // texels up
@@ -1462,6 +1469,8 @@ public:
 	bool is_sky_view_table() const { return sky_view_table; }
 	void set_cloud_cell_mask(bool p_enabled);
 	bool is_cloud_cell_mask() const { return cloud_cell_mask; }
+	void set_cloud_cell_table(bool p_enabled);
+	bool is_cloud_cell_table() const { return cloud_cell_table; }
 	void set_cloud_sky_vis(bool p_enabled);
 	bool is_cloud_sky_vis() const { return cloud_sky_vis; }
 	PackedStringArray get_sky_not_ready_reasons() const;
