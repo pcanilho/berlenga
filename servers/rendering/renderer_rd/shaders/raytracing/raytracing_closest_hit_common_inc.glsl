@@ -1936,10 +1936,19 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #ifdef RT_SHADOW_RESOLVE_AT_END
 	}
-	ps.radiance += shadow_light_scale * rt_shadow_resolve(ps.rng_state);
+	// The path state goes into the payload before the shadow queue is traced, so only the radiance and the random
+	// state stay live across its shadow callables (the live state rule: Indiana Jones, NVIDIA's path tracing best
+	// practices); the queue's light is added to the radiance the payload holds after. Same values, same rounding.
 	path_pack(payload, ps);
 	if (peel) {
-		payload_set_peel_alpha(payload, peel_alpha);
+		payload_set_peel_alpha(payload, peel_alpha); // the peel ray's payload keeps its alpha where the random state was
+	}
+	vec3 resolved_radiance = ps.radiance;
+	uint resolve_rng = ps.rng_state;
+	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
+	payload_set_radiance(payload, resolved_radiance);
+	if (!peel) {
+		payload.rng_state = resolve_rng;
 	}
 #else
 	path_pack(payload, ps);
