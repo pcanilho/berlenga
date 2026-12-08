@@ -1810,7 +1810,7 @@ RDD::BufferID RenderingDevice::_hit_sbt_buffer_create(uint32_t p_buffer_size) {
 	return buffer;
 }
 
-Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt) {
+Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt, RDD::ShaderBindingTable &r_callable_sbt) {
 	uint32_t shader_group_handle_size = driver->api_trait_get(RDD::API_TRAIT_SHADER_GROUP_HANDLE_SIZE);
 	uint32_t shader_group_handle_alignment = driver->api_trait_get(RDD::API_TRAIT_SHADER_GROUP_HANDLE_ALIGNMENT);
 	uint32_t shader_group_stride = STEPIFY(shader_group_handle_size, shader_group_handle_alignment);
@@ -1829,6 +1829,22 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 		p_hit_sbt->draw_tracker = RDG::resource_tracker_create();
 		p_hit_sbt->draw_tracker->buffer_driver_id = buffer;
 
+		_hit_sbt_add_dirty_range(p_hit_sbt, 0, p_hit_sbt->used_hit_group_count);
+	}
+
+	const bool has_callables = !p_hit_sbt->hit_group_callable_groups.is_empty();
+	if (has_callables && p_hit_sbt->callable_buffer.size != buffer_size) {
+		RDD::BufferID buffer = _hit_sbt_buffer_create(buffer_size);
+		ERR_FAIL_COND_V(!buffer, ERR_CANT_CREATE);
+		if (p_hit_sbt->callable_buffer.driver_id) {
+			RDG::resource_tracker_free(p_hit_sbt->callable_buffer.draw_tracker);
+			frames[frame].buffers_to_dispose_of.push_back(p_hit_sbt->callable_buffer);
+		}
+		p_hit_sbt->callable_buffer.driver_id = buffer;
+		p_hit_sbt->callable_buffer.size = buffer_size;
+		p_hit_sbt->callable_buffer.usage = RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT | RDD::BUFFER_USAGE_SHADER_BINDING_TABLE_BIT;
+		p_hit_sbt->callable_buffer.draw_tracker = RDG::resource_tracker_create();
+		p_hit_sbt->callable_buffer.draw_tracker->buffer_driver_id = buffer;
 		_hit_sbt_add_dirty_range(p_hit_sbt, 0, p_hit_sbt->used_hit_group_count);
 	}
 
@@ -1851,6 +1867,23 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 		Error err = _buffer_update(p_hit_sbt, p_hit_sbt_id, offset, size, data.ptr());
 		ERR_FAIL_COND_V(err != OK, err);
 
+		if (has_callables) {
+			// Record i: the callable of hit record i's hit group, or zeros (never called) where it has none.
+			memset(data.ptr(), 0, size);
+			const uint32_t callable_group_count = p_hit_sbt->hit_group_callable_groups.size();
+			for (uint32_t i = 0; i < count; i++) {
+				const uint32_t hit_group = p_hit_sbt->hit_group_indices[p_hit_sbt->first_dirty_index + i];
+				const uint32_t group = hit_group < callable_group_count ? p_hit_sbt->hit_group_callable_groups[hit_group] : UINT32_MAX;
+				if (group == UINT32_MAX) {
+					continue;
+				}
+				success = driver->raytracing_pipeline_get_shader_group_handles(p_hit_sbt->raytracing_pipeline, group, VectorView<uint32_t>(0u), data.ptr() + i * shader_group_stride, shader_group_stride);
+				ERR_FAIL_COND_V(!success, ERR_CANT_CREATE);
+			}
+			err = _buffer_update(&p_hit_sbt->callable_buffer, p_hit_sbt_id, offset, size, data.ptr());
+			ERR_FAIL_COND_V(err != OK, err);
+		}
+
 		p_hit_sbt->first_dirty_index = UINT32_MAX;
 		p_hit_sbt->last_dirty_index = 0;
 	}
@@ -1859,6 +1892,13 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 	r_sbt.offset = 0;
 	r_sbt.stride = shader_group_stride;
 	r_sbt.size = buffer_size;
+
+	r_callable_sbt = RDD::ShaderBindingTable();
+	if (has_callables) {
+		r_callable_sbt.buffer = p_hit_sbt->callable_buffer.driver_id;
+		r_callable_sbt.stride = shader_group_stride;
+		r_callable_sbt.size = buffer_size;
+	}
 
 	return OK;
 }
@@ -1889,6 +1929,7 @@ RID RenderingDevice::hit_sbt_create(RID p_raytracing_pipeline, uint32_t p_initia
 	hit_sbt.raytracing_pipeline = raytracing_pipeline->driver_id;
 	hit_sbt.index_offset = raytracing_pipeline->raygen_shader_count + raytracing_pipeline->miss_shader_count;
 	hit_sbt.raytracing_pipeline_hit_group_count = raytracing_pipeline->hit_group_count;
+	hit_sbt.hit_group_callable_groups = raytracing_pipeline->hit_group_callable_groups;
 	hit_sbt.hit_group_indices.resize_initialized(p_initial_hit_group_capacity);
 
 	RID id = hit_sbt_owner.make_rid(hit_sbt);
@@ -1917,6 +1958,7 @@ Error RenderingDevice::hit_sbt_set_pipeline(RID p_hit_sbt, RID p_raytracing_pipe
 		hit_sbt->raytracing_pipeline = raytracing_pipeline->driver_id;
 		hit_sbt->index_offset = raytracing_pipeline->raygen_shader_count + raytracing_pipeline->miss_shader_count;
 		hit_sbt->raytracing_pipeline_hit_group_count = raytracing_pipeline->hit_group_count;
+		hit_sbt->hit_group_callable_groups = raytracing_pipeline->hit_group_callable_groups;
 
 		_add_dependency(p_hit_sbt, p_raytracing_pipeline);
 
@@ -5514,6 +5556,7 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 			case SHADER_STAGE_CLOSEST_HIT:
 			case SHADER_STAGE_MISS:
 			case SHADER_STAGE_INTERSECTION:
+			case SHADER_STAGE_CALLABLE:
 				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_RAY_TRACING_SHADER_BIT);
 				break;
 			case SHADER_STAGE_TASK:
@@ -6486,10 +6529,15 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 	thread_local AHashMap<PipelineShaderKey, uint32_t> shader_indices;
 	thread_local LocalVector<uint32_t> raygen_and_miss_shader_indices;
 	thread_local LocalVector<RDD::HitGroup> hit_groups;
+	// Callables, each shader once, and per hit group the index of its own in that list (UINT32_MAX: none).
+	thread_local LocalVector<uint32_t> callable_shader_indices;
+	thread_local LocalVector<uint32_t> hit_group_callables;
 	shaders.clear();
 	shader_indices.clear();
 	raygen_and_miss_shader_indices.clear();
 	hit_groups.clear();
+	callable_shader_indices.clear();
+	hit_group_callables.clear();
 
 	RID layout_defining_shader_rid;
 	RDD::ShaderID layout_defining_shader_driver_id;
@@ -6593,6 +6641,23 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 				ERR_FAIL_COND_V(rdd_hit_group.intersection_shader_index == UINT32_MAX, RID());
 			}
 
+			uint32_t callable = UINT32_MAX;
+			if (hit_group.callable_shader.is_valid()) {
+				const uint32_t shader_index = _get_shader_index(hit_group.callable_shader, SHADER_STAGE_CALLABLE);
+				ERR_FAIL_COND_V(shader_index == UINT32_MAX, RID());
+				for (uint32_t j = 0; j < callable_shader_indices.size(); j++) {
+					if (callable_shader_indices[j] == shader_index) {
+						callable = j;
+						break;
+					}
+				}
+				if (callable == UINT32_MAX) {
+					callable = callable_shader_indices.size();
+					callable_shader_indices.push_back(shader_index);
+				}
+			}
+			hit_group_callables.push_back(callable);
+
 			hit_groups.push_back(rdd_hit_group);
 		}
 
@@ -6617,6 +6682,7 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 			VectorView(raygen_and_miss_shader_indices.ptr(), p_raygen_shaders.size()),
 			VectorView(raygen_and_miss_shader_indices.ptr() + p_raygen_shaders.size(), p_miss_shaders.size()),
 			hit_groups,
+			callable_shader_indices,
 			p_max_trace_recursion_depth,
 			layout_defining_shader_driver_id);
 	if (_cpu_device_serializes_pipelines()) {
@@ -6643,6 +6709,14 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 	pipeline.raygen_shader_count = p_raygen_shaders.size();
 	pipeline.miss_shader_count = p_miss_shaders.size();
 	pipeline.hit_group_count = p_hit_groups.size();
+	if (!callable_shader_indices.is_empty()) {
+		// Callable groups follow the raygen, miss and hit groups (RenderingDeviceDriver::raytracing_pipeline_create()).
+		const uint32_t first_callable_group = pipeline.raygen_shader_count + pipeline.miss_shader_count + pipeline.hit_group_count;
+		pipeline.hit_group_callable_groups.resize(hit_group_callables.size());
+		for (uint32_t i = 0; i < hit_group_callables.size(); i++) {
+			pipeline.hit_group_callable_groups.write[i] = hit_group_callables[i] == UINT32_MAX ? UINT32_MAX : first_callable_group + hit_group_callables[i];
+		}
+	}
 
 	// ===== Region 3: locked RID registration =====
 	RID id;
@@ -6677,6 +6751,10 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 
 			if (hit_group.intersection_shader.is_valid()) {
 				_add_dependency(id, hit_group.intersection_shader.shader);
+			}
+
+			if (hit_group.callable_shader.is_valid()) {
+				_add_dependency(id, hit_group.callable_shader.shader);
 			}
 		}
 	}
@@ -8066,14 +8144,18 @@ void RenderingDevice::raytracing_list_trace_rays(RaytracingListID p_list, uint32
 	ERR_FAIL_COND(hit_sbt->raytracing_pipeline != raytracing_list.state.pipeline_driver_id);
 
 	RDD::ShaderBindingTable rdd_hit_sbt;
-	Error err = _hit_sbt_buffer_update(hit_sbt, p_hit_sbt, rdd_hit_sbt);
+	RDD::ShaderBindingTable rdd_callable_sbt;
+	Error err = _hit_sbt_buffer_update(hit_sbt, p_hit_sbt, rdd_hit_sbt, rdd_callable_sbt);
 	ERR_FAIL_COND(err != OK);
 
 	if (hit_sbt->draw_tracker != nullptr) {
 		draw_graph.add_raytracing_list_usage(hit_sbt->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
 	}
+	if (rdd_callable_sbt.buffer && hit_sbt->callable_buffer.draw_tracker != nullptr) {
+		draw_graph.add_raytracing_list_usage(hit_sbt->callable_buffer.draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
+	}
 
-	draw_graph.add_raytracing_list_trace_rays(raygen_sbt, miss_sbt, rdd_hit_sbt, p_width, p_height, p_depth);
+	draw_graph.add_raytracing_list_trace_rays(raygen_sbt, miss_sbt, rdd_hit_sbt, rdd_callable_sbt, p_width, p_height, p_depth);
 	raytracing_list.state.trace_count++;
 }
 
@@ -9185,6 +9267,10 @@ void RenderingDevice::_free_internal(RID p_id) {
 		HitShaderBindingTable *hit_sbt = hit_sbt_owner.get_or_null(p_id);
 		RDG::resource_tracker_free(hit_sbt->draw_tracker);
 		frames[frame].buffers_to_dispose_of.push_back(*hit_sbt);
+		if (hit_sbt->callable_buffer.driver_id) {
+			RDG::resource_tracker_free(hit_sbt->callable_buffer.draw_tracker);
+			frames[frame].buffers_to_dispose_of.push_back(hit_sbt->callable_buffer);
+		}
 		hit_sbt_owner.free(p_id);
 	} else {
 #ifdef DEV_ENABLED
@@ -11903,6 +11989,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_TASK);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MESH);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_CALLABLE);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MAX);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_VERTEX_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_FRAGMENT_BIT);
@@ -11916,6 +12003,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_TASK_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MESH_BIT);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_CALLABLE_BIT);
 
 	BIND_ENUM_CONSTANT(SHADER_LANGUAGE_GLSL);
 	BIND_ENUM_CONSTANT(SHADER_LANGUAGE_HLSL);

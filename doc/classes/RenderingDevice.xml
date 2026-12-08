@@ -2827,7 +2827,10 @@
 		<constant name="SHADER_STAGE_MESH" value="11" enum="ShaderStage">
 			Mesh shader stage (mesh shading). Replaces the vertex stage: each workgroup writes its own vertices and primitives.
 		</constant>
-		<constant name="SHADER_STAGE_MAX" value="12" enum="ShaderStage">
+		<constant name="SHADER_STAGE_CALLABLE" value="12" enum="ShaderStage">
+			Callable shader stage. A ray tracing shader calls it by its index in the callable shader binding table, with data it reads and writes.
+		</constant>
+		<constant name="SHADER_STAGE_MAX" value="13" enum="ShaderStage">
 			Represents the size of the [enum ShaderStage] enum.
 		</constant>
 		<constant name="SHADER_STAGE_VERTEX_BIT" value="1" enum="ShaderStage">
@@ -2865,6 +2868,9 @@
 		</constant>
 		<constant name="SHADER_STAGE_MESH_BIT" value="2048" enum="ShaderStage">
 			Mesh shader stage bit (see also [constant SHADER_STAGE_MESH]).
+		</constant>
+		<constant name="SHADER_STAGE_CALLABLE_BIT" value="4096" enum="ShaderStage">
+			Callable shader stage bit (see also [constant SHADER_STAGE_CALLABLE]).
 		</constant>
 		<constant name="SHADER_LANGUAGE_GLSL" value="0" enum="ShaderLanguage">
 			Khronos' GLSL shading language (used natively by OpenGL and Vulkan). This is the language used for core Godot shaders.
