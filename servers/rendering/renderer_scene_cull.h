@@ -434,8 +434,8 @@ public:
 		bool rt_prewarm = false;
 		// instance_set_ray_proxy_instance: on a target its proxy instance and the stand-in size; on a proxy its target.
 		RID rt_ray_proxy_instance;
-		RID rt_ray_proxy_target;
 		float rt_ray_proxy_size = 0.0f;
+		LocalVector<RID> rt_ray_proxy_targets; // On a proxy instance: the instances it stands in for.
 
 		bool casts_shadow_in(RSE::ShadowRenderer p_renderer) const { return is_shadow_cast_by(cast_shadows, shadow_renderers, p_renderer); }
 
@@ -1193,8 +1193,8 @@ public:
 	virtual void instance_set_streaming_cell(RID p_instance, int p_cell_id);
 	virtual void instance_set_rt_prewarm(RID p_instance, bool p_prewarm);
 	virtual void instance_set_ray_proxy_instance(RID p_instance, RID p_proxy_instance, float p_size);
-	void _rt_ray_proxy_link_update(Instance *p_instance);
-	void _rt_ray_proxy_link_clear(Instance *p_instance);
+	void _rt_ray_proxy_refresh(Instance *p_proxy, const Instance *p_leaving = nullptr);
+	void _rt_ray_proxy_geometry_leaving(Instance *p_instance);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
 
