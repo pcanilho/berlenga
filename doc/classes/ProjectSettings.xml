@@ -3450,6 +3450,9 @@
 		<member name="rendering/pathtracing/ray_proxies" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], diffuse bounce rays trace the stand-in meshes set with [method RenderingServer.mesh_set_ray_proxy_mesh] instead of the meshes themselves (opaque cards in place of alpha-tested leaves, as Assassin's Creed Shadows traces its forests' diffuse GI). Camera, shadow and specular rays stay exact. The proxies take one bit of the eight-bit ray mask, leaving five shadow-caster groups instead of six. Takes effect on restart.
 		</member>
+		<member name="rendering/pathtracing/ray_proxy_camera_pixels" type="float" setter="" getter="" default="0.0">
+			With [member rendering/pathtracing/ray_proxies] on, an instance whose mesh has a [method RenderingServer.mesh_set_ray_proxy_size] is traced from its ray proxy alone, by camera, shadow and reflection rays too, once its largest stand-in card spans no more than this many pixels at its nearest point: its exact surfaces leave the acceleration structure, and animated ones are no longer captured. Distant foliage then costs the proxy's few opaque triangles instead of every alpha-tested leaf. [code]0.0[/code] keeps the exact surfaces for camera rays at any distance.
+		</member>
 		<member name="rendering/pathtracing/ray_proxy_shadows" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/ray_proxies] is on, an instance whose mesh has a [method RenderingServer.mesh_set_ray_proxy_size] casts its shadows from its ray proxy once a camera pixel at its nearest point is at least that wide, so each stand-in card is sub-pixel there. Nearer, shadows stay exact.
 		</member>
