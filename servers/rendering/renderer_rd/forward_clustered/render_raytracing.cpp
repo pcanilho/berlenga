@@ -557,10 +557,12 @@ static uint64_t _rt_merged_triangle_count(const RTInstanceSource &p_source, void
 	// On a CPU device every MultiMesh is traced as instances over its shared mesh: a merged BLAS stores a copy of every
 	// instance's triangles (and its baked vertex buffer), which there is system memory, and its faster traversal is a
 	// graphics card's gain. The same triangles either way.
-	// RT_MERGE_ON_CPU=1 keeps the GPU's merges on a CPU device, so cloud tests cover the merged path.
-	static const uint32_t MM_MERGED_BLAS_MAX_TRIANGLES = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && OS::get_singleton()->get_environment("RT_MERGE_ON_CPU").to_int() == 0
-			? MIN((uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles"), 256u)
-			: (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles");
+	// Read every frame, so an A/B shot can switch it within one launch: entries of the other mode stop being used
+	// and are evicted like any unused entry. RT_MERGE_ON_CPU=1 keeps the GPU's merges on a CPU device, so cloud
+	// tests cover the merged path.
+	static const bool cpu_clamp = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && OS::get_singleton()->get_environment("RT_MERGE_ON_CPU").to_int() == 0;
+	const uint32_t max_setting = (uint32_t)GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/multimesh_merged_blas_max_triangles");
+	const uint32_t MM_MERGED_BLAS_MAX_TRIANGLES = cpu_clamp ? MIN(max_setting, 256u) : max_setting;
 	if (!p_source.particles && !p_captured && (p_source.instanced || triangles > MM_MERGED_BLAS_MAX_TRIANGLES)) {
 		return 0;
 	}
@@ -6183,6 +6185,8 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	key = hash_murmur3_one_64(omm_version, key);
 	// So does a cage that landed or went.
 	key = hash_murmur3_one_64(cage_version, key);
+	// The merge cap (read every frame) decides which MultiMeshes expand into per-record entries kept in slots.
+	key = hash_murmur3_one_64(uint64_t(GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/multimesh_merged_blas_max_triangles")), key);
 	bool reset = key != p.global_key;
 	p.global_key = key;
 
