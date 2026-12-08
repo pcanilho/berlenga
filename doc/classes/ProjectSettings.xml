@@ -3972,7 +3972,7 @@
 		<member name="rendering/vrs/adaptive_environment_luminance" type="float" setter="" getter="" default="0.05">
 			With [b]Adaptive[/b] VRS, the ambient light added to a tile's mean luminance in the just-noticeable-difference threshold (Weber's law), so dark areas are not judged too sensitive. Read every frame.
 		</member>
-		<member name="rendering/vrs/adaptive_sensitivity" type="float" setter="" getter="" default="0.1">
+		<member name="rendering/vrs/adaptive_sensitivity" type="float" setter="" getter="" default="0.04">
 			With [b]Adaptive[/b] VRS, the contrast threshold [code]t[/code] of the just-noticeable difference: a tile shades at half rate along an axis when the estimated error of doing so is below [code]t * (mean luminance + environment luminance)[/code], and at quarter rate when 2.13 times that error is. Lower keeps more of the frame at full rate. [code]0[/code] shades everything at full rate (an off switch that is read every frame).
 		</member>
 		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="3">

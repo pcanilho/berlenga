@@ -3862,7 +3862,7 @@ void RenderingServer::init() {
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
 	// Berlenga: adaptive VRS's just-noticeable difference (docs/ideas/adaptive-vrs.md), read every frame.
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_sensitivity", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.1);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_sensitivity", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.04);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_environment_luminance", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.05);
 	GLOBAL_DEF("rendering/transparency/refraction_second_layer", true);
 

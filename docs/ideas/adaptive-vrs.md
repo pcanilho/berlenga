@@ -64,15 +64,40 @@ Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), default for the m
    (CAMERA_CUTOUT_REACH false), takes fragment size 1x1 with combiner KEEP, KEEP, so the attachment never coarsens
    it. Shadow, depth, sky-bake and probe passes have no rate attachment.
 
-Settings (read every frame): `rendering/vrs/adaptive_sensitivity` t, default **0.10**: NVIDIA's user-study value is
-0.15 at 76 PPD and lower PPD needs less; a 27" 1440p screen at 60 cm is about 57 PPD (0.15 x 57/76 = 0.11), rounded
-down. 0 turns adaptive shading off at run time (all tiles 1x1, the A/B switch). `rendering/vrs/adaptive_environment_luminance`
+Settings (read every frame): `rendering/vrs/adaptive_sensitivity` t, default **0.04** (see "Cloud check" below:
+NVIDIA's user-study 0.15, for 76 PPD, and even 0.10 soften leaf litter at a 100% crop here). 0 turns adaptive shading
+off at run time (all tiles 1x1, the A/B switch). `rendering/vrs/adaptive_environment_luminance`
 l, default 0.05 (NVIDIA, WoW). Restart setting `rendering/vrs/mode` (0 = upstream, no rate attachment at all).
 
 Debug: BERLENGA_VRS_STATS=1 prints, every 120 frames, the share of tiles at each rate (CPU readback of the rate
 image, debug only).
 
+## Cloud check (8 Dec, lavapipe)
+
+Lavapipe (Mesa 25/26) does not expose VK_KHR_fragment_shading_rate, so the cloud cannot draw coarse pixels. The two
+compute passes were run as they are on real frames through RenderingDevice (/tmp test harness: analyse, then rate
+without reprojection): their rate image matches a NumPy port of the estimator on 99.9% of tiles. Coarse shading was
+then simulated by averaging each coarse pixel's full-rate pixels; this is pessimistic at geometry edges and thin
+blades (real VRS keeps per-pixel coverage there, so a thin stem keeps its colour), and fair for texture detail inside
+a surface, which is what VRS really loses. Plants bench, bracken patch on beech litter, 960x540:
+
+| t | tiles coarser than 1x1 | worst 256 px tile PSNR (simulated) |
+|---|---|---|
+| 0.10 | 53% | 35.2 dB (litter visibly softened at 100%) |
+| 0.06 | 42% | 40.0 dB |
+| 0.04 | 30% | 45.6 dB |
+| 0.025 | 24% | 50.7 dB |
+
+0.04 is the default: the first value that passes perf_gate's 45 dB worst-tile bar on the pessimistic simulation. The
+estimator's weakness shows here: E is an RMS over the 16x16 tile, so a few leaves on flat ground average down to a
+low error. The PC A/B times 0.04, 0.06 and 0.10 and compares crops, so the default can move up if the real coarse
+shading keeps the litter at 0.06 or 0.10.
+
 ## Gate (no visual loss)
+
+Eye check also for thin geometry in coarse tiles (grass blades, stems): a coarse pixel's shading sample sits at the
+coarse pixel's centre, which can lie outside a thin triangle, so its attributes are extrapolated (Microsoft's VRS spec,
+"center" interpolation); a blade that changes colour or flickers there would be a loss.
 
 Raster frame with adaptive on and off in one launch (--fixed-fps 30, the grass shaders read TIME), 100% crops of
 ground, grass edges, plant silhouettes and sky; tools/perf_gate.py image PSNR per tile plus eye check. Off must stay

@@ -32,7 +32,6 @@
 
 #include "core/math/projection.h"
 #include "core/object/ref_counted.h"
-
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/vrs.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/vrs_adaptive.glsl.gen.h"
