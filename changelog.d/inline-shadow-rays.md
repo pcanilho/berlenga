@@ -2,6 +2,7 @@
 - RenderingDevice callable shaders: SHADER_STAGE_CALLABLE, #[callable] sections in RD shader files, and a callable shader binding table kept beside each hit shader binding table (RenderingDevice.HitGroup.callable_shader).
 
 ### Changed
+- Inline shadow rays (rendering/pathtracing/inline_shadow_rays) are off by default: traced shadow rays are faster with alpha-tested foliage.
 - Path-traced shadow rays are inline ray queries by default (rendering/pathtracing/inline_shadow_rays), decided exactly as the traced any-hit; rays that meet a procedural primitive are still traced. use_simple_shadows is now its alias.
 - Inline shadow rays that meet a custom shader with its own any-hit (grass, leaves, cut-outs) run that shader's any-hit code as a callable shader and stay inline (rendering/pathtracing/inline_shadow_callables).
 - Path-traced shadow rays stop at opaque surfaces during traversal, with no any-hit code: only surfaces that let no light through are marked opaque, and opacity micromaps now also act on shadow rays (rendering/pathtracing/opaque_shadow_traversal).

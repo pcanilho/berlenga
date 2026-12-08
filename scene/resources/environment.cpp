@@ -1542,7 +1542,9 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_pathtracing_sky_shader_enabled", "enabled"), &Environment::set_pathtracing_sky_shader_enabled);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_sky_shader_enabled"), &Environment::is_pathtracing_sky_shader_enabled);
 	GLOBAL_DEF("rendering/pathtracing/use_simple_shadows", false);
-	GLOBAL_DEF("rendering/pathtracing/inline_shadow_rays", true);
+	// Off by default: on the RTX 4090 the meadow traced 11 ms faster (8 Dec), the alpha-tested foliage costing a callable
+	// per candidate inline (docs/ideas/inline-shadow-rays.md).
+	GLOBAL_DEF("rendering/pathtracing/inline_shadow_rays", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/inline_shadow_callables", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/opaque_shadow_traversal", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/ignore_raster_only_discards", true);
