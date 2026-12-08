@@ -174,6 +174,46 @@ Town of 4,000 houses, each its own mesh (`--unique`) with a static body, and 256
   small builds ahead rather than remove a stall; whether that pays is for the PC (frame time p99). Shots cannot be
   compared on the cloud: 1 spp path tracing there differs run to run by as much (7,800 px) as on vs off.
 
+### Round 3 (8 Dec): data cells, after Unreal's Fast Geometry Streaming
+
+Source: Epic, "FastGeo Documentation 5.8" (licensee reference PDF linked from the Fast Geometry Streaming Guide on
+dev.epicgames.com, state of UE5 Main in May 2026; plugin experimental, first shipped in 5.6 for the Witcher 4 demo).
+What it does: static, immutable actors are converted at cook time by a cell transformer into compact data
+(`FFastGeoComponent` clusters instead of actor and `UPrimitiveComponent` objects). At run time their render state
+(scene proxy, `Scene->AddPrimitive`) is created on worker pipes under a per-frame budget, their physics bodies by
+the async physics state queue on a worker (`p.Chaos.EnableAsyncInitBody`), and hits go through one surrogate
+component per cell and collision profile. Anything with scripts, overlap events, animation, child actors, editor-only
+parts or collision without async support is left as an actor. Epic's measured result in the document: budgeted PSO
+completion removed 20 to 30 ms game-thread spikes. No newer engine source on this was found (5.7 notes only add PCG
+interop and async PSO precaching for it).
+
+Ours, `WorldCell` (on by default, `fast_geometry`):
+- At partition, an actor made only of plain `Node3D`, `MeshInstance3D`, `MultiMeshInstance3D`, `StaticBody3D` and
+  `CollisionShape3D`, with no script, group, saved connection, skin or blend shapes, hidden node, moving body, and
+  whose visibility parents are stand-ins, is written as data: per render instance every setting a
+  `GeometryInstance3D` gives the renderer (base, materials, ranges, shadows, GI flags, layers, sorting, custom AABB,
+  instance shader parameters, its stand-in), per body layer, mask, priority, friction, bounce and its shapes. The
+  actor's nodes are kept beside it for `restore()` only. One `.res` per cell holds the data, the node actors and
+  that copy, so resources inside a cell are written once.
+- At run time the worker that used to instantiate the cell also makes the render instances (`RenderingServer` queues
+  calls from workers) and the bodies, out of any space, as Godot makes a `CollisionObject3D`'s body when a scene is
+  instantiated on a worker. The main thread only lets bodies join the physics space, 32 a step, within the frame
+  budget. A hit on a data body reports the `WorldPartition3D` node as the collider (Unreal's surrogate);
+  `get_body_actor()` names the actor. Transforms and visibility of the node are followed.
+- Limits, as in Unreal: no per-actor node for scripts to find; runtime navigation mesh baking from nodes does not see
+  data bodies (bake before partitioning or mark the actor `fast_geometry = false`).
+
+Results (cloud, lavapipe):
+- 1,000 unique houses over 2 km: 4 shots byte-identical across data cells, node cells, every cell resident and never
+  partitioned.
+- 4,000 unique houses, everything loaded at once (where each part of the work lands): node cells instantiate in
+  65 ms (worker) and add to the tree in 15.2 ms (main); data cells take 22.6 ms on the worker and 4.1 ms on the main
+  thread. Nodes 22,754 -> 5,730, static memory 275 -> 238 MB.
+- 4 km town drive: 13 shots byte-identical to resident; streaming update mean 0.12 -> 0.08 ms, p99 1.5 -> 0.9 ms.
+  The worst teleport frame stays about 2.3 ms: with the renderer on the main thread ("Safe" thread model, every
+  project here), the instances the workers queued run on the main thread at its next renderer call, which can fall
+  inside the activation step. With rendering on its own thread that work leaves the main thread.
+
 ## Sources
 
 - World Partition, https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine
