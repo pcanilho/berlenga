@@ -589,6 +589,10 @@ protected:
 			bool copy_only = false;
 			// Single-pass cascades: the ShadowViews buffer (shadow_views_buffers) this pass draws with, -1: none.
 			int shadow_views = -1;
+			// Grouped shadow copies (group_shadow_cache_copies): a lone copy into the atlas goes with the other atlas copies,
+			// and a pass drawn over such copies (single-pass cascades) after them.
+			bool copy_to_atlas = false;
+			bool after_copies = false;
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
