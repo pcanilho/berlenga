@@ -110,6 +110,10 @@ public:
 	virtual RID get_uniform_buffer() const override;
 
 	static uint32_t get_uniform_buffer_size_bytes() { return sizeof(UBODATA); }
+	// One frame's scene data alone (no previous frame), as the shader's SceneData struct.
+	static uint32_t get_scene_data_size_bytes() { return sizeof(UBO); }
+	// When set, update_ubo() also copies the frame's scene data there (single-pass cascades gather each cascade's).
+	void *scene_data_out = nullptr;
 
 private:
 	RID uniform_buffer; // loaded into this uniform buffer (supplied externally)
