@@ -355,12 +355,15 @@ void main() {
 
 	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
 	for (uint view = 0u; view < view_count; view++) {
+		// The view's own bands (pad0 first, pad1 last): the LODs its own job would span from its instance LOD.
+		uvec2 view_bands = uvec2(0u, j.lod_bands - 1u);
 		if (j.views != 0u) {
 			JobView jv = job_views.data[(j.views & 0xFFFFFFu) + view];
 			j.planes = jv.planes;
 			j.plane_count = jv.plane_count;
 			j.lod_edge = jv.lod_edge;
 			j.receiver_mask = jv.receiver_mask;
+			view_bands = uvec2(jv.pad0, jv.pad1);
 		}
 		bool visible = true;
 		// The material's instance_state() said it draws nothing this frame (CULL).
@@ -426,6 +429,7 @@ void main() {
 					band = b;
 				}
 			}
+			band = clamp(band, view_bands.x, view_bands.y);
 			// Step 5j: after the prepass, a record none of whose triangles a prepass pixel kept draws nothing in the colour
 			// or motion pass, whose depth test against the prepass's depth rejects every fragment it would draw (Haar and
 			// Aaltonen 2015 and Horizon Forbidden West's foliage prepass: what the prepass shows is all that is shaded).
