@@ -174,3 +174,27 @@ Judged against a ground truth (the same frames with 16384 px, 32-bit shadows, un
 same worst tile: uncached 31.82 dB, cached 31.84, cached with the plants' shadow LODs 31.84, far cascades only
 31.82. The cache adds no error; against uncached, the tile test is measuring two equally valid samplings of
 sub-texel geometry. For scenes like this, the gate should compare against a high-resolution reference.
+
+## Meadow on the 4090: what is left in the cascades (8 Dec 2026)
+
+Nsight on the integration build 40c39c52 (bamboo meadow, wind 7 m/s, 1440p at 0.75; PR 448, the plants' motion
+bounds and shadow blade LODs all in and on): the four cascades take 9.1 ms (3.28, 3.46, 1.85, 0.52) over 5,787
+draws, 37-44% SM, warps absent 81-85%. The GPU waits on submission and vertex work, not on pixels. The cache
+works: each cascade shows its layer copy, about 0.018 ms. There is little left to cache, because almost every
+caster here sways (bamboo, grass, plants) and sways too far to count as still (see above).
+What the newest sources do about non-cacheable casters:
+- Fewer passes per caster. UE5's non-Nanite VSM path draws instances once into all the pages and clipmap levels
+  that need them, and filters small objects out of coarse pages; Fortnite's VSM write-up names "needless vertex
+  processing" as the non-Nanite cost
+  (https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4). EEVEE Next
+  first drew one instance per tile with viewport and layer indices, then went to one view per LOD to cut
+  instances (https://projects.blender.org/blender/blender/pulls/110979). Here that means one GPU-culled indirect
+  draw per batch for all four cascades: each cascade's cull appends to one buffer, and the vertex shader routes
+  each instance to its cascade's viewport (Vulkan multiViewport, already enabled, plus shaderOutputViewportIndex).
+  Draws fall by up to 4x and the shadow pass becomes one render pass, not four.
+- Small-caster filtering per cascade, as in UE (the coarse-page small-object filter; CSM r.Shadow.RadiusThreshold):
+  a caster whose bounds cover under about a texel in a cascade is dropped there. This changes the picture
+  slightly, so it is judged with perf_gate --ref against the 16384 px reference.
+- Cheaper sway in the shadow pass. Fortnite made World Position Offset "as cheap as possible", mostly precomputed.
+  The plants' instance state (PR 441 step 1) already computes wind once per plant per frame; what remains is the
+  vertex shader's own cost, which belongs to the plants owner.
