@@ -184,6 +184,19 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 		r_actions[i] = RT_SCHEDULER_HOLD;
 		_ensure_slot(item.slot);
 
+		if (item.every_frame) {
+			// Cluster BLASes are rebuilt every frame whatever is chosen: only the capture and merge feeding them
+			// are scheduled here, each frame, outside the budgets.
+			const bool history = _has_history(item);
+			if (history && !item.needs_build && frame == slot_last_update[item.slot]) {
+				continue; // Already updated this frame by another viewport (shared entry).
+			}
+			r_actions[i] = (item.needs_build || !history) ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_REFIT;
+			_record(item, uint16_t(MAX(budgets.rebuild_interval_frames, 1u)), r_actions[i] == RT_SCHEDULER_REBUILD);
+			stats.every_frame++;
+			continue;
+		}
+
 		Candidate candidate;
 		candidate.index = i;
 		candidate.order = item.slot - cursor;
