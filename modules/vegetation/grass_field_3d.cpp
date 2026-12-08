@@ -5791,7 +5791,6 @@ void GrassField3D::_flood_finish(const LocalVector<Color> &p_cells, Ref<ImageTex
 			img->set_pixel(x, y, cells[y * FLOOD_N + x]);
 		}
 	}
-	_motion_bump_tiles();
 	if (r_texture.is_valid() && r_texture->get_width() == FLOOD_N) {
 		r_texture->update(img);
 	} else {
