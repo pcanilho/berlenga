@@ -74,3 +74,7 @@ RT_MEM_STATS prints reserved_mb (near, never rest) and, every fourth print, the 
 
 Next (not built): rest per merged chunk or per copy rather than per instance, so the far copies of a near cell can
 rest; the cell's chunks are copy-ordered, so this needs spatially sorted copies or a per-copy rest split.
+Deferred (8 Dec): at the 4090's default 6 GB the bamboo reserve (~3.3 GB estimated, x the measured ratio) fits, so
+this only buys capture quality for farther plants, not the memory bound. The capture draw covers every copy anyway; a
+split needs chunk bounds from copy transforms that GPU-written MultiMeshes don't keep on the CPU. Revisit if a PC
+log shows reserved x ratio near the budget (RT_MEM_STATS reserved_mb, ratio).
