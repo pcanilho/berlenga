@@ -5,6 +5,7 @@
 - Path-traced shadow rays are inline ray queries by default (rendering/pathtracing/inline_shadow_rays), decided exactly as the traced any-hit; rays that meet a procedural primitive are still traced. use_simple_shadows is now its alias.
 - Inline shadow rays that meet a custom shader with its own any-hit (grass, leaves, cut-outs) run that shader's any-hit code as a callable shader and stay inline (rendering/pathtracing/inline_shadow_callables).
 - Path-traced shadow rays stop at opaque surfaces during traversal, with no any-hit code: only surfaces that let no light through are marked opaque, and opacity micromaps now also act on shadow rays (rendering/pathtracing/opaque_shadow_traversal).
+- Path-traced light samples that would add nothing even unshadowed (a lamp behind the surface) trace no shadow ray (rendering/pathtracing/shadow_ray_skip_unlit).
 
 ### Fixed
 - The volumetric fog's ray-query shadows now tint premultiplied-alpha casters as the path tracer does.

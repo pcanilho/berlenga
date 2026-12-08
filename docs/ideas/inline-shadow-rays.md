@@ -246,6 +246,17 @@ Decision: not built. It would rewrite the integrator (material evaluation, ReSTI
 material LOD all sit in the hit shading) for a gain the newest reference does not take. Revisit if the 4090 A/B shows
 the closest-hit occupancy-bound by the inline loop (Nsight: live registers around the query).
 
+## No shadow ray for a light sample with nothing to shadow (8 Dec)
+
+pbrt-v4 (`PathIntegrator::SampleLd`, src/pbrt/cpu/integrators.cpp) evaluates the BSDF for the light sample first
+and calls `Unoccluded()` only when `f` is non-zero; RTXPT's `ProcessLightSample` (PathTracerNEE.hlsli) skips
+invalid samples. The fork traced the shadow ray first and evaluated the BRDF after, so a lamp behind the surface or
+outside the material's lobe still cost a ray. Now (setting `rendering/pathtracing/shadow_ray_skip_unlit`, restart,
+on) `lights_evaluate_positional` and `lights_evaluate_directional` build the unshadowed contribution first and
+return 0 without a ray when it is exactly 0; the visibility memory records it as blocked, as it did for a zero
+contribution, so light selection is unchanged. Bench `--lamps=N` adds N lamps among the casters, half at 5 cm. Lavapipe
+on vs off: casters 68.6 dB, forest with 32 lamps 39.9 dB against 40.4 dB for two runs of the same mode, equal means.
+
 ## Next steps (not built)
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with

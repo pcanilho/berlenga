@@ -12,6 +12,7 @@ extends Node3D
 #     --scene=forest --custom       the cards cut and back-lit by a ShaderMaterial (custom hit group), as plants are
 #     --scene=forest --albedo-opacity  the cards are BaseMaterial3D code with render_mode rt_opacity_albedo (inline:
 #                                   hit group 0's alpha test against its threshold, no callable)
+#     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
 #     --frames=N                    frames rendered before the still and timing (8)
 #     --time=N                      then time N frames and print SHADOW_RAYS_BENCH (0: none)
@@ -92,6 +93,18 @@ func _ready() -> void:
 	omni.light_color = Color(1.0, 0.8, 0.6)
 	omni.shadow_enabled = true
 	add_child(omni)
+	# --lamps=N: N more small lamps among the casters, half of them low (5 cm) so most surfaces face away from
+	# some lamp; light samples with nothing to shadow then trace no ray (rendering/pathtracing/shadow_ray_skip_unlit).
+	var lamp_rng := RandomNumberGenerator.new()
+	lamp_rng.seed = 11
+	for i in int(args.get("lamps", "0")):
+		var lamp := OmniLight3D.new()
+		lamp.position = Vector3(lamp_rng.randf_range(-7, 7), 0.05 if i % 2 == 0 else lamp_rng.randf_range(0.5, 4.0), lamp_rng.randf_range(-4, 4))
+		lamp.omni_range = 6.0
+		lamp.light_energy = 1.5
+		lamp.light_color = Color.from_hsv(lamp_rng.randf(), 0.5, 1.0)
+		lamp.shadow_enabled = true
+		add_child(lamp)
 
 	var floor_mat := StandardMaterial3D.new()
 	floor_mat.albedo_color = Color(0.85, 0.85, 0.85)

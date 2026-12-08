@@ -1653,6 +1653,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (opaque_shadow_traversal()) {
 		inject_define(sources, "#define RT_OPAQUE_SHADOW_TRAVERSAL\n");
 	}
+	// rendering/pathtracing/shadow_ray_skip_unlit, read once like the setting above.
+	static const bool shadow_skip_unlit = bool(GLOBAL_GET("rendering/pathtracing/shadow_ray_skip_unlit"));
+	if (shadow_skip_unlit) {
+		inject_define(sources, "#define RT_SHADOW_SKIP_UNLIT\n");
+	}
 
 	// The shadow callable, for inline shadow rays' custom hit group candidates (raytracing_shadow_inline_inc.glsl):
 	// only variants that trace them inline have it; the others drop the stage.
