@@ -73,6 +73,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_force_transparent = false;
 	hair_strands = false;
 	uses_discard = false;
+	rt_opacity_albedo = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -95,6 +96,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_world_coordinates = false;
 	uses_particle_trails = false;
 	uses_z_clip_scale = false;
+	writes_depth = false;
 	billboard = RenderingBillboard::Settings();
 	rt_capture = RTVertexCapture::ShaderTraits();
 
@@ -164,6 +166,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_values["rt_vertex_static"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_STATIC);
 	actions.render_mode_values["rt_vertex_frozen"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_FROZEN);
 	actions.render_mode_flags["rt_vertex_far_rest"] = &rt_capture.far_rest;
+	actions.render_mode_flags["rt_opacity_albedo"] = &rt_opacity_albedo;
 	actions.render_mode_values["rt_blas_auto"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_AUTO);
 	actions.render_mode_values["rt_blas_refit"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REFIT);
 	actions.render_mode_values["rt_blas_rebuild"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REBUILD);
@@ -185,6 +188,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["DEPTH"] = &writes_depth;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
 	actions.usage_flag_pointers["NORMAL"] = &uses_normal;
 	actions.usage_flag_pointers["NORMAL_MAP"] = &uses_normal_map;
@@ -206,6 +210,9 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	// A displacement moves the traced point as VERTEX does: the path tracer captures it.
+	bool writes_displacement = false;
+	actions.write_flag_pointers["DISPLACEMENT"] = &writes_displacement;
 	actions.write_flag_pointers["POSITION"] = &uses_position;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
 	actions.write_flag_pointers["BINORMAL"] = &writes_tangent;
@@ -262,8 +269,12 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	billboard.mode = RenderingBillboard::Mode(billboard_modei);
 	rt_capture.override_mode = RTVertexCapture::ShaderOverride(rt_vertexi);
 	rt_blas_update = RSE::RTBlasUpdate(rt_blasi);
+	// A displacing shader moves vertices: depth and shadow passes must run it too.
+	uses_vertex = uses_vertex || writes_displacement;
 	rt_capture.writes_vertex = uses_vertex;
+	rt_capture.displaces = writes_displacement;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
+	mesh_cull_safe = !uses_vertex && !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
 	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
@@ -290,6 +301,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	stencil_flags = stencil_readi | stencil_writei | stencil_write_depth_faili;
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
+	mesh_hiz_safe = mesh_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
 
 #if 0
 	print_line("**compiling shader:");
@@ -626,6 +638,24 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 	}
 }
 
+uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
+	switch (p_pipeline_version) {
+		case PIPELINE_VERSION_DEPTH_PASS:
+			return SHADER_VERSION_MESH_DEPTH_PASS;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
+			return SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI:
+			return SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI;
+		case PIPELINE_VERSION_COLOR_PASS:
+			if (p_color_pass_flags & ~MESH_COLOR_PASS_FLAGS) {
+				return 0;
+			}
+			return SHADER_VERSION_MESH_COLOR_PASS + ((p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR) ? 1 : 0) + ((p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) ? 2 : 0);
+		default:
+			return 0;
+	}
+}
+
 void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pipeline_key) {
 #if PRINT_PIPELINE_COMPILATION_KEYS
 	print_line(
@@ -861,7 +891,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
 	specialization_constants.push_back(sc);
 
-	RID shader_rid = get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
+	RID shader_rid = p_pipeline_key.mesh_shading ? _get_shader_variant(get_mesh_shader_version(p_pipeline_key.version, p_pipeline_key.color_pass_flags)) : get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
 	ERR_FAIL_COND(shader_rid.is_null());
 
 	// PIPELINE_MEM_LOG=1 in the environment: one line per pipeline compiled, with its time, the process's resident
@@ -1134,6 +1164,21 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		// SHADER_VERSION_RT_CAPTURE. Always reads normals and tangents so every mesh format captures a full TBN.
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_RT_CAPTURE, "\n#define MODE_RENDER_DEPTH\n#define MODE_RT_CAPTURE\n#define NORMAL_USED\n#define TANGENT_USED\n", false));
+		// SHADER_VERSION_MESH_DEPTH_PASS to SHADER_VERSION_MESH_MAX.
+		const String mesh_define = "\n#define USE_MESH_SHADING\n";
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n", false));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", false));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_RENDER_VOXEL_GI\n", false));
+		for (int i = 0; i < 4; i++) {
+			String version = mesh_define;
+			if (i & 1) {
+				version += color_pass_flags[1]; // SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR
+			}
+			if (i & 2) {
+				version += color_pass_flags[4]; // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
+			}
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
+		}
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
@@ -1189,6 +1234,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "point_size";
+		actions.renames["DISPLACEMENT"] = "displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "displacement_spacing";
 		actions.renames["INSTANCE_ID"] = "INSTANCE_INDEX";
 		actions.renames["VERTEX_ID"] = "VERTEX_INDEX";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
@@ -1357,6 +1404,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
 
 		actions.usage_defines["POINT_SIZE"] = "#define POINT_SIZE_USED\n";
+		actions.usage_defines["DISPLACEMENT_SPACING"] = "#define DISPLACEMENT_SPACING_USED\n";
+		actions.usage_defines["DISPLACEMENT"] = "#define DISPLACEMENT_USED\n#ifndef NORMAL_USED\n#define NORMAL_USED\n#endif\n"; // It moves the point along NORMAL.
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";

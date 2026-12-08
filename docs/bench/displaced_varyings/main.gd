@@ -100,8 +100,10 @@ func _ready() -> void:
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = tile
 	mm.instance_count = 4
+	# Offsets off the checker's half-metre grid: a hit that gives vertex() the tile in the node's space instead of
+	# its own shifts every tile's checker.
 	for i in 4:
-		mm.set_instance_transform(i, Transform3D(Basis(), Vector3(1.0 + 2.0 * (i % 2), 0, -1.0 + 2.0 * (i / 2))))
+		mm.set_instance_transform(i, Transform3D(Basis(), Vector3(1.3 + 2.1 * (i % 2), 0.2, -1.1 + 2.2 * (i / 2))))
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	add_child(mmi)

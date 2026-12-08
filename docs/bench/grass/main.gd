@@ -55,6 +55,8 @@ extends Node3D
 #                    and an 8 m headland, one at stem elongation drilled across, one harvested stubble
 #                    with the combine's straw swaths; meadow round them, kept out of the fields
 #   --fields=stubble the same, from 1.7 m at the stubble's edge, over its swaths
+#   --clusters=0|1   animated plants traced from cluster BLASes rebuilt every frame (RTX Mega Geometry; default 1,
+#                    where the GPU has them) or from refitted BLASes under the update budget (0)
 #   --frames=N       frames before the capture (default 20; path traced, more until no surface waits for its first capture)
 #   --grass-density=N  blades per m2 of the tall grass near the camera (default: the field's, 120)
 #   --sun-yaw=D      sun heading in degrees (default 150, against the light; -30 lights the view from behind)
@@ -594,6 +596,7 @@ func _ready() -> void:
 			flood = Vector2(float(fp[0]), float(fp[1]) if fp.size() > 1 else 10.0)
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--pt-debug="): pt_debug = int(a.substr(11))
+		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 		elif a == "--realtime": realtime = 0.5
 		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
 		elif a.begins_with("--time-frames="): time_frames = int(a.substr(14))
@@ -4469,7 +4472,10 @@ func _process(dt: float) -> void:
 		for d in [1.0, 3.0, 6.0, 10.0, 15.0, 20.0, 25.0]:
 			sh.append("%d m %.2f" % [d, cover.get_shade_at(cam.global_position + fwd * d)])
 		print("GRASS_DEER_SHADE ", ", ".join(sh))
-	print("GRASS_MEM static_mb=%.1f video_mb=%.1f" % [Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+	# Split of video memory: acceleration structures (BLASes, TLASes, cluster structures) against buffers and textures.
+	var grd := RenderingServer.get_rendering_device()
+	var as_mb := grd.get_memory_usage(RenderingDevice.MEMORY_ACCELERATION_STRUCTURES) / 1048576.0 if grd else 0.0
+	print("GRASS_MEM static_mb=%.1f video_mb=%.1f as_mb=%.1f buffers_mb=%.1f textures_mb=%.1f" % [Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, as_mb, Performance.get_monitor(Performance.RENDER_BUFFER_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0])
 	if not raster:
 		# The board's own memory readout as the path tracer holds it (issue 430: is video memory overflowing into
 		# system memory?). nvidia-smi only where there is one.
