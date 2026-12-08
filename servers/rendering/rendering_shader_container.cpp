@@ -271,6 +271,8 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 			case RDC::SHADER_STAGE_FRAGMENT:
 			case RDC::SHADER_STAGE_TESSELATION_CONTROL:
 			case RDC::SHADER_STAGE_TESSELATION_EVALUATION:
+			case RDC::SHADER_STAGE_TASK:
+			case RDC::SHADER_STAGE_MESH:
 				pipeline_type = RDC::PIPELINE_TYPE_RASTERIZATION;
 				break;
 			case RDC::SHADER_STAGE_COMPUTE:
@@ -324,6 +326,11 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 					RDC::SHADER_STAGE_CLOSEST_HIT_BIT |
 					RDC::SHADER_STAGE_MISS_BIT |
 					RDC::SHADER_STAGE_INTERSECTION_BIT;
+		} else if (stage == RDC::SHADER_STAGE_VERTEX || stage == RDC::SHADER_STAGE_FRAGMENT || stage == RDC::SHADER_STAGE_TASK || stage == RDC::SHADER_STAGE_MESH) {
+			// Raster uniforms are visible to the vertex and fragment stages whichever uses them, so that the vertex and
+			// mesh shading variants of a shader share uniform set formats; the Vulkan driver makes vertex visibility
+			// cover the task and mesh stages where mesh shading is enabled.
+			uniform_stage_flags = RDC::SHADER_STAGE_VERTEX_BIT | RDC::SHADER_STAGE_FRAGMENT_BIT;
 		} else {
 			uniform_stage_flags = stage_flag;
 		}
@@ -530,7 +537,12 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						}
 					}
 
-					uniform.stages.set_flag(uniform_stage_flags);
+					if (pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION) {
+						// Exactly vertex + fragment, also when the task or mesh stage declares it first.
+						uniform.stages = uniform_stage_flags;
+					} else {
+						uniform.stages.set_flag(uniform_stage_flags);
+					}
 
 					if (set >= (uint32_t)reflection.uniform_sets.size()) {
 						reflection.uniform_sets.resize(set + 1);
