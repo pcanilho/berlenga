@@ -1134,8 +1134,8 @@ void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_rend
 }
 
 bool RenderRaytracing::orca_wanted(const RTViewportState *p_state, uint32_t p_rt_flags) {
-	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED |
-			SceneShaderRaytracing::RT_FLAG_FOG_ENABLED;
+	// Environment fog is fine: the map holds fog-free light and a lookup fogs it (raytracing_radiance_cache_inc.glsl).
+	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED;
 	return p_state && p_state->radiance_cache_buffer.is_valid() && (p_rt_flags & excluded) == 0 &&
 			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_per_frame");
 }

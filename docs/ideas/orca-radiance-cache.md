@@ -57,11 +57,22 @@ direction-aware answer (view-dependent surfaces), at the price of multi-bounce l
 4. Read (phase 2, closest hit, before the material): a first bounce hit after a diffuse-lobe scatter looks up its
    voxels from small to large (dithered), and the path ends with the mean. A miss, or a glossy-lobe path, traces on in
    full (ORCA's "trace the failing paths"; our stand-in for its specular sparse heuristic).
-5. Off under environment fog, as our other cache (the suffix holds the segment's fog); follow-up: record after the
-   segment's fog in the hit shader.
+5. Environment fog (review, 8 Dec): the storm meadow has distance fog, so ORCA must run under it. The record already
+   strips the bounce segment's fog (raygen, l = (L - fog) / a, as the history cache since PR 439 and ReSTIR's
+   reconnection after 8e0ebcdc, which carries f(x2) alone), so the map holds fog-free surface light, and the lookup's
+   early end lays the reading ray's own segment fog over it (apply_segment_fog(), the history cache's path). A
+   fog-disabled surface neither inserts nor reads. Records too fogged to divide (transmittance under
+   RT_RC_FOG_MIN_TRANSMITTANCE) are dropped.
 
 Tests: setting off byte-identical; room shot against the 8-bounce reference (as the every-bounce check); a lighting
-change (light toggled) to show the lag our history cache has and ORCA does not; 4090 grass bench nofog A/B and still.
+change (light toggled) to show the lag our history cache has and ORCA does not; 4090 grass bench A/B with its fog, and the light-change shot.
+
+## Rebase onto ReSTIR (PR 439) and the cache resolve pass (PR 455)
+
+orca_phase is word 5 of PR 439's 8-uint band (a pad word; word 4 is its pass). Records hold PR 439's fp16
+throughputs and rt_rc_key, but ORCA keys on position and direction, so record 0 also keeps its point and ray
+direction, and only record 0 is inserted. PR 455's resolve dispatch runs before the trace and returns at once while
+ORCA holds the buffer (RT_PARAM_RADIANCE_CACHE 0); the per-frame clear comes after it.
 
 ## Results (lavapipe, 960x540, room shot --gloss=0.25)
 

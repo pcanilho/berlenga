@@ -2625,7 +2625,7 @@ public:
 	static bool sky_after_trace_mask_wanted();
 	// ORCA, the radiance cache rebuilt every frame (rendering/pathtracing/radiance_cache_per_frame,
 	// docs/ideas/orca-radiance-cache.md): the trace runs as a sparse pass then a reconstruction pass, in the history
-	// cache's buffer, which is off meanwhile. Not with indirect light reuse, a depth composite or environment fog.
+	// cache's buffer, which is off meanwhile. Not with indirect light reuse or a depth composite.
 	static bool orca_wanted(const RTViewportState *p_state, uint32_t p_rt_flags);
 	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
 	static bool sky_band_beside_trace_wanted();

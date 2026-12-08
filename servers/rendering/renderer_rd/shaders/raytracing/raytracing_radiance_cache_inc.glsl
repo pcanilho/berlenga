@@ -237,7 +237,10 @@ void rt_rc_resolve(uint p_thread, uint p_threads) {
 // its path; 2 traces the other pixels, whose first bounce hit after a diffuse scatter reads the smallest voxel that
 // holds light and ends there, before its material. Nothing carries over between frames: the map is cleared before
 // phase 1 (render_forward_clustered_pt.cpp), so lighting and moving objects are right in the frame they change. It uses
-// the history cache's buffer in a layout of its own, and the history cache is off meanwhile.
+// the history cache's buffer in a layout of its own, and the history cache is off meanwhile (RT_PARAM_RADIANCE_CACHE 0,
+// so rt_rc_resolve()'s dispatch before the trace returns at once and never reads the map as cells). Under environment
+// fog the records hold the surface's light with the segment's fog taken out (raygen), and a lookup lays the reading
+// ray's own segment fog over it (rt_rc_end_before_material()).
 //
 // Entry, 8 uints: checksum, R, G, B sums (fixed point, RT_ORCA_SCALE >> 2 a size), count, three free.
 

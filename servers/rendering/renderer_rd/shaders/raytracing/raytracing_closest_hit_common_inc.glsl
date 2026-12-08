@@ -1754,10 +1754,13 @@ bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 
 // ORCA (rendering/pathtracing/radiance_cache_per_frame): in the reconstruction pass, the first bounce hit after a
 // diffuse-lobe scatter reads this frame's cache (rt_orca_lookup(), keyed on the ray's direction and dithered over
-// the cell) and ends there; a miss, or a path off a glossy lobe, traces on in full.
+// the cell) and ends there; a miss, or a path off a glossy lobe, traces on in full. Under environment fog the map holds
+// the surfaces' fog-free light (raygen strips the segment's fog from each record, as ReSTIR's reconnection carries
+// f(x2) alone), and the caller lays this ray's own segment fog over it; a fog-disabled surface, whose light would be
+// fogged twice, shades in full.
 bool rt_orca_end_before_material(HitData h, uint p_flags) {
-	if (rt_orca_phase() != 2u || get_total_bounces(p_flags) != 1u || !rt_ray_is_diffuse(p_flags) || (RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u ||
-			rt_caustics_covers(h.hit_pos)) {
+	if (rt_orca_phase() != 2u || get_total_bounces(p_flags) != 1u || !rt_ray_is_diffuse(p_flags) || rt_caustics_covers(h.hit_pos) ||
+			((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u)) {
 		return false;
 	}
 	uvec2 px = RT_LAUNCH_ID.xy;
@@ -1965,8 +1968,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// ORCA's sparse pass: the first bounce's rough surface puts the light its path brings back into this frame's
 		// cache (raygen, rt_orca_insert()). Surfaces too shiny for a direction bin are left out, so a lookup there
 		// falls to a coarser cell or misses and traces in full.
+		// Under fog the record keeps the surface's light without the segment's fog (raygen), as the history cache's.
 		rc_training = rc_training || (rt_orca_phase() == 1u && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS &&
-												(RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u);
+												((RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u));
 		// A surface too shiny to cache keeps its cell from being read before the material for a while
 		// (rt_rc_end_before_material(), which looked the cell up). Only a cell that has an entry can be marked: a shiny
 		// surface in a cell no path has made yet goes unmarked until its first shiny hit after the entry exists, but
