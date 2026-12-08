@@ -143,6 +143,15 @@ public:
 
 	sl::ViewportHandle dlssg_viewport;
 	int dlssg_delay = 0;
+	// Frames to generate per rendered frame (multiplier - 1); 0 = numFramesToGenerateMax. Set by
+	// rendering/streamline/frame_generation or Streamline.set_parameter(STREAMLINE_PARAM_DLSSG_MULTIPLIER).
+	uint32_t dlssg_frames_requested = 1;
+	// Frames to generate that the active DLSS-G context was given (0 while off).
+	uint32_t dlssg_frames_active = 0;
+	// Tag HUD-less colour and UI colour + alpha (rendering/streamline/frame_generation_ui).
+	bool dlssg_ui = true;
+	// Whether the last frame tagged them.
+	bool dlssg_ui_tagged = false;
 	bool dlssg_active() const { return (uint32_t)dlssg_viewport != UINT_MAX; }
 	// Last reported DLSSGStatus bitmask, used to only log status changes.
 	uint32_t dlssg_last_status = 0;

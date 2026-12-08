@@ -4099,6 +4099,14 @@
 		<member name="rendering/streamline/dlss_ray_reconstruction_preset" type="String" setter="" getter="" default="&quot;?&quot;">
 			The default NVIDIA DLSS Ray Reconstruction preset to use.
 		</member>
+		<member name="rendering/streamline/frame_generation" type="int" setter="" getter="" default="0">
+			NVIDIA DLSS Frame Generation for the window's own viewport: [code]0[/code] Off (default), [code]1[/code] 2x, [code]2[/code] 3x, [code]3[/code] 4x (frames shown per rendered frame), [code]4[/code] Max (the most the GPU allows). Any value but Off turns [member Viewport.frame_generation] on for the root viewport; the multiplier can be changed while running with [method Streamline.set_parameter] and [constant Streamline.STREAMLINE_PARAM_DLSSG_MULTIPLIER]. A multiplier above the GPU's limit runs at the limit (RTX 40 series: 2x; 3x and 4x need RTX 50 series).
+			[b]Note:[/b] Frame generation runs only with [member rendering/scaling_3d/mode] set to NVIDIA DLSS (DLAA at scale [code]1.0[/code] counts), on Windows with NVIDIA's DLSS-G, Streamline and Reflex libraries next to the executable, and never in the editor. It turns Reflex on by itself. Turn [member Viewport.frame_generation] off in pause and full-screen menu screens.
+		</member>
+		<member name="rendering/streamline/frame_generation_ui" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], while frame generation runs the window's viewport hands DLSS Frame Generation its frame without the 2D canvas (HUD-less colour) and the canvas' own colour and alpha, so the UI is not warped in generated frames. Costs one copy and two full-screen passes, and two 8-bit textures the size of the window. The presented image is unchanged. Skipped with HDR 2D, 2D MSAA, a transparent window, or a viewport not shown 1:1 in its window.
+			[b]Note:[/b] Between the 3D frame and the end of the canvas, the window's render target holds the UI's coverage in its alpha channel: a canvas shader that reads the alpha of the screen texture sees [code]0[/code] where there is no UI. Turn this setting off for such a UI.
+		</member>
 		<member name="rendering/streamline/reflex_frame_limit_us" type="int" setter="" getter="" default="0">
 			If not [code]0[/code], enables NVIDIA Reflex Frame Rate Limiter, which intelligently reduces framerate whilst keeping latency as low as possible. The expected value is in micro-seconds. Example: 60 FPS = 16667 us (1,000,000 us / 60 FPS)
 		</member>
