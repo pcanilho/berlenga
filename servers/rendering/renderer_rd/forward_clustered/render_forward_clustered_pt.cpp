@@ -488,7 +488,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			sky_brightness_multiplier *= bg_energy_multiplier;
 
 			// With the screen sky after the trace, its lower resolution passes go on a queue of their own beside it.
-			const bool sky_screen_lane = pt_sky_after_trace && RD::get_singleton()->has_async_compute_for_images(RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN);
+			const bool sky_screen_lane = pt_sky_after_trace && RendererRD::SkyRD::screen_scope_available();
 			sky.set_res_buffers_async_scope(sky_screen_lane ? RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN : RD::ASYNC_COMPUTE_SCOPE_SKY);
 
 			RID sky_rid = environment_get_sky(p_render_data->environment);

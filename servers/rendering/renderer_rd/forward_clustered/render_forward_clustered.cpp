@@ -2652,8 +2652,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 
 			if (draw_sky || draw_sky_fog_only) {
-				// update sky half/quarter res buffers (if required)
+				// update sky half/quarter res buffers (if required). In a group of their own where the device has a queue
+				// for it: their only reader is the sky draw after the opaque pass, while the octmap band, in the sky's
+				// group, is read by the opaque pass, so together they all waited for its start (pt-sky-after-trace.md).
+				const bool sky_screen_lane = RendererRD::SkyRD::screen_scope_available();
+				sky.set_res_buffers_async_scope(sky_screen_lane ? RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN : RD::ASYNC_COMPUTE_SCOPE_SKY);
 				sky.update_res_buffers(rb, p_render_data->environment, time, sky_luminance_multiplier, sky_brightness_multiplier);
+				sky.set_res_buffers_async_scope(RD::ASYNC_COMPUTE_SCOPE_SKY);
 			}
 
 			RD::get_singleton()->draw_command_end_label();

@@ -1855,6 +1855,12 @@ SkyRD::SkyResMode SkyRD::_res_mode(const SkyShaderData *p_shader_data) const {
 	return RD::get_singleton()->has_async_compute_for_images(res_async_scope) ? SKY_RES_COMPUTE_ASYNC : SKY_RES_RASTER;
 }
 
+bool SkyRD::screen_scope_available() {
+	static const String env = OS::get_singleton()->get_environment("RD_SKY_SCREEN_ASYNC");
+	const bool enabled = env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/rendering_device/async_compute_sky_screen") : env.to_int() != 0;
+	return enabled && RD::get_singleton()->has_async_compute_for_images(RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN);
+}
+
 SkyRD::SkyResMode SkyRD::_octmap_band_mode(const SkyShaderData *p_shader_data) const {
 	if (!sky_compute.supported || texture_format != RD::DATA_FORMAT_R16G16B16A16_SFLOAT || p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES].is_null()) {
 		return SKY_RES_RASTER;

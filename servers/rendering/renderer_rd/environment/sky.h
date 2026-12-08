@@ -443,6 +443,9 @@ public:
 	// The async scope the lower resolution passes record in: the sky's, or the screen sky's when the path tracer draws
 	// it after its trace (pt-sky-after-trace.md). Set before update_res_buffers().
 	void set_res_buffers_async_scope(RD::AsyncComputeScope p_scope) { res_async_scope = p_scope; }
+	// The screen sky's scope is on and the device has a queue for it: rendering/rendering_device/async_compute_sky_screen,
+	// RD_SKY_SCREEN_ASYNC=0/1 overrides it.
+	static bool screen_scope_available();
 	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 
 	void invalidate_sky(Sky *p_sky);

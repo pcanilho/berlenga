@@ -45,6 +45,15 @@ the octmap band passes (read by the trace) shared the sky's async group, so its 
 Also fixed: the light cache's sky probe (`plight_update`, no bounce yet) read the camera's screen sky at its launch
 pixel for a random direction; misses now take the screen sky only on the path's own segments (cone width set).
 
+## Raster too
+
+The raster frame had the same tie: the octmap band (read by the opaque pass) and the screen passes shared the sky's
+group, so the screen passes, read only by the sky draw after the opaque pass, joined before the opaque pass (lavapipe
+RD_GRAPH_STATS=2: "join level: Render Opaque Pass"). With the screen scope they run beside the depth pre-pass and the
+opaque pass and join at "Draw Sky". Switch `rendering/rendering_device/async_compute_sky_screen` (on, run time; env
+`RD_SKY_SCREEN_ASYNC`), which the path tracer's sky after the trace uses as well. Raster frames byte-identical on/off,
+no sync hazards.
+
 ## Lavapipe results (8 Dec)
 
 Async sky bench `--pt --ab` (still sky, a half see-through pane, shots off/on/off in one launch, 480x270):
