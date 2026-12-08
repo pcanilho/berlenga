@@ -106,6 +106,24 @@ Expected: the wind's cost leaves the per-vertex passes entirely (for a 600k-tria
 (2 + 1 + cascades) evaluations become one per plant). Checks: raster and PT frames before and after at 100%
 (cloud), and the bamboo raster realtime run with the GPU profile on the PC.
 
+**Built, 1b (8 Dec): trees' leaf wind and the far impostors once per plant.** After step 1 (plants) and 3d/3f
+(grass), two wind users still sampled the weather per vertex in every pass:
+- **Tree leaf flutter** (`TreeGenerator._flutter_material`): the full `weather_wind()` (gust waves, three curl-noise
+  eddies, four vortices, terrain and shelter maps) at every leaf vertex, in the prepass, colour, motion and every
+  shadow cascade, only to scale the flutter by the speed. Its `instance_state()` now samples the speed over the
+  tree's root at four heights a factor 3.3 apart (1, 3.3, 10.9, 35.9 m) into STATE_0; `vertex()` reads it back by the
+  leaf's height above the root, linear in log height (the wind profile is logarithmic in height). This is the form of
+  Unreal 5.7's Dynamic Wind for Nanite foliage (Epic docs, 2025-2026): the wind is sampled per simulated bone, not per
+  vertex. Each leaf keeps its own phase and rate. What is lost is the wind's variation across one crown at one height
+  (gust waves are about 10 m long at 6 m/s): flutter amplitude only, millimetres. Beech stand on lavapipe, 8 m/s
+  weather wind, raster: 65.1 dB vs the per-vertex wind (149 px differ).
+- **Far impostors** (`plant_impostor.cpp`): the plant's mean lean wind and far scale were sampled at the root by each
+  of the quad's vertices. Its `instance_state()` writes them exactly as PlantGenerator's (STATE_0 = wind in the
+  plant's frame, far scale).
+Both fall back to the inline formulas where no state is written (single rigged trees, path tracer hit shaders).
+Previous halves come from step 1, so their two-call motion vectors stay as before. Bench: `trees --stands --plot=N
+--weather-wind=U [--no-instance-state]`, `vegetation --far-trees --weather-wind=U [--no-instance-state]`.
+
 ### Step 2: GPU culling into indirect draws (raster)
 
 **2a, built (6 Dec): per-instance view culling.** While a camera or shadow pass's render list is filled, each
