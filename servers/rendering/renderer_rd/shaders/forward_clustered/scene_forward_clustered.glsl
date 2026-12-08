@@ -203,7 +203,7 @@ layout(location = 9) out float dp_clip;
 layout(location = 10) out flat uint instance_index_interp;
 
 #ifdef MODE_VISIBILITY_IDS
-// The MultiMesh record, for the triangle IDs (MODE_VISIBILITY_IDS). Location 12 is vertex lighting's, never in depth.
+// The GPU-culled record's key, for the triangle IDs (MODE_VISIBILITY_IDS). Location 12 is vertex lighting's, never in depth.
 layout(location = 12) out flat uint visibility_record_interp;
 #endif
 
@@ -944,6 +944,9 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 #endif
 
 void main() {
+#ifdef MODE_VISIBILITY_IDS
+	uint visibility_key = 0u;
+#endif
 	{
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
 		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
@@ -951,6 +954,11 @@ void main() {
 		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
 		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
 		vertex_record_fade = cull_entry >> 24u;
+#ifdef MODE_VISIBILITY_IDS
+		// A GPU-culled record's key: its slot in the job's list region (draw's list start + record), unique per job
+		// and band. The visible-record filter (multimesh_cull.glsl, step 5j) marks what reached a pixel.
+		visibility_key = (sc_multimesh() && cull_list != 0u) ? (0x80000000u | (cull_list - 1u + uint(vertex_instance_index))) : 0u;
+#endif
 	}
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
@@ -960,7 +968,7 @@ void main() {
 	// The record's fade goes to the fragment in the top byte (instance data indices stay far below 2^24).
 	instance_index_interp = instance_index | (vertex_record_fade << 24u);
 #ifdef MODE_VISIBILITY_IDS
-	visibility_record_interp = sc_multimesh() ? uint(INSTANCE_INDEX) : 0u;
+	visibility_record_interp = visibility_key;
 #endif
 
 	// This frame's vertex first: the one-call path compares it with last frame's.
@@ -1500,8 +1508,9 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 #elif defined(MODE_VISIBILITY_IDS)
 // Triangle IDs (a shader version of their own, docs/ideas/visibility-buffer.md: only the framebuffer with the IDs'
 // attachment may take a pipeline whose fragment stage writes location 1): x = 1 + instance data index (24 bits) with the
-// MultiMesh record's low byte on top, y = the primitive within the draw. Phase 1 counts distinct IDs per 2x2 quad
-// (visibility_stats.glsl); the rare record or cluster-draw collision only merges two triangles in a quad.
+// primitive's low byte on top, y = a GPU-culled record's key with bit 31 set (the visible-record filter, step 5j), else
+// the primitive. Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
+// triangles in a quad.
 layout(location = 1) out uvec2 visibility_id_output;
 #endif
 
@@ -3863,7 +3872,9 @@ void fragment_shader(in SceneData scene_data) {
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
 
 #ifdef MODE_VISIBILITY_IDS
-	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_record_interp & 0xFFu) << 24u), uint(gl_PrimitiveID));
+	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
+	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((uint(gl_PrimitiveID) & 0xFFu) << 24u), visibility_record_interp != 0u ? visibility_record_interp : (uint(gl_PrimitiveID) & 0x7FFFFFFFu));
 #endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances

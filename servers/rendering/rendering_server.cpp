@@ -3917,6 +3917,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
+	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_lod", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_visibility_range", true);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);

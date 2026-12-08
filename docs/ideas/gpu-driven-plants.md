@@ -585,6 +585,40 @@ pixel, so a sub-pixel move of its edge flips whole pixels, a different noise rat
 per-cascade thinning). At a quarter pixel the frames are identical because no blade within the grass range qualifies
 (4 segment blades, a few cm of error). Patch kept in fork/patches/grass-camera-lods-5i-rejected.patch.
 
+### Step 5j: the visible-record filter (built, 8 Dec)
+
+The motion pass is vertex-bound on far grass (above), so the cut must drop whole records before the vertex stage,
+not pixels after it. What current engines do there:
+
+- Shade only what a visibility prepass kept. Horizon Forbidden West draws its foliage into a visibility buffer
+  pre-pass and shades from it in compute (Guerrilla, "Adventures with Deferred Texturing in Horizon Forbidden West",
+  GDC 2022); Nanite shades from its visibility buffer the same way (Karis et al. 2021). The depth-prepass form of the
+  same rule is what the cinevva survey of foliage overdraw (May 2026) finds in Unreal, Frostbite and Decima.
+- Cull per instance and cluster in compute before one indirect draw (Haar and Aaltonen 2015; Wihlidal 2016): already
+  steps 2, 2b and 5a here. Their test is a box against a depth pyramid, which keeps any blade whose box reaches past
+  the farthest depth of its footprint: in a sward almost every far box does.
+- Raster sub-pixel triangles in compute (Nanite's software rasterizer). It changes how every blade is drawn and
+  shaded, so it is the visibility buffer's question (below), not a cut that keeps the frame exact.
+- Ghost of Yotei (Sucker Punch, PlayStation Blog, Oct 2025): compute jobs occlusion-cull, allocate and fill the draw
+  records, at instance level (the table above); nothing newer is published on its grass.
+
+Built: the camera's prepass, when it already writes normals and roughness, also writes triangle IDs (the
+`MODE_VISIBILITY_IDS` version). A GPU-culled record's ID carries its key: its job's list offset plus the record. A
+compute pass over the IDs then sets a bit per key that some pixel kept. After the prepass, the opaque jobs' re-cull and
+the motion jobs add a record to their lists only when its bit is set: the record of the opaque job each surface drew
+from in the prepass. A record whose every fragment lost the prepass's depth test would lose the colour or motion
+pass's test too, so the frame does not change. Ties at exactly equal depth are the only case where it could, and the
+lavapipe frames show none. A job is filtered only when every element drawing from it on both sides is in the prepass,
+draws its records whole (no cluster draws) and is opaque. Alpha and OIT draws, shadows, MSAA, VoxelGI, several views and
+reflection probes are left as they were. Setting `rendering/gpu_driven/visible_record_filter` (on, read every frame).
+The bench flag is `--no-visible-record-filter` (grass, plants, landscape, rocks). The grass bench takes
+`GRASS_DIAG=ssao,fsr2` for the check.
+
+Lavapipe, grass bench, 640x360, FSR 2 at half scale, SSAO, wind 7 m/s, `--fixed-fps 30`: the motion pass draws
+13,592 records and 53 k triangles instead of 258,608 and 1,423 k (-96%), and the frames are byte-identical. With no
+normal-roughness prepass (no SSAO, SSR, SSIL or SDFGI) the filter stays off: forcing that prepass for the IDs costs a
+target the colour pass may outweigh, which the PC line measures before any such switch.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
@@ -615,6 +649,9 @@ triangles is where it pays).
 - Wihlidal, "Optimizing the Graphics Pipeline with Compute", GDC 2016, gdcvault.com/play/1023109
 - Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021 Advances.
 - Sucker Punch, "Ghost of Yotei: tech deep dive", PlayStation Blog, 23 Oct 2025.
+- Guerrilla, "Adventures with Deferred Texturing in Horizon Forbidden West", GDC 2022,
+  guerrilla-games.com/read/adventures-with-deferred-texturing-in-horizon-forbidden-west
+- cinevva, "How modern engines beat foliage overdraw", May 2026, app.cinevva.com/blog/2026-05-11-foliage-overdraw
 - Brucks, "Octahedral Impostors", shaderbits.com, 2018.
 - Kapoulkine, "Billions of triangles in minutes", Sep 2025, zeux.io/2025/09/30/billions-of-triangles-in-minutes/
 - NVIDIA, vk_lod_clusters (RTX Mega Geometry sample), github.com/nvpro-samples/vk_lod_clusters

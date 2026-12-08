@@ -13,6 +13,7 @@ extends Node3D
 #   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
 #   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
+#   --no-visible-record-filter  rendering/gpu_driven/visible_record_filter off: colour and motion passes draw every culled record the prepass drew, seen or not (A/B)
 #   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
 #   --no-motion-previous-vertex  rendering/gpu_driven/motion_previous_vertex off: the motion pass runs vertex() twice (A/B)
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
@@ -55,7 +56,7 @@ extends Node3D
 #   --ambient=K      the sky light's energy times K
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
-#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa: lighting diagnostics (grass.md, "Light inside the sward")
+#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa|ssao|fsr2: lighting diagnostics (grass.md, "Light inside the sward")
 #   --flower-drifts=0  meadow flowers without their drifts (VegetationField3D.flower_drifts): the before frame
 #   --cpu-fill       build grass tiles on the CPU instead of the GPU fill (grass.md, stage 3a)
 #   --litter-wind=x,z  downwind lean of the leaf drift (VegetationField3D.litter_wind), e.g. 0.6,0
@@ -432,6 +433,7 @@ func _ready() -> void:
 		elif a == "--no-clusters": ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 		elif a == "--no-color-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
 		elif a == "--no-prepass-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
+		elif a == "--no-visible-record-filter": ProjectSettings.set_setting("rendering/gpu_driven/visible_record_filter", false)
 		elif a == "--no-shadow-receiver-mask": ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
 		elif a == "--no-motion-previous-vertex": ProjectSettings.set_setting("rendering/gpu_driven/motion_previous_vertex", false)
 		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
@@ -1106,6 +1108,13 @@ void fragment() {
 	if OS.get_environment("GRASS_DIAG").contains("ssaa"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		get_viewport().scaling_3d_scale = 2.0
+	# ssao: a normal-roughness prepass, as the game's raster tier has; fsr2: FSR 2 from half scale, so moving plants
+	# draw in the motion pass as with any upscaler (the visible-record filter's lavapipe check, gpu-driven-plants.md 5j).
+	if OS.get_environment("GRASS_DIAG").contains("ssao"):
+		env.ssao_enabled = true
+	if OS.get_environment("GRASS_DIAG").contains("fsr2"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+		get_viewport().scaling_3d_scale = 0.5
 	_raster_scaling = get_viewport().scaling_3d_mode
 	_raster_scale = get_viewport().scaling_3d_scale
 	_pt_scaling()
