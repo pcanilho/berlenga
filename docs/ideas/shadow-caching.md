@@ -218,3 +218,18 @@ What the newest sources do about non-cacheable casters:
   (per cascade z), and LOD (each cascade's own texel LOD, chosen in the cull).
 - Proof: byte-identical atlas against four passes with the cache off and on (rt_memory-style identity on the
   shadow_cache bench), then the meadow PC job (draws and ms per cascade).
+
+### Single-pass cascades: built (8 Dec)
+- Setting `rendering/lights_and_shadows/directional_shadow/single_pass_cascades` (on). A light's cached cascades
+  copy their layers in first, then draw what moves in one render pass over their atlas region.
+- The cascades' scene data sit in a ShadowViews storage buffer (set 1 binding 49, std140: four clip rectangles,
+  then one SceneData per cascade). Instance flags bits 0-1 carry the cascade; bit 16 says a culled MultiMesh
+  record takes it from CullListViews (binding 48, the plants' cull layout). Spec constant bit 16 of packed_1.
+- Depth bias, normal bias and pancaking come from each cascade's own scene data, LOD from each cascade's list, so
+  nothing per cascade is lost.
+- Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw; MultiMesh
+  and cluster draws keep their own until the multi-view cull jobs land. A/B env BERLENGA_SHADOW_VIEW_MERGE=0.
+- Cloud proof (shadow_cache bench, cached, sun turning 0.05 deg a frame, 170 frames): off, on, and on without
+  merging are byte-identical; shadow draw calls 57.9 -> 45.3 a frame (-22%). Render passes per light 4 -> 1.
+- Next: the multi-view MultiMesh cull jobs (one job, several cascades, records tagged per view), then the meadow
+  on the 4090.
