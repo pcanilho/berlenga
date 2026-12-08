@@ -171,6 +171,14 @@ public:
 	// camera medium probe and the caustic photons are skipped; they could find nothing.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_MEDIA = 64;
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_HINTS = 128; // rendering/pathtracing/ser_coherence_hints: material bits for reordering.
+	// rendering/pathtracing/bounce_hit_groups: rays past the camera's hit take each material's bounce hit group.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS = 256;
+	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
+	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
+	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;
+	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
+	// Specialization constant RT_BOUNCE_HIT_GROUP (raytracing_common_inc.glsl): true in the bounce hit groups.
+	static constexpr uint32_t RT_BOUNCE_HIT_GROUP_CONSTANT_ID = 1;
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
