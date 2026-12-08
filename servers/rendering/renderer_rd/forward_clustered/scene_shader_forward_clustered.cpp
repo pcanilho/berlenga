@@ -1185,7 +1185,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 		shader.initialize(shader_versions, p_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
 
-		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU) {
+		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !OS::get_singleton()->has_environment("PIPELINE_CPU_UBERSHADERS")) {
 			// On a CPU device draws never use an ubershader (RenderForwardClustered: each waits for its specialised
 			// pipeline), so its ubershader variants are not compiled: half of every group a material compiles. The
 			// advanced group (enabled with TAA's motion vectors) compiles 20 variants for each of a landscape's 200
@@ -1670,6 +1670,10 @@ bool SceneShaderForwardClustered::is_advanced_shader_group_enabled(bool p_multiv
 	} else {
 		return shader.is_group_enabled(SHADER_GROUP_ADVANCED);
 	}
+}
+
+bool SceneShaderForwardClustered::is_oit_shader_group_enabled() const {
+	return shader.is_group_enabled(SHADER_GROUP_OIT);
 }
 
 uint32_t SceneShaderForwardClustered::get_pipeline_compilations(RSE::PipelineSource p_source) {
