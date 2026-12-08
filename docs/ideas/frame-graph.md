@@ -197,6 +197,13 @@ frame to frame (TAA/DLSS inputs, accumulation), so they cannot share memory with
 few MB. Aliasing is therefore held until the same report from the bamboo scene on the 4090 shows a large transient
 set. The bigger memory lever is acceleration structure memory (dynamic BLAS compaction, Indiana Jones 2025).
 
+The report also splits the card's memory past the resources it lists. "video memory" gives the process usage the
+driver reports (VK_EXT_memory_budget), the allocator's blocks and allocations on device-local heaps, the free space
+inside those blocks, and what the process holds outside the allocator (driver pipelines and internal buffers,
+DLSS/NGX, the swapchain); a whole-card reading such as nvidia-smi adds other processes. Acceleration structures are
+grouped by name with their compactable and compacted counts. Why: the 4090 meadow path traced at 21.9-23.3 GB on
+the card while the engine's own counters summed to 14.1 GB (8 Dec), and nothing said where the other 8-9 GB were.
+
 ## Async-aware GPU profiling (RD_PROFILE_ASYNC)
 
 Per-pass profiling (`--gpu-profile`) used to serialize every async group: a timestamp waits for every earlier

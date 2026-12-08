@@ -9068,6 +9068,7 @@ void RenderingDevice::set_resource_name(RID p_id, const String &p_name) {
 	} else if (acceleration_structure_owner.owns(p_id)) {
 		AccelerationStructure *acceleration_structure = acceleration_structure_owner.get_or_null(p_id);
 		driver->set_object_name(RDD::OBJECT_TYPE_ACCELERATION_STRUCTURE, acceleration_structure->driver_id, p_name);
+		acceleration_structure->debug_name = p_name;
 	} else if (micromap_owner.owns(p_id)) {
 		Micromap *micromap = micromap_owner.get_or_null(p_id);
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, micromap->storage.driver_id, p_name);
@@ -9440,6 +9441,23 @@ void RenderingDevice::_log_memory_report() {
 	print_line(vformat("RD memory (frame %d): total %.1f MB, textures %.1f MB (render buffers %.1f MB in %d, other %.1f MB), buffers %.1f MB, acceleration structures %.1f MB.",
 			int64_t(frames_drawn), driver->get_total_memory_used() * mb, (render_buffer_bytes + other_bytes) * mb, render_buffer_bytes * mb, render_buffer_count,
 			other_bytes * mb, buffer_memory.get() * mb, get_memory_usage(MEMORY_ACCELERATION_STRUCTURES) * mb));
+	{
+		// Where the card's memory goes beyond the resources above: the allocator's blocks hold the allocations and the
+		// free space between them; the process usage the driver reports (VK_EXT_memory_budget) adds what the driver
+		// allocates outside the allocator (pipelines, descriptor heaps, internal buffers, DLSS/NGX, the swapchain). A tool
+		// such as nvidia-smi adds the other processes on the card.
+		uint64_t video_budget = 0;
+		uint64_t video_usage = 0;
+		driver->get_video_memory_info(video_budget, video_usage);
+		uint64_t allocation_bytes = 0;
+		uint64_t block_bytes = 0;
+		uint32_t allocation_count = 0;
+		uint32_t block_count = 0;
+		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
+		print_line(vformat("  video memory: process %.1f MB of budget %.1f MB; allocator blocks %.1f MB in %d, allocations %.1f MB in %d, free inside blocks %.1f MB; outside the allocator %.1f MB.",
+				video_usage * mb, video_budget * mb, block_bytes * mb, block_count, allocation_bytes * mb, allocation_count,
+				(int64_t(block_bytes) - int64_t(allocation_bytes)) * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb));
+	}
 	const uint32_t shown = MIN(entries.size(), 32u);
 	for (uint32_t i = 0; i < shown; i++) {
 		const Entry &e = entries[i];
@@ -9529,6 +9547,33 @@ void RenderingDevice::_log_memory_report() {
 	const uint32_t groups_shown = MIN(grouped.size(), 16u);
 	for (uint32_t i = 0; i < groups_shown; i++) {
 		print_line(vformat("  %8.1f MB  in %d buffers  %s", grouped[i].size * mb, grouped[i].width, grouped[i].name));
+	}
+
+	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.
+	HashMap<String, Entry> as_groups;
+	for (const RID &rid : acceleration_structure_owner.get_owned_list()) {
+		const AccelerationStructure *as = acceleration_structure_owner.get_or_null(rid);
+		if (as == nullptr || !as->driver_id) {
+			continue;
+		}
+		const String name = as->debug_name.is_empty() ? String(as->type == RDD::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL ? "(unnamed TLAS)" : "(unnamed BLAS)") : as->debug_name;
+		const int bracket = name.find(" [");
+		const String key = bracket >= 0 ? name.substr(0, bracket) : name;
+		Entry &group = as_groups[key];
+		group.name = key;
+		group.size += driver->acceleration_structure_get_size_bytes(as->driver_id);
+		group.width++; // The count.
+		group.height += as->compacted ? 1 : 0;
+		group.layers += as->compactable ? 1 : 0;
+	}
+	grouped.clear();
+	for (const KeyValue<String, Entry> &kv : as_groups) {
+		grouped.push_back(kv.value);
+	}
+	grouped.sort();
+	const uint32_t as_groups_shown = MIN(grouped.size(), 16u);
+	for (uint32_t i = 0; i < as_groups_shown; i++) {
+		print_line(vformat("  %8.1f MB  in %d acceleration structures (%d compactable, %d compacted)  %s", grouped[i].size * mb, grouped[i].width, grouped[i].layers, grouped[i].height, grouped[i].name));
 	}
 }
 

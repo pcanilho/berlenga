@@ -8747,6 +8747,26 @@ uint64_t RenderingDeviceDriverVulkan::get_total_memory_used() {
 	return total_memory_used;
 }
 
+void RenderingDeviceDriverVulkan::get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) {
+	r_allocation_bytes = 0;
+	r_allocation_count = 0;
+	r_block_bytes = 0;
+	r_block_count = 0;
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaBudget *budgets = ALLOCA_ARRAY(VmaBudget, memory_properties->memoryHeapCount);
+	vmaGetHeapBudgets(allocator, budgets);
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		if (!(memory_properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+			continue;
+		}
+		r_allocation_bytes += budgets[i].statistics.allocationBytes;
+		r_allocation_count += budgets[i].statistics.allocationCount;
+		r_block_bytes += budgets[i].statistics.blockBytes;
+		r_block_count += budgets[i].statistics.blockCount;
+	}
+}
+
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
 	r_budget = 0;
 	r_usage = 0;

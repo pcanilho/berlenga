@@ -1387,6 +1387,8 @@ private:
 		// BLAS storage. Old storage stays alive until every TLAS has caught up with it.
 		uint64_t relocation_serial = 0;
 
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
+
 #ifdef DEV_ENABLED
 		// TLAS last built by acceleration_structure_build_batch(): the BLASes its instances reference.
 		LocalVector<RID> batch_blases;
