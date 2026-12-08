@@ -243,3 +243,9 @@ struct HitAttribs {
 };
 hitAttributeEXT HitAttribs hit_attribs;
 #endif
+
+// The hit record a trace takes (traceRayEXT's sbtRecordOffset): bounce hit groups (rt_sbt_ray_type() in
+// raytracing_inc.glsl, PR 454) give rays past the camera's hit a smaller record. Without them, one record a slot.
+#ifndef rt_sbt_ray_type
+#define rt_sbt_ray_type(m_packed) 0u
+#endif
