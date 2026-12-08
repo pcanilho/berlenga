@@ -101,8 +101,8 @@ Not in main and not needed for step 1: screen-space trace, irradiance probe volu
    existing path loop **as bounce 1** (non-singular, last bounce diffuse): the hit closest-hit shades with NEE and
    the radiance cache ends the path where valid (most hits after warm-up), training pixels trace on and train it. No
    light sampling at the start point: the raster frame lights it directly; the ray gathers everything else (sky,
-   emissive surfaces, bounced sun and lamps). Output: incoming radiance as L1 SH in YCoCg (two RGBA16F images) and
-   the hit distance.
+   emissive surfaces, bounced sun and lamps). Output: the irradiance at the gather normal (RGB) and the luma L1 SH of
+   the incoming light (two RGBA16F images), and the hit distance (see Status: L0 + L1 alone was biased).
 4. **Temporal accumulation** (compute, quarter res): reproject by world position to the previous frame, reject on
    plane distance and normal, blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
    took 25-40% of the shade's light).
@@ -219,8 +219,12 @@ MaxRoughnessToTrace 0.4 and RoughnessFadeLength 0.1 (the defaults taken here, as
   diffuse tier only 26.75, + sky occlusion 29.33, + reflections 29.82. Mirror box mean light 5.8 (PT 6.4), occlusion
   alone 14.8. Rough room unchanged (30.39 dB with both on). A mirror's history needed the full length: capped at 8
   frames its hit-lighting noise showed as blotches.
-- Open: with the sun off the sky-lit interior reads walls about 25% under and the floor about 34% over PT in the tier,
-  with or without reflections, so it is the diffuse pairing (gather vs raster ambient application), not step 2. To
-  split next with a GI-buffer readout against the PT irradiance.
+- Found and fixed (same day): with the sun off the sky-lit interior read walls about 25% under and the floor about 34%
+  over PT. The cause was L1 SH itself: L0 + L1 holds light from one side as E/4 + E cos(t)/2 against E cos(t)
+  (Ramamoorthi and Hanrahan 2001: the L2 band carries the rest; ZH3, Roughton et al. 2024, recovers only part of it
+  without storage). The first image now keeps the irradiance at the gather normal itself (pi L per cosine draw,
+  unbiased, no 1/cos weight), and the luma L1 SH only moves it to another normal (normal-mapped pixel, reflection
+  direction) by its linear change. Sun off: back wall 8.5 vs PT 9.0, floor 9.8 vs 9.7 (were 6.8 and 13.0); polished
+  room 31.09 dB (was 30.21), rough room with sun 30.63 dB (was 30.39).
 - Lavapipe pass split, rough room (CPU stand-in, no claim): gather 59.5 ms with reflections on vs 23.4 off (the
   doubled launch, mostly early-outs on lavapipe), spatial 31.7 vs 12.2. The 4090 lines time both.

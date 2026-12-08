@@ -8,8 +8,8 @@
 // (scene_raytracing_raygen.glsl, RT_HYBRID_GI) wrote one raw sample per block: its incoming radiance, world direction
 // and first hit distance. Three modes, as idTech8's GI (Sousa, SIGGRAPH 2025 Advances) and AC Shadows' (Leblanc and
 // Conte, SIGGRAPH 2025 Advances) run them:
-//  0 temporal: the sample becomes L1 spherical harmonics of the incoming radiance (RGB L0, luma L1, as AC Shadows'
-//    YCoCg SH keeps colour in L0 and direction in luma), weighed by 1 / pdf of its cosine draw, and blends into the
+//  0 temporal: the sample becomes the irradiance at its gather normal (RGB) and the luma L1 spherical harmonics of the
+//    incoming light (AC Shadows' SH keeps direction in luma too), weighed by 1 / pdf of its cosine draw, and blends into the
 //    history reprojected by position (rejected where the reprojected depth disagrees).
 //  1 spatial: one axis of a separable bilateral blur on depth plane and normal (idTech8), wider while history is short.
 //    Its output is never fed back into the history (Call of Duty MW4's variable rate tracing, SIGGRAPH 2026 Advances).
@@ -56,7 +56,6 @@ layout(push_constant, std430) uniform Pass {
 pass;
 
 #define PI 3.14159265359
-#define SH_Y00 0.282095
 #define SH_Y1 0.488603
 #define HALF_MAX 65000.0
 
@@ -212,12 +211,15 @@ void temporal(ivec2 b) {
 	vec3 pv = view_position(p, z);
 	vec3 nw = normalize(mat3(params.inv_view) * view_normal(p));
 
-	// The sample as SH: L_lm = L Y_lm(w) / pdf(w), pdf = cos / pi. A grazing draw is capped at cos 0.1 (its weight at
-	// 10 pi): unbiased where the irradiance is read along the gather normal, as the L0 term's mean over cosine draws
-	// returns there, with a small bias kept out of fireflies.
+	// The first image keeps the irradiance at the gather normal itself, E = pi L for a cosine draw (unbiased, no 1/cos
+	// weight); the second the luma L1 SH, L_1m = L Y_1m(w) / pdf(w), pdf = cos / pi, a grazing draw capped at cos 0.1.
+	// L0 + L1 SH alone cannot hold light from one side: for light at angle t from the normal it gives E/4 + E cos(t)/2
+	// against E cos(t) (Ramamoorthi and Hanrahan's L2 band carries the rest; the ZH3 paper, Roughton et al. 2024, fits
+	// it back only in part), which read a sky-lit wall 25% dark and the floor 34% bright. So the SH serves only for the
+	// change of irradiance between the gather normal and another (the resolve's normal-mapped pixel, the reflection).
 	float c = max(dot(raw1.xyz, nw), 0.1);
 	float w = PI / c;
-	vec3 s0 = raw0.rgb * (SH_Y00 * w);
+	vec3 s0 = raw0.rgb * PI;
 	vec3 s1 = raw1.xyz * (luma(raw0.rgb) * SH_Y1 * w);
 
 	vec4 h0 = vec4(0.0);
@@ -388,6 +390,8 @@ void resolve(ivec2 p) {
 	vec3 l0_any = vec3(0.0);
 	vec3 l1_any = vec3(0.0);
 	float wany = 0.0;
+	vec3 ng_sum = vec3(0.0); // the gathered normals (view space), weighed as their irradiance
+	vec3 ng_any = vec3(0.0);
 	for (int i = 0; i < 4; i++) {
 		ivec2 o = ivec2(i & 1, i >> 1);
 		ivec2 bt = clamp(b0 + o, ivec2(0), params.block_size - 1);
@@ -399,7 +403,10 @@ void resolve(ivec2 p) {
 		float bw = max((o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y), 1e-3);
 		ivec2 pt = gather_pixel(bt);
 		float zt = texelFetch(depth_buffer, pt, 0).r;
-		float g = zt > 0.0 ? geometry_weight(pv, nv, view_position(pt, zt), view_normal(pt)) : 0.0;
+		vec3 nt = view_normal(pt);
+		float g = zt > 0.0 ? geometry_weight(pv, nv, view_position(pt, zt), nt) : 0.0;
+		ng_sum += nt * (bw * g);
+		ng_any += nt * bw;
 		l0 += t0.rgb * (bw * g);
 		l1 += t1 * (bw * g);
 		wsum += bw * g;
@@ -419,13 +426,15 @@ void resolve(ivec2 p) {
 	} else {
 		l0 = l0_any / wany;
 		l1 = l1_any / wany;
+		ng_sum = ng_any;
 	}
-	// Irradiance from L1 SH (Ramamoorthi and Hanrahan 2001: A0 = pi, A1 = 2 pi / 3) along the pixel's own normal, the
-	// colour of the L0 term scaled by the luma's directional response. Raster ambient light is irradiance / pi.
+	// The irradiance gathered at the blocks' normals, moved to the pixel's own normal by the L1 SH's change between the
+	// two (Ramamoorthi and Hanrahan 2001: A1 = 2 pi / 3); the colour stays the gathered one. Exact on a flat surface.
 	vec3 nw = normalize(mat3(params.inv_view) * nv);
-	float y0 = PI * SH_Y00 * luma(l0);
-	float ey = max(y0 + (2.0 * PI / 3.0) * SH_Y1 * dot(l1, nw), 0.0);
-	vec3 e = y0 > 1e-8 ? (PI * SH_Y00 * l0) * (ey / y0) : vec3(0.0);
+	vec3 ng = length(ng_sum) > 1e-6 ? normalize(mat3(params.inv_view) * ng_sum) : nw;
+	float y0 = luma(l0);
+	float ey = max(y0 + (2.0 * PI / 3.0) * SH_Y1 * dot(l1, nw - ng), 0.0);
+	vec3 e = y0 > 1e-8 ? l0 * (ey / y0) : vec3(0.0);
 	imageStore(dst0, p, vec4(e / PI, 1.0));
 
 	// Specular (docs/ideas/raster-selective-rt-tier.md, step 2). The raster frame's indirect specular is the sky's or a
@@ -442,8 +451,8 @@ void resolve(ivec2 p) {
 	}
 	float r = pixel_roughness(p);
 	vec3 refl_dir = reflect(normalize(mat3(params.inv_view) * normalize(pv)), nw);
-	float ry = max(y0 + (2.0 * PI / 3.0) * SH_Y1 * dot(l1, refl_dir), 0.0);
-	vec3 sh_spec = y0 > 1e-8 ? (SH_Y00 * l0) * (ry / y0) : vec3(0.0); // irradiance / pi along the reflection
+	float ry = max(y0 + (2.0 * PI / 3.0) * SH_Y1 * dot(l1, refl_dir - ng), 0.0);
+	vec3 sh_spec = y0 > 1e-8 ? (l0 / PI) * (ry / y0) : vec3(0.0); // irradiance / pi along the reflection
 	float t = traced ? smoothstep(params.trace_cutoff - params.trace_fade, params.trace_cutoff, r) : 1.0;
 	vec3 traced_spec = vec3(0.0);
 	if (t < 1.0) {
