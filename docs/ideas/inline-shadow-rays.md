@@ -348,6 +348,25 @@ does not) and returns the result in the flags word: 112 B. RADV, forest `--custo
 stack 880 -> 816 B, custom leaf 880 -> 816 B, instructions and spills flat. Lavapipe, on vs off (on vs on again):
 casters `--custom` 55.2-57.3 dB (57.0), forest `--custom` 43.8 dB (44.6), means equal.
 
+## RTX 4090 meadow, 8 Dec: inline loses, default off
+
+Frozen build 40c39c52 (whole 8 Dec package up to `shadow_resolve_at_end`), bamboo meadow PT at 0.75, same launch,
+clean pair: inline 110.4 ms median vs traced 99.5. The whole gap is the PT trace pass: 72.2 vs 61.3 ms (GPU profile,
+28 and 27 frames); sky, cages and DLSS equal. A second pair after a memory-state drift read 149.8 vs 91.3 (trace 103.1
+vs 53.7): inline is the more sensitive to it.
+
+Why: the meadow's casters are alpha-tested custom shaders (grass, bamboo leaves). Inline, every such candidate returns
+from traversal to the closest hit, which then runs the shader's any-hit as a callable: the hit's live state (816 B
+stack on RADV after the 8 Dec cuts, against 624 B for the traced variant, which saves it once per ray) goes around
+each callable, per candidate. Traced, the any-hit runs from the traversal with only the payload live. NVIDIA's best
+practices say the same: non-opaque candidates interrupt the hardware search, and a ray query's state costs
+registers in the calling shader; the June 2026 PT whitepaper's remedy for foliage any-hit cost is OMM and a compact
+alpha test, or opaque where it does not show. The 7 Dec rerun agrees: with custom shaders approximated (no
+callable) inline traced 45.6 ms against 54.4.
+
+Default now off (traced). Inline comes back when foliage tests its alpha without a callable (render_mode
+rt_opacity_albedo in the grass and leaf shaders, hit group 0's test inline) and OMM is on, then re-measured.
+
 ## Next steps (not built)
 
 0. Built (8 Dec): `RT_FLAG_SCENE_NO_SHADOW_FALLBACK` (RT_FLAGS bit 20, scene feature elision), setting
