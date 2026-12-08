@@ -181,7 +181,7 @@ static const Color LAYER_DEFAULT_COLORS[TerrainMaterial3D::LAYER_MAX] = {
 	Color(0.36, 0.35, 0.33), Color(0.41, 0.40, 0.37), Color(0.2, 0.22, 0.1), Color(0.28, 0.27, 0.16), Color(0.7, 0.62, 0.46)
 };
 
-String TerrainMaterial3D::get_shader_code() const {
+String TerrainMaterial3D::_generate_shader_code() const {
 	String c;
 	c += "// TerrainMaterial3D (docs/ideas/terrain-material.md). Generated: edit the material, not this code.\n";
 	c += "shader_type spatial;\nrender_mode cull_back;\n\n";
@@ -3703,6 +3703,63 @@ void TerrainMaterial3D::_update_params() {
 	}
 	// Copies of this material (GroundSurface3D's near patch) follow its parameters through this signal.
 	emit_changed();
+}
+
+// Compile time (docs/ideas/pipeline-precompilation.md, "Terrain material compile time"). GPU compilers inline every
+// call, so a helper evaluated four times for a finite-difference normal is compiled four times over: the rock detail's
+// stone heights (8 KB of code) and the cliff relief's displacement were most of the colour pass's pipeline build (on
+// lavapipe 66 s to 34 s with these as loops). The loops do the same arithmetic in the same order, so the image is the
+// same; a GPU compiler that unrolls them is back where it started. Applied to the generated code as replacements, so
+// the readable straight-line form stays in the source above; a pattern edited away there is reported once and left
+// as written. Off: rendering/terrain/material/compact_shader_loops.
+static const char *TM_COMPACT_LOOPS[][3] = {
+	{ // tm_rock_detail: the height and its three forward differences.
+			"vec3 tm_rock_detail(",
+			R"(	vec2 h0 = tm_rd_height(p, face, scree, blocks, dx, dy);
+	float hx = tm_rd_height(p + vec3(e, 0.0, 0.0), face, scree, blocks, dx, dy).x;
+	float hy = tm_rd_height(p + vec3(0.0, e, 0.0), face, scree, blocks, dx, dy).x;
+	float hz = tm_rd_height(p + vec3(0.0, 0.0, e), face, scree, blocks, dx, dy).x;
+	vec3 grad = vec3(hx - h0.x, hy - h0.x, hz - h0.x) / e;)",
+			R"(	vec2 hs[4];
+	for (int i = 0; i < 4; i++) {
+		vec3 q = p;
+		if (i > 0) {
+			q[i - 1] += e;
+		}
+		hs[i] = tm_rd_height(q, face, scree, blocks, dx, dy);
+	}
+	vec2 h0 = hs[0];
+	vec3 grad = vec3(hs[1].x - h0.x, hs[2].x - h0.x, hs[3].x - h0.x) / e;)" },
+	{ // tm_cl_normal: the displaced points either side along both tangents.
+			"vec3 tm_cl_normal(",
+			R"(	vec3 du = (a + m * tm_cl_disp(a, k, tn)) - (b + m * tm_cl_disp(b, k, tn));
+	vec3 dv = (c + m * tm_cl_disp(c, k, tn)) - (d + m * tm_cl_disp(d, k, tn));)",
+			R"(	vec3 q[4] = vec3[](a, b, c, d);
+	for (int i = 0; i < 4; i++) {
+		q[i] += m * tm_cl_disp(q[i], k, tn);
+	}
+	vec3 du = q[0] - q[1];
+	vec3 dv = q[2] - q[3];)" },
+};
+
+String TerrainMaterial3D::get_shader_code() const {
+	String c = _generate_shader_code();
+	if (!bool(GLOBAL_DEF("rendering/terrain/material/compact_shader_loops", true))) {
+		return c;
+	}
+	for (const auto &pair : TM_COMPACT_LOOPS) {
+		const String from = String::utf8(pair[1]);
+		const int at = c.find(from);
+		if (at < 0) {
+			// Only when the function that holds it is generated at all (rock detail, cliff relief).
+			if (c.contains(pair[0])) {
+				WARN_PRINT_ONCE("TerrainMaterial3D: a compact-loop pattern no longer matches the generated code; that part compiles unrolled (see TM_COMPACT_LOOPS).");
+			}
+			continue;
+		}
+		c = c.substr(0, at) + String::utf8(pair[2]) + c.substr(at + from.length());
+	}
+	return c;
 }
 
 void TerrainMaterial3D::update_shader() {
