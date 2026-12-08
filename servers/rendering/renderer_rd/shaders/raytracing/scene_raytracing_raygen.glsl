@@ -1585,6 +1585,14 @@ void rt_hybrid_gi_main() {
 #endif // RT_HYBRID_GI
 
 void main() {
+	// The radiance cache's resolve, its own dispatch before the trace (render_forward_clustered_pt.cpp).
+	if (rt_launch_band.sample_end == RT_LAUNCH_RC_RESOLVE) {
+		if (rt_rc_enabled()) {
+			rt_rc_resolve(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+		}
+		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+		return;
+	}
 #ifdef RT_HYBRID_GI
 	rt_hybrid_gi_main();
 	return;
@@ -1685,9 +1693,6 @@ void main() {
 	}
 
 	const uint max_bounces = RT_GET_MAX_BOUNCES();
-	if (first_run && rt_rc_enabled()) {
-		rt_rc_resolve(pixel.y * RT_LAUNCH_SIZE.x + pixel.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
-	}
 
 	// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): off where the first bounce segment
 	// can scatter (gas volumes, a camera in a medium), since a reconnection would skip what lies on it.
