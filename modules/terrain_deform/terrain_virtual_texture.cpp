@@ -275,6 +275,15 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	if (!RenderingDevice::get_singleton() || p_scenario.is_null() || p_material.is_null() || p_world.size.x <= 0.0 || p_world.size.z <= 0.0 || p_viewport_height <= 0.0) {
 		return;
 	}
+	// Paused (rendering/terrain/virtual_texture/reads off): every pixel takes the blend per pixel through the same
+	// shader, so a bench can time reads on and off within one launch. Resuming publishes ready again.
+	if (paused) {
+		if (published_ready) {
+			published_ready = false;
+			RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_frame).bind(PackedInt32Array(), PackedFloat64Array(), PackedByteArray(), 0, PackedFloat32Array(), PackedFloat32Array(), p_scenario, p_material, atlas_pages, false, published_params2));
+		}
+		return;
+	}
 	if (slots.size() != uint32_t(atlas_pages * atlas_pages)) {
 		slots.clear();
 		slots.resize(atlas_pages * atlas_pages);

@@ -129,6 +129,7 @@ private:
 	FineRangeFn fine_range = nullptr;
 	void *fine_userdata = nullptr;
 	bool side_pages = true;
+	bool paused = false; // the shader reads no page and nothing bakes (A/B within one launch); pages stay resident
 	bool side_dirty = true;
 	void _side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const;
 	bool levels_dirty = true;
@@ -239,6 +240,8 @@ public:
 		fine_userdata = p_userdata;
 	}
 	void set_side_pages(bool p_enabled);
+	void set_paused(bool p_paused) { paused = p_paused; }
+	bool is_paused() const { return paused; }
 	void set_max_slope(float p_degrees) { max_slope_cos = Math::cos(Math::deg_to_rad(CLAMP(p_degrees, 0.0f, 89.0f))); }
 
 	// Picks the pages the view wants, bakes the most wanted that are missing (within the budget) and publishes the

@@ -5500,6 +5500,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	virtual_texture->set_compress(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/compression")));
 	const bool side_pages = bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/side_pages"));
 	virtual_texture->set_side_pages(side_pages);
+	virtual_texture->set_paused(!bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/reads")));
 	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
 	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));
 	virtual_texture->set_max_slope(side_pages ? max_slope : MIN(max_slope, 50.0f));
