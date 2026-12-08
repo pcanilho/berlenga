@@ -100,6 +100,13 @@ public:
 		Type type = TYPE_NONE;
 	};
 
+	// Async groups of a planned frame: the acceleration structure build batch, and the commands of the async scope.
+	enum AsyncGroup {
+		ASYNC_GROUP_AS_BATCH,
+		ASYNC_GROUP_SCOPE,
+		ASYNC_GROUP_MAX,
+	};
+
 	struct RecordedCommand {
 		enum Type {
 			TYPE_NONE,
@@ -292,17 +299,20 @@ public:
 		struct Submission {
 			uint32_t first_buffer = 0;
 			uint32_t buffer_count = 0;
-			bool signal_async_fork = false; // After it, the async queue runs async_buffer.
-			bool wait_async_join = false; // Waits for async_buffer.
+			uint8_t signal_async_forks = 0; // Bit g: after it, the async queue runs async_buffers[g].
+			uint8_t wait_async_joins = 0; // Bit g: waits for async_buffers[g].
 		};
 		LocalVector<RDD::CommandBufferID> submit_buffers;
 		LocalVector<Submission> submissions;
 
-		// Async compute: one command buffer on the compute queue, between the fork and join semaphores.
+		// Async compute: one command buffer per async group on the compute queue, each between its fork and join
+		// semaphores. async_order lists the groups used this frame in the order they go to the async queue.
 		RDD::CommandPoolID async_pool;
-		RDD::CommandBufferID async_buffer;
-		RDD::SemaphoreID async_fork_semaphore;
-		RDD::SemaphoreID async_join_semaphore;
+		RDD::CommandBufferID async_buffers[ASYNC_GROUP_MAX];
+		RDD::SemaphoreID async_fork_semaphores[ASYNC_GROUP_MAX];
+		RDD::SemaphoreID async_join_semaphores[ASYNC_GROUP_MAX];
+		uint8_t async_order[ASYNC_GROUP_MAX] = {};
+		uint32_t async_order_count = 0;
 	};
 
 	struct WorkaroundsState {
@@ -909,7 +919,7 @@ private:
 	struct ParallelSegment {
 		uint32_t first_level = 0;
 		uint32_t level_count = 0;
-		uint32_t part = 0; // Main queue submission: 0 before the async fork, 1 between fork and join, 2 after the join.
+		uint32_t part = 0; // Main queue submission: one per stretch of levels between async forks and joins.
 		RDD::CommandBufferID command_buffer;
 		RDD::CommandPoolID command_pool; // Empty for the segment recorded into the frame's main command buffer.
 		bool on_calling_thread = false;
@@ -925,14 +935,21 @@ private:
 	RDD::CommandQueueFamilyID command_queue_family;
 	RDD::CommandQueueFamilyID async_compute_queue_family;
 	bool async_compute = false;
+	bool async_scope = false; // Commands recorded now may join the async scope group (set_async_scope).
+	LocalVector<int32_t> async_scope_commands; // This frame's commands recorded in the async scope.
 	bool replay_allows_split = true; // False while a planned frame records: split draw lists stay in their segment.
 	bool parallel_recording = false;
 	uint64_t parallel_recording_min_segment_bytes = 0;
 	bool stats_logging = false;
+	bool stats_overlap_details = false;
 	uint64_t stats_frames = 0;
 	uint64_t stats_planned_frames = 0;
 	uint64_t stats_segments = 0;
 	uint64_t stats_async_frames = 0;
+	uint64_t stats_async_scope_frames = 0; // Frames whose async scope group ran on the async queue.
+	uint64_t stats_async_scope_missed = 0; // Frames with an async scope whose group stayed on the main queue.
+	uint64_t stats_async_scope_levels = 0; // Main queue levels between the scope group's fork and join, summed.
+	uint64_t stats_levels = 0; // Main queue levels of the frames with the scope group, summed.
 	uint64_t stats_recorded_bytes = 0;
 	SafeNumeric<uint64_t> stats_segment_usec; // Sum over segments of their own recording time (parallel work).
 	uint64_t stats_record_usec = 0; // Replay of all frames (planned or not), from the sorted graph to recorded buffers.
@@ -980,7 +997,7 @@ private:
 	void _run_render_commands(int32_t p_level, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool, int32_t &r_current_label_index, int32_t &r_current_label_level);
 	void _run_label_command_change(RDD::CommandBufferID p_command_buffer, int32_t p_new_label_index, int32_t p_new_level, bool p_ignore_previous_value, bool p_use_label_for_empty, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, int32_t &r_current_label_index, int32_t &r_current_label_level);
 	void _boost_priority_for_render_commands(RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, uint32_t &r_boosted_priority);
-	void _group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group);
+	void _group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group, bool p_async_queue = false);
 	bool _record_planned_frame(LocalVector<RecordedCommandSort> &r_sorted_commands, LocalVector<uint32_t> &r_level_starts, bool p_full_barriers, RDD::CommandBufferID p_main_command_buffer, CommandBufferPool &r_command_buffer_pool);
 	void _record_parallel_segment(ParallelSegment &r_segment);
 	void _record_parallel_segment_task(uint32_t p_index, ParallelRecording *p_state);
@@ -1008,8 +1025,15 @@ public:
 		async_compute = bool(p_family);
 	}
 	bool is_async_compute() const { return async_compute; }
+	// Compute lists, copies, buffer updates and clears recorded while on form the frame's async scope group: on the
+	// async queue with their own fork and join when the frame's graph allows it (see _record_planned_frame).
+	void set_async_scope(bool p_enabled) { async_scope = p_enabled && async_compute; }
 	// Print how frames were recorded (segments, async batch) every 120 frames; RenderingDevice sets it from RD_GRAPH_STATS.
-	void set_stats_logging(bool p_enabled) { stats_logging = p_enabled; }
+	// p_overlap_details (RD_GRAPH_STATS=2): on those frames also list what runs beside the async scope's group.
+	void set_stats_logging(bool p_enabled, bool p_overlap_details = false) {
+		stats_logging = p_enabled;
+		stats_overlap_details = p_enabled && p_overlap_details;
+	}
 	bool is_parallel_recording() const { return parallel_recording; }
 	void initialize(RDD *p_driver, RenderPassCreationFunction p_render_pass_creation_function, uint32_t p_frame_count, RDD::CommandQueueFamilyID p_secondary_command_queue_family, uint32_t p_secondary_command_buffers_per_frame);
 	void finalize();

@@ -36,6 +36,10 @@ struct RTTetCage {
 		// (0: always max_cells_per_axis). Every tet is a TLAS instance per copy; the paper's tree has about 700.
 		uint32_t triangles_per_tet = 256;
 		uint32_t min_cells_per_axis = 6;
+		// A coarser level of an existing cage (docs/ideas/cage-lod.md): this grid origin and cell size instead of the
+		// ones above, so its corners are corners of the finer grid.
+		float forced_cell_size = 0.0f;
+		Vector3 forced_origin;
 	};
 
 	// Grid.

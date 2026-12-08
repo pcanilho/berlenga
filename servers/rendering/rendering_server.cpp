@@ -3827,6 +3827,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/camera/auto_exposure/local_highlight_contrast", PROPERTY_HINT_RANGE, "0,1,0.01"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/camera/auto_exposure/local_shadow_contrast", PROPERTY_HINT_RANGE, "0,1,0.01"), 1.0);
 
+	GLOBAL_DEF_RST("rendering/environment/sky/async_compute", true);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/environment/sky/march_segments", PROPERTY_HINT_RANGE, "1,8,1"), 1);
+	GLOBAL_DEF_RST("rendering/environment/sky/march_segments_share", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssao/quality", PROPERTY_HINT_ENUM, "Very Low (Fast),Low (Fast),Medium (Average),High (Slow),Ultra (Custom)"), 2);
@@ -3976,6 +3979,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_mode", PROPERTY_HINT_ENUM, "Automatic,Opt-in,Disabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/vertex_capture_rest_distance", PROPERTY_HINT_RANGE, "0,1000,0.5,or_greater,suffix:m"), 10.0);
 	GLOBAL_DEF("rendering/pathtracing/tet_cages", false);
+	GLOBAL_DEF("rendering/pathtracing/tet_cage_lod", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05,suffix:px"), 1.0);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/deformed_mesh_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,3600,1"), 60);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);

@@ -98,6 +98,11 @@ layout(std140) uniform MaterialUniforms{ //ubo:3
 };
 #endif
 /* clang-format on */
+// The segmented march's front transmittance (REPROJECTION_SEGMENT): one segment here, nothing in front.
+float sky_segment_front_transmittance(float p_segment_transmittance) {
+	return 1.0;
+}
+
 #GLOBALS
 
 #ifdef USE_CUBEMAP_PASS

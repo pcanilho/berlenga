@@ -33,6 +33,7 @@ extends Node3D
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
 #   --no-cell-mask   the weather sky's cloud search walks every neighbouring cell
+#   --sky-vis        the weather sky's cloud sky light probes baked round the camera (WeatherMap3D.cloud_sky_vis)
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
 #   --crop=NAME      a field of wheat, barley, oats or rye instead of the meadow (GrassField3D.crop),
@@ -282,7 +283,7 @@ var t_frames := 0
 # --time-frames=N, --sr-preset=X / --rr-preset=X (back to the launch's, or the driver's default '?'),
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
@@ -915,6 +916,7 @@ func _ready() -> void:
 		wm.cloud_cover_map = not OS.get_cmdline_user_args().has("--no-cover-map")
 		wm.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 		wm.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
+		wm.cloud_sky_vis = OS.get_cmdline_user_args().has("--sky-vis")
 		_shot_wm = wm
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
@@ -4691,6 +4693,7 @@ func _apply_shot_scene(p_shot: Dictionary) -> void:
 			_shot_wm.snap_to_settings()
 		_shot_wm.sky_view_table = not (p_shot.has("no-sky-view-table") or args.has("--no-sky-view-table"))
 		_shot_wm.cloud_cell_mask = not (p_shot.has("no-cell-mask") or args.has("--no-cell-mask"))
+		_shot_wm.cloud_sky_vis = p_shot.has("sky-vis") or args.has("--sky-vis")
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:

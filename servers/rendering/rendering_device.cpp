@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
@@ -9119,6 +9120,11 @@ void RenderingDevice::draw_command_set_label_prefix(const String &p_prefix) {
 	draw_command_label_prefix = p_prefix;
 }
 
+void RenderingDevice::set_async_compute_scope(bool p_enable) {
+	ERR_RENDER_THREAD_GUARD();
+	draw_graph.set_async_scope(p_enable && async_compute_queue);
+}
+
 String RenderingDevice::get_device_vendor_name() const {
 	return _get_device_vendor_name(device);
 }
@@ -9511,10 +9517,31 @@ uint64_t RenderingDevice::get_video_memory_usage() const {
 	return usage;
 }
 
+void RenderingDevice::_on_project_settings_changed() {
+	recording_settings_dirty.set();
+}
+
+void RenderingDevice::_update_recording_settings() {
+	if (recording_settings_follow) {
+		const bool parallel = bool(GLOBAL_GET("rendering/rendering_device/parallel_command_recording")) && device.type != RenderingContextDriver::DEVICE_TYPE_CPU;
+		draw_graph.set_parallel_recording(parallel, 0);
+	}
+	if (async_settings_follow && async_compute_queue) {
+		// The queue exists only if async compute was on at launch; the setting can then turn its use off and on.
+		const bool async = GLOBAL_GET("rendering/rendering_device/async_compute");
+		draw_graph.set_async_compute(async ? async_compute_queue_family : RDD::CommandQueueFamilyID());
+	}
+}
+
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
 	_stall_for_frame(frame);
+
+	if (recording_settings_dirty.is_set()) {
+		recording_settings_dirty.clear();
+		_update_recording_settings();
+	}
 
 	if (command_pool_reset_enabled) {
 		GodotProfileZoneGrouped(_profile_zone, "driver->command_pool_reset");
@@ -9625,13 +9652,17 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 		for (uint32_t i = 0; i < submission_count; i++) {
 			const RDG::CommandBufferPool::Submission &submission = buffer_pool.submissions[i];
 			const bool last = i == submission_count - 1;
-			if (submission.wait_async_join) {
-				wait_semaphores.push_back(buffer_pool.async_join_semaphore);
+			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
+				if (submission.wait_async_joins & (1u << g)) {
+					wait_semaphores.push_back(buffer_pool.async_join_semaphores[g]);
+				}
 			}
 			thread_local LocalVector<RDD::SemaphoreID> signal_semaphores;
 			signal_semaphores.clear();
-			if (submission.signal_async_fork) {
-				signal_semaphores.push_back(buffer_pool.async_fork_semaphore);
+			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
+				if (submission.signal_async_forks & (1u << g)) {
+					signal_semaphores.push_back(buffer_pool.async_fork_semaphores[g]);
+				}
 			}
 			if (last && p_dst_draw_semaphore_to_signal) {
 				signal_semaphores.push_back(p_dst_draw_semaphore_to_signal);
@@ -9642,8 +9673,12 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			driver->command_queue_execute_and_present(main_queue, wait_semaphores, VectorView<RDD::CommandBufferID>(&buffer_pool.submit_buffers[submission.first_buffer], submission.buffer_count),
 					signal_semaphores, last ? p_draw_fence : RDD::FenceID(), last ? VectorView<RDD::SwapChainID>(swap_chains) : VectorView<RDD::SwapChainID>());
 			wait_semaphores.clear();
-			if (submission.signal_async_fork) {
-				driver->command_queue_execute_and_present(async_compute_queue, buffer_pool.async_fork_semaphore, buffer_pool.async_buffer, buffer_pool.async_join_semaphore, RDD::FenceID(), {});
+			// The groups forked here, in the async queue's order (the order of their forks).
+			for (uint32_t k = 0; k < buffer_pool.async_order_count; k++) {
+				const uint32_t g = buffer_pool.async_order[k];
+				if (submission.signal_async_forks & (1u << g)) {
+					driver->command_queue_execute_and_present(async_compute_queue, buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+				}
 			}
 		}
 		buffer_pool.submissions.clear();
@@ -9956,11 +9991,23 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 						// have no compression). Images stay exclusive: async passes may not use them yet.
 						const RDD::CommandQueueFamilyID families[2] = { main_queue_family, family };
 						driver->buffer_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
+						// Images too where sharing is free: NVIDIA ignores VkSharingMode ("Vulkan dos and don'ts"), so
+						// CONCURRENT costs nothing there. Elsewhere CONCURRENT may turn off compression, so images stay
+						// exclusive and passes that use images stay on the main queue (async-sky.md).
+						// RD_ASYNC_COMPUTE_IMAGES=1 shares them on any vendor, for testing.
+						const String images_env = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE_IMAGES");
+						const bool share_images = images_env.is_empty() ? device.vendor == RenderingContextDriver::Vendor::VENDOR_NVIDIA : images_env.to_int() != 0;
+						if (share_images) {
+							driver->texture_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
+							async_compute_images_shared = true;
+						}
+					} else {
+						async_compute_images_shared = true; // One family: nothing to share.
 					}
 				}
 			}
 		}
-		print_verbose(vformat("RenderingDevice: async compute %s.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off"));
+		print_verbose(vformat("RenderingDevice: async compute %s%s.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off", async_compute_queue && async_compute_images_shared ? ", images too" : ""));
 	}
 
 	if (present_queue_family) {
@@ -10081,7 +10128,15 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		}
 		draw_graph.set_parallel_recording(parallel_recording, parallel_recording_force ? 1 : 0);
 		draw_graph.set_async_compute(async_compute_queue ? async_compute_queue_family : RDD::CommandQueueFamilyID());
-		draw_graph.set_stats_logging(!OS::get_singleton()->get_environment("RD_GRAPH_STATS").is_empty());
+		// Without an environment override both follow their settings at run time too, so an A/B can switch them
+		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
+		recording_settings_follow = parallel_recording_env.is_empty();
+		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
+		if (is_main_instance && (recording_settings_follow || async_settings_follow) && ProjectSettings::get_singleton()) {
+			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
+		}
+		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
+		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2);
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
 		if (!memory_report_env.is_empty()) {
 			memory_report_interval = MAX(memory_report_env.to_int(), 0);
@@ -10566,8 +10621,10 @@ void RenderingDevice::finalize() {
 		buffer_pool.parallel_buffers.clear();
 		if (buffer_pool.async_pool) {
 			driver->command_pool_free(buffer_pool.async_pool);
-			driver->semaphore_free(buffer_pool.async_fork_semaphore);
-			driver->semaphore_free(buffer_pool.async_join_semaphore);
+			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
+				driver->semaphore_free(buffer_pool.async_fork_semaphores[g]);
+				driver->semaphore_free(buffer_pool.async_join_semaphores[g]);
+			}
 			buffer_pool.async_pool = RDD::CommandPoolID();
 		}
 
@@ -11418,6 +11475,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_SHADER_DEVICE_CLOCK);
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_INVOCATION_REORDER);
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES);
+	BIND_ENUM_CONSTANT(SUPPORTS_COMPUTE_SHADER_DERIVATIVES);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);

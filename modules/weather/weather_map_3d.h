@@ -704,6 +704,21 @@ private:
 	float cell_mask_evolve = 0.0f;
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
+	// The clouds' sky visibility (weather_cloud_sky_vis.cpp): the sky light probes' optical depths baked round the camera.
+	static constexpr int kSkyVisResolution = 192; // texels across
+	static constexpr int kSkyVisLevels = 32; // texels up
+	static constexpr float kSkyVisTexel = 64.0f; // m
+	bool cloud_sky_vis = false;
+	class SubViewport *sky_vis_viewports[2] = {};
+	Ref<ShaderMaterial> sky_vis_materials[2];
+	Vector4 sky_vis_box[2];
+	Vector4 sky_vis_y[2];
+	int sky_vis_baking = -1;
+	int sky_vis_ready = -1;
+	uint64_t sky_vis_frame = 0;
+	double sky_vis_timer = 0.0;
+	void _update_cloud_sky_vis(double p_dt);
+	void _free_cloud_sky_vis();
 	float _haze_weight(const HazeSource &p_source, const Vector3 &p_position) const;
 	float _haze_base(const HazeSource &p_source) const;
 
@@ -1434,6 +1449,8 @@ public:
 	bool is_sky_view_table() const { return sky_view_table; }
 	void set_cloud_cell_mask(bool p_enabled);
 	bool is_cloud_cell_mask() const { return cloud_cell_mask; }
+	void set_cloud_sky_vis(bool p_enabled);
+	bool is_cloud_sky_vis() const { return cloud_sky_vis; }
 	PackedStringArray get_sky_not_ready_reasons() const;
 	bool is_cloud_cover_map() const { return cloud_cover_map; }
 	// Lake-effect cloud at the point (0..1), as the sky draws it.

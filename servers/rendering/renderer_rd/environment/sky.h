@@ -46,6 +46,19 @@ class RendererSceneRenderRD;
 class RenderDataRD;
 class RenderSceneBuffersRD;
 
+// The sky shader's fragment stage as a compute shader (docs/ideas/async-sky.md): made at start-up from SkyShaderRD's own
+// fragment source, so it follows every change to sky.glsl. Quads of 2 x 2 invocations give derivatives
+// (compute shader derivatives); gl_FragCoord comes from the invocation; outputs go through imageStore.
+class SkyComputeShaderRD : public ShaderRD {
+	CharString compute_code; // setup() keeps a pointer to it.
+
+public:
+	// False if the fragment source no longer has the shape the conversion expects (the sky then stays raster).
+	bool setup_from_sky(const ShaderRD &p_sky_shader);
+	// The same conversion for the generated user code and globals.
+	static String convert_code(const String &p_code);
+};
+
 namespace RendererRD {
 
 class SkyRD {
@@ -97,6 +110,15 @@ private:
 		SKY_VERSION_MAX
 	};
 
+	// The sky's compute variants (single view; of the radiance map passes, the time-sliced half resolution band).
+	enum SkyComputeVersion {
+		SKY_COMPUTE_VERSION_HALF_RES,
+		SKY_COMPUTE_VERSION_QUARTER_RES,
+		SKY_COMPUTE_VERSION_OCTMAP_HALF_RES, // A time-sliced band of the radiance map's half resolution pass.
+		SKY_COMPUTE_VERSION_MAX
+	};
+	static constexpr uint32_t SKY_COMPUTE_SET_OUTPUT = 4; // The compute variants' storage images (after SKY_SET_FOG).
+
 	struct SkyPushConstant {
 		float orientation[12]; // 48 - 48
 		float projection[4]; // 16 - 64
@@ -113,6 +135,9 @@ private:
 		RID version;
 
 		PipelineCacheRD pipelines[SKY_VERSION_MAX];
+		RID compute_version; // SkyComputeShaderRD's version of the same code, when the compute variants are on.
+		RID compute_shaders[SKY_COMPUTE_VERSION_MAX];
+		RID compute_pipelines[SKY_COMPUTE_VERSION_MAX];
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
 		Vector<uint32_t> ubo_offsets;
@@ -186,8 +211,10 @@ public:
 		uint32_t last_frame_directional_light_count;
 		RID directional_light_buffer;
 		RID uniform_set;
+		LocalVector<RD::Uniform> uniforms; // uniform_set's, for the compute variants' own copy.
 		RID uniform_buffer;
 		RID fog_uniform_set;
+		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;
 
 		RID fog_shader;
@@ -293,6 +320,26 @@ public:
 		virtual ~SkyMaterialData();
 	};
 
+	struct SkyCompute {
+		SkyComputeShaderRD shader;
+		bool supported = false; // The device and the sky's format allow the compute variants.
+		bool main_queue = false; // RD_SKY_ASYNC=compute: the compute variants on the main queue (to prove the images).
+		bool segment_share = true; // Early termination across segments (march_segments_share, RD_SKY_SEGMENT_SHARE).
+		int segments = 1; // Invocations per pixel for shaders using REPROJECTION_SEGMENT (march_segments, RD_SKY_SEGMENTS).
+	} sky_compute;
+
+	// How the lower resolution passes run this frame: raster draws, the compute variant on the main queue, or the
+	// compute variant on the async compute queue (rendering/environment/sky/async_compute, env RD_SKY_ASYNC).
+	enum SkyResMode {
+		SKY_RES_RASTER,
+		SKY_RES_COMPUTE,
+		SKY_RES_COMPUTE_ASYNC,
+	};
+	SkyResMode _res_mode(const SkyShaderData *p_shader_data) const;
+	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;
+	// p_band: for the radiance map's band, the rows drawn of the p_size map (the whole target otherwise).
+	void _compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, const Rect2i &p_band = Rect2i(), float p_border_size = 0.0f);
+
 	struct Sky {
 		static inline const int REAL_TIME_SIZE = 256;
 		static inline const int REAL_TIME_ROUGHNESS_LAYERS = 7;
@@ -332,6 +379,7 @@ public:
 		Size2i octmap_half_size;
 		int octmap_slice = 0;
 		bool octmap_half_filled = false;
+		bool octmap_half_storage = false; // Made for the compute variant's band (storage) rather than as a draw target.
 		float octmap_full_multiplier = 0.0f; // the luminance x brightness multiplier at the last whole redraw
 		Vector3 octmap_full_position;
 		Vector3 octmap_full_sun;
@@ -363,7 +411,7 @@ public:
 	// rendering/environment/sky/reprojection_block: 0 4x4, 1 8x8, 2 16x16 settled (4x4 where the format cannot carry
 	// the resolve's "not drawn" marker, a negative alpha).
 	int _reprojection_mode() const;
-	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier);
+	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode);
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;

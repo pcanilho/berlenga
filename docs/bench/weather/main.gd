@@ -89,12 +89,16 @@ extends Node3D
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
 #   --fire=W          clouds views: a fire plume of W watts convective heat 5 km ahead (a WorldFire stub) in dry air
 #                     (humidity 0.3), the weather advanced 30 minutes: its fire cloud at its own condensation level
+#   --debug-cost      clouds views: the cumulus march's cost per pixel in place of the image (WeatherSkyMaterial cloud_debug_cost: red
+#                     iterations / 1024, green cloud samples / 512, blue density reads / 8192; a 0 to 1 ramp on top), linear, no
+#                     fog or glow; with --no-reprojection every pixel is its own march
 #   --no-reprojection  clouds view: every half resolution pixel every frame (WeatherSkyMaterial.cloud_reprojection off)
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution (rendering/environment/sky/reprojection_resolution)
 #   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer (reprojection_block; the default)
 #   --sky-reprojection-block4  one pixel of each 4x4 block a frame (the default before 7 Dec)
 #   --sky-reprojection-settled  one 4x4 tile in 16 a frame, revealed sky at the 4x4 rate (reprojection_block 16x16 Settled)
 #   --no-sky-view-table  the sky marches the whole air per pixel (WeatherMap3D.sky_view_table off)
+#   --sky-vis         clouds views: the clouds' sky light probes baked round the camera (WeatherMap3D.cloud_sky_vis)
 #   --no-cell-mask     clouds views: wc_cells walks every neighbouring cell (WeatherMap3D.cloud_cell_mask off)
 #   --no-cover-map    clouds views: the sky computes the cover noises per sample (WeatherMap3D.cloud_cover_map off)
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
@@ -106,6 +110,7 @@ extends Node3D
 
 var view := "street"
 var raster := false
+var debug_cost := false
 var pt_from := 0
 var frames := 12
 var mid_cover := -1.0
@@ -204,6 +209,7 @@ func _ready() -> void:
 		if a.begins_with("--view="): view = a.substr(7)
 		elif a == "--raster": raster = true
 		elif a == "--no-reprojection": reprojection = false
+		elif a == "--debug-cost": debug_cost = true
 		elif a.begins_with("--pan="): pan = float(a.substr(6))
 		elif a.begins_with("--cloud-time="): cloud_time = float(a.substr(13))
 		elif a == "--frozen": frozen = true
@@ -1462,6 +1468,7 @@ func _build_clouds() -> void:
 	weather.cloud_cover_map = not no_cover_map
 	weather.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 	weather.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
+	weather.cloud_sky_vis = OS.get_cmdline_user_args().has("--sky-vis")
 	weather.wind_speed = 6.0
 	weather.wind_direction = Vector2(0.6, -0.8)
 	weather.cloud_cover = 0.3 if view == "clouds_wide" else 0.45
@@ -1925,6 +1932,19 @@ func _process(_delta: float) -> void:
 	if test or env == null:
 		return
 	n += 1
+	if debug_cost:
+		# Every frame: the weather sets the fog and exposure each tick.
+		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+		env.tonemap_exposure = 1.0
+		env.fog_enabled = false
+		env.volumetric_fog_enabled = false
+		env.glow_enabled = false
+		env.adjustment_enabled = false
+		if env.sky and env.sky.sky_material is ShaderMaterial:
+			env.sky.sky_material.set_shader_parameter("cloud_debug_cost", 1.0)
+		var cam3 := get_viewport().get_camera_3d()
+		if cam3:
+			cam3.attributes = null
 	if weather and is_instance_valid(weather) and weather.has_method("get_sky_not_ready_reasons"):
 		# The sky's bakes (WeatherMap3D.get_sky_not_ready_reasons()): printed when the list changes.
 		var nr := str(weather.get_sky_not_ready_reasons())
