@@ -1815,3 +1815,200 @@ sample already past the clamp at 1 without them (a cloud's core, where the in-cl
 (cloud_cell_bound, on; exact). Lavapipe, fixed 30 fps: the cloud pass -2 to -6%, inside this bench's run-to-run spread
 (two runs of the same build differ by 4% and 78 dB; on against off 74 to 76 dB, the same floor). next-batch-clouds.md
 section C has the off line for the 4090.
+
+## Sky cost: the 1 ms plan, and why the passes are latency-bound (7 Dec 2026; issue 435)
+
+Target (Paulo, 7 Dec): the whole sky about 1 ms on the 4090 at 1440p, raster and path traced, never at the cost of looks
+(2 to 3 ms where a stage would lose quality). Reference: Horizon Zero Dawn about 2 ms on PS4 (4x4 reprojection of a
+quarter-res buffer, tiling noise textures, a 2D weather map); Nubis Evolved 4.2 to 1.3 ms on PS5 with distance-field
+steps; Nubis Cubed 2.1 ms (60 Hz) to 4 ms (30 Hz) on PS5 with voxel density, voxel light (0.1 to 0.2 ms every 8 frames,
+-40%) and a near/far split (-50%). No SIGGRAPH 2025 Advances or Talks session covered clouds; GTA VI and RDR2 have no
+published cloud costs. Plan with stages and budgets: the Sky at 1 ms doc (claude.ai artifact VQUXyuaxAoBabcCrCqPMmB).
+
+The 4090 tier 1 logs (meadow storm shot, 2560 x 1440, DLSS 0.75) say the sky passes are limited by their longest rays,
+not by how many there are: the reflection band at 4 bands (4 times the pixels of 16 bands) costs 11.8 against 7.9 ms;
+16x16 settled marches a quarter of 8x8's rays at the same cost (11.4 against 12.1 ms); 4x4 to 8x8 cut 14.6 ms of sky
+timestamps but 7 ms of raster frame. At 8x8 about 32 000 rays are marched a frame, a sixth of what the 4090 keeps in
+flight, so the pass lasts as long as its longest marches (grazing rays through the deck: up to 192 long steps and 768
+iterations, each in-cloud sample with its light reads). Fewer rays no longer help there. What does: cheaper samples
+(stage 2), shorter worst-case marches, more rays in flight (a ray split into segments composited front to back, as a
+froxel integration is, or the pass on the async compute queue beside other work). Lavapipe is throughput-bound, so it
+measures stage 2 but not these; next-batch-clouds.md section F has the 4090's own split.
+
+## Sky cost: the march split into segments, and where each pixel's cost goes (7 Dec 2026; issue 435)
+
+The 4090's sky passes are bound by their longest marches (above). The engine's async compute sky now runs a sky shader
+that reads REPROJECTION_SEGMENT as K invocations a pixel (rendering/environment/sky/march_segments, default 4; ray
+segmentation in parallel volume rendering, docs/ideas/async-sky.md). The march side: each segment takes a run of whole
+long steps of the cumulus march, so its samples lie on the one-segment lattice, starts from transmittance 1 and clips
+its last step at the stretch's end. The mid and high layers, rain shafts, dust and lake snow go in the last segment from
+under or inside the cumulus, in the first from above; the air behind goes in the last. ALPHA is now the opacity in every
+pass (the engine composites by it); the full resolution pass reads 1 - HALF_RES_COLOR.a.
+
+Lavapipe, sky bench low sun cover 0.6, 480 x 270, 60 frames at a fixed 30 fps: raster against the build before 99 dB
+(unchanged); compute K=1 against raster 65 dB; K=4 against K=1 49.5 dB (48.6 dB worst tile; the light and detail gates
+that read the running transmittance see 1 at each segment's start), and three times the work: a segment behind thick
+cloud cannot stop early or drop its light reads, since it does not know the cloud in front. The CPU renderer is
+throughput bound, so this is its worst case; on the 4090 the extra work fills idle lanes and the A/B there decides
+(next-batch-clouds.md: RD_SKY_SEGMENTS=1 against 4). Next, from the parallel volume rendering literature: early ray
+termination across segments (the front segments' opacity passed back), researched before it is built.
+
+Cost per pixel (WeatherSkyMaterial cloud_debug_cost 1, sky bench --debug-cost --no-reprojection: iterations, cloud
+samples and density reads per pixel, calibrated by a ramp): mean 40 iterations, p99 131, max 217 (of 768 allowed);
+cloud samples mean 7.6, p99 41; density reads mean 119, p99 641, max 838. About 12 density reads per cloud sample go
+to its light (two detailed near reads, the coarse sun march, the grid, the sky occlusion's four), so the longest pixels
+are those with many cloud samples, each with its light; the 32-lane wave's slowest pixel averages 49 iterations and
+137 reads. Unreal's caps for comparison: 768 view samples a ray (r.VolumetricCloud.ViewRaySampleMaxCount), the count
+growing with the path to 15 km (DistanceToSampleMaxCount), a mean-transmittance stop. cloud_refine_relax 3 trims the
+p99 iterations 6% (131 to 123). The 4090 split gained grid64 (the light grid read at 64 m: the most a finer baked light
+could save) and noocc (sky occlusion off) to price those reads there.
+
+Early ray termination with split rays, research (7 Dec 2026): sort-last parallel volume rendering loses it, "not effective
+for sort-last volume rendering" (Moloney, Ament, Weiskopf, Moller, Sort-First Parallel Volume Rendering, IEEE TVCG 2011,
+sec. 5.1); TeraRecon's pipelined renderer keeps each ray whole so its compositor can stop it (EP1209629A1); the one
+mechanism that passes occlusion between pieces is Moloney's depth buffer updated between chunks of bricks (more than
+twice as fast with six updates). Gao, Shen et al. (IEEE Vis 2004) reuse visibility across time steps (temporal occlusion
+coherence), conservatively. For the sky that maps to two engine options, both the frame graph thread's: segments marched
+in chunks with the front segments' transmittance shared between chunks (Moloney's update, a barrier a chunk), or last
+frame's transmittance at each segment's start read back per pixel (Gao's temporal coherence) to seed the gates and stop
+segments hidden last frame. Neither is built until the 4090 says whether K=4's extra work costs there.
+
+The engine's continuous version of Moloney's update landed (segment_front_transmittance, 9efdd6eb). The cumulus march
+calls it with t = 1 before the loop (a hidden segment marches nothing), after each cloud sample and every fourth clear
+long step, and its light detail, lighting LOD, sky occlusion, step relax and stop gates read the segment's transmittance
+times the front's. Lavapipe, same shot: compute K=1 unchanged (99 dB); K=4 shared 50.1 dB against K=1 and +96% half
+pass time, against +180% unshared (49.5 dB). The 4090 A/B (section F: K=4 shared, K=4 unshared, K=1, raster) decides.
+
+A fixed-resolution sparse sky, proposed by the optimisation survey (7 Dec 2026): a march at a resolution independent of the
+upscaler's scale, reused over 8 to 16 frames, and the radiance map a small cubemap a face a frame (Horizon Zero Dawn about
+2 ms; Assassin's Creed Shadows cited, but no published sky or cloud cost or method was found: the GDC 2025 talk's content
+is not online). Already in place: the 8x8 block marches one pixel in 64 a frame and reuses each over 64 frames at its own
+cloud depth (16x16 settled, one in 256, an option), and the radiance map's band is time-sliced over 16 frames and filtered
+once a cycle. The 4090 logs say pixel count is not the cost: a quarter of the rays (settled) cost the same as 8x8, and the
+radiance band at four times the pixels 1.5 times. Fewer rays at a fixed lower resolution would not shorten the frame;
+shorter worst-case rays (segments, above) and cheaper samples would. Section F measures both.
+
+## Sky cost: the sky's light from a baked field (8 Dec 2026; issue 435)
+
+Where an in-cloud sample's reads go (cost view above): two detailed near reads toward the sun, the coarse sun march and
+grid, one read 100 m up for the sky light, and four probes at the occlusion's reach (250 m) for the sky visibility. On
+the CPU renderer the sky light's reads are the largest share: the probes off -20% (42.7 dB), the 100 m read off -25%
+(36 dB); the near sun reads off -14% (36 dB). The sky light is a smooth quantity: each probe averages hundreds of metres.
+
+What the reference renderers do: Nubis Cubed (Schneider, Advances 2023) takes its ambient from the summed density toward
+the sky stored in its voxel grid, not from probes per sample; Unreal 5 keeps a cloud sky occlusion map (SkyAO,
+r.VolumetricCloud.SkyAO.*, 512 texels by default, 10 trace samples) for the sky light on the ground, and inside the
+cloud only scales its multiple scattering octaves; voxel cone tracing (Crassin et al. 2011) reads a prefiltered grid at
+the cone's width. No 2024 to 2026 shipped title or talk with a newer method was found (SIGGRAPH 2025 had no cloud talk).
+
+Built (WeatherMap3D.cloud_sky_vis, off until the 4090 and the frames pass; weather_cloud_sky_vis.cpp): the five reads
+baked round the camera once per cloud_shadow_interval into 64 m voxels (192 square, 12.3 km, 32 levels over the layer)
+by a canvas shader running the sky's own cloud functions, as the parked voxel shape was. Four voxels to a probe's reach,
+so the grid holds them without aliasing, where 48 m voxels could not hold the shape's 29 m octave. The view-dependent
+side probes (toward the camera and either side) come from three baked azimuths, 120 degrees apart, through a first
+order Fourier series (exact at the three). Past the grid, and blended over its outer tenth, the probes are computed as
+before; the read slides with the clouds' drift since the bake. Per sample: 4 texture taps in place of 5 cloud
+evaluations. cloud_sky_vis_grid 0 on the sky material reads the computed probes again (in-launch A/B).
+
+Measured (8 Dec 2026, CPU renderer, sky bench low sun cover 0.6, 60 frames at 30 fps; the field ready on frame 2): the
+frame 56.5 dB against the computed probes (55.1 dB worst 256 px tile, over the gate's 45), the half-res cloud pass -3%
+against a base in the same session (lavapipe's spread is about 4%, and its texture reads cost almost what the cloud
+evaluations do, as the parked voxel shape showed). The 4090, where a texture tap is far cheaper than a cloud evaluation,
+decides: next-batch-clouds.md section F, shot skyvis.
+
+## Sky cost: fewer long steps on grazing paths (8 Dec 2026; issue 435)
+
+A grazing path through the deck takes up to three times cloud_steps long steps (the count grows with the root of the
+path past 5 km), the longest marches of the frame. Unreal ramps its view samples with the traced distance up to a cap
+reached at 15 km (r.VolumetricCloud.DistanceToSampleMaxCount, ViewRaySampleMaxCount 768); Nubis Cubed lengthens its
+steps with the root of the distance from the camera. cloud_steps_grazing_max (default 3, today's frame) caps the growth.
+CPU renderer, sky bench low sun cover 0.6: 2 -5% half-res pass, 65 dB; 1.5 -14%, 55.7 dB (worst tile 55.5, over the
+gate). The far deck's steps were finer than its aerial perspective shows. The 4090 decides (section F: grazing2,
+grazing15); a default change waits for its numbers and a path traced frame.
+The three switches together (baked sky light, grazing cap 1.5, fine-step relax 3), same shot: half-res pass -17% to -23%
+against the two bases either side, the radiance band -13%, 48.6 dB (47.3 dB worst tile, over the gate). Section F: stack.
+
+## Sky cost: the cell table (8 Dec 2026; issue 435)
+
+Pricing the parts of a cloud sample on the CPU renderer by evaluating each twice: the detail erosion's texture reads +5%
+on the half-res pass (+16% on the radiance band); the cumulus cell search so large that its doubled shader ran the
+compiler out of memory. Each sample walks up to nine neighbouring cells (fewer with the cells' reach mask) and for each
+that can reach it draws the cell's cloud from about twenty hashes, reads the cover noise at the cell's middle in sparse
+skies, and with storms its type and base.
+
+Horizon's answer is a 2D weather map read once a sample (Schneider 2015, 2017), which presumes a continuous coverage
+field; Nubis Cubed bakes the whole density into voxels. This sky's cumulus are discrete clouds with their own outlines,
+heights and lives, so the exact equivalent is a table of each cell's draw, the per-instance data a renderer keeps in a
+buffer instead of deriving it per vertex. WeatherMap3D.cloud_cell_table (off by default; needs the cells' reach mask): each frame a
+canvas shader runs wc_cell_params and wc_cell_bump (the same functions the march falls back to) for the 64 x 64 cells
+of the mask's window and stores, 7 texels a cell: the cloud's middle, size and draw; its age and height and sag hashes;
+its frame offset hashes and the cover at the cell's middle; its type and base at its middle (with storms); its three
+bumps. wc_cells fetches them; a cell outside the window, or a table baked for another evolve, is drawn as before.
+The same clouds to the table's half floats (a cloud's middle within 0.3 m). Off until the 4090 A/B; bench --cell-table,
+sky material cloud_cell_table_on 0 to read the draws computed in the same launch.
+Measured (CPU renderer, sky bench low sun cover 0.6, two pairs): 55.7 dB against the draws computed (57.8 dB worst
+tile); the half-res pass -2% and -11%, the radiance band -3% and -12% (lavapipe's texel fetches cost much of what the
+hashes do; the 4090 decides, section F shot celltable). With it off the frame is 70 dB from the build before (the bump
+offset now multiplied in another order).
+
+## Sky cost: what bounds the 4090 passes (Nsight, 8 Dec 2026; issue 435)
+
+Meadow raster, 1440p at realtime 0.75, build 40c39c52, settled frame: GPU frame 58.5 ms, of which Sky Half Res
+(Reprojected) 15.4-16.2 ms, Sky Octmap Half Res 9.9-11.2 ms (40-60 ms in the first frames, the whole map at once),
+quarter and resolve under 0.2 ms.
+
+Whole-frame counters say the GPU is mostly empty: SM throughput 17% of peak, warps inactive with the SM idle 44% of the
+time, about 1.1 thread groups resident per SM on the main queue, compute warps 2.7% of peak. The passes are tiny: the 8x8
+block marches one ray per 8x8 pixels, 240 x 135 = 32,400 rays, about 1,000 warps, where the 4090 holds 128 SMs x 48
+warps; the octmap band is 128 x 8 = 1,024 rays, 32 warps. So each pass is one wave, and lasts as long as its longest
+warp's chain of dependent instructions, with two or fewer warps per scheduler to hide latency. This matches the earlier
+4090 findings: 4x more rays (4x4 block) cost about 1.85x, the settled mode's 4x fewer rays cost the same as 8x8.
+
+The cost maps (bench --debug-cost, lavapipe, cover 0.6 low sun) give the gap between what lavapipe measures (the sum)
+and what the 4090 pays (the longest warp): mean ray 118 density reads, longest 32-ray warp 838 (7x the mean); the mean
+warp's longest ray is 1.15-1.43x the mean ray as a warp's rays spread from adjacent to four pixels apart. So a lavapipe
+saving reaches the 4090 only as far as it shortens the longest rays (grazing, thick cloud); scripts/warp model in the
+clouds thread's scratch (warpmodel.py) prices that.
+
+Does the octmap need a refresh every frame? It is not redrawn every frame: one band of 1/16 is, and drawing it less
+often would not shorten the frames that draw it, since 32 warps cost the longest ray either way. The levers are the same
+as for the view pass.
+
+Plan, in the order of what each saves on a one-wave pass:
+1. Overlap the two passes: they share no data (the band writes its own texture), so with no barrier between them, or one
+   dispatch for both, the frame pays about the longer (16 ms) instead of the sum (27 ms). No image change.
+2. Run them beside the frame: compute on the main queue was active 34.5% of the frame against 16% on the async queue, and
+   the async queue showed no resident thread groups in the sampled counters, so the passes look serialised with the
+   graphics work. Started at the top of the frame on the async queue (the inputs are last frame's and the camera), the
+   rest of the frame fills the idle SMs. Owner: the frame graph (async-sky.md).
+3. Shorten the longest warp: march each ray with K invocations (REPROJECTION_SEGMENT, the k4 launch; Smolder, SIGGRAPH
+   2026 Advances, also splits volumes into at most 4 segments a pixel and leans on wave intrinsics); cap a ray's samples
+   (Unreal's view and reflection sample caps); the grazing step cap (grazing15 shot).
+4. The octmap's rays at reflection grade: cloud_radiance_refine 1 (octmap -54% lavapipe, 40 dB unfiltered, to be judged
+   on the filtered radiance) and a lower sample cap for the band, as Unreal's reflection capture does.
+Correction (coordinator, same day): the capture ran with --gpu-profile, which keeps the async groups on the main queue
+and serialises the passes, so the queue split and the back-to-back passes above are artefacts of profiling. Unprofiled,
+the two passes are separate async groups that can already overlap; 1 and 2 wait on a clean trace without --gpu-profile.
+The per-pass serial costs and the one-wave reading stand, so 3 and 4 are the work.
+Cloud checks: pixel-identical frames for 1 and 2, the frame graph's RD_GRAPH_STATS for the barrier, and warpmodel.py on
+the cost maps for 3 and 4.
+
+### 8 Dec evening: segments on the 4090, workgroups, and a sample budget
+
+The PC's segments test (40c39c52) made the sky much slower: Sky Half Res (Reprojected) 12.5 ms at K=1, 68.9 at K=4,
+70.9 at K=4 without sharing, 120.7 at K=8; the octmap band 8.0, 15.4, 14.3, 25.4. The segments are the workgroup's z, so
+they run on the same SMs as K=1 while the split about doubles the work (lavapipe +96%). The octmap band shows the real
+bound: 1,024 rays in 8x8 groups is 16 workgroups, so about 16 of the 4090's 128 SMs get sky work at all. That fits the
+earlier 4090 numbers (4x the rays through 4x the groups cost 1.85x; 4x the octmap rows 1.5x) and the landscape's same
+pass at 36% SM against the meadow's 2-3%. So the lever is more workgroups for the same rays: RD_SKY_GROUP=8x4|4x4 (the
+compute passes' workgroup; default 8x8), frames identical on lavapipe (4x4 99 dB; 8x4 75.6 dB, the runs' own spread).
+Splitting a pass into row bands would not give short async dispatches (each band's rays still run to their end on few
+SMs); bounded dispatches need the march split in time with the ray's state kept between dispatches (wavefront path
+tracing: Laine, Karras and Aila, HPG 2013), the next design if the frame graph's async coupling needs it (NVIDIA,
+"Advanced API Performance: Async Compute and Overlap": don't use long async workloads unless they finish before the sync
+queue depends on them).
+A per-ray sample budget (past N in-cloud samples the fine steps take the long step) was tried and dropped: inside thick
+cloud the long steps still sample, so even a budget of 1 left the longest rays' samples (53) and reads (838) unchanged; a
+real cap needs growing steps, a visible change.
+4090 (build 38918589, meadow raster, settled; Sky Half Res (Reprojected) and Sky Octmap Half Res): 8x8 12.7 and 8.1 ms,
+8x4 12.3 and 7.6, 4x4 9.1 and 6.5. 4x4 is the default (compute_group 2): about 5 ms a frame, identical frames.

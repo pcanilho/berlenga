@@ -63,6 +63,7 @@ void ShaderTypes::add_raster_ray_renames(HashMap<StringName, String> &r_renames)
 	r_renames["RAY_BOUNCES"] = "0";
 	r_renames["RAY_DIFFUSE_BOUNCES"] = "0";
 	r_renames["RAY_FOOTPRINT"] = "0.0";
+	r_renames["RAY_PATH_FOOTPRINT"] = "0.0";
 }
 
 ShaderTypes *ShaderTypes::singleton = nullptr;
@@ -251,6 +252,10 @@ ShaderTypes::ShaderTypes() {
 	// The path tracer ray's cone where it meets the surface (ray cones), in world units: detail finer than this is
 	// below the pixel. 0 where unknown and in raster, which has screen derivatives.
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
+	// The area the path's sample stands for at this surface, in world units across: RAY_FOOTPRINT, widened after a
+	// diffuse bounce to the segment's length (a path's area spread, Muller et al. 2021). Detail finer than this
+	// averages out in the light the path carries back, so a material may draw its mean there. 0 in raster.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_PATH_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
@@ -603,6 +608,17 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_FRAME"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_BLOCK"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_PERIOD"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENT"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENTS"] = constt(ShaderLanguage::TYPE_UINT);
+	{
+		// Early ray termination across the segments of a segmented march (docs/ideas/async-sky.md): publishes this
+		// segment's own running transmittance and returns the product of the running transmittances of the segments
+		// in front of it (an upper bound of their final one), so a segment hidden behind them can stop. 1 in raster.
+		ShaderLanguage::StageFunctionInfo func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("segment_transmittance", ShaderLanguage::TYPE_FLOAT));
+		func.return_type = ShaderLanguage::TYPE_FLOAT;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["segment_front_transmittance"] = func;
+	}
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["LIGHT0_ENABLED"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["LIGHT0_DIRECTION"] = constt(ShaderLanguage::TYPE_VEC3);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["LIGHT0_ENERGY"] = constt(ShaderLanguage::TYPE_FLOAT);

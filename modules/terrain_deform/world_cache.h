@@ -19,20 +19,24 @@
 #pragma once
 
 // World cache: the results of the terrain's expensive deterministic stages (dune tiles, erosion tiles, rock obstacle
-// cells, the snow climate), kept on disk under a hash of everything a piece reads, so a later launch loads the same
-// bytes instead of computing them again (docs/ideas/optimisation.md, "world cache"). Pieces are per stage and per
-// zone (a tile or cell), so an edit recomputes only the zones whose inputs changed. The key also holds the running
-// executable's size and modification time, so a rebuilt engine never reads results of other code.
+// cells, plant sets, cloud noise), kept on disk under a hash of everything a piece reads, so a later launch loads the
+// same bytes instead of computing them again (docs/ideas/optimisation.md, "world cache"; docs/ideas/scene-cache.md).
+// Pieces are per stage and per zone (a tile or cell), so an edit recomputes only the zones whose inputs changed. The
+// key also holds the code's fingerprint (a SHA-256 of the sources that can shape a piece and the build options, made
+// by modules/terrain_deform/SCsub), so a rebuild that changed a generator never reads results of other code, and a
+// rebuild that changed only the renderer or the editor keeps them. BERLENGA_WORLD_CACHE_KEY=exe keys on the running
+// executable's size and modification time instead (every rebuild starts clean).
 //
 // Pieces are files in 256 folders by the first two hex digits of their name.
 // Settings: world/cache/enabled (default on), world/cache/path (default: the OS cache folder's berlenga/world) and
 // world/cache/max_mb (4096; the environment's BERLENGA_WORLD_CACHE_MB wins; 0 = no cap): over the cap a store deletes
-// the oldest pieces of the whole cache, down to 80% of it.
+// the least recently used pieces of the whole cache (a load touches its piece), down to 80% of it.
 // Thread-safe: stages call it from worker threads.
 
 #include "core/string/ustring.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/vector.h"
+#include "core/variant/dictionary.h"
 
 #include <cstdint>
 
@@ -76,4 +80,9 @@ public:
 	// Pieces deleted to keep the cache within its cap since the start, and the cap (bytes, 0 = none).
 	static uint64_t get_evicted();
 	static uint64_t get_budget();
+	// Per stage: pieces loaded, missed and stored, MB stored, seconds loading and seconds computing (from a miss to its
+	// store), since the start.
+	static Dictionary get_stage_report();
+	// The first 8 bytes of the code fingerprint in hex, or "exe" when keyed on the executable.
+	static String get_code_key();
 };

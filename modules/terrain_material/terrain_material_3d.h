@@ -149,6 +149,7 @@ private:
 	bool far_blend_enabled = true;
 	float far_start = 300.0;
 	bool far_start_from_vegetation = true;
+	bool bounce_lod = true; // path tracer: detail filtered by RAY_PATH_FOOTPRINT after a diffuse bounce
 	bool cliff_self_shadow = true;
 	float far_fade = 150.0;
 	// The far forest band (docs/ideas/steep-ranges.md, "Item 6: far forest band"): past canopy_start, where the
@@ -176,6 +177,7 @@ private:
 	void _layer_changed();
 	void _update_params();
 	void _keep_own_shader();
+	String _generate_shader_code() const;
 
 protected:
 	static void _bind_methods();
@@ -239,6 +241,8 @@ public:
 	float get_far_start() const { return far_start; }
 	void set_far_start_from_vegetation(bool p_value);
 	bool is_far_start_from_vegetation() const { return far_start_from_vegetation; }
+	void set_bounce_lod(bool p_value);
+	bool is_bounce_lod() const { return bounce_lod; }
 	void set_cliff_self_shadow(bool p_value);
 	bool is_cliff_self_shadow() const { return cliff_self_shadow; }
 	void set_far_fade(float p_value);

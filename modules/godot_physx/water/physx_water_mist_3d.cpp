@@ -18,9 +18,8 @@
 
 #include "physx_water_mist_3d.h"
 
-#include "modules/world/world_contracts.h"
-
 #include "core/config/engine.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "scene/3d/camera_3d.h"
@@ -33,6 +32,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_volumes.h"
 
 #include "modules/modules_enabled.gen.h" // For weather.
+#include "modules/world/world_contracts.h"
 #ifdef MODULE_WEATHER_ENABLED
 #include "modules/weather/weather_map_3d.h"
 #endif
@@ -347,6 +347,14 @@ static void _publish_mists() {
 		return;
 	}
 	claim_fog(used[0]);
+	// The atlas feeds the path tracer alone: nothing to build while the view rasterises (the next upload after path
+	// tracing comes on builds it).
+	const Ref<Environment> env = find_environment(used[0]);
+	if (env.is_null() || !env->is_pathtracing_enabled()) {
+		atlas.unref();
+		RTVolumes::set_dense(dv);
+		return;
+	}
 	const PhysXWaterMist3D *first = used[0];
 	dv.extinction = PhysXWaterMist3D::extinction_per_density(first->get_drop_radius());
 	dv.albedo = 0.999f; // water barely absorbs over these paths
@@ -417,6 +425,36 @@ static void _publish_mists() {
 	RTVolumes::set_dense(dv);
 }
 
+// Every mist's upload rebuilds the shared atlas from all of them: with many mists stepping in the same tick that is
+// one rebuild per mist (quadratic). The uploads mark it instead, and it is rebuilt once, at the end of the frame
+// (call_deferred: the message queue's flush, before the frame is drawn).
+static bool publish_pending = false;
+
+static void _publish_mists_pending() {
+	publish_pending = false;
+	_publish_mists();
+}
+
+static void _queue_publish_mists() {
+	if (publish_pending) {
+		return;
+	}
+	publish_pending = true;
+	callable_mp_static(&_publish_mists_pending).call_deferred();
+}
+
+// The fade is one factor per axis: _upload() takes them once per row and column instead of per cell.
+static float _mist_side_fade(int p_i, int p_n) {
+	const float w = MIN(3.0f, 0.25f * p_n);
+	const float t = CLAMP(float(MIN(p_i, p_n - 1 - p_i)) / MAX(w, 1.0f), 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+static float _mist_top_fade(int p_y, int p_n) {
+	const float top = CLAMP(float(p_n - 1 - p_y) / MAX(MIN(3.0f, 0.25f * p_n), 1.0f), 0.0f, 1.0f);
+	return top * top * (3.0f - 2.0f * top);
+}
+
 void PhysXWaterMist3D::_upload() {
 	const Vector3i d = dims;
 	if (d.x < 2) {
@@ -424,13 +462,28 @@ void PhysXWaterMist3D::_upload() {
 	}
 	Vector<Ref<Image>> slices;
 	slices.resize(d.z);
+	LocalVector<float> fade_x;
+	LocalVector<float> fade_y;
+	fade_x.resize(d.x);
+	fade_y.resize(d.y);
+	for (int x = 0; x < d.x; x++) {
+		fade_x[x] = _mist_side_fade(x, d.x);
+	}
+	for (int y = 0; y < d.y; y++) {
+		fade_y[y] = _mist_top_fade(y, d.y);
+	}
 	for (int z = 0; z < d.z; z++) {
 		PackedByteArray bytes;
 		bytes.resize(d.x * d.y * 2);
 		uint16_t *w = (uint16_t *)bytes.ptrw();
 		const float *rho = density.ptr() + z * d.x * d.y;
-		for (int i = 0; i < d.x * d.y; i++) {
-			w[i] = Math::make_half_float(rho[i] * _wall_fade(i % d.x, i / d.x, z));
+		const float fade_z = _mist_side_fade(z, d.z);
+		for (int y = 0; y < d.y; y++) {
+			const float fade_zy = fade_z * fade_y[y];
+			for (int x = 0; x < d.x; x++) {
+				const int i = y * d.x + x;
+				w[i] = Math::make_half_float(rho[i] * (fade_x[x] * fade_zy));
+			}
 		}
 		slices.write[z] = Image::create_from_data(d.x, d.y, false, Image::FORMAT_RH, bytes);
 	}
@@ -457,7 +510,7 @@ void PhysXWaterMist3D::_upload() {
 	fog->set_size(extent);
 	fog_material->set_density(extinction_per_density(drop_radius));
 	fog_material->set_density_texture(texture);
-	_publish_mists();
+	_queue_publish_mists();
 }
 
 void PhysXWaterMist3D::advance(float p_seconds) {
@@ -524,15 +577,9 @@ void PhysXWaterMist3D::set_wet_surfaces(bool p_enabled) {
 
 // Soft walls: what is drawn fades to nothing over the last cells at the sides and the top of the box, so the box
 // never shows as an outline (the mist inside it reaches the walls wherever the air carries it). The floor keeps its
-// mist: the box stands on the ground.
+// mist: the box stands on the ground (_mist_side_fade, _mist_top_fade above).
 float PhysXWaterMist3D::_wall_fade(int p_x, int p_y, int p_z) const {
-	auto ramp = [](int p_i, int p_n) {
-		const float w = MIN(3.0f, 0.25f * p_n);
-		const float t = CLAMP(float(MIN(p_i, p_n - 1 - p_i)) / MAX(w, 1.0f), 0.0f, 1.0f);
-		return t * t * (3.0f - 2.0f * t);
-	};
-	const float top = CLAMP(float(dims.y - 1 - p_y) / MAX(MIN(3.0f, 0.25f * dims.y), 1.0f), 0.0f, 1.0f);
-	return ramp(p_x, dims.x) * ramp(p_z, dims.z) * top * top * (3.0f - 2.0f * top);
+	return _mist_side_fade(p_x, dims.x) * _mist_side_fade(p_z, dims.z) * _mist_top_fade(p_y, dims.y);
 }
 
 float PhysXWaterMist3D::get_cell_density(int p_x, int p_y, int p_z) const {

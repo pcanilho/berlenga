@@ -1832,6 +1832,12 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST("rendering/rendering_device/acceleration_structure/dynamic_compaction", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/parallel_command_recording", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/async_compute", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::BOOL, "rendering/rendering_device/pipeline_cache/enable"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/rendering_device/pipeline_cache/save_chunk_size_mb", PROPERTY_HINT_RANGE, "0.000001,64.0,0.001,or_greater"), 3.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/max_size_mb", PROPERTY_HINT_RANGE, "1,2047,1"), 1024);

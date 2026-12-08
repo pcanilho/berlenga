@@ -1594,6 +1594,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["REPROJECTION_FRAME"] = "0u"; // no half_res_reprojection here
 		actions.renames["REPROJECTION_BLOCK"] = "4u";
 		actions.renames["REPROJECTION_PERIOD"] = "16u";
+		actions.renames["REPROJECTION_SEGMENT"] = "0u"; // the whole ray in one invocation
+		actions.renames["REPROJECTION_SEGMENTS"] = "1u";
+		actions.renames["segment_front_transmittance"] = "sky_segment_front_transmittance";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";

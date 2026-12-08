@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/math/math_funcs.h"
 #include "core/math/math_funcs_binary.h"
+#include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/templates/radix_sort.h"
@@ -48,6 +49,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_billboard.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -580,6 +582,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		cage_shader.pipeline = RD::get_singleton()->compute_pipeline_create(cage_shader.version_shader);
 	}
 
+	// The screen sky after the trace (docs/ideas/pt-sky-after-trace.md).
+	{
+		Vector<String> sky_modes;
+		sky_modes.push_back("\n");
+		sky_composite_shader.shader.initialize(sky_modes);
+		sky_composite_shader.version = sky_composite_shader.shader.version_create();
+		sky_composite_shader.version_shader = sky_composite_shader.shader.version_get_shader(sky_composite_shader.version, 0);
+		sky_composite_shader.pipeline = RD::get_singleton()->compute_pipeline_create(sky_composite_shader.version_shader);
+	}
+
 	_omm_initialize();
 }
 
@@ -618,6 +630,9 @@ RenderRaytracing::~RenderRaytracing() {
 	_free_cage_buffers();
 	if (cage_shader.version.is_valid()) {
 		cage_shader.shader.version_free(cage_shader.version);
+	}
+	if (sky_composite_shader.version.is_valid()) {
+		sky_composite_shader.shader.version_free(sky_composite_shader.version);
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
@@ -867,6 +882,114 @@ bool RenderRaytracing::rt_has_sky_texture(RenderSceneBuffersRD *p_render_buffers
 RID RenderRaytracing::rt_get_sky_texture(RenderSceneBuffersRD *p_render_buffers) const {
 	ERR_FAIL_NULL_V(p_render_buffers, RID());
 	return p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY);
+}
+
+bool RenderRaytracing::sky_after_trace_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_AFTER_TRACE");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace");
+}
+
+void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used) {
+	ERR_FAIL_NULL(p_render_buffers);
+	// Made on first use; it goes with the render buffers (a resize or the viewport's end).
+	if (p_used && !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT)) {
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1);
+		RD::TextureView view;
+		view.swizzle_r = RD::TEXTURE_SWIZZLE_A;
+		p_render_buffers->create_texture_view(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RB_TEX_RT_SKY_MASK_SOURCE, view);
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK, RD::DATA_FORMAT_D16_UNORM, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1);
+	}
+}
+
+bool RenderRaytracing::sky_after_trace_mask_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_MASK");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace_mask");
+}
+
+bool RenderRaytracing::sky_band_beside_trace_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_BAND_BESIDE_TRACE");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_band_beside_trace");
+}
+
+RID RenderRaytracing::rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	return p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) ? p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) : RID();
+}
+
+RID RenderRaytracing::rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
+}
+
+RID RenderRaytracing::rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!rt_has_sky_texture(p_render_buffers) || !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, rt_get_sky_texture(p_render_buffers), p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
+}
+
+void RenderRaytracing::sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers) {
+	ERR_FAIL_NULL(p_render_buffers);
+	if (!sky_composite_shader.pipeline.is_valid() || !rt_has_texture(p_render_buffers) || !rt_has_sky_texture(p_render_buffers) ||
+			!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT)) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const Size2i size = p_render_buffers->get_internal_size();
+
+	thread_local LocalVector<RD::Uniform> uniforms;
+	uniforms.clear();
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 0;
+	u.append_id(rt_get_texture(p_render_buffers));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 1;
+	u.append_id(p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+	u.binding = 2;
+	u.append_id(RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+	u.append_id(rt_get_sky_texture(p_render_buffers));
+	uniforms.push_back(u);
+	RID set = UniformSetCacheRD::get_singleton()->get_cache_vec(sky_composite_shader.version_shader, 0, uniforms);
+
+	struct {
+		int32_t size[2];
+		uint32_t pad[2];
+	} push = { { size.x, size.y }, { 0, 0 } };
+
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, sky_composite_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+	rd->compute_list_end();
 }
 
 RID RenderRaytracing::rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
@@ -1439,6 +1562,41 @@ static void _rt_prune_handle_map(HashMap<RTMMSurfaceKey, RID> &r_map, RTHandleMa
 // Per-frame preparation
 // ---------------------------------------------------------------------------
 
+// RT_MEM_STATS=N: every N frames, the merged MultiMesh entries (count, built, used in the last two frames, their
+// buffers' bytes) and the surfaces left out waiting for a capture, so a memory curve tells first builds from a leak:
+// first builds come with pending surfaces falling as entries grow; a leak grows entries without used ones growing.
+void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
+	static const int interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
+	if (interval <= 0) {
+		return;
+	}
+	if (p_frame % uint32_t(interval) != 0) {
+		mem_stats_pending_surfaces = 0;
+		return;
+	}
+	uint32_t count = 0, built = 0, used = 0, captured = 0;
+	uint64_t bytes = 0, used_bytes = 0;
+	for (const RID &rid : merged_mm_pool.get_owned_list()) {
+		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		if (!e) {
+			continue;
+		}
+		count++;
+		built += e->blas_built_once ? 1 : 0;
+		captured += e->capture.stamp != 0 ? 1 : 0;
+		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes;
+		bytes += b;
+		if (e->last_used_frame + 2 >= p_frame) {
+			used++;
+			used_bytes += b;
+		}
+	}
+	const double mb = 1.0 / (1024.0 * 1024.0);
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces));
+	mem_stats_pending_surfaces = 0;
+}
+
 void RenderRaytracing::prepare_frame() {
 	tlas_instances.clear();
 	tlas_transparent_instances.clear();
@@ -1456,6 +1614,8 @@ void RenderRaytracing::prepare_frame() {
 		}
 	});
 	_rt_prune_handle_map(shared_capture_entries, shared_capture_prune, deformed_pool);
+
+	_print_mem_stats(current_frame);
 
 	_rt_sweep_pool(merged_mm_sweep, merged_mm_pool, [&](RID p_handle, RTMergedMMEntry &p_entry) {
 		if (_rt_merged_mm_entry_expired(p_entry, current_frame)) {
@@ -2132,6 +2292,9 @@ bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) cons
 // Tetrahedral cages
 // ---------------------------------------------------------------------------
 
+// The view that reads back cage level errors (one RenderRaytracing at a time, as with opacity micromaps).
+static RenderRaytracing *_rt_cage_owner = nullptr;
+
 // Each tet is grown about its centre by this, so rays can't slip between neighbours where their shared faces meet (as
 // Gruen et al. do; their crack-free variant is 19 to 80 times slower).
 static constexpr real_t RT_CAGE_GROWTH = 2.5e-6;
@@ -2448,95 +2611,229 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 	if (cage.is_empty()) {
 		return;
 	}
-
-	// The pieces tet by tet. A 16-bit index range then starts on a 4-byte boundary, as the hit shaders read them:
-	// a tet with an odd triangle count gets a degenerate one, outside its BLAS.
-	Array out = _rt_cage_arrays(arrays, source.format, cage, indices, positions.size());
-	PackedInt32Array out_indices;
-	LocalVector<uint32_t> first, count;
-	for (uint32_t t = 0; t < cage.tet_count(); t++) {
-		first.push_back(out_indices.size() / 3);
-		count.push_back(cage.tet_first_triangle[t + 1] - cage.tet_first_triangle[t]);
-		for (uint32_t p = cage.tet_first_triangle[t] * 3; p < cage.tet_first_triangle[t + 1] * 3; p++) {
-			out_indices.push_back(int32_t(cage.indices[p]));
-		}
-		if (count[t] & 1) {
-			const int32_t v = int32_t(cage.indices[cage.tet_first_triangle[t] * 3]);
-			out_indices.push_back(v);
-			out_indices.push_back(v);
-			out_indices.push_back(v);
-		}
-	}
-	out[RSE::ARRAY_INDEX] = out_indices;
 	// Uncompressed: every tet's BLAS reads the same positions with no decode transform.
 	const uint64_t flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
-	RenderingServerTypes::SurfaceData pieces;
-	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&pieces, RSE::PRIMITIVE_TRIANGLES, out, Array(), Dictionary(), flags) != OK);
-	r_cage.mesh = mesh_storage->mesh_allocate();
-	mesh_storage->mesh_initialize(r_cage.mesh);
-	mesh_storage->mesh_add_surface(r_cage.mesh, pieces);
-	void *piece_surface = mesh_storage->mesh_get_surface(r_cage.mesh, 0u);
-	ERR_FAIL_NULL(piece_surface);
+	const String name = "RT BLAS cage [" + itos(p_request.cache_key) + "]";
 
-	RD::AccelerationStructureGeometry as_geom;
-	if (!_fill_surface_blas_geometry(piece_surface, RID(), RID(), false, &r_cage.surface, as_geom, 0) || (r_cage.surface.geometry.flags & RT_GEOM_FLAG_COMPRESSED)) {
+	// The captured corners: L0's, then those only coarser levels use, keyed by their point on L0's grid.
+	RTTetCage corners = cage;
+	HashMap<uint64_t, uint32_t> corner_of;
+	const auto grid_key = [&](const Vector3 &p_point) -> uint64_t {
+		const Vector3 g = ((p_point - cage.origin) / cage.cell_size).round();
+		return uint64_t(int64_t(g.x) & 0x1FFFFF) | (uint64_t(int64_t(g.y) & 0x1FFFFF) << 21) | (uint64_t(int64_t(g.z) & 0x1FFFFF) << 42);
+	};
+	for (uint32_t c = 0; c < cage.cage_vertices.size(); c++) {
+		corner_of.insert(grid_key(cage.cage_vertices[c]), c);
+	}
+
+	r_cage.level_first.clear();
+	r_cage.level_first.push_back(0);
+
+	// One level: its pieces as one internal mesh, tet by tet (a 16-bit index range then starts on a 4-byte boundary, as
+	// the hit shaders read them: a tet with an odd triangle count gets a degenerate one, outside its BLAS), one BLAS per
+	// tet over its range, and its tets' corners (in the captured corners) and rest inverses.
+	const auto add_level = [&](const RTTetCage &p_level, RTSurfaceData &r_surface, RID &r_mesh, RD::AccelerationStructureGeometry *r_whole) -> bool {
+		Array out = _rt_cage_arrays(arrays, source.format, p_level, indices, positions.size());
+		PackedInt32Array out_indices;
+		LocalVector<uint32_t> first, count;
+		for (uint32_t t = 0; t < p_level.tet_count(); t++) {
+			first.push_back(out_indices.size() / 3);
+			count.push_back(p_level.tet_first_triangle[t + 1] - p_level.tet_first_triangle[t]);
+			for (uint32_t p = p_level.tet_first_triangle[t] * 3; p < p_level.tet_first_triangle[t + 1] * 3; p++) {
+				out_indices.push_back(int32_t(p_level.indices[p]));
+			}
+			if (count[t] & 1) {
+				const int32_t v = int32_t(p_level.indices[p_level.tet_first_triangle[t] * 3]);
+				out_indices.push_back(v);
+				out_indices.push_back(v);
+				out_indices.push_back(v);
+			}
+		}
+		out[RSE::ARRAY_INDEX] = out_indices;
+		RenderingServerTypes::SurfaceData pieces;
+		ERR_FAIL_COND_V(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&pieces, RSE::PRIMITIVE_TRIANGLES, out, Array(), Dictionary(), flags) != OK, false);
+		r_mesh = mesh_storage->mesh_allocate();
+		mesh_storage->mesh_initialize(r_mesh);
+		mesh_storage->mesh_add_surface(r_mesh, pieces);
+		void *piece_surface = mesh_storage->mesh_get_surface(r_mesh, 0u);
+		ERR_FAIL_NULL_V(piece_surface, false);
+		RD::AccelerationStructureGeometry as_geom;
+		if (!_fill_surface_blas_geometry(piece_surface, RID(), RID(), false, &r_surface, as_geom, 0) || (r_surface.geometry.flags & RT_GEOM_FLAG_COMPRESSED)) {
+			return false;
+		}
+		ERR_FAIL_COND_V(r_surface.geometry.index_format == RT_INDEX_FORMAT_NONE, false);
+		if (r_whole) {
+			*r_whole = as_geom;
+		}
+		const uint32_t index_size = r_surface.geometry.index_format == RT_INDEX_FORMAT_UINT16 ? 2u : 4u;
+		for (uint32_t t = 0; t < p_level.tet_count(); t++) {
+			RD::AccelerationStructureGeometry tet_geom = as_geom;
+			tet_geom.geometry.triangles.index_offset += first[t] * 3 * index_size;
+			tet_geom.geometry.triangles.index_count = count[t] * 3;
+			const RID blas = _create_blas({ &tet_geom, 1 }, false, false, name, r_dirty_blas_list);
+			if (!blas.is_valid()) {
+				return false;
+			}
+			r_cage.tet_blas.push_back(blas);
+			RT_GeometryData geometry = r_surface.geometry;
+			geometry.index_buffer_address += uint64_t(first[t]) * 3 * index_size;
+			geometry.primitive_count = count[t];
+			r_cage.tet_geometry.push_back(geometry);
+			Vector3 p[4];
+			for (int c = 0; c < 4; c++) {
+				p[c] = p_level.cage_vertices[p_level.tets[t * 4 + c]];
+				const uint64_t key = grid_key(p[c]);
+				uint32_t *at = corner_of.getptr(key);
+				if (!at) {
+					corner_of.insert(key, corners.cage_vertices.size());
+					corners.cage_vertices.push_back(p[c]);
+					corners.cage_nearest_vertex.push_back(p_level.cage_nearest_vertex[p_level.tets[t * 4 + c]]);
+					at = corner_of.getptr(key);
+				}
+				r_cage.tet_corners.push_back(*at);
+			}
+			r_cage.tet_center.push_back((p[0] + p[1] + p[2] + p[3]) * 0.25f);
+			// M = [v1 - v0, v2 - v0, v3 - v0 | v0]: the tet's unit frame to mesh space.
+			const Transform3D inverse = Transform3D(Basis(p[1] - p[0], p[2] - p[0], p[3] - p[0]), p[0]).affine_inverse();
+			for (int row = 0; row < 3; row++) {
+				for (int c = 0; c < 3; c++) {
+					r_cage.tet_rest_inverse.push_back(float(inverse.basis.rows[row][c]));
+				}
+				r_cage.tet_rest_inverse.push_back(float(inverse.origin[row]));
+			}
+		}
+		r_cage.level_first.push_back(r_cage.tet_blas.size());
+		r_cage.level_sources.push_back(r_surface.sources);
+		r_cage.piece_triangles += p_level.piece_triangle_count();
+		return true;
+	};
+
+	RD::AccelerationStructureGeometry whole;
+	if (!add_level(cage, r_cage.surface, r_cage.mesh, &whole)) {
 		_free_cage_surface(r_cage);
 		return;
 	}
-	const uint32_t index_size = r_cage.surface.geometry.index_format == RT_INDEX_FORMAT_UINT16 ? 2u : 4u;
-	ERR_FAIL_COND(r_cage.surface.geometry.index_format == RT_INDEX_FORMAT_NONE);
-	const String name = "RT BLAS cage [" + itos(p_request.cache_key) + "]";
-	r_cage.tet_blas.resize(cage.tet_count());
-	r_cage.tet_geometry.resize(cage.tet_count());
-	r_cage.tet_center.resize(cage.tet_count());
-	for (uint32_t t = 0; t < cage.tet_count(); t++) {
-		RD::AccelerationStructureGeometry tet_geom = as_geom;
-		tet_geom.geometry.triangles.index_offset += first[t] * 3 * index_size;
-		tet_geom.geometry.triangles.index_count = count[t] * 3;
-		r_cage.tet_blas[t] = _create_blas({ &tet_geom, 1 }, false, false, name, r_dirty_blas_list);
-		r_cage.tet_center[t] = (cage.cage_vertices[cage.tets[t * 4]] + cage.cage_vertices[cage.tets[t * 4 + 1]] + cage.cage_vertices[cage.tets[t * 4 + 2]] + cage.cage_vertices[cage.tets[t * 4 + 3]]) * 0.25f;
-		RT_GeometryData &geometry = r_cage.tet_geometry[t];
-		geometry = r_cage.surface.geometry;
-		geometry.index_buffer_address += uint64_t(first[t]) * 3 * index_size;
-		geometry.primitive_count = count[t];
-		if (!r_cage.tet_blas[t].is_valid()) {
+	r_cage.fine_corners = cage.cage_vertices.size();
+
+	// Interpolation of every L0 corner in a level's tets (the first that holds it), for the error of that level.
+	const auto add_interpolation = [&](uint32_t p_level, bool p_extrapolate) {
+		const uint32_t first = r_cage.level_first[p_level], end = r_cage.level_first[p_level + 1];
+		for (uint32_t c = 0; c < r_cage.fine_corners; c++) {
+			const Vector3 &point = cage.cage_vertices[c];
+			bool found = false;
+			for (uint32_t t = first; t < end && !found; t++) {
+				const float *m = &r_cage.tet_rest_inverse[t * 12];
+				// The point in the tet's unit frame: lambda 1-3, and lambda 0 = 1 - their sum.
+				float l[4];
+				for (int row = 0; row < 3; row++) {
+					l[row + 1] = m[row * 4] * point.x + m[row * 4 + 1] * point.y + m[row * 4 + 2] * point.z + m[row * 4 + 3];
+				}
+				l[0] = 1.0f - l[1] - l[2] - l[3];
+				const float tolerance = -1e-4f;
+				if (!p_extrapolate && (l[0] < tolerance || l[1] < tolerance || l[2] < tolerance || l[3] < tolerance)) {
+					continue;
+				}
+				for (int k = 0; k < 4; k++) {
+					r_cage.interp_corners.push_back(r_cage.tet_corners[t * 4 + k]);
+					r_cage.interp_weights.push_back(l[k]);
+				}
+				found = true;
+			}
+			if (!found) {
+				for (int k = 0; k < 4; k++) {
+					r_cage.interp_corners.push_back(UINT32_MAX);
+					r_cage.interp_weights.push_back(0.0f);
+				}
+			}
+		}
+	};
+
+	// Coarser levels: the same grid origin, cells 2 and 4 times larger, while they have fewer tets.
+	const uint32_t max_levels = uint32_t(CLAMP(OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").is_empty() ? 2 : OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").to_int(), 0, 2));
+	for (uint32_t k = 1; k <= max_levels; k++) {
+		if (cage.cells[0] <= (1u << (k - 1)) && cage.cells[1] <= (1u << (k - 1)) && cage.cells[2] <= (1u << (k - 1))) {
+			break; // The previous level was one cell already.
+		}
+		RTTetCage::Settings settings;
+		settings.forced_cell_size = cage.cell_size * float(1u << k);
+		settings.forced_origin = cage.origin;
+		const RTTetCage coarse = rt_build_tet_cage(cage_positions.ptr(), cage_positions.size(), cage_indices.is_empty() ? nullptr : cage_indices.ptr(), cage_indices.size(), settings);
+		if (coarse.is_empty() || coarse.tet_count() >= r_cage.level_tet_count(r_cage.level_count() - 1)) {
+			break;
+		}
+		RTSurfaceData level_surface;
+		RID level_mesh;
+		const bool ok = add_level(coarse, level_surface, level_mesh, nullptr);
+		if (level_mesh.is_valid()) {
+			r_cage.level_meshes.push_back(level_mesh);
+		}
+		if (!ok) {
 			_free_cage_surface(r_cage);
 			return;
 		}
+		add_interpolation(r_cage.level_count() - 1, false);
 	}
+
+	// The rigid level: every L0 piece in one BLAS, moved by the affine of the L0 tet whose centre is lowest.
+	{
+		uint32_t reference = 0;
+		for (uint32_t t = 1; t < r_cage.level_first[1]; t++) {
+			if (r_cage.tet_center[t].y < r_cage.tet_center[reference].y) {
+				reference = t;
+			}
+		}
+		r_cage.rigid_blas = _create_blas({ &whole, 1 }, false, false, name, r_dirty_blas_list);
+		if (!r_cage.rigid_blas.is_valid()) {
+			_free_cage_surface(r_cage);
+			return;
+		}
+		r_cage.tet_blas.push_back(r_cage.rigid_blas);
+		r_cage.tet_geometry.push_back(r_cage.surface.geometry);
+		for (int c = 0; c < 4; c++) {
+			r_cage.tet_corners.push_back(r_cage.tet_corners[reference * 4 + c]);
+		}
+		r_cage.tet_center.push_back(r_cage.tet_center[reference]);
+		for (int i = 0; i < 12; i++) {
+			r_cage.tet_rest_inverse.push_back(r_cage.tet_rest_inverse[reference * 12 + i]);
+		}
+		r_cage.level_first.push_back(r_cage.tet_blas.size());
+		r_cage.level_sources.push_back(r_cage.surface.sources);
+		add_interpolation(r_cage.level_count() - 1, true);
+	}
+
 	// The corners for animation.
-	RenderingServerTypes::SurfaceData corners;
-	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corners, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, cage, positions.size()), Array(), Dictionary(), flags) != OK);
+	RenderingServerTypes::SurfaceData corner_points;
+	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, positions.size()), Array(), Dictionary(), flags) != OK);
 	r_cage.point_mesh = mesh_storage->mesh_allocate();
 	mesh_storage->mesh_initialize(r_cage.point_mesh);
-	mesh_storage->mesh_add_surface(r_cage.point_mesh, corners);
-	r_cage.corner_count = cage.cage_vertices.size();
-	r_cage.tet_corners = cage.tets;
-	r_cage.tet_rest_inverse.resize(cage.tet_count() * 12);
-	for (uint32_t t = 0; t < cage.tet_count(); t++) {
-		const Vector3 p0 = cage.cage_vertices[cage.tets[t * 4]];
-		const Basis m(cage.cage_vertices[cage.tets[t * 4 + 1]] - p0, cage.cage_vertices[cage.tets[t * 4 + 2]] - p0, cage.cage_vertices[cage.tets[t * 4 + 3]] - p0);
-		// M = [v1 - v0, v2 - v0, v3 - v0 | v0]: the tet's unit frame to mesh space.
-		const Transform3D inverse = Transform3D(m, p0).affine_inverse();
-		for (int row = 0; row < 3; row++) {
-			for (int c = 0; c < 3; c++) {
-				r_cage.tet_rest_inverse[t * 12 + row * 4 + c] = float(inverse.basis.rows[row][c]);
-			}
-			r_cage.tet_rest_inverse[t * 12 + row * 4 + 3] = float(inverse.origin[row]);
-		}
-	}
-	r_cage.piece_triangles = cage.piece_triangle_count();
+	mesh_storage->mesh_add_surface(r_cage.point_mesh, corner_points);
+	r_cage.corner_count = corners.cage_vertices.size();
 	r_cage.built = true;
-	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces.", p_request.cache_key, indices.is_empty() ? positions.size() / 3 : indices.size() / 3, cage.tet_count(), r_cage.piece_triangles));
+	String levels;
+	for (uint32_t l = 0; l < r_cage.level_count(); l++) {
+		levels += (l ? ", " : "") + itos(r_cage.level_tet_count(l));
+	}
+	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces; tets per level %s; %d corners.", p_request.cache_key, indices.is_empty() ? positions.size() / 3 : indices.size() / 3, cage.tet_count(), r_cage.piece_triangles, levels, r_cage.corner_count));
 }
 
 void RenderRaytracing::_free_cage_surface(RTCageSurface &r_cage) {
 	for (RID &blas : r_cage.tet_blas) {
 		_free_blas_resources(blas_transform_pool, blas, nullptr, 0);
 	}
+	// The rigid level's BLAS is the last of tet_blas.
+	r_cage.rigid_blas = RID();
 	r_cage.tet_blas.clear();
 	r_cage.tet_geometry.clear();
 	r_cage.tet_center.clear();
+	for (RID &level_mesh : r_cage.level_meshes) {
+		RendererRD::MeshStorage::get_singleton()->mesh_free(level_mesh);
+	}
+	r_cage.level_meshes.clear();
+	r_cage.level_sources.clear();
+	r_cage.level_first.clear();
+	r_cage.interp_corners.clear();
+	r_cage.interp_weights.clear();
+	r_cage.fine_corners = 0;
 	_free_blas_resources(blas_transform_pool, r_cage.surface.blas, &r_cage.surface.blas_transform, 1);
 	r_cage.surface = RTSurfaceData();
 	if (r_cage.mesh.is_valid()) {
@@ -2658,10 +2955,22 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 	}
 }
 
-uint32_t RenderRaytracing::add_cage_job(const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
+uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
 		uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record) {
-	const uint32_t count = p_cage.tet_blas.size();
+	// The copy's level (docs/ideas/cage-lod.md): forced, or the one its read-back errors picked (L0 until they come).
+	uint32_t level = 0;
+	const uint64_t key = hash_murmur3_one_64(uint64_t(p_surf), p_drawn_instance);
+	if (cage_lod_mode >= 0) {
+		level = uint32_t(cage_lod_mode);
+	} else if (cage_lod_mode == -2) {
+		CageLod &lod = cage_lod_levels[key];
+		lod.frame = RSG::rasterizer->get_frame_number();
+		level = lod.level;
+	}
+	level = MIN(level, p_cage.level_count() - 1);
+	const uint32_t count = p_cage.level_tet_count(level);
 	CageJob job;
+	job.level = level;
 	Transform3D o = p_capture_to_world;
 	o.origin -= trace_origin;
 	for (int row = 0; row < 3; row++) {
@@ -2671,8 +2980,10 @@ uint32_t RenderRaytracing::add_cage_job(const RTCageSurface &p_cage, const CageC
 		job.o[row * 4 + 3] = float(o.origin[row]);
 	}
 	job.corner_word = p_capture.arena_word + p_drawn_instance * p_capture.corner_stride * 3;
-	job.tet_first = p_cage.table_first;
-	job.tet_count = count;
+	job.level_first = p_cage.level_table_first;
+	job.level_count = p_cage.level_count();
+	job.record_count = count;
+	job.fine_corners = p_cage.fine_corners;
 	job.record_first = cage_record_count;
 	job.entry_base = p_entry_base;
 	// The id/mask and hit group/flags words of the driver's record, from one written on the CPU.
@@ -2687,6 +2998,7 @@ uint32_t RenderRaytracing::add_cage_job(const RTCageSurface &p_cage, const CageC
 	job.sbt_flags_word = words[13];
 	job.mm_record = p_mm_record;
 	cage_jobs.push_back(job);
+	cage_job_keys.push_back(key);
 	cage_record_count += count;
 	return job.record_first;
 }
@@ -2706,6 +3018,8 @@ void RenderRaytracing::_update_cage_table() {
 	cage_table_corners.clear();
 	cage_table_rest.clear();
 	cage_table_blas.clear();
+	cage_table_levels.clear();
+	cage_table_interp.clear();
 	RD::AccelerationStructureInstance instance;
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
 	uint32_t words[16] = {};
@@ -2715,6 +3029,24 @@ void RenderRaytracing::_update_cage_table() {
 			continue;
 		}
 		cage.table_first = cage_table_corners.size() / 4;
+		cage.level_table_first = cage_table_levels.size() / 4;
+		cage.interp_table_first = cage_table_interp.size() / 8;
+		for (uint32_t l = 0; l < cage.level_count(); l++) {
+			cage_table_levels.push_back(cage.table_first + cage.level_first[l]);
+			cage_table_levels.push_back(cage.level_tet_count(l));
+			cage_table_levels.push_back(cage.level_first[l]);
+			cage_table_levels.push_back(l == 0 ? UINT32_MAX : cage.interp_table_first + (l - 1) * cage.fine_corners);
+		}
+		for (uint32_t i = 0; i < cage.interp_corners.size(); i += 4) {
+			for (int k = 0; k < 4; k++) {
+				cage_table_interp.push_back(cage.interp_corners[i + k]);
+			}
+			for (int k = 0; k < 4; k++) {
+				uint32_t bits;
+				memcpy(&bits, &cage.interp_weights[i + k], sizeof(bits));
+				cage_table_interp.push_back(bits);
+			}
+		}
 		for (uint32_t c : cage.tet_corners) {
 			cage_table_corners.push_back(c);
 		}
@@ -2734,6 +3066,11 @@ void RenderRaytracing::_update_cage_table() {
 	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
 	_rt_update_or_grow_storage(cage_rest_buffer, cage_rest_capacity, cage_table_rest.ptr(), cage_table_rest.size() * sizeof(float), "RT cage rest inverses");
 	_rt_update_or_grow_storage(cage_blas_buffer, cage_blas_capacity, cage_table_blas.ptr(), cage_table_blas.size() * sizeof(uint32_t), "RT cage BLAS addresses");
+	if (cage_table_interp.is_empty()) {
+		cage_table_interp.resize_initialized(8); // Bound even when no cage has a coarser level.
+	}
+	_rt_update_or_grow_storage(cage_level_buffer, cage_level_capacity, cage_table_levels.ptr(), cage_table_levels.size() * sizeof(uint32_t), "RT cage levels");
+	_rt_update_or_grow_storage(cage_interp_buffer, cage_interp_capacity, cage_table_interp.ptr(), cage_table_interp.size() * sizeof(uint32_t), "RT cage level interpolation");
 }
 
 // Writes this view's cage block (tet_cage_transforms.glsl): the TLAS records of its animated tets and the cage record
@@ -2741,7 +3078,7 @@ void RenderRaytracing::_update_cage_table() {
 bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 	p_state->cage_record_first = 0;
 	p_state->cage_record_table_address = 0;
-	if (cage_jobs.is_empty() || !cage_gpu_records || !capture_arena.is_valid() || !cage_tet_buffer.is_valid() || !cage_rest_buffer.is_valid() || !cage_blas_buffer.is_valid()) {
+	if (cage_jobs.is_empty() || !cage_gpu_records || !capture_arena.is_valid() || !cage_tet_buffer.is_valid() || !cage_rest_buffer.is_valid() || !cage_blas_buffer.is_valid() || !cage_level_buffer.is_valid() || !cage_interp_buffer.is_valid()) {
 		const bool lost = !cage_jobs.is_empty();
 		cage_jobs.clear();
 		cage_record_count = 0;
@@ -2760,8 +3097,15 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		cage_record_table_address = rd->buffer_get_device_address(cage_record_table_buffer);
 	}
 	Vector<RD::Uniform> uniforms;
-	const RID buffers[] = { capture_arena, cage_tet_buffer, cage_rest_buffer, cage_job_buffer, cage_records_buffer, cage_blas_buffer, cage_record_table_buffer };
-	for (int b = 0; b < 7; b++) {
+	const uint32_t error_bytes = cage_jobs.size() * 16;
+	if (error_bytes > cage_error_capacity) {
+		_free_rid_if_valid(cage_error_buffer);
+		cage_error_capacity = error_bytes + error_bytes / 2;
+		cage_error_buffer = rd->storage_buffer_create(cage_error_capacity);
+		rd->set_resource_name(cage_error_buffer, "RT cage level errors");
+	}
+	const RID buffers[] = { capture_arena, cage_tet_buffer, cage_rest_buffer, cage_job_buffer, cage_records_buffer, cage_blas_buffer, cage_record_table_buffer, cage_level_buffer, cage_interp_buffer, cage_error_buffer };
+	for (int b = 0; b < 10; b++) {
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]);
 		uniforms.push_back(u);
 	}
@@ -2772,11 +3116,16 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
+	// The jobs' entries are per-frame rows, which follow the persistent ones.
+	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	const struct {
 		uint32_t job_count;
 		float growth;
-		uint32_t pad[2];
-	} push = { jobs, float(RT_CAGE_GROWTH), { 0, 0 } };
+		int32_t lod_mode;
+		float lod_tolerance;
+		float camera[3];
+		uint32_t row_offset;
+	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset };
 	const uint32_t groups_x = MIN(jobs, 65535u);
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
@@ -2785,9 +3134,95 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 	rd->compute_list_dispatch(list, groups_x, (jobs + groups_x - 1) / groups_x, 1);
 	rd->compute_list_end();
 	rd->free_rid(uniform_set);
+	if (cage_lod_mode == -2) {
+		const uint64_t ticket = cage_lod_next_ticket++;
+		if (rd->buffer_get_data_async(cage_error_buffer, callable_mp_static(&RenderRaytracing::_on_cage_errors_read).bind(ticket), 0, error_bytes) == OK) {
+			_rt_cage_owner = this;
+			CageLodPending &pending = cage_lod_pending[ticket];
+			pending.keys = cage_job_keys;
+			pending.tolerance = cage_lod_tolerance;
+		}
+	}
 	cage_jobs.clear();
+	cage_job_keys.clear();
 	p_state->cage_record_table_address = cage_record_table_address;
 	return true;
+}
+
+// Called by RenderingDevice as it begins a later frame: kept for the next view's level picks.
+void RenderRaytracing::_on_cage_errors_read(const PackedByteArray &p_data, uint64_t p_ticket) {
+	if (_rt_cage_owner == nullptr) {
+		return;
+	}
+	CageLodReadback readback;
+	readback.ticket = p_ticket;
+	readback.data = p_data;
+	_rt_cage_owner->cage_lod_readbacks.push_back(readback);
+}
+
+// Each copy's next level: the coarsest whose error is under the tolerance at its distance. Going coarser takes a
+// quarter of margin, as the errors are a few frames old and the sway may be growing.
+void RenderRaytracing::_apply_cage_lod_readbacks() {
+	static constexpr float COARSER_MARGIN = 0.75f;
+	for (const CageLodReadback &readback : cage_lod_readbacks) {
+		const CageLodPending *pending = cage_lod_pending.getptr(readback.ticket);
+		if (!pending) {
+			continue;
+		}
+		const float *errors = reinterpret_cast<const float *>(readback.data.ptr());
+		const uint32_t jobs = MIN(pending->keys.size(), uint32_t(readback.data.size() / 16));
+		for (uint32_t j = 0; j < jobs; j++) {
+			CageLod *lod = cage_lod_levels.getptr(pending->keys[j]);
+			if (!lod) {
+				continue;
+			}
+			const float *e = errors + j * 4;
+			const float tolerance = pending->tolerance * e[3];
+			uint8_t level = 0;
+			for (uint8_t k = 0; k < 3; k++) {
+				// A negative error: the cage has no such level.
+				if (e[k] >= 0.0f && e[k] <= tolerance * (k + 1 > lod->level ? COARSER_MARGIN : 1.0f)) {
+					level = k + 1;
+				}
+			}
+			lod->level = level;
+		}
+		cage_lod_pending.erase(readback.ticket);
+	}
+	cage_lod_readbacks.clear();
+	// Tickets whose read-back never came (the buffer was freed), and copies not traced for a while.
+	const uint64_t oldest = cage_lod_next_ticket > 64 ? cage_lod_next_ticket - 64 : 0;
+	LocalVector<uint64_t> stale;
+	for (const KeyValue<uint64_t, CageLodPending> &kv : cage_lod_pending) {
+		if (kv.key < oldest) {
+			stale.push_back(kv.key);
+		}
+	}
+	for (uint64_t ticket : stale) {
+		cage_lod_pending.erase(ticket);
+	}
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	static const int stats_every = OS::get_singleton()->get_environment("RT_CAGE_LOD_STATS").to_int();
+	if (stats_every > 0 && frame % uint32_t(stats_every) == 0) {
+		uint32_t count[4] = {};
+		for (const KeyValue<uint64_t, CageLod> &kv : cage_lod_levels) {
+			if (frame - kv.value.frame <= 2) {
+				count[MIN(kv.value.level, uint8_t(3))]++;
+			}
+		}
+		print_line(vformat("RT_CAGE_LOD frame %d copies per level: %d %d %d %d", frame, count[0], count[1], count[2], count[3]));
+	}
+	if (frame % 64 == 0) {
+		stale.clear();
+		for (const KeyValue<uint64_t, CageLod> &kv : cage_lod_levels) {
+			if (frame - kv.value.frame > 120) {
+				stale.push_back(kv.key);
+			}
+		}
+		for (uint64_t key : stale) {
+			cage_lod_levels.erase(key);
+		}
+	}
 }
 
 void RenderRaytracing::_free_cage_buffers() {
@@ -2797,7 +3232,15 @@ void RenderRaytracing::_free_cage_buffers() {
 	_free_rid_if_valid(cage_job_buffer);
 	_free_rid_if_valid(cage_records_buffer);
 	_free_rid_if_valid(cage_record_table_buffer);
+	_free_rid_if_valid(cage_level_buffer);
+	_free_rid_if_valid(cage_interp_buffer);
+	_free_rid_if_valid(cage_error_buffer);
+	cage_error_capacity = 0;
+	if (_rt_cage_owner == this) {
+		_rt_cage_owner = nullptr;
+	}
 	cage_tet_capacity = cage_rest_capacity = cage_blas_capacity = cage_job_capacity = cage_records_capacity = 0;
+	cage_level_capacity = cage_interp_capacity = 0;
 	cage_record_table_address = 0;
 	cage_table_version = UINT64_MAX;
 	cage_table_relocation = UINT64_MAX;
@@ -6638,6 +7081,7 @@ void RTTlasBuilder::finish() {
 	if (pending_surface_count > 0) {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
+	rt.mem_stats_pending_surfaces += pending_surface_count;
 }
 
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).
@@ -7502,11 +7946,16 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 			}
 		}
 		if (push_entries) {
-			RTGeometrySources sources = p_cage.surface.sources;
-			if (p_instance_data != nullptr && p_instance_data->address != 0) {
-				sources.instance_data = p_instance_data->source;
-			}
+			// Every level's entries: the cage pass picks the level per copy.
+			uint32_t level = 0;
 			for (uint32_t t = 0; t < p_cage.tet_blas.size(); t++) {
+				while (t >= p_cage.level_first[level + 1]) {
+					level++;
+				}
+				RTGeometrySources sources = p_cage.level_sources[level];
+				if (p_instance_data != nullptr && p_instance_data->address != 0) {
+					sources.instance_data = p_instance_data->source;
+				}
 				RT_GeometryData geom = p_cage.tet_geometry[t];
 				if (shared && p_instance_data->address != 0) {
 					geom.instance_data_address = p_instance_data->address;
@@ -7519,26 +7968,23 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 				_push_tlas_entry(geom, sources, geometry_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
 			}
 		}
-		rt.add_cage_job(p_cage, *capture, p_drawn_instance, p_capture_to_world, entry_base, p_key.tlas_mask, p_key.sbt_offset, _rt_tlas_flags(p_key, facing), shared ? p_drawn_instance : 0);
+		rt.add_cage_job(p_surf, p_cage, *capture, p_drawn_instance, p_capture_to_world, entry_base, p_key.tlas_mask, p_key.sbt_offset, _rt_tlas_flags(p_key, facing), shared ? p_drawn_instance : 0);
 		return;
 	}
 
-	// At rest (its corners not captured this frame), or traced into the transparent TLAS: written on the CPU.
+	// At rest (its corners not captured this frame), or traced into the transparent TLAS: written on the CPU, as the
+	// rigid level, one instance (docs/ideas/cage-lod.md).
 	RTGeometrySources sources = p_cage.surface.sources;
 	if (p_instance_data_address != 0) {
 		sources.instance_data = p_instance_data->source;
 	}
-	for (uint32_t t = 0; t < p_cage.tet_blas.size(); t++) {
-		RT_GeometryData geom = p_cage.tet_geometry[t];
-		if (p_instance_data_address != 0) {
-			geom.instance_data_address = p_instance_data_address;
-			geom.instance_data_layout = p_instance_data->layout;
-		}
-		const Vector3 &center = p_cage.tet_center[t];
-		const Transform3D grown(Basis().scaled(Vector3(1, 1, 1) * (1 + RT_CAGE_GROWTH)), center * -RT_CAGE_GROWTH);
-		const uint32_t facing_flags = _push_tlas_instance(p_transform * grown, p_cage.tet_blas[t], p_key, p_transparent, p_raster_mirror);
-		_push_tlas_entry(geom, sources, facing_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
+	RT_GeometryData geom = p_cage.surface.geometry;
+	if (p_instance_data_address != 0) {
+		geom.instance_data_address = p_instance_data_address;
+		geom.instance_data_layout = p_instance_data->layout;
 	}
+	const uint32_t facing_flags = _push_tlas_instance(p_transform, p_cage.rigid_blas, p_key, p_transparent, p_raster_mirror);
+	_push_tlas_entry(geom, sources, facing_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
 }
 
 // Custom index is the first per-geometry entry; push the instance before its entries.
@@ -7699,6 +8145,30 @@ void RenderRaytracing::_update_cull_band(RTViewportState *p_state, const RenderD
 	bump_culling();
 }
 
+// The cage pass's level pick (docs/ideas/cage-lod.md): a copy takes the coarsest level whose measured error is under
+// tet_cage_lod_pixel_error pixels at its distance. RT_CAGE_LOD=-1 keeps L0 and 0 to 3 forces a level, for A/B.
+void RenderRaytracing::_update_cage_lod(const RenderDataRD *p_render_data) {
+	static const int32_t env_mode = []() {
+		const String env = OS::get_singleton()->get_environment("RT_CAGE_LOD");
+		return env.is_empty() ? INT32_MIN : int32_t(CLAMP(env.to_int(), -1, 3));
+	}();
+	const Projection &proj = p_render_data->scene_data->cam_projection;
+	const real_t fov = proj.get_fov();
+	const real_t aspect = proj.get_aspect();
+	const int32_t height = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_target_size().y : 0;
+	cage_lod_mode = env_mode != INT32_MIN ? env_mode : (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cage_lod") ? -2 : -1);
+	cage_lod_tolerance = 0.0f;
+	if (cage_lod_mode == -2 && (proj.is_orthogonal() || !(fov > 0.0) || !(aspect > 0.0) || height <= 0)) {
+		cage_lod_mode = -1; // No size per metre to measure against.
+	}
+	if (cage_lod_mode == -2) {
+		const real_t fovy = Projection::get_fovy(fov, 1.0 / aspect);
+		const float pixel_per_metre = float(2.0 * Math::tan(Math::deg_to_rad(fovy * 0.5)) / real_t(height));
+		cage_lod_tolerance = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/tet_cage_lod_pixel_error"), 0.0f) * pixel_per_metre;
+	}
+	cage_lod_camera = p_render_data->scene_data->cam_transform.origin - trace_origin;
+}
+
 RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_captures) {
 	if (!p_render_data || !p_render_data->rt_instances) {
 		return nullptr;
@@ -7727,13 +8197,16 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 
 	_refresh_custom_shader_slots();
 	set_rest_view(p_render_data);
+	_update_cage_lod(p_render_data);
 	LocalVector<RID> cage_blas;
 	RENDER_TIMESTAMP("RT Cage Builds");
 	_build_requested_cages(cage_blas);
 	_update_cage_table();
 	cage_jobs.clear();
+	cage_job_keys.clear();
 	cage_record_count = 0;
 	cage_shared_entries.clear();
+	_apply_cage_lod_readbacks();
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
 	RTTlasBuilder builder(*this, p_render_data, ctx, r_captures, state);
 	for (const RID &blas : cage_blas) {
@@ -8694,7 +9167,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENT_COUNT] = (float)p_state->transparent_instance_count;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_RANGE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_range");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? 1.0f : 0.0f;
+		// 2: drawn after the trace, misses leave it out (docs/ideas/pt-sky-after-trace.md).
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? (p_state->sky_after_trace ? 2.0f : 1.0f) : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));
@@ -9284,7 +9758,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_W] = has_world ? wrect.z : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_H] = has_world ? wrect.w : 0.0f;
 		}
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE] = (p_state && p_state->radiance_cache_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache")) ? 1.0f : 0.0f;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE] = (p_state && p_state->radiance_cache_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache")) ? (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 2.0f : 1.0f) : 0.0f; // 2: every bounce (SHaRC rules)
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_before_material") ? 1.0f : 0.0f;
 		// Water caustics (raytracing_caustics_inc.glsl): the slot written turns every frame; the
 		// shader centres the map's square on what the camera looked at.
 		// Skipped while no material can bound a medium: the photons would only land on dry ground. The slot does not
@@ -9776,12 +10251,24 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	}
 
 	// Binding 33: screen-space sky drawn before the trace. Primary-ray misses read
-	// this instead of the octmap when RT_PARAM_SKY_SCREEN_ENABLED is set.
+	// this instead of the octmap when RT_PARAM_SKY_SCREEN_ENABLED is set. Drawn after the trace, the trace
+	// must not name it: the graph would order the sky's draw after the trace's read and hold the trace for it.
 	{
 		RD::Uniform u;
 		u.binding = 33;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		u.append_id(rt_has_sky_texture(rb) ? rt_get_sky_texture(rb) : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		u.append_id(rt_has_sky_texture(rb) && !p_state->sky_after_trace ? rt_get_sky_texture(rb) : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+	}
+
+	// Binding 56: the screen sky's weight per pixel, written by raygen when the sky is drawn after the trace. Otherwise
+	// the shader never touches it and the output stands in.
+	{
+		RD::Uniform u;
+		u.binding = 56;
+		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		const bool weight = p_state->sky_after_trace && rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT);
+		u.append_id(weight ? rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT) : rt_get_texture(rb));
 		uniforms.push_back(u);
 	}
 
@@ -9904,6 +10391,9 @@ BitField<RSE::RenderingNotReadyReason> RenderRaytracing::get_not_ready_reasons()
 	BitField<RSE::RenderingNotReadyReason> reasons = not_ready_frame == RSG::rasterizer->get_frame_number() ? frame_not_ready_reasons : BitField<RSE::RenderingNotReadyReason>(0);
 	if (SceneShaderRaytracing::get_singleton()->is_compiling()) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
+	}
+	if (SceneShaderRaytracing::get_singleton()->is_precompiling()) {
+		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE);
 	}
 	return reasons;
 }

@@ -43,10 +43,11 @@
 #endif
 #endif
 #include <thirdparty/re-spirv/re-spirv.h>
-#include <memory>
 #include <thirdparty/vulkan/vk_mem_alloc.h>
 
 #include <drivers/vulkan/godot_vulkan.h>
+
+#include <memory>
 
 class FileAccess;
 
@@ -88,6 +89,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		bool shader_float16_is_supported = false;
 		bool shader_int8_is_supported = false;
 		bool shader_device_clock_is_supported = false;
+		bool compute_derivative_quads_is_supported = false; // VK_KHR_ or VK_NV_compute_shader_derivatives.
+		bool compute_derivatives_khr = false; // The KHR extension is the one enabled (SPIR-V says SPV_KHR_...).
 	};
 
 	struct StorageBufferCapabilities {
@@ -290,7 +293,9 @@ public:
 
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) override final;
 	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) override final;
+	virtual void texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) override final;
 	LocalVector<uint32_t> buffer_sharing_queue_family_indices; // Two or more: buffers are created CONCURRENT.
+	LocalVector<uint32_t> texture_sharing_queue_family_indices; // Two or more: images are created CONCURRENT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;
@@ -416,6 +421,7 @@ private:
 
 public:
 	virtual CommandQueueID command_queue_create(CommandQueueFamilyID p_cmd_queue_family, bool p_identify_as_main_queue = false) override final;
+	virtual uint32_t command_queue_family_get_hardware_queue_count(CommandQueueFamilyID p_cmd_queue_family) override final;
 	virtual Error command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) override final;
 	virtual void command_queue_free(CommandQueueID p_cmd_queue) override final;
 
@@ -536,6 +542,8 @@ private:
 	static void _respv_parse_cache_release_idle();
 
 public:
+	static void _spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv);
+
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;
 	virtual void shader_free(ShaderID p_shader) override final;
 
@@ -858,6 +866,9 @@ private:
 	HashMap<RTHitGroupLibraryKey, RaytracingPipelineID> rt_hit_group_library_cache;
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
 
+	bool _rt_parallel_library_builds() const;
+	template <typename F>
+	static void _rt_parallel_for(uint32_t p_count, F &p_fn);
 	RaytracingPipelineID _rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
 	RaytracingPipelineID _rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
 	RaytracingPipelineID _rt_pipeline_link(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_own_hit_groups, VectorView<RaytracingPipelineID> p_libraries, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
@@ -884,6 +895,13 @@ public:
 	virtual void command_timestamp_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) override final;
 	virtual void command_timestamp_write(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) override final;
 
+	virtual QueryPoolID pipeline_statistics_query_pool_create(uint32_t p_query_count) override final;
+	virtual void pipeline_statistics_query_pool_free(QueryPoolID p_pool_id) override final;
+	virtual bool pipeline_statistics_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) override final;
+	virtual void command_pipeline_statistics_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) override final;
+	virtual void command_begin_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) override final;
+	virtual void command_end_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) override final;
+
 	/****************/
 	/**** LABELS ****/
 	/****************/
@@ -897,6 +915,7 @@ public:
 	virtual void command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) override final;
 	virtual void *command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) override final;
 	void print_lost_device_info();
+	void _print_breadcrumbs();
 	void on_device_lost() const;
 	static String get_vulkan_result(VkResult err);
 
@@ -916,6 +935,7 @@ public:
 	virtual uint64_t get_total_memory_used() override final;
 	virtual uint64_t get_lazily_memory_used() override final;
 	virtual void get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) override final;
+	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;
 	virtual bool has_feature(Features p_feature) override final;

@@ -91,7 +91,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_PLIGHT_BOUNCE 28 // 1: one sky / bounce ray a cell
 #define RT_PARAM_PLIGHT_TILE 29 // pixels a cell across (8, more at large sizes)
 #define RT_PARAM_LIGHT_VISIBILITY 30 // 1: light selection reads and feeds the light visibility memory (raytracing_lights_inc.glsl)
-#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache (raytracing_radiance_cache_inc.glsl)
+#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (raytracing_radiance_cache_inc.glsl)
 #define RT_PARAM_BG_COLOR_R 32 // camera-ray background for color environments (linear, energy applied)
 #define RT_PARAM_BG_COLOR_G 33
 #define RT_PARAM_BG_COLOR_B 34
@@ -167,6 +167,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_MUD_SCALE 104 // 1 / tile (1 / m); 0 none
 #define RT_PARAM_GROUND_MUD_NORMAL_STRENGTH 105
 #define RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN 106 // 0: no roughness detail
+#define RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL 107 // 1: a bounce the radiance cache ends skips its material (rt_rc_end_before_material())
 #define RT_PARAM_GROUND_SAND_SCAN_ALBEDO 108 // the sand scans (material.cpp ground_sand_detail()): bindless indices, 0 none
 #define RT_PARAM_GROUND_SAND_SCAN_NORMAL 109
 #define RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS 110
@@ -320,6 +321,12 @@ const uint SSS_ENTER_FLAG = (1u << 19);
 const uint SSS_PROBE_FLAG = (1u << 20);
 // Probe output: the probe left through a back face.
 const uint SSS_PROBE_BACK_FACE_FLAG = (1u << 21);
+// Raygen input, with CAUSTIC_PHOTON_FLAG (never with SSS_PROBE_FLAG, so the bit is free on the way in): a probe that
+// only asks where a medium's surface is (rt_water_sky_direct(), rt_medium_gap_start()). With RT_MEDIUM_PROBE_LIGHT a
+// custom closest hit runs its material's IN_ANY_HIT branch for it, the light path the shader keeps for any-hit
+// (coverage, transmission, IOR, the medium), not the whole surface: NVIDIA's ray tracing best practices, simplified
+// shading where the result needs less than primary visibility.
+const uint MEDIUM_PROBE_FLAG = SSS_PROBE_BACK_FACE_FLAG;
 // Medium code bit: the rest is the TLAS geometry entry of the medium's surface, whose material holds the
 // medium (scattering included). Codes without it carry the extinction inline (rt_medium_absorption()).
 // Either way the code read as a float is a normal finite number, so the payload carries it unchanged.

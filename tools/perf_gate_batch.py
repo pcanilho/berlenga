@@ -10,7 +10,8 @@ GATES.txt holds one gate per line (blank lines and '#' comments are skipped):
 
 <before> and <after> are paths without extension, relative to the bench output root (C:/tmp on the PC, the folder
 the returned zips were unpacked into here), for example "istate/raster_off  istate/raster_on". The log is <stem>.log;
-when both <stem>.png exist the stills are compared too. A path that is not under DIR directly is looked up anywhere
+when both <stem>.png exist the stills are compared too. "--ref <stem>" (a path like the pair's, no extension) judges
+both stills against that high-resolution reference still instead (perf_gate.py --ref, for grass and foliage). A path that is not under DIR directly is looked up anywhere
 below it (zips are often unpacked one folder deeper). Extra flags go to perf_gate.py as they are.
 
 Each gate prints PASS, FAIL or MISSING (a log was not returned). Exit 1 when any gate fails, 2 when none failed but
@@ -66,6 +67,13 @@ def main():
             if not bl or not al:
                 rows.append((owner, before, after, "MISSING", [("no " + (before if not bl else after) + ".log")]))
                 continue
+            if "--ref" in extra:
+                i = extra.index("--ref")
+                ref = find(a.root, extra[i + 1] + ".png") if i + 1 < len(extra) else None
+                if not ref:
+                    rows.append((owner, before, after, "MISSING", ["no reference " + (extra[i + 1] if i + 1 < len(extra) else "") + ".png"]))
+                    continue
+                extra = extra[:i] + ["--ref", ref] + extra[i + 2:]
             cmd = [sys.executable, os.path.join(HERE, "perf_gate.py"), bl, al] + extra
             bp, apng = find(a.root, before + ".png"), find(a.root, after + ".png")
             if bp and apng:

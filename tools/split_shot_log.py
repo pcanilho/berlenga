@@ -4,7 +4,7 @@
 
     python3 tools/split_shot_log.py LAUNCH.log [--keep-first] [--root DIR]
 
-The grass bench prints "GRASS_SHOT i of N out=PATH ..." as each shot starts. Every shot's lines (its GPU PROFILE
+The grass bench prints "GRASS_SHOT i of N out=PATH ..." as each shot starts (the landscape bench "LANDSCAPE_SHOT"). Every shot's lines (its GPU PROFILE
 blocks, GRASS_REALTIME, GRASS_MEM, ...) go to PATH with .log in place of .png, so tools/perf_gate.py and
 perf_gate_batch.py read each shot as if it were its own launch. The lines before the first shot (building the scene)
 go to no shot. With --root DIR (logs zipped from the PC: C:/tmp/<folder>/<name>.png), each goes to
@@ -16,7 +16,7 @@ import os
 import re
 import sys
 
-SHOT = re.compile(r"^GRASS_SHOT (\d+) of (\d+) out=(\S+)")
+SHOT = re.compile(r"^(?:GRASS|LANDSCAPE)_SHOT (\d+) of (\d+) out=(\S+)")
 
 
 def main():

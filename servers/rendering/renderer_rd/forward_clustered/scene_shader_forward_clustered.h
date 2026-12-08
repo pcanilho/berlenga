@@ -524,6 +524,9 @@ public:
 	RID default_vec4_xform_buffer;
 	RID default_vec4_xform_uniform_set;
 	RID default_material_feedback_buffer;
+	// Bound by the depth pre-pass alone: depth variants never write the feedback, and a buffer shared with other passes
+	// would order them after it in the frame graph (async-lighting.md).
+	RID depth_prepass_material_feedback_buffer;
 
 	RID shadow_sampler;
 
@@ -548,8 +551,12 @@ public:
 	void enable_multiview_shader_group();
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
 	void enable_oit_shader_group(bool p_needs_multiview = false);
+	// rendering/oit/extinction_revealage (restart): the revealage target sums optical depth -ln(1 - alpha) with
+	// additive blending (R16F), resolved as exp(-sum), instead of multiplying (1 - alpha) into an R8 target.
+	static bool oit_extinction_revealage();
 	bool is_multiview_shader_group_enabled() const;
 	bool is_advanced_shader_group_enabled(bool p_multiview) const;
+	bool is_oit_shader_group_enabled() const;
 	uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 };
 

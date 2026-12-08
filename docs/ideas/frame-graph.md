@@ -174,6 +174,19 @@ was removed with the graph. It comes back only if the CPU profile after step 1 s
    and split submissions run but do not overlap), Nsight on the PC.
 3. Render-target memory measurement, then aliasing or pooling.
 
+## Pipeline statistics (RD_PIPELINE_STATS)
+
+A GPU timestamp can't split one pass into vertex and pixel work, so `RD_PIPELINE_STATS=1` with `--gpu-profile` adds
+a Vulkan pipeline statistics query (`VK_QUERY_TYPE_PIPELINE_STATISTICS`, the counts PIX and Nsight show per draw)
+to every profiled interval: input primitives, vertex shader invocations, primitives that reach the rasterizer,
+fragment shader invocations and compute invocations. Query i starts at timestamp i and ends at the next one, so a
+line carries the same name as the GPU profile's pass. About once a second the log prints `PIPELINE STATS` with
+averages per frame. A query must begin and end in one command buffer, so the run records serially into the main
+command buffer (no parallel segments, no async queues) and a query ends early where recording moves to another
+command buffer. The device enables `pipelineStatisticsQuery` only under the variable, so normal runs are unchanged.
+Mesh shader draws are not counted (their task and mesh counters are another extension's). Lavapipe: frames
+byte-identical with and without, no new validation messages.
+
 ## Memory report (RD_MEMORY_REPORT)
 
 `RD_MEMORY_REPORT=N` logs every N frames the textures and buffers that hold video memory, largest first, with their
@@ -183,3 +196,89 @@ everything else. Cloud reading, rt_memory path traced at 1920x1080, no upscaler:
 frame to frame (TAA/DLSS inputs, accumulation), so they cannot share memory with anything; the transient share is a
 few MB. Aliasing is therefore held until the same report from the bamboo scene on the 4090 shows a large transient
 set. The bigger memory lever is acceleration structure memory (dynamic BLAS compaction, Indiana Jones 2025).
+
+The report also splits the card's memory past the resources it lists. "video memory" gives the process usage the
+driver reports (VK_EXT_memory_budget), the allocator's blocks and allocations on device-local heaps, the free space
+inside those blocks, and what the process holds outside the allocator (driver pipelines and internal buffers,
+DLSS/NGX, the swapchain); a whole-card reading such as nvidia-smi adds other processes. Acceleration structures are
+grouped by name with their compactable and compacted counts. Why: the 4090 meadow path traced at 21.9-23.3 GB on
+the card while the engine's own counters summed to 14.1 GB (8 Dec), and nothing said where the other 8-9 GB were.
+
+## Async-aware GPU profiling (RD_PROFILE_ASYNC)
+
+Per-pass profiling (`--gpu-profile`) used to serialize every async group: a timestamp waits for every earlier
+command, so a profiled frame never showed the overlap the async scopes buy. Engines time each queue on its own
+track instead: Unreal 5.6's new GPU profiler records per-queue timelines in Insights, graphics and async compute
+side by side ([tutorial](https://forums.unrealengine.com/t/tutorial-new-gpu-profiler-and-rhi-submission-pipeline/2683365));
+PIX, Nsight Systems and the Radeon GPU Profiler do the same per hardware queue. Vulkan allows
+`vkCmdWriteTimestamp` on any queue with `timestampValidBits`, in one time domain per device.
+
+With `RD_PROFILE_ASYNC=1`:
+- a timestamp recorded inside an async scope joins the scope's group, so it runs on that queue and orders only the
+  scope's commands; it is named after its lane, `[sky screen] Sky Half Res Resolve`. Leaving a scope that recorded
+  a timestamp adds a `>end` marker, which closes the lane's last interval;
+- main queue timestamps no longer wait for scope commands;
+- the GPU PROFILE printer ends each interval at the next timestamp of the same lane, so lane passes and main passes
+  overlap in the listing; a main pass's interval includes any wait at the join;
+- the path tracer keeps the sky screen detached while profiling, so the trace still runs beside the sky.
+
+No pipeline statistics in scope timestamps (the queries run on the main queue). Lavapipe runs queue submissions in
+order, so the cloud profile shows the lanes but no overlap; the 4090 shows it. Lavapipe (async_sky bench, raster
+and `--pt`, `RD_ASYNC_COMPUTE=force`): sky screen group stays beside the opaque pass and the trace with profiling
+on, lane lines print, no sync hazards under `VK_KHRONOS_VALIDATION_VALIDATE_SYNC`.
+
+## Critical chains (RD_GRAPH_STATS=3)
+
+With `RD_GRAPH_STATS=3` (and `--gpu-markers` for labels), every 120th planned frame also prints two chains: from
+the first ray trace, and from the frame's last level, back along the predecessor on the highest level at each step
+(the command it waits for last), with each command's level and async group. A chain step that the command does not
+need is a false wait; the sky band and sky screen passes were found that way (async-sky.md, pt-sky-after-trace.md).
+Lavapipe, grass bench, procedural sky, PT realtime: the trace's chain is capture, AS batch, the pre-fog barrier, the
+froxel fog (which the trace samples), all real.
+Lavapipe, async_sky bench `--weather-sky --sky-dirty --pt` (the engine's weather sky, its map updating every frame as
+in play): the radiance band ("sky" group, fork after the quarter resolution octmap) runs beside levels 4 to 17 of 17
+including the trace, and the screen passes ("sky screen") beside levels 3 to 11, joining at the after-trace sky draw.
+The bamboo meadow shot itself is OOM-killed on lavapipe (13 GB), so its chains come from the 4090.
+
+## Pass census and grouped shadow copies (8 Dec)
+
+The 4090 Nsight capture of the meadow in raster (build 40c39c52) showed the GPU idle 92% of the frame. That capture ran with `--gpu-profile`, which keeps every async group on the main queue and puts a timestamp, so a wait for idle, between passes. Its idle, async and barrier findings therefore don't describe a normal frame. Its draw count does: 14,241 draws and 2,924 dispatches, with VTG warps at 4.5%. That points to a front end limited by submission, not to barriers.
+
+`RD_PASS_CENSUS=N` (env) prints the graph's own count per pass label, averaged over N frames: lists, draws, indirect calls, dispatches, pipeline binds, and barrier calls (full barriers counted separately). Barrier calls are counted where the graph emits them, one per dependency level, and assigned to the label of the level's first command.
+
+Grass meadow raster on lavapipe, 640x360, per frame:
+
+| pass | draws | binds | barriers |
+| --- | --- | --- | --- |
+| whole frame | 3,500-3,960 | 123-143 | 19-22 |
+| Shadow Render | 1,588-1,783 | 39-44 | 1.1 |
+| Prepass | ~963 | | |
+| Opaque | ~963 | | |
+| FarColourBake radiance updates | ~25 tiny compute lists | | |
+
+Barriers are not the serialiser: about 20 barrier calls per frame. Draw submission is.
+
+`group_shadow_cache_copies` (setting `rendering/lights_and_shadows/group_shadow_cache_copies`, env `RD_SHADOW_COPIES_GROUPED`) reorders `_render_shadow_end`. Passes without a copy draw first, then every cached cascade copies, then the dynamic draws go on top. Before, each copy sat between two cascades' draw passes. Lavapipe: on, off and on again in one launch are byte-identical. This scene copies about 0.5 times per frame, so the barrier saving only shows on the 4090.
+
+## Quiet async windows (8 Dec, clean 4090 traces)
+
+Clean Nsight traces (no `--gpu-profile`, build 40c39c52, fork/pc-results/8dec/nsight).
+
+Meadow raster, 53.5 ms. Graph labels mark each level by its first command, so a level's range also contains the barrier into the next level. Two main queue ranges at the frame's start are the following:
+
+- "Command Graph (L3) (Copy)" 8.88 ms and "Shadow Render (L3) (Copy)" 15.02 ms. These are buffer updates, with the async fill moving them beside the sky. Their lengths match the async sky passes: band 8.39 ms, view pass L4 15.47 ms.
+- During them, sync queue compute is 0.2% active and async compute 99%.
+
+The main queue therefore waits about 24 ms for the sky, then draws for about 30 ms, with no overlap. NVIDIA, "Advanced API Performance: Async Compute and Overlap": "WFIs during simultaneous compute on both queues can result in synchronization across the workloads", and "Don't use long async compute workloads unless they can finish comfortably before the dependency on the sync queue". A copy or dispatch on the main queue forces a wait for idle (a subchannel switch), and that waits for the async dispatch in flight. Hardware-accelerated GPU scheduling is on on the 4090 PC, which rules out the article's software-scheduling caveat about more than two queues.
+
+`async_compute_quiet_main_queue` (setting, env `RD_ASYNC_QUIET`, on) does two things:
+- The fill moves only draws beside groups.
+- Each group's fork moves past the run of main queue levels after it that hold only copies and dispatches (frame setup, instance state).
+
+Later main queue dispatches inside a window still wait for the async dispatch in flight. The full gain needs the cloud march split into dispatches of about 1 ms (clouds thread).
+
+Meadow PT 0.333: the unlabelled "Command Graph (L13)" of 5.3 ms is the acceleration structure batch. The label code tags no AS command type. It shared the first async queue with the sky group by design, so the band (11.5 ms) waited behind it. The sky group now gets its own queue where the family has one to spare. `RD_ASYNC_COMPUTE_QUEUES=N` caps the async queue count.
+
+Landscape S1 (4090 trace): 301 unlabelled compute ranges total 19.6 ms. Inside the "Render Setup" span they form a down-and-up ladder: two dispatches per level, each level after a labelled buffer upload, costs going 2.1 ms → 0.009 ms → 2.1 ms. NVIDIA Flow's RD backend (flow_context_rd.cpp) records exactly that shape, a constant upload then one dispatch per pass with no label, and the landscape runs PhysXFlow3D. It is the likely owner; the next trace confirms it. Compute lists recorded outside any label now take their shader's name in markers and in the census, and Flow names each pass from its debugLabel.
+
+4090 result (8 Dec, 38918589, meadow raster 0.75, in-launch A/B over 90 frames): quiet off gave median 39.00 ms and p95 48.10, quiet on 39.57 and 56.96. A second "on" shot gave p95 53.14, so p95 noise is about ±4 ms. The Nsight capture (35.0 ms) confirms the setup copies and instance state now run before the fork, and the 24 ms wait at frame start is gone. The depth pre-pass range grew from 3.7 to 7.5 ms, though: the MultiMesh cull dispatch before it syncs with the sky dispatches in flight (band 12.1 ms, view pass 16.3 ms). The wait moved and did not shrink. The setting is now off by default and should be retested once the clouds thread splits the sky passes into ~1 ms dispatches.

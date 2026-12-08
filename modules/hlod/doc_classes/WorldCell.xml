@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="WorldCell" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		One streamed cell of a [WorldPartition3D].
+	</brief_description>
+	<description>
+		Written by [method WorldPartition3D.partition]. It holds the cell's actors that stay nodes as a [PackedScene], and its static meshes and static bodies as plain data: the resources they use, and per render instance and per body the settings and transforms that a [GeometryInstance3D] or [StaticBody3D] would give the servers. [WorldPartition3D] makes the render instances on a worker thread and the bodies on the main thread, with no nodes. The data actors are also kept as they were, as nodes, for [method WorldPartition3D.restore].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_body_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of static bodies kept as data.
+			</description>
+		</method>
+		<method name="get_instance_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of render instances kept as data.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="bases" type="Array" setter="set_bases" getter="get_bases" default="[]">
+			The meshes and multimeshes the render instances draw.
+		</member>
+		<member name="body_actors" type="PackedStringArray" setter="set_body_actors" getter="get_body_actors" default="PackedStringArray()">
+			Per body, the name of the actor it came from.
+		</member>
+		<member name="body_floats" type="PackedFloat32Array" setter="set_body_floats" getter="get_body_floats" default="PackedFloat32Array()">
+			Per body: collision priority, friction and bounce (as a [StaticBody3D] computes them from its [PhysicsMaterial]).
+		</member>
+		<member name="body_ints" type="PackedInt32Array" setter="set_body_ints" getter="get_body_ints" default="PackedInt32Array()">
+			Per body: collision layer, collision mask, first shape in [member shape_index] and shape count.
+		</member>
+		<member name="body_xforms" type="Array" setter="set_body_xforms" getter="get_body_xforms" default="[]">
+			Per body, its [Transform3D] in the [WorldPartition3D] node's space.
+		</member>
+		<member name="custom_aabbs" type="Dictionary" setter="set_custom_aabbs" getter="get_custom_aabbs" default="{}">
+			Render instance index to its custom [AABB], for the instances that have one.
+		</member>
+		<member name="inst_floats" type="PackedFloat32Array" setter="set_inst_floats" getter="get_inst_floats" default="PackedFloat32Array()">
+			Per render instance: visibility range begin, end, begin margin and end margin, transparency, LOD bias, extra cull margin and sorting offset.
+		</member>
+		<member name="inst_ints" type="PackedInt32Array" setter="set_inst_ints" getter="get_inst_ints" default="PackedInt32Array()">
+			Per render instance: base, visibility range fade mode, shadow casting, shadow renderers, BLAS update mode, GI mode, ignore occlusion culling, sort by AABB centre, layers, visibility parent (index of the stand-in under the HLOD root, or -1), material override, material overlay, first surface material and surface material count.
+		</member>
+		<member name="inst_xforms" type="Array" setter="set_inst_xforms" getter="get_inst_xforms" default="[]">
+			Per render instance, its [Transform3D] in the [WorldPartition3D] node's space.
+		</member>
+		<member name="materials" type="Array" setter="set_materials" getter="get_materials" default="[]">
+			The materials the render instances use as overrides and overlays.
+		</member>
+		<member name="nodes" type="PackedScene" setter="set_nodes" getter="get_nodes">
+			The cell's actors that stay nodes, or [code]null[/code] when every actor is data.
+		</member>
+		<member name="restore_scene" type="PackedScene" setter="set_restore_scene" getter="get_restore_scene">
+			The cell's data actors as the nodes they were, for [method WorldPartition3D.restore]. Not loaded into the tree at run time.
+		</member>
+		<member name="shader_params" type="Dictionary" setter="set_shader_params" getter="get_shader_params" default="{}">
+			Render instance index to its instance shader parameters, for the instances that set any.
+		</member>
+		<member name="shape_index" type="PackedInt32Array" setter="set_shape_index" getter="get_shape_index" default="PackedInt32Array()">
+			Per body shape, its shape in [member shapes].
+		</member>
+		<member name="shape_xforms" type="Array" setter="set_shape_xforms" getter="get_shape_xforms" default="[]">
+			Per body shape, its [Transform3D] in its body's space.
+		</member>
+		<member name="shapes" type="Array" setter="set_shapes" getter="get_shapes" default="[]">
+			The collision shapes the bodies use.
+		</member>
+		<member name="surface_materials" type="PackedInt32Array" setter="set_surface_materials" getter="get_surface_materials" default="PackedInt32Array()">
+			Per render instance, its surface override materials (indices into [member materials], -1 for none).
+		</member>
+	</members>
+</class>
