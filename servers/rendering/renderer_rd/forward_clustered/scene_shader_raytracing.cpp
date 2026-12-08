@@ -1600,6 +1600,15 @@ bool SceneShaderRaytracing::_compile_variant_context(const Vector<String> &p_sou
 // ---------------------------------------------------------------------------
 // Asynchronous first build of a pipeline variant.
 
+// Progress for long runs (batch runners tell a long compile from a hang by these): one PT_PIPELINE line when a
+// variant starts compiling or rebuilding and one when it lands, always printed. Format:
+//   PT_PIPELINE compiling variant 0x<flags> <where>      where: worker | worker precompile | worker shaders | render_thread
+//   PT_PIPELINE rebuilding variant 0x<flags> slots <n>
+//   PT_PIPELINE built|rebuilt|failed variant 0x<flags> <ms> ms [shaders]
+static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest) {
+	print_line(vformat("PT_PIPELINE %s variant 0x%x %s", p_what, p_rt_flags, p_rest));
+}
+
 void SceneShaderRaytracing::_variant_build_worker_static(void *p_userdata) {
 	VariantBuildTask *task = static_cast<VariantBuildTask *>(p_userdata);
 	SceneShaderRaytracing::get_singleton()->_variant_build_worker(task);
@@ -1650,6 +1659,7 @@ void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_
 	}
 
 	variant_tasks.push_back(task);
+	_pt_pipeline_log("compiling", p_rt_flags, p_ctx_only ? "worker shaders" : (p_speculative ? "worker precompile" : "worker"));
 	task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
 			&SceneShaderRaytracing::_variant_build_worker_static, task, /*high_priority=*/!p_speculative,
 			p_speculative ? "RT Variant Precompile" : "RT Variant Build");
@@ -1664,6 +1674,9 @@ void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
 		}
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(task->worker_id);
 		variant_tasks.remove_at(i);
+		if (task->ctx_only) {
+			_pt_pipeline_log(task->ok ? "built" : "failed", task->rt_flags, vformat("%.1f ms shaders", (OS::get_singleton()->get_ticks_usec() - task->start_usec) / 1000.0));
+		}
 
 		const uint32_t key = _compile_context_key(task->rt_flags);
 		if (task->ok && task->need_ctx && !p_wait && !variant_compile_contexts.has(key)) {
@@ -1690,14 +1703,17 @@ void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
 					}
 					bundle.initial_pipeline_built = true;
 					_mark_bundle_used(bundle);
+					_pt_pipeline_log("built", task->rt_flags, vformat("%.1f ms", (task->end_usec - task->start_usec) / 1000.0));
 					print_verbose(vformat("Path tracing: built pipeline variant 0x%x on a worker thread%s in %.1f ms (shaders %.1f ms, pipeline %.1f ms).",
 							task->rt_flags, task->speculative ? " (precompiled)" : "", (task->end_usec - task->start_usec) / 1000.0, (task->shaders_usec - task->start_usec) / 1000.0, (task->end_usec - task->shaders_usec) / 1000.0));
 				} else {
 					// _finish_initial_bundle frees the pipeline on failure; the base shader stays with the bundle.
+					_pt_pipeline_log("failed", task->rt_flags, vformat("%.1f ms", (OS::get_singleton()->get_ticks_usec() - task->start_usec) / 1000.0));
 					failed_async_variants.insert(task->rt_flags);
 				}
 			}
 		} else if (!task->ok && !task->ctx_only) {
+			_pt_pipeline_log("failed", task->rt_flags, vformat("%.1f ms", (OS::get_singleton()->get_ticks_usec() - task->start_usec) / 1000.0));
 			failed_async_variants.insert(task->rt_flags);
 		}
 
@@ -1764,7 +1780,10 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 		return it->value;
 	}
 
+	const uint64_t sync_t0 = OS::get_singleton()->get_ticks_usec();
+	_pt_pipeline_log("compiling", p_rt_flags, "render_thread");
 	if (!_ensure_variant_compile_context(p_rt_flags)) {
+		_pt_pipeline_log("failed", p_rt_flags, vformat("%.1f ms", (OS::get_singleton()->get_ticks_usec() - sync_t0) / 1000.0));
 		WARN_PRINT(vformat("RT: Failed to build base compile context for variant 0x%x.", p_rt_flags));
 		return EMPTY_BUNDLE;
 	}
@@ -1774,6 +1793,7 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 
 	// Sync bootstrap: HG0-only pipeline + SBT on render thread; dirty if extra slots exist.
 	if (!_build_initial_bundle(p_rt_flags, bundle)) {
+		_pt_pipeline_log("failed", p_rt_flags, vformat("%.1f ms", (OS::get_singleton()->get_ticks_usec() - sync_t0) / 1000.0));
 		return EMPTY_BUNDLE;
 	}
 	if (_has_filled_slots()) {
@@ -1781,6 +1801,7 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 	}
 	bundle.initial_pipeline_built = true;
 	_mark_bundle_used(bundle);
+	_pt_pipeline_log("built", p_rt_flags, vformat("%.1f ms", (OS::get_singleton()->get_ticks_usec() - sync_t0) / 1000.0));
 	print_verbose(vformat("Path tracing: built pipeline variant 0x%x on the render thread.", p_rt_flags));
 	return bundle;
 }
@@ -2338,6 +2359,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	_bundle_resize_for_slots(bundle);
 
 	if (p_task->failed) {
+		_pt_pipeline_log("failed", p_task->rt_flags, vformat("%.1f ms", (OS::get_singleton()->get_ticks_usec() - p_task->start_usec) / 1000.0));
 		WARN_PRINT(vformat("RT: pipeline rebuild failed for variant 0x%x: %s",
 				p_task->rt_flags, p_task->error));
 		return;
@@ -2409,6 +2431,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		ready += p_task->new_ready_mask[i] ? 1 : 0;
 		failed += (p_task->slots[i].needs_compile && !p_task->new_ready_mask[i]) ? 1 : 0;
 	}
+	_pt_pipeline_log("rebuilt", p_task->rt_flags, vformat("%.1f ms", seconds * 1000.0));
 	const String line = vformat("Path tracing: pipeline variant 0x%x rebuilt with %d material hit groups (%d compiled, %d failed) in %.1f s.", p_task->rt_flags, ready, p_task->compiled_count, failed, seconds);
 	if (seconds >= 2.0) {
 		print_line(line);
@@ -2449,6 +2472,7 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 		PipelineBuildTask *task = _make_pipeline_build_task(kv.key, kv.value);
 		if (task) {
 			task->start_usec = OS::get_singleton()->get_ticks_usec();
+			_pt_pipeline_log("rebuilding", kv.key, vformat("slots %d", (int)task->slots.size()));
 			kv.value.dirty = false;
 			compile_lane.to_be_built = task;
 			if (async_compilation_enabled) {
