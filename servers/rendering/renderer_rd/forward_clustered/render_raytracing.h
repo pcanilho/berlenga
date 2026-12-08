@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/config/project_settings.h"
 #include "core/math/transform_3d.h"
 #include "core/string/string_name.h"
 #include "core/templates/hash_map.h"
@@ -801,11 +802,25 @@ constexpr RTTriangleFacing rt_triangle_facing(RSE::CullMode p_cull_mode, bool p_
 
 // Unified TLAS instance mask layout: bit 0 = opaque camera lane, bit 1 =
 // transparent camera lane, bits 2-7 = shadow-caster groups.
+// With rendering/pathtracing/ray_proxies, bit 7 is the diffuse bounce lane instead (RT_PROXY_BIT, five shadow groups):
+// every instance a bounce ray meets carries it except the exact surfaces of an instance with a ray proxy, whose proxy
+// surfaces carry it alone. Diffuse bounces trace that bit only (GLSL RT_PROXY_BOUNCE_MASK).
 enum : uint8_t {
 	RT_VIS_BIT = 0x01,
 	RT_MASK_TRANSPARENT = 0x02,
 	RT_SHADOW_GROUPS_MASK = 0xFC,
+	RT_PROXY_BIT = 0x80,
 };
+
+// rendering/pathtracing/ray_proxies (restart).
+inline bool rt_ray_proxies_enabled() {
+	static const bool enabled = GLOBAL_GET("rendering/pathtracing/ray_proxies");
+	return enabled;
+}
+// The shadow-caster group bits in use: all six, or five when the top bit is the proxy lane.
+inline uint8_t rt_shadow_groups_mask() {
+	return rt_ray_proxies_enabled() ? uint8_t(RT_SHADOW_GROUPS_MASK & ~RT_PROXY_BIT) : uint8_t(RT_SHADOW_GROUPS_MASK);
+}
 
 // Volume TLAS instance masks (matches GLSL RT_VOLUME_MASK_*). Free bits are reserved for light volumes.
 enum : uint8_t {
@@ -1167,6 +1182,8 @@ struct RTSharedReplicatedIndices {
 	uint32_t refs = 0;
 	bool filled = false; // Written by a merge dispatch (MergeShader::BAKE_INDICES_ONLY).
 	bool retired = false; // A bigger buffer replaced it for new entries; freed with its last ref.
+	// Nonzero: the buffer replicates that opacity micromap's per-primitive indices (int32, unchanged per copy).
+	uint64_t omm_serial = 0;
 };
 
 // Cache entry for a per-(MultiMesh, surface) merged BLAS.
@@ -1207,6 +1224,12 @@ struct RTMergedMMEntry {
 	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
 	// RTClusters and never freed as a plain BLAS.
 	RTClusterInstance *cluster_instance = nullptr;
+	// Opacity micromap of the source surface's LOD 0 triangles, carried by the plain BLAS through a replicated
+	// per-primitive index buffer (copy r's entries at r * T, the micromap shared by every copy), or none.
+	RTSharedReplicatedIndices *shared_omm_indices = nullptr;
+	uint64_t last_omm_serial = 0; // RTOmmEntry::serial the BLAS carries, 0 for none.
+	// Instances sharing this entry asked for different micromaps (material overrides): it never carries one.
+	bool omm_conflict = false;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -1360,6 +1383,7 @@ struct RTShadowGroupTable {
 	LocalVector<uint32_t> group_signatures; // Per group: which caster_masks it intersects.
 	HashMap<uint32_t, uint32_t> signature_to_group;
 	uint8_t self_shadow_bit = 0; // Group bit of SELF_SHADOWING casters; 0 when none this frame.
+	uint32_t max_groups = rt_ray_proxies_enabled() ? 5 : 6; // RT_PROXY_BIT takes the last group with ray proxies.
 
 	static constexpr uint8_t group_bit(uint32_t p_group) { return uint8_t(1u << (2u + p_group)); }
 
@@ -1412,14 +1436,14 @@ struct RTShadowGroupTable {
 		uint32_t group;
 		if (found) {
 			group = *found;
-		} else if (group_signatures.size() < 6) {
+		} else if (group_signatures.size() < max_groups) {
 			group = group_signatures.size();
 			group_signatures.push_back(sig);
 			signature_to_group.insert(sig, group);
 		} else {
-			WARN_PRINT_ONCE("Raytracing: more than 6 shadow-caster layer groups in a frame; merging (shadows may over-cast).");
-			group = 5;
-			group_signatures[5] |= sig;
+			WARN_PRINT_ONCE(vformat("Raytracing: more than %d shadow-caster layer groups in a frame; merging (shadows may over-cast).", max_groups));
+			group = max_groups - 1;
+			group_signatures[group] |= sig;
 			signature_to_group.insert(sig, group);
 		}
 		return group_bit(group);
@@ -1428,7 +1452,7 @@ struct RTShadowGroupTable {
 	uint8_t ray_mask_for_caster_mask(uint32_t p_caster_mask) const {
 		int64_t idx = caster_masks.find(p_caster_mask);
 		if (idx < 0) {
-			return RT_SHADOW_GROUPS_MASK; // Unregistered (overflow): hit every group.
+			return rt_shadow_groups_mask(); // Unregistered (overflow): hit every group.
 		}
 		uint8_t mask = 0;
 		for (uint32_t g = 0; g < group_signatures.size(); g++) {
@@ -1708,6 +1732,18 @@ class RenderRaytracing {
 	} capture_budget;
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	bool cage_allowed(const void *p_surf) const;
+	// Ray proxy bands of the view (set_proxy_band()): a camera pixel's width (m) at distance d is
+	// pixel_base + pixel_slope * d. Where the instance's largest proxy card (rt_ray_proxy_size) is no wider than a pixel,
+	// its proxy casts its shadows (ray_proxy_shadows); no wider than camera_pixels pixels, the proxy stands in for every
+	// ray and the exact surfaces leave the TLAS (ray_proxy_camera_pixels; NVIDIA, "Real-time Path Tracing of Massive
+	// Dynamic Foliage", HPG 2026: distant foliage traced as coarse proxies within a screen-space error).
+	struct RTProxyBand {
+		bool shadows = false;
+		float camera_pixels = 0.0f; // 0: the exact surfaces always meet camera rays.
+		float pixel_base = 0.0f;
+		float pixel_slope = 0.0f;
+		Vector3 camera;
+	} proxy_band;
 	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
 	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
 	// through the cage. Each tet is one TLAS instance.
@@ -2245,7 +2281,8 @@ class RenderRaytracing {
 			RD::ComputeListID p_compute_list,
 			LocalVector<RID> &r_dirty_blas_list,
 			LocalVector<RID> &r_dirty_blas_update_list,
-			RTSurfaceData *r_surf_data);
+			RTSurfaceData *r_surf_data,
+			RTOmmEntry *p_omm = nullptr);
 	void update_procedural_blas(RTProceduralState *p_state, LocalVector<RID> &r_dirty_blas_list);
 	// Instances of the opaque or decal TLAS, and of the transparent TLAS, as handed to RD.
 	LocalVector<RD::AccelerationStructureInstance> tlas_instance_scratch;
@@ -2294,12 +2331,22 @@ public:
 	// True when p_surf (a RenderForwardClustered::GeometryInstanceSurfaceDataCache) of a mesh, 3D MultiMesh or 3D
 	// particle system is vertex-captured under p_mode.
 	static bool is_capture_surface(const void *p_surf, RTVertexCapture::Mode p_mode);
+	// The mesh owning a surface cache's surface: the instance's mesh (a MultiMesh's), or its ray proxy mesh.
+	static RID surface_mesh(const void *p_surf);
 	// True when p_surf's shader has rt_vertex_far_rest and its instance lies past
 	// rendering/pathtracing/vertex_capture_rest_distance from the view set by set_rest_view(); with p_off_view, only
 	// when it is also outside that view's frustum. Such a surface may be traced from its rest mesh.
 	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
 	// The view is_rest_surface() measures against: the camera of p_render_data.
 	void set_rest_view(const RenderDataRD *p_render_data);
+	void set_proxy_band(const RenderDataRD *p_render_data);
+	enum RTProxyBandLevel : uint8_t {
+		RT_PROXY_BAND_NONE, // The proxy only meets diffuse bounces.
+		RT_PROXY_BAND_SHADOWS, // It also casts the instance's shadows.
+		RT_PROXY_BAND_ALL, // It stands in for every ray; the exact surfaces are not traced.
+	};
+	// p_aabb: the instance's world bounds; p_size: its rt_ray_proxy_size.
+	RTProxyBandLevel proxy_band_level(const AABB &p_aabb, float p_size) const;
 	// The cage p_surf (a static surface whose shader has rt_vertex_far_rest) is traced through while
 	// rendering/pathtracing/tet_cages is on, or null: not caged, or its cage is queued (r_pending) and the plain mesh
 	// stands in meanwhile.

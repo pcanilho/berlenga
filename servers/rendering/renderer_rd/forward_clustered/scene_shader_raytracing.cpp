@@ -2310,6 +2310,15 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	}
 	// Cluster BLASes (render_raytracing_clusters.cpp): hits add the cluster's first triangle.
 	defines += RTClusters::shader_defines();
+	// Indirect rays read opacity micromaps two-state (RT_INDIRECT_RAY_FLAGS in raytracing_common_inc.glsl).
+	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && GLOBAL_GET("rendering/pathtracing/opacity_micromap_2state_indirect") &&
+			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
+		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
+	}
+	// Diffuse bounces trace the ray proxies (RT_PATH_BOUNCE_MASK in raytracing_common_inc.glsl).
+	if (GLOBAL_GET("rendering/pathtracing/ray_proxies")) {
+		defines += "\n#define RT_RAY_PROXIES\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";

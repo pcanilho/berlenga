@@ -189,6 +189,11 @@ private:
 		RID shadow_mesh;
 		HashSet<Mesh *> shadow_owners;
 
+		// The path tracer's stand-in for some rays (RenderingServer.mesh_set_ray_proxy_mesh).
+		RID ray_proxy_mesh;
+		HashSet<Mesh *> ray_proxy_owners;
+		float ray_proxy_size = 0.0f; // The largest stand-in element (m): its shadows stay exact while it is wider than a pixel.
+
 		String path;
 
 		Dependency dependency;
@@ -241,6 +246,7 @@ private:
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
+	void _ray_proxy_owners_changed(Mesh *p_mesh);
 
 	void _mesh_instance_clear(MeshInstance *mi);
 	void _mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint32_t p_surface);
@@ -442,6 +448,16 @@ public:
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
+	virtual void mesh_set_ray_proxy_mesh(RID p_mesh, RID p_ray_proxy_mesh) override;
+	virtual void mesh_set_ray_proxy_size(RID p_mesh, float p_size) override {
+		Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+		ERR_FAIL_NULL(mesh);
+		const float size = MAX(p_size, 0.0f);
+		if (mesh->ray_proxy_size != size) {
+			mesh->ray_proxy_size = size;
+			mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
+		}
+	}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;
 	virtual String mesh_get_path(RID p_mesh) const override;
@@ -476,6 +492,20 @@ public:
 		ERR_FAIL_UNSIGNED_INDEX_V(p_surface_index, mesh->surface_count, nullptr);
 
 		return mesh->surfaces[p_surface_index];
+	}
+
+	_FORCE_INLINE_ float mesh_get_ray_proxy_size(RID p_mesh) {
+		Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+		ERR_FAIL_NULL_V(mesh, 0.0f);
+
+		return mesh->ray_proxy_size;
+	}
+
+	_FORCE_INLINE_ RID mesh_get_ray_proxy_mesh(RID p_mesh) {
+		Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+		ERR_FAIL_NULL_V(mesh, RID());
+
+		return mesh->ray_proxy_mesh;
 	}
 
 	_FORCE_INLINE_ RID mesh_get_shadow_mesh(RID p_mesh) {

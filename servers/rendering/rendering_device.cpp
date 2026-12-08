@@ -227,9 +227,22 @@ void RenderingDevice::_free_dependencies(RID p_id) {
 	HashMap<RID, HashSet<RID>>::Iterator E = dependency_map.find(p_id);
 	if (E) {
 		while (E->value.size()) {
-			free_rid(*E->value.begin());
+			const RID dependent = *E->value.begin();
+			free_rid(dependent);
+			// free_rid unlinks a live dependent from this set; a stale one (freed without its links) would stay and
+			// spin this loop forever. Report it and drop the link instead of hanging (seen as hangs at exit).
+			E = dependency_map.find(p_id);
+			if (!E) {
+				break;
+			}
+			if (E->value.has(dependent)) {
+				ERR_PRINT(vformat("RenderingDevice: a freed resource's dependent %d was already gone; its link is dropped.", dependent.get_id()));
+				E->value.erase(dependent);
+			}
 		}
-		dependency_map.remove(E);
+		if (E) {
+			dependency_map.remove(E);
+		}
 	}
 
 	// Reverse dependencies must be unreferenced.
@@ -10285,6 +10298,7 @@ void RenderingDevice::_save_pipeline_cache(void *p_data) {
 template <typename T>
 void RenderingDevice::_free_rids(T &p_owner, const char *p_type) {
 	LocalVector<RID> owned = p_owner.get_owned_list();
+	print_verbose(vformat("RenderingDevice: freeing %d left %s RIDs.", owned.size(), p_type)); // Exit-hang checkpoints.
 	if (owned.size()) {
 		if (owned.size() == 1) {
 			WARN_PRINT(vformat("1 RID of type \"%s\" was leaked.", p_type));
@@ -10469,14 +10483,17 @@ uint64_t RenderingDevice::limit_get(Limit p_limit) const {
 void RenderingDevice::finalize() {
 	ERR_RENDER_THREAD_GUARD();
 
+	print_verbose("RenderingDevice: finalizing, waiting for the frames in flight.");
 	if (!frames.is_empty()) {
 		// Wait for all frames to have finished rendering.
 		_flush_and_stall_for_all_frames(false);
 	}
 
 	// Wait for transfer workers to finish.
+	print_verbose("RenderingDevice: waiting for the transfer workers.");
 	_submit_transfer_workers();
 	_wait_for_transfer_workers();
+	print_verbose("RenderingDevice: frames and transfers done, freeing resources.");
 
 	// Delete everything the graph has created.
 	draw_graph.finalize();
@@ -10636,9 +10653,11 @@ void RenderingDevice::finalize() {
 
 	// Delete the driver once everything else has been deleted.
 	if (driver != nullptr) {
+		print_verbose("RenderingDevice: freeing the driver (device).");
 		context->driver_free(driver);
 		driver = nullptr;
 	}
+	print_verbose("RenderingDevice: finalized.");
 
 	// All these should be clear at this point.
 	ERR_FAIL_COND(dependency_map.size());

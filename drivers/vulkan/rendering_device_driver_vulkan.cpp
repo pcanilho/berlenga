@@ -3471,7 +3471,17 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
 	if (fence_status == VK_NOT_READY) {
-		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		// Waits in 10 s steps (still without end): a submission that never completes, such as one waiting on a
+		// semaphore nothing signals, would otherwise hang silently, and no device loss reports it (a wait isn't
+		// GPU work, so the watchdog never fires). Each step past the first says so, as the exit checkpoints do.
+		const uint64_t step_ns = 10'000'000'000ULL;
+		uint32_t steps = 0;
+		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, step_ns);
+		while (err == VK_TIMEOUT) {
+			steps++;
+			ERR_PRINT(vformat("Vulkan: a GPU fence is still unsignaled after %d s.", steps * 10));
+			err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, step_ns);
+		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
 	}
 

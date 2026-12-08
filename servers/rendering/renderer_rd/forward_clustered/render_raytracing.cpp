@@ -251,6 +251,41 @@ static RTSharedReplicatedIndices *_rt_acquire_shared_indices(const RTSharedIndic
 	return shared;
 }
 
+// Replicated opacity micromap indices, per micromap (RTOmmEntry::serial; a new bake gets a new serial).
+static HashMap<uint64_t, RTSharedReplicatedIndices *> rt_shared_omm_indices;
+
+// The micromap's buffer holding at least p_copies copies of its p_primitives indices, with one more ref; null if it
+// can't be allocated. Like _rt_acquire_shared_indices; a storage buffer, as the BLAS build reads micromap indices.
+static RTSharedReplicatedIndices *_rt_acquire_shared_omm_indices(uint64_t p_serial, uint32_t p_primitives, uint32_t p_copies) {
+	RTSharedReplicatedIndices **found = rt_shared_omm_indices.getptr(p_serial);
+	RTSharedReplicatedIndices *shared = found ? *found : nullptr;
+	if (!shared || shared->copies < p_copies) {
+		const uint64_t wanted = shared ? MAX(uint64_t(p_copies), uint64_t(shared->copies) * 3 / 2) : uint64_t(p_copies);
+		const uint64_t max_copies = MAX(uint64_t(UINT32_MAX / 4) / MAX(uint64_t(p_primitives), uint64_t(1)), uint64_t(1));
+		const uint32_t copies = uint32_t(MIN(wanted, max_copies));
+		ERR_FAIL_COND_V(copies < p_copies, nullptr);
+		RD *rd = RD::get_singleton();
+		const RID buffer = rd->storage_buffer_create(copies * p_primitives * uint32_t(sizeof(int32_t)), {}, 0,
+				RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		ERR_FAIL_COND_V(!buffer.is_valid(), nullptr);
+		rd->set_resource_name(buffer, "RT MM shared replicated OMM idx [" + itos(p_serial) + ", " + itos(copies) + " copies]");
+		if (shared) {
+			shared->retired = true;
+			if (shared->refs == 0) {
+				rd->free_rid(shared->buffer);
+				memdelete(shared);
+			}
+		}
+		shared = memnew(RTSharedReplicatedIndices);
+		shared->buffer = buffer;
+		shared->copies = copies;
+		shared->omm_serial = p_serial;
+		rt_shared_omm_indices[p_serial] = shared;
+	}
+	shared->refs++;
+	return shared;
+}
+
 static void _rt_release_shared_indices(RTSharedReplicatedIndices *&r_shared) {
 	if (!r_shared) {
 		return;
@@ -261,7 +296,9 @@ static void _rt_release_shared_indices(RTSharedReplicatedIndices *&r_shared) {
 	if (--shared->refs > 0) {
 		return;
 	}
-	if (!shared->retired) {
+	if (!shared->retired && shared->omm_serial != 0) {
+		rt_shared_omm_indices.erase(shared->omm_serial);
+	} else if (!shared->retired) {
 		for (KeyValue<RTSharedIndicesKey, RTSharedReplicatedIndices *> &kv : rt_shared_indices) {
 			if (kv.value == shared) {
 				rt_shared_indices.erase(kv.key);
@@ -284,6 +321,8 @@ static void _release_merged_mm_entry(RTMergedMMEntry &r_entry) {
 		_free_rid_if_valid(*resource);
 	}
 	_rt_release_shared_indices(r_entry.shared_indices);
+	_rt_release_shared_indices(r_entry.shared_omm_indices);
+	r_entry.last_omm_serial = 0;
 }
 
 static void _reset_merged_mm_entry(RTMergedMMEntry &r_entry) {
@@ -1642,15 +1681,25 @@ void RenderRaytracing::prepare_frame() {
 // Surface processing
 // ---------------------------------------------------------------------------
 
+RID RenderRaytracing::surface_mesh(const void *p_surf) {
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (surf->rt_ray_proxy) {
+		return surf->rt_mesh;
+	}
+	RID mesh = surf->owner->data->base;
+	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+		mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(mesh);
+	}
+	return mesh;
+}
+
 void RenderRaytracing::_surface_cache_key(const void *p_surf, uint32_t &r_cache_key, uint32_t &r_mesh_rid_version) {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	RID mesh_rid = surf->owner->data->base;
-	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
-		RID underlying = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(mesh_rid);
-		if (underlying.is_valid()) {
-			mesh_rid = underlying;
-		}
+	RID mesh_rid = surface_mesh(p_surf);
+	if (mesh_rid.is_null()) {
+		mesh_rid = surf->owner->data->base;
 	}
 	r_cache_key = (mesh_rid.get_local_index() << 8) | (surf->surface_index & 0xFF);
 	r_mesh_rid_version = get_rid_version(mesh_rid);
@@ -2324,7 +2373,8 @@ bool RenderRaytracing::is_capture_surface(const void *p_surf, RTVertexCapture::M
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst = surf->owner;
-	if (!surf->rt_base_pass || !surf->shader || !inst || !inst->data || inst->rt_procedural ||
+	// Ray proxies are static stand-ins: their vertex() is never captured.
+	if (!surf->rt_base_pass || surf->rt_ray_proxy || !surf->shader || !inst || !inst->data || inst->rt_procedural ||
 			!RTVertexCapture::needs_capture(surf->shader->rt_capture, p_mode)) {
 		return false;
 	}
@@ -2477,10 +2527,40 @@ bool RenderRaytracing::cage_allowed(const void *p_surf) const {
 	return rest_view.planes.is_empty() || aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
 }
 
+void RenderRaytracing::set_proxy_band(const RenderDataRD *p_render_data) {
+	proxy_band = RTProxyBand();
+	if (!rt_ray_proxies_enabled() || !p_render_data || !p_render_data->scene_data) {
+		return;
+	}
+	const Projection &proj = p_render_data->scene_data->cam_projection;
+	const int height = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_internal_size().y : 0;
+	if (height <= 0 || proj.columns[1][1] == 0.0f) {
+		return;
+	}
+	proxy_band.shadows = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ray_proxy_shadows");
+	proxy_band.camera_pixels = MAX(float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/ray_proxy_camera_pixels")), 0.0f);
+	const float pixel = 2.0f / (Math::abs(float(proj.columns[1][1])) * float(height));
+	(p_render_data->scene_data->cam_orthogonal ? proxy_band.pixel_base : proxy_band.pixel_slope) = pixel;
+	proxy_band.camera = p_render_data->scene_data->main_cam_transform.origin;
+}
+
+RenderRaytracing::RTProxyBandLevel RenderRaytracing::proxy_band_level(const AABB &p_aabb, float p_size) const {
+	if (p_size <= 0.0f || (!proxy_band.shadows && proxy_band.camera_pixels <= 0.0f)) {
+		return RT_PROXY_BAND_NONE;
+	}
+	// The nearest point of the bounds decides, so a MultiMesh switches with its nearest copy.
+	const Vector3 nearest = proxy_band.camera.clamp(p_aabb.position, p_aabb.position + p_aabb.size);
+	const float pixel = proxy_band.pixel_base + proxy_band.pixel_slope * nearest.distance_to(proxy_band.camera);
+	if (proxy_band.camera_pixels > 0.0f && pixel * proxy_band.camera_pixels >= p_size) {
+		return RT_PROXY_BAND_ALL;
+	}
+	return proxy_band.shadows && pixel >= p_size ? RT_PROXY_BAND_SHADOWS : RT_PROXY_BAND_NONE;
+}
+
 bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) const {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	if (rest_view.distance <= 0.0f || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner) {
+	if (rest_view.distance <= 0.0f || surf->rt_ray_proxy || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner) {
 		return false;
 	}
 	const AABB &aabb = surf->owner->transformed_aabb;
@@ -2533,10 +2613,7 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	// Built at the start of the next view: reading the mesh back stalls the GPU, which can't happen inside a pass.
 	CageRequest request;
 	request.cache_key = cache_key;
-	request.mesh = surf->owner->data->base;
-	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
-		request.mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(request.mesh);
-	}
+	request.mesh = surface_mesh(surf);
 	request.surface_index = surf->surface_index;
 	cage_requests.push_back(request);
 	r_pending = true;
@@ -3774,6 +3851,10 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 		if (is_rest_surface(surf, true)) {
 			continue; // Traced from its rest mesh.
 		}
+		if (!surf->rt_ray_proxy && inst->rt_has_ray_proxy && (inst->layer_mask & p_ctx.camera_visible_layers) != 0 && !inst->rt_shadows_only &&
+				proxy_band_level(inst->transformed_aabb, inst->rt_ray_proxy_size) == RT_PROXY_BAND_ALL) {
+			continue; // Its proxy stands in for every ray: the exact surface is not traced, so not captured.
+		}
 		// Captures can only be committed once the surface's hit group is traced, so they aren't recorded before.
 		uint32_t material_slot = UINT32_MAX;
 		uint16_t material_counter = 0;
@@ -3995,6 +4076,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const RTViewFrustum frustum(p_render_data);
 	set_rest_view(p_render_data);
+	set_proxy_band(p_render_data);
 	if (dicer) {
 		dicer->set_view(p_render_data);
 	}
@@ -6064,7 +6146,8 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		RD::ComputeListID p_compute_list,
 		LocalVector<RID> &r_dirty_blas_list,
 		LocalVector<RID> &r_dirty_blas_update_list,
-		RTSurfaceData *r_surf_data) {
+		RTSurfaceData *r_surf_data,
+		RTOmmEntry *p_omm) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
 	const bool billboarded = p_inputs.billboard_index != UINT32_MAX;
@@ -6110,9 +6193,30 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	const bool rest_from_source = has_rest && !p_source.particles && !billboarded && p_source.stride >= 12 && first_record_field >= 12 &&
 			p_source.gpu_buffer.is_valid() &&
 			!(surface_format & (RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES | RSE::ARRAY_FLAG_USE_2D_VERTICES));
+
+	RD *rd = RD::get_singleton();
+	// Captured merges may trace clusters instead (below), whose templates carry no micromap of a merge.
+	const bool wants_clusters = p_inputs.captured && indexed && clusters.is_enabled() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_merged_multimesh");
+	// Opacity micromap: copy r's triangle i is the source's LOD 0 triangle i (copy-major order, like the replicated
+	// indices), so the source surface's micromap serves every copy through replicated per-primitive indices; the
+	// micromap is in UV space, so it holds for any pose (wind, captures). A new micromap is taken only where the LOD
+	// may change; until then the BLAS keeps the one it was built with, or none.
+	RTOmmEntry *omm = (p_omm && !entry.omm_conflict && !wants_clusters && indexed && lod == 0 && p_omm->primitive_count == prim_count) ? p_omm : nullptr;
+	if (!can_change_lod && (omm ? omm->serial : 0) != entry.last_omm_serial) {
+		omm = nullptr;
+	}
+	const uint64_t omm_serial = omm ? omm->serial : (can_change_lod ? 0 : entry.last_omm_serial);
+	// Freeing a micromap frees the BLASes built with it.
+	if (entry.last_omm_serial != 0 && !entry.cluster_instance && entry.blas.is_valid() && !rd->acceleration_structure_is_valid(entry.blas)) {
+		entry.blas = RID();
+		entry.blas_built_once = false;
+		if (p_inputs.captured && p_inputs.capture_offset == RT_OFFSET_NONE) {
+			return false; // Rebuilt from its next capture.
+		}
+	}
 	bool structure_changed = (entry.last_mm_count != instance_count ||
 			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod ||
-			entry.last_rest_from_source != rest_from_source);
+			entry.last_rest_from_source != rest_from_source || entry.last_omm_serial != omm_serial);
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
@@ -6120,7 +6224,6 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 	entry.indexed = indexed;
 
-	RD *rd = RD::get_singleton();
 	// Freeing a BLAS input buffer also frees the BLAS inside RD; drop our handle with it so a new one is created.
 	const auto release_blas = [&]() {
 		if (entry.cluster_instance) {
@@ -6138,6 +6241,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.last_has_rest = has_rest;
 		entry.last_rest_from_source = rest_from_source;
 		entry.last_lod = lod;
+		entry.last_omm_serial = omm_serial;
 		entry.surface_valid = false;
 	}
 
@@ -6193,6 +6297,18 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.shared_indices = _rt_acquire_shared_indices(key, instance_count);
 		ERR_FAIL_NULL_V(entry.shared_indices, false);
 	}
+	if (structure_changed) {
+		_rt_release_shared_indices(entry.shared_omm_indices);
+	}
+	if (omm && !entry.shared_omm_indices) {
+		release_blas();
+		entry.shared_omm_indices = _rt_acquire_shared_omm_indices(omm->serial, prim_count, instance_count);
+		if (!entry.shared_omm_indices) {
+			omm = nullptr; // Traced without it from now on: the any-hit decides every texel, as before.
+			entry.last_omm_serial = 0;
+			entry.omm_conflict = true;
+		}
+	}
 
 	// Pre-validate source vertex buffer before opening the compute list.
 	RID vtx_buf = mesh_storage->mesh_surface_get_vertex_buffer(p_mesh_surface);
@@ -6209,9 +6325,17 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 	// Vertex bakes use MODE_NON_INDEXED (positions-only ones, for motion vectors, with TBN off); MODE_INDEXED with
 	// p_indices_only fills the shared replicated index buffer for all its copies.
-	auto dispatch_merge = [&](RID p_dst_vtx, bool p_full, uint32_t p_mm_offset, uint32_t p_billboard_index, bool p_indices_only = false) -> bool {
+	// p_indices_only replicates p_index_src (copy r's values offset by r * p_index_vertex_count) into p_indices_only.
+	struct IndexReplication {
+		RTSharedReplicatedIndices *dst = nullptr;
+		RID src;
+		uint32_t count = 0; // Values per copy.
+		uint32_t vertex_count = 0; // Added once per copy.
+		bool src_is_16bit = false;
+	};
+	auto dispatch_merge = [&](RID p_dst_vtx, bool p_full, uint32_t p_mm_offset, uint32_t p_billboard_index, const IndexReplication *p_indices_only = nullptr) -> bool {
 		const MergeShader::Mode mode = p_indices_only ? MergeShader::MODE_INDEXED : MergeShader::MODE_NON_INDEXED;
-		const uint32_t copies = p_indices_only ? entry.shared_indices->copies : instance_count;
+		const uint32_t copies = p_indices_only ? p_indices_only->dst->copies : instance_count;
 		Vector<RD::Uniform> uniforms;
 		auto push_buf = [&](uint32_t binding, RID buf) {
 			RD::Uniform u;
@@ -6223,13 +6347,13 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		push_buf(0, p_dst_vtx);
 		push_buf(1, p_source.gpu_buffer);
 		if (mode == MergeShader::MODE_INDEXED) {
-			push_buf(4, entry.shared_indices->buffer);
+			push_buf(4, p_indices_only->dst->buffer);
 		}
 		push_buf(5, p_state->merge_billboard_buffer);
 		push_buf(6, p_inputs.captured ? capture_arena : p_source.gpu_buffer); // Unread without BAKE_CAPTURED.
 		push_buf(7, vtx_buf);
 		if (mode == MergeShader::MODE_INDEXED) {
-			push_buf(8, index_buffer);
+			push_buf(8, p_indices_only->src);
 		}
 		RID merge_uniform_set = rd->uniform_set_create(uniforms, mm_merge_shader.version_shader[mode], 0, /*p_linear_pool=*/true);
 		ERR_FAIL_COND_V(!merge_uniform_set.is_valid(), false);
@@ -6255,11 +6379,12 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		static_assert(sizeof(MergePC) % 16 == 0);
 
 		MergePC pc = {};
-		if (mode == MergeShader::MODE_INDEXED) {
-			pc.index_count = index_count;
-			pc.src_is_16bit = (vertex_count <= 65536) ? 1u : 0u;
-		}
 		pc.vertex_count = vertex_count;
+		if (mode == MergeShader::MODE_INDEXED) {
+			pc.index_count = p_indices_only->count;
+			pc.src_is_16bit = p_indices_only->src_is_16bit ? 1u : 0u;
+			pc.vertex_count = p_indices_only->vertex_count;
+		}
 		pc.instance_count = copies;
 		pc.captured_base_words = p_inputs.captured ? p_inputs.capture_offset / 4 : 0u;
 		pc.src_tbn_base_words = src_tbn_byte_offset / 4;
@@ -6285,7 +6410,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		// Single thread count: every thread processes one vertex (idx < N*V)
 		// and -- for MODE_INDEXED -- one output index (idx < N*I) using disjoint
 		// destination buffers, so no in-shader barrier is required.
-		const uint32_t thread_count = p_indices_only ? copies * index_count : instance_count * vertex_count;
+		const uint32_t thread_count = p_indices_only ? copies * p_indices_only->count : instance_count * vertex_count;
 		// One thread per vertex or index of every instance: a large skinned MultiMesh passes the device's X
 		// group limit (65535 on some), so the groups wrap into rows (the shader flattens X and Y back).
 		const uint32_t groups = Math::division_round_up(thread_count, 64u);
@@ -6302,8 +6427,23 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	if (needs_rebake) {
 		ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, true, p_source.current_offset, p_inputs.billboard_index), false);
 		if (indexed && !entry.shared_indices->filled) {
-			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, true), false);
+			IndexReplication indices;
+			indices.dst = entry.shared_indices;
+			indices.src = index_buffer;
+			indices.count = index_count;
+			indices.vertex_count = vertex_count;
+			indices.src_is_16bit = vertex_count <= 65536;
+			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, &indices), false);
 			entry.shared_indices->filled = true;
+		}
+		if (omm && entry.shared_omm_indices && !entry.shared_omm_indices->filled) {
+			// int32 values, special indices included, the same for every copy.
+			IndexReplication indices;
+			indices.dst = entry.shared_omm_indices;
+			indices.src = omm->index_buffer;
+			indices.count = prim_count;
+			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, &indices), false);
+			entry.shared_omm_indices->filled = true;
 		}
 	}
 	if (bake_motion) {
@@ -6317,7 +6457,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	RID cluster_blas;
 	// Off by default: every copy's clusters are instantiated and built every frame, which a meadow's merges can't afford
 	// in time or memory (see the scheduler's every_frame above).
-	if (p_inputs.captured && indexed && clusters.is_enabled() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_merged_multimesh")) {
+	if (wants_clusters) {
 		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.merged_vtx_buffer, vertex_count, instance_count);
 	}
 	if (was_cluster && !cluster_blas.is_valid()) {
@@ -6357,6 +6497,16 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			as_geom.geometry.triangles.index_buffer = entry.shared_indices->buffer;
 			as_geom.geometry.triangles.index_count = instance_count * index_count;
 		}
+		// The micromap's references per level count every copy's.
+		const bool attach_omm = omm && entry.shared_omm_indices && entry.shared_omm_indices->filled;
+		if (attach_omm) {
+			_omm_attach(omm, as_geom);
+			as_geom.geometry.triangles.micromap_index_buffer = entry.shared_omm_indices->buffer;
+			for (int i = 0; i < as_geom.geometry.triangles.micromap_usages.size(); i++) {
+				as_geom.geometry.triangles.micromap_usages.write[i].count *= instance_count;
+			}
+		}
+		entry.last_omm_serial = attach_omm ? omm->serial : 0;
 
 		// Scheduled entries (particles, captures, camera-dependent billboards) are rebuilt or refitted nearly every frame,
 		// so build speed wins over trace speed. Only static MultiMeshes keep fast trace.
@@ -6367,6 +6517,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.blas = rd->blas_create({ &as_geom, 1 }, as_flags);
 		ERR_FAIL_COND_V(!entry.blas.is_valid(), false);
 		rd->set_resource_name(entry.blas, "RT MM merged BLAS [" + itos(cache_key) + "]");
+		if (attach_omm) {
+			omm->deformed_blases.push_back(entry.blas); // Keeps the micromap while a persistent TLAS slot traces it.
+		}
 	}
 
 	if (needs_rebake && !cluster_blas.is_valid()) {
@@ -6741,9 +6894,17 @@ private:
 		bool camera_visible = false;
 		uint8_t opaque = 0;
 		uint8_t shadow = 0;
+		uint8_t proxy = 0; // Ray proxy surfaces: RT_PROXY_BIT alone, or 0 (see _instance_masks).
 
-		// Transparent surfaces use the transparent camera lane.
-		uint8_t for_surface(bool p_transparent) const {
+		// Transparent surfaces use the transparent camera lane. A proxy on the camera lane stands in for every ray
+		// (RenderRaytracing::RT_PROXY_BAND_ALL): the exact surfaces are left out.
+		uint8_t for_surface(bool p_transparent, bool p_ray_proxy = false) const {
+			if (p_ray_proxy) {
+				return proxy;
+			}
+			if (proxy & RT_VIS_BIT) {
+				return 0;
+			}
 			return p_transparent ? uint8_t((camera_visible ? RT_MASK_TRANSPARENT : 0) | shadow) : opaque;
 		}
 	};
@@ -6788,6 +6949,7 @@ private:
 		RTMergedMMEntry *entry = nullptr; // Null when the merge bake can't handle the surface.
 		uint32_t cache_key = 0; // Resource naming only.
 		RTSchedulerAction action = RT_SCHEDULER_REFIT; // Static entries rebake whenever their inputs change.
+		RTOmmEntry *omm = nullptr; // The source surface's built opacity micromap, for the merged BLAS.
 	};
 
 	// Per-instance color/custom data of a MultiMesh, as read by the hit shaders.
@@ -6889,7 +7051,7 @@ private:
 		return (p_tlas_mask & state->shadow_groups.self_shadow_bit) != 0 ? uint32_t(RT_GEOM_FLAG_SELF_SHADOWING) : 0u;
 	}
 	static InstanceKind _instance_kind(const Instance *p_inst);
-	static InstanceMasks _plan_masks(const RTPlanKey &p_key) { return { p_key.camera_visible, p_key.mask_opaque, p_key.mask_shadow }; }
+	static InstanceMasks _plan_masks(const RTPlanKey &p_key) { return { p_key.camera_visible, p_key.mask_opaque, p_key.mask_shadow, p_key.mask_proxy }; }
 
 	void _register_shadow_groups();
 	InstanceMasks _instance_masks(const Instance &p_inst) const;
@@ -6918,6 +7080,7 @@ private:
 
 	void _upload_merge_billboards();
 	void _resolve_merged_jobs(LocalVector<MergedJob> &r_jobs);
+	void _resolve_merged_micromaps(LocalVector<MergedJob> &r_jobs);
 	bool _resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data);
 	bool _add_merged_mm_surface(const PendingMMSurface &p_pending, const MergedJob &p_job, const MMInstanceData &p_instance_data, RD::ComputeListID p_compute_list);
 	// False when the surface has no records or BLAS yet, so nothing was added.
@@ -6975,6 +7138,7 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			lod_orthogonal = p_render_data->scene_data->cam_orthogonal;
 			lod_camera = p_render_data->scene_data->main_cam_transform.origin;
 		}
+		rt.set_proxy_band(p_render_data);
 	}
 	for (const RTCaptureRequest &capture : r_captures) {
 		pending_surface_count += capture.recorded ? 0 : 1;
@@ -7021,6 +7185,7 @@ void RTTlasBuilder::prewarm_instances() {
 		record.key.camera_visible = masks.camera_visible;
 		record.key.mask_opaque = masks.opaque;
 		record.key.mask_shadow = masks.shadow;
+		record.key.mask_proxy = masks.proxy;
 		record.key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
 		record.key.surfaces_version = inst->rt_surfaces_version;
 		if (!_plan_mesh_instance(ctx, rt.plan_workspace.serial, *inst, prewarm_arena, i)) {
@@ -7102,6 +7267,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 		key.camera_visible = masks.camera_visible;
 		key.mask_opaque = masks.opaque;
 		key.mask_shadow = masks.shadow;
+		key.mask_proxy = masks.proxy;
 		key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
 	}
 
@@ -7390,6 +7556,7 @@ void RTTlasBuilder::finish() {
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).
 void RTTlasBuilder::_register_shadow_groups() {
 	state->shadow_groups.reset();
+	state->shadow_groups.max_groups = rt_ray_proxies_enabled() ? 5 : 6;
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	const PagedArray<RID> *light_lists[] = { render_data->lights, render_data->rt_lights };
 	for (const PagedArray<RID> *lights : light_lists) {
@@ -7412,6 +7579,31 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 		masks.shadow = state->shadow_groups.group_bits_for_layers(p_inst.layer_mask);
 	}
 	masks.opaque |= masks.shadow;
+	// Ray proxies (Assassin's Creed Shadows, SIGGRAPH 2025 Advances: diffuse GI traces opaque cards scaled by average
+	// opacity): diffuse bounces trace RT_PROXY_BIT alone. An instance with a proxy keeps its exact surfaces off that
+	// lane and puts its proxy surfaces on it; any other instance a bounce ray meets joins it.
+	if (rt_ray_proxies_enabled()) {
+		if (p_inst.rt_has_ray_proxy) {
+			masks.proxy = masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+			// Shadow band: past the distance where a camera pixel is as wide as the proxy's largest card, a card is
+			// sub-pixel, so the proxy casts the instance's shadows too and the exact leaves only meet camera and specular
+			// rays. Camera band (ray_proxy_camera_pixels): further still, the proxy takes the camera lane as well and the
+			// exact surfaces leave the TLAS (no traversal of their leaves, no capture).
+			const RenderRaytracing::RTProxyBandLevel level = masks.camera_visible ? rt.proxy_band_level(p_inst.transformed_aabb, p_inst.rt_ray_proxy_size) : RenderRaytracing::RT_PROXY_BAND_NONE;
+			if (level == RenderRaytracing::RT_PROXY_BAND_ALL && masks.proxy != 0) {
+				masks.proxy |= masks.opaque; // RT_VIS_BIT and the shadow groups.
+				masks.opaque = 0;
+				masks.shadow = 0;
+			} else if (level != RenderRaytracing::RT_PROXY_BAND_NONE && masks.shadow != 0) {
+				masks.proxy |= masks.shadow;
+				masks.opaque &= uint8_t(~masks.shadow);
+				masks.shadow = 0;
+			}
+		} else {
+			masks.opaque |= masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+			masks.shadow |= masks.shadow != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+		}
+	}
 	return masks;
 }
 
@@ -7505,7 +7697,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	for (const SurfaceCache *mm_surf = p_inst.surface_caches; mm_surf; mm_surf = mm_surf->next, surface_ordinal++) {
 		const ShaderData::RTBlendClass blend_class = _blend_class(mm_surf->shader, _instance_alpha(p_inst));
 		const bool transparent = blend_class != ShaderData::RT_BLEND_OPAQUE;
-		const uint8_t tlas_mask = p_masks.for_surface(transparent);
+		const uint8_t tlas_mask = p_masks.for_surface(transparent, mm_surf->rt_ray_proxy);
 		if (tlas_mask == 0 || !mm_surf->rt_base_pass) {
 			continue;
 		}
@@ -7548,7 +7740,8 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.source = _rt_drawn_instances(source, uses_trails);
 		pending.mm_surf = mm_surf;
 		pending.mesh_surface = mm_surf->surface;
-		pending.surface_key = is_particles ? surface_ordinal : mm_surf->surface_index;
+		// Ray proxy surfaces get keys of their own past the mesh's (a mesh has at most 256 surfaces).
+		pending.surface_key = is_particles ? surface_ordinal : mm_surf->surface_index + (mm_surf->rt_ray_proxy ? 256u : 0u);
 		pending.surface_counter = mesh_storage->mesh_surface_get_rt_invalidation_counter(mm_surf->surface);
 		pending.instance_transform = node_transform;
 		pending.prev_instance_transform = prev_node_transform;
@@ -7670,7 +7863,7 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		}
 		const ShaderData::RTBlendClass blend_class = _blend_class(surf->shader, instance_alpha);
 		const bool transparent = blend_class != ShaderData::RT_BLEND_OPAQUE;
-		const uint8_t tlas_mask = masks.for_surface(transparent);
+		const uint8_t tlas_mask = masks.for_surface(transparent, surf->rt_ray_proxy);
 		if (tlas_mask == 0) {
 			continue;
 		}
@@ -7717,7 +7910,8 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		if (surf->shader && surface.deformed_kind != RT_PLAN_DEFORMED_CAPTURED) {
 			rec.key.billboard = surf->shader->billboard;
 		}
-		rec.key.groupable = surf->surface_index < 64 && surface.deformed_kind == RT_PLAN_DEFORMED_NONE;
+		// Groups are keyed by the instance's mesh and surface bits, so ray proxy surfaces (another mesh) stay apart.
+		rec.key.groupable = surf->surface_index < 64 && surface.deformed_kind == RT_PLAN_DEFORMED_NONE && !surf->rt_ray_proxy;
 		if (RenderRaytracing::is_capture_surface(surf, p_ctx.capture_mode)) {
 			record.flags |= RT_PLAN_INSTANCE_DYNAMIC;
 		}
@@ -8054,6 +8248,38 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 	for (uint32_t k = 0; k < dynamic_job_indices.size(); k++) {
 		r_jobs[dynamic_job_indices[k]].action = rt.dynamic_actions[k];
 	}
+	_resolve_merged_micromaps(r_jobs);
+}
+
+// Gives each merged job its source surface's opacity micromap (render_raytracing_omm.cpp) when built. The micromap is
+// exact for one material and instance alpha: instances of one MultiMesh with different overrides share the merged
+// entry, so an entry asked for two micromaps (or one and none) never carries one.
+void RTTlasBuilder::_resolve_merged_micromaps(LocalVector<MergedJob> &r_jobs) {
+	if (!rt.omm_enabled) {
+		return;
+	}
+	HashMap<RTMergedMMEntry *, uint64_t> asked;
+	for (uint32_t i = 0; i < r_jobs.size(); i++) {
+		MergedJob &job = r_jobs[i];
+		if (!job.entry) {
+			continue;
+		}
+		const PendingMMSurface &pending = pending_mm_surfaces[i];
+		if (pending.source.particles || !pending.mat_data) {
+			continue;
+		}
+		// Requested at every LOD (the entry may come back to LOD 0), traced only at LOD 0 (_build_merged_mm_blas).
+		RTOmmEntry *requested = rt._omm_request(pending.mm_surf, pending.surface_counter, pending.mat_data, pending.material_flags, pending.instance_alpha);
+		job.omm = requested && requested->state == RTOmmEntry::STATE_BUILT ? requested : nullptr;
+		// Keyed by the request, so a micromap still baking for one instance and none for another also conflict.
+		const uint64_t want = requested ? requested->serial : 0;
+		uint64_t *seen = asked.getptr(job.entry);
+		if (!seen) {
+			asked.insert(job.entry, want);
+		} else if (*seen != want) {
+			job.entry->omm_conflict = true;
+		}
+	}
 }
 
 // Resolves the per-instance data of p_source. False when the data is unusable.
@@ -8082,7 +8308,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 	const DirtyMark mark = _dirty_mark();
 	RTSurfaceData merged_sd;
 	if (!rt._build_merged_mm_blas(p_pending.source, p_pending.mesh_surface, p_pending.surface_counter, *p_job.entry, p_job.cache_key,
-				state, p_pending.bake, p_job.action, p_compute_list, dirty_blas_list, dirty_blas_update_list, &merged_sd)) {
+				state, p_pending.bake, p_job.action, p_compute_list, dirty_blas_list, dirty_blas_update_list, &merged_sd, p_job.omm)) {
 		return false;
 	}
 
@@ -9156,7 +9382,7 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 		r_ld.energy.indirect = rt_half(ls->light_get_param(p_base, RSE::LIGHT_PARAM_INDIRECT_ENERGY));
 		r_ld.masks.cull_mask = ls->light_get_cull_mask(p_base);
 		r_ld.masks.type = p_type;
-		r_ld.masks.shadow_ray_mask = p_state ? p_state->shadow_groups.ray_mask_for_caster_mask(ls->light_get_shadow_caster_mask(p_base)) : uint32_t(RT_SHADOW_GROUPS_MASK);
+		r_ld.masks.shadow_ray_mask = p_state ? p_state->shadow_groups.ray_mask_for_caster_mask(ls->light_get_shadow_caster_mask(p_base)) : uint32_t(rt_shadow_groups_mask());
 		r_ld.attenuation_shadow.attenuation = rt_half(p_attenuation);
 		r_ld.attenuation_shadow.shadow_opacity = rt_half(p_shadow_opacity);
 	};
