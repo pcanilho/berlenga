@@ -219,3 +219,12 @@ No pipeline statistics in scope timestamps (the queries run on the main queue). 
 order, so the cloud profile shows the lanes but no overlap; the 4090 shows it. Lavapipe (async_sky bench, raster
 and `--pt`, `RD_ASYNC_COMPUTE=force`): sky screen group stays beside the opaque pass and the trace with profiling
 on, lane lines print, no sync hazards under `VK_KHRONOS_VALIDATION_VALIDATE_SYNC`.
+
+## Critical chains (RD_GRAPH_STATS=3)
+
+With `RD_GRAPH_STATS=3` (and `--gpu-markers` for labels), every 120th planned frame also prints two chains: from
+the first ray trace, and from the frame's last level, back along the predecessor on the highest level at each step
+(the command it waits for last), with each command's level and async group. A chain step that the command does not
+need is a false wait; the sky band and sky screen passes were found that way (async-sky.md, pt-sky-after-trace.md).
+Lavapipe, grass bench, procedural sky, PT realtime: the trace's chain is capture, AS batch, the pre-fog barrier, the
+froxel fog (which the trace samples), all real.

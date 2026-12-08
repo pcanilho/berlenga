@@ -2148,6 +2148,59 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 					print_line(vformat("Render graph join level: %s", summarize(r_sorted_commands.ptr() + last, r_level_starts[join_index[g] + 1] - last)));
 				}
 			}
+			if (stats_critical_chains) {
+				// Each command's level and direct predecessors, then walk back from a command along the predecessor on
+				// the highest level: the chain that sets when it can start.
+				const uint32_t command_count = command_data_offsets.size();
+				LocalVector<uint32_t> level_of;
+				level_of.resize(command_count);
+				for (uint32_t i = 0; i < command_count; i++) {
+					level_of[i] = 0;
+				}
+				for (uint32_t i = 0; i < r_sorted_commands.size(); i++) {
+					level_of[r_sorted_commands[i].index] = r_sorted_commands[i].level;
+				}
+				for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+					for (const RecordedCommandSort &E : group_commands[g]) {
+						level_of[E.index] = E.level;
+					}
+				}
+				LocalVector<int32_t> last_predecessor;
+				last_predecessor.resize(command_count);
+				for (uint32_t i = 0; i < command_count; i++) {
+					last_predecessor[i] = -1;
+				}
+				for (uint32_t i = 0; i < command_count; i++) {
+					const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+					for (int32_t node = command->adjacent_command_list_index; node >= 0; node = command_list_nodes[node].next_list_index) {
+						const int32_t next = command_list_nodes[node].command_index;
+						if (last_predecessor[next] < 0 || level_of[i] > level_of[last_predecessor[next]]) {
+							last_predecessor[next] = int32_t(i);
+						}
+					}
+				}
+				const auto group_of = [&](uint32_t p_index) -> String {
+					const int32_t g = p_index < command_groups.size() ? command_groups[p_index] : -1;
+					return g >= 0 ? vformat(" [%s]", group_names[g]) : String();
+				};
+				const auto print_chain = [&](const char *p_what, int32_t p_index) {
+					String chain;
+					for (int32_t c = p_index, steps = 0; c >= 0 && steps < 40; c = last_predecessor[c], steps++) {
+						chain += vformat("%s%s L%d%s", chain.is_empty() ? "" : " <- ", label_of(c), level_of[c], group_of(c));
+					}
+					print_line(vformat("Render graph chain to %s: %s", p_what, chain));
+				};
+				for (uint32_t i = 0; i < r_sorted_commands.size(); i++) {
+					const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[r_sorted_commands[i].index]]);
+					if (command->type == RecordedCommand::TYPE_RAYTRACING_LIST) {
+						print_chain("the first ray trace", r_sorted_commands[i].index);
+						break;
+					}
+				}
+				if (!r_sorted_commands.is_empty()) {
+					print_chain("the last level", r_sorted_commands[r_sorted_commands.size() - 1].index);
+				}
+			}
 		}
 		if (group_used[ASYNC_GROUP_SCOPE]) {
 			// How much main queue work the scope's group can overlap: the levels between its fork and its join.

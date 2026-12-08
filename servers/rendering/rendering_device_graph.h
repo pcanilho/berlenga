@@ -974,6 +974,7 @@ private:
 	uint64_t parallel_recording_min_segment_bytes = 0;
 	bool stats_logging = false;
 	bool stats_overlap_details = false;
+	bool stats_critical_chains = false;
 	uint64_t stats_frames = 0;
 	uint64_t stats_planned_frames = 0;
 	uint64_t stats_segments = 0;
@@ -1080,9 +1081,12 @@ public:
 	void set_async_fill(bool p_enabled) { async_fill = p_enabled; }
 	// Print how frames were recorded (segments, async batch) every 120 frames; RenderingDevice sets it from RD_GRAPH_STATS.
 	// p_overlap_details (RD_GRAPH_STATS=2): on those frames also list what runs beside the async scope's group.
-	void set_stats_logging(bool p_enabled, bool p_overlap_details = false) {
+	// p_critical_chains (RD_GRAPH_STATS=3): also print, for the first ray trace and the frame's last level, the chain
+	// of commands each waits for last (at each step the predecessor on the highest level), to find false waits.
+	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false) {
 		stats_logging = p_enabled;
 		stats_overlap_details = p_enabled && p_overlap_details;
+		stats_critical_chains = stats_overlap_details && p_critical_chains;
 	}
 	bool is_parallel_recording() const { return parallel_recording; }
 	// Pipeline statistics between timestamps (RD_PIPELINE_STATS): a query must begin and end in one command buffer,

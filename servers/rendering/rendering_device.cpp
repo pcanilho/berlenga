@@ -10215,7 +10215,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		}
 		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
-		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2);
+		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2, graph_stats_env.to_int() >= 3);
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
 		if (!memory_report_env.is_empty()) {
 			memory_report_interval = MAX(memory_report_env.to_int(), 0);
