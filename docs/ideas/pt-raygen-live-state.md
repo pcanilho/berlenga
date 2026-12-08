@@ -43,13 +43,18 @@ add 675 k instructions, and the trace's own capture state adds 51 KB of scratch.
 4. The view matrix and the camera ray are rebuilt from the scene data where used (`rt_inv_view()`,
    `rt_camera_ray()`), not held across the traces.
 5. The reuse capture's bounce direction and x2 normal are packed as the reservoir stores them.
+6. Throughputs held across traces in fp16 (cache records, reuse capture), as Indiana Jones and SHaRC do; a cache
+   record whose throughput is under fp16's smallest normal value (6.1e-5) does not train, since dividing by a
+   rounded subnormal would amplify the error.
 
 | Raygen | Scratch (B) | VGPRs before scheduling |
 | --- | --- | --- |
 | RR + fog + sky NEE, before | 73 472 | 410 |
-| after | 60 416 | 360 |
+| after (cuts 1-5) | 60 416 | 360 |
+| after cut 6 | 58 368 | 352 |
 | + both reuses, before | 128 000 | 621 |
-| after | 83 712 | 449 |
+| after (cuts 1-5) | 83 712 | 449 |
+| after cut 6 | 81 664 | 439 |
 
 Checks (lavapipe, 480x270): reuse and cache off byte-identical; default room, fogged room, night with reuse and the
 metal room with Enhanced hybrids (every-bounce cache off) within run-to-run noise of the previous build; 64 spp
@@ -59,5 +64,5 @@ means unchanged.
 
 - Move the three reuse passes into their own raygen shaders (one pipeline holds several raygen groups; the pass picks
   the SBT record), so the trace shader carries none of their 675 k instructions.
-- fp16 throughput in the cache records and the reuse capture (Indiana Jones, SHaRC), once the 4090 shows whether
-  the remaining spills matter.
+- A throwaway build with the passes compiled out (pc-jobs: "Reuse passes compiled out") times the trace pass
+  without their code; the split is built only if that is at least 3% faster.

@@ -1252,6 +1252,17 @@ bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_d
 	return luminance(r_F) > 0.0;
 }
 
+// Throughputs held across traces in fp16, two words for three (NVIDIA, Indiana Jones live state cuts, 2025: throughput
+// in half3; SHaRC's SHARC_USE_FP16 sample weights).
+#define RT_FP16_MIN_NORMAL 6.1035e-5
+uvec2 rt_fp16_pack(vec3 v) {
+	return uvec2(packHalf2x16(v.rg), packHalf2x16(vec2(v.b, 0.0)));
+}
+
+vec3 rt_fp16_unpack(uvec2 p) {
+	return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+}
+
 // The view's inverse and the pixel centre's camera ray, rebuilt from the scene data wherever the trace needs them:
 // held in variables they stayed live across every trace of the pixel's paths, values the raygen saved and restored
 // around each ray (docs/ideas/pt-register-survey.md; NVIDIA's Indiana Jones live state cuts, 2025).
@@ -1454,7 +1465,7 @@ void main() {
 		// too fogged to train, which still takes its record.
 		uint rc_key[RT_RC_MAX_RECORDS];
 		vec3 rc_radiance[RT_RC_MAX_RECORDS];
-		vec3 rc_throughput[RT_RC_MAX_RECORDS];
+		uvec2 rc_throughput[RT_RC_MAX_RECORDS]; // fp16 (rt_fp16_pack()), as SHaRC keeps its sample weights
 
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
@@ -1469,7 +1480,7 @@ void main() {
 		// Directions packed as the reservoir stores them (rt_ir_pack_dir()): they stay live across the path's traces.
 		uint ir_dir_packed = rt_ir_pack_dir(vec3(0.0, 0.0, 1.0));
 		vec3 ir_radiance = vec3(0.0);
-		vec3 ir_throughput = vec3(1.0);
+		uvec2 ir_throughput = rt_fp16_pack(vec3(1.0)); // fp16 (Indiana Jones' live state cuts)
 		vec3 ir_x2 = vec3(0.0);
 		uint ir_n2_packed = rt_ir_pack_dir(vec3(0.0, 0.0, 1.0));
 		// Step 3b-2: a sample whose x2 may start a hybrid shift (rt_ir_fresh_add_hybrid()): x2's own light, then x3 and
@@ -1734,7 +1745,7 @@ void main() {
 				ir_active = ir_surface && (f & RT_IR_DIFFUSE_FLAG) != 0u && !is_path_terminated(f);
 				if (ir_active) {
 					ir_radiance = ps.radiance;
-					ir_throughput = ps.throughput;
+					ir_throughput = rt_fp16_pack(ps.throughput);
 					ir_dir_packed = rt_ir_pack_dir(ps.next_ray_dir);
 					// The first bounce's hit reports its normal and roughness under this flag.
 					ps.packed_bounces_flags |= RT_IR_DIFFUSE_FLAG;
@@ -1780,15 +1791,19 @@ void main() {
 					rc_key[rc_count] = rt_rc_key(rc_p, ps.offset_normal);
 					rc_radiance[rc_count] = radiance_pre;
 					// The light it sent back reached the path through the medium, so it is read before that.
-					rc_throughput[rc_count] = throughput_entry * medium_transmittance;
+					vec3 rc_t = throughput_entry * medium_transmittance;
 					if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
 						// The cell keeps the surface's light without the fog the bounce segment laid over it, l = (L - fog) / a:
 						// folded into the record now (the radiance before it gains throughput * fog, the throughput takes a).
 						vec4 fog = rt_env_fog_at(rc_p);
 						rc_key[rc_count] = fog.a < RT_RC_FOG_MIN_TRANSMITTANCE ? 0u : rc_key[rc_count];
-						rc_radiance[rc_count] += rc_throughput[rc_count] * fog.rgb;
-						rc_throughput[rc_count] *= fog.a;
+						rc_radiance[rc_count] += rc_t * fog.rgb;
+						rc_t *= fog.a;
 					}
+					// A path too faint for fp16 (under its smallest normal value) does not train: the division below would
+					// amplify the rounding.
+					rc_key[rc_count] = max(rc_t.r, max(rc_t.g, rc_t.b)) < RT_FP16_MIN_NORMAL ? 0u : rc_key[rc_count];
+					rc_throughput[rc_count] = rt_fp16_pack(rc_t);
 					rc_count++;
 					rc_recorded = true;
 				}
@@ -2027,7 +2042,7 @@ void main() {
 				if (rc_key[i] == 0u) {
 					continue;
 				}
-				vec3 t = rc_throughput[i];
+				vec3 t = rt_fp16_unpack(rc_throughput[i]);
 				vec3 past = ps.radiance - rc_radiance[i];
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 				rt_rc_write_key(rc_key[i], max(l, vec3(0.0)), rc_rng);
@@ -2040,7 +2055,7 @@ void main() {
 			vec3 ir_dir = rt_ir_unpack_dir(ir_dir_packed);
 			vec3 ir_n2 = rt_ir_unpack_dir(ir_n2_packed);
 			vec3 past = ps.radiance - ir_radiance;
-			vec3 t = ir_throughput;
+			vec3 t = rt_fp16_unpack(ir_throughput);
 			vec3 L = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 			L = clamp(L, vec3(0.0), vec3(60000.0));
 			bool hybrid_added = false;
