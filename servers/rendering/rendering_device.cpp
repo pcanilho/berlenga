@@ -577,10 +577,10 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 	BitField<AccelerationStructureFlagBits> flags = p_flags;
 	const bool updatable = flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
 	const bool static_compactable = !updatable && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT);
-	if (acceleration_structure_compaction.enabled && (static_compactable || (updatable && acceleration_structure_compaction.dynamic_enabled))) {
+	if (acceleration_structure_compaction.enabled && (static_compactable || (updatable && (acceleration_structure_compaction.dynamic_enabled || p_flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT))))) {
 		flags.set_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 		acceleration_structure.compactable = true;
-		acceleration_structure.refit_compaction = refit_compaction;
+		acceleration_structure.refit_compaction = updatable && p_flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 	} else {
 		flags.clear_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 	}
