@@ -235,11 +235,11 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_USE_SH_LIGHTMAP (1 << 9)
 #define INSTANCE_FLAGS_USE_VOXEL_GI (1 << 10)
 #define INSTANCE_FLAGS_PARTICLES (1 << 11)
-// Single-pass cascades: the cascade of a CPU-listed instance (bits 12-13), or (bit 14) a GPU-culled MultiMesh draw whose
-// records carry their cascade in CullListViews.
-#define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 12
+// Single-pass cascades: the cascade of an instance (bits 0-1, free since the stride left the flags), or for a GPU-culled
+// MultiMesh draw (bit 16, as particle trails only use those bits for particles) its records' cascades in CullListViews.
+#define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
-#define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 14)
+#define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
 #define INSTANCE_FLAGS_FADE_SHIFT 24
 //3 bits of stride
