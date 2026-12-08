@@ -120,7 +120,9 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 	}
 	const real_t longest = MAX(bounds.get_longest_axis_size(), real_t(1e-4));
 	uint32_t max_cells = MAX(p_settings.max_cells_per_axis, 1u);
-	if (p_settings.triangles_per_tet > 0) {
+	if (p_settings.forced_cell_size > 0.0f) {
+		// The grid is given (below).
+	} else if (p_settings.triangles_per_tet > 0) {
 		// Each tet is one TLAS instance per drawn copy, so a small mesh gets few: the finest grid (down to
 		// min_cells_per_axis) whose occupied cells, counted by triangle bounds, give at most triangles_per_tet each.
 		const uint32_t min_cells = CLAMP(p_settings.min_cells_per_axis, 1u, max_cells);
@@ -150,10 +152,18 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 			max_cells--;
 		}
 	}
-	cage.cell_size = float(longest / max_cells) * 1.0001f;
-	cage.origin = bounds.position - Vector3(1, 1, 1) * (cage.cell_size * 0.0001f);
-	for (int a = 0; a < 3; a++) {
-		cage.cells[a] = MAX(uint32_t(Math::ceil((bounds.size[a] + cage.cell_size * 0.0002f) / cage.cell_size)), 1u);
+	if (p_settings.forced_cell_size > 0.0f) {
+		cage.cell_size = p_settings.forced_cell_size;
+		cage.origin = p_settings.forced_origin;
+		for (int a = 0; a < 3; a++) {
+			cage.cells[a] = MAX(uint32_t(Math::ceil((bounds.position[a] + bounds.size[a] - cage.origin[a]) / cage.cell_size + 1e-4)), 1u);
+		}
+	} else {
+		cage.cell_size = float(longest / max_cells) * 1.0001f;
+		cage.origin = bounds.position - Vector3(1, 1, 1) * (cage.cell_size * 0.0001f);
+		for (int a = 0; a < 3; a++) {
+			cage.cells[a] = MAX(uint32_t(Math::ceil((bounds.size[a] + cage.cell_size * 0.0002f) / cage.cell_size)), 1u);
+		}
 	}
 	const D3 origin(cage.origin);
 	const double cell = cage.cell_size;

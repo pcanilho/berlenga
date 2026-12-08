@@ -11,7 +11,8 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // the captured tet [c1 - c0, c2 - c0, c3 - c0 | c0], G the tet grown about its centre so rays can't slip between
 // neighbours, and O capture space to trace space. Records are written in the layout Vulkan and D3D12 share: the 3x4
 // row-major transform, custom index (24 bits) and mask, hit group offset (24 bits) and flags, the BLAS address. One
-// workgroup per job: a cage of one drawn instance.
+// workgroup per job: a cage of one drawn instance, at the level the CPU picked (docs/ideas/cage-lod.md) from the
+// errors this pass writes: per coarser level, how far its motion strays from L0's at L0's corners.
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Arena {
 	float v[]; // Captured corners, float3 per point, packed.
@@ -31,13 +32,17 @@ rest;
 struct Job {
 	vec4 o[3]; // Rows of O.
 	uint corner_word; // First float of the job's corners in the arena.
-	uint tet_first; // First tet of its cage in Tets.
-	uint tet_count;
+	uint level_first; // First of its cage's levels in Levels.
+	uint level_count;
 	uint record_first; // First of its records in Records.
-	uint entry_base; // Custom index of its first tet.
+	uint entry_base; // Custom index of its cage's first tet (of L0).
 	uint mask_word; // Mask in the top 8 bits.
 	uint sbt_flags_word;
 	uint mm_record;
+	uint record_count; // Its level's tet count.
+	uint fine_corners; // L0's corners come first.
+	uint level; // Picked on the CPU from earlier frames' errors.
+	uint pad;
 };
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer Jobs {
@@ -59,13 +64,31 @@ layout(set = 0, binding = 6, std430) restrict writeonly buffer RecordTable {
 }
 record_table;
 
+// Cage levels (docs/ideas/cage-lod.md): L0, coarser grids, the rigid level last.
+layout(set = 0, binding = 7, std430) restrict readonly buffer Levels {
+	uvec4 levels[]; // First tet in Tets, tet count, first tet within the cage (entry offset), first interpolation.
+};
+
+layout(set = 0, binding = 8, std430) restrict readonly buffer Interpolations {
+	uvec4 interp[]; // Per level from 1 on and L0 corner, two: four corners (x UINT_MAX: none), four weights' bits.
+};
+
+layout(set = 0, binding = 9, std430) restrict writeonly buffer Errors {
+	vec4 errors[]; // Per job: each coarser level's error (-1: none), then the distance of its nearest corner.
+};
+
 layout(push_constant, std430) uniform Params {
 	uint job_count;
 	float growth;
-	uint pad0;
-	uint pad1;
+	int lod_mode; // -2: errors are measured for the CPU's next pick.
+	float lod_tolerance; // Allowed error per metre of distance.
+	vec3 camera; // Trace space.
+	uint pad;
 }
 params;
+
+shared uint s_error[4]; // Float bits (positive), per level from 1 on.
+shared uint s_distance; // Float bits: the nearest corner's distance to the camera.
 
 vec3 corner(uint p_word, uint p_index) {
 	uint w = p_word + p_index * 3u;
@@ -77,17 +100,56 @@ mat4 rows_to_mat4(vec4 p_r0, vec4 p_r1, vec4 p_r2) {
 }
 
 void main() {
+	// Every invocation reaches every barrier: no return before them.
 	uint j = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-	if (j >= params.job_count) {
+	bool valid = j < params.job_count;
+	Job job = jobs[min(j, params.job_count - 1u)];
+	mat4 o = rows_to_mat4(job.o[0], job.o[1], job.o[2]);
+	uint lid = gl_LocalInvocationID.x;
+
+	// Each coarser level's error: how far its motion strays from L0's at L0's corners, in trace space.
+	bool measure = valid && params.lod_mode == -2;
+	uint coarse = min(job.level_count - 1u, 3u);
+	if (lid < 4u) {
+		s_error[lid] = 0u;
+	}
+	if (lid == 0u) {
+		s_distance = floatBitsToUint(1e30);
+	}
+	barrier();
+	if (measure) {
+		for (uint c = lid; c < job.fine_corners; c += 64u) {
+			vec3 p = corner(job.corner_word, c);
+			atomicMin(s_distance, floatBitsToUint(distance((o * vec4(p, 1.0)).xyz, params.camera)));
+			for (uint k = 0u; k < coarse; k++) {
+				uint at = levels[job.level_first + 1u + k].w + c;
+				uvec4 idx = interp[at * 2u];
+				if (idx.x != 0xFFFFFFFFu) {
+					vec4 w = uintBitsToFloat(interp[at * 2u + 1u]);
+					vec3 q = w.x * corner(job.corner_word, idx.x) + w.y * corner(job.corner_word, idx.y) + w.z * corner(job.corner_word, idx.z) + w.w * corner(job.corner_word, idx.w);
+					atomicMax(s_error[k], floatBitsToUint(length(mat3(o) * (p - q))));
+				}
+			}
+		}
+	}
+	barrier();
+	if (measure && lid == 0u) {
+		vec4 e = vec4(-1.0, -1.0, -1.0, uintBitsToFloat(s_distance));
+		for (uint k = 0u; k < coarse; k++) {
+			e[k] = uintBitsToFloat(s_error[k]);
+		}
+		errors[j] = e;
+	}
+	if (!valid) {
 		return;
 	}
-	Job job = jobs[j];
-	mat4 o = rows_to_mat4(job.o[0], job.o[1], job.o[2]);
+	uvec4 lv = levels[job.level_first + min(job.level, job.level_count - 1u)];
+
 	// Growth in the tet's unit frame, about its centroid (1/4, 1/4, 1/4): affine maps keep centroids.
 	float s = 1.0 + params.growth;
 	mat4 g = mat4(vec4(s, 0.0, 0.0, 0.0), vec4(0.0, s, 0.0, 0.0), vec4(0.0, 0.0, s, 0.0), vec4(vec3(0.25 * (1.0 - s)), 1.0));
-	for (uint t = gl_LocalInvocationID.x; t < job.tet_count; t += 64u) {
-		uint tet = job.tet_first + t;
+	for (uint t = lid; t < job.record_count; t += 64u) {
+		uint tet = lv.x + t;
 		uvec4 c = tets.corners[tet];
 		vec3 p0 = corner(job.corner_word, c.x);
 		mat4 a = mat4(vec4(corner(job.corner_word, c.y) - p0, 0.0), vec4(corner(job.corner_word, c.z) - p0, 0.0), vec4(corner(job.corner_word, c.w) - p0, 0.0), vec4(p0, 1.0));
@@ -101,7 +163,7 @@ void main() {
 			records.words[w + r * 4u + 2u] = floatBitsToUint(t_rows[r].z);
 			records.words[w + r * 4u + 3u] = floatBitsToUint(t_rows[r].w);
 		}
-		records.words[w + 12u] = (job.mask_word & 0xFF000000u) | ((job.entry_base + t) & 0x00FFFFFFu);
+		records.words[w + 12u] = (job.mask_word & 0xFF000000u) | ((job.entry_base + lv.z + t) & 0x00FFFFFFu);
 		records.words[w + 13u] = job.sbt_flags_word;
 		uvec2 address = blas.addresses[tet];
 		records.words[w + 14u] = address.x;
