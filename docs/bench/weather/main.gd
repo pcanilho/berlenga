@@ -91,6 +91,8 @@ extends Node3D
 #                     (humidity 0.3), the weather advanced 30 minutes: its fire cloud at its own condensation level
 #   --no-reprojection  clouds view: every half resolution pixel every frame (WeatherSkyMaterial.cloud_reprojection off)
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution (rendering/environment/sky/reprojection_resolution)
+#   --no-sky-view-table  the sky marches the whole air per pixel (WeatherMap3D.sky_view_table off)
+#   --no-cell-mask     clouds views: wc_cells walks every neighbouring cell (WeatherMap3D.cloud_cell_mask off)
 #   --no-cover-map    clouds views: the sky computes the cover noises per sample (WeatherMap3D.cloud_cover_map off)
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
 #   --pan=D           clouds view: the camera turns D degrees a second (reprojection under motion)
@@ -1451,6 +1453,8 @@ func _build_clouds() -> void:
 	weather.resolution = 64
 	weather.cloud_sky_occlusion = not no_cloud_sky
 	weather.cloud_cover_map = not no_cover_map
+	weather.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
+	weather.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
 	weather.wind_speed = 6.0
 	weather.wind_direction = Vector2(0.6, -0.8)
 	weather.cloud_cover = 0.3 if view == "clouds_wide" else 0.45
