@@ -1715,6 +1715,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_resolve_at_end) {
 		inject_define(sources, "#define RT_SHADOW_RESOLVE_LATE\n");
 	}
+	// rendering/pathtracing/shadow_call_compact: the shadow callable's data without the inverse transform (112 B).
+	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
+	if (shadow_call_compact) {
+		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
+	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
 	if (raygen_inline_shadows) {
