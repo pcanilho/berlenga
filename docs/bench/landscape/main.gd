@@ -36,6 +36,7 @@ extends Node3D
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
 #   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
 #   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
+#   --no-motion-previous-vertex  rendering/gpu_driven/motion_previous_vertex off: the motion pass runs vertex() twice (A/B)
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
@@ -290,6 +291,8 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
 	if args.has("no-shadow-receiver-mask"):
 		ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
+	if args.has("no-motion-previous-vertex"):
+		ProjectSettings.set_setting("rendering/gpu_driven/motion_previous_vertex", false)
 	if args.has("no-cluster-lod"):
 		ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 	if args.has("shots") and not _load_shots():

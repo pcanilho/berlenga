@@ -170,23 +170,40 @@ bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs 
 // time this call runs at. A MultiMesh no pass of this frame gathered (or one with no state) reads as not valid, so
 // vertex() works its values out itself rather than use stale ones. Only a MultiMesh draw: a plain mesh's draw leaves
 // set 2 as the last MultiMesh bound it, whose states are not its own.
-bool instance_state_valid() {
+bool instance_state_valid_half(bool p_previous, float p_time) {
 	if (!sc_multimesh()) {
 		return false;
 	}
 	vec4 h = instance_states.data[0];
-	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (global_previous_frame ? h.z : h.w) == global_time;
+	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (p_previous ? h.z : h.w) == p_time;
 }
 
-vec4 instance_state_read(uint k) {
+bool instance_state_valid() {
+	return instance_state_valid_half(global_previous_frame, global_time);
+}
+
+vec4 instance_state_read_half(uint k, bool p_previous) {
 	vec4 h = instance_states.data[0];
 	uint per = uint(h.x);
 	uint count = uint(h.y);
 	if (!sc_multimesh() || k >= per || uint(INSTANCE_INDEX) >= count) {
 		return vec4(0.0);
 	}
-	return instance_states.data[1u + (global_previous_frame ? count * per : 0u) + uint(INSTANCE_INDEX) * per + k];
+	return instance_states.data[1u + (p_previous ? count * per : 0u) + uint(INSTANCE_INDEX) * per + k];
 }
+
+vec4 instance_state_read(uint k) {
+	return instance_state_read_half(k, global_previous_frame);
+}
+
+// One-call motion vectors (docs/ideas/gpu-driven-plants.md, step 3g): a material that writes PREVIOUS_VERTEX gives
+// last frame's position from the one vertex() call; the motion pass then skips the previous-frame call. Not with
+// paths whose position is not model space through the instance's transforms.
+#if defined(MOTION_VECTORS) && defined(PREVIOUS_VERTEX_USED) && !defined(SKIP_TRANSFORM_USED) && !defined(VERTEX_WORLD_COORDS_USED) && !defined(OVERRIDE_POSITION) && !defined(BILLBOARD_RENDER_MODE_USED) && !defined(USE_PARTICLE_TRAILS) && !defined(Z_CLIP_SCALE_USED)
+#define MOTION_PREVIOUS_VERTEX
+#endif
+bool global_previous_vertex_wanted = false; // PREVIOUS_VERTEX_WANTED
+vec3 global_previous_vertex; // PREVIOUS_VERTEX
 
 #ifdef MODE_DUAL_PARABOLOID
 
@@ -553,6 +570,7 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #endif
 
+	global_previous_vertex = vertex; // PREVIOUS_VERTEX: rigid motion only, where vertex() leaves it.
 	{
 #CODE : VERTEX
 	}
@@ -882,6 +900,79 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 #endif
 }
 
+#ifdef MOTION_PREVIOUS_VERTEX
+// The instance's transform and its MultiMesh record (every field: the transform, colour and custom data) as last
+// frame's.
+bool previous_vertex_same_instance(uint p_instance_index) {
+	mat3x4 pt = instances.data[p_instance_index].prev_transform;
+	mat3x4 ct = instances.data[p_instance_index].transform;
+	bool same = all(equal(pt[0], ct[0])) && all(equal(pt[1], ct[1])) && all(equal(pt[2], ct[2]));
+#ifdef USE_DOUBLE_PRECISION
+	same = same && all(equal(instances.data[p_instance_index].prev_model_precision.xyz, instances.data[p_instance_index].model_precision.xyz));
+#endif
+	if (sc_multimesh() && same && draw_call.multimesh_motion_vectors_previous_offset != draw_call.multimesh_motion_vectors_current_offset) {
+		uint stride = multimesh_stride();
+		uint o_prev = stride * (INSTANCE_INDEX + draw_call.multimesh_motion_vectors_previous_offset);
+		uint o_cur = stride * (INSTANCE_INDEX + draw_call.multimesh_motion_vectors_current_offset);
+		for (uint k = 0u; k < stride; k++) {
+			same = same && all(equal(transforms.data[o_prev + k], transforms.data[o_cur + k]));
+		}
+	}
+	return same;
+}
+
+// Last frame's clip position of PREVIOUS_VERTEX: the same transforms the previous-frame call applies after vertex()
+// (last frame's instance transform, MultiMesh record and camera), in the same order, so a PREVIOUS_VERTEX equal to
+// that call's VERTEX gives the same bits.
+vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
+	mat3x4 pt = instances.data[p_instance_index].prev_transform;
+	mat4 model_matrix = transpose(mat4(pt[0], pt[1], pt[2], vec4(0.0, 0.0, 0.0, 1.0)));
+	mat4 matrix = mat4(1.0);
+	if (sc_multimesh()) {
+		uint offset = multimesh_stride() * (INSTANCE_INDEX + draw_call.multimesh_motion_vectors_previous_offset);
+		if (sc_multimesh_format_2d()) {
+			matrix = mat4(transforms.data[offset + 0], transforms.data[offset + 1], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+		} else {
+			matrix = mat4(transforms.data[offset + 0], transforms.data[offset + 1], transforms.data[offset + 2], vec4(0.0, 0.0, 0.0, 1.0));
+		}
+		matrix = transpose(matrix);
+#ifndef USE_DOUBLE_PRECISION
+		model_matrix = model_matrix * matrix;
+#endif
+	}
+	mat4 read_view_matrix = transpose(mat4(scene_data_block.prev_data.view_matrix[0],
+			scene_data_block.prev_data.view_matrix[1],
+			scene_data_block.prev_data.view_matrix[2],
+			vec4(0.0, 0.0, 0.0, 1.0)));
+#ifdef USE_DOUBLE_PRECISION
+	// As vertex_shader(): the basis in single precision, the origins added in emulated doubles.
+	mat4 inv_view_matrix = transpose(mat4(scene_data_block.prev_data.inv_view_matrix[0],
+			scene_data_block.prev_data.inv_view_matrix[1],
+			scene_data_block.prev_data.inv_view_matrix[2],
+			vec4(0.0, 0.0, 0.0, 1.0)));
+	vec3 model_precision = instances.data[p_instance_index].prev_model_precision.xyz;
+	mat4 modelview = read_view_matrix * model_matrix;
+	vec3 model_origin = model_matrix[3].xyz;
+	if (sc_multimesh()) {
+		modelview = modelview * matrix;
+		vec3 instance_origin = mat3(model_matrix) * matrix[3].xyz;
+		model_origin = double_add_vec3(model_origin, model_precision, instance_origin, vec3(0.0), model_precision);
+	}
+	vec3 temp_precision;
+	modelview[3].xyz = double_add_vec3(model_origin, model_precision, inv_view_matrix[3].xyz, scene_data_block.prev_data.inv_view_precision.xyz, temp_precision);
+	modelview[3].xyz = mat3(read_view_matrix) * modelview[3].xyz;
+#else
+	mat4 modelview = read_view_matrix * model_matrix;
+#endif
+#ifdef USE_MULTIVIEW
+	mat4 projection_matrix = scene_data_block.prev_data.projection_matrix_view[ViewIndex];
+#else
+	mat4 projection_matrix = scene_data_block.prev_data.projection_matrix;
+#endif
+	return projection_matrix * vec4((modelview * vec4(p_vertex, 1.0)).xyz, 1.0);
+}
+#endif
+
 #ifdef MESH_SHADING_MESH
 void vertex_main() {
 #else
@@ -905,6 +996,30 @@ void main() {
 #if defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_VOXEL_GI)
 	visibility_record_interp = sc_multimesh() ? uint(INSTANCE_INDEX) : 0u;
 #endif
+
+	// This frame's vertex first: the one-call path compares it with last frame's.
+	vec3 vertex;
+#ifdef NORMAL_USED
+	vec3 normal;
+#endif
+#if defined(NORMAL_USED) || defined(TANGENT_USED)
+	vec3 tangent;
+	vec3 binormal;
+#endif
+
+	_unpack_vertex_attributes(
+			vertex_angle_attrib,
+			instances.data[instance_index].compressed_aabb_position_pad.xyz,
+			instances.data[instance_index].compressed_aabb_size_pad.xyz,
+#if defined(NORMAL_USED) || defined(TANGENT_USED)
+			axis_tangent_attrib,
+#ifdef NORMAL_USED
+			normal,
+#endif
+			tangent,
+			binormal,
+#endif
+			vertex);
 
 #ifdef MOTION_VECTORS
 	// Previous vertex.
@@ -932,48 +1047,36 @@ void main() {
 #endif
 			prev_vertex);
 
-	global_time = scene_data_block.prev_data.time;
-	global_previous_frame = true;
-	vertex_shader(prev_vertex,
+#ifdef MOTION_PREVIOUS_VERTEX
+	// One call (step 3g): where nothing but time and the camera changed since last frame (the same vertex stream, so no
+	// skinning or blend shape moved it; the same instance transform; the same MultiMesh record, so its buffer was not
+	// rewritten), the material's PREVIOUS_VERTEX gives last frame's position and the previous-frame call is skipped.
+	// vertex() then sees this frame's MODEL_MATRIX and INSTANCE_CUSTOM, which are last frame's too. Anything else
+	// takes the two calls, as before.
+	global_previous_vertex_wanted = bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX) && prev_vertex == vertex && previous_vertex_same_instance(instance_index);
+	if (!global_previous_vertex_wanted)
+#endif
+	{
+		global_time = scene_data_block.prev_data.time;
+		global_previous_frame = true;
+		vertex_shader(prev_vertex,
 #ifdef NORMAL_USED
-			prev_normal,
+				prev_normal,
 #endif
 #ifdef TANGENT_USED
-			prev_tangent,
-			prev_binormal,
+				prev_tangent,
+				prev_binormal,
 #endif
-			instance_index, draw_call.multimesh_motion_vectors_previous_offset, scene_data_block.prev_data, instances.data[instance_index].prev_transform,
+				instance_index, draw_call.multimesh_motion_vectors_previous_offset, scene_data_block.prev_data, instances.data[instance_index].prev_transform,
 #ifdef USE_DOUBLE_PRECISION
-			instances.data[instance_index].prev_model_precision.xyz,
+				instances.data[instance_index].prev_model_precision.xyz,
 #endif
-			prev_screen_position);
+				prev_screen_position);
+	}
 #else
 	// Unused output.
 	vec4 screen_position;
 #endif
-
-	vec3 vertex;
-#ifdef NORMAL_USED
-	vec3 normal;
-#endif
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-	vec3 tangent;
-	vec3 binormal;
-#endif
-
-	_unpack_vertex_attributes(
-			vertex_angle_attrib,
-			instances.data[instance_index].compressed_aabb_position_pad.xyz,
-			instances.data[instance_index].compressed_aabb_size_pad.xyz,
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-			axis_tangent_attrib,
-#ifdef NORMAL_USED
-			normal,
-#endif
-			tangent,
-			binormal,
-#endif
-			vertex);
 
 	// Current vertex.
 	global_time = scene_data_block.data.time;
@@ -993,6 +1096,11 @@ void main() {
 #endif
 
 			screen_position);
+#ifdef MOTION_PREVIOUS_VERTEX
+	if (global_previous_vertex_wanted) {
+		prev_screen_position = previous_vertex_clip(global_previous_vertex, instance_index);
+	}
+#endif
 }
 
 #endif // !MESH_SHADING_TASK

@@ -535,6 +535,16 @@ private:
 	int shell_column_count = 0;
 	void _update_shell(const Vector2 &p_center, TerrainDataMap3D *p_map);
 	void _build_shell_tile(const Vector2i &p_key, int p_cells, TerrainDataMap3D *p_map, ShellTile &r_tile);
+	Ref<ArrayMesh> _shell_mesh(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, bool p_ray, int &r_columns);
+	String _shell_shader_code(bool p_ray) const;
+	void _ensure_shell_materials();
+	// Path tracing stand-ins (docs/ideas/grass-ray-standin.md): each blade tile gets a static sward shell, handed to
+	// RenderingServer.instance_set_ray_proxy_instance (called by name; acts with rendering/pathtracing/ray_proxies).
+	bool ray_shells = true;
+	Ref<ShaderMaterial> ray_shell_material;
+	int ray_shell_triangles = 0;
+	void _attach_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map);
+	void _count_ray_shell_free(MultiMeshInstance3D *p_mmi);
 	void _free_shell_tile(ShellTile &p_tile);
 	void _free_shell();
 	float _shell_column(int p_x, int p_z, float p_cell, const PlantSpecies *p_rules, TerrainDataMap3D *p_map) const;
@@ -542,9 +552,11 @@ private:
 	bool blade_mesh_plain = false; // blade_mesh is the plain strip (not a crop's), with shadow LODs.
 	bool shadow_lods = true;
 	bool blade_state = true; // The blade's wind worked out once per blade per frame in compute (instance_state()).
+	bool blade_pose_state = true; // With blade_state: the blade's whole pose per blade (3 vec4), not only its wind (1).
 	Ref<ShaderMaterial> material;
 	int blade_count = 0;
 	double build_msec = 0.0;
+	Vector3i tile_builds; // Near tiles, far ring tiles and shell tiles built since the field was made (stats).
 
 	// Far colour bake (docs/ideas/vegetation-lod-streaming.md, section 4): a patch of these blades
 	// rendered in a private world, then a white ground under the same light; their ratio is the
@@ -754,6 +766,8 @@ public:
 	bool is_shadow_lods() const { return shadow_lods; }
 	void set_blade_state(bool p_enabled);
 	bool is_blade_state() const { return blade_state; }
+	void set_blade_pose_state(bool p_enabled);
+	bool is_blade_pose_state() const { return blade_pose_state; }
 	void set_ground_tint(const Color &p_color);
 	Color get_ground_tint() const { return ground_tint; }
 	void set_ground_tint_enabled(bool p_enabled);
@@ -832,6 +846,9 @@ public:
 	int get_ring_blade_count() const { return ring_blade_count; }
 	int get_ring_tile_count() const { return ring_tiles.size(); }
 	double get_ring_build_msec() const { return ring_build_msec; }
+	void set_ray_shells(bool p_enabled);
+	bool is_ray_shells() const { return ray_shells; }
+	int get_ray_shell_triangles() const { return ray_shell_triangles; }
 	void set_far_shell(bool p_enabled);
 	bool is_far_shell() const { return far_shell; }
 	void set_far_shell_range(float p_range);
@@ -881,6 +898,7 @@ public:
 	int get_shell_column_count() const { return shell_column_count; }
 	int get_shell_tile_count() const { return shell_tiles.size(); }
 	double get_build_time_msec() const { return build_msec; }
+	Vector3i get_tile_builds() const { return tile_builds; }
 	Ref<ShaderMaterial> get_material() const { return material; }
 
 	~GrassField3D();
