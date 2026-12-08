@@ -302,6 +302,29 @@ off: casters `--custom` 63.7 dB, forest `--custom` 53.3 dB (same-mode 55-56), fo
 40.4), means equal to 0.01. The raygen is not funnelled; `raygen_inline_shadows` is now OFF by default (3.5x the
 raygen's code) until the 4090 shows it pays.
 
+## Shadow rays at the end of the closest hit (8 Dec)
+
+With one site, the shadow rays were still traced in the middle of the hit: `shade_local_surface()` resolved the queue
+before the next ray was sampled, so the whole surface (HitData, MaterialResult, MaterialProperties, N, V) stayed live
+across the shadow callable and every candidate's traversal. The Indiana Jones write-up's rule is to shrink what is live
+across a call; the cheapest way here is to make the call last.
+
+`rendering/pathtracing/shadow_resolve_at_end` (restart, on, needs `shadow_single_site`): `shade_local_surface()` leaves
+the queue, the hit records the factor its light takes on the way into the path's radiance (throughput, and the peel
+layer's alpha and sign), samples the next ray and writes the reuse records, then traces the queue and adds the result
+with that factor just before packing the payload. Only the path state is live across the call. Same rays; only the
+order of random numbers changes.
+
+RADV null device (navi31), forest `--custom`, same build, switch off -> on:
+
+| group | instructions | spilled VGPRs | scratch (B) | stack (B) |
+| --- | --- | --- | --- | --- |
+| base closest hit | 195.6 k -> 158.5 k | 13 326 -> 11 512 | 67 840 -> 36 096 | 1248 -> 928 |
+| custom leaf closest hit | 67.4 k -> 55.0 k | 4851 -> 3455 | 62 976 -> 31 744 | 1200 -> 928 |
+
+Raygen, any-hits and callables unchanged (same SPIR-V). Lavapipe parity, on vs off (on vs on again): forest `--custom`
+53.9 dB (53.1), casters `--custom` 65.6 dB (64.2), casters `--lamps=8` 62.9 dB (62.8); means equal to 0.003.
+
 ## Next steps (not built)
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
