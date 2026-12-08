@@ -63,6 +63,7 @@ void WeatherMap3D::_spray_follow(Vector3 p_center) {
 			f->resize(n * n);
 			f->fill(0.0f);
 		}
+		spray.ground.fill(Math::NaN);
 		spray.image.unref();
 		spray.texture.unref();
 		spray.global_added = false;
@@ -77,14 +78,16 @@ void WeatherMap3D::_spray_follow(Vector3 p_center) {
 		if (Math::abs(d.x) >= n || Math::abs(d.y) >= n) {
 			spray.film.fill(0.0f);
 			spray.salt.fill(0.0f);
+			spray.ground.fill(Math::NaN);
 		} else {
 			for (Vector<float> *f : { &spray.film, &spray.salt, &spray.breaking, &spray.ground }) {
 				Vector<float> old = *f;
 				float *w = f->ptrw();
+				const float outside = f == &spray.ground ? Math::NaN : 0.0f; // ground: read when its row comes up
 				for (int z = 0; z < n; z++) {
 					for (int x = 0; x < n; x++) {
 						const int sx = x + d.x, sz = z + d.y;
-						w[z * n + x] = (sx >= 0 && sz >= 0 && sx < n && sz < n) ? old[sz * n + sx] : 0.0f;
+						w[z * n + x] = (sx >= 0 && sz >= 0 && sx < n && sz < n) ? old[sz * n + sx] : outside;
 					}
 				}
 			}
@@ -115,6 +118,10 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 	// every cell's water in one batch (producers that allow it read on workers), then the breaking on the wet cells.
 	const int rows = MIN(p_rows, n);
 	const int first_row = spray.source_row;
+	// The ground under a cell barely moves (snow, ruts): read once when the cell comes into the square, then again
+	// every GROUND_SWEEPS full sweeps. The water is read on every sweep (the tide, a rising river).
+	static constexpr int GROUND_SWEEPS = 8;
+	const bool reread_ground = spray.ground_sweep >= GROUND_SWEEPS;
 	LocalVector<Vector3> points;
 	LocalVector<float> wh;
 	points.resize(rows * n);
@@ -125,11 +132,15 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 			const int i = z * n + x;
 			const float wx = (spray.origin.x + x + 0.5f) * spray.cell;
 			const float wz = (spray.origin.y + z + 0.5f) * spray.cell;
-			float gh = ground_known ? wg->height_at(Vector3(wx, ground_height + 5000.0f, wz)) : -Math::INF;
-			if (!Math::is_finite(gh)) {
-				gh = ground_height;
+			float gh = g[i];
+			if (reread_ground || Math::is_nan(gh)) {
+				gh = ground_known ? wg->height_at(Vector3(wx, ground_height + 5000.0f, wz)) : -Math::INF;
+				if (!Math::is_finite(gh)) {
+					gh = ground_height;
+					spray.ground_sweep = GROUND_SWEEPS; // no ground there yet: read it again on the next sweep
+				}
+				g[i] = gh;
 			}
-			g[i] = gh;
 			points[r * n + x] = Vector3(wx, gh + 0.01f, wz);
 		}
 	}
@@ -150,6 +161,7 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 		if (spray.source_row >= n) {
 			spray.source_row = 0;
 			spray.sources_valid = true;
+			spray.ground_sweep = reread_ground ? 0 : spray.ground_sweep + 1;
 		}
 	}
 	bool any = false;

@@ -1893,6 +1893,7 @@ void fragment() {
 	material->set_shader_parameter("climate_bare", climate_bare && crop == CROP_NONE);
 	melt_day = -2; // A new material: the snowmelt bands again on the next season step.
 	flood_usec = 0; // And the flood map.
+	flood_row = -1;
 	material->set_shader_parameter("base_color", base_color);
 	material->set_shader_parameter("tip_color", tip_color);
 	material->set_shader_parameter("dry_color", dry_color);
@@ -5056,28 +5057,48 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 	const Vector2i want(int(Math::floor(p_center.x / FLOOD_CELL)) - FLOOD_N / 2, int(Math::floor(p_center.z / FLOOD_CELL)) - FLOOD_N / 2);
 	const uint64_t now = OS::get_singleton()->get_ticks_usec();
 	const bool moved = Math::abs(want.x - flood_origin.x) >= FLOOD_N / 4 || Math::abs(want.y - flood_origin.y) >= FLOOD_N / 4;
-	if (!p_force && flood_usec != 0 && !moved && now - flood_usec < 5000000) {
-		return;
+	if (flood_row >= 0 && (Math::abs(want.x - flood_pending_origin.x) >= FLOOD_N / 4 || Math::abs(want.y - flood_pending_origin.y) >= FLOOD_N / 4)) {
+		flood_row = -1; // the camera left the map in the making: start again round it
 	}
-	flood_usec = MAX(now, uint64_t(1));
-	flood_origin = want;
-	LocalVector<Color> cells;
-	cells.resize(FLOOD_N * FLOOD_N);
-	bool any = false;
-	for (int y = 0; y < FLOOD_N; y++) {
+	if (flood_row < 0) {
+		if (!p_force && flood_usec != 0 && !moved && now - flood_usec < FLOOD_REFRESH_USEC) {
+			return;
+		}
+		flood_usec = MAX(now, uint64_t(1));
+		flood_pending_origin = want;
+		flood_pending_y = p_center.y;
+		flood_cells.resize(FLOOD_N * FLOOD_N);
+		flood_pending_any = false;
+		flood_row = 0;
+	}
+	// A forced map is made whole at once; the rest a few rows a frame.
+	const int rows_end = p_force ? FLOOD_N : MIN(flood_row + FLOOD_ROWS_PER_FRAME, FLOOD_N);
+	for (int y = flood_row; y < rows_end; y++) {
 		for (int x = 0; x < FLOOD_N; x++) {
-			const Vector3 pos((want.x + x + 0.5f) * FLOOD_CELL, p_center.y, (want.y + y + 0.5f) * FLOOD_CELL);
+			const Vector3 pos((flood_pending_origin.x + x + 0.5f) * FLOOD_CELL, flood_pending_y, (flood_pending_origin.y + y + 0.5f) * FLOOD_CELL);
 			const Vector4 hw = water->high_water_at(pos);
-			Color &c = cells[y * FLOOD_N + x];
+			Color &c = flood_cells[y * FLOOD_N + x];
 			if (hw.x > -1e20f && hw.y >= 0.0f) {
 				const Vector2 d(hw.z, hw.w);
 				c = Color(hw.x, hw.y, d.length_squared() > 1e-6f ? Math::atan2(d.y, d.x) : 100.0f, 1.0f);
-				any = true;
+				flood_pending_any = true;
 			} else {
 				c = Color(0.0f, -1.0f, 100.0f, 0.0f);
 			}
 		}
 	}
+	flood_row = rows_end;
+	if (flood_row < FLOOD_N) {
+		return;
+	}
+	flood_row = -1;
+	flood_origin = flood_pending_origin;
+	LocalVector<Color> cells;
+	cells.resize(flood_cells.size());
+	for (uint32_t k = 0; k < flood_cells.size(); k++) {
+		cells[k] = flood_cells[k];
+	}
+	const bool any = flood_pending_any;
 	flood_any = any;
 	if (!any) {
 		material->set_shader_parameter("flood_rect", Vector4());
@@ -5135,7 +5156,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 		flood_texture = ImageTexture::create_from_image(img);
 	}
 	material->set_shader_parameter("flood_map", flood_texture);
-	material->set_shader_parameter("flood_rect", Vector4(want.x * FLOOD_CELL, want.y * FLOOD_CELL, FLOOD_N * FLOOD_CELL, FLOOD_N * FLOOD_CELL));
+	material->set_shader_parameter("flood_rect", Vector4(flood_origin.x * FLOOD_CELL, flood_origin.y * FLOOD_CELL, FLOOD_N * FLOOD_CELL, FLOOD_N * FLOOD_CELL));
 }
 
 Vector3 GrassField3D::get_flood_wash_at(const Vector3 &p_position) const {
@@ -5149,6 +5170,7 @@ Vector3 GrassField3D::get_flood_wash_at(const Vector3 &p_position) const {
 void GrassField3D::set_flood_wash(bool p_on) {
 	flood_wash = p_on;
 	flood_usec = 0;
+	flood_row = -1;
 	if (material.is_valid() && !p_on) {
 		material->set_shader_parameter("flood_rect", Vector4());
 		flood_any = false;

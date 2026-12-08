@@ -951,8 +951,9 @@ private:
 		bool sources_valid = false;
 		bool any_breaking = false;
 		int source_row = 0;
+		int ground_sweep = 0; // full source sweeps since the ground was last read everywhere
 		Vector<float> breaking; // m, WorldWater.breaking_at over water; -1 on land
-		Vector<float> ground; // m
+		Vector<float> ground; // m; NaN where not read yet
 		Vector<float> rate; // mm/h of spray settling
 		Vector<float> salt_rate; // g/m2/h
 		Vector<float> film; // mm of spray water on surfaces

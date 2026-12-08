@@ -21,6 +21,7 @@
 #include "modules/world/world_contracts.h"
 
 #include "core/config/engine.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "scene/3d/camera_3d.h"
@@ -417,6 +418,24 @@ static void _publish_mists() {
 	RTVolumes::set_dense(dv);
 }
 
+// Every mist's upload rebuilds the shared atlas from all of them: with many mists stepping in the same tick that is
+// one rebuild per mist (quadratic). The uploads mark it instead, and it is rebuilt once, at the end of the frame
+// (call_deferred: the message queue's flush, before the frame is drawn).
+static bool publish_pending = false;
+
+static void _publish_mists_pending() {
+	publish_pending = false;
+	_publish_mists();
+}
+
+static void _queue_publish_mists() {
+	if (publish_pending) {
+		return;
+	}
+	publish_pending = true;
+	callable_mp_static(&_publish_mists_pending).call_deferred();
+}
+
 void PhysXWaterMist3D::_upload() {
 	const Vector3i d = dims;
 	if (d.x < 2) {
@@ -457,7 +476,7 @@ void PhysXWaterMist3D::_upload() {
 	fog->set_size(extent);
 	fog_material->set_density(extinction_per_density(drop_radius));
 	fog_material->set_density_texture(texture);
-	_publish_mists();
+	_queue_publish_mists();
 }
 
 void PhysXWaterMist3D::advance(float p_seconds) {
