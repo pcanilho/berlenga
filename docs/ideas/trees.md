@@ -4616,6 +4616,14 @@ standard material's code read as alpha-tested in the path tracer and lost the sh
 now counts statements only. Same images expected (the fire blocks did nothing without a fire); PC: PT timing and a
 raster/PT pair of a stand, before and after.
 
+### 9i. Leaf opacity micromaps (6 Dec, performance)
+
+Alpha-cut leaf shaders (scanned leaf cards and leaflets: those with alpha_scissor_threshold) declare
+`render_mode rt_opacity_albedo`, so the path tracer can bake their cut-out into an opacity micromap and skip the
+any-hit on every micro-triangle the cut's edge does not cross (cluster-opacity-micromaps.md; the cut-out is
+BaseMaterial3D's own, untouched by the leaf shader). Added only where the engine lists the mode, so builds without it
+compile the same shaders and draw the same frames; the PC A/B of the micromap work times it.
+
 ### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
 
 PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese
