@@ -746,6 +746,14 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 	if (rt_inline_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, inline_transmittance)) {
 		return inline_transmittance;
 	}
+#if defined(RT_INLINE_SHADOW_CALLABLES) && !defined(RT_LSS)
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK)) {
+		// No procedural or swept-sphere caster in the scene (rendering/pathtracing/shadow_fallback_elision): the query
+		// above answers every ray, and the traced fallback below leaves the hit shaders. Reached only in the frame a
+		// procedural instance appears, before its variant is picked: the ray counts as blocked.
+		return vec3(0.0);
+	}
+#endif
 #ifdef RT_INLINE_SHADOWS_ONLY
 	// Debug (BERLENGA_RT_INLINE_SHADOWS_ONLY): no nested trace at all; custom hit groups approximated.
 	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, 0.0, rng_state);
