@@ -2,6 +2,7 @@
 // Compiles one ray tracing pipeline from SPIR-V files on any Vulkan device and prints each group's stack size;
 // with RADV_DEBUG=shaderstats the driver prints per-stage registers and spills (tools/rt_shader_stats/run.sh).
 // usage: rt_shader_stats rgen RGEN.spv miss MISS.spv hit CHIT.spv AHIT.spv|- [hit ...] [call CALL.spv ...]
+//    or: rt_shader_stats comp COMP.spv (one compute pipeline)
 // RT_DEPTH sets maxPipelineRayRecursionDepth (default 2, as the engine).
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -68,7 +69,9 @@ int main(int argc, char **argv) {
 	VkRayTracingShaderGroupCreateInfoKHR groups[64]; int ng = 0;
 	const char *mode = "";
 	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "rgen") || !strcmp(argv[i], "miss") || !strcmp(argv[i], "call")) {
+		if (!strcmp(argv[i], "comp")) {
+			mods[nm++] = load(argv[++i], VK_SHADER_STAGE_COMPUTE_BIT);
+		} else if (!strcmp(argv[i], "rgen") || !strcmp(argv[i], "miss") || !strcmp(argv[i], "call")) {
 			VkShaderStageFlagBits st = !strcmp(argv[i], "rgen") ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : !strcmp(argv[i], "miss") ? VK_SHADER_STAGE_MISS_BIT_KHR : VK_SHADER_STAGE_CALLABLE_BIT_KHR;
 			mods[nm] = load(argv[++i], st);
 			VkRayTracingShaderGroupCreateInfoKHR g = { VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR, 0, VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR, nm, VK_SHADER_UNUSED_KHR, VK_SHADER_UNUSED_KHR, VK_SHADER_UNUSED_KHR };
@@ -84,7 +87,7 @@ int main(int argc, char **argv) {
 	(void)mode;
 	// Union of descriptor bindings and push constants.
 	B sets[8][MAXB]; memset(sets, 0, sizeof(sets)); uint32_t pc = 0;
-	VkShaderStageFlags all = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR;
+	VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR;
 	int maxset = -1;
 	for (int m = 0; m < nm; m++) {
 		uint32_t c = 0; spvReflectEnumerateDescriptorBindings(&mods[m].refl, &c, NULL);
@@ -116,6 +119,14 @@ int main(int argc, char **argv) {
 		VkShaderModule sm; if (vkCreateShaderModule(dev, &smci, 0, &sm)) { fprintf(stderr, "module %d\n", m); return 1; }
 		VkPipelineShaderStageCreateInfo s = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, mods[m].stage, sm, mods[m].refl.entry_point_name, 0 };
 		st[m] = s;
+	}
+	if (nm == 1 && mods[0].stage == VK_SHADER_STAGE_COMPUTE_BIT) {
+		DF(vkCreateComputePipelines);
+		VkComputePipelineCreateInfo cci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, 0, 0, st[0], pl, 0, -1 };
+		VkPipeline cp;
+		VkResult cr = vkCreateComputePipelines(dev, 0, 1, &cci, 0, &cp);
+		if (cr) { fprintf(stderr, "compute pipeline %d\n", cr); return 1; }
+		return 0;
 	}
 	uint32_t depth = getenv("RT_DEPTH") ? atoi(getenv("RT_DEPTH")) : 2;
 	VkRayTracingPipelineCreateInfoKHR rci = { VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR, 0, 0, nm, st, ng, groups, depth, 0, 0, 0, pl, 0, -1 };
