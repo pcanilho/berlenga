@@ -11577,6 +11577,9 @@ BitField<RSE::RenderingNotReadyReason> RenderRaytracing::get_not_ready_reasons()
 	if (SceneShaderRaytracing::get_singleton()->is_compiling()) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
 	}
+	if (SceneShaderRaytracing::get_singleton()->is_precompiling()) {
+		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE);
+	}
 	return reasons;
 }
 
