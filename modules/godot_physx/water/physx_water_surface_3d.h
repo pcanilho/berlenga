@@ -38,6 +38,7 @@
 #include "water_wake_solver.h"
 
 #include "core/math/random_pcg.h"
+#include "core/os/spin_lock.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
 
@@ -682,6 +683,7 @@ private:
 	// colour alpha 0 marks it), plus the spray it throws.
 	MeshInstance3D *breaker_instance = nullptr;
 	Ref<ArrayMesh> breaker_mesh;
+	uint64_t breakers_frame = UINT64_MAX; // process frame of the last _update_breakers()
 	GPUParticles3D *breaker_spray = nullptr;
 	Ref<ParticleProcessMaterial> breaker_spray_material;
 	Ref<ImageTexture> breaker_spray_points_tex;
@@ -900,8 +902,12 @@ private:
 	// footprint's center when surface_mesh is set), and the ripple domain
 	// actually in use -- both fixed at _rebuild().
 	Vector2 grid_center;
-	mutable Vector3 breaking_sigma_key = Vector3(-1, -1, -1); // wind, amplitude, fetch of the cached sigma
+	// The wind sea's sigma over k in [0.001, 100] (_wind_sea_sigma, a 256-step spectral sum), kept for its inputs
+	// (wind, amplitude, fetch): the breaking and shore-height contracts read it per query, from any thread.
+	mutable Vector3 breaking_sigma_key = Vector3(-1, -1, -1);
 	mutable float breaking_sigma = 0.0f;
+	mutable SpinLock breaking_sigma_lock;
+	float _wind_sea_sigma_full() const;
 	Vector2 active_domain_size;
 	// Wet/dry cells from the surface_mesh footprint (empty = none set), and
 	// the still-water depth per ripple cell actually in use (<= 0 = dry;

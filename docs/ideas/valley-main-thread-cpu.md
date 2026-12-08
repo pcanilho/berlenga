@@ -20,6 +20,16 @@ Fixes (same results):
 4. Water mists: uploads mark the shared atlas and it is rebuilt once at the end of the frame (dirty flag;
    Nystrom, Game Programming Patterns, "Dirty Flag").
 
-Headless S1: 433 ms -> 212 ms (1-3) -> 157 ms (1-4). Next: the spray's breaking_at per wet cell (the shore's
-wind-sea height is recomputed per query), the breakers' lip mesh every tick, the mist atlas built when nothing
-path traces.
+Round 2 (8 Dec, later):
+5. PhysXWaterSurface3D: the wind sea's sigma (a 256-step spectral sum) kept for its inputs (wind, amplitude, fetch)
+   and shared by the breaking and shore-height contracts; it was recomputed per spray cell.
+6. Mists: the path tracing atlas is not built while the view rasterises.
+7. PhysXWaterSurface3D breakers: the lip mesh and spray points (drawn geometry, emission read at a rate by GPU
+   particles) built once per drawn frame, not once per physics tick; at one tick a frame nothing changes.
+
+Headless S1 (frames per second averaged over about two minutes): 433 ms -> 212 ms (1-3) -> 157 ms (1-4) -> 74 ms
+(5-6) -> 33 ms (7). Each cut also cuts the physics ticks the next frame owes. On the 4090 the GPU (about 95 ms raster
+realtime at 1440p, tier 2) and the render thread now set the frame; the landscape CPU job measures the split.
+
+Next: the grass flood map's high-water queries (each reads the ground four times for the beach slope; several grass
+fields each build the same map), the spray sources' relief reads, the mists' per-cell wall fade.

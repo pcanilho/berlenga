@@ -348,6 +348,14 @@ static void _publish_mists() {
 		return;
 	}
 	claim_fog(used[0]);
+	// The atlas feeds the path tracer alone: nothing to build while the view rasterises (the next upload after path
+	// tracing comes on builds it).
+	const Ref<Environment> env = find_environment(used[0]);
+	if (env.is_null() || !env->is_pathtracing_enabled()) {
+		atlas.unref();
+		RTVolumes::set_dense(dv);
+		return;
+	}
 	const PhysXWaterMist3D *first = used[0];
 	dv.extinction = PhysXWaterMist3D::extinction_per_density(first->get_drop_radius());
 	dv.albedo = 0.999f; // water barely absorbs over these paths

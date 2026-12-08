@@ -3338,6 +3338,23 @@ float PhysXWaterSurface3D::_wind_sea_sigma(float p_k_lo, float p_k_hi) const {
 // trains add by variance (H_rms^2 sums), and the wind follows the weather (follow_weather), so an onshore gale
 // raises the surf as well as the open sea's chop (one weather system). Enclosed water (a surface_mesh outline) has
 // no swell from outside: its shore waves are its own wind sea, and a still pond gets none.
+float PhysXWaterSurface3D::_wind_sea_sigma_full() const {
+	const Vector3 key(wind_speed, wave_amplitude, get_effective_fetch());
+	breaking_sigma_lock.lock();
+	if (key == breaking_sigma_key) {
+		const float v = breaking_sigma;
+		breaking_sigma_lock.unlock();
+		return v;
+	}
+	breaking_sigma_lock.unlock();
+	const float v = _wind_sea_sigma(0.001f, 100.0f);
+	breaking_sigma_lock.lock();
+	breaking_sigma_key = key;
+	breaking_sigma = v;
+	breaking_sigma_lock.unlock();
+	return v;
+}
+
 float PhysXWaterSurface3D::_shore_height() const {
 	const float hw = _shore_wind_sea_height();
 	if (surface_mesh.is_null()) {
@@ -3353,7 +3370,7 @@ float PhysXWaterSurface3D::_shore_height() const {
 float PhysXWaterSurface3D::_shore_wind_sea_height() const {
 	const float u = MAX(wind_speed, 0.5f);
 	const float pm = 0.21f * u * u / 9.81f / Math::SQRT2;
-	return MIN(2.828f * _wind_sea_sigma(0.001f, 100.0f), pm * wave_amplitude);
+	return MIN(2.828f * _wind_sea_sigma_full(), pm * wave_amplitude);
 }
 
 // The shore trains' period (s): the wind sea's peak period (JONSWAP w_p = 22 (g^2 / (U F))^(1/3), no lower than
@@ -3591,12 +3608,7 @@ float PhysXWaterSurface3D::contract_water_breaking_at(const Vector3 &p_position)
 	}
 	float br = 0.0f;
 	if (foam_enabled) {
-		const Vector3 key(wind_speed, wave_amplitude, get_effective_fetch());
-		if (key != breaking_sigma_key) {
-			breaking_sigma_key = key;
-			breaking_sigma = _wind_sea_sigma(0.001f, 100.0f);
-		}
-		br = get_whitecap_target_cover() * 4.0f * breaking_sigma;
+		br = get_whitecap_target_cover() * 4.0f * _wind_sea_sigma_full();
 	}
 	if (shore_waves) {
 		const float h0 = _shore_height();
@@ -7984,7 +7996,16 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			_rain_inflow_update(get_physics_process_delta_time());
 			_sediment_update(get_physics_process_delta_time());
 			_update(get_physics_process_delta_time());
-			_update_breakers();
+			{
+				// The lips are drawn geometry (and the spray's emission points, read by GPU particles at a rate): once a
+				// drawn frame, not once a tick. A slow frame runs several ticks before it is drawn (up to
+				// physics/common/max_physics_steps_per_frame), and only the last lips would be seen.
+				const uint64_t frame = Engine::get_singleton()->get_process_frames();
+				if (frame != breakers_frame) {
+					breakers_frame = frame;
+					_update_breakers();
+				}
+			}
 			_update_crest_spray();
 			_update_impact_spray();
 			_update_crest_sheets((float)get_physics_process_delta_time());
