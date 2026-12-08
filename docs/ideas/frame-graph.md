@@ -228,3 +228,7 @@ the first ray trace, and from the frame's last level, back along the predecessor
 need is a false wait; the sky band and sky screen passes were found that way (async-sky.md, pt-sky-after-trace.md).
 Lavapipe, grass bench, procedural sky, PT realtime: the trace's chain is capture, AS batch, the pre-fog barrier, the
 froxel fog (which the trace samples), all real.
+Lavapipe, async_sky bench `--weather-sky --sky-dirty --pt` (the engine's weather sky, its map updating every frame as
+in play): the radiance band ("sky" group, fork after the quarter resolution octmap) runs beside levels 4 to 17 of 17
+including the trace, and the screen passes ("sky screen") beside levels 3 to 11, joining at the after-trace sky draw.
+The bamboo meadow shot itself is OOM-killed on lavapipe (13 GB), so its chains come from the 4090.

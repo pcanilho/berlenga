@@ -14,9 +14,12 @@ extends Node3D
 # --ab: in one launch (still sky), shots off/on/off of rendering/pathtracing/sky_after_trace to --out with _off, _on,
 # _off2 before .png; off vs off2 is the noise floor. --ab-setting=PATH switches another bool setting instead
 # (rendering/pathtracing/sky_after_trace_mask: the after-trace sky's depth mask).
+# --weather-sky: the engine's WeatherSkyMaterial (cover 0.6) on a default Sky instead of the test shader;
+# --sky-dirty moves its cover a little every frame so the radiance map updates every frame, as in play.
 
 var kv := {}
 var cam: Camera3D
+var _weather_sky: Material # --weather-sky
 
 
 func _ready() -> void:
@@ -50,6 +53,14 @@ func _ready() -> void:
 	sky.sky_material = mat
 	sky.process_mode = Sky.PROCESS_MODE_REALTIME
 	sky.radiance_size = Sky.RADIANCE_SIZE_64
+	if kv.has("weather-sky"):
+		# The engine's weather sky as the grass bench's meadow shot sets it (cover 0.6, the Sky's own defaults), to
+		# see which of its passes go async (RD_GRAPH_STATS=2/3).
+		var ws = ClassDB.instantiate("WeatherSkyMaterial")
+		ws.set_shader_parameter("cloud_cover", 0.6)
+		sky = Sky.new()
+		sky.sky_material = ws
+		_weather_sky = ws
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -129,5 +140,9 @@ func _ready() -> void:
 
 
 func _pose(f: int) -> void:
+	if _weather_sky and kv.has("sky-dirty"):
+		# --sky-dirty: a sky parameter moves every frame, as the weather's do in play, so the radiance map updates
+		# (time-sliced) every frame.
+		_weather_sky.set_shader_parameter("cloud_cover", 0.6 + 0.0001 * sin(f * 0.1))
 	# A slow turn and a tilt: the reprojection's history moves, and the horizon (grazing rays) stays in frame.
 	cam.rotation_degrees = Vector3(12.0 + 4.0 * sin(f * 0.05), -f * 0.4, 0.0)
