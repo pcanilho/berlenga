@@ -103,6 +103,10 @@ void RenderingQuality::_register_engine_rows() {
 	row(GROUP_EFFECTS, "rendering/environment/ssao/quality", 0, 1, keep, keep);
 	row(GROUP_EFFECTS, "rendering/environment/ssil/quality", 0, 1, keep, keep);
 	row(GROUP_EFFECTS, "rendering/environment/subsurface_scattering/subsurface_scattering_quality", 1, keep, keep, keep);
+	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): never below High. Paulo (8 Dec): High uses it
+	// once the 4090 gate passes, by turning the project default of rendering/raytraced_gi/enabled on; until then
+	// High keeps it off. Ultra path traces (the tier stays out of path traced views).
+	row(GROUP_EFFECTS, "rendering/raytraced_gi/enabled", false, false, keep, keep);
 
 	// Post-processing: glow upscaled linearly at Low.
 	row(GROUP_POST_PROCESS, "rendering/environment/glow/upscale_mode", 0, keep, keep, keep);
