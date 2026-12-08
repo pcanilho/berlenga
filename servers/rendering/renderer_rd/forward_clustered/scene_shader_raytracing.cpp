@@ -108,6 +108,161 @@ static String _raygen_variant_preamble(uint32_t p_variant_mask) {
 
 } // namespace
 
+// Shadow rays as inline ray queries (rendering/pathtracing/inline_shadow_rays; use_simple_shadows is its older
+// name). Read every frame, so a project or a bench can switch it while running.
+bool SceneShaderRaytracing::use_inline_shadow_rays() {
+	return bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET("rendering/pathtracing/use_simple_shadows"));
+}
+
+// Inline shadow rays hand custom hit groups' candidates to their shadow callables instead of tracing the ray again
+// through the pipeline (rendering/pathtracing/inline_shadow_callables, read once: the pipelines are built with them).
+bool SceneShaderRaytracing::_shadow_callables_enabled() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_callables")) && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
+	return enabled;
+}
+
+// rendering/pathtracing/ignore_raster_only_discards (restart, on): see _discards_only_raster_passes().
+bool SceneShaderRaytracing::raster_only_discards_ignored() {
+	static const bool on = bool(GLOBAL_GET("rendering/pathtracing/ignore_raster_only_discards"));
+	return on;
+}
+
+// Whether every `discard` in a spatial shader sits under a condition the path tracer never meets, so its hit
+// group needs no any-hit: inside an if whose condition is a conjunction with IN_BAKE_PASS (renamed false in the
+// path tracer) or a camera cut-out (camera_cutout_discard(), which the raygen does by starting camera rays past
+// the cut). TerrainMaterial3D guards its cut-out with !IN_BAKE_PASS too, which BaseMaterial3D's exact-text test
+// (MaterialStorage::shader_discards_only_for_camera_cutout) misses, and discards side-page bake faces: so the
+// ground, the most-hit surface, ran a 133k-instruction any-hit on every ray and its shadow callable on every
+// shadow ray (tools/rt_shader_stats, RDNA3). Conservative: any other discard, an || in a guard, or a guard that
+// cannot be read keeps the any-hit.
+bool SceneShaderRaytracing::_discards_only_raster_passes(const String &p_code) {
+	// Comments blanked, same length.
+	String code = p_code;
+	{
+		char32_t *c = code.ptrw();
+		const int len = code.length();
+		int comment = 0;
+		for (int i = 0; i < len; i++) {
+			if (comment == 1) {
+				if (c[i] == '\n') {
+					comment = 0;
+				} else {
+					c[i] = ' ';
+				}
+				continue;
+			}
+			if (comment == 2) {
+				if (c[i] == '*' && i + 1 < len && c[i + 1] == '/') {
+					c[i] = ' ';
+					c[i + 1] = ' ';
+					comment = 0;
+					i++;
+				} else if (c[i] != '\n') {
+					c[i] = ' ';
+				}
+				continue;
+			}
+			if (c[i] == '/' && i + 1 < len && (c[i + 1] == '/' || c[i + 1] == '*')) {
+				comment = c[i + 1] == '/' ? 1 : 2;
+				c[i] = ' ';
+				c[i + 1] = ' ';
+				i++;
+			}
+		}
+	}
+	const char32_t *c = code.get_data();
+	const int len = code.length();
+
+	// An if header's condition guards code the path tracer never runs.
+	auto raster_only_guard = [&](const String &p_header) -> bool {
+		String h = p_header.strip_edges();
+		if (h.begins_with("else")) {
+			h = h.substr(4).strip_edges();
+		}
+		if (!h.begins_with("if")) {
+			return false;
+		}
+		const int open = h.find_char('(');
+		const int close = h.rfind_char(')');
+		if (open < 0 || close <= open) {
+			return false;
+		}
+		const String cond = h.substr(open + 1, close - open - 1);
+		if (cond.contains("||")) {
+			return false;
+		}
+		if (cond.contains("camera_cutout_discard(")) {
+			return true;
+		}
+		const Vector<String> terms = cond.split("&&");
+		for (const String &t : terms) {
+			String term = t.strip_edges();
+			while (term.begins_with("(") && term.ends_with(")")) {
+				term = term.substr(1, term.length() - 2).strip_edges();
+			}
+			if (term == "IN_BAKE_PASS") {
+				return true;
+			}
+		}
+		return false;
+	};
+	// The statement text that ends at p_end (exclusive): back to the previous ';', '{' or '}'.
+	auto header_before = [&](int p_end) -> String {
+		int b = p_end - 1;
+		int paren = 0;
+		while (b >= 0) {
+			if (c[b] == ')') {
+				paren++;
+			} else if (c[b] == '(') {
+				paren--;
+			} else if (paren == 0 && (c[b] == ';' || c[b] == '{' || c[b] == '}')) {
+				break;
+			}
+			b--;
+		}
+		return code.substr(b + 1, p_end - b - 1);
+	};
+
+	int discards = 0;
+	for (int i = 0; i < len; i++) {
+		if (c[i] != 'd' || i + 7 > len || code.substr(i, 7) != "discard") {
+			continue;
+		}
+		if ((i > 0 && is_ascii_identifier_char(c[i - 1])) || (i + 7 < len && is_ascii_identifier_char(c[i + 7]))) {
+			continue;
+		}
+		discards++;
+		bool guarded = false;
+		// A braceless `if (...) discard;`.
+		if (raster_only_guard(header_before(i))) {
+			guarded = true;
+		}
+		// Every enclosing block's header.
+		int depth = 0;
+		for (int b = i - 1; b >= 0 && !guarded; b--) {
+			if (c[b] == '}') {
+				depth++;
+			} else if (c[b] == '{') {
+				if (depth > 0) {
+					depth--;
+				} else if (raster_only_guard(header_before(b))) {
+					guarded = true;
+				}
+			}
+		}
+		if (!guarded) {
+			return false;
+		}
+		i += 6;
+	}
+	return discards > 0;
+}
+
+bool SceneShaderRaytracing::opaque_shadow_traversal() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/opaque_shadow_traversal"));
+	return enabled;
+}
+
 void SceneShaderRaytracing::ShaderData::set_code(const String &p_code) {
 	code = p_code;
 
@@ -417,6 +572,7 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	Vector<RD::ShaderStageSPIRVData> base_non_hit_stages;
 	RD::ShaderStageSPIRVData base_any_hit_stage;
 	bool base_any_hit_valid = false;
+	bool has_callables = false; // Every hit group gets a shadow callable (VariantCompileContext::call_template).
 
 	struct SlotInput {
 		RID existing_per_hg_shader;
@@ -427,6 +583,7 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 		String ch_src;
 		String ah_src;
 		String is_src;
+		String call_src; // Its own shadow callable: with its own any-hit, in variants that have callables.
 	};
 	LocalVector<SlotInput> slots;
 
@@ -933,7 +1090,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.is_procedural = p_is_procedural;
 	// The camera cut-out's discard is raygen's to do (camera rays start past the cut, rt_cutout_tmin()): a shader whose
 	// only discards are that cut-out stays opaque, with no any-hit, as its shadow maps keep the shared material.
-	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code));
+	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code) && !(raster_only_discards_ignored() && _discards_only_raster_passes(code)));
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.may_refract = uses_transmission && uses_ior;
@@ -1199,7 +1356,7 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 			flags |= RT_FLAG_DEBUG_VIS_ENABLED;
 		}
 
-		if (GLOBAL_GET("rendering/pathtracing/use_simple_shadows")) {
+		if (use_inline_shadow_rays()) {
 			flags |= RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
 		}
 
@@ -1271,6 +1428,15 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	}
 	if (!used.hair) {
 		flags |= RT_FLAG_SCENE_NO_HAIR;
+	}
+	// The inline shadow ray falls back to the pipeline only for procedural primitives and swept spheres (and for custom
+	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
+	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
+	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
+	const bool inline_shadows = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays") || GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows");
+	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
+			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
+		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
 	}
 	return flags;
 }
@@ -1666,6 +1832,44 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (p_rt_flags & RT_FLAG_DECALS_ENABLED) {
 		inject_define(sources, "#define RT_DECALS_ENABLED\n");
 	}
+	if (opaque_shadow_traversal()) {
+		inject_define(sources, "#define RT_OPAQUE_SHADOW_TRAVERSAL\n");
+	}
+	// rendering/pathtracing/shadow_ray_skip_unlit, read once like the setting above.
+	static const bool shadow_skip_unlit = bool(GLOBAL_GET("rendering/pathtracing/shadow_ray_skip_unlit"));
+	if (shadow_skip_unlit) {
+		inject_define(sources, "#define RT_SHADOW_SKIP_UNLIT\n");
+	}
+	// rendering/pathtracing/shadow_single_site: the closest hit traces its light samples' shadow rays from one place.
+	static const bool shadow_single_site = bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site"));
+	if (shadow_single_site) {
+		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
+	}
+	// rendering/pathtracing/shadow_resolve_at_end: with the single site, the shadow rays go at the end of the hit.
+	static const bool shadow_resolve_at_end = bool(GLOBAL_GET("rendering/pathtracing/shadow_resolve_at_end"));
+	if (shadow_resolve_at_end) {
+		inject_define(sources, "#define RT_SHADOW_RESOLVE_LATE\n");
+	}
+	// rendering/pathtracing/shadow_call_compact: the shadow callable's data without the inverse transform (112 B).
+	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
+	if (shadow_call_compact) {
+		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
+	}
+	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
+	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
+	if (raygen_inline_shadows) {
+		inject_define(sources, "#define RT_RAYGEN_INLINE_SHADOWS\n");
+	}
+
+	// The shadow callable, for inline shadow rays' custom hit group candidates (raytracing_shadow_inline_inc.glsl):
+	// only variants that trace them inline have it; the others drop the stage.
+	const bool has_callables = (p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && _shadow_callables_enabled() &&
+			sources.size() > RD::SHADER_STAGE_CALLABLE && !sources[RD::SHADER_STAGE_CALLABLE].is_empty();
+	if (has_callables) {
+		inject_define(sources, "#define RT_INLINE_SHADOW_CALLABLES\n");
+	} else if (sources.size() > RD::SHADER_STAGE_CALLABLE) {
+		sources.write[RD::SHADER_STAGE_CALLABLE] = String();
+	}
 
 	// Procedural templates come from intersection stage; strip from base HG0 path.
 	String intersection_source_template;
@@ -1687,6 +1891,13 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	VariantCompileContext &ctx = r_ctx;
 	ctx.ch_template = base_ch_src.insert(base_ch_src.find("\n", base_ch_ver) + 1, custom_hg_define);
 	ctx.ah_template = base_ah_src.insert(base_ah_src.find("\n", base_ah_ver) + 1, custom_hg_define);
+	ctx.has_callables = has_callables;
+	if (has_callables) {
+		const String &base_call_src = sources[RD::SHADER_STAGE_CALLABLE];
+		const int base_call_ver = base_call_src.find("#version");
+		ERR_FAIL_COND_V(base_call_ver < 0, false);
+		ctx.call_template = base_call_src.insert(base_call_src.find("\n", base_call_ver) + 1, custom_hg_define);
+	}
 	if (!intersection_source_template.is_empty()) {
 		int base_is_ver = intersection_source_template.find("#version");
 		if (base_is_ver >= 0) {
@@ -2007,7 +2218,12 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	RD::HitGroup hg0_default;
 	hg0_default.closest_hit_shader = base_ps;
 	hg0_default.any_hit_shader = base_ps;
-	const RD::HitGroup empty_hg;
+	RD::HitGroup empty_hg;
+	if ((p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && _shadow_callables_enabled()) {
+		// The base shader has the shadow callable (_prepare_variant_sources()): every hit record gets a callable record.
+		hg0_default.callable_shader = base_ps;
+		empty_hg.callable_shader = base_ps;
+	}
 
 	// HG[0]=default, HG[1]=empty until rebuild maps custom slots.
 	LocalVector<RD::HitGroup> hit_groups;
@@ -2080,6 +2296,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->base_non_hit_stages = ctx.base_non_hit_stages;
 	task->base_any_hit_stage = ctx.base_any_hit_stage;
 	task->base_any_hit_valid = ctx.base_any_hit_valid;
+	task->has_callables = ctx.has_callables;
 	{
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = 0;
@@ -2198,6 +2415,17 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
 			si.ah_src = s;
+			if (ctx.has_callables && !entry.is_procedural) {
+				// Its any-hit's code again, for inline shadow rays (scene_raytracing_raygen.glsl #[callable]).
+				String c = ctx.call_template;
+				c = c.replace("/* RT_CUSTOM_FRAGMENT_GLOBALS */", entry.fragment_globals);
+				c = c.replace("/* RT_CUSTOM_FRAGMENT_FUNCTION */", fragment_function);
+				c = c.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", uniform_members);
+				c = c.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
+				c = c.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
+				c = c.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
+				si.call_src = c;
+			}
 		}
 		if (entry.is_procedural && !ctx.is_template.is_empty()) {
 			String s = ctx.is_template;
@@ -2361,6 +2589,19 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 			sd.shader_stage = RD::SHADER_STAGE_ANY_HIT;
 			sd.spirv = ah_spirv;
 			custom_stages.push_back(sd);
+			if (!si.call_src.is_empty()) {
+				Vector<uint8_t> call_spirv = _compile_spirv_cached(RD::SHADER_STAGE_CALLABLE, si.call_src, &error, serialize);
+				if (call_spirv.is_empty()) {
+					_dump_failed_shader(si.call_src, vformat("hg%d_v%x_callable", i, p_task->rt_flags), error);
+					p_task->new_per_hg_shaders[i] = RID();
+					p_task->new_ready_mask[i] = false;
+					return;
+				}
+				RD::ShaderStageSPIRVData call_sd;
+				call_sd.shader_stage = RD::SHADER_STAGE_CALLABLE;
+				call_sd.spirv = call_spirv;
+				custom_stages.push_back(call_sd);
+			}
 		} else if (p_task->base_any_hit_valid) {
 			custom_stages.push_back(p_task->base_any_hit_stage);
 		}
@@ -2429,9 +2670,16 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	RD::HitGroup hg0_default;
 	hg0_default.closest_hit_shader = base_ps;
 	hg0_default.any_hit_shader = base_ps;
+	if (p_task->has_callables) {
+		hg0_default.callable_shader = base_ps;
+	}
 
-	// No-op HG: failed / pending slots + trailing SBT sentinel (never default material).
-	const RD::HitGroup empty_hg;
+	// No-op HG: failed / pending slots + trailing SBT sentinel (never default material). Its shadow callable is the
+	// base one, so every callable record is valid.
+	RD::HitGroup empty_hg;
+	if (p_task->has_callables) {
+		empty_hg.callable_shader = base_ps;
+	}
 
 	// Layout: [0] default [1..n-1] custom or empty [n] sentinel.
 	LocalVector<RD::HitGroup> hit_groups;
@@ -2448,6 +2696,11 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		hg.any_hit_shader = p_task->slots[i].has_custom_any_hit ? custom_ps : base_ps;
 		if (p_task->slots[i].is_procedural) {
 			hg.intersection_shader = custom_ps;
+		}
+		if (p_task->has_callables) {
+			// The any-hit's code as a callable: its own beside its own any-hit, else the base one, as hg.any_hit_shader.
+			const bool own_callable = p_task->slots[i].has_custom_any_hit && !p_task->slots[i].is_procedural;
+			hg.callable_shader = own_callable ? custom_ps : base_ps;
 		}
 		hit_groups[i] = hg;
 	}
@@ -2713,6 +2966,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	}
 	// Strand hair as linear swept spheres, on devices that have them (render_raytracing.cpp builds them).
 	String defines = p_defines;
+	// BERLENGA_RT_INLINE_SHADOWS_ONLY=1 (environment, read at startup), a debug aid for isolating hangs in nested
+	// traces: with inline_shadow_rays on, no hit shader traces a shadow ray. Rays the inline path hands to the
+	// pipeline (custom hit groups, procedural primitives) take the approximate ray query instead, so the image changes.
+	if (OS::get_singleton()->get_environment("BERLENGA_RT_INLINE_SHADOWS_ONLY").strip_edges() == "1") {
+		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
+		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
@@ -2766,7 +3026,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			if (GLOBAL_GET("rendering/pathtracing/use_shader_execution_reordering") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER)) {
 				predicted |= RT_FLAG_SER_ENABLED;
 			}
-			if (GLOBAL_GET("rendering/pathtracing/use_simple_shadows")) {
+			if (use_inline_shadow_rays()) {
 				predicted |= RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
 			}
 			if ((int)GLOBAL_GET("rendering/pathtracing/max_decals") > 0) {
