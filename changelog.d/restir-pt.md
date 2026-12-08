@@ -1,0 +1,17 @@
+### Added
+- Path tracing samples the sky's light directly, by an importance map of its radiance (rendering/pathtracing/sky_light_sampling) (#439).
+- ReSTIR PT indirect light reuse in its own temporal and paired spatial passes, with one reservoir for direct and indirect light, hybrid shift, colour weights and dual motion vectors (rendering/pathtracing/indirect_reuse, off by default) (#439).
+- Path guiding of the first bounce from the directions the reuse keeps (ReSTIR PG; rendering/pathtracing/indirect_reuse_guiding, off by default) (#439).
+- Compatibility-guided neighbour selection for the reuse's spatial pass (rendering/pathtracing/indirect_reuse_neighbor_selection, off by default) (#439).
+- Temporal fallback for indirect light reuse at disocclusions (rendering/pathtracing/indirect_reuse_temporal_fallback, off by default) (#439).
+- Temporal visibility shortcut for indirect light reuse (rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut, off by default) (#439).
+- A switch for the Enhanced rules' duplication cap (rendering/pathtracing/indirect_reuse_duplication_cap, on) (#439).
+
+### Changed
+- The path tracing radiance cache also serves surfaces under environment fog (#439).
+- Indirect light reuse (rendering/pathtracing/indirect_reuse) also runs under environment fog (#439).
+
+### Fixed
+- The Enhanced duplication cap counts copies of a sample by its identity, as the paper does, instead of counting every
+  sample of one point light as a copy (#439).
+- Motion vectors of still geometry no longer depend on the driver's world-to-object matrix (#439).
