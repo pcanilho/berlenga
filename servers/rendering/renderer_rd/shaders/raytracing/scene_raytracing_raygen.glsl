@@ -1198,7 +1198,9 @@ float rt_cutout_tmin(vec3 p_origin, vec3 p_dir, inout uint r_rng) {
 // Bindings 57-59 (allocated 8 Dec): the raster normal-roughness buffer (view-space normal) and the raw sample, read
 // by the denoiser (shaders/effects/rt_gi_denoise.glsl), which projects it to L1 SH with the gather normal.
 layout(set = 0, binding = 57) uniform texture2D hgi_normal_roughness;
-layout(set = 0, binding = 58, rgba16f) uniform writeonly image2D hgi_raw_radiance; // rgb incoming radiance, a 1 = valid
+// rgb incoming radiance, a 1 = valid, -1 = no ray this frame (variable rate). Read first: until the gather writes it,
+// it holds last frame's denoised block, alpha its history length.
+layout(set = 0, binding = 58, rgba16f) uniform image2D hgi_raw_radiance;
 layout(set = 0, binding = 59, rgba16f) uniform writeonly image2D hgi_raw_direction; // xyz world direction, w hit distance
 
 // The full-resolution pixel a block gathers from this frame: a different one each frame, in a per-block order, so
@@ -1334,6 +1336,22 @@ void rt_hybrid_gi_main() {
 	// Off the reconstructed surface by the depth buffer's error at that distance, as AC Shadows starts its diffuse
 	// rays at t = 0.05 m; plus the usual floating-point offset.
 	vec3 origin = offset_ray_origin(x + n * (0.004 + 0.0015 * dist), n, dist);
+
+	// Variable rate (COD MW4's VRRT, Olejnik, SIGGRAPH 2026 Advances: undersample once the history is full, each pixel
+	// traced with a probability). A diffuse block whose history was full last frame traces with the probability the
+	// launch band carries (pad1, float bits; pad0 is the full length), so its history carries on in the frames between.
+	// The test is a per-block hash, not MW4's blue noise; reflections always trace (their history follows the hit).
+	if (!specular && rt_launch_band.pad0 > 0u) {
+		const float prev_len = imageLoad(hgi_raw_radiance, ivec2(launch)).a;
+		const float rate = uintBitsToFloat(rt_launch_band.pad1);
+		uint hv = (block.x * 0x8da6b343u) ^ (block.y * 0xd8163841u) ^ (frame_index * 0x9e3779b9u);
+		hv = (hv ^ (hv >> 16u)) * 0x7feb352du;
+		hv ^= hv >> 15u;
+		if (prev_len >= float(rt_launch_band.pad0) && float(hv >> 8u) * (1.0 / 16777216.0) >= rate) {
+			imageStore(hgi_raw_radiance, ivec2(launch), vec4(0.0, 0.0, 0.0, -1.0));
+			return;
+		}
+	}
 
 	uint rng = init_rng(uvec2(pixel), frame_index, specular ? 1u : 0u);
 	vec3 dir;

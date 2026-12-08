@@ -3609,6 +3609,9 @@
 		<member name="rendering/quality/remember_choice" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
 		</member>
+		<member name="rendering/raytraced_gi/converged_ray_rate" type="float" setter="" getter="" default="0.5">
+			Share of the diffuse gather's blocks that trace a ray in a frame once their history is full ([member rendering/raytraced_gi/temporal_max_frames]); the rest keep their history for that frame. [code]1[/code] traces every block every frame.
+		</member>
 		<member name="rendering/raytraced_gi/enabled" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], raster frames (path tracing off) take their diffuse ambient light from a ray-traced gather instead of the environment's ambient light, SDFGI or VoxelGI: one ray per block of pixels from the depth and normal prepass, whose hit is lit as the path tracer lights it and ended in its radiance cache ([member rendering/pathtracing/radiance_cache]), then denoised over time and space and resolved per pixel with the full-resolution normal. Direct light, shadows and textures stay the raster frame's; see [member rendering/raytraced_gi/reflections] and [member rendering/raytraced_gi/specular_occlusion] for the specular light. Needs a device with ray tracing pipelines; otherwise ignored.
 		</member>

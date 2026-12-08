@@ -158,7 +158,8 @@ raster levers (GPU-driven plants, terrain VT, shadow caching) in.
    PSNR against a 256-sample path-traced reference.
 2. **4090 job**: `next-batch-rt-tier.md` (realtime split per pass, PSNR, 100% crops).
 3. **Screen-space trace first** (AC, Snowdrop, Lumen): march the depth buffer, BVH only for rays that leave it.
-4. **Variable rate** (MW4 2026): per-pixel ray probability from history validity and variance, fixed ray budget.
+4. **Variable rate** (MW4 2026): per-pixel ray probability from history validity and variance, fixed ray budget
+   (first cut done 8 Dec, Step 3 below; variance buckets and the load balancer not yet).
 5. **RT reflections and sky occlusion** (done 8 Dec, see Step 2 below; AC's specular, 3.2 ms on a 4070).
 6. **ReSTIR GI** reuse of the gather's samples (PR 439's reservoir) and DLSS RR as the denoiser where DLSS scales;
    check ORCA for the cache.
@@ -228,3 +229,21 @@ MaxRoughnessToTrace 0.4 and RoughnessFadeLength 0.1 (the defaults taken here, as
   room 31.09 dB (was 30.21), rough room with sun 30.63 dB (was 30.39).
 - Lavapipe pass split, rough room (CPU stand-in, no claim): gather 59.5 ms with reflections on vs 23.4 off (the
   doubled launch, mostly early-outs on lavapipe), spatial 31.7 vs 12.2. The 4090 lines time both.
+
+
+**Step 3 done (8 Dec, cloud, lavapipe): variable-rate gather.** COD MW4's VRRT (Olejnik, SIGGRAPH 2026 Advances):
+once a pixel's history is full, it is traced with a probability (BO7 shipped a quarter rate; MW4 picks the rate by
+variance in four buckets, with a blue-noise threshold, a fixed-budget load balancer and temporal gradients for light
+changes). Our first cut: a diffuse block whose history was full last frame (the raygen reads it from the raw image,
+which holds last frame's denoised block until the gather writes it) traces with probability
+`rendering/raytraced_gi/converged_ray_rate` (0.5; 1 = every block every frame) by a per-block hash; on a skipped frame
+the raw sample says so (alpha -1) and the temporal pass carries the reprojected history on, its length unchanged.
+Disocclusions and resets come back with short histories and trace every frame. Reflections always trace. No new
+bindings: binding 58 becomes read-write; the rate and the full length ride in the launch band's pad0/pad1 (439's
+padding, unused by the gather variant).
+- Lavapipe, rough room, still: PSNR against PT 30.62 (rate 1), 30.50 (0.5), 30.48 (0.25), repeat of rate 1 30.42:
+  within noise. Panning (frame-locked camera), each rate against rate 1: 0.5 47.5 dB, 0.25 46.5 dB, a repeat of
+  rate 1 45.4 dB: no visible lag. Gather (CPU stand-in, includes the reflection half's early-outs): 35.1 / 29.4 /
+  18.7 ms. Not a 4090 claim.
+- Not done: variance buckets, the load balancer, temporal gradients (a light switched on in a converged area reaches
+  the history at the converged rate: half speed at 0.5).

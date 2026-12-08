@@ -203,7 +203,10 @@ void temporal(ivec2 b) {
 	float z = texelFetch(depth_buffer, p, 0).r;
 	vec4 raw0 = imageLoad(src0, b);
 	vec4 raw1 = imageLoad(src1, b);
-	if (z <= 0.0 || raw0.a < 0.5) {
+	// Variable rate (raygen, COD MW4's VRRT): a block whose history was full may trace no ray this frame (raw alpha
+	// -1); its history carries on without a sample, its length unchanged.
+	const bool skipped = raw0.a < -0.5;
+	if (z <= 0.0 || (raw0.a < 0.5 && !skipped)) {
 		imageStore(dst0, b, vec4(0.0));
 		imageStore(dst1, b, vec4(0.0));
 		return;
@@ -259,6 +262,11 @@ void temporal(ivec2 b) {
 		h0 /= hw;
 		h1 /= hw;
 		len = h0.a;
+	}
+	if (skipped) {
+		imageStore(dst0, b, hw > 1e-3 ? vec4(h0.rgb, len) : vec4(0.0));
+		imageStore(dst1, b, hw > 1e-3 ? vec4(h1.xyz, length(pv)) : vec4(0.0));
+		return;
 	}
 	float n = min(len + 1.0, float(max(params.max_frames, 1u)));
 	float a = 1.0 / n;

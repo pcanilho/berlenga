@@ -3943,6 +3943,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/raytraced_gi/reflections", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/reflection_roughness_cutoff", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.4);
 	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/converged_ray_rate", PROPERTY_HINT_RANGE, "0.25,1,0.05"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
