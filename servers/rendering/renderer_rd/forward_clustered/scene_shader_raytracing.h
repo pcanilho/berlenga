@@ -700,7 +700,16 @@ public:
 
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
 	uint32_t get_ready_version() const { return ready_version; }
+	// A variant a traced view needs is building (RENDERING_NOT_READY_RT_SHADER_COMPILATION).
 	bool is_compiling();
+	// A recorded variant is building at start-up before any view asked for it (RENDERING_NOT_READY_PIPELINE_PRECOMPILE).
+	bool is_precompiling() const;
+	// Each rendered frame, traced or not: installs finished precompiles and starts the ones that waited for a shared
+	// compile context.
+	void poll_precompiles();
+	// The project traced in an earlier launch on this device and precompiling is on: the renderer sets path tracing up
+	// on its first frame (a loading screen), not on the first traced frame.
+	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
 	// The variant this frame is traced with: its rebuild goes first.
@@ -734,6 +743,26 @@ private:
 	void _load_slot_order();
 	void _save_slot_order();
 	bool _has_filled_slots() const;
+
+	// Recorded variants (docs/ideas/pipeline-precompilation.md): the variants the last launches traced, most
+	// traced first, kept beside the slot order and keyed by engine build and device. At start-up the first few
+	// are built on workers before any frame asks for them, as Unreal's bundled PSO cache does for its pipelines.
+	struct RecordedVariant {
+		uint32_t rt_flags = 0;
+		uint64_t traced_frames = 0; // This launch's count (0 for a variant only read from the file).
+	};
+	LocalVector<RecordedVariant> recorded_variants;
+	bool recorded_variants_dirty = false;
+	static constexpr uint64_t RECORD_AFTER_TRACED_FRAMES = 8; // A variant traced only while a scene loads in stays out.
+	static constexpr uint32_t RECORDED_VARIANTS_KEPT = 8;
+	String _recorded_variants_path() const;
+	String _recorded_variants_header() const;
+	void _load_recorded_variants();
+	void _save_recorded_variants();
+	void _count_traced_variant(uint32_t p_rt_flags);
+	void _precompile_recorded_variants();
+	LocalVector<uint32_t> pending_precompiles; // Recorded variants waiting for a compile context another one is building.
+	static bool _precompile_allowed_on_device();
 	bool _preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry);
 	void _strip_texture_globals(String &r_globals, const String &p_tex_name);
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
@@ -777,6 +806,7 @@ private:
 		uint32_t rt_flags = 0;
 		bool need_ctx = false; // Compile the GLSL; otherwise base_binary is given.
 		bool ctx_only = false; // Warm-up: compile the context, no pipeline.
+		bool speculative = false; // A recorded variant built before any view asked for it.
 		Vector<String> sources;
 		VariantCompileContext ctx;
 		Vector<uint8_t> base_binary;
@@ -792,14 +822,15 @@ private:
 	HashSet<uint32_t> failed_async_variants;
 	static void _variant_build_worker_static(void *p_userdata);
 	void _variant_build_worker(VariantBuildTask *p_task);
-	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only);
+	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, bool p_speculative = false);
 	void _poll_variant_tasks(bool p_wait);
 	static uint32_t _compile_context_key(uint32_t p_rt_flags);
 	// GLSL to SPIR-V through a disk cache in the shader cache's user dir. Locks spirv_compile_mutex on a miss.
-	Vector<uint8_t> _compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error);
+	Vector<uint8_t> _compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error, bool p_serialize = true);
 	Vector<RD::ShaderStageSPIRVData> _compile_stages_cached(const Vector<String> &p_stage_sources);
 
 	bool async_compilation_enabled = true;
+	bool parallel_builds = false; // rendering/pathtracing/precompile/parallel_hit_groups on a device that allows it.
 	Mutex spirv_compile_mutex; // Serialize glslang calls (RD::shader_compile_spirv_from_source).
 	CompileLane compile_lane;
 	uint32_t ready_version = 0;
