@@ -93,6 +93,7 @@ float alpha_hash_scale = 1.0;
 float opaque_prepass_threshold_out = 0.99; // OPAQUE_PREPASS_THRESHOLD: raster only
 vec3 light_vertex = vec3(0.0);
 float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET: raster shadow maps only
+vec2 streaming_uv = vec2(0.0); // STREAMING_UV: raster texture streaming feedback only (the path tracer makes its own requests)
 float positional_shadow_offset = 0.0; // POSITIONAL_SHADOW_OFFSET: raster shadow maps only
 // SUN_SHADOW: the path tracer traces a surface's own faces, so only relief marched with relief_sun_direction()
 // (parallax, no faces to trace) sets it here; it scales the sun's light at this hit (rt_relief_sun_visibility).

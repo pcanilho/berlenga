@@ -165,6 +165,12 @@ bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
 }
 
+// The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
+// so early depth tests stay for every other draw).
+bool sc_dither_fade() {
+	return ((sc_packed_1() >> 15) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;

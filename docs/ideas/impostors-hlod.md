@@ -120,7 +120,27 @@ colours mean other things) stay merged, which keeps their look exactly.
 6. **WorldPartition3D**: originals hung on an impostor node give their cell its reach from that node's begin (the
    same rule as stand-ins), and an unloaded cell holds its impostor node like any stand-in.
 
-Settings: `impostors`, `impostor_max_size`, `impostor_min_triangles`, `impostor_frames` (8). Stats per bake:
+7. **Atlases stream** (8 Dec). Under `bake_path`, each atlas is saved as a streamed texture (`.stex`, the same
+   blocks and mips) and loaded as `StreamedTexture2D`; the impostor shader writes `STREAMING_UV` (the nearest frame's
+   atlas coordinates), so the GPU's mip feedback keeps only the mips a kind draws: a species far away or out of view
+   holds its small mips, not 16 MB of three 2048 atlases. This is the engine's texture streaming (Unreal's streaming
+   pool, Unity's mipmap streaming: engine-gaps-from-game.md F), nothing new. `STREAMING_UV` now has a declaration in every
+   renderer (Forward+ and Mobile declared it only with streaming on; the compatibility renderer and the path tracer's
+   hit shaders had none; the last two ignore it).
+8. **No pop at the switch** (8 Dec). The originals fade out over their impostor node across `margin` each side of the
+   switch (Godot's `VISIBILITY_RANGE_FADE_DEPENDENCIES`; `impostor_fade`, on). Godot draws a fade through the
+   transparent pass, which loses depth, the prepass and sorting, and costs blending on whole trees; so the fork adds
+   `rendering/visibility_range/dithered_fade` (on): an opaque surface's visibility fade stays in the opaque passes and
+   keeps a share of its pixels equal to the fade, by interleaved gradient noise (Jimenez, "Next Generation Post
+   Processing in Call of Duty: Advanced Warfare", SIGGRAPH 2014) that moves each frame so the temporal resolve (TAA,
+   DLSS) blends it. This is Unreal's Dithered LOD Transition (UE 5 material setting, used for foliage LODs and HLOD;
+   Cesium for Unreal's tile fade, 2022, shows the same mask with a 0.5 s ramp) and Unity's LOD cross-fade. The newest
+   form, Nanite Foliage (UE 5.7+), has no switch at all because clusters refine continuously; for impostors the
+   dithered fade is still what shipped engines use. The discard sits behind a specialisation constant set only for
+   fading draws, so every other draw keeps early depth tests. Shadows stay whole (both forms cast the same shape).
+   The pixel rule now takes the switch less its margin, where the impostor first shows.
+
+Settings: `impostors`, `impostor_max_size`, `impostor_min_triangles`, `impostor_frames` (8), `impostor_fade`. Stats per bake:
 `impostor_kinds`, `impostor_nodes`, `impostor_instances`, `impostor_bake_msec`, `impostor_texture_mb`.
 
 ## Results (cloud, lavapipe, 6 Dec)
@@ -143,6 +163,13 @@ darker (RMS 8.6), the originals drawn at the same resolution 4 levels (RMS 6.3);
 against 7.4). Before crown occlusion and filtered light the impostors were 10 to 16 levels off (RMS 13 to 17). The
 rest is the ambient sky light, which the engine takes from the one mean normal. PC: 1920 frames with DLSS (whose
 temporal filter resolves the originals' leaves), next-batch-impostors.md.
+
+Streaming and fade (8 Dec, same bench, 960 x 540). The margin-aware pixel rule raised two 25 m kinds to 256 texels a
+view (atlases 48 MB resident in all). Streamed, after the feedback settles: 0.8 MB resident at 2.5 km, 1.6 MB at 850 m.
+The 2.5 km frame with streamed atlases is byte-identical to the same bake with resident atlases (`--no-stream`) and to
+streamed atlases pinned whole (`--stream-pin`). At 850 m (inside the fade band) the fading trees draw both forms,
+dithered, with no holes against the fade-off frame; 1,246 objects against 1,227. The dither's look under DLSS, and
+the cost against the blended fade (`--dither=0`), go to the PC (next-batch-impostors.md).
 
 ## Tests
 

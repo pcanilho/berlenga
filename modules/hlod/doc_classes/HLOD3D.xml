@@ -58,8 +58,11 @@
 		<member name="hull_shadows" type="bool" setter="set_hull_shadows" getter="is_hull_shadows" default="true">
 			From [member shadow_hull_distance] the stand-ins cast shadows through the convex hulls of their meshes instead of their own triangles. Alpha-tested, transparent and shader-material meshes keep their own.
 		</member>
+		<member name="impostor_fade" type="bool" setter="set_impostor_fade" getter="is_impostor_fade" default="true">
+			The originals fade out over their impostor node across [member margin] each side of the switch ([constant GeometryInstance3D.VISIBILITY_RANGE_FADE_DEPENDENCIES]), drawn dithered in the opaque passes where [member ProjectSettings.rendering/visibility_range/dithered_fade] is on, so the switch does not pop. If [code]false[/code], the margin is only hysteresis.
+		</member>
 		<member name="impostor_frames" type="int" setter="set_impostor_frames" getter="get_impostor_frames" default="8">
-			Views a side of an impostor kind's hemi-octahedral atlas ([code]impostor_frames[/code] squared views). The size of each view follows the pixel rule: its texel is at most [method error_at] at the kind's switch distance, 32 to 256 texels.
+			Views a side of an impostor kind's hemi-octahedral atlas ([code]impostor_frames[/code] squared views). The size of each view follows the pixel rule: its texel is at most [method error_at] at the kind's switch distance less [member margin], where the impostor first shows, 32 to 256 texels.
 		</member>
 		<member name="impostor_max_size" type="float" setter="set_impostor_max_size" getter="get_impostor_max_size" default="64.0">
 			The largest extent, in metres, a placed mesh may have (at its largest instance) to be drawn far away as an impostor rather than merged.

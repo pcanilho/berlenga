@@ -1021,6 +1021,8 @@ void fragment() {
 	// One set of derivatives for all three frames: they map the quad alike.
 	vec2 dx = dFdx(v_uv0);
 	vec2 dy = dFdy(v_uv0);
+	// Texture streaming's mip feedback: the nearest frame's atlas coordinates (all three atlases share them).
+	STREAMING_UV = (v_f0 + v_uv0) / frames;
 	vec4 a0 = frame_tex(impostor_albedo, v_f0, v_uv0, dx, dy);
 	vec4 a1 = frame_tex(impostor_albedo, v_f1, v_uv1, dx, dy);
 	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv2, dx, dy);

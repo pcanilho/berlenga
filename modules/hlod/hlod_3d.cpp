@@ -35,6 +35,7 @@
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
+#include "scene/resources/streamed_texture.h"
 #include "scene/resources/surface_tool.h"
 #include "scene/3d/camera_3d.h"
 
@@ -644,7 +645,8 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 14 : 13, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 16 : 15, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
 		const PackedVector3Array v = a[Mesh::ARRAY_VERTEX];
@@ -737,6 +739,28 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 			const bool albedo = String(name) == "impostor_albedo";
 			if (img->compress(Image::COMPRESS_BPTC, albedo ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK) {
 				im->set_shader_parameter(StringName(name), ImageTexture::create_from_image(img));
+			}
+		}
+	}
+	// Baked atlases stream (texture streaming, GPU mip feedback through the shader's STREAMING_UV): far or unseen
+	// kinds keep only the mips they draw, so many species cost what the screen shows, not 16 MB each.
+	// The .stex holds the same mips and blocks, so a settled frame matches the resident one.
+	if (im.is_valid() && !bake_path.is_empty() && bool(GLOBAL_GET("rendering/textures/streaming/enabled"))) {
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade" };
+		DirAccess::make_dir_recursive_absolute(ProjectSettings::get_singleton()->globalize_path(bake_path));
+		for (const char *name : atlases) {
+			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
+			const Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
+			if (img.is_null()) {
+				continue;
+			}
+			const String tex_path = bake_path.path_join(file + "_" + String(name).trim_prefix("impostor_") + ".stex");
+			if (StreamedTexture2D::save_image_to_file(tex_path, img) != OK) {
+				continue;
+			}
+			const Ref<Texture2D> streamed = ResourceLoader::load(tex_path, "", ResourceFormatLoader::CACHE_MODE_REPLACE);
+			if (streamed.is_valid()) {
+				im->set_shader_parameter(StringName(name), streamed);
 			}
 		}
 	}
@@ -910,7 +934,9 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 		mmi->set_visibility_range_begin(begin);
 		mmi->set_visibility_range_begin_margin(begin * margin);
 		mmi->set_visibility_range_end(kind.end + box.size.length() * 0.5);
-		mmi->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_DISABLED);
+		// The originals fade out over the impostor (dithered in the opaque passes where the project's
+		// rendering/visibility_range/dithered_fade is on): no pop at the switch.
+		mmi->set_visibility_range_fade_mode(impostor_fade ? GeometryInstance3D::VISIBILITY_RANGE_FADE_DEPENDENCIES : GeometryInstance3D::VISIBILITY_RANGE_FADE_DISABLED);
 		mmi->set_meta(IMPOSTOR_META, kind.impostor);
 		mmi->set_meta(TRACED_META, kind.mesh);
 		for (GeometryInstance3D *child : ic.children) {
@@ -994,7 +1020,9 @@ Dictionary HLOD3D::bake() {
 		for (ImpostorKind &k : kinds) {
 			const real_t width = 2.0 * k.radius * k.scale_max;
 			k.begin = MAX(distance, (real_t)1.0);
-			const real_t err = MAX(error_at(k.begin), (real_t)1e-6);
+			// Where it starts: the switch less its margin (the impostor shows from there, fading the originals out
+			// over the margin each side of the switch, or as hysteresis when approaching).
+			const real_t err = MAX(error_at(k.begin * (1.0 - margin)), (real_t)1e-6);
 			k.frame_size = CLAMP((int)Math::next_power_of_2((uint32_t)Math::ceil(width / err)), 32, 256);
 			if (width / k.frame_size > err) {
 				k.begin *= (width / k.frame_size) / err;
@@ -1272,6 +1300,8 @@ void HLOD3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_impostor_min_triangles", "count"), &HLOD3D::set_impostor_min_triangles);
 	ClassDB::bind_method(D_METHOD("get_impostor_min_triangles"), &HLOD3D::get_impostor_min_triangles);
 	ClassDB::bind_method(D_METHOD("set_impostor_frames", "frames"), &HLOD3D::set_impostor_frames);
+	ClassDB::bind_method(D_METHOD("set_impostor_fade", "enable"), &HLOD3D::set_impostor_fade);
+	ClassDB::bind_method(D_METHOD("is_impostor_fade"), &HLOD3D::is_impostor_fade);
 	ClassDB::bind_method(D_METHOD("get_impostor_frames"), &HLOD3D::get_impostor_frames);
 	ClassDB::bind_method(D_METHOD("is_impostors_traced"), &HLOD3D::is_impostors_traced);
 	ClassDB::bind_method(D_METHOD("error_at", "distance"), &HLOD3D::error_at);
@@ -1297,4 +1327,5 @@ void HLOD3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_max_size", PROPERTY_HINT_RANGE, "0,256,0.1,or_greater,suffix:m"), "set_impostor_max_size", "get_impostor_max_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "impostor_min_triangles", PROPERTY_HINT_RANGE, "0,100000,1,or_greater"), "set_impostor_min_triangles", "get_impostor_min_triangles");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "impostor_frames", PROPERTY_HINT_RANGE, "2,32,1"), "set_impostor_frames", "get_impostor_frames");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "impostor_fade"), "set_impostor_fade", "is_impostor_fade");
 }

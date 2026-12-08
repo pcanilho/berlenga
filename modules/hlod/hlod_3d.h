@@ -54,6 +54,7 @@ class HLOD3D : public Node3D {
 	real_t impostor_max_size = 64.0;
 	int impostor_min_triangles = 1000;
 	int impostor_frames = 8;
+	bool impostor_fade = true; // originals fade out over their impostor node (VISIBILITY_RANGE_FADE_DEPENDENCIES)
 
 	Node3D *root = nullptr; // "HLODCells": what bake() made
 	Dictionary stats;
@@ -186,6 +187,8 @@ public:
 	int get_impostor_min_triangles() const { return impostor_min_triangles; }
 	void set_impostor_frames(int p_frames) { impostor_frames = CLAMP(p_frames, 2, 32); }
 	int get_impostor_frames() const { return impostor_frames; }
+	void set_impostor_fade(bool p_enable) { impostor_fade = p_enable; }
+	bool is_impostor_fade() const { return impostor_fade; }
 	// Whether the impostor nodes draw the meshes themselves now (the viewport path traces).
 	bool is_impostors_traced() const { return impostors_traced; }
 

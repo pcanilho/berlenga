@@ -8,6 +8,9 @@ extends Node3D
 #     --views=D,D,...   camera distances from the town's centre (200,1000,5000), --height=M up (40), looking at the centre
 #     --res=WxH         (960x540)
 #     --frames=N        frames before each shot and measure (60)
+#     --no-stream       HLOD3D's baked impostor atlases stay resident (ImageTexture) instead of streaming
+#     --stream-pin      streamed textures keep every mip (streaming max_lod 0), to tell streaming from the rest
+#     --settle=N        frames for texture streaming's feedback before its flush, each shot (60)
 #     --out=prefix      shots: prefix_off_D.png, prefix_on_D.png (hlod)
 #     --cell=M --distance=M --levels=N --hull-distance=M   HLOD3D settings (128, 800, 2, 1100)
 #     --unique          every house its own mesh (as a kit merged per house gives), not one of 8 shared kinds
@@ -23,6 +26,8 @@ extends Node3D
 #                       single meshes, and --rocks=M boulders (400) of 4 generated kinds as MultiMesh tiles of 128 m;
 #                       --tree-mesh=far (default: each species' far meshes, LOD 1 leaves) or full (generate(): LOD 0)
 #     --impostors=0     HLOD3D.impostors off (the forest merged per cell, as before impostors)
+#     --fade=0          HLOD3D.impostor_fade off (originals pop to impostors at the switch; margin only hysteresis)
+#     --dither=0        rendering/visibility_range/dithered_fade off (the fade goes through the transparent pass)
 #     --skip-off        no "off" views (only after the bake)
 #     --no-bake         only the "off" views (for one-config-per-launch A/Bs with tools/perf_gate.py)
 #   Each shot prints "RESULT frame_median_ms=... frame_p95_ms=..." over its measured frames (perf_gate reads the last).
@@ -41,6 +46,12 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	if args.has("no-stream"):
+		# HLOD3D keeps its baked atlases resident (it reads this setting at bake; the streamer itself stays on).
+		ProjectSettings.set_setting("rendering/textures/streaming/enabled", false)
+	if args.has("stream-pin"):
+		# Streamed textures stay whole (texture_budget's --pin): the same files with every mip resident.
+		ProjectSettings.set_setting("rendering/textures/streaming/max_lod", 0)
 	_run.call_deferred()
 
 
@@ -231,6 +242,9 @@ func _build_forest() -> void:
 	hlod.keep_instanced = int(args.get("keep", "16"))
 	hlod.bake_path = args.get("bake-path", "")
 	hlod.impostors = args.get("impostors", "1") != "0"
+	hlod.impostor_fade = args.get("fade", "1") != "0"
+	if args.get("dither", "1") == "0":
+		ProjectSettings.set_setting("rendering/visibility_range/dithered_fade", false)
 	add_child(hlod)
 	hlod.add_child(town)
 	for i in n:
@@ -349,6 +363,17 @@ func _shot(tag: String, dist: float) -> void:
 	var vp := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp, true)
 	var frames := int(args.get("frames", "60"))
+	# Streamed textures (the baked impostor atlases): let mip feedback arrive and load every texture to its
+	# target before measuring, so a shot shows the settled view (as texture_budget does).
+	var ts: Object = Engine.get_singleton("TextureStreaming") if Engine.has_singleton("TextureStreaming") else null
+	if ts:
+		for i in int(args.get("settle", "60")):
+			await RenderingServer.frame_post_draw
+		for round in 3:
+			ts.call("flush_texture_streaming")
+			await ts.flush_completed
+			for i in 10:
+				await RenderingServer.frame_post_draw
 	var cpu := 0.0
 	var counted := 0
 	var ft: Array[float] = []
@@ -375,6 +400,8 @@ func _shot(tag: String, dist: float) -> void:
 		_info(V, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), _info(V, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), _info(V, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		_info(S, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), _info(S, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), _info(S, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		cpu / maxi(counted, 1), out])
+	_log("video memory %.1f MB%s" % [RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1.0e6,
+		(", streamed textures resident %.1f MB" % (float(ts.call("get_memory_budget_bytes_used")) / 1.0e6)) if ts else ""])
 	if not ft.is_empty():
 		print("RESULT frame_median_ms=%.3f frame_p95_ms=%.3f render_cpu_ms=%.3f" % [ft[ft.size() / 2], ft[mini(int(ft.size() * 0.95), ft.size() - 1)], cpu / maxi(counted, 1)])
 
