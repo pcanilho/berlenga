@@ -12,6 +12,9 @@
 #   --proxy-size=M  ArrayMesh.ray_proxy_size (default 0: shadows stay exact); the proxy casts the shadows of bushes
 #                   whose nearest point is where a camera pixel is at least M wide (rendering/pathtracing/ray_proxy_shadows)
 #   --mm            the bushes as one MultiMesh instead of MeshInstance3D nodes
+#   --instance-proxy  with --mm: no per-mesh proxies; each MultiMesh gets one red box round all its copies as a separate
+#                   instance (RenderingServer.instance_set_ray_proxy_instance, --proxy-size its size), as a grass tile
+#                   takes a sward shell (docs/ideas/grass-ray-standin.md)
 #   --bounces=N     path tracing bounces (default 2); 0 leaves camera and shadow rays only
 #   --bushes=N      N x N bushes (default 6), --cards=N leaf cards a bush (default 600)
 #   --frames=N      frames before the still (default 200); the last half are timed
@@ -117,7 +120,7 @@ func _ready() -> void:
 		proxy_cards.begin(Mesh.PRIMITIVE_TRIANGLES)
 		var bush := _bush(rng, cards, proxy_cards)
 		bush.surface_set_material(0, mat)
-		if proxy_kind != "none":
+		if proxy_kind != "none" and not _args.has("instance-proxy"):
 			var proxy := _proxy_mesh(proxy_kind, proxy_cards)
 			bush.ray_proxy_mesh = proxy
 			bush.ray_proxy_size = float(_arg("proxy-size", "0"))
@@ -142,6 +145,18 @@ func _ready() -> void:
 			var mmi := MultiMeshInstance3D.new()
 			mmi.multimesh = mm
 			add_child(mmi)
+			if _args.has("instance-proxy"):
+				var aabb := mm.get_aabb()
+				var box := BoxMesh.new()
+				box.size = aabb.size
+				var red := StandardMaterial3D.new()
+				red.albedo_color = Color(1, 0, 0)
+				box.material = red
+				var shell := MeshInstance3D.new()
+				shell.mesh = box
+				shell.position = aabb.get_center()
+				add_child(shell)
+				RenderingServer.instance_set_ray_proxy_instance(mmi.get_instance(), shell.get_instance(), float(_arg("proxy-size", "0")))
 	else:
 		for i in transforms.size():
 			var mi := MeshInstance3D.new()
