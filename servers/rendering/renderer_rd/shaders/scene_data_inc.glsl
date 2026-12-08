@@ -18,7 +18,7 @@
 #define SCENE_DATA_FLAGS_PEEL_BEHIND (1 << 12)
 #define SCENE_DATA_FLAGS_PEEL_ACTIVE (1 << 13)
 #define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
-#define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 15) // rendering/gpu_driven/motion_previous_vertex
+#define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 17) // rendering/gpu_driven/motion_previous_vertex
 
 struct SceneData {
 	mat4 projection_matrix;
