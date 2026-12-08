@@ -1993,6 +1993,14 @@
 				Sets the lightmap GI instance to use for the specified 3D geometry instance. The lightmap UV scale for the specified instance (equivalent to [member GeometryInstance3D.gi_lightmap_scale]) and lightmap atlas slice must also be specified.
 			</description>
 		</method>
+		<method name="instance_geometry_set_motion_bound">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="metres" type="float" />
+			<description>
+				Sets the most distance, in metres, that any vertex of the instance moves from rest through its material alone. Negative means unknown. Equivalent to [member GeometryInstance3D.vertex_motion_bound].
+			</description>
+		</method>
 		<method name="instance_geometry_set_lod_bias">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
