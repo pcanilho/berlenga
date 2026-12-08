@@ -13,8 +13,10 @@
 - The path tracer's ray generation shader keeps less state across its rays (radiance cache records keep the cell key, the reuse keeps its candidate in memory), about a third less scratch with the reuse on (#439).
 - The path tracing radiance cache also serves surfaces under environment fog (#439).
 - Indirect light reuse (rendering/pathtracing/indirect_reuse) also runs under environment fog (#439).
+- Indirect light reuse's passes run in a pipeline variant of their own, so the trace's shader carries none of their code (#439).
 
 ### Fixed
+- Indirect light reuse leaves out reused light that is not finite instead of adding it to the frame (#439).
 - The Enhanced duplication cap counts copies of a sample by its identity, as the paper does, instead of counting every
   sample of one point light as a copy (#439).
 - Motion vectors of still geometry no longer depend on the driver's world-to-object matrix (#439).

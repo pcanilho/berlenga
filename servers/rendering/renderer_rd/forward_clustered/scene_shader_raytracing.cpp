@@ -2357,6 +2357,11 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			}
 			_start_variant_task(predicted, true);
 			_start_variant_task(predicted | RT_FLAG_DLSS_RR_ENABLED, true);
+			if (predicted & RT_FLAG_INDIRECT_REUSE_ENABLED) {
+				// The reuse passes' own variant, which every frame traced with reuse also uses.
+				_start_variant_task(predicted | RT_FLAG_IR_PASSES, true);
+				_start_variant_task(predicted | RT_FLAG_IR_PASSES | RT_FLAG_DLSS_RR_ENABLED, true);
+			}
 		} else {
 			const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);
 			if (!b.pipeline.is_valid()) {

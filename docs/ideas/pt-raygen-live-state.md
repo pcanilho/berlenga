@@ -60,9 +60,33 @@ Checks (lavapipe, 480x270): reuse and cache off byte-identical; default room, fo
 metal room with Enhanced hybrids (every-bounce cache off) within run-to-run noise of the previous build; 64 spp
 means unchanged.
 
+## Reuse passes in their own variant (8 Dec)
+
+The three reuse passes now run in a pipeline variant of their own, RT_FLAG_IR_PASSES (RT_FLAGS bit 19), instead of
+inside the trace's raygen behind the push constant's `pass`. Whether a launch is the trace is then a specialization
+constant (RT_IN_TRACE), so the trace variant folds the passes and the hit shaders' replay branches out, and the pass
+variant folds the trace out. render_forward_clustered_pt.cpp requests the pass variant beside the trace's every frame
+reuse is on; until it is built the frame traces without reuse if that variant is ready, otherwise raster. Start-up
+warms its GLSL with the predicted variants.
+
+This is a variant rather than three raygen groups in one pipeline (the plan above): no change to pipeline creation or
+the SBT, and the hit shaders of each variant keep only their side. The price is a second set of hit groups to compile
+while reuse is on (about 35 s cold on the 4090 for the reuse variants on 8 Dec, warmed at start-up).
+
+RADV null device, showcase room dump, raygen, the same source:
+
+| Variant | Instructions | Spilled VGPRs | Scratch (B) | VGPRs before scheduling |
+| --- | --- | --- | --- | --- |
+| reuse on, before (0x40606) | 1 133 k | 67.3 k | 89 344 | 471 |
+| reuse on, trace (0x40606) | 460 k | 28.6 k | 89 344 | 471 |
+| reuse on, passes (0xC0606) | 668 k | 36.4 k | 63 232 | 376 |
+| reuse off (0x40006) | 297 k | 16.1 k | 61 952 | 363 |
+
+The trace's scratch is unchanged: its peak live state is the trace's own capture state, not the passes'. Lavapipe:
+reuse off byte-identical; night with reuse within noise of the previous build (28.17 vs 28.16 dB). Whether the
+trace pass is faster on the 4090 (8 Dec meadow: 36.9 ms on vs 34.5 off at scale 0.5) needs the PC.
+
 ## Next
 
-- Move the three reuse passes into their own raygen shaders (one pipeline holds several raygen groups; the pass picks
-  the SBT record), so the trace shader carries none of their 675 k instructions.
-- A throwaway build with the passes compiled out (pc-jobs: "Reuse passes compiled out") times the trace pass
-  without their code; the split is built only if that is at least 3% faster.
+- Done above as a variant. The throwaway build is no longer needed: the meadow A/B times the trace pass on the split
+  build against reuse off in the same launch.

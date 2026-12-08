@@ -87,7 +87,7 @@ void rt_pt_lobe_taken(uint p_total_bounces, MaterialProperties p_material, float
 // before its lobe pick goes to the record, so a replay from another surface (RT_PASS_IR_REPLAY, which hands the
 // state back through the payload) picks the same lobe with the same numbers.
 void rt_pt_lobe_begin(PathState ps) {
-	if (rt_ir_enabled() && rt_launch_band.pass == RT_PASS_TRACE && rt_pt_x1_here && get_total_bounces(ps.packed_bounces_flags) == 0u) {
+	if (rt_ir_enabled() && RT_IN_TRACE && rt_pt_x1_here && get_total_bounces(ps.packed_bounces_flags) == 0u) {
 		rt_ir.data[rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 25u] = ps.rng_state;
 	}
 }
@@ -111,7 +111,7 @@ bool rt_pt_guided = false;
 IRGuide rt_pt_guide_cell;
 
 void rt_pt_guide_prepare(vec3 p_hit_pos, vec3 N, MaterialProperties p_material) {
-	if (!rt_pt_x1_here || rt_launch_band.pass != RT_PASS_TRACE || RT_GET_MAX_BOUNCES() == 0u || !rt_pt_x1_eligible(p_material) ||
+	if (!rt_pt_x1_here || !RT_IN_TRACE || RT_GET_MAX_BOUNCES() == 0u || !rt_pt_x1_eligible(p_material) ||
 			p_material.roughness < RT_IR_MIN_ROUGHNESS) {
 		return;
 	}
@@ -170,7 +170,7 @@ void rt_pt_guide_weight(vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, 
 // hit, x2, shades its own light with the path's stream as the trace did (shade_local_surface()), without the radiance
 // cache, caustics, guides or any record or memory write, and rt_pt_x2_eval() reports its BSDF towards x3.
 bool rt_pt_replaying() {
-	return (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && rt_launch_band.pass != RT_PASS_TRACE;
+	return (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && !RT_IN_TRACE;
 }
 
 // Whether x2 (the bounce's hit off a reused camera hit, p_flags its path's flags on arrival) may start a hybrid shift:

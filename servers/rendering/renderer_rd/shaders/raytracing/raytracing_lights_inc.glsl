@@ -244,7 +244,7 @@ void lights_vis_list_add(uint region, uint light);
 
 // One sample's outcome for a light, from this region: p_lit when it added light.
 void lights_vis_record(uint region, uint light, bool p_lit) {
-	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && rt_launch_band.pass != RT_PASS_TRACE) {
+	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && !RT_IN_TRACE) {
 		return; // a ReSTIR PT replay (raytracing_restir_pt_inc.glsl) shades without writing
 	}
 	if (region == 0u) {

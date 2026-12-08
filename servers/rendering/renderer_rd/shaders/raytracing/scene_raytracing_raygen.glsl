@@ -1318,8 +1318,8 @@ void rt_camera_ray(uvec2 p_pixel, out vec3 r_origin, out vec3 r_direction, out v
 }
 
 void main() {
-	// The reuse passes after the trace (render_forward_clustered_pt.cpp).
-	if (rt_launch_band.pass != RT_PASS_TRACE) {
+	// The reuse passes after the trace (render_forward_clustered_pt.cpp), in their own variant (RT_FLAG_IR_PASSES).
+	if (!RT_IN_TRACE) {
 		if (rt_ir_enabled()) {
 			if (rt_launch_band.pass == RT_PASS_IR_TEMPORAL) {
 				rt_ir_temporal_pass();

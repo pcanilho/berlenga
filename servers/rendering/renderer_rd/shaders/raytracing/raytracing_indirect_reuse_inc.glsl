@@ -1694,6 +1694,16 @@ void rt_ir_pair_pass() {
 	}
 }
 
+// The reused light into the traced colour. A value that is not finite is left out: a temporal denoiser such as Ray
+// Reconstruction can spread one such pixel into a blotch over frames.
+void rt_ir_add_shading(ivec2 p_pixel, vec3 p_add) {
+	if (any(isnan(p_add)) || any(isinf(p_add))) {
+		return;
+	}
+	vec4 c = imageLoad(image, p_pixel);
+	imageStore(image, p_pixel, vec4(c.rgb + p_add, c.a));
+}
+
 // Spatial pass (after the pair pass): this pixel's temporal reservoir resampled with its partners' from this frame,
 // stored as this frame's reservoir (next frame's history), and the diffuse lobe of the samples that took it shaded
 // with the sample chosen, added to the trace's output.
@@ -1774,8 +1784,7 @@ void rt_ir_spatial_pass() {
 	}
 	if (!own) {
 		// Vector weights (rt_ir_combine()): every candidate's colour, not the chosen sample's alone.
-		vec4 c = imageLoad(image, pixel);
-		imageStore(image, pixel, vec4(c.rgb + share * weight * shade, c.a));
+		rt_ir_add_shading(pixel, share * weight * shade);
 	} else if (out_r.W > 0.0) {
 		vec3 dir = out_r.dir;
 		vec3 result;
@@ -1788,8 +1797,7 @@ void rt_ir_spatial_pass() {
 			float geo = out_r.dist > 0.0 ? abs(dot(out_r.n2, dir)) / (out_r.dist * out_r.dist) : 1.0;
 			result = weight * rt_ir_f(surf[0], dir) * geo * out_r.L * out_r.W * vis;
 		}
-		vec4 c = imageLoad(image, pixel);
-		imageStore(image, pixel, vec4(c.rgb + share * result, c.a));
+		rt_ir_add_shading(pixel, share * result);
 	}
 }
 #endif
