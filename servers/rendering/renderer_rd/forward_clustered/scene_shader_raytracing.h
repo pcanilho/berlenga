@@ -611,6 +611,7 @@ public:
 		bool needs_full_any_hit = false; // Blend-transparent or alpha: per-HG any-hit for peel/scissor evaluation
 		bool casts_transmitted_shadow = false; // Writes TRANSMISSION or BACKLIGHT: shadow rays keep the light it lets through.
 		bool bounds_medium = false; // Writes TRANSMISSION and IOR: rays cross it into a medium, so it is traced from both sides.
+		bool displaces = false; // vertex() writes DISPLACEMENT: tessellated displacement dices the surface.
 		bool may_refract = false; // Writes TRANSMISSION and IOR, procedural too: a path or caustic photon can cross it into a medium.
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
