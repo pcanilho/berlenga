@@ -314,10 +314,7 @@ uniform float town_cloud_albedo : hint_range(0, 1) = 0.8;
 vec3 town_light_at(vec3 p, out vec3 r_dir) {
 	vec3 sum = vec3(0.0);
 	r_dir = vec3(0.0, 1e-6, 0.0);
-	for (int i = 0; i < 8; i++) {
-		if (i >= town_count) {
-			break;
-		}
+	for (int i = 0; i < min(town_count, 8); i++) {
 		vec4 tp = town_pos[i];
 		vec3 v = p - tp.xyz;
 		float z = v.y;
@@ -366,7 +363,7 @@ float light_march_to_top(vec3 p, vec3 sun_dir, float d, float p_step) {
 	float d_top = (cloud_top_max - p.y) / max(sun_dir.y, 0.02);
 	float tau = 0.0;
 	float step_l = p_step;
-	for (int k = 0; k < 8 && d < d_top; k++) {
+	for (int k = 0; k < kept(8) && d < d_top; k++) {
 		float s = min(step_l, d_top - d);
 		vec3 lp = p + sun_dir * (d + 0.5 * s);
 		tau += wc_extinction(lp, wc_cover_type(lp.xz), false, s) * s;
@@ -604,7 +601,12 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			if (near_reuse) {
 				tau_near = near_tau;
 			} else {
-				tau_near = wc_extinction(l0p, ct, true, fp) * 16.0 + wc_extinction(l1p, wc_cover_type(l1p.xz), true, fp) * 48.0;
+				// Both near samples from one call site (one copy of the detailed density in the code).
+				tau_near = 0.0;
+				for (int k = 0; k < kept(2); k++) {
+					vec3 q = k == 0 ? l0p : l1p;
+					tau_near += wc_extinction(q, k == 0 ? ct : wc_cover_type(q.xz), true, fp) * (k == 0 ? 16.0 : 48.0);
+				}
 				near_tau = tau_near;
 				dbg_eval += 2;
 			}
@@ -656,6 +658,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			step_l *= 2.0;
 		}
 		float grid_z = (ceil(grid_f) + 0.5) * grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
+		float tau_grid = 0.0;
 		if (grid) {
 			// The read level steps up by one where the read height crosses a level, a jump in the shading that drew a
 			// sloping underside (an anvil's) in contour bands. So also read the next level up, a level's climb further
@@ -671,10 +674,17 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				tau_b += light_grid_read(gp_b.xz, z_b).r;
 			}
 			float tau_a = tau + (grid_z < 1.0 ? light_grid_read(gp.xz, grid_z).r : 0.0);
-			float tau_grid = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
-			tau = far_w > 0.0 ? mix(tau_grid, tau + light_march_to_top(p, sun_dir, d, max(step_l, 64.0)), far_w) : tau_grid;
+			tau_grid = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
+		}
+		// The march to the layer's top from one call site (each site is a whole copy of the density in the code).
+		float tau_top = 0.0;
+		if (grid ? far_w > 0.0 : cloud_light_grid_enabled) {
+			tau_top = light_march_to_top(p, sun_dir, d, grid ? max(step_l, 64.0) : step_l);
+		}
+		if (grid) {
+			tau = far_w > 0.0 ? mix(tau_grid, tau + tau_top, far_w) : tau_grid;
 		} else if (cloud_light_grid_enabled) {
-			tau += light_march_to_top(p, sun_dir, d, step_l);
+			tau += tau_top;
 		}
 		// Multiple scattering by Wrenninge's octaves: scattering, extinction and phase eccentricity
 		// each halved per octave.
@@ -730,43 +740,33 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (vis > 0.5 ? 0.25 : 0.5) : -1.0;
 		if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15 && abs(t - occ_t) < occ_keep) {
 			sky_vis = occ_v;
-		} else if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15 && sv_on) {
-			// From the baked field: up, and toward the camera and either side through its azimuth series.
-			float a = atan(-rd.z, -rd.x);
-			float v = 0.4 * exp(-sv_probes.x);
-			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a));
-			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a + 0.5 * PI));
-			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a - 0.5 * PI));
-			if (sv_edge > 0.0) {
-				// The grid's outer tenth: toward the probes computed, as past the grid.
+		} else if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15) {
+			// The baked field where it holds (up, and toward the camera and either side through its azimuth series);
+			// the four probes computed past it, blended over its outer tenth. The probes come from one loop, one copy
+			// of the density in the code (they were two sets of four).
+			float v = 0.0;
+			if (sv_on) {
+				float a = atan(-rd.z, -rd.x);
+				v = 0.4 * exp(-sv_probes.x);
+				v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a));
+				v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a + 0.5 * PI));
+				v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a - 0.5 * PI));
+			}
+			float w_c = sv_on ? sv_edge : 1.0;
+			if (w_c > 0.0) {
 				float L = cloud_sky_occlusion_reach;
 				vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
 				vec3 sv = vec3(-hv.z, 0.0, hv.x);
-				vec3 d1 = normalize(hv + vec3(0.0, 0.7, 0.0));
-				vec3 d2 = normalize(sv + vec3(0.0, 0.7, 0.0));
-				vec3 d3 = normalize(-sv + vec3(0.0, 0.7, 0.0));
-				float vc = 0.4 * exp(-wc_extinction(p + vec3(0.0, L, 0.0), ct, false, L) * L);
-				vc += 0.2 * exp(-wc_extinction(p + d1 * L, wc_cover_type((p + d1 * L).xz), false, L) * L);
-				vc += 0.2 * exp(-wc_extinction(p + d2 * L, wc_cover_type((p + d2 * L).xz), false, L) * L);
-				vc += 0.2 * exp(-wc_extinction(p + d3 * L, wc_cover_type((p + d3 * L).xz), false, L) * L);
-				v = mix(v, vc, sv_edge);
+				float vc = 0.0;
+				for (int k = 0; k < kept(4); k++) {
+					vec3 dir = k == 0 ? vec3(0.0, 1.0, 0.0) : normalize((k == 1 ? hv : (k == 2 ? sv : -sv)) + vec3(0.0, 0.7, 0.0));
+					vec3 q = p + dir * L;
+					vc += (k == 0 ? 0.4 : 0.2) * exp(-wc_extinction(q, k == 0 ? ct : wc_cover_type(q.xz), false, L) * L);
+				}
+				v = sv_on ? mix(v, vc, w_c) : vc;
+				dbg_eval += sv_on ? 0 : 4;
 			}
 			sky_vis = mix(0.15, 1.0, v);
-			occ_t = t;
-			occ_v = sky_vis;
-		} else if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15) {
-			float L = cloud_sky_occlusion_reach;
-			vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
-			vec3 sv = vec3(-hv.z, 0.0, hv.x);
-			vec3 d1 = normalize(hv + vec3(0.0, 0.7, 0.0));
-			vec3 d2 = normalize(sv + vec3(0.0, 0.7, 0.0));
-			vec3 d3 = normalize(-sv + vec3(0.0, 0.7, 0.0));
-			float v = 0.4 * exp(-wc_extinction(p + vec3(0.0, L, 0.0), ct, false, L) * L);
-			v += 0.2 * exp(-wc_extinction(p + d1 * L, wc_cover_type((p + d1 * L).xz), false, L) * L);
-			v += 0.2 * exp(-wc_extinction(p + d2 * L, wc_cover_type((p + d2 * L).xz), false, L) * L);
-			v += 0.2 * exp(-wc_extinction(p + d3 * L, wc_cover_type((p + d3 * L).xz), false, L) * L);
-			sky_vis = mix(0.15, 1.0, v);
-			dbg_eval += 4;
 			occ_t = t;
 			occ_v = sky_vis;
 		}
@@ -788,10 +788,9 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// air beyond adds nothing), its light falling off as the inverse square times a smooth window to the reach
 		// (Karis 2013), forward-scattered through the thin part and diffused through the rest (two-stream, as the
 		// sun's).
-		for (int li = 0; li < 8; li++) {
-			if (li >= cloud_light_count) {
-				break;
-			}
+		// The count bounds the loop (not 8 with a break): a constant bound let the driver unroll eight copies of the
+		// three density reads below, much of the shader's code (docs/ideas/clouds.md, compile time, 8 Dec).
+		for (int li = 0; li < min(cloud_light_count, 8); li++) {
 			vec3 lv = cloud_lights[li].xyz - p;
 			float ld2 = dot(lv, lv);
 			float reach = cloud_lights[li].w;
@@ -802,7 +801,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			vec3 to_l = lv / max(ld, 0.001);
 			float seg = min(ld, 600.0) / 3.0;
 			float tl = 0.0;
-			for (int k = 0; k < 3; k++) {
+			for (int k = 0; k < kept(3); k++) {
 				vec3 q = p + to_l * (seg * (float(k) + 0.5));
 				tl += wc_extinction(q, wc_cover_type(q.xz), false, seg) * seg;
 			}
@@ -1670,10 +1669,7 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 	float tr = 1.0;
 	float wsum = 0.0;
 	float dsum = 0.0;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		float rain = cloud_storm_rain[i];
 		if (rain < 0.5) {
 			continue;
@@ -2227,10 +2223,7 @@ vec4 march_clouds(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambie
 // cloud's opacity along the ray. Drawn at full resolution, so cloud reprojection never smears a flash.
 vec3 lightning_glow(vec3 cam, vec3 rd, float opacity) {
 	vec3 sum = vec3(0.0);
-	for (int i = 0; i < 4; i++) {
-		if (i >= lightning_count) {
-			break;
-		}
+	for (int i = 0; i < min(lightning_count, 4); i++) {
 		vec3 p = lightning_flashes[i].xyz;
 		float t = max(dot(p - cam, rd), 0.0);
 		float d = length(cam + rd * t - p);

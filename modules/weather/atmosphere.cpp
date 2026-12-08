@@ -469,9 +469,10 @@ vec2 atmo_cloud_transmittance(vec3 q, vec3 l, vec2 cam_xz, float p_step, float p
 	// a kilometre the noise's mips are a uniform grey and the shadow a uniform dimming, with no shafts.
 	const int n = 5;
 	float ds = (s1 - s0) / float(n);
+	int n_kept = kept(n);
 	float lod_step = clamp(p_step, 50.0, 200.0);
 	float tau = 0.0;
-	for (int i = 0; i < n; i++) {
+	for (int i = 0; i < n_kept; i++) {
 		vec3 lq = q + l * (s0 + (float(i) + 0.5) * ds);
 		vec3 w = vec3(cam_xz.x + lq.x, length(lq) - atmo_radii.x, cam_xz.y + lq.z);
 		tau += wc_extinction(w, wc_cover_type(w.xz), false, lod_step) * ds;
