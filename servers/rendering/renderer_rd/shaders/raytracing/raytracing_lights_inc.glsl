@@ -787,6 +787,61 @@ vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction,
 	return mix(vec3(1.0), traced, light.shadow_opacity);
 }
 
+#ifdef RT_SHADOW_DEFER_NEE
+// One shadow-ray site in the closest hit (rendering/pathtracing/shadow_single_site). The light samples
+// (directional, positional, emissive) each inline their own copy of the shadow query once the compiler inlines
+// them: the ray query loop, the candidates' alpha tests, the shadow callable and the pipeline fallback, so
+// every copy adds code and registers kept across the callable. Instead each sample queues its ray with its
+// unshadowed contribution, and rt_shadow_resolve() traces the queue from a single place. Same rays, same
+// results; only the order of the random numbers changes.
+#define RT_SHADOW_REQ_MAX 3u
+#define RT_VISIBLE_PENDING -2.0
+struct RTShadowRequest {
+	vec3 origin;
+	float max_dist;
+	vec3 direction;
+	uint mask;
+	vec3 weight; // Contribution if fully lit (vscale, caustics and 1 / pdf included).
+	float opacity; // The light's shadow opacity; < 0: a bare visibility ray (no opacity, no gas).
+	vec3 vscale; // What the visibility test multiplies the transmittance by (projector, relief).
+	uint region; // Visibility memory cell (lights_vis_record), with vis_slot != 0xFFFFFFFF.
+	uint vis_slot;
+};
+RTShadowRequest rt_shadow_req[RT_SHADOW_REQ_MAX];
+uint rt_shadow_req_count = 0u;
+
+void rt_shadow_push(vec3 p_origin, vec3 p_direction, float p_max_dist, uint p_mask, float p_opacity, vec3 p_weight, vec3 p_vscale) {
+	if (rt_shadow_req_count >= RT_SHADOW_REQ_MAX) {
+		return;
+	}
+	RTShadowRequest r;
+	r.origin = p_origin;
+	r.max_dist = p_max_dist;
+	r.direction = p_direction;
+	r.mask = p_mask;
+	r.weight = p_weight;
+	r.opacity = p_opacity;
+	r.vscale = p_vscale;
+	r.region = 0u;
+	r.vis_slot = 0xFFFFFFFFu;
+	rt_shadow_req[rt_shadow_req_count] = r;
+	rt_shadow_req_count++;
+}
+
+// After a light evaluation that queued its ray (p_visible == RT_VISIBLE_PENDING): scales its weight (1 / pdf) and
+// names the visibility memory cell its result goes to. True when queued: the caller adds nothing now.
+bool rt_shadow_deferred(float p_visible, float p_scale, uint p_region, uint p_slot) {
+	if (p_visible != RT_VISIBLE_PENDING || rt_shadow_req_count == 0u) {
+		return false;
+	}
+	uint k = rt_shadow_req_count - 1u;
+	rt_shadow_req[k].weight *= p_scale;
+	rt_shadow_req[k].region = p_region;
+	rt_shadow_req[k].vis_slot = p_slot;
+	return true;
+}
+#endif
+
 // ============================================================================
 // Next Event Estimation (NEE) - Direct Light Sampling
 // ============================================================================
@@ -1295,6 +1350,20 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 	}
 #endif
 
+#ifdef RT_SHADOW_DEFER_NEE
+	vec3 queued = unshadowed;
+	if (rt_caustics_enabled()) {
+		// As below: the caustics ratio only counts where the ray is unblocked, and a blocked ray zeroes the weight.
+		queued *= rt_caustics_lamp_ratio(light, hit_pos);
+	}
+	if (light.shadow_opacity > 0.001) {
+		rt_shadow_push(rt_shadow_origin(hit_pos, L), L, shadow_dist, (light.light_masks >> 24u) & p_receiver_shadow_mask, light.shadow_opacity, queued, vec3(1.0));
+		r_visible = RT_VISIBLE_PENDING;
+		return vec3(0.0);
+	}
+	r_visible = 1.0; // The path tracer draws no shadow for this light.
+	return queued;
+#else
 	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
 	r_visible = max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.5 ? 1.0 : 0.0;
 	if (max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.0 && rt_caustics_enabled()) {
@@ -1303,6 +1372,7 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 	}
 
 	return unshadowed * shadow_transmittance;
+#endif
 }
 
 // Unweighted contribution of one directional light, one shadow ray. r_visible as for
@@ -1342,6 +1412,23 @@ vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V
 	}
 #endif
 
+#ifdef RT_SHADOW_DEFER_NEE
+	vec3 vscale = projector_color;
+	if (rt_relief_sun_visibility < 1.0 && light.position == lights_get(0u).position) {
+		vscale *= rt_relief_sun_visibility;
+	}
+	vec3 queued = unshadowed * vscale;
+	if (rt_caustics_enabled() && light.position == lights_get(0u).position) {
+		queued *= rt_caustics_ratio(hit_pos);
+	}
+	if (light.shadow_opacity > 0.001) {
+		rt_shadow_push(rt_shadow_origin(hit_pos, L), L, ls.max_distance, (light.light_masks >> 24u) & p_receiver_shadow_mask, light.shadow_opacity, queued, vscale);
+		r_visible = RT_VISIBLE_PENDING;
+		return vec3(0.0);
+	}
+	r_visible = max(vscale.r, max(vscale.g, vscale.b)) > 0.5 ? 1.0 : 0.0;
+	return max(vscale.r, max(vscale.g, vscale.b)) > 0.0 ? queued : vec3(0.0);
+#else
 	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, ls.max_distance, p_receiver_shadow_mask, rng_state) * projector_color;
 	if (rt_relief_sun_visibility < 1.0 && light.position == lights_get(0u).position) {
 		shadow_transmittance *= rt_relief_sun_visibility;
@@ -1353,6 +1440,7 @@ vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V
 	}
 
 	return unshadowed * shadow_transmittance;
+#endif
 }
 
 // NEE with one shadow ray to a single light selected among all lights.
@@ -1393,6 +1481,14 @@ vec3 lights_evaluate_direct_lighting(
 		}
 		vec3 contribution = lights_evaluate_directional(lights_get(idx), hit_pos, N, V, material,
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
+#ifdef RT_SHADOW_DEFER_NEE
+		if (rt_shadow_deferred(visible, 1.0 / max(select_pdf * group_pdf, 1e-10), region, has_positional ? RT_LIGHT_VIS_DIRECTIONAL : 0xFFFFFFFFu)) {
+			if (reuse && has_positional) {
+				lights_reuse_carry(hit_pos, N);
+			}
+			return vec3(0.0);
+		}
+#endif
 		if (visible >= 0.0 && has_positional) {
 			lights_vis_record(region, RT_LIGHT_VIS_DIRECTIONAL, visible > 0.5 && any(notEqual(contribution, vec3(0.0))));
 		}
@@ -1412,6 +1508,11 @@ vec3 lights_evaluate_direct_lighting(
 	}
 	vec3 contribution = lights_evaluate_positional(lights_get(idx), hit_pos, N, V, material,
 			rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
+#ifdef RT_SHADOW_DEFER_NEE
+	if (rt_shadow_deferred(visible, 1.0 / max(select_pdf * group_pdf, 1e-10), region, idx)) {
+		return vec3(0.0);
+	}
+#endif
 	if (visible >= 0.0) {
 		lights_vis_record(region, idx, visible > 0.5 && any(notEqual(contribution, vec3(0.0))));
 	}
@@ -1440,7 +1541,10 @@ vec3 lights_evaluate_direct_lighting_per_group(
 	if (lights_select(hit_pos, 0u, directional_count, instance_layers, rng_state, idx, select_pdf)) {
 		vec3 contribution = lights_evaluate_directional(lights_get(idx), hit_pos, N, V, material,
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
-		result += contribution / max(select_pdf, 1e-10);
+#ifdef RT_SHADOW_DEFER_NEE
+		if (!rt_shadow_deferred(visible, 1.0 / max(select_pdf, 1e-10), 0u, 0xFFFFFFFFu))
+#endif
+			result += contribution / max(select_pdf, 1e-10);
 	}
 	bool reuse = light_reuse_here && !is_indirect_bounce && light_reuse_enabled();
 	float reuse_W = 0.0;
@@ -1450,6 +1554,11 @@ vec3 lights_evaluate_direct_lighting_per_group(
 		}
 		vec3 contribution = lights_evaluate_positional(lights_get(idx), hit_pos, N, V, material,
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
+#ifdef RT_SHADOW_DEFER_NEE
+		if (rt_shadow_deferred(visible, 1.0 / max(select_pdf, 1e-10), region, idx)) {
+			return result;
+		}
+#endif
 		if (visible >= 0.0) {
 			lights_vis_record(region, idx, visible > 0.5 && any(notEqual(contribution, vec3(0.0))));
 		}
@@ -1457,6 +1566,34 @@ vec3 lights_evaluate_direct_lighting_per_group(
 	}
 	return result;
 }
+
+#ifdef RT_SHADOW_DEFER_NEE
+// Traces the queued shadow rays (rt_shadow_push()) and returns the light they let through. The only place the
+// closest hit's light samples trace shadow rays: call it once per shaded point, after every sample.
+vec3 rt_shadow_resolve(inout uint rng_state) {
+	vec3 sum = vec3(0.0);
+	uint n = min(rt_shadow_req_count, RT_SHADOW_REQ_MAX);
+	rt_shadow_req_count = 0u;
+	for (uint k = 0u; k < n; k++) {
+		RTShadowRequest r = rt_shadow_req[k];
+		vec3 t = lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state);
+		if (r.opacity >= 0.0) {
+			// As lights_shadow_transmittance(): gas between the point and the light, then the light's opacity.
+			if (max(t.r, max(t.g, t.b)) > 0.0) {
+				t *= rt_volume_transmittance(r.origin, r.direction, r.max_dist, rng_state);
+			}
+			t = mix(vec3(1.0), t, r.opacity);
+		}
+		vec3 tv = t * r.vscale;
+		vec3 c = max(tv.r, max(tv.g, tv.b)) > 0.0 ? r.weight * t : vec3(0.0);
+		if (r.vis_slot != 0xFFFFFFFFu) {
+			lights_vis_record(r.region, r.vis_slot, max(tv.r, max(tv.g, tv.b)) > 0.5 && any(notEqual(c, vec3(0.0))));
+		}
+		sum += c;
+	}
+	return sum;
+}
+#endif
 
 #include "raytracing_radiance_cache_inc.glsl"
 #include "raytracing_indirect_reuse_inc.glsl"

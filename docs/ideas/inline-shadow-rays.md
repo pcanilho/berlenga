@@ -268,6 +268,40 @@ helpers and material evaluation and uses the same inline loop and callables; the
 stubbed, since the loop passes its candidate's own. Bench `--haze`. Lavapipe casters `--custom --haze`, raygen inline
 on vs off: 60.1 dB, 0 px over 30, equal means; GPU time 2470 -> 2344 ms there (CPU device, indicative only).
 
+## Register pressure measured without a GPU: one shadow-ray site (8 Dec)
+
+Values live across a `traceRayEXT` or `executeCallableEXT` call are spilled to the ray tracing stack and reloaded
+after it; NVIDIA's Indiana Jones write-up (2025, "Path tracing optimization in Indiana Jones: SER and live state
+reductions") halved `TraceMain`'s spilled bytes and gained 0.55 ms that way. To see what the shadow work does to that
+before a 4090 slot: Mesa's RADV builds a device for a named AMD family with no hardware (`RADV_FORCE_FAMILY=navi31`)
+and prints each stage's registers, spills and scratch (`RADV_DEBUG=shaderstats`); `tools/rt_shader_stats` compiles
+the engine's own SPIR-V (dumped on lavapipe with `MESA_SPIRV_DUMP_PATH`) into one pipeline and adds each group's
+stack size (`vkGetRayTracingShaderGroupStackSizeKHR`). RDNA3 figures; NVIDIA allocates differently, but code size and
+values live across calls move the same way. Forest bench, `--scene=forest --custom`, base closest hit:
+
+| build / settings | closest hit instructions | spilled VGPRs | stack (B) | raygen instructions |
+| --- | --- | --- | --- | --- |
+| traced shadows | 200 k | 11.8 k | 912 | 276 k |
+| inline, no callables | 239 k | 16.4 k | 944 | 552 k (raygen inline) |
+| inline + callables | 379 k | 29.1 k | 1168 | 959 k (raygen inline) |
+| inline + callables, raygen inline off | 378 k | 29.0 k | 1168 | 276 k |
+| traced, one site | 141 k | 9.6 k | 992 | |
+| inline, no callables, one site | 159 k | 11.9 k | 1024 | |
+| inline + callables, one site | 195 k | 13.6 k | 1248 | |
+
+The cause: the shadow query (the ray query loop with the candidates' alpha tests, the callable and the pipeline
+fallback) is one function in SPIR-V, but the driver inlines it into every caller: in the closest hit the four light
+paths (single-group and per-group NEE, directional and positional) and the emissive sample, in the raygen six media
+and light-cache sites. Each callable site is also a split point with its own spills.
+
+Fix (`rendering/pathtracing/shadow_single_site`, restart, on): in the closest hit the light samples queue their
+ray (origin, direction, length, mask, light opacity, the contribution if lit with 1 / pdf, the visibility scale and the
+visibility-memory cell) and `shade_local_surface()` traces the queue (at most 3) in one loop, `rt_shadow_resolve()`.
+Same rays and arithmetic; only the order of random numbers changes. The queue costs 80 B of stack. Lavapipe, on vs
+off: casters `--custom` 63.7 dB, forest `--custom` 53.3 dB (same-mode 55-56), forest `--lamps=32` 39.4 dB (same-mode
+40.4), means equal to 0.01. The raygen is not funnelled; `raygen_inline_shadows` is now OFF by default (3.5x the
+raygen's code) until the 4090 shows it pays.
+
 ## Next steps (not built)
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
