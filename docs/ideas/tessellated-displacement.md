@@ -197,3 +197,16 @@ its first triangle. So, with `rendering/pathtracing/displacement_clusters` (off 
    indexed indirect draw per range, per LOD level and shadow surface), so no copy is drawn twice. Lavapipe, 144
    copies: the coarse field matches the dense one to 251 pixels (mean 0.10 of 255; 0.38 with dicing off at this
    density). A mesh-shader path stays the later option if the indexed draw's vertex cost shows on the 4090.
+
+## Emit pass registers (8 Dec)
+
+MODE_EMIT held the base triangle's three points and the sub-triangle's three corners as `Point p[3]` / `sp[3]` (34
+floats each) indexed at run time, so RDNA3 kept them in scratch: 256 VGPRs, 79 KB scratch, 8526 instructions (RADV
+null device, RADV_FORCE_FAMILY=navi31, VK_KHR_pipeline_executable_properties). Only arrays indexed by constants become
+registers (Mesa nir_opt_split_array_vars / nir_lower_vars_to_ssa; Collabora, "Optimizing memory access in NIR", 2026),
+and spills cost occupancy (AMD GPUOpen, "Occupancy explained", GPC 2024). Every generated point is now a recipe (three
+base indices, weights, exact or blended) and each attribute is built with selects just before it is stored, with the
+same operations in the same order: 228 VGPRs, 0 scratch, 0 spills, 8182 instructions. Picking whole Points with selects
+alone still spilled 143 VGPRs; re-reading the base points per vertex was worse (16k instructions). Parity:
+BERLENGA_DICE_HASH=1 prints an order-independent hash of each dice mesh (split records reserve slots with atomics, so
+raw buffers differ run to run); dice bench plane, --compressed and --mm hashes equal before and after.

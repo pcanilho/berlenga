@@ -241,23 +241,31 @@ Point read_point(uint p_index) {
 	return p;
 }
 
-// Blends two or three points; normals and tangents are renormalised, the binormal sign follows the larger weight.
-Point blend(in Point a, in Point b, in Point c, vec3 w) {
-	Point p;
-	p.position = a.position * w.x + b.position * w.y + c.position * w.z;
-	vec3 n = a.normal * w.x + b.normal * w.y + c.normal * w.z;
-	vec3 t = a.tangent * w.x + b.tangent * w.y + c.tangent * w.z;
-	p.normal = dot(n, n) > 0.0 ? normalize(n) : a.normal;
-	p.tangent = dot(t, t) > 0.0 ? normalize(t) : a.tangent;
-	float s = a.binormal_sign * w.x + b.binormal_sign * w.y + c.binormal_sign * w.z;
-	p.binormal_sign = s < 0.0 ? -1.0 : 1.0;
-	p.uv = a.uv * w.x + b.uv * w.y + c.uv * w.z;
-	p.uv2 = a.uv2 * w.x + b.uv2 * w.y + c.uv2 * w.z;
-	p.color = a.color * w.x + b.color * w.y + c.color * w.z;
-	for (uint k = 0u; k < 4u; k++) {
-		p.custom[k] = a.custom[k] * w.x + b.custom[k] * w.y + c.custom[k] * w.z;
-	}
-	return p;
+// Blends of two or three points, one attribute at a time; normals and tangents are renormalised, the binormal sign
+// follows the larger weight.
+float blend_float(float a, float b, float c, vec3 w) {
+	return a * w.x + b * w.y + c * w.z;
+}
+
+vec2 blend_vec2(vec2 a, vec2 b, vec2 c, vec3 w) {
+	return a * w.x + b * w.y + c * w.z;
+}
+
+vec3 blend_vec3(vec3 a, vec3 b, vec3 c, vec3 w) {
+	return a * w.x + b * w.y + c * w.z;
+}
+
+vec4 blend_vec4(vec4 a, vec4 b, vec4 c, vec3 w) {
+	return a * w.x + b * w.y + c * w.z;
+}
+
+vec3 blend_direction(vec3 a, vec3 b, vec3 c, vec3 w) {
+	vec3 d = blend_vec3(a, b, c, w);
+	return dot(d, d) > 0.0 ? normalize(d) : a;
+}
+
+float blend_sign(float a, float b, float c, vec3 w) {
+	return blend_float(a, b, c, w) < 0.0 ? -1.0 : 1.0;
 }
 
 uint pack_unorm16x2(vec2 p_value) {
@@ -612,27 +620,134 @@ records;
 #endif
 
 #ifdef MODE_EMIT
+// Every generated point is a recipe over the base triangle's three points: one of them as it is (exact), or a blend of
+// up to three of them picked by index. Recipes are a few scalars; points are built from them one attribute at a time
+// with selects. Holding Points in arrays indexed at run time (p[lo], sp[a]) kept them in scratch memory on RDNA3
+// (256 VGPRs, 79 KB scratch): only arrays indexed by constants are split into registers (Mesa
+// nir_opt_split_array_vars, nir_lower_vars_to_ssa; Collabora "Optimizing memory access in NIR", 2026), and register
+// pressure decides occupancy (AMD GPUOpen "Occupancy explained", GPC 2024). Every attribute is computed with the same
+// operations, in the same order, as the former whole-Point blend, so generated points are unchanged bit for bit.
+struct Recipe {
+	uvec3 idx;
+	vec3 w;
+	bool exact;
+};
+
+Recipe recipe_point(uint p_index) {
+	Recipe r;
+	r.idx = uvec3(p_index);
+	r.w = vec3(1.0, 0.0, 0.0);
+	r.exact = true;
+	return r;
+}
+
+Recipe recipe_blend(uvec3 p_idx, vec3 p_w) {
+	Recipe r;
+	r.idx = p_idx;
+	r.w = p_w;
+	r.exact = false;
+	return r;
+}
+
+Recipe pick_recipe(in Recipe r0, in Recipe r1, in Recipe r2, uint i) {
+	return i == 0u ? r0 : (i == 1u ? r1 : r2);
+}
+
 // A base edge's point J as the neighbour computes it.
-Point base_edge_point(in Base b, in Point p[3], uint e, uint J) {
+Recipe base_edge_recipe(in Base b, uint e, uint J) {
 	if (J == 0u) {
-		return p[e];
+		return recipe_point(e);
 	}
 	if (J == b.F[e]) {
-		return p[(e + 1u) % 3u];
+		return recipe_point((e + 1u) % 3u);
 	}
 	uint lo;
 	uint hi;
 	float s = edge_fraction(b, e, J, lo, hi);
-	return blend(p[lo], p[hi], p[lo], vec3(1.0 - s, s, 0.0));
+	return recipe_blend(uvec3(lo, hi, lo), vec3(1.0 - s, s, 0.0));
 }
 
-Point corner_point(in Base b, in Point p[3], uvec2 g, vec3 w) {
+Recipe corner_recipe(in Base b, uvec2 g, vec3 w) {
 	uint J;
 	uint e = grid_edge(b, g, J);
 	if (e < 3u) {
-		return base_edge_point(b, p, e, J);
+		return base_edge_recipe(b, e, J);
 	}
-	return blend(p[0], p[1], p[2], w);
+	return recipe_blend(uvec3(0u, 1u, 2u), w);
+}
+
+float pick_float(float a, float b, float c, uint i) {
+	return i == 0u ? a : (i == 1u ? b : c);
+}
+
+vec2 pick_vec2(vec2 a, vec2 b, vec2 c, uint i) {
+	return i == 0u ? a : (i == 1u ? b : c);
+}
+
+vec3 pick_vec3(vec3 a, vec3 b, vec3 c, uint i) {
+	return i == 0u ? a : (i == 1u ? b : c);
+}
+
+vec4 pick_vec4(vec4 a, vec4 b, vec4 c, uint i) {
+	return i == 0u ? a : (i == 1u ? b : c);
+}
+
+// One attribute of a recipe's point, from the three base values of that attribute.
+#define RECIPE_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c, m_r) \
+	((m_r).exact ? pick_##m_type(m_a, m_b, m_c, (m_r).idx.x) : m_blend(pick_##m_type(m_a, m_b, m_c, (m_r).idx.x), pick_##m_type(m_a, m_b, m_c, (m_r).idx.y), pick_##m_type(m_a, m_b, m_c, (m_r).idx.z), (m_r).w))
+
+// A point between two recipes' points (from lo, fraction f), as blend(lo, hi, lo, (1 - f, f, 0)) of the two points.
+#define EDGE_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c, m_lo, m_hi, m_w) \
+	m_blend(RECIPE_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c, m_lo), RECIPE_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c, m_hi), RECIPE_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c, m_lo), m_w)
+
+// The generated point's attribute: lo's point, or the point at fraction f from lo's point to hi's when on_edge.
+#define POINT_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c) \
+	(p_on_edge ? EDGE_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c, p_lo, p_hi, edge_w) : RECIPE_ATTRIBUTE(m_type, m_blend, m_a, m_b, m_c, p_lo))
+
+// Writes a generated point as write_point() would, each attribute built from the base points just before it is
+// stored, so no whole generated Point is ever held.
+void emit_point(uint p_index, in Point p0, in Point p1, in Point p2, in Recipe p_lo, bool p_on_edge, in Recipe p_hi, float p_f) {
+	vec3 edge_w = vec3(1.0 - p_f, p_f, 0.0);
+	vec3 position = POINT_ATTRIBUTE(vec3, blend_vec3, p0.position, p1.position, p2.position);
+	uint w = p_index * 3u;
+	dst_vertices.v[w] = floatBitsToUint(position.x);
+	dst_vertices.v[w + 1u] = floatBitsToUint(position.y);
+	dst_vertices.v[w + 2u] = floatBitsToUint(position.z);
+	if (rows.dst.normal_byte_offset != OFFSET_NONE) {
+		uint nw = (rows.dst.normal_byte_offset >> 2u) + p_index * (rows.dst.normal_stride >> 2u);
+		dst_vertices.v[nw] = encode_normal(POINT_ATTRIBUTE(vec3, blend_direction, p0.normal, p1.normal, p2.normal));
+		if (rows.dst.normal_stride >= 8u) {
+			vec3 tangent = POINT_ATTRIBUTE(vec3, blend_direction, p0.tangent, p1.tangent, p2.tangent);
+			float binormal_sign = POINT_ATTRIBUTE(float, blend_sign, p0.binormal_sign, p1.binormal_sign, p2.binormal_sign);
+			dst_vertices.v[nw + 1u] = encode_tangent(tangent, binormal_sign);
+		}
+	}
+	if (rows.dst.attribute_address == 0ul) {
+		return;
+	}
+	uint base = p_index * (rows.dst.attribute_stride >> 2u);
+	if (rows.dst.color_byte_offset != OFFSET_NONE) {
+		dst_attributes.v[base + (rows.dst.color_byte_offset >> 2u)] = packUnorm4x8(POINT_ATTRIBUTE(vec4, blend_vec4, p0.color, p1.color, p2.color));
+	}
+	if (rows.dst.uv_byte_offset != OFFSET_NONE) {
+		vec2 uv = POINT_ATTRIBUTE(vec2, blend_vec2, p0.uv, p1.uv, p2.uv);
+		uint uw = base + (rows.dst.uv_byte_offset >> 2u);
+		dst_attributes.v[uw] = floatBitsToUint(uv.x);
+		dst_attributes.v[uw + 1u] = floatBitsToUint(uv.y);
+	}
+	if (rows.dst.uv2_byte_offset != OFFSET_NONE) {
+		vec2 uv2 = POINT_ATTRIBUTE(vec2, blend_vec2, p0.uv2, p1.uv2, p2.uv2);
+		uint uw = base + (rows.dst.uv2_byte_offset >> 2u);
+		dst_attributes.v[uw] = floatBitsToUint(uv2.x);
+		dst_attributes.v[uw + 1u] = floatBitsToUint(uv2.y);
+	}
+	for (uint k = 0u; k < 4u; k++) {
+		uint fmt;
+		uint offset = custom_offset(rows.dst, k, fmt);
+		if (offset != OFFSET_NONE) {
+			write_custom(base + (offset >> 2u), fmt, POINT_ATTRIBUTE(vec4, blend_vec4, p0.custom[k], p1.custom[k], p2.custom[k]));
+		}
+	}
 }
 #endif
 
@@ -803,11 +918,12 @@ void main() {
 	Base b = load_base(record.x, rate);
 	uint k = record.y & 0xFFFFu;
 	Sub s = load_sub(b, k, rate);
-	Point p[3] = Point[3](read_point(b.idx.x), read_point(b.idx.y), read_point(b.idx.z));
-	Point sp[3];
-	for (uint c = 0u; c < 3u; c++) {
-		sp[c] = corner_point(b, p, s.g[c], s.bary[c]);
-	}
+	Point p0 = read_point(b.idx.x);
+	Point p1 = read_point(b.idx.y);
+	Point p2 = read_point(b.idx.z);
+	Recipe sr0 = corner_recipe(b, s.g[0], s.bary[0]);
+	Recipe sr1 = corner_recipe(b, s.g[1], s.bary[1]);
+	Recipe sr2 = corner_recipe(b, s.g[2], s.bary[2]);
 
 	uvec3 corners;
 	uvec3 sorted;
@@ -837,16 +953,19 @@ void main() {
 			edge = 2u;
 			along = COORD_ONE - v;
 		}
-		Point point;
+		Recipe recipe;
+		bool inner = false;
+		Recipe inner_hi;
+		float inner_f = 0.0;
 		if (edge < 3u) {
 			uint segments = sorted[edge];
 			uint j = uint(round(float(along) * float(segments) / float(COORD_ONE)));
 			uint a = corners[edge]; // Sub-triangle corners.
 			uint c = corners[(edge + 1u) % 3u];
 			if (j == 0u) {
-				point = sp[a];
+				recipe = pick_recipe(sr0, sr1, sr2, a);
 			} else if (j == segments) {
-				point = sp[c];
+				recipe = pick_recipe(sr0, sr1, sr2, c);
 			} else {
 				// The sub-edge from sub corner a to c: sub-edge a when c follows a, else sub-edge c reversed.
 				bool forward = c == (a + 1u) % 3u;
@@ -857,14 +976,17 @@ void main() {
 					uint ja = forward ? s.J0[se] : s.J1[se];
 					uint jc = forward ? s.J1[se] : s.J0[se];
 					uint J = jc >= ja ? ja + j : ja - j;
-					point = base_edge_point(b, p, e, J);
+					recipe = base_edge_recipe(b, e, J);
 				} else {
 					// An inner sub-edge: from its lexicographically smaller corner, as the other sub-triangle does.
 					bool a_first = less_position(s.world[a], s.world[c]);
 					uint lo = a_first ? a : c;
 					uint hi = a_first ? c : a;
 					float f = float(a_first ? j : segments - j) / float(segments);
-					point = blend(sp[lo], sp[hi], sp[lo], vec3(1.0 - f, f, 0.0));
+					recipe = pick_recipe(sr0, sr1, sr2, lo);
+					inner_hi = pick_recipe(sr0, sr1, sr2, hi);
+					inner_f = f;
+					inner = true;
 				}
 			}
 		} else {
@@ -874,9 +996,9 @@ void main() {
 			w[corners.y] = wp.y;
 			w[corners.z] = wp.z;
 			vec3 base_w = s.bary[0] * w.x + s.bary[1] * w.y + s.bary[2] * w.z;
-			point = blend(p[0], p[1], p[2], base_w);
+			recipe = recipe_blend(uvec3(0u, 1u, 2u), base_w);
 		}
-		write_point(vertex_base + i, point);
+		emit_point(vertex_base + i, p0, p1, p2, recipe, inner, inner_hi, inner_f);
 	}
 	for (uint i = 0u; i < triangle_count; i++) {
 		uint packed = table.words[job.table_triangle_base + first_triangle + i];
