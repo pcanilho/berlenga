@@ -4069,6 +4069,37 @@ Result: the sky-only water from above went from (4, 5, 6) to (6, 24, 27), and th
 the lit water. Against the level land surface's sky share, the path tracer now reads about 0.6 of the
 expected sky-lit water and raster about 1.6.
 
+### Its cost, and the light probe path (8 Dec)
+
+On the sea bench (CPU driver, 320x180, 16 spp) the custom sea made the trace about 6x the standard material's
+(2.7 s to 17-20 s a frame); caustics off changed nothing, refraction off brought it back to 2.7 s. Each scattering
+event in the water traced the probe up to the surface and the air leg to the sky, and both ran the whole water
+closest hit (waves, foam lace, rings, reflections) only for a distance, a geometric normal and the medium flags.
+
+`rendering/pathtracing/medium_probe_light_path` (restart, on): probes that only ask where the water's surface is
+(`MEDIUM_PROBE_FLAG` with the photon flag: this sky light, the lamps' `rt_volume_bent()`, `rt_medium_gap_start()`)
+run the material's `IN_ANY_HIT` branch in its closest hit, the light path the water shader already keeps for its
+any-hit (coverage, TRANSMISSION from the mesh's foam, IOR, ABSORPTION, SCATTERING); the air leg is a visibility ray
+(terminate on first hit, skip closest hit: only a miss counts, and only the miss shader runs). Sources: NVIDIA, "Best
+Practices for Using NVIDIA RTX Ray Tracing (Updated)" (2022, rev. 2023: end visibility rays on the first hit, keep
+any-hit minimal, simplify shading where rays are incoherent); NVIDIA Q&A on Capcom's RE Engine path tracing (July 2026:
+light visibility tests instead of material lookups). No shipped game's in-water sky light was found documented (2024-26);
+analytic single scattering under a flat surface (Premoze and Ashikhmin 2001; Monzon et al., EG 2024, downwelling
+attenuation) was not taken: it loses the shade of rocks and shores over the water that this sampling exists for.
+The air leg is exact; the probe differs only where the per-pixel foam lace is fully opaque (the mesh foam stands in).
+The scattering a probe writes to the pixel's medium image (no bubbles) is rewritten by the next entering hit, or the
+camera's own medium probe, before anything reads it.
+
+That gave about 5% (16.9 to 16.1 s, image 63.9 dB): the probes were not the cost. Scattering off brought the frame to
+5.6 s, so the scattering events were, and each one first traced its segment to the surface beyond, ran that surface's
+whole closest hit (material and light samples), then drew the collision and dropped the shading.
+`rendering/pathtracing/medium_free_flight_first` (restart, on): past the camera ray, a segment in a scattering medium
+draws its collision before the trace (the same channel pick and exponential draw) and traces only that far; a hit is
+the no-collision case, a miss short of t_far is the collision. This is the order PBRT's volumetric path tracer and
+production renderers use (Fong et al., "Production Volume Rendering", SIGGRAPH 2017 course): the medium interaction is
+decided before the surface is shaded. Same estimator, so the image matches in expectation: 12.6 s against 17.2 s (both
+off), mean colour within 0.2%, the difference pure noise (PSNR rises 12 dB per 4x4 average: 24.4, 36.3, 42.6, 48.3 dB).
+
 ## Water in the editor
 
 The editor runs no solver (PhysXWaterSurface3D builds no wave textures there), so a lake or sea shows as still
