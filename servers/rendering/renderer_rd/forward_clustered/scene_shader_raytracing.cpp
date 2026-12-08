@@ -1715,6 +1715,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
 	}
+	// rendering/pathtracing/shadow_resolve_at_end: with the single site, the shadow rays go at the end of the hit.
+	static const bool shadow_resolve_at_end = bool(GLOBAL_GET("rendering/pathtracing/shadow_resolve_at_end"));
+	if (shadow_resolve_at_end) {
+		inject_define(sources, "#define RT_SHADOW_RESOLVE_LATE\n");
+	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
 	if (raygen_inline_shadows) {

@@ -2248,6 +2248,10 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // rendering/pathtracing/shadow_single_site: the closest hit's light samples queue their shadow rays and
 // shade_local_surface() traces them from one place (raytracing_lights_inc.glsl, rt_shadow_resolve()).
 #define RT_SHADOW_DEFER_NEE
+#ifdef RT_SHADOW_RESOLVE_LATE
+// rendering/pathtracing/shadow_resolve_at_end: that place is the end of the hit, not shade_local_surface().
+#define RT_SHADOW_RESOLVE_AT_END
+#endif
 #endif
 #include "raytracing_lights_inc.glsl"
 // clang-format on
