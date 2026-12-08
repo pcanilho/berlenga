@@ -309,17 +309,32 @@
 			[b]Note:[/b] The only supported format is PNG. Using another image format will result in an error.
 			[b]Note:[/b] The image will also show when opening the project in the editor. If you want to display the default splash image in the editor, add an empty override for [code]editor_hint[/code] feature.
 		</member>
+		<member name="application/boot_splash/intro" type="bool" setter="" getter="" default="true">
+			Berlenga: if [code]true[/code], the default splash's silver mark is drawn live for about two seconds, with a light sweeping across it, before it settles into the still image. A key press or click skips it. Only used with the default splash and [member application/boot_splash/show_progress].
+		</member>
 		<member name="application/boot_splash/minimum_display_time" type="int" setter="" getter="" default="0">
 			Minimum boot splash display time (in milliseconds). It is not recommended to set too high values for this setting.
 		</member>
+		<member name="application/boot_splash/ready_frames" type="int" setter="" getter="" default="30">
+			Berlenga: frames in a row with rendering ready (no pipeline or path tracing shader compiles, no pending path tracing surfaces) before the boot splash is released. Only used when [member application/boot_splash/wait_until_ready] is [code]true[/code].
+		</member>
+		<member name="application/boot_splash/ready_timeout" type="float" setter="" getter="" default="120.0">
+			Berlenga: longest time, in seconds, the boot splash waits for rendering to be ready after the main scene is added. Only used when [member application/boot_splash/wait_until_ready] is [code]true[/code].
+		</member>
 		<member name="application/boot_splash/show_image" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], displays the image specified in [member application/boot_splash/image] when the engine starts. If [code]false[/code], only displays the plain color specified in [member application/boot_splash/bg_color].
+		</member>
+		<member name="application/boot_splash/show_progress" type="bool" setter="" getter="" default="true">
+			Berlenga: if [code]true[/code], the boot splash keeps drawing until the game takes over, with a progress line and a phase label under it. The main scene is loaded on a thread, then the splash waits for [method SceneTree.release_boot_splash], for the game's own progress ([method SceneTree.set_boot_splash_progress]) to reach 1, or for rendering to be ready ([member application/boot_splash/wait_until_ready]). If [code]false[/code], the splash is drawn once and the main scene loads on the main thread, as in Godot. Not used in headless runs or when writing a movie.
 		</member>
 		<member name="application/boot_splash/stretch_mode" type="int" setter="" getter="" default="1" keywords="disabled, keep, keep_width, keep_height, cover, ignore">
 			Specifies how the splash image will be stretched. For the original size without stretching, set to disabled. See [enum RenderingServer.SplashStretchMode] constants for more information.
 		</member>
 		<member name="application/boot_splash/use_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], applies linear filtering when scaling the image (recommended for high-resolution artwork). If [code]false[/code], uses nearest-neighbor interpolation (recommended for pixel art).
+		</member>
+		<member name="application/boot_splash/wait_until_ready" type="bool" setter="" getter="" default="true">
+			Berlenga: if [code]true[/code], the boot splash stays up after the main scene is added until pipelines and path tracing are ready to draw it, so the first frames shown are complete. See [member application/boot_splash/ready_frames] and [member application/boot_splash/ready_timeout].
 		</member>
 		<member name="application/config/auto_accept_quit" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the application automatically accepts quitting requests.
