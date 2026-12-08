@@ -1644,7 +1644,19 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 			used_bytes += b;
 		}
 	}
+	// Tetrahedral cages: what rested plants trace instead of captures (rested by tet_cages or by this budget when it is
+	// exceeded), so the memory a cap moves out of captures shows up here.
+	uint32_t cages = 0;
+	uint64_t cage_blas_bytes = 0;
+	for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+		cages++;
+		for (const RID &blas : kv.value->tet_blas) {
+			cage_blas_bytes += blas.is_valid() ? rd->acceleration_structure_get_memory_size(blas) : 0;
+		}
+		cage_blas_bytes += kv.value->rigid_blas.is_valid() ? rd->acceleration_structure_get_memory_size(kv.value->rigid_blas) : 0;
+	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
+	print_line(vformat("RT_MEM_STATS frame=%d cages=%d cage_blas_mb=%.1f", p_frame, cages, cage_blas_bytes * mb));
 	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
 			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, merged_blas_bytes * mb, singles, singles_used, singles_bytes * mb, singles_blas_bytes * mb, mem_stats_pending_surfaces, capture_budget.over ? "yes" : "no", capture_budget.budget * mb, capture_budget.estimate * mb, capture_budget.reserved * mb, capture_budget.reserved_near * mb, capture_budget.reserved_never * mb, capture_budget.ratio, capture_budget.measured * mb,
 			capture_budget.distance_squared < Math::INF ? Math::sqrt(capture_budget.distance_squared) : -1.0f));
