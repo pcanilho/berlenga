@@ -8,6 +8,7 @@
 - A switch for the Enhanced rules' duplication cap (rendering/pathtracing/indirect_reuse_duplication_cap, on) (#439).
 
 ### Changed
+- The path tracer's ray generation shader keeps less state across its rays (radiance cache records keep the cell key, the reuse keeps its candidate in memory), about a third less scratch with the reuse on (#439).
 - The path tracing radiance cache also serves surfaces under environment fog (#439).
 - Indirect light reuse (rendering/pathtracing/indirect_reuse) also runs under environment fog (#439).
 

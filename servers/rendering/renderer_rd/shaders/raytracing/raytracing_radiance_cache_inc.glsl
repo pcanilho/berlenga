@@ -154,13 +154,12 @@ vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
 	return vec4(0.0);
 }
 
-// Adds one sample of the radiance leaving p.
-void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
+// Adds one sample of the radiance leaving the cell with key p_key (rt_rc_key()).
+void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 	if (any(isnan(p_radiance)) || any(isinf(p_radiance))) {
 		return;
 	}
 	uint frame = rt_rc_frame();
-	uint key = rt_rc_key(p, N);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
