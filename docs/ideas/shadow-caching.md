@@ -198,3 +198,23 @@ What the newest sources do about non-cacheable casters:
 - Cheaper sway in the shadow pass. Fortnite made World Position Offset "as cheap as possible", mostly precomputed.
   The plants' instance state (PR 441 step 1) already computes wind once per plant per frame; what remains is the
   vertex shader's own cost, which belongs to the plants owner.
+
+### Single-pass cascades: design draft (8 Dec)
+- Scope: only the per-frame part, the casters drawn over the cascades each frame (moving, swaying, and
+  everything when a cascade is not cached). Still-layer page redraws stay one pass per cascade, since they are
+  few.
+- Order: copy every cascade's cached layer into the atlas first, then run one render pass over the whole atlas.
+- Routing without multi-viewport: the RD builds pipelines with one viewport, and
+  shaderOutputViewportIndex/Layer is not enabled. So each instance carries its cascade index. The vertex shader
+  takes that cascade's view-projection from the scene UBO (four matrices), then applies the clip-space scale and
+  offset of its atlas rectangle (the same `to_rect` as the cached pages). Four gl_ClipDistance planes clip it to
+  the rectangle. Clip distances are core Vulkan (shaderClipDistance), lavapipe included. This is the atlas form
+  of EEVEE Next's first approach (one view per tile, clipped).
+- Culling: each cascade's GPU cull (PR 441's per-view MultiMesh cull, on the plants' merged 32 m raster blocks)
+  appends to one indirect record per batch, with the cascade index per record. One indirect draw then covers
+  all four cascades. CPU-listed meshes get one element per (surface, cascade) sorted together, so the draw
+  count follows the materials, not the cascades.
+- Per-cascade state that differs: depth bias and normal bias (pushed per instance from the cascade), pancaking
+  (per cascade z), and LOD (each cascade's own texel LOD, chosen in the cull).
+- Proof: byte-identical atlas against four passes with the cache off and on (rt_memory-style identity on the
+  shadow_cache bench), then the meadow PC job (draws and ms per cascade).
