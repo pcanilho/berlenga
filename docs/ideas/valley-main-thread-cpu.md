@@ -57,5 +57,29 @@ Round 4 (8 Dec, early morning):
    them (a conservative bound test before the exact one, as in bounding-volume culling). Same nodes, same lip.
 Result 18.9 -> 12.5 ms.
 
-Next on the main thread: the spray's transport sweep, WeatherMap3D::_update_cells, the mists' wall fade,
-GrassField3D::_trample_step.
+Round 5 (8 Dec, morning). Profiled at 12.8 ms median (p90 25 ms):
+11. Water raster reflections: every water node walked the whole scene tree for its sun (once a second) and its lamps
+   (twice a second); dozens of water nodes made those walks about a tenth of the frame. One walk of the tree, shared
+   by all water nodes, lists the directional, omni and spot lights at most every 15 process frames (a cache of the
+   query, as Unreal's light scene lists are kept per scene, not per primitive). Same lights chosen.
+12. PhysXWaterSurface3D breakers: height and stage change only with a bake, so the nodes that can break (round 4's
+   bound) are listed once per bake; a lake with none costs nothing, and the rest walk only their list and the cells
+   that touch an active node, in the same order. Same lip, same spray.
+13. Grass current bend (WaterCurrentBend, trample step): the water surface heights of its coarse grid come in one
+   WorldWater::heights_at batch (height_at's answer, the thread-safe producers on workers), the flow only where there
+   is water, and texels of coarse cells dry at all four corners are skipped (their bend is zero).
+14. Mist upload: the wall fade is a product of one factor per axis, taken per row and column, not per cell.
+Result 12.8 -> 8.8 ms median, p90 25 -> 11 ms.
+
+Round 6 (8 Dec, late morning):
+15. Sea strandline (PhysXWaterSurface3D::get_high_water_at): the beach slope for the run-up (Stockdon et al. 2006 take
+   the foreshore slope) now comes from the terrain ground already baked under the square every 2 m
+   (_bake_shore_ground()) where it covers the four points, instead of four reads of the deformed ground per call.
+   Every grass field's flood map asks it at each cell, so a map in the making was a spike every 30 s. The slope is the
+   terrain's, without the prints and ripples on it; elsewhere the deformed ground still answers.
+16. Drainage winds: each cell's slope (direction, sine, the smoothstep of it) is kept until the cells' heights change,
+   not taken again every frame.
+Result 8.8 -> 8.3 ms median (the strandline spike falls outside the median; p90 11.2 -> 11.1).
+
+Next on the main thread: the spray transport sweep (a steady-state solve redone every frame), the spray sources'
+depth reads, the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo.

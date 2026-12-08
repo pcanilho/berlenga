@@ -30,22 +30,21 @@
 
 #include "physx_water_surface_3d.h"
 
-#include "core/object/callable_mp.h"
-#include "core/os/thread.h"
-
 #include "flow_poisson.h"
 #include "physx_water_wake_3d.h"
 #include "water_foam_shared.h"
-#include "water_sediment.h"
 #include "water_raster_reflections.h"
+#include "water_sediment.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/math/face3.h"
 #include "core/math/geometry_2d.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/camera_3d.h"
@@ -3807,6 +3806,7 @@ static float _shore_cg(float p_omega, float p_h) {
 // breaking bore. Where the water is deeper than a quarter wavelength the
 // shore waves fade out and the FFT ocean carries the sea alone.
 void PhysXWaterSurface3D::_bake_shore_waves() {
+	shore_bake_serial++;
 	const int n = grid_resolution;
 	if (!shore_waves || cell_depth.size() != n * n || n < 4) {
 		for (int t = 0; t < SHORE_TRAINS; t++) {
@@ -4516,6 +4516,39 @@ void PhysXWaterSurface3D::_update_breakers() {
 		}
 	};
 
+	// A node can only break where its stage can pass 0.95: below the stage the wave groups can lift it to (the group
+	// factor r of _shore_wave_set() lies between lerp(1, 0, groups) and lerp(1, sqrt(5), groups)), or with no
+	// height, it is still; such nodes are filled only when a breaking neighbour's crest needs them (level_at()).
+	// Most of the grid is open water far from breaking, so most of it is skipped; the nodes filled are the same.
+	// Height and stage change only with a bake, so the nodes that can break are listed once per bake: a train (or a
+	// whole lake) with none costs nothing a frame, and the rest walk only their list and the cells beside it.
+	const float r_max = MAX(Math::lerp(1.0f, 2.2360680f, shore_wave_groups), Math::lerp(1.0f, 0.0f, shore_wave_groups)) * 1.001f;
+	static_assert(SHORE_TRAINS == 2, "breaker_candidates holds one list per train");
+	if (breaker_candidates_serial != shore_bake_serial || breaker_candidates_groups != shore_wave_groups || breaker_candidates_n != n) {
+		breaker_candidates_serial = shore_bake_serial;
+		breaker_candidates_groups = shore_wave_groups;
+		breaker_candidates_n = n;
+		for (int t = 0; t < SHORE_TRAINS; t++) {
+			breaker_candidates[t].clear();
+			const float *hh = shore_height[t].ptr();
+			const float *st = shore_stage[t].ptr();
+			for (int i = 0; i < n * n; i++) {
+				if (!(hh[i] <= 1e-3f || (st[i] < 2.99f && st[i] * r_max < 0.95f))) {
+					breaker_candidates[t].push_back(i);
+				}
+			}
+		}
+	}
+	bool any_candidates = false;
+	for (int t = 0; t < SHORE_TRAINS; t++) {
+		any_candidates = any_candidates || (shore_omega[t] > 0.0f && !breaker_candidates[t].is_empty());
+	}
+	if (!any_candidates) {
+		_hide_breakers();
+		breaker_stat_ms = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0f;
+		return;
+	}
+
 	LocalVector<float> level;
 	LocalVector<uint8_t> active;
 	LocalVector<uint8_t> known;
@@ -4523,6 +4556,9 @@ void PhysXWaterSurface3D::_update_breakers() {
 	LocalVector<float> node_height;
 	LocalVector<float> node_stage;
 	LocalVector<float> node_xi;
+	LocalVector<int> cells;
+	LocalVector<uint8_t> cell_listed;
+	cell_listed.resize(n * n);
 	node_height.resize(n * n);
 	node_stage.resize(n * n);
 	node_xi.resize(n * n);
@@ -4551,19 +4587,14 @@ void PhysXWaterSurface3D::_update_breakers() {
 			node_xi[i] = xi[i] / Math::sqrt(MAX(r, 0.05f));
 			filled[i] = 1;
 		};
-		// A node can only break where its stage can pass 0.95: below the stage the wave groups can lift it to (the group
-		// factor r of _shore_wave_set() lies between lerp(1, 0, groups) and lerp(1, sqrt(5), groups)), or with no
-		// height, it is still; such nodes are filled only when a breaking neighbour's crest needs them (level_at()).
-		// Most of the grid is open water far from breaking, so most of it is skipped; the nodes filled are the same.
-		const float r_max = MAX(Math::lerp(1.0f, 2.2360680f, shore_wave_groups), Math::lerp(1.0f, 0.0f, shore_wave_groups)) * 1.001f;
+		if (breaker_candidates[t].is_empty()) {
+			continue;
+		}
+		memset(known.ptr(), 0, n * n);
+		memset(active.ptr(), 0, n * n);
+		memset(filled.ptr(), 0, n * n);
 		bool any = false;
-		for (int i = 0; i < n * n; i++) {
-			known[i] = 0;
-			if (hh[i] <= 1e-3f || (st[i] < 2.99f && st[i] * r_max < 0.95f)) {
-				active[i] = 0;
-				filled[i] = 0;
-				continue;
-			}
+		for (const int i : breaker_candidates[t]) {
 			node_fill(i);
 			const float s = CLAMP(node_stage[i] - 0.95f, 0.0f, 1.0f);
 			const float w = plunge_of(node_xi[i]);
@@ -4573,6 +4604,28 @@ void PhysXWaterSurface3D::_update_breakers() {
 		if (!any) {
 			continue;
 		}
+		// The cells with an active corner, in the grid's order (z, then x), as the full walk visited them.
+		cells.clear();
+		memset(cell_listed.ptr(), 0, n * n);
+		for (const int i : breaker_candidates[t]) {
+			if (!active[i]) {
+				continue;
+			}
+			const int x = i % n;
+			const int z = i / n;
+			for (int dz = -1; dz <= 0; dz++) {
+				for (int dx = -1; dx <= 0; dx++) {
+					const int cx = x + dx;
+					const int cz = z + dz;
+					if (cx < 0 || cz < 0 || cx + 1 >= n || cz + 1 >= n || cell_listed[cz * n + cx]) {
+						continue;
+					}
+					cell_listed[cz * n + cx] = 1;
+					cells.push_back(cz * n + cx);
+				}
+			}
+		}
+		cells.sort();
 		// The crest as the material places it (th - skew cos(th) at the warp's crest), only at the nodes of
 		// cells that hold a breaking crest.
 		auto level_at = [&](int i) {
@@ -4604,12 +4657,11 @@ void PhysXWaterSurface3D::_update_breakers() {
 			}
 			return level[i];
 		};
-		for (int z = 0; z + 1 < n; z++) {
-			for (int x = 0; x + 1 < n; x++) {
+		for (const int cell_index : cells) {
+			{
+				const int x = cell_index % n;
+				const int z = cell_index / n;
 				const int c[4] = { z * n + x, z * n + x + 1, (z + 1) * n + x + 1, (z + 1) * n + x };
-				if (!(active[c[0]] || active[c[1]] || active[c[2]] || active[c[3]])) {
-					continue;
-				}
 				if (hh[c[0]] <= 1e-4f || hh[c[1]] <= 1e-4f || hh[c[2]] <= 1e-4f || hh[c[3]] <= 1e-4f) {
 					continue; // the waterline: no phase across it
 				}
@@ -6301,7 +6353,19 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 		Vector2 up(0.0f, 0.0f);
 		float slope = 0.1f; // a typical sandy beach, when no ground answers
 		const WorldGround *g = WorldContracts::ground();
-		if (g != nullptr && g->has_provider()) {
+		// The beach slope from the terrain's ground baked under the square (_bake_shore_ground(), every 2 m) where it
+		// covers all four points: the run-up formula takes the foreshore's slope (Stockdon et al. 2006), a property of
+		// the terrain, not of the prints and ripples on it, and the four ground reads per call were most of a flood
+		// map's cost (every flood-map cell of every grass field asks). The deformed ground answers elsewhere.
+		const float e_bake = 2.0f;
+		float bx0, bx1, bz0, bz1;
+		if (_shore_ground_at(p_world_pos.x + e_bake, p_world_pos.z, bx1) && _shore_ground_at(p_world_pos.x - e_bake, p_world_pos.z, bx0) &&
+				_shore_ground_at(p_world_pos.x, p_world_pos.z + e_bake, bz1) && _shore_ground_at(p_world_pos.x, p_world_pos.z - e_bake, bz0) &&
+				MAX(MAX(bx0, bx1), MAX(bz0, bz1)) < 1.0e4f) {
+			up = Vector2(bx1 - bx0, bz1 - bz0) / (2.0f * e_bake);
+			slope = up.length();
+			up = slope > 1e-5f ? up / slope : Vector2();
+		} else if (g != nullptr && g->has_provider()) {
 			const float e = 2.0f;
 			const float hx = g->height_at(p_world_pos + Vector3(e, 0, 0)) - g->height_at(p_world_pos - Vector3(e, 0, 0));
 			const float hz = g->height_at(p_world_pos + Vector3(0, 0, e)) - g->height_at(p_world_pos - Vector3(0, 0, e));

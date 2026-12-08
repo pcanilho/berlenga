@@ -488,7 +488,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			sky_brightness_multiplier *= bg_energy_multiplier;
 
 			// With the screen sky after the trace, its lower resolution passes go on a queue of their own beside it.
-			const bool sky_screen_lane = pt_sky_after_trace && RD::get_singleton()->has_async_compute_for_images(RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN);
+			const bool sky_screen_lane = pt_sky_after_trace && RendererRD::SkyRD::screen_scope_available();
 			sky.set_res_buffers_async_scope(sky_screen_lane ? RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN : RD::ASYNC_COMPUTE_SCOPE_SKY);
 
 			RID sky_rid = environment_get_sky(p_render_data->environment);
@@ -550,9 +550,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Pathtraced transparency leaves no raster surface to receive decals.
 		_setup_lights_cluster_decals(p_render_data, pt_directional_light_count, pt_positional_light_count, !pt_transparency);
 
-		if (pt_sky_after_trace && !RSG::utilities->capturing_timestamps) {
+		if (pt_sky_after_trace && (!RSG::utilities->capturing_timestamps || RD::get_singleton()->is_profiling_async())) {
 			// The screen sky's passes run beside the trace: this barrier and the trace's timestamps don't wait for
-			// them, its draw after the trace does (pt-sky-after-trace.md). Per-pass profiling keeps each pass timed.
+			// them, its draw after the trace does (pt-sky-after-trace.md). Per-pass profiling keeps each pass timed
+			// (async-aware profiling times them on their own lane).
 			RD::get_singleton()->set_async_sky_detached(true);
 		}
 		if (rt_available) {
@@ -686,6 +687,18 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// holds what it held, as the trace would have read it.
 		if (pt_sky_after_trace) {
 			RID sky_fb = raytracing->rt_get_sky_framebuffer(rb.ptr());
+			if (draw_sky && sky_fb.is_valid() && RenderRaytracing::sky_after_trace_mask_wanted()) {
+				// Shade only where camera rays reached the sky: the weight's alpha becomes a depth mask that the sky's
+				// own depth test reads, so the hardware rejects covered pixels before the sky shader runs.
+				const RID mask_source = raytracing->rt_get_sky_mask_source(rb.ptr());
+				const RID mask_fb = raytracing->rt_get_sky_mask_framebuffer(rb.ptr());
+				const RID masked_fb = raytracing->rt_get_sky_masked_framebuffer(rb.ptr());
+				if (mask_source.is_valid() && mask_fb.is_valid() && masked_fb.is_valid()) {
+					RENDER_TIMESTAMP("PT Sky Mask");
+					copy_effects->copy_r32f_to_depth_fb(mask_source, mask_fb, Rect2i(0, 0, rb->get_internal_size().x, rb->get_internal_size().y));
+					sky_fb = masked_fb;
+				}
+			}
 			if (draw_sky && sky_fb.is_valid()) {
 				RENDER_TIMESTAMP("Render Sky (Pathtraced Primary Rays, After Trace)");
 				RD::get_singleton()->draw_command_begin_label("Draw Sky (Pathtraced Primary Rays, After Trace)");
