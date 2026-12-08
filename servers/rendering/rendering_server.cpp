@@ -3980,6 +3980,15 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/caustics_area", PROPERTY_HINT_RANGE, "4,512,0.1,or_greater,suffix:m"), 16.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/caustics_cascades", PROPERTY_HINT_RANGE, "1,3,1"), 3);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache", true);
+	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): raster frames, diffuse GI from a traced gather.
+	GLOBAL_DEF("rendering/raytraced_gi/enabled", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/resolution", PROPERTY_HINT_ENUM, "Full,Quarter (2x2),Sixteenth (4x4)"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/max_bounces", PROPERTY_HINT_RANGE, "1,8,1"), 2);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/temporal_max_frames", PROPERTY_HINT_RANGE, "1,255,1"), 32);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/spatial_passes", PROPERTY_HINT_RANGE, "0,2,1"), 1);
+	GLOBAL_DEF("rendering/raytraced_gi/reflections", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/reflection_roughness_cutoff", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.4);
+	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
