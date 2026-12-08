@@ -2152,8 +2152,22 @@ private:
 		TightLocalVector<uint64_t> timestamp_cpu_result_values;
 		TightLocalVector<uint64_t> timestamp_result_values;
 		uint32_t timestamp_result_count = 0;
+		// RD_PIPELINE_STATS: one pipeline statistics query per timestamp, counting the work up to the next one.
+		RDD::QueryPoolID pipeline_statistics_pool;
+		TightLocalVector<uint64_t> pipeline_statistics_values;
 		uint64_t index = 0;
 	};
+
+	// RD_PIPELINE_STATS=1: shader invocation and primitive counts per timestamp interval, printed about once a second
+	// as averages per frame, named like the GPU profile's passes (docs/ideas/frame-graph.md).
+	bool pipeline_statistics = false;
+	struct PipelineStatisticsSums {
+		uint64_t values[RDD::PIPELINE_STATISTIC_MAX] = {};
+	};
+	HashMap<String, PipelineStatisticsSums> pipeline_statistics_sums;
+	uint32_t pipeline_statistics_frames = 0;
+	uint64_t pipeline_statistics_print_usec = 0;
+	void _accumulate_pipeline_statistics();
 
 	uint32_t max_timestamp_query_elements = 0;
 

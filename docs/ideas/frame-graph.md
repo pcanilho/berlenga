@@ -174,6 +174,19 @@ was removed with the graph. It comes back only if the CPU profile after step 1 s
    and split submissions run but do not overlap), Nsight on the PC.
 3. Render-target memory measurement, then aliasing or pooling.
 
+## Pipeline statistics (RD_PIPELINE_STATS)
+
+A GPU timestamp can't split one pass into vertex and pixel work, so `RD_PIPELINE_STATS=1` with `--gpu-profile` adds
+a Vulkan pipeline statistics query (`VK_QUERY_TYPE_PIPELINE_STATISTICS`, the counts PIX and Nsight show per draw)
+to every profiled interval: input primitives, vertex shader invocations, primitives that reach the rasterizer,
+fragment shader invocations and compute invocations. Query i starts at timestamp i and ends at the next one, so a
+line carries the same name as the GPU profile's pass. About once a second the log prints `PIPELINE STATS` with
+averages per frame. A query must begin and end in one command buffer, so the run records serially into the main
+command buffer (no parallel segments, no async queues) and a query ends early where recording moves to another
+command buffer. The device enables `pipelineStatisticsQuery` only under the variable, so normal runs are unchanged.
+Mesh shader draws are not counted (their task and mesh counters are another extension's). Lavapipe: frames
+byte-identical with and without, no new validation messages.
+
 ## Memory report (RD_MEMORY_REPORT)
 
 `RD_MEMORY_REPORT=N` logs every N frames the textures and buffers that hold video memory, largest first, with their

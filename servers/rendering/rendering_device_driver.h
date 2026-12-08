@@ -962,6 +962,27 @@ public:
 	virtual void command_timestamp_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) = 0;
 	virtual void command_timestamp_write(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) = 0;
 
+	// ----- PIPELINE STATISTICS -----
+
+	// Per query, in this order: input assembly primitives, vertex shader invocations, clipping primitives (primitives
+	// that reach the rasterizer), fragment shader invocations, compute shader invocations. A driver without them
+	// returns an empty pool. Enabled only where the device was created with them (RD_PIPELINE_STATS).
+	enum PipelineStatistic {
+		PIPELINE_STATISTIC_INPUT_PRIMITIVES,
+		PIPELINE_STATISTIC_VERTEX_INVOCATIONS,
+		PIPELINE_STATISTIC_CLIPPING_PRIMITIVES,
+		PIPELINE_STATISTIC_FRAGMENT_INVOCATIONS,
+		PIPELINE_STATISTIC_COMPUTE_INVOCATIONS,
+		PIPELINE_STATISTIC_MAX,
+	};
+	virtual QueryPoolID pipeline_statistics_query_pool_create(uint32_t p_query_count) { return QueryPoolID(); }
+	virtual void pipeline_statistics_query_pool_free(QueryPoolID p_pool_id) {}
+	// PIPELINE_STATISTIC_MAX values a query; false where the results aren't available.
+	virtual bool pipeline_statistics_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) { return false; }
+	virtual void command_pipeline_statistics_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) {}
+	virtual void command_begin_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {}
+	virtual void command_end_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {}
+
 	/****************/
 	/**** LABELS ****/
 	/****************/

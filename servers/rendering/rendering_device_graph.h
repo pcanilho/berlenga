@@ -620,6 +620,9 @@ private:
 	struct RecordedCaptureTimestampCommand : RecordedCommand {
 		RDD::QueryPoolID pool;
 		uint32_t index = 0;
+		// With RD_PIPELINE_STATS: the pipeline statistics query of the same index starts here (and the one before ends),
+		// so query i counts the work between timestamps i and i + 1.
+		RDD::QueryPoolID statistics_pool;
 	};
 
 	struct DrawListBindIndexBufferInstruction : DrawListInstruction {
@@ -947,6 +950,10 @@ private:
 	LocalVector<AsyncScopeCommand> async_scope_commands; // This frame's commands recorded in an async scope.
 	bool replay_allows_split = true; // False while a planned frame records: split draw lists stay in their segment.
 	bool parallel_recording = false;
+	bool pipeline_statistics = false;
+	RDD::QueryPoolID statistics_active_pool; // The open pipeline statistics query, if any.
+	uint32_t statistics_active_index = 0;
+	void _end_statistics_query(RDD::CommandBufferID p_command_buffer);
 	uint64_t parallel_recording_min_segment_bytes = 0;
 	bool stats_logging = false;
 	bool stats_overlap_details = false;
@@ -1051,6 +1058,10 @@ public:
 		stats_overlap_details = p_enabled && p_overlap_details;
 	}
 	bool is_parallel_recording() const { return parallel_recording; }
+	// Pipeline statistics between timestamps (RD_PIPELINE_STATS): a query must begin and end in one command buffer,
+	// so frames are recorded serially into the main command buffer (no parallel segments or async queues) and an open
+	// query ends wherever recording moves to another command buffer.
+	void set_pipeline_statistics(bool p_enabled) { pipeline_statistics = p_enabled; }
 	void initialize(RDD *p_driver, RenderPassCreationFunction p_render_pass_creation_function, uint32_t p_frame_count, RDD::CommandQueueFamilyID p_secondary_command_queue_family, uint32_t p_secondary_command_buffers_per_frame);
 	void finalize();
 	void begin();
@@ -1117,7 +1128,7 @@ public:
 	void add_texture_get_data(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, VectorView<RDD::BufferTextureCopyRegion> p_buffer_texture_copy_regions, ResourceTracker *p_dst_tracker = nullptr);
 	void add_texture_resolve(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, uint32_t p_src_layer, uint32_t p_src_mipmap, uint32_t p_dst_layer, uint32_t p_dst_mipmap);
 	void add_texture_update(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, VectorView<RecordedBufferToTextureCopy> p_buffer_copies, VectorView<ResourceTracker *> p_buffer_trackers = VectorView<ResourceTracker *>());
-	void add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index);
+	void add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index, RDD::QueryPoolID p_statistics_pool = RDD::QueryPoolID());
 	void add_synchronization();
 	void begin_label(const Span<char> &p_label_name, const Color &p_color);
 	void end_label();

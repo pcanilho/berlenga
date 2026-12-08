@@ -1208,6 +1208,7 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 					workarounds_state.draw_list_found = false;
 
 					// Create or reuse a command buffer and finish recording the current one.
+					_end_statistics_query(r_command_buffer);
 					driver->command_buffer_end(r_command_buffer);
 
 					while (r_command_buffer_pool.buffers_used >= r_command_buffer_pool.buffers.size()) {
@@ -1236,6 +1237,7 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 
 				if (draw_list_command->split_cmd_buffer && replay_allows_split) {
 					// Create or reuse a command buffer and finish recording the current one.
+					_end_statistics_query(r_command_buffer);
 					driver->command_buffer_end(r_command_buffer);
 
 					while (r_command_buffer_pool.buffers_used >= r_command_buffer_pool.buffers.size()) {
@@ -1302,6 +1304,12 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 			case RecordedCommand::TYPE_CAPTURE_TIMESTAMP: {
 				const RecordedCaptureTimestampCommand *texture_capture_timestamp_command = reinterpret_cast<const RecordedCaptureTimestampCommand *>(command);
 				driver->command_timestamp_write(r_command_buffer, texture_capture_timestamp_command->pool, texture_capture_timestamp_command->index);
+				if (texture_capture_timestamp_command->statistics_pool) {
+					_end_statistics_query(r_command_buffer);
+					driver->command_begin_query(r_command_buffer, texture_capture_timestamp_command->statistics_pool, texture_capture_timestamp_command->index);
+					statistics_active_pool = texture_capture_timestamp_command->statistics_pool;
+					statistics_active_index = texture_capture_timestamp_command->index;
+				}
 			} break;
 			default: {
 				DEV_ASSERT(false && "Unknown recorded command type.");
@@ -3375,14 +3383,22 @@ void RenderingDeviceGraph::add_texture_update(RDD::TextureID p_dst, ResourceTrac
 	}
 }
 
-void RenderingDeviceGraph::add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index) {
+void RenderingDeviceGraph::add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index, RDD::QueryPoolID p_statistics_pool) {
 	int32_t command_index;
 	RecordedCaptureTimestampCommand *command = static_cast<RecordedCaptureTimestampCommand *>(_allocate_command(sizeof(RecordedCaptureTimestampCommand), command_index));
 	command->type = RecordedCommand::TYPE_CAPTURE_TIMESTAMP;
 	command->self_stages = 0;
 	command->pool = p_query_pool;
 	command->index = p_index;
+	command->statistics_pool = p_statistics_pool;
 	_add_command_to_graph(nullptr, nullptr, 0, command_index, command);
+}
+
+void RenderingDeviceGraph::_end_statistics_query(RDD::CommandBufferID p_command_buffer) {
+	if (statistics_active_pool) {
+		driver->command_end_query(p_command_buffer, statistics_active_pool, statistics_active_index);
+		statistics_active_pool = RDD::QueryPoolID();
+	}
 }
 
 void RenderingDeviceGraph::add_synchronization() {
@@ -3589,7 +3605,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 				stats_segment_usec.set(0);
 			}
 			const uint64_t record_begin_usec = stats_logging ? OS::get_singleton()->get_ticks_usec() : 0;
-			if (_record_planned_frame(commands_sorted, level_starts, p_full_barriers, r_command_buffer, r_command_buffer_pool)) {
+			if (!pipeline_statistics && _record_planned_frame(commands_sorted, level_starts, p_full_barriers, r_command_buffer, r_command_buffer_pool)) {
 				current_label_index = -1;
 				current_label_level = -1;
 			} else {
@@ -3615,6 +3631,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 		}
 
 		_run_label_command_change(r_command_buffer, -1, -1, false, false, nullptr, 0, current_label_index, current_label_level);
+		_end_statistics_query(r_command_buffer); // The command buffer is submitted after this.
 
 #if PRINT_DRAW_LIST_STATS
 		print_line(vformat("Draw list %d bytes", draw_list_total_size));

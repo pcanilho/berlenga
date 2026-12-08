@@ -9590,6 +9590,10 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	if (frames[frame].timestamp_count) {
 		driver->timestamp_query_pool_get_results(frames[frame].timestamp_pool, frames[frame].timestamp_count, frames[frame].timestamp_result_values.ptr());
 		driver->command_timestamp_query_pool_reset(frames[frame].command_buffer, frames[frame].timestamp_pool, frames[frame].timestamp_count);
+		if (frames[frame].pipeline_statistics_pool) {
+			_accumulate_pipeline_statistics();
+			driver->command_pipeline_statistics_query_pool_reset(frames[frame].command_buffer, frames[frame].pipeline_statistics_pool, frames[frame].timestamp_count);
+		}
 		SWAP(frames[frame].timestamp_names, frames[frame].timestamp_result_names);
 		SWAP(frames[frame].timestamp_cpu_values, frames[frame].timestamp_cpu_result_values);
 	}
@@ -9914,6 +9918,10 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 
 	frame = 0;
 	max_timestamp_query_elements = GLOBAL_GET("debug/settings/profiler/max_timestamp_query_elements");
+	{
+		const String pipeline_statistics_env = OS::get_singleton()->get_environment("RD_PIPELINE_STATS");
+		pipeline_statistics = !pipeline_statistics_env.is_empty() && pipeline_statistics_env != "0";
+	}
 
 	device = context->device_get(device_index);
 	driver->set_is_main_device(singleton == this);
@@ -10100,6 +10108,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		frames[i].timestamp_cpu_result_values.resize(max_timestamp_query_elements);
 		frames[i].timestamp_result_values.resize(max_timestamp_query_elements);
 		frames[i].timestamp_result_count = 0;
+		if (pipeline_statistics) {
+			frames[i].pipeline_statistics_pool = driver->pipeline_statistics_query_pool_create(max_timestamp_query_elements);
+			frames[i].pipeline_statistics_values.resize(max_timestamp_query_elements * RDD::PIPELINE_STATISTIC_MAX);
+			if (!frames[i].pipeline_statistics_pool && i == 0) {
+				WARN_PRINT("RD_PIPELINE_STATS: this device has no pipeline statistics queries.");
+			}
+		}
 
 		// Assign the main queue family and command pool to the command buffer pool.
 		frames[i].command_buffer_pool.pool = frames[i].command_pool;
@@ -10128,6 +10143,9 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 			}
 			if (frames[i].timestamp_pool) {
 				driver->timestamp_query_pool_free(frames[i].timestamp_pool);
+			}
+			if (frames[i].pipeline_statistics_pool) {
+				driver->pipeline_statistics_query_pool_free(frames[i].pipeline_statistics_pool);
 			}
 			for (uint32_t j = 0; j < frames[i].transfer_worker_semaphores.size(); j++) {
 				if (frames[i].transfer_worker_semaphores[j]) {
@@ -10189,7 +10207,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	for (uint32_t i = 0; i < frames.size(); i++) {
 		// Reset all queries in a query pool before doing any operations with them..
 		driver->command_timestamp_query_pool_reset(frames[0].command_buffer, frames[i].timestamp_pool, max_timestamp_query_elements);
+		if (frames[i].pipeline_statistics_pool) {
+			driver->command_pipeline_statistics_query_pool_reset(frames[0].command_buffer, frames[i].pipeline_statistics_pool, max_timestamp_query_elements);
+		}
 	}
+	draw_graph.set_pipeline_statistics(frames.size() > 0 && frames[0].pipeline_statistics_pool);
 
 	// Convert block size from KB.
 	upload_staging_buffers.block_size = GLOBAL_GET("rendering/rendering_device/staging_buffer/block_size_kb");
@@ -10392,6 +10414,45 @@ void RenderingDevice::_free_rids(T &p_owner, const char *p_type) {
 	}
 }
 
+// Adds the frame's counts per timestamp name (query i spans timestamps i to i + 1, as the GPU profile names its passes);
+// prints the averages per frame about once a second. Run with --gpu-profile so passes have their timestamps.
+void RenderingDevice::_accumulate_pipeline_statistics() {
+	Frame &f = frames[frame];
+	if (!driver->pipeline_statistics_query_pool_get_results(f.pipeline_statistics_pool, f.timestamp_count, f.pipeline_statistics_values.ptr())) {
+		return;
+	}
+	for (uint32_t i = 0; i < f.timestamp_count; i++) {
+		const String &name = f.timestamp_names[i];
+		if (name.is_empty() || name[0] == '<' || name[0] == '>') {
+			continue;
+		}
+		PipelineStatisticsSums *sums = pipeline_statistics_sums.getptr(name);
+		if (!sums) {
+			sums = &pipeline_statistics_sums.insert(name, PipelineStatisticsSums())->value;
+		}
+		for (uint32_t s = 0; s < RDD::PIPELINE_STATISTIC_MAX; s++) {
+			sums->values[s] += f.pipeline_statistics_values[i * RDD::PIPELINE_STATISTIC_MAX + s];
+		}
+	}
+	pipeline_statistics_frames++;
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (pipeline_statistics_print_usec == 0) {
+		pipeline_statistics_print_usec = now;
+	}
+	if (now - pipeline_statistics_print_usec < 1000000) {
+		return;
+	}
+	print_line(vformat("PIPELINE STATS (per frame, %d frames): input primitives, vertex invocations, rasterized primitives, fragment invocations, compute invocations", pipeline_statistics_frames));
+	const double n = double(pipeline_statistics_frames);
+	for (const KeyValue<String, PipelineStatisticsSums> &E : pipeline_statistics_sums) {
+		const uint64_t *v = E.value.values;
+		print_line(vformat("\t-%s: ia=%d vs=%d prims=%d fs=%d cs=%d", E.key, int64_t(v[0] / n), int64_t(v[1] / n), int64_t(v[2] / n), int64_t(v[3] / n), int64_t(v[4] / n)));
+	}
+	pipeline_statistics_sums.clear();
+	pipeline_statistics_frames = 0;
+	pipeline_statistics_print_usec = now;
+}
+
 void RenderingDevice::capture_timestamp(const String &p_name) {
 	ERR_RENDER_THREAD_GUARD();
 
@@ -10400,7 +10461,7 @@ void RenderingDevice::capture_timestamp(const String &p_name) {
 	ERR_FAIL_COND_MSG(raytracing_list.active && raytracing_list.state.trace_count > 0, "Capturing timestamps during raytracing list creation is not allowed. Offending timestamp was: " + p_name);
 	ERR_FAIL_COND_MSG(frames[frame].timestamp_count >= max_timestamp_query_elements, vformat("Tried capturing more timestamps than the configured maximum (%d). You can increase this limit in the project settings under 'Debug/Settings' called 'Max Timestamp Query Elements'.", max_timestamp_query_elements));
 
-	draw_graph.add_capture_timestamp(frames[frame].timestamp_pool, frames[frame].timestamp_count);
+	draw_graph.add_capture_timestamp(frames[frame].timestamp_pool, frames[frame].timestamp_count, frames[frame].pipeline_statistics_pool);
 
 	frames[frame].timestamp_names[frames[frame].timestamp_count] = p_name;
 	frames[frame].timestamp_cpu_values[frames[frame].timestamp_count] = OS::get_singleton()->get_ticks_usec();
@@ -10642,6 +10703,9 @@ void RenderingDevice::finalize() {
 		_free_pending_resources(f);
 		driver->command_pool_free(frames[i].command_pool);
 		driver->timestamp_query_pool_free(frames[i].timestamp_pool);
+		if (frames[i].pipeline_statistics_pool) {
+			driver->pipeline_statistics_query_pool_free(frames[i].pipeline_statistics_pool);
+		}
 		if (frames[i].compaction_query_pool) {
 			driver->acceleration_structure_size_query_pool_free(frames[i].compaction_query_pool);
 		}
