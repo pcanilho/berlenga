@@ -946,7 +946,7 @@ private:
 	bool async_compute = false;
 	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
 	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
-	bool async_quiet = true; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
+	bool async_quiet = false; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
 	struct AsyncScopeCommand {
 		int32_t command_index = -1;
 		int8_t group = -1;
