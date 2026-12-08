@@ -49,3 +49,28 @@ budget alone.
 
 Paulo's pick (7 Dec card): shrink first (Mega Geometry's cut), then cages past the budget. Cages cost trace time
 (bamboo with tet_cages: 250 against 166 ms on the 4090, 7 Dec), so cage traversal cost is the next lever.
+
+## Measured bytes (8 Dec)
+
+The estimate undercounted. On the bamboo meadow (lavapipe, RT_MEM_STATS with real sizes) a captured merged entry took
+8.9 MB of BLAS and 3.2 MB of buffers against the 20 + 64 B estimate: about 2.8x. A non-compacted ALLOW_UPDATE BLAS is
+larger than a compacted one, the previous positions were not counted, and BVH sizes differ by driver. So a 4 GB budget
+admitted about 11 GB, and video memory kept rising ~70-80 MB a frame while the plants within the budget distance were
+captured for the first time (the 4090 showed the same slope, 7 Dec, 28.5 GB at frame 270 without a cap).
+
+Unreal's resident ray tracing geometry pool (r.RayTracing.ResidentGeometryMemoryPoolSizeInMB) counts what the BLASes
+really take. So does this budget now: each frame, the resident captured merged entries' vertex and previous-position
+buffers plus their BLAS's size as the driver allocated it (RD acceleration_structure_get_memory_size; the compacted
+size once dynamic compaction has run) are summed against the same entries' estimates, and the ratio (0.25 to 16,
+kept until 16 MB of estimates exist) scales every candidate. The budget then holds in real bytes on any device, and a
+compaction win lets more plants keep their capture. RT_MEM_STATS prints ratio and measured_mb.
+
+Captures the budget cannot rest were not counted either: far-rest surfaces of instances whose nearest point lies within
+the rest distance, and shaders without rt_vertex_far_rest. They are now reserved out of the budget first (estimate x
+ratio), and only the room left goes nearest-first to the rest; when they fill it alone, every far-rest surface in view
+past the rest distance rests. Bamboo meadow: 3.1-3.5 GB estimated are reserved, 2.8 GB of them plant cells of ~80
+copies whose nearest corner is within 10 m (the whole cell counts as near), 0.3-0.5 GB never-resting shaders.
+RT_MEM_STATS prints reserved_mb (near, never rest) and, every fourth print, the eight biggest as RT_MEM_RESERVED.
+
+Next (not built): rest per merged chunk or per copy rather than per instance, so the far copies of a near cell can
+rest; the cell's chunks are copy-ordered, so this needs spatially sorted copies or a per-copy rest split.
