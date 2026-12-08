@@ -174,7 +174,8 @@ bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
 }
 
-// The normal-roughness prepass also writes a triangle ID per pixel (docs/ideas/visibility-buffer.md).
+// Set in the normal-roughness prepass that writes triangle IDs (docs/ideas/visibility-buffer.md); the output itself is
+// its own shader version (MODE_VISIBILITY_IDS), so this only keeps those pipelines apart in the key.
 bool sc_visibility_ids() {
 	return ((sc_packed_1() >> 15) & 1U) != 0;
 }

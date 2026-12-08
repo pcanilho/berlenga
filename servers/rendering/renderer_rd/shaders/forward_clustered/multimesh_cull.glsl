@@ -58,7 +58,9 @@ struct Job {
 	// pyramid, as a count then the records; 0xFFFFFFFF: none kept.
 	uint reject_offset;
 	uint receiver_mask; // step 5f: a directional cascade's receiver mask the records cull against, 0xFFFFFFFF: none
-	uint pad_j1;
+	// Step 5j, visible-record filter: the list offset of the camera's prepass job whose records the marks are keyed by
+	// (offset + record); 0xFFFFFFFF: not filtered.
+	uint visible_base;
 	uint pad_j2;
 };
 
@@ -113,6 +115,13 @@ layout(set = 0, binding = 9, std430) restrict readonly buffer ReceiverGrids {
 	uint data[];
 }
 receiver_grids;
+
+// Step 5j, the visible-record filter: a bit per list slot (a prepass job's list offset + record) set when a
+// pixel of the camera's prepass kept a triangle of that record (MODE_MARK, from the triangle IDs).
+layout(set = 0, binding = 10, std430) restrict buffer VisibleMarks {
+	uint data[];
+}
+visible_marks;
 
 uint receiver_orderable(float p_value) {
 	uint b = floatBitsToUint(p_value);
@@ -206,6 +215,14 @@ clusters;
 
 #endif
 
+#ifdef MODE_MARK
+
+/* SET 2: THE CAMERA PREPASS'S TRIANGLE IDS (scene_forward_clustered.glsl, MODE_VISIBILITY_IDS) */
+
+layout(set = 2, binding = 0, rg32ui) uniform restrict readonly uimage2D visibility_ids;
+
+#endif
+
 #if defined(MODE_CULL) || defined(MODE_CLUSTER)
 
 /* SET 2: THE DEPTH PYRAMID (step 2b) */
@@ -274,7 +291,7 @@ layout(push_constant, std430) uniform Params {
 	uint command_count;
 	uint run;
 	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
-	uint pad0;
+	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
 	uint pad1;
 	uint pad2;
 	uint pad3;
@@ -375,8 +392,18 @@ void main() {
 				band = b;
 			}
 		}
-		uint slot = atomicAdd(counters.data[j.counter + band], 1u);
-		lists.data[j.list_offset + band * j.count + slot] = index | (fade << 24u);
+		// Step 5j: after the prepass, a record none of whose triangles a prepass pixel kept draws nothing in the colour
+		// or motion pass, whose depth test against the prepass's depth rejects every fragment it would draw (Haar and
+		// Aaltonen 2015 and Horizon Forbidden West's foliage prepass: what the prepass shows is all that is shaded).
+		bool kept = true;
+		if (params.visible_filter != 0u && j.visible_base != 0xFFFFFFFFu && ((j.flags & 1u) != 0u || params.run == RUN_RECULL)) {
+			uint key = j.visible_base + index;
+			kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
+		}
+		if (kept) {
+			uint slot = atomicAdd(counters.data[j.counter + band], 1u);
+			lists.data[j.list_offset + band * j.count + slot] = index | (fade << 24u);
+		}
 	}
 #elif defined(MODE_CLUSTER)
 	ClusterJob cj = cluster_jobs.data[params.job];
@@ -488,6 +515,21 @@ void main() {
 	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
 	// is how far the cluster's own list sits past it.
 	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : 0u;
+#elif defined(MODE_MARK)
+	// Step 5j: one thread per pixel of the prepass's triangle IDs (job, command_count: the size). A GPU-culled record's
+	// key rides in y with bit 31 set (scene_forward_clustered.glsl).
+	uvec2 px = gl_GlobalInvocationID.xy;
+	if (px.x >= params.job || px.y >= params.command_count) {
+		return;
+	}
+	uint y = imageLoad(visibility_ids, ivec2(px)).y;
+	if ((y & 0x80000000u) != 0u) {
+		uint key = y & 0x7FFFFFFFu;
+		uint bit = 1u << (key & 31u);
+		if ((visible_marks.data[key >> 5u] & bit) == 0u) {
+			atomicOr(visible_marks.data[key >> 5u], bit);
+		}
+	}
 #else
 	// job: the first command of this dispatch; command_count: one past its last.
 	uint c = params.job + gl_GlobalInvocationID.x;
