@@ -617,6 +617,9 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 			case RSE::INSTANCE_MULTIMESH:
 			case RSE::INSTANCE_PARTICLES: {
 				InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+				if (instance->rt_ray_proxy_instance.is_valid() || !instance->rt_ray_proxy_targets.is_empty()) {
+					_rt_ray_proxy_geometry_leaving(instance);
+				}
 				scene_render->geometry_instance_free(geom->geometry_instance);
 			} break;
 			case RSE::INSTANCE_LIGHT: {
@@ -755,6 +758,13 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_instance_shader_uniforms_offset(instance->instance_uniforms.location());
 				_geometry_instance_set_shadow_casting(geom->geometry_instance, instance);
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
+				geom->geometry_instance->set_rt_streaming_cell(instance->rt_streaming_cell);
+				geom->geometry_instance->set_rt_prewarm(instance->rt_prewarm);
+				if (!instance->rt_ray_proxy_targets.is_empty()) {
+					_rt_ray_proxy_refresh(instance);
+				} else if (Instance *proxy = instance->rt_ray_proxy_instance.is_valid() ? instance_owner.get_or_null(instance->rt_ray_proxy_instance) : nullptr) {
+					_rt_ray_proxy_refresh(proxy);
+				}
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -1405,6 +1415,90 @@ void RendererSceneCull::_instance_update_shadow_casting(Instance *p_instance) {
 	_instance_queue_update(p_instance, false, true);
 }
 
+void RendererSceneCull::instance_set_streaming_cell(RID p_instance, int p_cell_id) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->rt_streaming_cell = MAX(p_cell_id, -1);
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_streaming_cell(instance->rt_streaming_cell);
+	}
+}
+
+static RenderGeometryInstance *_rt_geometry_instance(RendererSceneCull::Instance *p_instance) {
+	if (!p_instance || !((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !p_instance->base_data) {
+		return nullptr;
+	}
+	return static_cast<RendererSceneCull::InstanceGeometryData *>(p_instance->base_data)->geometry_instance;
+}
+
+// Pushes p_proxy's links to the geometry instances: each target that has one points at the proxy's (or at nothing while
+// the proxy has none), and the proxy's lists the targets'. p_leaving's geometry instance is about to be freed.
+void RendererSceneCull::_rt_ray_proxy_refresh(Instance *p_proxy, const Instance *p_leaving) {
+	RenderGeometryInstance *proxy_geometry = p_proxy != p_leaving ? _rt_geometry_instance(p_proxy) : nullptr;
+	LocalVector<RenderGeometryInstance *> targets;
+	for (const RID &rid : p_proxy->rt_ray_proxy_targets) {
+		Instance *target = instance_owner.get_or_null(rid);
+		RenderGeometryInstance *target_geometry = target != p_leaving ? _rt_geometry_instance(target) : nullptr;
+		if (!target_geometry) {
+			continue;
+		}
+		target_geometry->set_rt_ray_proxy_link(proxy_geometry, target->rt_ray_proxy_size);
+		if (proxy_geometry) {
+			targets.push_back(target_geometry);
+		}
+	}
+	if (proxy_geometry) {
+		proxy_geometry->set_rt_ray_proxy_targets(targets);
+	}
+}
+
+// Before p_instance's geometry instance goes: the other side forgets it.
+void RendererSceneCull::_rt_ray_proxy_geometry_leaving(Instance *p_instance) {
+	if (!p_instance->rt_ray_proxy_targets.is_empty()) {
+		_rt_ray_proxy_refresh(p_instance, p_instance);
+	}
+	if (Instance *proxy = p_instance->rt_ray_proxy_instance.is_valid() ? instance_owner.get_or_null(p_instance->rt_ray_proxy_instance) : nullptr) {
+		_rt_ray_proxy_refresh(proxy, p_instance);
+	}
+}
+
+void RendererSceneCull::instance_set_ray_proxy_instance(RID p_instance, RID p_proxy_instance, float p_size) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	Instance *proxy = p_proxy_instance.is_valid() ? instance_owner.get_or_null(p_proxy_instance) : nullptr;
+	ERR_FAIL_COND(p_proxy_instance.is_valid() && (!proxy || proxy == instance));
+	ERR_FAIL_COND_MSG(!instance->rt_ray_proxy_targets.is_empty(), "A ray proxy instance cannot have a ray proxy of its own.");
+	ERR_FAIL_COND_MSG(proxy && proxy->rt_ray_proxy_instance.is_valid(), "An instance with a ray proxy cannot be one.");
+	// Leave the previous proxy.
+	Instance *old = instance->rt_ray_proxy_instance.is_valid() ? instance_owner.get_or_null(instance->rt_ray_proxy_instance) : nullptr;
+	if (old && old != proxy) {
+		old->rt_ray_proxy_targets.erase(p_instance);
+		if (RenderGeometryInstance *g = _rt_geometry_instance(instance)) {
+			g->set_rt_ray_proxy_link(nullptr, 0.0f);
+		}
+		_rt_ray_proxy_refresh(old);
+	}
+	instance->rt_ray_proxy_instance = proxy ? p_proxy_instance : RID();
+	instance->rt_ray_proxy_size = proxy ? MAX(p_size, 0.0f) : 0.0f;
+	if (proxy) {
+		if (proxy->rt_ray_proxy_targets.find(p_instance) < 0) {
+			proxy->rt_ray_proxy_targets.push_back(p_instance);
+		}
+		_rt_ray_proxy_refresh(proxy);
+	} else if (RenderGeometryInstance *g = _rt_geometry_instance(instance)) {
+		g->set_rt_ray_proxy_link(nullptr, 0.0f);
+	}
+}
+
+void RendererSceneCull::instance_set_rt_prewarm(RID p_instance, bool p_prewarm) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->rt_prewarm = p_prewarm;
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_prewarm(p_prewarm);
+	}
+}
+
 void RendererSceneCull::instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
@@ -1547,6 +1641,7 @@ void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_ins
 		vd.position = p_instance->transformed_aabb.get_center();
 		vd.array_index = p_instance->array_index;
 		vd.fade_mode = p_instance->visibility_range_fade_mode;
+		vd.record_slack = _visibility_record_slack(p_instance);
 
 		p_instance->scenario->instance_visibility.insert(vd, p_instance->visibility_dependencies_depth);
 	}
@@ -1941,7 +2036,9 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	if (p_instance->visibility_index != -1) {
-		p_instance->scenario->instance_visibility[p_instance->visibility_index].position = p_instance->transformed_aabb.get_center();
+		InstanceVisibilityData &vd = p_instance->scenario->instance_visibility[p_instance->visibility_index];
+		vd.position = p_instance->transformed_aabb.get_center();
+		vd.record_slack = _visibility_record_slack(p_instance);
 	}
 
 	//move instance and repair
@@ -2486,6 +2583,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// A cascade drawn once and kept (cached, or kept for the next frame) serves receivers this frame's camera
 		// may not see: only those drawn for this frame alone are culled to its receivers.
 		cascade.masked = cull.receiver_mask && !cascade.cached && !(every_other && i >= from);
+		cascade.moving_masked = cull.receiver_mask && cascade.cached && !every_other;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
 			k.projection = cascade.projection;
 			k.transform = cascade.transform;
@@ -3031,6 +3129,14 @@ void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, ui
 	}
 }
 
+float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) const {
+	// Below 64 records the renderer fades the whole MultiMesh as before (RenderForwardClustered::_mm_cull_record_ranges()).
+	if (p_instance->base_type != RSE::INSTANCE_MULTIMESH || p_instance->visibility_range_fade_mode != RSE::VISIBILITY_RANGE_FADE_SELF || p_instance->base.is_null() || RSG::mesh_storage->multimesh_get_instance_count(p_instance->base) < 64) {
+		return 0.0f;
+	}
+	return float(p_instance->transformed_aabb.size.length()) * 0.5f;
+}
+
 template <bool p_fade_check>
 int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
 	float dist = p_camera_pos.distance_to(r_vis_data.position);
@@ -3042,6 +3148,11 @@ int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_dat
 	if (fade_mode == RSE::VISIBILITY_RANGE_FADE_DISABLED && !(p_viewport_mask & r_vis_data.viewport_state)) {
 		begin_offset = -begin_offset;
 		end_offset = -end_offset;
+	}
+	if (visibility_record_ranges) {
+		// Its records pick their own form on the GPU: keep the cell while any record may be in range.
+		begin_offset -= r_vis_data.record_slack;
+		end_offset += r_vis_data.record_slack;
 	}
 
 	if (r_vis_data.range_end > 0.0f && dist > r_vis_data.range_end + end_offset) {
@@ -3070,6 +3181,43 @@ int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_dat
 		}
 		return 0;
 	}
+}
+
+// Whether a mesh hidden by its visibility range or parent shows once the camera moves p_margin metres: its own range
+// widened by p_margin, and its parent within p_margin of hiding (children show while the parent is hidden close up).
+// Streaming systems flag the instances of loaded cells whose stand-in still shows (instance_set_rt_prewarm).
+bool RendererSceneCull::_rt_prewarm_check(const InstanceData &p_idata, const Vector3 &p_camera, real_t p_margin) const {
+	if (p_idata.instance && p_idata.instance->rt_prewarm) {
+		return true;
+	}
+	if (p_margin <= 0.0 || (p_idata.visibility_index == -1 && p_idata.parent_array_index == -1)) {
+		return false;
+	}
+	const Scenario *scenario = p_idata.instance ? p_idata.instance->scenario : nullptr;
+	if (!scenario) {
+		return false;
+	}
+	if (p_idata.visibility_index != -1) {
+		const InstanceVisibilityData &vd = scenario->instance_visibility[p_idata.visibility_index];
+		const real_t d = p_camera.distance_to(vd.position);
+		if (vd.range_end > 0.0f && d > vd.range_end + vd.range_end_margin + p_margin) {
+			return false;
+		}
+		if (vd.range_begin > 0.0f && d < vd.range_begin - vd.range_begin_margin - p_margin) {
+			return false;
+		}
+	}
+	if (p_idata.parent_array_index != -1) {
+		const InstanceData &parent = scenario->instance_data[p_idata.parent_array_index];
+		if (parent.visibility_index == -1) {
+			return false; // A parent without a range never hides.
+		}
+		const InstanceVisibilityData &pvd = scenario->instance_visibility[parent.visibility_index];
+		if (!(pvd.range_begin > 0.0f) || p_camera.distance_to(pvd.position) > pvd.range_begin + pvd.range_begin_margin + p_margin) {
+			return false;
+		}
+	}
+	return true;
 }
 
 bool RendererSceneCull::_visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data) {
@@ -3216,6 +3364,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 		InstanceData &idata = cull_data.scenario->instance_data[i];
 		uint32_t visibility_flags = idata.flags & (InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);
 		int32_t visibility_check = -1;
+		bool rt_listed = false;
 
 #define HIDDEN_BY_VISIBILITY_CHECKS (visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE || visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN)
 #define LAYER_CHECK (cull_data.visible_layers & idata.layer_mask)
@@ -3609,6 +3758,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 							cull_result.rt_decal_instances.push_back(RID::from_uint64(idata.instance_data_rid));
 						} else if (base_type == RSE::INSTANCE_MESH || base_type == RSE::INSTANCE_MULTIMESH) {
 							cull_result.rt_geometry_instances.push_back(idata.instance_geometry);
+							rt_listed = true;
 							mesh_visible = true; // For skinned/deformed meshes..
 						} else if (base_type == RSE::INSTANCE_PARTICLES) {
 							if (particles_requested ? !RSG::particles_storage->particles_is_inactive(idata.base_rid) : _scene_particles_request_process(cull_data, idata.base_rid)) {
@@ -3618,6 +3768,15 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 					}
 				}
 			}
+		}
+
+		// Prewarm: a static mesh the path tracer will trace once a visibility switch shows it gets its BLASes built now,
+		// within a budget, so an HLOD swap or a streamed cell's first frame doesn't build them all at once.
+		if (!rt_listed && cull_data.cull->rt_enabled && (idata.flags & InstanceData::FLAG_BASE_TYPE_MASK) == RSE::INSTANCE_MESH &&
+				(idata.visibility_index != -1 || idata.parent_array_index != -1 || (idata.instance && idata.instance->rt_prewarm)) &&
+				(idata.layer_mask & ((1 << 20) - 1)) && LAYER_CHECK && cull_data.scenario->instance_aabbs[i].in_aabb(cull_data.cull->rt_aabb) &&
+				(HIDDEN_BY_VISIBILITY_CHECKS || !VIS_CHECK) && _rt_prewarm_check(idata, cull_data.cull->rt_cam_origin, cull_data.cull->rt_prewarm_margin)) {
+			cull_result.rt_prewarm_instances.push_back(idata.instance_geometry);
 		}
 
 #undef HIDDEN_BY_VISIBILITY_CHECKS
@@ -3789,6 +3948,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		scene_render->sdfgi_update(p_render_buffers, p_environment, camera_position); //update conditions for SDFGI (whether its used or not)
 	}
 
+	// MultiMeshes fading themselves pick each record's form on the GPU (RenderForwardClustered::_mm_cull_element(), the
+	// same conditions): the camera's raster views, not path traced, not reflection probes, one view.
+	visibility_record_ranges = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
+
 	RENDER_TIMESTAMP("Update Visibility Dependencies");
 
 	if (scenario->instance_visibility.get_bin_count() > 0) {
@@ -3842,6 +4005,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		// Degrees of angular radius under which an off-screen instance is left out.
 		const float rt_min_size = GLOBAL_GET_CACHED(float, "rendering/pathtracing/cull_min_size");
 		cull.rt_min_size_ratio = rt_min_size > 0.0f ? Math::tan(Math::deg_to_rad(rt_min_size)) : 0.0;
+		cull.rt_prewarm_margin = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/blas_prewarm_margin"), 0.0f);
 	}
 
 	// The directional casters whose shadows fall only where the camera sees nothing are left out
@@ -3990,6 +4154,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				RendererSceneRender::RenderShadowData &rsd = render_shadow_data[max_shadows_used];
 				rsd.light = cull.shadows[i].light_instance;
 				rsd.pass = j;
+				rsd.receiver_masked = c.masked || c.moving_masked;
+				rsd.receiver_near = c.receiver_near;
+				rsd.receiver_far = c.receiver_far;
+				rsd.soft_expand = c.soft_expand;
 				rsd.instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				if (c.cached && light) {
 					// The still part is drawn again when the cascade's window or the light turned, the set of still
@@ -4171,6 +4339,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	RendererSceneRender::RTCullData rt_cull;
 	rt_cull.instances = &scene_cull_result.rt_geometry_instances;
+	rt_cull.prewarm = &scene_cull_result.rt_prewarm_instances;
 	rt_cull.lights = &scene_cull_result.rt_light_instances;
 	rt_cull.decals = &scene_cull_result.rt_decal_instances;
 
@@ -4186,6 +4355,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		render_shadow_data[i].dynamic_instances.clear();
 		render_shadow_data[i].cached = false;
 		render_shadow_data[i].static_redraw = true;
+		render_shadow_data[i].receiver_masked = false;
 	}
 	max_shadows_used = 0;
 
@@ -4939,6 +5109,19 @@ bool RendererSceneCull::free(RID p_rid) {
 		update_dirty_instances();
 
 		Instance *instance = instance_owner.get_or_null(p_rid);
+
+		// A freed target loses its proxy link, a freed proxy its target's (the geometry instances unlink in set_base).
+		for (const RID &rid : instance->rt_ray_proxy_targets) {
+			if (Instance *target = instance_owner.get_or_null(rid)) {
+				target->rt_ray_proxy_instance = RID();
+				target->rt_ray_proxy_size = 0.0f;
+			}
+		}
+		if (instance->rt_ray_proxy_instance.is_valid()) {
+			if (Instance *proxy = instance_owner.get_or_null(instance->rt_ray_proxy_instance)) {
+				proxy->rt_ray_proxy_targets.erase(p_rid);
+			}
+		}
 
 		instance_geometry_set_lightmap(p_rid, RID(), Rect2(), 0);
 		instance_set_scenario(p_rid, RID());

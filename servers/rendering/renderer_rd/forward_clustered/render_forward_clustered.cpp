@@ -43,6 +43,19 @@
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
+// BERLENGA_MESH_STATS=N: every N frames, mesh path draws, task workgroups and (copy, meshlet) pairs since the last line
+// (device-independent: lane use = pairs / (groups x 32)), and draws the vertex path kept as uncullable.
+static SafeNumeric<uint64_t> mesh_stat_draws;
+static SafeNumeric<uint64_t> mesh_stat_groups;
+static SafeNumeric<uint64_t> mesh_stat_pairs;
+static SafeNumeric<uint64_t> mesh_stat_uncullable;
+static SafeNumeric<uint64_t> mesh_stat_groups_per_copy; // What one workgroup row per copy (before 8 Dec) launched.
+static uint64_t mesh_stat_take(SafeNumeric<uint64_t> &r_counter) {
+	const uint64_t value = r_counter.get();
+	r_counter.sub(value);
+	return value;
+}
+
 #include "modules/modules_enabled.gen.h"
 
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
@@ -54,9 +67,27 @@
 // hide; on lavapipe each one cost seconds to tens of seconds and the driver kept 1-3 GB of memory per large material
 // (four compiled at once, one per worker thread, took a landscape still past the cloud's 15 GB). The picture is the
 // same: the specialised pipeline is what the ubershader stands in for.
+// LOD levels one culled draw sorts its records into (step 3b); records past the last band draw at its LOD.
+static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
+
 static bool _ubershaders_skipped() {
 	static const bool skip = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 	return skip;
+}
+
+// Meshlet surfaces go through the mesh shading variant (task-shader culling): the device has task and
+// mesh stages big enough for 64-vertex, 124-triangle meshlets and the meshlets were built. Not on a CPU device unless
+// asked (lavapipe emulates the stages: its shadow pass took 4x as long), so the cloud benches keep their timings.
+static bool _mesh_shadows_supported() {
+	static const bool supported = []() {
+		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices"))) {
+			return false;
+		}
+		RendererRD::MeshStorage *ms = RendererRD::MeshStorage::get_singleton();
+		const RDD::MeshShaderCapabilities &caps = RD::get_singleton()->get_mesh_shader_capabilities();
+		return ms->meshlets_is_enabled() && caps.supported && caps.task_supported && caps.max_output_vertices >= 64 && caps.max_output_primitives >= 124 && caps.max_task_payload_size >= 132 && caps.max_task_work_group_invocations >= 32 && caps.max_mesh_work_group_invocations >= 32 && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+	}();
+	return supported;
 }
 
 using namespace RendererSceneRenderImplementation;
@@ -144,6 +175,25 @@ void RenderForwardClustered::_composite_oit(Ref<RenderBufferDataForwardClustered
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set, 0);
 	RD::get_singleton()->draw_list_draw(draw_list, false, 1, 3);
 	RD::get_singleton()->draw_list_end();
+}
+
+void RenderForwardClustered::_mesh_hiz_reserve(uint32_t p_entries, uint32_t p_draws) {
+	if (p_entries > mesh_hiz.list_capacity || mesh_hiz.recheck_list.is_null()) {
+		if (mesh_hiz.recheck_list.is_valid()) {
+			RD::get_singleton()->free_rid(mesh_hiz.recheck_list);
+		}
+		mesh_hiz.list_capacity = MAX(p_entries + p_entries / 2, 1u);
+		mesh_hiz.recheck_list = RD::get_singleton()->storage_buffer_create(mesh_hiz.list_capacity * 8);
+		RD::get_singleton()->set_resource_name(mesh_hiz.recheck_list, "Mesh HiZ Recheck List");
+	}
+	if (p_draws > mesh_hiz.slot_capacity || mesh_hiz.recheck_args.is_null()) {
+		if (mesh_hiz.recheck_args.is_valid()) {
+			RD::get_singleton()->free_rid(mesh_hiz.recheck_args);
+		}
+		mesh_hiz.slot_capacity = MAX(p_draws + p_draws / 2, 1u);
+		mesh_hiz.recheck_args = RD::get_singleton()->storage_buffer_create(mesh_hiz.slot_capacity * 16, {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		RD::get_singleton()->set_resource_name(mesh_hiz.recheck_args, "Mesh HiZ Recheck Args");
+	}
 }
 
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr2(RendererRD::FSR2Effect *effect) {
@@ -308,6 +358,15 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(Depth
 
 			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, voxelgi_buffer);
 		} break;
+		case DEPTH_FB_ROUGHNESS_VISIBILITY: {
+			ensure_normal_roughness_texture();
+			static const StringName name = SNAME("visibility_ids");
+			if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name)) {
+				render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, name, RD::DATA_FORMAT_R32G32_UINT, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
+			}
+			RID normal_roughness_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS);
+			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, name));
+		} break;
 		default: {
 			ERR_FAIL_V(RID());
 		} break;
@@ -441,6 +500,26 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			continue;
 		}
 
+		if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+			// Phase 2 of the camera's two-phase prepass (step 5e) draws only what phase 1 left to it: the opaque list's
+			// GPU-culled MultiMeshes (flag 8) and cluster draws (flag 4), and the mesh shading draws phase 1 listed
+			// meshlets for. Both test against the same pyramid of phase 1's depth.
+			if (mm_cull.prepass_phase == 2 || mesh_hiz.phase == 2) {
+				bool phase_two = mesh_hiz.phase == 2 && i < mesh_hiz.element_slot.size() && mesh_hiz.element_slot[i] != UINT32_MAX;
+				if (mm_cull.prepass_phase == 2 && element_info.cull_command != 0) {
+					const uint32_t job = mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS;
+					phase_two = (mm_cull.jobs[job].flags & 8) && mm_cull.jobs[job].reject_offset != 0xFFFFFFFF;
+				}
+				if (mm_cull.prepass_phase == 2 && element_info.cluster_job != 0) {
+					const MultiMeshCull::ClusterJob &cj = mm_cull.cluster_jobs[element_info.cluster_job - 1];
+					phase_two = phase_two || ((cj.flags & 4) && cj.drawn_bits != 0xFFFFFFFF);
+				}
+				if (!phase_two) {
+					continue;
+				}
+			}
+		}
+
 		push_constant.base_index = i + p_params->element_offset;
 
 		RID material_uniform_set;
@@ -477,6 +556,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		if (!mesh_surface) {
 			continue;
+		}
+		// Tessellated displacement: the surface's dice mesh, in every pass, with the triangle count the dicing wrote.
+		const bool raster_diced = surf->is_raster_diced();
+		if (raster_diced) {
+			mesh_surface = surf->raster_dice_surface;
 		}
 
 		//request a redraw if one of the shaders uses TIME
@@ -602,6 +686,123 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
 
 		const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
+
+		if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || p_pass_mode == PASS_MODE_COLOR) {
+			// Mesh shading: meshlets culled in the task stage (docs/ideas/raster-mesh-shader-clusters.md). Static
+			// triangle surfaces only; anything else, or a pipeline still compiling, takes the vertex path below. A
+			// material that moves its vertices can't have its meshlets culled (mesh_cull_safe), and a mesh path that
+			// culls nothing only redoes the fixed-function vertex pipeline (NVIDIA, "Advanced API Performance: Mesh
+			// Shaders": not recommended), so it stays on the vertex path; on the 4090 bamboo shot it cost +11%.
+			// Shadow passes and the camera's opaque passes switch apart; the depth prepass and the colour pass may
+			// mix paths per surface, as both write an invariant position.
+			uint64_t meshlet_address = 0;
+			uint32_t meshlet_first = 0;
+			uint32_t meshlet_count = 0;
+			const uint32_t mesh_instances = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
+			const RDD::MeshShaderCapabilities &mesh_caps = RD::get_singleton()->get_mesh_shader_capabilities();
+			const bool mesh_pass_on = shadow_pass ? GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/shadow_passes") : GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes");
+			if (_mesh_shadows_supported() && mesh_pass_on && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && element_info.cull_command == 0 && element_info.cluster_job == 0 && !raster_diced && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && !(surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1])) {
+				if (!scene_shader.shader.is_group_enabled(SceneShaderForwardClustered::SHADER_GROUP_MESH)) {
+					scene_shader.shader.enable_group(SceneShaderForwardClustered::SHADER_GROUP_MESH);
+				}
+				if (shader->version.is_valid() && scene_shader.shader.version_is_group_compiled(shader->version, SceneShaderForwardClustered::SHADER_GROUP_MESH)) {
+					SceneShaderForwardClustered::ShaderData::PipelineKey mesh_key = pipeline_key;
+					mesh_key.mesh_shading = true;
+					mesh_key.vertex_format_id = RD::INVALID_ID;
+					mesh_key.framebuffer_format_id = framebuffer_format;
+					mesh_key.wireframe = p_params->force_wireframe;
+					mesh_key.ubershader = 0;
+					mesh_key.shader_specialization = pipeline_specialization;
+					mesh_key.cull_mode = cull_mode;
+					const uint32_t mesh_hash = mesh_key.hash();
+					RID mesh_pipeline = shader->pipeline_hash_map.get_pipeline(mesh_key, mesh_hash, _ubershaders_skipped(), RSE::PIPELINE_SOURCE_SPECIALIZATION);
+					if (mesh_pipeline.is_valid()) {
+						RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, mesh_pipeline);
+						prev_shader = nullptr; // The vertex path rebinds its pipeline.
+						if (xforms_uniform_set.is_valid() && prev_xforms_uniform_set != xforms_uniform_set) {
+							RD::get_singleton()->draw_list_bind_uniform_set(draw_list, xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+							prev_xforms_uniform_set = xforms_uniform_set;
+						}
+						if (material_uniform_set != prev_material_uniform_set) {
+							if (material_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(material_uniform_set)) {
+								RD::get_singleton()->draw_list_bind_uniform_set(draw_list, material_uniform_set, MATERIAL_UNIFORM_SET);
+							}
+							prev_material_uniform_set = material_uniform_set;
+						}
+						SceneState::MeshPushConstant mesh_push = {};
+						mesh_push.base_index = push_constant.base_index;
+						mesh_push.uv_offset = push_constant.uv_offset;
+						if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
+							mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, mesh_push.multimesh_motion_vectors_current_offset, mesh_push.multimesh_motion_vectors_previous_offset);
+						}
+						mesh_push.meshlet_address[0] = uint32_t(meshlet_address);
+						mesh_push.meshlet_address[1] = uint32_t(meshlet_address >> 32);
+						mesh_push.meshlet_first = meshlet_first;
+						mesh_push.meshlet_count = meshlet_count;
+						mesh_push.mesh_instance_count = mesh_instances;
+						{
+							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
+							// Normal cones skip meshlets that face only the culled way (shadow passes cull front faces).
+							// A counter-clockwise front face swaps which side the culled face is.
+							if (cull_mode == RD::POLYGON_CULL_BACK) {
+								mesh_push.mesh_flags |= flip_front_face ? 4 : 2; // MESH_FLAG_CULL_FRONT : MESH_FLAG_CULL_BACK
+							} else if (cull_mode == RD::POLYGON_CULL_FRONT) {
+								mesh_push.mesh_flags |= flip_front_face ? 2 : 4;
+							}
+							if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+								if (mesh_hiz.texture.is_valid() && shader->mesh_hiz_safe) {
+									mesh_push.mesh_flags |= 8; // MESH_FLAG_HIZ
+								}
+							}
+							if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+								if (mesh_hiz.phase == 1 && shader->mesh_hiz_safe && i < mesh_hiz.element_slot.size()) {
+									const uint32_t entries = meshlet_count * mesh_instances;
+									mesh_hiz.list_wanted += entries;
+									mesh_hiz.slots_wanted++;
+									if (mesh_hiz.slots_used < mesh_hiz.slot_capacity && mesh_hiz.list_used + entries <= mesh_hiz.list_capacity) {
+										mesh_push.mesh_flags |= 16; // MESH_FLAG_HIZ_PREV
+										mesh_push.mesh_recheck_offset = mesh_hiz.list_used;
+										mesh_push.mesh_recheck_slot = mesh_hiz.slots_used;
+										mesh_hiz.element_slot[i] = mesh_hiz.slots_used;
+										mesh_hiz.element_offset[i] = mesh_hiz.list_used;
+										mesh_hiz.list_used += entries;
+										mesh_hiz.slots_used++;
+									}
+								} else if (mesh_hiz.phase == 2) {
+									mesh_push.mesh_flags |= 8 | 32; // MESH_FLAG_HIZ | MESH_FLAG_RECHECK
+									mesh_push.mesh_recheck_offset = mesh_hiz.element_offset[i];
+									mesh_push.mesh_recheck_slot = mesh_hiz.element_slot[i];
+								}
+							}
+						}
+						RD::get_singleton()->draw_list_set_push_constant(draw_list, &mesh_push, sizeof(SceneState::MeshPushConstant));
+						if (mesh_push.mesh_flags & 32) {
+							RD::get_singleton()->draw_list_draw_mesh_tasks_indirect(draw_list, mesh_hiz.recheck_args, mesh_push.mesh_recheck_slot * 16, 1, 16);
+						} else {
+							// Task lanes walk the draw's (copy, meshlet) pairs, 32 a workgroup; rows past the x limit go to y.
+							const uint64_t groups = (uint64_t(meshlet_count) * mesh_instances + 31) / 32;
+							const uint32_t groups_x = uint32_t(MIN(groups, uint64_t(mesh_caps.max_task_work_group_count[0])));
+							const uint32_t groups_y = uint32_t((groups + groups_x - 1) / groups_x);
+							RD::get_singleton()->draw_list_draw_mesh_tasks(draw_list, groups_x, groups_y, 1);
+							mesh_stat_groups.add(groups);
+							mesh_stat_pairs.add(uint64_t(meshlet_count) * mesh_instances);
+							mesh_stat_groups_per_copy.add(uint64_t((meshlet_count + 31) / 32) * mesh_instances);
+						}
+						mesh_stat_draws.increment();
+						i += element_info.repeat - 1;
+						continue;
+					}
+				}
+			} else if (!shader->mesh_cull_safe && _mesh_shadows_supported() && mesh_pass_on) {
+				mesh_stat_uncullable.increment();
+			}
+			if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+				if (mesh_hiz.phase == 2 && i < mesh_hiz.element_slot.size() && mesh_hiz.element_slot[i] != UINT32_MAX) {
+					continue; // Listed by the mesh path, which draws it in phase 2.
+				}
+			}
+		}
+
 		RID vertex_array_rd;
 		RID index_array_rd;
 		RID pipeline_rd;
@@ -651,7 +852,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		if (pipeline_valid) {
 			if (!emulate_point_size) {
-				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
+				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, raster_diced ? 0 : element_info.lod_index);
 			} else {
 				index_array_rd = RID();
 			}
@@ -719,8 +920,57 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					WARN_PRINT("Indirect draws are not supported when emulating point size.");
 				}
 				RD::get_singleton()->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
+			} else if (raster_diced && index_array_rd.is_valid()) {
+				RD::get_singleton()->draw_list_draw_indirect(draw_list, true, surf->raster_dice_args, surf->raster_dice_args_offset, 1, 0);
 			} else if (indirect) {
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
+			} else if ((element_info.cull_command != 0 || element_info.cluster_job != 0) && index_array_rd.is_valid()) {
+				// Culled per view on the GPU (MultiMeshCull): one draw per LOD band (step 3b), each by as many instances as
+				// survived, or (step 5) by the clusters that survived of those instances, an indexed draw per cluster.
+				const uint32_t bands = element_info.cull_command != 0 ? element_info.cull_bands : 1;
+				for (uint32_t b = 0; b < bands; b++) {
+					if (b < element_info.cluster_bands) {
+						const uint32_t k = element_info.cluster_job - 1 + b;
+						const MultiMeshCull::ClusterJob &cj = mm_cull.cluster_jobs[k];
+						index_array_rd = mm_cull.cluster_job_index_array[k];
+						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
+						prev_index_array_rd = index_array_rd;
+						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count, 5 * sizeof(uint32_t));
+						continue;
+					}
+					if (b > 0 || element_info.cluster_bands > 0) {
+						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index + b);
+						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
+						prev_index_array_rd = index_array_rd;
+					}
+					// Phase 2 of the two-phase prepass draws the records appended after phase 1's (the commands' copies).
+					const uint32_t command = element_info.cull_command - 1 + b + (mm_cull.prepass_phase == 2 ? mm_cull.command_capacity : 0);
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, command * 5 * sizeof(uint32_t), 1, 0);
+				}
+			} else if (surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies && index_array_rd.is_valid()) {
+				// The undiced copies by ranges, then each diced copy from its dice mesh as that one instance.
+				const RasterDiceCopies &dc = *surf->raster_dice_copies;
+				const bool shadow_surface = mesh_surface != surf->surface && dc.shadow_levels > 0;
+				const uint32_t level = MIN(element_info.lod_index, (shadow_surface ? dc.shadow_levels : dc.lod_levels) - 1);
+				const uint32_t block = (shadow_surface ? dc.lod_levels : 0) + level;
+				if (dc.range_count > 0) {
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, dc.range_args, block * dc.range_count * 20, dc.range_count, 20);
+				}
+				const uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.color_pass_flags, pipeline_key.ubershader);
+				const bool motion_vectors = pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+				for (const RasterDiceCopies::Copy &copy : dc.copies) {
+					RID copy_vertex_array;
+					RD::VertexFormatID copy_format = 0;
+					mesh_storage->mesh_surface_get_vertex_arrays_and_format(copy.dice_surface, input_mask, motion_vectors, false, copy_vertex_array, copy_format);
+					if (copy_format != pipeline_key.vertex_format_id) {
+						continue; // Never for an uncompressed source: its dice mesh has its layout.
+					}
+					RD::get_singleton()->draw_list_bind_vertex_array(draw_list, copy_vertex_array);
+					RD::get_singleton()->draw_list_bind_index_array(draw_list, mesh_storage->mesh_surface_get_index_array(copy.dice_surface, 0));
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, copy.args, copy.args_offset, 1, 0);
+					prev_vertex_array_rd = copy_vertex_array;
+					prev_index_array_rd = mesh_storage->mesh_surface_get_index_array(copy.dice_surface, 0);
+				}
 			} else {
 				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}
@@ -1104,10 +1354,12 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
 
 		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
+		const bool raster_diced = surface->is_raster_diced();
 		uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(surface->surface);
 		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
 
-		if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+		// A dice mesh is uncompressed whatever its source.
+		if ((format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && !raster_diced) {
 			surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(surface->surface);
 			uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(surface->surface);
 		}
@@ -1123,9 +1375,23 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		instance_data.material_feedback_index = material_feedback_index;
 		instance_data.set_uv_scale(uv_scale);
 
+		// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): the pad holds 1 + the job's index list offset, which
+		// the vertex stage reads its record through; 0 draws every record.
+		uint32_t cull_list_offset = 0;
+		uint32_t cull_bands = 1;
+		uint32_t cull_job = 0xFFFFFFFF;
+		// Surfaces drawn as dice copies this frame draw their records raw: no GPU cull list remaps them.
+		const uint32_t cull_command = (surface->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surface->raster_dice_copies) ? 0u : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job);
+		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
+		uint32_t cluster_bands = 0;
+		// A diced surface draws its dice mesh, not the source's clusters.
+		const uint32_t cluster_job = (!raster_diced && (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH))) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cluster_bands) : 0;
+		const uint32_t cull_list = cull_command ? cull_list_offset + 1 : 0;
+		memcpy(&instance_data.compressed_aabb_position[3], &cull_list, sizeof(uint32_t));
+
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
 
-		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
+		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || cluster_job != 0 || raster_diced;
 
 		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
@@ -1145,6 +1411,10 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		RenderElementInfo &element_info = rl->element_info[p_offset + i];
 
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF);
+		element_info.cull_command = cull_command;
+		element_info.cluster_job = cluster_job;
+		element_info.cull_bands = cull_command ? cull_bands : 1;
+		element_info.cluster_bands = cluster_bands;
 
 		if (cant_repeat) {
 			prev_surface = nullptr;
@@ -1285,7 +1555,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		bool uses_motion = false;
 		float fade_alpha = 1.0;
 
-		if (inst->fade_near || inst->fade_far) {
+		// A MultiMesh whose records fade per record on the GPU (step 4) stays opaque: the cull pass dithers each record.
+		if ((inst->fade_near || inst->fade_far) && !_mm_cull_record_ranges(inst)) {
 			float fade_dist = inst->transformed_aabb.get_center().distance_to(p_render_data->scene_data->cam_transform.origin);
 			// Use `smoothstep()` to make opacity changes more gradual and less noticeable to the player.
 			if (inst->fade_far && fade_dist > inst->fade_far_begin) {
@@ -1428,13 +1699,19 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		// which covers both raster-only and RT-only instances before this loop runs.
 
 		while (surf) {
+			if (unlikely(surf->rt_ray_proxy)) {
+				surf = surf->next; // Path tracer only.
+				continue;
+			}
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 
-			// LOD
-			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			// LOD. A shadow pass draws the shadow mesh (surface_shadow), so it takes that mesh's own LODs: a shadow-only LOD
+			// chain (GrassField3D's blades, docs/ideas/gpu-driven-plants.md, step 5h) then falls with the cascade's texel.
+			void *lod_surface = (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) && surf->surface_shadow ? surf->surface_shadow : surf->surface;
+			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -1961,6 +2238,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 	//prepare shadow rendering
 	if (render_shadows) {
+		// Step 5f: the masked cascades' receiver masks, from this frame's prepass depth, before their casters cull.
+		_mm_receiver_masks_build(p_render_data);
 		_render_shadow_begin();
 
 		//render directional shadows
@@ -2277,8 +2556,1349 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 	}
 }
 
+/* Instance state (docs/ideas/gpu-driven-plants.md) */
+
+void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame) {
+	GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_instance);
+	if (ginstance->instance_state_material.is_null() || ginstance->data->base_type != RSE::INSTANCE_MULTIMESH) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(ginstance->instance_state_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+		return;
+	}
+	RendererRD::MeshStorage::MultiMeshStateLayout layout;
+	if (!mesh_storage->multimesh_get_instance_state_layout(ginstance->data->base, layout) || layout.count == 0 || layout.per < md->shader_data->instance_state.per) {
+		return;
+	}
+	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
+	if (!mesh_storage->multimesh_claim_instance_state(ginstance->data->base, p_frame)) {
+		return;
+	}
+
+	struct Params {
+		float model[12];
+		float prev_model[12];
+		uint32_t count;
+		uint32_t stride;
+		uint32_t color_offset;
+		uint32_t custom_offset;
+		uint32_t current_base;
+		uint32_t previous_base;
+		uint32_t per;
+		uint32_t format_2d;
+	};
+	static_assert(sizeof(Params) == 128);
+	Params p;
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->transform, p.model);
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->prev_transform, p.prev_model);
+	p.count = layout.count;
+	p.stride = layout.stride;
+	p.color_offset = layout.color_offset;
+	p.custom_offset = layout.custom_offset;
+	p.current_base = layout.current_base;
+	p.previous_base = layout.previous_base;
+	p.per = layout.per;
+	p.format_2d = layout.format_2d ? 1 : 0;
+	const uint32_t at = instance_state_params.size();
+	instance_state_params.resize(at + sizeof(Params));
+	memcpy(instance_state_params.ptr() + at, &p, sizeof(Params));
+
+	InstanceStateDispatch d;
+	d.multimesh = ginstance->data->base;
+	d.material = ginstance->instance_state_material;
+	d.pipeline = md->shader_data->instance_state.pipeline;
+	d.count = layout.count;
+	instance_state_dispatches.push_back(d);
+}
+
+void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data) {
+	if (p_render_data == nullptr || p_render_data->scene_data == nullptr) {
+		return;
+	}
+	// Off: no state is written, so every vertex() works the values out itself (the A/B baseline).
+	if (!GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state")) {
+		return;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	instance_state_dispatches.clear();
+	instance_state_params.clear();
+	if (p_render_data->instances) {
+		for (uint32_t i = 0; i < p_render_data->instances->size(); i++) {
+			_gather_instance_state((*p_render_data->instances)[i], frame);
+		}
+	}
+	for (int s = 0; s < p_render_data->render_shadow_count; s++) {
+		const RendererSceneRender::RenderShadowData &sd = p_render_data->render_shadows[s];
+		for (uint32_t i = 0; i < sd.instances.size(); i++) {
+			_gather_instance_state(sd.instances[i], frame);
+		}
+		for (uint32_t i = 0; i < sd.dynamic_instances.size(); i++) {
+			_gather_instance_state(sd.dynamic_instances[i], frame);
+		}
+	}
+	if (p_render_data->rt_instances) {
+		// Traced but not drawn: the path tracer's capture runs vertex() on them too.
+		for (uint32_t i = 0; i < p_render_data->rt_instances->size(); i++) {
+			_gather_instance_state((*p_render_data->rt_instances)[i], frame);
+		}
+	}
+	if (instance_state_dispatches.is_empty()) {
+		return;
+	}
+
+	RD *rd = RD::get_singleton();
+	SceneShaderForwardClustered &ss = scene_shader;
+	const uint32_t needed = instance_state_dispatches.size();
+	if (needed > instance_state_params_capacity) {
+		if (instance_state_params_buffer.is_valid()) {
+			rd->free_rid(instance_state_params_buffer); // Its uniform set goes with it.
+		}
+		instance_state_params_capacity = MAX(needed, instance_state_params_capacity * 2);
+		instance_state_params_buffer = rd->storage_buffer_create(instance_state_params_capacity * 128);
+		instance_state_frame_set = RID();
+	}
+	if (instance_state_frame_buffer.is_null()) {
+		instance_state_frame_buffer = rd->uniform_buffer_create(sizeof(float) * 36);
+		instance_state_frame_set = RID();
+	}
+	rd->buffer_update(instance_state_params_buffer, 0, instance_state_params.size(), instance_state_params.ptr());
+
+	// The times the scene's UBO holds (RenderSceneDataRD::update_ubo()), to the bit: vertex() compares them.
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	float frame_data[36] = {};
+	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data);
+	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data + 16); // The scene's previous main camera is this one.
+	float frame_time = sd->time;
+	float prev_time = sd->time;
+	prev_time -= sd->time_step;
+	frame_data[32] = frame_time;
+	frame_data[33] = prev_time;
+	rd->buffer_update(instance_state_frame_buffer, 0, sizeof(frame_data), frame_data);
+
+	if (instance_state_frame_set.is_null() || !rd->uniform_set_is_valid(instance_state_frame_set)) {
+		Vector<RD::Uniform> uniforms;
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.binding = 0;
+		u.append_id(instance_state_params_buffer);
+		uniforms.push_back(u);
+		RD::Uniform uf;
+		uf.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		uf.binding = 1;
+		uf.append_id(instance_state_frame_buffer);
+		uniforms.push_back(uf);
+		instance_state_frame_set = rd->uniform_set_create(uniforms, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
+	}
+	RID base_set = ss.get_instance_state_base_uniform_set();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
+	RENDER_TIMESTAMP("Instance State"); // Ends at the next timestamp (Prepare 3D Scene): its GPU cost in --gpu-profile.
+	rd->draw_command_begin_label("Instance State");
+	RD::ComputeListID compute_list = rd->compute_list_begin();
+	RID bound_pipeline;
+	for (uint32_t i = 0; i < instance_state_dispatches.size(); i++) {
+		const InstanceStateDispatch &d = instance_state_dispatches[i];
+		SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(d.material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+			continue;
+		}
+		RID mm_set = mesh_storage->multimesh_get_instance_state_compute_set(d.multimesh, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
+		if (mm_set.is_null()) {
+			continue;
+		}
+		const bool has_material_set = md->shader_data->instance_state.ubo_size > 0 || !md->shader_data->instance_state.texture_uniforms.is_empty();
+		RID material_set = has_material_set ? md->get_instance_state_uniform_set() : RID();
+		if (has_material_set && material_set.is_null()) {
+			continue; // Its uniforms are not uploaded yet: vertex() works the values out this frame.
+		}
+		if (d.pipeline != bound_pipeline) {
+			rd->compute_list_bind_compute_pipeline(compute_list, d.pipeline);
+			bound_pipeline = d.pipeline;
+			rd->compute_list_bind_uniform_set(compute_list, base_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_BASE);
+			rd->compute_list_bind_uniform_set(compute_list, instance_state_frame_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
+		}
+		rd->compute_list_bind_uniform_set(compute_list, mm_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
+		if (material_set.is_valid()) {
+			rd->compute_list_bind_uniform_set(compute_list, material_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MATERIAL);
+		}
+		uint32_t push[4] = { i, 0, 0, 0 };
+		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
+	}
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
+/* MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2) */
+
+// Records below this many are drawn as they are: a job and an indirect draw cost more than they save.
+static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
+
+bool RenderForwardClustered::_visibility_stats_enabled() {
+	static const bool enabled = OS::get_singleton()->get_environment("BERLENGA_VIS_STATS") == "1";
+	return enabled;
+}
+
+void RenderForwardClustered::_visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers) {
+	VisibilityStats &v = visibility_stats;
+	RD *rd = RD::get_singleton();
+	if (v.shader_version.is_null()) {
+		Vector<String> modes;
+		modes.push_back("\n");
+		v.shader.initialize(modes);
+		v.shader_version = v.shader.version_create();
+		v.pipeline = rd->compute_pipeline_create(v.shader.version_get_shader(v.shader_version, 0));
+		v.buffer = rd->storage_buffer_create(8 * sizeof(uint32_t));
+	}
+	if (v.pending) {
+		return; // one measurement at a time (another viewport this frame)
+	}
+	const RID ids = p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("visibility_ids"));
+	v.size = p_render_buffers->get_internal_size();
+	rd->buffer_clear(v.buffer, 0, 8 * sizeof(uint32_t));
+	LocalVector<RD::Uniform> uniforms;
+	RD::Uniform u_ids;
+	u_ids.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u_ids.binding = 0;
+	u_ids.append_id(ids);
+	uniforms.push_back(u_ids);
+	RD::Uniform u_buffer;
+	u_buffer.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u_buffer.binding = 1;
+	u_buffer.append_id(v.buffer);
+	uniforms.push_back(u_buffer);
+	const RID shader = v.shader.version_get_shader(v.shader_version, 0);
+	RENDER_TIMESTAMP("Visibility Stats");
+	rd->draw_command_begin_label("Visibility Stats");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, v.pipeline);
+	rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+	int32_t push[4] = { v.size.x, v.size.y, 0, 0 };
+	rd->compute_list_set_push_constant(list, push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, (v.size.x + 1) / 2, (v.size.y + 1) / 2, 1);
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+	v.pending = true;
+}
+
+void RenderForwardClustered::_visibility_stats_print() {
+	VisibilityStats &v = visibility_stats;
+	if (!v.pending) {
+		return;
+	}
+	v.pending = false;
+	const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(v.buffer, 0, 8 * sizeof(uint32_t));
+	const uint32_t *s = reinterpret_cast<const uint32_t *>(data.ptr());
+	// Forward shades 4 lanes per (triangle, quad); a visibility resolve one per covered pixel.
+	const double forward_lanes = 4.0 * s[2];
+	const double resolve_lanes = s[0];
+	print_line(vformat("VIS_STATS size=%dx%d pixels=%d quads=%d tri_quads=%d single_px=%d quads_by_tris=%d,%d,%d,%d forward_lanes=%d resolve_lanes=%d quad_efficiency=%.3f lane_ratio=%.2f",
+			v.size.x, v.size.y, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], int64_t(forward_lanes), int64_t(resolve_lanes),
+			forward_lanes > 0.0 ? resolve_lanes / forward_lanes : 0.0, resolve_lanes > 0.0 ? forward_lanes / resolve_lanes : 0.0));
+}
+
+bool RenderForwardClustered::_mm_cull_stats_enabled() {
+	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_MM_CULL_STATS") == "1";
+	return stats;
+}
+
+void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
+	RendererRD::MeshStorage::get_singleton()->process_cluster_builds(); // Clusters the workers finished (step 5).
+	_visibility_stats_print(); // the last render's measurement (a read back: benches only)
+	MultiMeshCull &c = mm_cull;
+	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
+	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.
+	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_render_data->reflection_probe.is_null() && p_render_data->scene_data->view_count == 1 && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
+	c.view_valid = false;
+	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
+	const bool stats = _mm_cull_stats_enabled();
+	if (stats && c.jobs_dispatched > 0) {
+		const Vector<uint8_t> counts = RD::get_singleton()->buffer_get_data(c.counter_buffer, 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		const uint32_t *kept = reinterpret_cast<const uint32_t *>(counts.ptr());
+		uint64_t total = 0;
+		uint64_t drawn = 0;
+		uint64_t per_band[MM_CULL_MAX_BANDS] = {};
+		for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
+			total += c.jobs[i].count;
+			for (uint32_t b = 0; b < MM_CULL_MAX_BANDS; b++) {
+				drawn += kept[c.jobs[i].counter + b];
+				per_band[b] += kept[c.jobs[i].counter + b]; // by band: the instance's own LOD, then each coarser one
+			}
+		}
+		String bands_text;
+		for (uint32_t b = 0; b < MM_CULL_MAX_BANDS; b++) {
+			bands_text += (b ? "," : "") + itos(per_band[b]);
+		}
+		print_line(vformat("MM_CULL jobs=%d commands=%d instances=%d drawn=%d (%.1f%%) lod_bands=%s", c.jobs_dispatched, c.commands_dispatched, total, drawn, total ? 100.0 * double(drawn) / double(total) : 0.0, bands_text));
+		// Per view: instances and triangles the GPU kept, and the share whose material discards (alpha-tested
+		// fragments: no early depth, the fragment shader runs for every covered sample).
+		const uint32_t stat_n = MIN(c.stat_command_view.size(), c.command_counters.size());
+		HashMap<uint32_t, Vector3i> per_view; // x instances, y triangles (thousands), z alpha triangles (thousands)
+		LocalVector<uint32_t> order;
+		for (uint32_t i = 0; i < stat_n; i++) {
+			if (c.stat_clustered_jobs.has(c.command_counters[i] / MM_CULL_MAX_BANDS)) {
+				continue; // drawn by its clusters, counted below
+			}
+			const uint32_t k = kept[c.command_counters[i]];
+			const uint32_t v = c.stat_command_view[i];
+			if (!per_view.has(v)) {
+				per_view[v] = Vector3i();
+				order.push_back(v);
+			}
+			const uint64_t tris = uint64_t(k) * c.stat_command_tris[i];
+			Vector3i &acc = per_view[v];
+			acc.x += int(k);
+			acc.y += int(tris / 1000);
+			acc.z += c.stat_command_alpha[i] ? int(tris / 1000) : 0;
+		}
+		// The heaviest draws: triangles per instance, kept instances, band, the job's first LOD and instance count.
+		LocalVector<Pair<uint64_t, uint32_t>> heavy;
+		for (uint32_t i = 0; i < stat_n; i++) {
+			if (c.stat_clustered_jobs.has(c.command_counters[i] / MM_CULL_MAX_BANDS)) {
+				continue;
+			}
+			heavy.push_back(Pair<uint64_t, uint32_t>(uint64_t(kept[c.command_counters[i]]) * c.stat_command_tris[i], i));
+		}
+		heavy.sort_custom<PairSort<uint64_t, uint32_t>>();
+		for (uint32_t h = 0; h < MIN(heavy.size(), 12u); h++) {
+			const uint32_t i = heavy[heavy.size() - 1 - h].second;
+			const uint32_t counter = c.command_counters[i];
+			const MultiMeshCull::Job &job = c.jobs[counter / MM_CULL_MAX_BANDS];
+			const uint32_t v = c.stat_command_view[i];
+			print_line(vformat("MM_CULL_HEAVY %s ktris=%d tris_per=%d kept=%d of %d band=%d lod_first=%d", (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : ""), heavy[heavy.size() - 1 - h].first / 1000, c.stat_command_tris[i], kept[counter], job.count, counter % MM_CULL_MAX_BANDS, job.lod_first));
+		}
+		for (uint32_t v : order) {
+			const Vector3i &acc = per_view[v];
+			const String name = (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : "");
+			print_line(vformat("MM_CULL_VIEW %s instances=%d ktris=%d alpha_ktris=%d", name, acc.x, acc.y, acc.z));
+		}
+	}
+	if (stats && c.cluster_jobs_dispatched > 0) {
+		const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(c.cluster_command_buffer, 0, (c.cluster_job_capacity + c.cluster_commands_used) * sizeof(uint32_t));
+		const uint32_t *u = reinterpret_cast<const uint32_t *>(data.ptr());
+		uint64_t possible = 0;
+		uint64_t kept = 0;
+		uint64_t draws = 0;
+		for (uint32_t i = 0; i < c.cluster_jobs_dispatched; i++) {
+			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
+			possible += uint64_t(cj.record_count) * cj.cluster_count;
+			draws += u[cj.count_slot];
+			for (uint32_t k = 0; k < cj.cluster_count; k++) {
+				kept += u[cj.counters + k];
+			}
+		}
+		print_line(vformat("MM_CLUSTERS jobs=%d clusters=%d kept=%d (%.1f%%) draws=%d", c.cluster_jobs_dispatched, possible, kept, possible ? 100.0 * double(kept) / double(possible) : 0.0, draws));
+		// Per view: the triangles the cluster draws hold (each command: index count x surviving records).
+		HashMap<uint32_t, uint64_t> view_tris;
+		LocalVector<uint32_t> order;
+		for (uint32_t i = 0; i < c.cluster_jobs_dispatched && i < c.stat_cluster_view.size(); i++) {
+			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
+			uint64_t tris = 0;
+			for (uint32_t d = 0; d < u[cj.count_slot] && d < cj.cluster_count; d++) {
+				const uint32_t at = cj.command_offset + d * 5;
+				tris += uint64_t(u[at] / 3) * u[at + 1];
+			}
+			const uint32_t v = c.stat_cluster_view[i];
+			if (!view_tris.has(v)) {
+				view_tris[v] = 0;
+				order.push_back(v);
+			}
+			view_tris[v] += tris;
+		}
+		for (uint32_t v : order) {
+			print_line(vformat("MM_CLUSTERS_VIEW %s ktris=%d", (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : ""), view_tris[v] / 1000));
+		}
+	}
+	c.jobs.clear();
+	c.job_multimesh.clear();
+	c.job_of.clear();
+	c.cluster_jobs.clear();
+	c.cluster_job_multimesh.clear();
+	c.cluster_job_table.clear();
+	c.cluster_job_index_array.clear();
+	c.cluster_commands_used = 0;
+	c.cluster_jobs_dispatched = 0;
+	c.recull_job_begin = c.recull_job_end = 0;
+	c.recull_cluster_begin = c.recull_cluster_end = 0;
+	c.commands.clear();
+	c.command_counters.clear();
+	c.stat_command_view.clear();
+	c.stat_command_tris.clear();
+	c.stat_command_alpha.clear();
+	c.stat_views.clear();
+	c.stat_shadow_views = 0;
+	c.stat_cluster_view.clear();
+	c.stat_clustered_jobs.clear();
+	c.list_used = 0;
+	c.jobs_dispatched = 0;
+	c.commands_dispatched = 0;
+	c.view_occlusion = false;
+	c.occlusion_pending = false;
+	c.two_phase = false;
+	c.two_phase_ran = false;
+	c.prepass_phase = 0;
+	c.reject_clears.clear();
+	if (!GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling")) {
+		return;
+	}
+	// Grow to what the last frame wanted (and a first size): a job that does not fit is drawn uncut this frame.
+	RD *rd = RD::get_singleton();
+	bool remade = false;
+	auto grow = [&](uint32_t p_needed, uint32_t p_min, uint32_t &r_capacity) -> bool {
+		uint32_t want = MAX(p_needed + p_needed / 4, p_min);
+		if (r_capacity >= want && r_capacity >= p_min) {
+			return false;
+		}
+		r_capacity = MAX(want, r_capacity * 2);
+		return true;
+	};
+	if (grow(c.job_needed, 256, c.job_capacity)) {
+		if (c.job_buffer.is_valid()) {
+			rd->free_rid(c.job_buffer);
+			rd->free_rid(c.counter_buffer);
+		}
+		c.job_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(MultiMeshCull::Job));
+		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		if (c.counter_snapshot_buffer.is_valid()) {
+			rd->free_rid(c.counter_snapshot_buffer);
+		}
+		c.counter_snapshot_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		remade = true;
+	}
+	if (grow(c.list_needed, 1 << 18, c.list_capacity)) {
+		if (c.list_buffer.is_valid()) {
+			rd->free_rid(c.list_buffer);
+		}
+		c.list_buffer = rd->storage_buffer_create(c.list_capacity * sizeof(uint32_t));
+		remade = true;
+	}
+	if (grow(c.command_needed, 1024, c.command_capacity)) {
+		if (c.command_buffer.is_valid()) {
+			rd->free_rid(c.command_buffer);
+			rd->free_rid(c.command_counter_buffer);
+		}
+		// Twice: the second half holds phase 2's copies of the commands (two-phase prepass, step 5e).
+		c.command_buffer = rd->storage_buffer_create(c.command_capacity * 2 * 5 * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		c.command_counter_buffer = rd->storage_buffer_create(c.command_capacity * sizeof(uint32_t));
+		remade = true;
+	}
+	const bool cluster_jobs_grew = grow(c.cluster_job_needed, 64, c.cluster_job_capacity);
+	const bool cluster_commands_grew = grow(c.cluster_command_needed, 1 << 16, c.cluster_command_capacity);
+	if (cluster_jobs_grew || cluster_commands_grew) {
+		if (c.cluster_job_buffer.is_valid()) {
+			rd->free_rid(c.cluster_job_buffer);
+			rd->free_rid(c.cluster_command_buffer);
+		}
+		c.cluster_job_buffer = rd->storage_buffer_create(c.cluster_job_capacity * sizeof(MultiMeshCull::ClusterJob));
+		c.cluster_command_buffer = rd->storage_buffer_create((c.cluster_job_capacity + c.cluster_command_capacity) * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		remade = true;
+	}
+	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
+		Vector<RD::Uniform> uniforms;
+		const RID buffers[10] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer };
+		for (int i = 0; i < 10; i++) {
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			u.binding = i;
+			u.append_id(buffers[i]);
+			uniforms.push_back(u);
+		}
+		c.frame_set = rd->uniform_set_create(uniforms, c.shader.version_get_shader(c.shader_version, 0), 0);
+	}
+	c.job_needed = 0;
+	c.list_needed = 0;
+	c.command_needed = 0;
+	c.cluster_job_needed = 0;
+	c.cluster_command_needed = 0;
+}
+
+void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data) {
+	MultiMeshCull &c = mm_cull;
+	c.view_valid = false;
+	if (c.job_buffer.is_null() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling")) {
+		return;
+	}
+	const Vector<Plane> planes = p_projection.get_projection_planes(p_transform);
+	ERR_FAIL_COND(planes.size() != 6);
+	c.view_plane_count = 0;
+	for (int i = 0; i < 6; i++) {
+		// A shadow keeps what lies between the light and its near plane: those casters still shade the view.
+		if (p_shadow && i == Projection::PLANE_NEAR) {
+			continue;
+		}
+		c.view_planes[c.view_plane_count++] = planes[i];
+	}
+	// The LOD test _fill_render_list() runs per instance (distance from the main camera to the box, times the
+	// multiplier, at least the shadow floor), run per record. Off when LODs are off or the view is orthographic, where
+	// every record takes the instance's LOD.
+	c.view_eye = p_scene_data ? p_scene_data->main_cam_transform.origin : p_transform.origin;
+	c.view_lod = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_lod") && p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f;
+	if (c.view_lod) {
+		c.view_lod_multiplier = p_scene_data->lod_distance_multiplier;
+		c.view_lod_threshold = p_scene_data->screen_mesh_lod_threshold;
+		c.view_lod_floor = p_scene_data->shadow_lod_floor;
+	}
+	const bool dag_lod = p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f;
+	// Scaled from the viewport's mesh LOD threshold: at 0.25 the hierarchy beat the discrete LODs at the full
+	// threshold on every crop measured (docs/ideas/gpu-driven-plants.md, step 5c) for a fraction of their triangles.
+	c.view_dag_threshold = dag_lod ? p_scene_data->screen_mesh_lod_threshold * float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/cluster_lod_threshold_scale")) : 0.0f;
+	c.view_dag_multiplier = dag_lod ? p_scene_data->lod_distance_multiplier : 1.0f;
+	c.view_dag_floor = dag_lod ? p_scene_data->shadow_lod_floor : 0.0f;
+	c.view_shadow = p_shadow;
+	// A cached shadow layer (multiplier 0): the LOD bands and the cluster LOD above already fall to the cascade's
+	// texel floor alone (distance x 0), as the CPU's shadow_texel_lod; the visibility ranges, which have no such
+	// floor, are left out there (_mm_cull_element()).
+	c.view_camera_free = p_shadow && p_scene_data && p_scene_data->lod_distance_multiplier == 0.0f;
+	c.view_origin = p_transform.origin;
+	c.view_id++;
+	c.view_valid = true;
+	if (_mm_cull_stats_enabled()) {
+		c.stat_views.push_back(p_shadow ? vformat("shadow%d", c.stat_shadow_views++) : String("camera"));
+	}
+}
+
+bool RenderForwardClustered::_mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const {
+	return mm_cull.record_ranges && (p_instance->fade_near || p_instance->fade_far) && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && p_instance->mesh_instance.is_null() && p_instance->instance_count >= MM_CULL_MIN_INSTANCES;
+}
+
+uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job) {
+	MultiMeshCull &c = mm_cull;
+	if (!c.view_valid) {
+		return 0;
+	}
+	GeometryInstanceForwardClustered *inst = p_surface->owner;
+	// Every record in a cached shadow layer: a band by the camera's distance would bake into pages no signature tracks.
+	const bool ranges = _mm_cull_record_ranges(inst) && !c.view_camera_free;
+	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
+		return 0;
+	}
+	if (p_surface->shader && p_surface->shader->uses_point_size) {
+		return 0;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	// A shadow view draws the shadow mesh, with its own LODs (_fill_render_list()).
+	void *lod_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
+	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(lod_surface, p_lod_index);
+	if (index_count == 0) {
+		return 0; // Not indexed.
+	}
+
+	// Per-record LOD (step 3b): _fill_render_list() gave the instance the LOD of its box's nearest point; the records
+	// span the LODs up to that of its farthest point. Each record goes to the band of its own distance.
+	uint32_t bands = 1;
+	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
+	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
+	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	if (c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
+		const AABB &box = inst->transformed_aabb;
+		Vector3 far_point;
+		for (int a = 0; a < 3; a++) {
+			const real_t lo = box.position[a];
+			const real_t hi = box.position[a] + box.size[a];
+			far_point[a] = Math::abs(c.view_eye[a] - lo) > Math::abs(c.view_eye[a] - hi) ? lo : hi;
+		}
+		const float scale = inst->lod_model_scale * inst->lod_bias;
+		uint32_t far_indices = 0;
+		const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor), c.view_lod_threshold, far_indices);
+		if (far_lod > p_lod_index) {
+			bands = MIN(far_lod - p_lod_index + 1, MM_CULL_MAX_BANDS);
+			for (uint32_t b = 1; b < bands; b++) {
+				// mesh_surface_get_lod() takes LOD l when edge_length x scale / distance <= threshold.
+				band_edge[b - 1] = mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, p_lod_index + b) * scale / c.view_lod_threshold;
+			}
+		}
+	}
+
+	const bool occlusion = c.view_occlusion;
+	// Surfaces sorted per LOD keep their own job: their bands start at their own distances.
+	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0);
+	uint32_t job_index;
+	const uint32_t *found = c.job_of.getptr(key);
+	if (found) {
+		job_index = *found;
+	} else {
+		RendererRD::MeshStorage::MultiMeshCullLayout layout;
+		if (!mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) || layout.count == 0) {
+			return 0;
+		}
+		const uint32_t count = MIN(layout.count, inst->instance_count);
+		if (ranges && count >= (1u << 24)) {
+			return 0; // The fade rides in the list entry's top byte.
+		}
+		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
+		const bool rejects = c.two_phase && c.view_recull && !occlusion;
+		const uint32_t entries = count * bands + (rejects ? count + 1 : 0);
+		c.job_needed = MAX(c.job_needed, c.jobs.size() + 1);
+		c.list_needed = MAX(c.list_needed, c.list_used + entries);
+		if (c.jobs.size() + 1 > c.job_capacity || c.list_used + entries > c.list_capacity) {
+			return 0;
+		}
+		MultiMeshCull::Job job = {};
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
+		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
+		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
+		const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		const float margin = 0.33f * float(aabb.get_longest_axis_size());
+		job.aabb_position[0] = aabb.position.x;
+		job.aabb_position[1] = aabb.position.y;
+		job.aabb_position[2] = aabb.position.z;
+		job.aabb_position[3] = margin;
+		job.aabb_size[0] = aabb.size.x;
+		job.aabb_size[1] = aabb.size.y;
+		job.aabb_size[2] = aabb.size.z;
+		for (uint32_t i = 0; i < c.view_plane_count; i++) {
+			job.planes[i][0] = c.view_planes[i].normal.x;
+			job.planes[i][1] = c.view_planes[i].normal.y;
+			job.planes[i][2] = c.view_planes[i].normal.z;
+			job.planes[i][3] = c.view_planes[i].d;
+		}
+		job.plane_count = c.view_plane_count;
+		job.count = count;
+		job.stride = layout.stride;
+		job.base = layout.base;
+		job.format_2d = layout.format_2d ? 1 : 0;
+		job.list_offset = c.list_used;
+		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
+		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion ? 8 : 0);
+		job.range[0] = inst->fade_near_begin;
+		job.range[1] = inst->fade_near_end;
+		job.range[2] = inst->fade_far_begin;
+		job.range[3] = inst->fade_far_end;
+		// instance_state()'s CULL flags may follow the camera (the grass outer band): not in a cached shadow layer.
+		job.cull_flags = c.view_camera_free ? 0xFFFFFFFF : layout.cull_flags;
+		job.state_time = c.frame_time;
+		job.lod_bands = bands;
+		job.lod_first = p_lod_index;
+		job.lod_eye[0] = c.view_eye.x;
+		job.lod_eye[1] = c.view_eye.y;
+		job.lod_eye[2] = c.view_eye.z;
+		job.lod_eye[3] = c.view_lod_multiplier;
+		for (uint32_t b = 0; b < MM_CULL_MAX_BANDS - 1; b++) {
+			job.lod_edge[b] = band_edge[b];
+		}
+		job.lod_edge[MM_CULL_MAX_BANDS - 1] = c.view_lod_floor;
+		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
+		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
+		if (rejects) {
+			c.reject_clears.push_back(job.reject_offset);
+			c.reject_clears.push_back(1);
+		}
+		c.occlusion_pending = c.occlusion_pending || occlusion;
+		c.list_used += entries;
+		job_index = c.jobs.size();
+		c.jobs.push_back(job);
+		c.job_multimesh.push_back(inst->data->base);
+		c.job_of.insert(key, job_index);
+	}
+
+	const MultiMeshCull::Job &job = c.jobs[job_index];
+	bands = job.lod_bands;
+	const uint32_t command = c.commands.size() / 5;
+	c.command_needed = MAX(c.command_needed, command + bands);
+	if (command + bands > c.command_capacity) {
+		return 0;
+	}
+	for (uint32_t b = 0; b < bands; b++) {
+		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, p_lod_index + b));
+		c.commands.push_back(0); // instance count, from the band's counter
+		c.commands.push_back(0);
+		c.commands.push_back(0);
+		c.commands.push_back(b * job.count); // first instance: the band's list follows the one before
+		c.command_counters.push_back(job.counter + b);
+		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
+			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
+			c.stat_command_tris.push_back(c.commands[c.commands.size() - 5] / 3);
+			c.stat_command_alpha.push_back(p_surface->shader && (p_surface->shader->uses_alpha_clip || (p_surface->shader->uses_discard && !p_surface->shader->discard_only_camera_cutout)) ? 1 : 0);
+		}
+	}
+	r_list_offset = job.list_offset;
+	r_bands = bands;
+	r_job = job_index;
+	return command + 1;
+}
+
+// Step 5 (docs/ideas/gpu-driven-plants.md): a mesh with clusters (MeshStorage::_mesh_build_clusters()) drawn at full
+// detail is drawn by the clusters that survive the view (frustum, backface cone, depth pyramid), each record x cluster
+// tested in compute and drawn by an indexed indirect draw whose count the GPU writes (Haar and Aaltonen 2015, the
+// cluster pass; Wihlidal 2016). A MultiMesh's records come from its instance job's band 0 list.
+uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands) {
+	MultiMeshCull &c = mm_cull;
+	r_cluster_bands = 0;
+	if (!c.view_valid || !c.cluster_supported || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling")) {
+		return 0;
+	}
+	GeometryInstanceForwardClustered *inst = p_surface->owner;
+	if (inst->mesh_instance.is_valid() || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || (p_surface->shader && p_surface->shader->uses_point_size)) {
+		return 0;
+	}
+	const bool multimesh = inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
+	if (multimesh && p_instance_job == 0xFFFFFFFF) {
+		return 0;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const bool dag = mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface);
+	if (dag && !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod")) {
+		return 0; // Drawn by its discrete LODs, whole.
+	}
+	const uint32_t record_count = multimesh ? c.jobs[p_instance_job].count : 1;
+	const uint32_t bands = dag ? 1 : (multimesh ? p_bands : 1); // The hierarchy covers every LOD in one job.
+
+	// What every band's job shares: the node, the view, the margin and the flags.
+	MultiMeshCull::ClusterJob job = {};
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
+	for (uint32_t i = 0; i < c.view_plane_count; i++) {
+		job.planes[i][0] = c.view_planes[i].normal.x;
+		job.planes[i][1] = c.view_planes[i].normal.y;
+		job.planes[i][2] = c.view_planes[i].normal.z;
+		job.planes[i][3] = c.view_planes[i].d;
+	}
+	job.plane_count = c.view_plane_count;
+	job.eye[0] = c.view_origin.x;
+	job.eye[1] = c.view_origin.y;
+	job.eye[2] = c.view_origin.z;
+	// A vertex() that moves the vertices (wind, relief) can carry triangles out of their cluster's bounds: the same
+	// margin the instance cull grows its boxes by, and no backface cones (the normals move too).
+	const bool moves = p_surface->shader && p_surface->shader->uses_vertex;
+	if (moves) {
+		RID mesh = inst->data->base;
+		if (multimesh) {
+			RendererRD::MeshStorage::MultiMeshCullLayout layout;
+			mesh = mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) ? layout.mesh : RID();
+		}
+		job.eye[3] = mesh.is_valid() ? 0.33f * float(mesh_storage->mesh_get_aabb(mesh, RID()).get_longest_axis_size()) : 0.0f;
+	}
+	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
+	job.record_count = record_count;
+	job.lod_threshold = c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f); // A bias over 1 asks for finer detail.
+	job.lod_floor = c.view_dag_floor;
+	job.lod_eye[0] = c.view_eye.x;
+	job.lod_eye[1] = c.view_eye.y;
+	job.lod_eye[2] = c.view_eye.z;
+	job.lod_eye[3] = c.view_dag_multiplier;
+	// Backface cones only for the camera (a shadow's caster faces the light, not the camera) and back-face culled
+	// materials; the job then also checks each record's transform (unmirrored, near uniform scale).
+	const bool back = p_surface->shader && p_surface->shader->cull_mode == RSE::CULL_MODE_BACK;
+	job.flags = (!moves && back && !c.view_shadow && !inst->mirror ? 1 : 0) | (c.view_occlusion ? 2 : 0) | (c.view_recull && !c.view_occlusion ? 4 : 0);
+
+	// One job per band from the first, while the band's LOD has clusters (coarser LODs fall under the size first).
+	const uint32_t first_job = c.cluster_jobs.size();
+	for (uint32_t b = 0; b < bands; b++) {
+		RID index_array;
+		RID table;
+		const uint32_t cluster_count = mesh_storage->mesh_surface_get_clusters(p_surface->surface, p_lod_index + b, index_array, table);
+		if (cluster_count == 0) {
+			break;
+		}
+		// Per cluster: a count and a command, and for a MultiMesh a list as long as the records.
+		uint64_t list_entries = multimesh ? uint64_t(record_count) * cluster_count : 0;
+		if (list_entries > (1u << 22)) {
+			break; // Too many record x cluster pairs for one job: drawn whole, as before.
+		}
+		// Two-phase prepass (step 5e): a bit per record slot x cluster that phase 1 drew.
+		const bool bits = c.two_phase && c.view_recull && !c.view_occlusion;
+		const uint32_t bit_uints = bits ? uint32_t((uint64_t(record_count) * cluster_count + 31) / 32) : 0;
+		job.drawn_bits = bits ? c.list_used + uint32_t(list_entries) : 0xFFFFFFFF;
+		list_entries += bit_uints;
+		const uint32_t job_index = c.cluster_jobs.size();
+		const uint32_t command_uints = cluster_count * 6;
+		c.cluster_job_needed = MAX(c.cluster_job_needed, job_index + 1);
+		c.cluster_command_needed = MAX(c.cluster_command_needed, c.cluster_commands_used + command_uints);
+		c.list_needed = MAX(c.list_needed, c.list_used + uint32_t(list_entries));
+		if (job_index + 1 > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.list_used + list_entries > c.list_capacity) {
+			break; // Grown for the next frame.
+		}
+		job.cluster_count = cluster_count;
+		job.count_slot = job_index;
+		job.counters = c.cluster_job_capacity + c.cluster_commands_used;
+		job.command_offset = job.counters + cluster_count;
+		job.cluster_list = c.list_used;
+		job.band = b;
+		c.cluster_commands_used += command_uints;
+		if (bits) {
+			c.reject_clears.push_back(job.drawn_bits);
+			c.reject_clears.push_back(bit_uints);
+		}
+		c.list_used += uint32_t(list_entries);
+		c.cluster_jobs.push_back(job);
+		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
+			c.stat_cluster_view.push_back((c.stat_views.size() - 1) * 2 + (c.view_occlusion ? 1 : 0));
+			if (multimesh) {
+				c.stat_clustered_jobs.insert(p_instance_job);
+			}
+		}
+		c.cluster_job_multimesh.push_back(multimesh ? inst->data->base : RID());
+		c.cluster_job_table.push_back(table);
+		c.cluster_job_index_array.push_back(index_array);
+		r_cluster_bands++;
+	}
+	if (r_cluster_bands == 0) {
+		return 0;
+	}
+	c.occlusion_pending = c.occlusion_pending || c.view_occlusion;
+	return first_job + 1;
+}
+
+void RenderForwardClustered::_mm_cull_dispatch() {
+	MultiMeshCull &c = mm_cull;
+	const uint32_t job_count = c.jobs.size();
+	const uint32_t command_count = c.commands.size() / 5;
+	const uint32_t cluster_job_count = c.cluster_jobs.size();
+	if (job_count == c.jobs_dispatched && command_count == c.commands_dispatched && cluster_job_count == c.cluster_jobs_dispatched) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint32_t j0 = c.jobs_dispatched;
+	const uint32_t c0 = c.commands_dispatched;
+	if (job_count > j0) {
+		rd->buffer_update(c.job_buffer, j0 * sizeof(MultiMeshCull::Job), (job_count - j0) * sizeof(MultiMeshCull::Job), c.jobs.ptr() + j0);
+		LocalVector<uint32_t> zeros;
+		zeros.resize((job_count - j0) * MM_CULL_MAX_BANDS);
+		memset(zeros.ptr(), 0, zeros.size() * sizeof(uint32_t));
+		rd->buffer_update(c.counter_buffer, j0 * MM_CULL_MAX_BANDS * sizeof(uint32_t), zeros.size() * sizeof(uint32_t), zeros.ptr());
+	}
+	if (command_count > c0) {
+		rd->buffer_update(c.command_buffer, c0 * 5 * sizeof(uint32_t), (command_count - c0) * 5 * sizeof(uint32_t), c.commands.ptr() + c0 * 5);
+		rd->buffer_update(c.command_counter_buffer, c0 * sizeof(uint32_t), (command_count - c0) * sizeof(uint32_t), c.command_counters.ptr() + c0);
+	}
+	const uint32_t k0 = c.cluster_jobs_dispatched;
+	if (cluster_job_count > k0) {
+		rd->buffer_update(c.cluster_job_buffer, k0 * sizeof(MultiMeshCull::ClusterJob), (cluster_job_count - k0) * sizeof(MultiMeshCull::ClusterJob), c.cluster_jobs.ptr() + k0);
+		LocalVector<uint32_t> zeros;
+		zeros.resize(cluster_job_count - k0);
+		memset(zeros.ptr(), 0, zeros.size() * sizeof(uint32_t));
+		rd->buffer_update(c.cluster_command_buffer, k0 * sizeof(uint32_t), zeros.size() * sizeof(uint32_t), zeros.ptr()); // Their count slots.
+		// Their per cluster counts and commands, laid out one job after another.
+		const uint32_t from = c.cluster_jobs[k0].counters;
+		const uint32_t to = c.cluster_job_capacity + c.cluster_commands_used;
+		rd->buffer_clear(c.cluster_command_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
+	}
+
+	// Two-phase prepass (step 5e): the reject counts and drawn bits start at 0.
+	for (uint32_t i = 0; i + 1 < c.reject_clears.size(); i += 2) {
+		rd->buffer_clear(c.list_buffer, c.reject_clears[i] * sizeof(uint32_t), c.reject_clears[i + 1] * sizeof(uint32_t));
+	}
+	c.reject_clears.clear();
+	// The camera's opaque jobs (flags 8 and 4) cull against last frame's pyramid in a two-phase prepass, phase 1.
+	const uint32_t run = c.two_phase ? 3u : 0u; // RUN_PHASE_1 : RUN_FIRST (multimesh_cull.glsl)
+	const RID first_set = c.two_phase ? _mm_cull_occlusion_set(c.prev_pyramid, c.prev_occlusion_buffer) : _mm_cull_occlusion_set(RID());
+	if (c.two_phase) {
+		for (uint32_t i = j0; i < job_count && !c.two_phase_ran; i++) {
+			c.two_phase_ran = c.jobs[i].reject_offset != 0xFFFFFFFF;
+		}
+		for (uint32_t i = c.cluster_jobs_dispatched; i < cluster_job_count && !c.two_phase_ran; i++) {
+			c.two_phase_ran = c.cluster_jobs[i].drawn_bits != 0xFFFFFFFF;
+		}
+	}
+
+	RENDER_TIMESTAMP("MultiMesh Cull");
+	rd->draw_command_begin_label("MultiMesh Cull");
+	RD::ComputeListID list = rd->compute_list_begin();
+	if (job_count > j0) {
+		rd->compute_list_bind_compute_pipeline(list, c.pipeline_cull);
+		rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+		const RID shader = c.shader.version_get_shader(c.shader_version, 0);
+		rd->compute_list_bind_uniform_set(list, first_set, 2);
+		for (uint32_t i = j0; i < job_count; i++) {
+			if (c.jobs[i].flags & 1) {
+				continue; // After the depth prepass (_mm_cull_dispatch_occlusion()).
+			}
+			RID set = mesh_storage->multimesh_get_cull_compute_set(c.job_multimesh[i], shader, 1);
+			if (set.is_null()) {
+				continue; // Its counter stays 0: the draw draws nothing, as the MultiMesh has no records.
+			}
+			rd->compute_list_bind_uniform_set(list, set, 1);
+			uint32_t push[8] = { i, 0, run, 0, 0, 0, 0, 0 };
+			rd->compute_list_set_push_constant(list, push, sizeof(push));
+			rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
+		}
+		rd->compute_list_add_barrier(list);
+	}
+	if (cluster_job_count > k0) {
+		_mm_cluster_dispatch(list, k0, false, first_set, run);
+	}
+	if (command_count > c0) {
+		rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
+		rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+		uint32_t push[8] = { c0, command_count, 0, 0, 0, 0, 0, 0 };
+		rd->compute_list_set_push_constant(list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(list, command_count - c0, 1, 1);
+	}
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+	c.jobs_dispatched = job_count;
+	c.commands_dispatched = command_count;
+	c.cluster_jobs_dispatched = cluster_job_count;
+}
+
+void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run) {
+	MultiMeshCull &c = mm_cull;
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID shader = c.shader.version_get_shader(c.shader_version, 2);
+	const RID fill_shader = c.shader.version_get_shader(c.shader_version, 3);
+	// Which jobs this run takes: the first cull takes all but those after the prepass (flag 2); after the prepass the
+	// motion jobs (2) and, re-culled, the opaque ones (4); phase 2 of the two-phase prepass the opaque ones alone.
+	auto wanted = [&](uint32_t p_flags) -> bool {
+		if (p_run == 2) {
+			return p_flags & 4;
+		}
+		return p_occlusion ? ((p_flags & 2) || (p_run == 1 && (p_flags & 4))) : !(p_flags & 2);
+	};
+	// Each record x cluster against the view: survivors counted and listed per cluster.
+	bool bound = false;
+	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
+		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
+		if (!wanted(cj.flags)) {
+			continue;
+		}
+		RID set1 = c.dummy_set;
+		if (c.cluster_job_multimesh[i].is_valid()) {
+			set1 = mesh_storage->multimesh_get_cull_compute_set(c.cluster_job_multimesh[i], c.shader.version_get_shader(c.shader_version, 0), 1);
+			if (set1.is_null()) {
+				continue; // No records: its counts stay 0.
+			}
+		}
+		if (!bound) {
+			rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster);
+			rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+			rd->compute_list_bind_uniform_set(p_list, p_occlusion_set, 2);
+			bound = true;
+		}
+		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
+		rd->compute_list_bind_uniform_set(p_list, set1, 1);
+		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 3, u), 3);
+		uint32_t push[8] = { i, 0, p_run, 0, 0, 0, 0, 0 };
+		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(p_list, cj.record_count * cj.cluster_count, 1, 1);
+	}
+	if (!bound) {
+		return;
+	}
+	rd->compute_list_add_barrier(p_list);
+	// Each cluster that survived anywhere becomes one instanced draw over its list (Wihlidal 2016's compaction).
+	rd->compute_list_bind_compute_pipeline(p_list, c.pipeline_cluster_fill);
+	rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
+	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
+		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
+		if (!wanted(cj.flags)) {
+			continue;
+		}
+		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
+		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(fill_shader, 3, u), 3);
+		uint32_t push[8] = { i, 0, 0, 0, 0, 0, 0, 0 };
+		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(p_list, cj.cluster_count, 1, 1);
+	}
+}
+
+RID RenderForwardClustered::_mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer) {
+	MultiMeshCull &c = mm_cull;
+	RID texture = p_pyramid;
+	if (texture.is_null()) {
+		texture = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+	}
+	LocalVector<RD::Uniform> uniforms;
+	RD::Uniform t;
+	t.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+	t.binding = 0;
+	t.append_id(texture);
+	uniforms.push_back(t);
+	RD::Uniform b;
+	b.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+	b.binding = 1;
+	b.append_id(p_uniform_buffer.is_valid() ? p_uniform_buffer : c.occlusion_buffer);
+	uniforms.push_back(b);
+	return UniformSetCacheRD::get_singleton()->get_cache_vec(c.shader.version_get_shader(c.shader_version, 0), 2, uniforms);
+}
+
+void RenderForwardClustered::request_depth_pyramid() {
+	mm_cull.depth_pyramid_requested = RSG::rasterizer->get_frame_number();
+}
+
+RenderForwardClustered::DepthPyramid RenderForwardClustered::get_depth_pyramid(const Ref<RenderSceneBuffersRD> &p_render_buffers) const {
+	const DepthPyramid *dp = p_render_buffers.is_valid() ? mm_cull.depth_pyramids.getptr(p_render_buffers->get_instance_id()) : nullptr;
+	if (!dp || !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("mm_depth_pyramid")) || p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("mm_depth_pyramid")) != dp->texture) {
+		return DepthPyramid(); // never built, or the render buffers were remade since
+	}
+	return *dp;
+}
+
+RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth, bool p_force) {
+	MultiMeshCull &c = mm_cull;
+	RD *rd = RD::get_singleton();
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const ObjectID owner = p_render_buffers.is_valid() ? p_render_buffers->get_instance_id() : ObjectID();
+	const DepthPyramid *built = c.depth_pyramids.getptr(owner);
+	if (built && built->frame == frame && !p_force) {
+		// Already built this frame; another viewport may have used the UBO since.
+		float occlusion_data[20] = {};
+		RendererRD::MaterialStorage::store_camera(built->view_projection, occlusion_data);
+		occlusion_data[16] = built->screen_texels.x;
+		occlusion_data[17] = built->screen_texels.y;
+		occlusion_data[18] = built->levels;
+		occlusion_data[19] = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") ? 1.0 : 0.0;
+		rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
+		return built->texture;
+	}
+	// The pyramid of the prepass's depth (internal resolution), farthest depth per texel.
+	RID pyramid;
+	float occlusion_data[20] = {};
+	// A partial render region leaves the depth outside it stale: a pyramid of it could hide what straddles the edge.
+	const bool full_region = p_render_buffers.is_valid() && (p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), p_render_buffers->get_internal_size()));
+	// Built for the GPU-driven culling, or for the mesh shading path's occlusion alone (its UBO then says disabled).
+	const bool mm_occlusion = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling");
+	if (p_have_depth && full_region && p_render_data->scene_data->view_count == 1 && (mm_occlusion || mesh_hiz.want_pyramid)) {
+		const Size2i depth_size = p_render_buffers->get_internal_size();
+		// Power-of-two level 0 so the render buffers' halving (rounded down) halves every level exactly
+		// (depth_pyramid.glsl). In a non-square pyramid the short axis stops at 1 and repeats.
+		const Size2i size0 = Size2i(Math::next_power_of_2(uint32_t(MAX((depth_size.x + 1) / 2, 1))), Math::next_power_of_2(uint32_t(MAX((depth_size.y + 1) / 2, 1))));
+		const uint32_t levels = Image::get_image_required_mipmaps(size0.x, size0.y, Image::FORMAT_RF) + 1;
+		static const StringName name = SNAME("mm_depth_pyramid");
+		if (p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name) && p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, name, 0) != size0) {
+			p_render_buffers->clear_context(RB_SCOPE_FORWARD_CLUSTERED); // Not expected: render buffers are remade on resize.
+		}
+		if (!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name)) {
+			p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, name, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size0, 1, levels);
+		}
+		pyramid = p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, name);
+		const RID depth = p_render_buffers->get_depth_texture();
+
+		RENDER_TIMESTAMP("Depth Pyramid");
+		rd->draw_command_begin_label("Depth Pyramid");
+		RD::ComputeListID list = rd->compute_list_begin();
+		Size2i source_size = depth_size;
+		for (uint32_t level = 0; level < levels; level++) {
+			const Size2i dest_size = p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, name, level);
+			LocalVector<RD::Uniform> uniforms;
+			RD::Uniform src;
+			src.binding = 0;
+			if (level == 0) {
+				src.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+				src.append_id(depth);
+			} else {
+				src.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+				src.append_id(p_render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, name, 0, level - 1));
+			}
+			uniforms.push_back(src);
+			RD::Uniform dst;
+			dst.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			dst.binding = 1;
+			dst.append_id(p_render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, name, 0, level));
+			uniforms.push_back(dst);
+			const RID shader = c.pyramid_shader.version_get_shader(c.pyramid_shader_version, level == 0 ? 0 : 1);
+			rd->compute_list_bind_compute_pipeline(list, level == 0 ? c.pipeline_pyramid_from_depth : c.pipeline_pyramid_from_level);
+			rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+			int32_t push[4] = { source_size.x, source_size.y, dest_size.x, dest_size.y };
+			rd->compute_list_set_push_constant(list, push, sizeof(push));
+			rd->compute_list_dispatch_threads(list, dest_size.x, dest_size.y, 1);
+			rd->compute_list_add_barrier(list);
+			source_size = dest_size;
+		}
+		rd->compute_list_end();
+		rd->draw_command_end_label();
+
+		// The prepass's own view projection (RenderSceneDataRD::update_ubo()), so clip z / w is the depth it wrote.
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		Projection correction;
+		correction.set_depth_correction(sd->flip_y);
+		correction.add_jitter_offset(sd->taa_jitter);
+		const Projection view_projection = correction * sd->cam_projection * Projection(sd->cam_transform.affine_inverse());
+		RendererRD::MaterialStorage::store_camera(view_projection, occlusion_data);
+		occlusion_data[16] = depth_size.x * 0.5;
+		occlusion_data[17] = depth_size.y * 0.5;
+		occlusion_data[18] = levels;
+		occlusion_data[19] = mm_occlusion ? 1.0 : 0.0;
+	}
+	rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
+	if (pyramid.is_valid()) {
+		DepthPyramid &dp = c.depth_pyramids[owner];
+		dp.texture = pyramid;
+		dp.size = p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, SNAME("mm_depth_pyramid"), 0);
+		dp.screen_texels = Vector2(occlusion_data[16], occlusion_data[17]);
+		dp.levels = occlusion_data[18];
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		Projection correction;
+		correction.set_depth_correction(sd->flip_y);
+		correction.add_jitter_offset(sd->taa_jitter);
+		dp.view_projection = correction * sd->cam_projection * Projection(sd->cam_transform.affine_inverse());
+		dp.frame = frame;
+		dp.uniform_buffer = c.occlusion_buffer;
+		// Forget render buffers that stopped drawing (freed viewports).
+		LocalVector<ObjectID> stale;
+		for (const KeyValue<ObjectID, DepthPyramid> &E : c.depth_pyramids) {
+			if (E.value.frame + 600 < frame) {
+				stale.push_back(E.key);
+			}
+		}
+		for (const ObjectID &id : stale) {
+			c.depth_pyramids.erase(id);
+		}
+	}
+	return pyramid;
+}
+
+void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth) {
+	MultiMeshCull &c = mm_cull;
+	const bool recull_jobs = c.recull_job_end > c.recull_job_begin || c.recull_cluster_end > c.recull_cluster_begin;
+	const bool requested = c.depth_pyramid_requested == RSG::rasterizer->get_frame_number();
+	if (!c.occlusion_pending && !recull_jobs && !requested) {
+		return;
+	}
+	const RID pyramid = _depth_pyramid_update(p_render_data, p_render_buffers, p_have_depth);
+	if (!c.occlusion_pending && !recull_jobs) {
+		return;
+	}
+	c.occlusion_pending = false;
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
+
+	// The opaque list's jobs again, against the pyramid, for the colour pass: only with a pyramid (else the prepass's
+	// results stand). Their counts start over; the prepass has drawn from them already.
+	// After a two-phase prepass the re-cull must run: phase 2 left the opaque cluster jobs' commands on its own pairs.
+	const bool recull = recull_jobs && pyramid.is_valid() && (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") || c.two_phase_ran);
+	ERR_FAIL_COND_MSG(c.two_phase_ran && recull_jobs && !recull, "Two-phase prepass without the colour pass's re-cull.");
+	if (recull) {
+		if (c.recull_job_end > c.recull_job_begin) {
+			rd->buffer_clear(c.counter_buffer, c.recull_job_begin * MM_CULL_MAX_BANDS * sizeof(uint32_t), (c.recull_job_end - c.recull_job_begin) * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		}
+		if (c.recull_cluster_end > c.recull_cluster_begin) {
+			rd->buffer_clear(c.cluster_command_buffer, c.recull_cluster_begin * sizeof(uint32_t), (c.recull_cluster_end - c.recull_cluster_begin) * sizeof(uint32_t));
+			const MultiMeshCull::ClusterJob &last = c.cluster_jobs[c.recull_cluster_end - 1];
+			const uint32_t from = c.cluster_jobs[c.recull_cluster_begin].counters;
+			const uint32_t to = last.command_offset + last.cluster_count * 5;
+			rd->buffer_clear(c.cluster_command_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
+		}
+	}
+
+	RENDER_TIMESTAMP("MultiMesh Occlusion Cull");
+	rd->draw_command_begin_label("MultiMesh Occlusion Cull");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, c.pipeline_cull);
+	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+	rd->compute_list_bind_uniform_set(list, _mm_cull_occlusion_set(pyramid), 2);
+	const RID cull_shader = c.shader.version_get_shader(c.shader_version, 0);
+	for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
+		if (!(c.jobs[i].flags & 1) && !(recull && (c.jobs[i].flags & 8))) {
+			continue;
+		}
+		RID set = mesh_storage->multimesh_get_cull_compute_set(c.job_multimesh[i], cull_shader, 1);
+		if (set.is_null()) {
+			continue;
+		}
+		rd->compute_list_bind_uniform_set(list, set, 1);
+		uint32_t push[8] = { i, 0, recull ? 1u : 0u, 0, 0, 0, 0, 0 };
+		rd->compute_list_set_push_constant(list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
+	}
+	rd->compute_list_add_barrier(list);
+	_mm_cluster_dispatch(list, 0, true, _mm_cull_occlusion_set(pyramid), recull ? 1u : 0u);
+	// Every command again: those of the occlusion jobs now have their counts.
+	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
+	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+	uint32_t push[8] = { 0, c.commands_dispatched, 0, 0, 0, 0, 0, 0 };
+	rd->compute_list_set_push_constant(list, push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, MAX(c.commands_dispatched, 1u), 1, 1);
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
+void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers) {
+	MultiMeshCull &c = mm_cull;
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	// This frame's pyramid from phase 1's depth (without one, the UBO says disabled and phase 2 draws every rejected
+	// record and pair: the depth stays exact either way).
+	const RID pyramid = _depth_pyramid_update(p_render_data, p_render_buffers, true, true);
+
+	// Phase 2 appends after phase 1's records: keep phase 1's counts, for its commands' first instance.
+	if (c.jobs_dispatched > 0) {
+		rd->buffer_copy(c.counter_buffer, c.counter_snapshot_buffer, 0, 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+	}
+	// The opaque cluster jobs' counts and commands start over (phase 1 has drawn from them).
+	if (c.recull_cluster_end > c.recull_cluster_begin) {
+		rd->buffer_clear(c.cluster_command_buffer, c.recull_cluster_begin * sizeof(uint32_t), (c.recull_cluster_end - c.recull_cluster_begin) * sizeof(uint32_t));
+		const MultiMeshCull::ClusterJob &last = c.cluster_jobs[c.recull_cluster_end - 1];
+		const uint32_t from = c.cluster_jobs[c.recull_cluster_begin].counters;
+		const uint32_t to = last.command_offset + last.cluster_count * 5;
+		rd->buffer_clear(c.cluster_command_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
+	}
+
+	RENDER_TIMESTAMP("MultiMesh Cull (Prepass Phase 2)");
+	rd->draw_command_begin_label("MultiMesh Cull (Prepass Phase 2)");
+	const RID set2 = _mm_cull_occlusion_set(pyramid);
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, c.pipeline_cull);
+	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+	rd->compute_list_bind_uniform_set(list, set2, 2);
+	const RID cull_shader = c.shader.version_get_shader(c.shader_version, 0);
+	for (uint32_t i = c.recull_job_begin; i < c.recull_job_end && i < c.jobs_dispatched; i++) {
+		if (!(c.jobs[i].flags & 8) || c.jobs[i].reject_offset == 0xFFFFFFFF) {
+			continue;
+		}
+		RID set = mesh_storage->multimesh_get_cull_compute_set(c.job_multimesh[i], cull_shader, 1);
+		if (set.is_null()) {
+			continue;
+		}
+		rd->compute_list_bind_uniform_set(list, set, 1);
+		uint32_t push[8] = { i, 0, 2, 0, 0, 0, 0, 0 }; // RUN_PHASE_2: the records phase 1 listed
+		rd->compute_list_set_push_constant(list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
+	}
+	rd->compute_list_add_barrier(list);
+	_mm_cluster_dispatch(list, 0, true, set2, 2);
+	rd->compute_list_add_barrier(list);
+	// Phase 2's copies of the commands: the records appended after phase 1's.
+	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
+	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+	uint32_t push[8] = { 0, c.commands_dispatched, 2, c.command_capacity, 0, 0, 0, 0 };
+	rd->compute_list_set_push_constant(list, push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, MAX(c.commands_dispatched, 1u), 1, 1);
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
+void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_render_data) {
+	MultiMeshCull &c = mm_cull;
+	c.receiver_mask_owner.clear();
+	c.view_receiver_mask = 0xFFFFFFFF;
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_null() || p_render_data->reflection_probe.is_valid() || p_render_data->scene_data->view_count != 1 || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_receiver_mask")) {
+		return;
+	}
+	// The prepass's depth must be whole and this frame's: as for the pyramid (built from it this frame).
+	const DepthPyramid pyramid = get_depth_pyramid(rb);
+	if (pyramid.texture.is_null() || pyramid.frame != RSG::rasterizer->get_frame_number()) {
+		return;
+	}
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	float masks[MultiMeshCull::RECEIVER_MASK_MAX][20] = {};
+	for (int i = 0; i < p_render_data->render_shadow_count && c.receiver_mask_owner.size() < MultiMeshCull::RECEIVER_MASK_MAX; i++) {
+		const RenderShadowData &rsd = p_render_data->render_shadows[i];
+		if (!rsd.receiver_masked || light_storage->light_get_type(light_storage->light_instance_get_base_light(rsd.light)) != RSE::LIGHT_DIRECTIONAL) {
+			continue;
+		}
+		const Projection projection = light_storage->light_instance_get_shadow_camera(rsd.light, rsd.pass);
+		const Transform3D to_light = light_storage->light_instance_get_shadow_transform(rsd.light, rsd.pass).affine_inverse();
+		float *m = masks[c.receiver_mask_owner.size()];
+		for (int r = 0; r < 3; r++) {
+			m[r * 4 + 0] = to_light.basis.rows[r].x;
+			m[r * 4 + 1] = to_light.basis.rows[r].y;
+			m[r * 4 + 2] = to_light.basis.rows[r].z;
+			m[r * 4 + 3] = to_light.origin[r];
+		}
+		const float half_x = 1.0 / projection.columns[0][0];
+		const float half_y = 1.0 / projection.columns[1][1];
+		// As RendererSceneCull::_cull_hidden_shadow_casters(): the soft shadows' search and a 64th of the window
+		// either way (the filter, the normal offset and the caster's rounding to texels).
+		m[12] = half_x;
+		m[13] = half_y;
+		m[14] = rsd.soft_expand + half_x * 2.0 / 64.0;
+		m[15] = rsd.soft_expand + half_y * 2.0 / 64.0;
+		m[16] = rsd.receiver_near;
+		m[17] = rsd.receiver_far;
+		c.receiver_mask_owner.push_back(&rsd);
+	}
+	if (c.receiver_mask_owner.is_empty()) {
+		return;
+	}
+	// Transparent receivers write no depth: their boxes mark the grids too (more than fit: no masks this frame).
+	LocalVector<float> boxes;
+	HashSet<const GeometryInstanceForwardClustered *> seen;
+	for (const RenderListType list : { RENDER_LIST_ALPHA, RENDER_LIST_OIT }) {
+		for (const GeometryInstanceSurfaceDataCache *surf : render_list[list].elements) {
+			if (seen.has(surf->owner)) {
+				continue;
+			}
+			seen.insert(surf->owner);
+			const AABB &box = surf->owner->transformed_aabb;
+			const Vector3 centre = box.get_center();
+			const Vector3 extent = box.size * 0.5;
+			boxes.push_back(centre.x);
+			boxes.push_back(centre.y);
+			boxes.push_back(centre.z);
+			boxes.push_back(0.0);
+			boxes.push_back(extent.x);
+			boxes.push_back(extent.y);
+			boxes.push_back(extent.z);
+			boxes.push_back(0.0);
+		}
+	}
+	const uint32_t box_count = boxes.size() / 8;
+	if (box_count > MultiMeshCull::RECEIVER_BOX_MAX) {
+		c.receiver_mask_owner.clear();
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const uint32_t count = c.receiver_mask_owner.size();
+	rd->buffer_update(c.receiver_mask_buffer, 0, count * 80, masks);
+	rd->buffer_clear(c.receiver_grid_buffer, 0, count * MultiMeshCull::RECEIVER_GRID * MultiMeshCull::RECEIVER_GRID * sizeof(uint32_t));
+	if (box_count > 0) {
+		rd->buffer_update(c.receiver_box_buffer, 0, boxes.size() * sizeof(float), boxes.ptr());
+	}
+	const Size2i size = rb->get_internal_size();
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	float camera[28] = {};
+	RendererRD::MaterialStorage::store_camera(pyramid.view_projection.inverse(), camera);
+	const Vector3 forward = -sd->cam_transform.basis.get_column(2).normalized();
+	camera[16] = sd->cam_transform.origin.x;
+	camera[17] = sd->cam_transform.origin.y;
+	camera[18] = sd->cam_transform.origin.z;
+	camera[20] = forward.x;
+	camera[21] = forward.y;
+	camera[22] = forward.z;
+	const int32_t ints[4] = { size.x, size.y, int32_t(count), int32_t(box_count) };
+	memcpy(camera + 24, ints, sizeof(ints));
+	rd->buffer_update(c.receiver_camera_buffer, 0, sizeof(camera), camera);
+
+	RENDER_TIMESTAMP("Shadow Receiver Masks");
+	rd->draw_command_begin_label("Shadow Receiver Masks");
+	RD::ComputeListID list = rd->compute_list_begin();
+	for (int mode = 0; mode < 2; mode++) {
+		if (mode == 1 && box_count == 0) {
+			break;
+		}
+		LocalVector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.receiver_mask_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, c.receiver_grid_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, c.receiver_camera_buffer));
+		uniforms.push_back(mode == 0 ? RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 3, rb->get_depth_texture()) : RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, c.receiver_box_buffer));
+		const RID shader = c.receiver_shader.version_get_shader(c.receiver_shader_version, mode);
+		rd->compute_list_bind_compute_pipeline(list, mode == 0 ? c.pipeline_receiver_depth : c.pipeline_receiver_boxes);
+		rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+		if (mode == 0) {
+			rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+		} else {
+			rd->compute_list_dispatch_threads(list, MultiMeshCull::RECEIVER_GRID, MultiMeshCull::RECEIVER_GRID, box_count * count);
+		}
+	}
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
+RID RenderForwardClustered::_mm_cull_list_buffer() const {
+	return mm_cull.list_buffer.is_valid() ? mm_cull.list_buffer : RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer();
+}
+
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
+	{
+		static const int64_t mesh_stats = OS::get_singleton()->get_environment("BERLENGA_MESH_STATS").to_int(); // Frames between lines.
+		static uint64_t mesh_stats_frame = 0;
+		if (mesh_stats > 0 && RSG::rasterizer->get_frame_number() >= mesh_stats_frame + uint64_t(mesh_stats)) {
+			mesh_stats_frame = RSG::rasterizer->get_frame_number();
+			const uint64_t groups = mesh_stat_take(mesh_stat_groups);
+			const uint64_t pairs = mesh_stat_take(mesh_stat_pairs);
+			const uint64_t groups_per_copy = mesh_stat_take(mesh_stat_groups_per_copy);
+			print_line(vformat("MESH_STATS draws=%d task_groups=%d meshlet_pairs=%d lane_use=%.3f per_copy_groups=%d per_copy_lane_use=%.3f vertex_path_uncullable=%d", mesh_stat_take(mesh_stat_draws), groups, pairs, groups ? double(pairs) / double(groups * 32) : 0.0, groups_per_copy, groups_per_copy ? double(pairs) / double(groups_per_copy * 32) : 0.0, mesh_stat_take(mesh_stat_uncullable)));
+		}
+	}
 	scene_state.used_uniform_buffer_count = 0;
+
+	_update_instance_states(p_render_data);
+	_mm_cull_begin(p_render_data);
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -2487,13 +4107,54 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
+	if (p_render_data->scene_data->view_count == 1) {
+		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
+	}
+	// The opaque list is drawn twice: the prepass (everything in the frustum) and the colour pass, which then only
+	// needs what the prepass's depth does not hide (re-culled in _mm_cull_dispatch_occlusion()).
+	// Two-phase prepass occlusion (step 5e): when the camera's prepass will run, last frame's pyramid of these render
+	// buffers exists at this size and the colour pass re-culls, the opaque jobs cull against that pyramid first.
+	{
+		MultiMeshCull &c = mm_cull;
+		c.two_phase = false;
+		const bool prepass = (scene_state.used_opaque_stencil || scene_shader.depth_prepass_enabled) && rb_data.is_valid() && !is_reflection_probe;
+		const bool full_region = p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), rb->get_internal_size());
+		if (prepass && full_region && p_render_data->scene_data->view_count == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && c.job_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_occlusion")) {
+			const DepthPyramid prev = get_depth_pyramid(rb);
+			if (prev.texture.is_valid() && prev.frame != RSG::rasterizer->get_frame_number() && prev.screen_texels == Vector2(rb->get_internal_size()) * 0.5) {
+				float data[20] = {};
+				RendererRD::MaterialStorage::store_camera(prev.view_projection, data);
+				data[16] = prev.screen_texels.x;
+				data[17] = prev.screen_texels.y;
+				data[18] = prev.levels;
+				data[19] = 1.0;
+				RD::get_singleton()->buffer_update(c.prev_occlusion_buffer, 0, sizeof(data), data);
+				c.prev_pyramid = prev.texture;
+				c.two_phase = true;
+			}
+		}
+	}
+	mm_cull.view_recull = true;
+	mm_cull.recull_job_begin = mm_cull.jobs.size();
+	mm_cull.recull_cluster_begin = mm_cull.cluster_jobs.size();
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
+	mm_cull.view_recull = false;
+	mm_cull.recull_job_end = mm_cull.jobs.size();
+	mm_cull.recull_cluster_end = mm_cull.cluster_jobs.size();
+	// The motion pass draws after the depth prepass: its MultiMeshes also cull against the prepass's depth.
+	mm_cull.view_occlusion = true;
 	_fill_instance_data(RENDER_LIST_MOTION, render_info);
+	mm_cull.view_occlusion = false;
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
 	_fill_instance_data(RENDER_LIST_OIT, render_info);
+	_mm_cull_clear_view();
+	_mm_cull_dispatch();
+	mm_cull.two_phase = false;
 
 	RD::get_singleton()->draw_command_end_label();
 
+	// BERLENGA_VIS_STATS=1: the camera's normal-roughness prepass also writes triangle IDs (visibility buffer phase 1).
+	bool visibility_ids = !is_reflection_probe && rb_data.is_valid() && _visibility_stats_enabled() && p_render_data->scene_data->view_count == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && !using_voxelgi;
 	if (!is_reflection_probe) {
 		if (using_voxelgi) {
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
@@ -2511,13 +4172,21 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
 		}
 
+		if (visibility_ids && depth_pass_mode == PASS_MODE_DEPTH) {
+			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
+		}
+		visibility_ids = visibility_ids && depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
+
 		switch (depth_pass_mode) {
 			case PASS_MODE_DEPTH: {
 				depth_framebuffer = rb_data->get_depth_fb();
 			} break;
 			case PASS_MODE_DEPTH_NORMAL_ROUGHNESS: {
-				depth_framebuffer = rb_data->get_depth_fb(RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS);
+				depth_framebuffer = rb_data->get_depth_fb(visibility_ids ? RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_VISIBILITY : RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS);
 				depth_pass_clear.push_back(Color(0, 0, 0, 0));
+				if (visibility_ids) {
+					depth_pass_clear.push_back(Color(0, 0, 0, 0)); // ID 0: no geometry
+				}
 			} break;
 			case PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI: {
 				depth_framebuffer = rb_data->get_depth_fb(RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_VOXELGI);
@@ -2695,6 +4364,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	bool using_ssao = depth_pre_pass && !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssao_enabled(p_render_data->environment);
 
+	// Mesh shading occlusion (docs/ideas/raster-mesh-shader-clusters.md, step 5): the camera's prepass in two phases,
+	// then the colour pass against the final pyramid.
+	const bool mesh_occlusion = depth_pre_pass && !use_msaa && rb.is_valid() && rb_data.is_valid() && p_render_data->scene_data->view_count == 1 && !is_reflection_probe && _mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes") && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/occlusion_culling") && (p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), rb->get_internal_size()));
+
 	if (depth_pre_pass) { //depth pre pass
 		bool needs_pre_resolve = _needs_post_prepass_render(p_render_data, using_sdfgi || using_voxelgi);
 		if (needs_pre_resolve) {
@@ -2712,13 +4385,71 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass");
 
+		mesh_hiz.texture = RID();
+		mesh_hiz.phase = 0;
+		mesh_hiz.want_pyramid = mesh_occlusion;
+		if (mesh_occlusion) {
+			// Phase 1 tests against last frame's depth pyramid (the camera's one, _depth_pyramid_update(), shared with
+			// the GPU-driven MultiMesh culling), seen from last frame's camera (the scene data holds it only when motion
+			// vectors are computed, and it is the pyramid's camera only when the pyramid is last frame's); without both
+			// the prepass draws in one phase.
+			const DepthPyramid last = get_depth_pyramid(rb);
+			const bool last_frame = last.texture.is_valid() && last.frame + 1 == RSG::rasterizer->get_frame_number() && last.screen_texels == Vector2(rb->get_internal_size()) * 0.5;
+			mesh_hiz.prev_texture = p_render_data->scene_data->calculate_motion_vectors && last_frame ? last.texture : RID();
+			if (mesh_hiz.prev_texture.is_valid()) {
+				_mesh_hiz_reserve(mesh_hiz.list_wanted, mesh_hiz.slots_wanted);
+				RD::get_singleton()->buffer_clear(mesh_hiz.recheck_args, 0, mesh_hiz.slot_capacity * 16);
+				const uint32_t element_count = render_list[RENDER_LIST_OPAQUE].elements.size();
+				mesh_hiz.element_slot.resize(element_count);
+				mesh_hiz.element_offset.resize(element_count);
+				for (uint32_t e = 0; e < element_count; e++) {
+					mesh_hiz.element_slot[e] = UINT32_MAX;
+				}
+				mesh_hiz.list_used = 0;
+				mesh_hiz.slots_used = 0;
+				mesh_hiz.list_wanted = 0;
+				mesh_hiz.slots_wanted = 0;
+				mesh_hiz.phase = 1;
+			}
+		}
+
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers, depth_prepass_uniform_buffer_index);
 
 		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
-		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		SceneShaderForwardClustered::ShaderSpecialization prepass_specialization = base_specialization;
+		prepass_specialization.visibility_ids = visibility_ids;
+		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
+		// One phase 2 for the whole prepass: the GPU-driven MultiMesh and cluster culling (step 5e) and the mesh
+		// shading path both left to it what phase 1 hid behind last frame's pyramid. One pyramid of phase 1's depth,
+		// one pass drawing what shows against it, so the prepass depth is exact; the final pyramid then serves the
+		// colour pass's re-cull and next frame's phase 1.
+		const bool mesh_phase_two = mesh_hiz.phase == 1 && mesh_hiz.slots_used > 0;
+		if (mm_cull.two_phase_ran || mesh_phase_two) {
+			if (mm_cull.two_phase_ran) {
+				_mm_cull_dispatch_phase_two(p_render_data, rb); // Builds the pyramid of phase 1's depth.
+			} else {
+				_depth_pyramid_update(p_render_data, rb, true, true);
+			}
+			static const bool skip_phase_two = OS::get_singleton()->get_environment("BERLENGA_PREPASS_SKIP_PHASE2") == "1"; // tests only: shows what phase 1 hid
+			if (!skip_phase_two) {
+				mm_cull.prepass_phase = mm_cull.two_phase_ran ? 2 : 0;
+				mesh_hiz.phase = mesh_phase_two ? 2 : 0;
+				RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Phase 2)");
+				_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DRAW_DEFAULT_ALL, depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
+				RD::get_singleton()->draw_command_end_label();
+				mm_cull.prepass_phase = 0;
+			}
+			_depth_pyramid_update(p_render_data, rb, true, true);
+		}
+		mesh_hiz.phase = 0;
+
 		RD::get_singleton()->draw_command_end_label();
+
+		if (visibility_ids) {
+			_visibility_stats_dispatch(rb);
+		}
 
 		if (use_msaa) {
 			RENDER_TIMESTAMP("Resolve Depth Pre-Pass (MSAA)");
@@ -2762,6 +4493,22 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
 	}
+
+	// The motion pass's MultiMeshes against the prepass's depth (docs/ideas/gpu-driven-plants.md, step 2b). Always
+	// called: without a usable depth the jobs cull by the view alone, and their draws still get their instances.
+	_mm_cull_dispatch_occlusion(p_render_data, rb, depth_pre_pass && !use_msaa && !is_reflection_probe);
+
+	// Mesh shading occlusion: the colour pass's task stage skips meshlets behind the prepass depth, which the
+	// colour pass's depth test would reject anyway (docs/ideas/raster-mesh-shader-clusters.md, step 5). The pyramid
+	// is the one _mm_cull_dispatch_occlusion() just built (or phase 2 left) from this frame's whole prepass depth.
+	mesh_hiz.texture = RID();
+	if (mesh_occlusion) {
+		const DepthPyramid pyramid = get_depth_pyramid(rb);
+		if (pyramid.texture.is_valid() && pyramid.frame == RSG::rasterizer->get_frame_number()) {
+			mesh_hiz.texture = pyramid.texture;
+		}
+	}
+	mesh_hiz.want_pyramid = false;
 
 	RENDER_TIMESTAMP("Render Opaque Pass");
 
@@ -2839,6 +4586,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RD::get_singleton()->draw_command_end_label();
 		}
 	}
+	mesh_hiz.texture = RID(); // Only the opaque and motion passes test against it.
 
 	{
 		if (ce_post_opaque_resolved_color) {
@@ -3340,6 +5088,13 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 
 	const bool cached = p_shadow_data && p_shadow_data->cached;
 	const bool directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
+	// Step 5f: this cascade's receiver mask, for the casters that may be culled to it (those that move when cached).
+	uint32_t receiver_mask = 0xFFFFFFFF;
+	for (uint32_t i = 0; directional && p_shadow_data && i < mm_cull.receiver_mask_owner.size(); i++) {
+		if (mm_cull.receiver_mask_owner[i] == p_shadow_data) {
+			receiver_mask = i;
+		}
+	}
 	if (directional && cached) {
 		// A far cascade (far_cascades_cached): the still casters into the light's own layer for this cascade when
 		// they changed (or it was just made), then that layer copied into the cascade's rect and what moves drawn
@@ -3349,7 +5104,9 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2i(Point2i(), atlas_rect.size), flip_y, true, p_open_pass, false, p_render_info, p_viewport_size, p_main_cam_transform);
 		}
+		mm_cull.view_receiver_mask = receiver_mask;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_viewport_size, p_main_cam_transform);
+		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), directional_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0, p_pass);
 	} else if (render_cubemap && cached) {
 		// The still casters into the light's own cube when they changed (or it was just made),
@@ -3395,7 +5152,10 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), atlas_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0);
 	} else if (!render_cubemap) {
 		//render shadow
+		// A directional cascade drawn for this frame alone: all its casters may be culled to its receivers.
+		mm_cull.view_receiver_mask = directional ? receiver_mask : 0xFFFFFFFF;
 		_render_shadow_append(render_fb, p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, using_dual_paraboloid, using_dual_paraboloid_flip, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, p_clear_region, p_open_pass, p_close_pass, p_render_info, p_viewport_size, p_main_cam_transform);
+		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 	}
 }
 
@@ -3460,7 +5220,11 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
 	uint32_t render_list_size = render_list[RENDER_LIST_SECONDARY].elements.size() - render_list_from;
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
+	if (!p_use_dp) {
+		_mm_cull_set_view(p_projection, p_transform, true, &scene_data);
+	}
 	_fill_instance_data(RENDER_LIST_SECONDARY, p_render_info ? p_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, render_list_from, render_list_size, false);
+	_mm_cull_clear_view();
 
 	{
 		//regular forward for now
@@ -3494,6 +5258,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 
 void RenderForwardClustered::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
+	_mm_cull_dispatch(); // Every shadow view's MultiMesh jobs, before any shadow draws.
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}
@@ -4475,6 +6240,29 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.append_id(peel_depth_second_bound.is_valid() ? peel_depth_second_bound : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 		uniforms.push_back(u);
 	}
+	{
+		// Mesh shading occlusion pyramid (the camera depth pyramid, depth_pyramid.glsl); black (never occluding) outside the prepass and the opaque colour pass.
+		RD::Uniform u;
+		u.binding = 44;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		RID hiz = mesh_hiz.texture.is_valid() ? mesh_hiz.texture : (mesh_hiz.phase != 0 ? mesh_hiz.prev_texture : RID());
+		u.append_id(hiz.is_valid() ? hiz : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 45;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(mesh_hiz.recheck_list);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 46;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(mesh_hiz.recheck_args);
+		uniforms.push_back(u);
+	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 	{
 		// Texture streaming: the mip each material sampled (TextureStreaming).
@@ -4495,6 +6283,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		uniforms.push_back(u);
 	}
 #endif // MODULE_TEXTURE_STREAMING_ENABLED
+	{
+		// MultiMesh culling's index lists (docs/ideas/gpu-driven-plants.md, step 2).
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(_mm_cull_list_buffer());
+		uniforms.push_back(u);
+	}
 	for (int i = 0; i < 2; i++) {
 		// The path tracer's light cache for transparents (#72).
 		RD::Uniform u;
@@ -4674,6 +6470,14 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		u.append_id(instance_buffer);
 		uniforms.push_back(u);
 	}
+	{
+		// MultiMesh culling's index lists (docs/ideas/gpu-driven-plants.md, step 2).
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(_mm_cull_list_buffer());
+		uniforms.push_back(u);
+	}
 
 	if (scene_shader.default_shader_sdfgi_rd.is_null()) {
 		// The variant for SDF from the default material should only be retrieved when SDFGI is required.
@@ -4848,6 +6652,8 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::_mark_dirty() {
 
 	surface_caches = nullptr;
 	rt_surface_count = 0;
+	rt_has_ray_proxy = false;
+	rt_ray_proxy_size = 0.0f;
 
 	RenderForwardClustered::get_singleton()->geometry_instance_dirty_list.add(&dirty_list_element);
 }
@@ -4966,6 +6772,16 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 		}
 	} else {
 		material_shadow = p_material;
+		// A material with its own vertex() keeps the full mesh, unless the shadow mesh only differs in its indices (same
+		// vertices and format, own LODs): GrassField3D's shadow-only blade LODs (docs/ideas/gpu-driven-plants.md, 5h).
+		RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
+		if (shadow_mesh.is_valid() && mesh_storage->mesh_get_surface_count(shadow_mesh) > p_surface) {
+			void *candidate = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			void *full = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+			if (candidate && full && mesh_storage->mesh_surface_get_format(candidate) == mesh_storage->mesh_surface_get_format(full) && mesh_storage->mesh_surface_get_vertex_count(candidate) == mesh_storage->mesh_surface_get_vertex_count(full) && mesh_storage->mesh_surface_get_index_count(candidate, 0) == mesh_storage->mesh_surface_get_index_count(full, 0)) {
+				surface_shadow = candidate;
+			}
+		}
 	}
 
 	GeometryInstanceSurfaceDataCache *sdcache = geometry_instance_surface_alloc.alloc();
@@ -5094,6 +6910,35 @@ void RenderForwardClustered::_geometry_instance_add_surface(GeometryInstanceForw
 	}
 }
 
+// The path tracer's stand-in surfaces for p_mesh (RenderingServer.mesh_set_ray_proxy_mesh), with the proxy's own materials.
+// Skinned and blend-shape instances keep none: their stand-in would not follow the deformation.
+void RenderForwardClustered::_geometry_instance_add_ray_proxy(GeometryInstanceForwardClustered *ginstance, RID p_mesh) {
+	static const bool ray_proxies = GLOBAL_GET("rendering/pathtracing/ray_proxies");
+	if (!ray_proxies || ginstance->mesh_instance.is_valid()) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID proxy = mesh_storage->mesh_get_ray_proxy_mesh(p_mesh);
+	if (proxy.is_null()) {
+		return;
+	}
+	uint32_t surface_count = 0;
+	const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(proxy, surface_count);
+	if (!materials) {
+		return;
+	}
+	for (uint32_t j = 0; j < surface_count; j++) {
+		const GeometryInstanceSurfaceDataCache *head = ginstance->surface_caches;
+		_geometry_instance_add_surface(ginstance, j, materials[j], proxy);
+		for (GeometryInstanceSurfaceDataCache *surf = ginstance->surface_caches; surf && surf != head; surf = surf->next) {
+			surf->rt_ray_proxy = true;
+			surf->rt_mesh = proxy;
+		}
+		ginstance->rt_has_ray_proxy = true;
+	}
+	ginstance->rt_ray_proxy_size = mesh_storage->mesh_get_ray_proxy_size(p_mesh);
+}
+
 void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p_geometry_instance) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
@@ -5120,6 +6965,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 					RID material = (j < surf_mat_count && inst_materials[j].is_valid()) ? inst_materials[j] : materials[j];
 					_geometry_instance_add_surface(ginstance, j, material, mesh);
 				}
+				_geometry_instance_add_ray_proxy(ginstance, mesh);
 			}
 
 			ginstance->instance_count = 1;
@@ -5133,11 +6979,27 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 				uint32_t surface_count;
 
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+				ginstance->instance_state_material = RID();
+				uint32_t state_per = 0;
+				bool state_cull = false;
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+						// Instance state (docs/ideas/gpu-driven-plants.md): the first material with an instance_state() runs
+						// it for the whole MultiMesh; the buffer holds the most vec4s any of them reads.
+						RID m = ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j];
+						SceneShaderForwardClustered::MaterialData *md = m.is_valid() ? static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(m, RendererRD::MaterialStorage::SHADER_TYPE_3D)) : nullptr;
+						if (md && md->shader_data && md->shader_data->instance_state.valid) {
+							if (ginstance->instance_state_material.is_null()) {
+								ginstance->instance_state_material = m;
+							}
+							state_per = MAX(state_per, md->shader_data->instance_state.per);
+							state_cull = state_cull || md->shader_data->instance_state.cull;
+						}
 					}
+					_geometry_instance_add_ray_proxy(ginstance, mesh);
 				}
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per, state_cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
@@ -5243,6 +7105,24 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 			}
 		} else {
 			ginstance->transforms_uniform_set = RID();
+		}
+	}
+
+	// RenderingServer.instance_set_ray_proxy_instance: a proxy instance's surfaces are path tracer stand-ins only (never
+	// drawn by raster); its target keeps its exact surfaces off the proxy lane and leaves the TLAS in the camera band.
+	if (!ginstance->rt_proxy_targets.is_empty()) {
+		for (GeometryInstanceSurfaceDataCache *surf = ginstance->surface_caches; surf; surf = surf->next) {
+			if (!surf->rt_ray_proxy) {
+				surf->rt_ray_proxy = true;
+				surf->rt_mesh = ginstance->data->base_type == RSE::INSTANCE_MESH ? ginstance->data->base : mesh_storage->multimesh_get_mesh(ginstance->data->base);
+			}
+		}
+		ginstance->rt_has_ray_proxy = ginstance->surface_caches != nullptr;
+	} else if (ginstance->rt_proxy_link) {
+		static const bool ray_proxies = GLOBAL_GET("rendering/pathtracing/ray_proxies");
+		if (ray_proxies && ginstance->mesh_instance.is_null()) {
+			ginstance->rt_has_ray_proxy = true;
+			ginstance->rt_ray_proxy_size = MAX(ginstance->rt_ray_proxy_size, ginstance->rt_proxy_link_size);
 		}
 	}
 
@@ -6058,6 +7938,62 @@ RenderForwardClustered::RenderForwardClustered() {
 		shadow_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
+	/* MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2) */
+	{
+		Vector<String> modes;
+		modes.push_back("\n#define MODE_CULL\n");
+		modes.push_back("\n#define MODE_FILL\n");
+		modes.push_back("\n#define MODE_CLUSTER\n");
+		modes.push_back("\n#define MODE_CLUSTER_FILL\n");
+		mm_cull.shader.initialize(modes);
+		mm_cull.shader_version = mm_cull.shader.version_create();
+		mm_cull.pipeline_cull = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 0));
+		mm_cull.pipeline_fill = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 1));
+		mm_cull.pipeline_cluster = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 2));
+		mm_cull.pipeline_cluster_fill = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 3));
+		mm_cull.cluster_supported = RD::get_singleton()->has_feature(RD::SUPPORTS_DRAW_INDIRECT_COUNT);
+		// A lone mesh's cluster job has no records: set 1 gets a stand-in.
+		mm_cull.dummy_buffer = RD::get_singleton()->storage_buffer_create(64);
+		{
+			Vector<RD::Uniform> uniforms;
+			for (int i = 0; i < 2; i++) {
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+				u.binding = i;
+				u.append_id(mm_cull.dummy_buffer);
+				uniforms.push_back(u);
+			}
+			mm_cull.dummy_set = RD::get_singleton()->uniform_set_create(uniforms, mm_cull.shader.version_get_shader(mm_cull.shader_version, 2), 1);
+		}
+
+		Vector<String> pyramid_modes;
+		pyramid_modes.push_back("\n#define MODE_FROM_DEPTH\n");
+		pyramid_modes.push_back("\n");
+		mm_cull.pyramid_shader.initialize(pyramid_modes);
+		mm_cull.pyramid_shader_version = mm_cull.pyramid_shader.version_create();
+		mm_cull.pipeline_pyramid_from_depth = RD::get_singleton()->compute_pipeline_create(mm_cull.pyramid_shader.version_get_shader(mm_cull.pyramid_shader_version, 0));
+		mm_cull.pipeline_pyramid_from_level = RD::get_singleton()->compute_pipeline_create(mm_cull.pyramid_shader.version_get_shader(mm_cull.pyramid_shader_version, 1));
+		mm_cull.occlusion_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 20);
+		mm_cull.prev_occlusion_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 20);
+
+		Vector<String> receiver_modes;
+		receiver_modes.push_back("\n#define MODE_DEPTH\n");
+		receiver_modes.push_back("\n#define MODE_BOXES\n");
+		mm_cull.receiver_shader.initialize(receiver_modes);
+		mm_cull.receiver_shader_version = mm_cull.receiver_shader.version_create();
+		mm_cull.pipeline_receiver_depth = RD::get_singleton()->compute_pipeline_create(mm_cull.receiver_shader.version_get_shader(mm_cull.receiver_shader_version, 0));
+		mm_cull.pipeline_receiver_boxes = RD::get_singleton()->compute_pipeline_create(mm_cull.receiver_shader.version_get_shader(mm_cull.receiver_shader_version, 1));
+		mm_cull.receiver_mask_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_MASK_MAX * 80);
+		mm_cull.receiver_grid_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_MASK_MAX * MultiMeshCull::RECEIVER_GRID * MultiMeshCull::RECEIVER_GRID * sizeof(uint32_t));
+		mm_cull.receiver_camera_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 28);
+		mm_cull.receiver_box_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_BOX_MAX * 2 * 4 * sizeof(float));
+	}
+
+	/* Mesh shading occlusion lists (the pyramid is the GPU-driven culling's) */
+	{
+		_mesh_hiz_reserve(1, 1);
+	}
+
 	/* OIT resolve */
 	{
 		Vector<String> modes;
@@ -6169,6 +8105,36 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	{
+		const RID buffers[8] = { mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer, mm_cull.cluster_job_buffer, mm_cull.cluster_command_buffer, mm_cull.dummy_buffer };
+		for (const RID &b : buffers) {
+			if (b.is_valid()) {
+				RD::get_singleton()->free_rid(b); // The frame set goes with them.
+			}
+		}
+		mm_cull.shader.version_free(mm_cull.shader_version); // The pipelines go with it.
+		mm_cull.pyramid_shader.version_free(mm_cull.pyramid_shader_version);
+		if (visibility_stats.shader_version.is_valid()) {
+			RD::get_singleton()->free_rid(visibility_stats.buffer);
+			visibility_stats.shader.version_free(visibility_stats.shader_version);
+		}
+		RD::get_singleton()->free_rid(mm_cull.occlusion_buffer);
+		RD::get_singleton()->free_rid(mm_cull.prev_occlusion_buffer);
+		mm_cull.receiver_shader.version_free(mm_cull.receiver_shader_version);
+		RD::get_singleton()->free_rid(mm_cull.receiver_mask_buffer);
+		RD::get_singleton()->free_rid(mm_cull.receiver_grid_buffer);
+		RD::get_singleton()->free_rid(mm_cull.receiver_camera_buffer);
+		RD::get_singleton()->free_rid(mm_cull.receiver_box_buffer);
+		if (mm_cull.counter_snapshot_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(mm_cull.counter_snapshot_buffer);
+		}
+	}
+	if (instance_state_params_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state_params_buffer);
+	}
+	if (instance_state_frame_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state_frame_buffer);
+	}
 	if (cloud_sky_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(cloud_sky_buffer);
 		cloud_sky_buffer = RID();
@@ -6214,6 +8180,8 @@ RenderForwardClustered::~RenderForwardClustered() {
 	RD::get_singleton()->free_rid(best_fit_normal.texture);
 	best_fit_normal.shader.version_free(best_fit_normal.shader_version);
 	oit_resolve.shader.version_free(oit_resolve.shader_version);
+	RD::get_singleton()->free_rid(mesh_hiz.recheck_list);
+	RD::get_singleton()->free_rid(mesh_hiz.recheck_args);
 
 	RD::get_singleton()->free_rid(dfg_lut.pipeline);
 	RD::get_singleton()->free_rid(dfg_lut.texture);
@@ -6245,4 +8213,8 @@ RenderForwardClustered::~RenderForwardClustered() {
 		RD::get_singleton()->free_rid(sdfgi_framebuffer_size_cache.begin()->value);
 		sdfgi_framebuffer_size_cache.remove(sdfgi_framebuffer_size_cache.begin());
 	}
+}
+
+bool RenderForwardClustered::GeometryInstanceSurfaceDataCache::is_raster_diced() const {
+	return raster_dice_surface != nullptr && raster_dice_frame == RSG::rasterizer->get_frame_number();
 }

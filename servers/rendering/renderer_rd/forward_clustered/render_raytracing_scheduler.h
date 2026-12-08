@@ -62,6 +62,7 @@ struct RTSchedulerStats {
 	uint32_t held = 0;
 	uint32_t budget_limited = 0; // Subset of held.
 	uint32_t invisible = 0; // Subset of held.
+	uint32_t every_frame = 0; // Updated outside the budgets (RTSchedulerItem::every_frame); not in builds or refits.
 
 	uint32_t get_updated() const { return builds + refits; }
 };
