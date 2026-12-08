@@ -902,6 +902,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 	// --gpu-profile: the pages' bakes, mips and compression as their own line (until the next timestamp).
 	if (count > 0) {
 		RENDER_TIMESTAMP("Terrain VT Bake");
+		rd->draw_command_begin_label("Terrain VT Bake");
 	}
 	for (int j = 0; j < count; j++) {
 		const int slot = p_bakes[j * 3 + 1];
@@ -939,7 +940,10 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 			dumped++;
 		}
 		// The second mip: SLOT is a multiple of 8, so the slot's half sits at the half origin, on whole BC blocks.
-		{
+		const Vector3 to((slot % p_atlas_pages) * SLOT, (slot / p_atlas_pages) * SLOT, 0);
+		if (rd_compressed) {
+			_bc_page(rd, to); // the second mip's box average inside
+		} else {
 			RD::ComputeListID cl = rd->compute_list_begin();
 			rd->compute_list_bind_compute_pipeline(cl, ds_pipeline);
 			const int g = (SLOT / 2 + 7) / 8;
@@ -948,12 +952,6 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 				rd->compute_list_dispatch(cl, g, g, 1);
 			}
 			rd->compute_list_end();
-		}
-		const Vector3 to((slot % p_atlas_pages) * SLOT, (slot / p_atlas_pages) * SLOT, 0);
-		if (rd_compressed) {
-			_bc_page(rd, to, 0);
-			_bc_page(rd, to * 0.5, 1);
-		} else {
 			for (int i = 0; i < LAYERS; i++) {
 				rd->texture_copy(rd_scratch[i], rd_atlas[i], Vector3(), to, Vector3(SLOT, SLOT, 1), 0, 0, 0, 0);
 				rd->texture_copy(rd_half[i], rd_atlas[i], Vector3(), to * 0.5, Vector3(SLOT / 2, SLOT / 2, 1), 0, 1, 0, 0);
@@ -962,6 +960,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 	}
 
 	if (count > 0) {
+		rd->draw_command_end_label();
 		RENDER_TIMESTAMP("Terrain VT Tables");
 	}
 	if (p_dirty_levels && !p_indirection.is_empty()) {
@@ -1029,12 +1028,19 @@ bool TerrainVirtualTexture::_bc_init(RenderingDevice *p_rd) {
 		tf.height = SLOT_BLOCKS >> m;
 		tf.format = RD::DATA_FORMAT_R32G32_UINT;
 		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
-		for (int i = 0; i < 2; i++) {
-			bc_tmp[m][i] = p_rd->texture_create(tf, RD::TextureView());
+		// Each atlas its own blocks and output (a few KB each), so a page's whole compression is one compute list
+		// with one barrier, not 21 lists in series a mip.
+		for (int a = 0; a < ATLASES; a++) {
+			for (int i = 0; i < 2; i++) {
+				bc_tmp[m][a][i] = p_rd->texture_create(tf, RD::TextureView());
+			}
 		}
-		tf.format = RD::DATA_FORMAT_R32G32B32A32_UINT;
-		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
-		bc_out[m] = p_rd->texture_create(tf, RD::TextureView());
+		RD::TextureFormat of = tf;
+		of.format = RD::DATA_FORMAT_R32G32B32A32_UINT;
+		of.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		for (int a = 0; a < ATLASES; a++) {
+			bc_out[m][a] = p_rd->texture_create(of, RD::TextureView());
+		}
 	}
 
 	auto sampled = [&](int p_binding, RID p_texture) {
@@ -1058,80 +1064,104 @@ bool TerrainVirtualTexture::_bc_init(RenderingDevice *p_rd) {
 		table_u.binding = 2;
 		table_u.append_id(bc_table);
 		for (int m = 0; m < 2; m++) {
-			bc_set_bc1[m] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, m ? rd_half[0] : rd_scratch[0]), image(1, bc_tmp[m][0]), table_u }, bc_shader[0], 0);
+			bc_set_bc1[m] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, m ? rd_half[0] : rd_scratch[0]), image(1, bc_tmp[m][0][0]), table_u }, bc_shader[0], 0);
 		}
 	}
 	for (int m = 0; m < 2; m++) {
-		for (int i = 0; i < LAYERS; i++) {
+		for (int a = 0; a < ATLASES; a++) {
+			const int layer = BC_TABLE[a][0];
 			for (int j = 0; j < 2; j++) {
-				bc_set_bc4[m][i][j] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, m ? rd_half[i] : rd_scratch[i]), image(1, bc_tmp[m][j]) }, bc_shader[1], 0);
+				bc_set_bc4[m][a][j] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, m ? rd_half[layer] : rd_scratch[layer]), image(1, bc_tmp[m][a][j]) }, bc_shader[1], 0);
 			}
+			// The stitch writes its first input's 8 bytes first: BC3 is the alpha block (tmp 1) then the colour's
+			// (tmp 0); BC5 red (tmp 0) then green (tmp 1).
+			const int first = a == 0 ? 1 : 0;
+			bc_set_stitch[m][a] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, bc_tmp[m][a][first]), sampled(1, bc_tmp[m][a][1 - first]), image(2, bc_out[m][a]) }, bc_shader[2], 0);
 		}
-		// The stitch writes its first input's 8 bytes first: BC3 is the alpha block then the colour's; BC5 red then
-		// green.
-		bc_set_stitch[m][0] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, bc_tmp[m][0]), sampled(1, bc_tmp[m][1]), image(2, bc_out[m]) }, bc_shader[2], 0);
-		bc_set_stitch[m][1] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, bc_tmp[m][1]), sampled(1, bc_tmp[m][0]), image(2, bc_out[m]) }, bc_shader[2], 0);
 	}
 	return true;
 }
 
-void TerrainVirtualTexture::_bc_page(RenderingDevice *p_rd, const Vector3 &p_to, int p_mip) {
+void TerrainVirtualTexture::_bc_page(RenderingDevice *p_rd, const Vector3 &p_to) {
 	struct Push {
 		uint32_t value;
 		uint32_t padding[3];
 	};
-	const int blocks = SLOT_BLOCKS >> p_mip;
-	const int groups8 = (blocks + 7) / 8;
-	const int groups4 = (blocks + 3) / 4;
-	auto bc4 = [&](int p_layer, int p_channel, int p_tmp) {
-		RD::ComputeListID cl = p_rd->compute_list_begin();
-		p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[1]);
-		p_rd->compute_list_bind_uniform_set(cl, bc_set_bc4[p_mip][p_layer][p_tmp], 0);
-		const Push push = { uint32_t(p_channel), { 0, 0, 0 } };
-		p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
-		p_rd->compute_list_dispatch(cl, 1, groups4, groups4);
-		p_rd->compute_list_end();
-	};
-	for (int a = 0; a < ATLASES; a++) {
-		const int layer = BC_TABLE[a][0];
-		int first = 0; // the tmp whose block goes first
-		if (a == 0) {
-			// BC1 colour into tmp 0, BC4 alpha into tmp 1; BC3 puts the alpha block first.
-			RD::ComputeListID cl = p_rd->compute_list_begin();
-			p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[0]);
-			p_rd->compute_list_bind_uniform_set(cl, bc_set_bc1[p_mip], 0);
-			const Push push = { 2, { 0, 0, 0 } }; // refinement passes, as the importer
-			p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
-			p_rd->compute_list_dispatch(cl, groups8, groups8, 1);
-			p_rd->compute_list_end();
-			bc4(layer, BC_TABLE[a][2], 1);
-			first = 1;
-		} else {
-			bc4(layer, BC_TABLE[a][1], 0);
-			bc4(layer, BC_TABLE[a][2], 1);
+	// One compute list for the page: the second mip's box average, then both mips' BC1/BC4 blocks of every atlas
+	// (independent: each atlas has its own blocks), then the stitches; then a copy per atlas and mip. Before, every
+	// dispatch was its own list in series (about 45 a page): Nsight showed them as hundreds of unlabelled tiny
+	// dispatches with a barrier each.
+	RD::ComputeListID cl = p_rd->compute_list_begin();
+	p_rd->compute_list_bind_compute_pipeline(cl, ds_pipeline);
+	{
+		const int g = (SLOT / 2 + 7) / 8;
+		for (int i = 0; i < LAYERS; i++) {
+			p_rd->compute_list_bind_uniform_set(cl, ds_set[i], 0);
+			p_rd->compute_list_dispatch(cl, g, g, 1);
 		}
-		RD::ComputeListID cl = p_rd->compute_list_begin();
-		p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[2]);
-		p_rd->compute_list_bind_uniform_set(cl, bc_set_stitch[p_mip][first], 0);
+	}
+	p_rd->compute_list_add_barrier(cl);
+	for (int m = 0; m < 2; m++) {
+		const int blocks = SLOT_BLOCKS >> m;
+		const int groups8 = (blocks + 7) / 8;
+		p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[0]);
+		p_rd->compute_list_bind_uniform_set(cl, bc_set_bc1[m], 0);
+		const Push push = { 2, { 0, 0, 0 } }; // refinement passes, as the importer
+		p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
 		p_rd->compute_list_dispatch(cl, groups8, groups8, 1);
-		p_rd->compute_list_end();
-		// A block per texel in, 4 x 4 texels per block out (a size-compatible copy).
-		p_rd->texture_copy(bc_out[p_mip], rd_atlas[a], Vector3(), p_to, Vector3(blocks, blocks, 1), 0, p_mip, 0, 0);
+	}
+	p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[1]);
+	for (int m = 0; m < 2; m++) {
+		const int blocks = SLOT_BLOCKS >> m;
+		const int groups4 = (blocks + 3) / 4;
+		for (int a = 0; a < ATLASES; a++) {
+			// Atlas 0: BC4 alpha of channel 3 into tmp 1 (BC1 colour went to tmp 0); the others two BC4 channels.
+			for (int j = a == 0 ? 1 : 0; j < 2; j++) {
+				p_rd->compute_list_bind_uniform_set(cl, bc_set_bc4[m][a][j], 0);
+				const Push push = { uint32_t(BC_TABLE[a][1 + j]), { 0, 0, 0 } };
+				p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
+				p_rd->compute_list_dispatch(cl, 1, groups4, groups4);
+			}
+		}
+	}
+	p_rd->compute_list_add_barrier(cl);
+	p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[2]);
+	for (int m = 0; m < 2; m++) {
+		const int blocks = SLOT_BLOCKS >> m;
+		const int groups8 = (blocks + 7) / 8;
+		for (int a = 0; a < ATLASES; a++) {
+			p_rd->compute_list_bind_uniform_set(cl, bc_set_stitch[m][a], 0);
+			p_rd->compute_list_dispatch(cl, groups8, groups8, 1);
+		}
+	}
+	p_rd->compute_list_end();
+	// A block per texel in, 4 x 4 texels per block out (a size-compatible copy).
+	for (int m = 0; m < 2; m++) {
+		const int blocks = SLOT_BLOCKS >> m;
+		for (int a = 0; a < ATLASES; a++) {
+			p_rd->texture_copy(bc_out[m][a], rd_atlas[a], Vector3(), m ? p_to * 0.5 : p_to, Vector3(blocks, blocks, 1), 0, m, 0, 0);
+		}
 	}
 }
 
 void TerrainVirtualTexture::_bc_free(RenderingDevice *p_rd) {
 	// Uniform sets go with the resources they bind.
 	for (int m = 0; m < 2; m++) {
-		for (int i = 0; i < 2; i++) {
-			if (bc_tmp[m][i].is_valid()) {
-				p_rd->free_rid(bc_tmp[m][i]);
+		for (int a = 0; a < ATLASES; a++) {
+			for (int i = 0; i < 2; i++) {
+				if (bc_tmp[m][a][i].is_valid()) {
+					p_rd->free_rid(bc_tmp[m][a][i]);
+				}
+				bc_tmp[m][a][i] = RID();
 			}
-			bc_tmp[m][i] = RID();
+			if (bc_out[m][a].is_valid()) {
+				p_rd->free_rid(bc_out[m][a]);
+			}
+			bc_out[m][a] = RID();
 		}
 	}
 	// The pipelines go with their shaders.
-	RID *rids[] = { &bc_out[0], &bc_out[1], &bc_table, &bc_sampler, &bc_shader[0], &bc_shader[1], &bc_shader[2] };
+	RID *rids[] = { &bc_table, &bc_sampler, &bc_shader[0], &bc_shader[1], &bc_shader[2] };
 	for (RID *r : rids) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
@@ -1143,10 +1173,10 @@ void TerrainVirtualTexture::_bc_free(RenderingDevice *p_rd) {
 	}
 	for (int m = 0; m < 2; m++) {
 		bc_set_bc1[m] = RID();
-		for (int i = 0; i < LAYERS; i++) {
-			bc_set_bc4[m][i][0] = bc_set_bc4[m][i][1] = RID();
+		for (int a = 0; a < ATLASES; a++) {
+			bc_set_bc4[m][a][0] = bc_set_bc4[m][a][1] = RID();
+			bc_set_stitch[m][a] = RID();
 		}
-		bc_set_stitch[m][0] = bc_set_stitch[m][1] = RID();
 	}
 }
 

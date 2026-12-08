@@ -166,13 +166,13 @@ private:
 	RID bc_table; // BC1's 565 match tables
 	RID bc_sampler;
 	// Per size: [0] the slot, [1] its second mip (the 2x2 box average, half the size).
-	RID bc_tmp[2][2]; // RG32UI, a block per texel
-	RID bc_out[2]; // RGBA32UI, the stitched 16-byte blocks
-	RID bc_set_bc1[2]; // scratch 0 -> tmp 0
-	RID bc_set_bc4[2][LAYERS][2]; // scratch i -> tmp j
-	RID bc_set_stitch[2][2]; // (tmp 0, tmp 1) and (tmp 1, tmp 0) -> out
+	RID bc_tmp[2][ATLASES][2]; // per mip and atlas: RG32UI, a block per texel
+	RID bc_out[2][ATLASES]; // RGBA32UI, the stitched 16-byte blocks
+	RID bc_set_bc1[2]; // scratch 0 -> atlas 0's tmp 0
+	RID bc_set_bc4[2][ATLASES][2]; // the atlas's layer -> its tmp j
+	RID bc_set_stitch[2][ATLASES]; // the atlas's tmps in block order -> its out
 	bool _bc_init(RenderingDevice *p_rd);
-	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to, int p_mip);
+	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to);
 	// The atlases' second mip (van Waveren 2012; Call of Duty's terrain, Advances 2023): each layer's 2x2 box average
 	// of the bake, so the hardware's trilinear filter blends a page with its own coarser octave.
 	RID rd_half[LAYERS]; // RGBA8 SLOT / 2
