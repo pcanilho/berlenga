@@ -230,7 +230,9 @@ RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surfac
 	key.albedo_alpha = _omm_float_bits(p_material->data.albedo_color[3]);
 	key.threshold = _omm_float_bits(custom ? p_material->alpha_scissor_threshold : RT_OMM_THRESHOLD);
 	// Its other discards (fire, distance fade) may cut opaque texels; the camera cut-out is compiled out in the tracer.
-	key.opaque_unknown = custom && shader->uses_discard && !shader->discard_only_camera_cutout ? 1u : 0u;
+	// A custom shader that passes light through its cut surface (a scissored medium, as water's shoreline) filters
+	// shadow rays there, which opaque shadow traversal would otherwise accept outright.
+	key.opaque_unknown = custom && ((shader->uses_discard && !shader->discard_only_camera_cutout) || (flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE)) ? 1u : 0u;
 
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	RTOmmEntry **found = omm_entries.getptr(key);

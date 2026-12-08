@@ -566,6 +566,12 @@ public:
 	}
 
 	static SceneShaderRaytracing *get_singleton();
+	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
+	static bool use_inline_shadow_rays();
+	static bool _shadow_callables_enabled();
+	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
+	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
+	static bool opaque_shadow_traversal();
 
 	struct MaterialData : public RendererRD::MaterialStorage::MaterialData {
 		ShaderData *shader_data = nullptr;
@@ -793,6 +799,10 @@ private:
 		String ch_template; // Template GLSL with /* RT_CUSTOM_* */ markers.
 		String ah_template;
 		String is_template;
+		// The shadow callable (inline shadow ray variants, _shadow_callables_enabled()): every hit group gets one,
+		// a custom shader with its own any-hit its own from this template, the others the base shader's.
+		String call_template;
+		bool has_callables = false;
 		Vector<uint8_t> base_binary; // All base stages, shared by the bundles that differ only in specialization constants.
 	};
 	// Keyed by _compile_context_key(): what changes the GLSL, not the full rt_flags.
