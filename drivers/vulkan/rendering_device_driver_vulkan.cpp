@@ -6424,15 +6424,16 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_REV
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MINIMUM, VK_BLEND_OP_MIN));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MAXIMUM, VK_BLEND_OP_MAX));
 
-// The last stage re-spirv parsed on each pipeline thread, kept while pipelines are being made (a shader's variants
-// come one after another), then let go once no pipeline has been made for a few seconds (begin_segment()): a parsed
+// The stages re-spirv parsed of the last shader on each pipeline thread, kept while pipelines are being made (a
+// shader's variants come one after another), then let go once no pipeline has been made for a few seconds (begin_segment()): a parsed
 // stage is many times its SPIR-V, and holding one per worker thread kept up to ~170 MB after the first frames.
 static struct {
 	Mutex mutex;
 	struct Entry {
 		uint64_t serial = 0;
-		uint32_t stage = UINT32_MAX;
-		std::shared_ptr<respv::Shader> shader;
+		// Every stage of the shader: a pipeline asks for its stages in turn, so holding only the last one asked for
+		// re-parsed (inlined) each stage for every pipeline of a two-stage shader.
+		LocalVector<std::shared_ptr<respv::Shader>> stages;
 	};
 	HashMap<Thread::ID, Entry> entries;
 	std::atomic<uint64_t> last_use_usec{ 0 };
@@ -6445,8 +6446,8 @@ std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(
 	{
 		MutexLock lock(respv_parse_cache.mutex);
 		const auto *e = respv_parse_cache.entries.getptr(thread);
-		if (e && e->serial == p_shader_info->respv_serial && e->stage == p_stage && e->shader) {
-			return e->shader;
+		if (e && e->serial == p_shader_info->respv_serial && p_stage < e->stages.size() && e->stages[p_stage]) {
+			return e->stages[p_stage];
 		}
 	}
 	const Vector<uint8_t> &spirv = p_shader_info->respv_stage_spirv[p_stage];
@@ -6454,9 +6455,14 @@ std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(
 	{
 		MutexLock lock(respv_parse_cache.mutex);
 		auto &e = respv_parse_cache.entries[thread];
-		e.serial = p_shader_info->respv_serial;
-		e.stage = p_stage;
-		e.shader = parsed; // the one it replaces is freed here, or by its last user
+		if (e.serial != p_shader_info->respv_serial) {
+			e.serial = p_shader_info->respv_serial;
+			e.stages.clear(); // the stages it replaces are freed here, or by their last user
+		}
+		if (e.stages.size() <= p_stage) {
+			e.stages.resize(p_stage + 1);
+		}
+		e.stages[p_stage] = parsed;
 		respv_parse_cache.held.store(true, std::memory_order_relaxed);
 	}
 	return parsed;
