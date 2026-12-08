@@ -1061,8 +1061,8 @@ protected:
 			float lod_edge[8];
 			uint32_t plane_count;
 			uint32_t receiver_mask; // 0xFFFFFFFF: none
-			uint32_t pad0;
-			uint32_t pad1;
+			uint32_t pad0; // the first LOD band this view may take (its own job's LOD range), clamped to on the GPU
+			uint32_t pad1; // the last
 		};
 		static_assert(sizeof(JobView) == 144);
 		LocalVector<JobView> job_views;
