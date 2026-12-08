@@ -4087,7 +4087,11 @@ MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, in
 
 bool VegetationField3D::_draw_blocks_wanted() const {
 	// Only where the renderer takes ranges, LOD and culling per record (RenderForwardClustered, steps 2, 3b and 4);
-	// the path tracer keeps the tiles' cells (its merged BLASes are sized by them).
+	// the path tracer keeps the tiles' cells (its merged BLASes are sized by them). Required, not an optimisation: a
+	// block's node range ends at its centre + 0.75 x its span (_cell_node()), so only the per-record range test
+	// (multimesh_cull.glsl, step 4) ends each plant at its own reach, as its tile's cell did. A MultiMesh under 64
+	// records is not tested per record: the plant shader still shrinks each plant out by its own distance before
+	// reach, so its node end (centre + 0.75 x span) only has to lie past every plant's reach, which it does.
 	return draw_block_size > 0.0f && !impostors_traced && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_culling")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_visibility_range")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_lod"));
 }
 
@@ -4120,16 +4124,6 @@ void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
 		const int v = (p_key.x >> 12) & 0x3FF;
 		const int pass = (p_key.x >> 22) & 3;
 		const String name = vformat("%s_%d_%d_b%s%d_%d", pass == 1 ? "PlantsNear" : "Plants", s, v, (p_key.x & DRAW_BLOCK_PARENT) ? "p" : "", p_key.y, p_key.z);
-		if (r_blk.near_swap && p_total < MM_RECORDS_PER_RECORD_FADE) {
-			int k = 0;
-			for (const DrawBlock::Member *m : p_members) {
-				MultiMeshInstance3D *mmi = _cell_node(setup, s, v, pass, r_blk.draw_mesh, true, false, ts, m->xforms, m->customs, name + vformat("_%d", k++));
-				add_child(mmi, false, INTERNAL_MODE_BACK);
-				r_blk.nodes.push_back(mmi);
-				_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
-			}
-			return;
-		}
 		LocalVector<Transform3D> xforms;
 		LocalVector<Color> customs;
 		xforms.reserve(p_total);
@@ -4140,7 +4134,8 @@ void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
 				customs.push_back(m->customs[i]);
 			}
 		}
-		MultiMeshInstance3D *mmi = _cell_node(setup, s, v, pass, r_blk.draw_mesh, r_blk.near_swap, false, p_span, xforms, customs, name);
+		// No near/far swap or hull species here (_commit_species()'s to_block): the block's ranges are its tiles' own.
+		MultiMeshInstance3D *mmi = _cell_node(setup, s, v, pass, r_blk.draw_mesh, false, false, p_span, xforms, customs, name);
 		add_child(mmi, false, INTERNAL_MODE_BACK);
 		r_blk.nodes.push_back(mmi);
 		_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
@@ -4210,7 +4205,6 @@ void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
 					continue;
 				}
 				par->draw_mesh = child->draw_mesh;
-				par->near_swap = child->near_swap;
 				for (const KeyValue<uint32_t, DrawBlock::Member> &kv : child->members) {
 					members.push_back(&kv.value);
 				}
@@ -4301,16 +4295,14 @@ void VegetationField3D::_draw_blocks_recommit() {
 }
 
 void VegetationField3D::set_draw_block_size(float p_size) {
+	const float old = draw_block_size;
 	draw_block_size = MAX(p_size, 0.0f);
-	// Blocks of another size: the tiles join them afresh.
-	if (draw_blocks_active) {
-		draw_blocks_active = false;
+	// Blocks of another size: the old blocks go and every committed tile joins the new ones in the same call
+	// (_draw_blocks_recommit() recommits and flushes), so block-only species never wait for a restream. Size 0: the
+	// recommit returns the tiles to their cells. populate() fields keep their blocks until they populate again.
+	if (streaming && draw_blocks_active && draw_block_size > 0.0f && draw_block_size != old) {
 		_draw_blocks_clear();
-		for (KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
-			for (uint32_t s = 0; s < kv.value->committed.size(); s++) {
-				kv.value->committed[s] = kv.value->committed[s] && !kv.value->nodes[s].is_empty();
-			}
-		}
+		draw_blocks_active = false;
 	}
 	_draw_blocks_recommit();
 }
@@ -4454,7 +4446,6 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 						blk = &draw_blocks.insert(key, DrawBlock())->value;
 					}
 					blk->draw_mesh = draw_mesh;
-					blk->near_swap = near_mesh.is_valid();
 					const uint32_t member = ++draw_block_serial;
 					DrawBlock::Member &m = blk->members.insert(member, DrawBlock::Member())->value;
 					m.xforms = bx;
@@ -9445,7 +9436,10 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		}
 		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
 		if (!offset) {
-			offset = &motion_offsets.insert(mesh->get_instance_id(), float(PlantGenerator::get_bend_bounds(mesh, speed)["offset"]))->value;
+			// Crown hulls (TreeGenerator's hull_material, a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
+			// would give them the defaults' bend (no ShaderMaterial to read), larger than needed but never too small.
+			const bool still = name.begins_with("PlantsHull");
+			offset = &motion_offsets.insert(mesh->get_instance_id(), still ? 0.0f : float(PlantGenerator::get_bend_bounds(mesh, speed)["offset"]))->value;
 		}
 		// The cell's largest record scale: its LOD bias is set to it when the cell is made (_lod_scale()).
 		const float scale = mmi->get_lod_bias();

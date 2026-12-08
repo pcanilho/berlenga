@@ -489,7 +489,6 @@ private:
 		LocalVector<MultiMeshInstance3D *> nodes;
 		Ref<Mesh> draw_mesh;
 		uint32_t total = 0; // records, as last flushed
-		bool near_swap = false;
 		bool dirty = false;
 		bool sparse = false; // fewer than MM_RECORDS_PER_RECORD_FADE: drawn in its parent
 	};
