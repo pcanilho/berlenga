@@ -631,6 +631,8 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 		} break;
 		case PIPELINE_VERSION_RT_CAPTURE:
 			return SHADER_VERSION_RT_CAPTURE;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
+			return p_ubershader ? SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER : SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS;
 		default: {
 			DEV_ASSERT(false && "Unknown pipeline version.");
 			return 0;
@@ -855,9 +857,11 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		switch (p_pipeline_key.version) {
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW:
-				// A second attachment holds triangle IDs (docs/ideas/visibility-buffer.md): the ubershader key carries
-				// no specialization, so go by the framebuffer.
-				blend_state = RD::get_singleton()->framebuffer_format_get_color_attachment_count(p_pipeline_key.framebuffer_format_id) > 1 ? RD::PipelineColorBlendState::create_disabled(2) : blend_state_depth_normal_roughness;
+				blend_state = blend_state_depth_normal_roughness;
+				break;
+			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
+				// A second attachment holds triangle IDs (docs/ideas/visibility-buffer.md).
+				blend_state = RD::PipelineColorBlendState::create_disabled(2);
 				break;
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW:
@@ -1184,6 +1188,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			}
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
 		}
+		// SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS and its ubershader.
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define UBERSHADER\n\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
@@ -1205,6 +1212,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i, false);
 				}
 			}
+			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER, false);
 		}
 
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
@@ -1268,6 +1276,14 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			actions.renames["INSTANCE_STATE_" + itos(i)] = "instance_state_read(" + itos(i) + "u)";
 		}
 		actions.renames["INSTANCE_STATE_VALID"] = "instance_state_valid()";
+		// One-call motion vectors (step 3g): last frame's half of the state, camera and position.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "instance_state_read_half(" + itos(i) + "u, true)";
+		}
+		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "instance_state_valid_half(true, global_prev_time)";
+		actions.renames["PREVIOUS_VERTEX"] = "global_previous_vertex";
+		actions.renames["PREVIOUS_VERTEX_WANTED"] = "global_previous_vertex_wanted";
+		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.prev_data.main_cam_inv_view_matrix";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
@@ -1386,6 +1402,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["PREVIOUS_VERTEX"] = "#define PREVIOUS_VERTEX_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -1664,6 +1681,10 @@ void SceneShaderForwardClustered::enable_oit_shader_group(bool p_needs_multiview
 		shader.enable_group(SHADER_GROUP_OIT_MULTIVIEW);
 	}
 	shader.enable_group(SHADER_GROUP_OIT);
+}
+
+void SceneShaderForwardClustered::enable_visibility_ids_shader_group() {
+	shader.enable_group(SHADER_GROUP_VISIBILITY_IDS);
 }
 
 void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_multiview) {

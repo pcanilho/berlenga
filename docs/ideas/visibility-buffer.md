@@ -75,6 +75,25 @@ rocks, cliffs, cluster LOD) are the small-triangle case. The first phase measure
 - The colour pass then draws only the materials that do not qualify.
 - Later: compute shading bins per 2x2 quad (Nanite 2024) once the raster form shows the gain.
 
+## Decision research (8 Dec, newest first)
+
+What shipped work in 2025-2026 says about the phase 2 call:
+
+| Source | What it did | What it means here |
+| --- | --- | --- |
+| Microsoft GDK, "Variable Rate Compute Shaders in DOOM: The Dark Ages" (Apr 2026) | id Tech 8 swapped Doom Eternal's forward opaque pass for "a compute-heavy deferred pipeline (visibility buffer + deferred texturing + deferred lighting)". Hardware VRS stopped paying in it, so id built VRS for compute: 1 to 2 ms at 60 Hz, about 30% off the heaviest deferred passes | The newest AAA move is towards the visibility buffer, on dense static worlds. Moving to compute shading loses hardware VRS, so any resolve we build in compute needs its own rate control to keep that gain |
+| Sousa, SIGGRAPH 2025 Advances (id) | Opaque lights tile-binned, transparents clustered, a world-space light grid for rays | Lighting binning is independent of the geometry path; nothing to port |
+| Unreal 5.9 docs, Nanite Foliage (experimental) | Each World Position Offset material is its own raster bin and dispatch, with worst-case bounds and extra overdraw; Epic moves foliage to GPU-skinned bones (about 0.1 ms per 100k bones) and to voxels at a distance; alpha masking "works poorly" | Plants whose vertex() moves the geometry are the visibility buffer's worst case (each pixel would re-run the wind for three corners). Our plants and grass stay in the forward pass, as phase 2 already planned |
+| Epic knowledge base, "Nanite Compute Material Optimizations" (Jul 2025) | Compute materials (since 5.4), 1x1 shade binning against 2x2 quads | Compute shading bins are Epic's current form, not the full-screen raster per material; our "later" step |
+| Assassin's Creed Shadows (Lopez, GDC 2025; Ubisoft, Apr 2026) | GPU-driven micropolygon geometry with ray traced GI | No published detail on its opaque shading path (the talk is video only); nothing to lean on either way |
+
+Decision as it stands: the bamboo meadow measured 1.22 to 1.33 on the cloud. The ratio depends only on coverage, so
+the 4090 gives the same and the bamboo shot cannot open phase 2. Its colour cost is plants and grass, which the
+visibility buffer would not serve anyway (Epic's WPO finding above). Only the valley (scanned rock, cliffs, terrain
+under cluster LOD) can still reach 1.5, and only its PC VIS_STATS lines decide. If it does, phase 2 is built for
+rock, cliff and terrain materials only, with compute shading bins and a rate control in the Doom: The Dark Ages
+manner. If it does not, phase 2 is dropped and the note says so.
+
 ## Sources
 
 - Burns and Hunt, "The Visibility Buffer: A Cache-Friendly Approach to Deferred Shading", JCGT 2(2), 2013.
@@ -84,5 +103,12 @@ rocks, cliffs, cluster LOD) are the small-triangle case. The first phase measure
 - Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021 Advances.
 - cinevva, "Building an open world in the browser, part 21", May 2026,
   app.cinevva.com/blog/2026-05-06-open-world-browser-part-21-visibility-buffer
+- Microsoft Game Dev, "How Variable Rate Compute Shaders Improved GPU Performance in DOOM: The Dark Ages", Apr 2026,
+  developer.microsoft.com/games/articles/2026/04/variable-rate-compute-shaders-doom-the-dark-ages/
+- Sousa et al., id Software, SIGGRAPH 2025 Advances,
+  advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf
+- Epic Games, Nanite Foliage (Unreal 5.9 docs), dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage
+- Epic Games, "Nanite Compute Material Optimizations", knowledge base, Jul 2025.
+- Lopez, "Rendering Assassin's Creed Shadows", GDC 2025; Ubisoft, "Inside Anvil", Apr 2026.
 - praxis, "State of the art: visibility and the GPU-driven main pass", issue 45, 2026,
   github.com/gariasf/praxis/issues/45
