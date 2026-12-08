@@ -190,10 +190,11 @@ Path traced on lavapipe (stack build, 480x270, 2 spp, 12 frames, `--no-ray-shell
   shell top from inside the blades' volume and sees lit grass colour where the blades would have shadowed it.
 - **Band-only rule:** outside the camera band the shell takes no rays and the target's exact blades keep the
   diffuse lane; inside the band the shell takes every ray. Near rows then match (38.8 dB). Mega was asked (8 Dec) to
-  make this the rule for instance links.
+  make this the rule for instance links; it is (stack a28c3b07bb, no flag). Rerun on that build: default band
+  vs no shells 94.1 dB on the near third (rows identical), camera band 1 px matches the local test at 89.7 dB.
 - **Band at 1 px with band-only:** far rows within about 3%, 8x8-smoothed 36.7 dB (2 spp noise bounds it; the 4090
   gate at 45 dB is the judge). Merged BLAS 1,396 -> 1,328 MB, measured 1,776 -> 1,682 MB, with captures 2,500 ->
   2,442 MB, pending surfaces 307 -> 0.
 
-Open: the 4090 A/B (lines in next-batch-gpu-driven.md), once an integration build carries Mega's lane rule. Mega's
+Open: the 4090 A/B (lines in next-batch-gpu-driven.md) on a build with this branch and stack >= a28c3b07bb. Mega's
 camera-band size rule decides where the blades leave.
