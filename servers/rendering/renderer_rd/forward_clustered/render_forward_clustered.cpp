@@ -3381,11 +3381,18 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	if ((p_surface->shader && p_surface->shader->uses_point_size) || (p_surface->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && p_surface->raster_dice_copies)) {
 		return none;
 	}
-	const uint32_t view_count = 32 - __builtin_clz(p_mask);
+	// The views up to the highest in the mask, and the first one in it (portable: no compiler bit builtins).
+	uint32_t view_count = 0;
+	uint32_t first_view = 32;
+	for (uint32_t v = 0; v < 32; v++) {
+		if (p_mask & (1u << v)) {
+			view_count = v + 1;
+			first_view = MIN(first_view, v);
+		}
+	}
 	if (view_count < 2 || view_count > 4) {
 		return none;
 	}
-	const uint32_t first_view = __builtin_ctz(p_mask);
 	const MultiMeshViewCull &v0 = p_views[first_view];
 	for (uint32_t v = 0; v < view_count; v++) {
 		if (!(p_mask & (1u << v))) {
