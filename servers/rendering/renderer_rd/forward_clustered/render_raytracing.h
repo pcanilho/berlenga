@@ -1225,6 +1225,9 @@ struct RTMergedMMEntry {
 	bool surface_valid = false; // Cleared by structure changes; `surface` is rebuilt by the next traced use.
 	RTMergeBillboardParams baked_billboard; // Billboard inputs of the last bake (camera-dependent entries only).
 	RTCaptureState capture; // Vertex capture held by this entry, for captured MultiMesh and particle surfaces.
+	// The capture budget's estimate of this entry's per-copy geometry (_update_capture_budget's formula: LOD 0, 20 B a
+	// vertex, 64 B a triangle, per copy), against which the measured bytes calibrate the budget.
+	uint64_t estimate_bytes = 0;
 	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
 	// RTClusters and never freed as a plain BLAS.
 	RTClusterInstance *cluster_instance = nullptr;
@@ -1732,9 +1735,19 @@ class RenderRaytracing {
 		uint32_t frame = UINT32_MAX;
 		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
 		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
+		uint64_t reserved_near = 0; // Of which far-rest surfaces within the rest distance.
+		uint64_t reserved_never = 0; // Of which surfaces whose shader never rests.
+		uint64_t budget = 0; // The budget in bytes this frame, 0 with no cap.
+		// Measured bytes of the resident captured merged entries (buffers and BLASes) over their estimates, from the
+		// previous frame (_measure_capture_memory): the budget compares estimate x ratio, so it holds on the device's
+		// real BLAS sizes (larger before compaction, and per driver) rather than on the 64 B a triangle guess.
+		float ratio = 1.0f;
+		uint64_t measured = 0; // Bytes of those entries.
 		bool over = false;
 	} capture_budget;
 	void _update_capture_budget(const RenderDataRD *p_render_data);
+	void _measure_capture_memory(uint32_t p_frame);
 	bool cage_allowed(const void *p_surf) const;
 	// Ray proxy bands of the view (set_proxy_band()): a camera pixel's width (m) at distance d is
 	// pixel_base + pixel_slope * d. Where the instance's largest proxy card (rt_ray_proxy_size) is no wider than a pixel,

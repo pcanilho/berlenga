@@ -1504,6 +1504,11 @@ uint32_t RenderingDevice::acceleration_structure_get_instance_size() const {
 	return driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 }
 
+uint64_t RenderingDevice::acceleration_structure_get_memory_size(RID p_acceleration_structure) {
+	const AccelerationStructure *as = acceleration_structure_owner.get_or_null(p_acceleration_structure);
+	return as ? driver->acceleration_structure_get_size_bytes(as->driver_id) : 0;
+}
+
 Error RenderingDevice::acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 	ERR_FAIL_NULL_V(r_record, ERR_INVALID_PARAMETER);
