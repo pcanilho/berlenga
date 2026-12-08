@@ -3524,18 +3524,53 @@ void RenderForwardClustered::_render_shadow_process() {
 
 	RD::get_singleton()->draw_command_end_label();
 }
+bool RenderForwardClustered::shadow_copies_grouped() {
+	static const String env = OS::get_singleton()->get_environment("RD_SHADOW_COPIES_GROUPED");
+	return env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/group_shadow_cache_copies") : env.to_int() != 0;
+}
+
 void RenderForwardClustered::_render_shadow_end() {
 	RD::get_singleton()->draw_command_begin_label("Shadow Render");
 
-	for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
-		if (shadow_pass.copy_from.is_valid()) {
-			RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, Vector3(), shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
-			if (shadow_pass.element_count == 0) {
-				continue;
-			}
-		}
+	// Grouped (group_shadow_cache_copies): the passes that take no copy first (cached layers redrawn with their still
+	// casters, uncached cascades), then every copy of a cached layer into its atlas rect, then the passes drawn over
+	// those copies. Each copy fills its own rect, which only its own pass draws over, and reads a layer that only the
+	// first group writes. Interleaved, the atlas turned from depth attachment to copy destination and back once per
+	// cascade, a wait for idle each time (4090 meadow capture: 76-94% of each copy's time); grouped, twice a frame.
+	const bool group_copies = shadow_copies_grouped();
+	const auto draw_pass = [&](SceneState::ShadowPass &shadow_pass) {
 		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, 0, true, false, shadow_pass.rp_uniform_set, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
 		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, shadow_pass.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect);
+	};
+	const auto copy_pass = [&](SceneState::ShadowPass &shadow_pass) {
+		RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, Vector3(), shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
+	};
+	if (group_copies) {
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (!shadow_pass.copy_from.is_valid()) {
+				draw_pass(shadow_pass);
+			}
+		}
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (shadow_pass.copy_from.is_valid()) {
+				copy_pass(shadow_pass);
+			}
+		}
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (shadow_pass.copy_from.is_valid() && shadow_pass.element_count > 0) {
+				draw_pass(shadow_pass);
+			}
+		}
+	} else {
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (shadow_pass.copy_from.is_valid()) {
+				copy_pass(shadow_pass);
+				if (shadow_pass.element_count == 0) {
+					continue;
+				}
+			}
+			draw_pass(shadow_pass);
+		}
 	}
 
 	RD::get_singleton()->draw_command_end_label();
