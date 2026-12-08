@@ -475,6 +475,23 @@ b). What a sample's light added stays float, since raygen subtracts it exactly; 
 lamp. 1 spp night 28.14 dB / 82.35, enhanced night 23.99, metal room 24.70, canopy 25.56; reuse off byte-identical.
 Total reuse memory: 300 bytes a pixel (622 MB at 1080p, 276 MB at 720p internal).
 
+## Reuse under environment fog
+
+Until 8 Dec the reuse turned itself off under any environment fog, as it does where the first bounce segment can
+scatter: a reconnection from x1' to x2 would skip a scattering event on the segment. True media need their own
+treatment (Lin, Wyman and Yuksel, "Fast Volume Rendering with Spatiotemporal Reservoir Resampling", SIGGRAPH Asia
+2021: transmittance along the shifted segment in the target, and volume vertices as reconnection points), so gas
+volumes and a camera in water stay excluded. Environment fog is different here: the fork fogs a segment by Godot's
+analytic fog from the camera to the segment's end (apply_segment_fog(), rt_fog_at()), and a bounce ray's sky by
+direction (rt_sky_bounce_radiance()). On the bounce segment that is inscatter(x2) + T(x2) L_out(x2), a function of
+x2 alone, so it is part of the light x2 sends: the recorded L already holds it and a reconnection shift, which keeps
+x2, carries it exactly (GRIS needs the shifted path's contribution, which is unchanged). The camera segment's fog is
+in the pixel's throughput before x1, which the reuse multiplies its result by. The storm meadow (grass bench) has
+distance fog on, so the meadow A/B ran the reuse off in every shot before this.
+
+Lavapipe, 480x270, 16 frames, 1 spp, against 256 spp: room under --fog=0.08 30.55 dB off, 32.51 on; night street
+under --fog=0.03 29.98 off, 34.26 on. Room 64 spp mean 125.90 on and off (no bias). Reuse off byte-identical.
+
 ## Neighbour selection by compatibility
 
 Junkins, Kettunen, Lin, Ramamoorthi and Wyman (HPG 2026, best paper) pick ReSTIR's spatial neighbours from a pool of K

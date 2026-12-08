@@ -7,6 +7,7 @@
 
 ### Changed
 - The path tracing radiance cache also serves surfaces under environment fog (#439).
+- Indirect light reuse (rendering/pathtracing/indirect_reuse) also runs under environment fog (#439).
 
 ### Fixed
 - Motion vectors of still geometry no longer depend on the driver's world-to-object matrix (#439).

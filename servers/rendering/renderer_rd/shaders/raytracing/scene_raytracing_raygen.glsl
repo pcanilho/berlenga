@@ -1350,8 +1350,13 @@ void main() {
 	}
 
 	// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): off where the first bounce segment
-	// can scatter, since a reconnection would skip what lies on it.
-	const bool ir_allowed = rt_ir_enabled() && !rt_volume_enabled() && camera_medium == 0u && (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u;
+	// can scatter (gas volumes, a camera in a medium), since a reconnection would skip what lies on it.
+	// Environment fog does not scatter on the segment: the fork fogs a segment by Godot's analytic fog
+	// from the camera to its end (apply_segment_fog()), a function of x2 alone (of the direction for the
+	// sky), so it is part of the light x2 sends and a reconnection to x2 carries it unchanged; the
+	// camera segment's fog is in the pixel's throughput before x1 (docs/ideas/restir-pt.md, "Reuse under
+	// environment fog").
+	const bool ir_allowed = rt_ir_enabled() && !rt_volume_enabled() && camera_medium == 0u;
 	// The samples' first bounces through the diffuse lobe are candidates for this frame's reservoir,
 	// and every one of them is shaded with the reservoir's result once the pixel's samples are done.
 	IRFresh ir_fresh = rt_ir_fresh_init();

@@ -8962,8 +8962,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		// Indirect light reuse (ReSTIR GI, raytracing_indirect_reuse_inc.glsl): two frames of
 		// per-pixel reservoirs, the slot written turning every frame, the temporal pass's, and this
-		// frame's surface records. Off where the first bounce segment can scatter (environment fog; the shader
-		// also checks gas volumes and a camera in a medium).
+		// frame's surface records. The shader turns it off where the first bounce segment can scatter (gas
+		// volumes, a camera in a medium); environment fog keeps it (scene_raytracing_raygen.glsl).
 		if (indirect_reuse) {
 			const Size2i size = rb->get_internal_size();
 			const uint64_t pixels = uint64_t(size.width) * uint64_t(size.height);
