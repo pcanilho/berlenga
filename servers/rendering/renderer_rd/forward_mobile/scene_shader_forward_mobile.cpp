@@ -159,6 +159,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.write_flag_pointers["MODELVIEW_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["PROJECTION_MATRIX"] = &writes_modelview_or_projection;
 	actions.write_flag_pointers["VERTEX"] = &uses_vertex;
+	// DISPLACEMENT moves vertices, so depth and shadow passes must run this shader.
+	actions.write_flag_pointers["DISPLACEMENT"] = &uses_vertex;
 	actions.write_flag_pointers["TANGENT"] = &writes_tangent;
 	actions.write_flag_pointers["BINORMAL"] = &writes_tangent;
 
@@ -674,6 +676,8 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_highp";
 		actions.renames["POINT_SIZE"] = "point_size";
+		actions.renames["DISPLACEMENT"] = "displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "0.0"; // Not diced here: the mesh's own vertices.
 		actions.renames["INSTANCE_ID"] = "INSTANCE_INDEX";
 		actions.renames["VERTEX_ID"] = "VERTEX_INDEX";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
@@ -840,6 +844,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["MODEL_MATRIX"] = "#define MODEL_MATRIX_USED\n";
 
 		actions.usage_defines["POINT_SIZE"] = "#define POINT_SIZE_USED\n";
+		actions.usage_defines["DISPLACEMENT"] = "#define DISPLACEMENT_USED\n#ifndef NORMAL_USED\n#define NORMAL_USED\n#endif\n"; // It moves the point along NORMAL.
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";

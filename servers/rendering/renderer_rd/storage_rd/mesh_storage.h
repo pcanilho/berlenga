@@ -42,6 +42,8 @@
 
 namespace RendererRD {
 
+struct MeshletJob;
+
 class MeshStorage : public RendererMeshStorage {
 public:
 	enum DefaultRDBuffer {
@@ -135,6 +137,10 @@ private:
 				RID index_array;
 				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
 				uint32_t count = 0;
+				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
+				Vector<uint8_t> table_host;
+				uint32_t index_count = 0;
+				bool index_16 = false;
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
@@ -157,6 +163,18 @@ private:
 			RID material;
 
 			uint32_t rt_invalidation_counter = 0; // Bump on geometry changes for RT cache invalidation.
+
+			// Meshlets for the mesh shading raster path, built on a worker after the surface is added
+			// (docs/ideas/raster-mesh-shader-clusters.md). meshlet_lods[0] is the full index buffer, then one
+			// range per LOD. Empty until built, and dropped for good when the geometry is edited in place.
+			struct MeshletRange {
+				uint32_t offset = 0; // First meshlet record.
+				uint32_t count = 0;
+			};
+			RID meshlet_buffer;
+			uint64_t meshlet_address = 0;
+			LocalVector<MeshletRange> meshlet_lods;
+			struct MeshletJob *meshlet_job = nullptr;
 
 			uint32_t render_index = 0;
 			uint64_t render_pass = 0;
@@ -190,6 +208,11 @@ private:
 		RID shadow_mesh;
 		HashSet<Mesh *> shadow_owners;
 
+		// The path tracer's stand-in for some rays (RenderingServer.mesh_set_ray_proxy_mesh).
+		RID ray_proxy_mesh;
+		HashSet<Mesh *> ray_proxy_owners;
+		float ray_proxy_size = 0.0f; // The largest stand-in element (m): its shadows stay exact while it is wider than a pixel.
+
 		String path;
 
 		Dependency dependency;
@@ -198,6 +221,15 @@ private:
 	mutable RID_Owner<Mesh, true> mesh_owner;
 
 	uint64_t rt_invalidation_version = 0;
+
+	/* MESHLETS */
+
+	bool meshlets_enabled = false;
+	LocalVector<Mesh::Surface *> meshlet_pending;
+	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	void _meshlets_drop(Mesh::Surface *p_surface);
+	static void _meshlets_build_job(void *p_job);
+
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
 
 	/* Mesh Instance API */
@@ -233,6 +265,7 @@ private:
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
+	void _ray_proxy_owners_changed(Mesh *p_mesh);
 
 	void _mesh_instance_clear(MeshInstance *mi);
 	void _mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint32_t p_surface);
@@ -441,6 +474,16 @@ public:
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
+	virtual void mesh_set_ray_proxy_mesh(RID p_mesh, RID p_ray_proxy_mesh) override;
+	virtual void mesh_set_ray_proxy_size(RID p_mesh, float p_size) override {
+		Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+		ERR_FAIL_NULL(mesh);
+		const float size = MAX(p_size, 0.0f);
+		if (mesh->ray_proxy_size != size) {
+			mesh->ray_proxy_size = size;
+			mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
+		}
+	}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;
 	virtual String mesh_get_path(RID p_mesh) const override;
@@ -477,6 +520,20 @@ public:
 		return mesh->surfaces[p_surface_index];
 	}
 
+	_FORCE_INLINE_ float mesh_get_ray_proxy_size(RID p_mesh) {
+		Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+		ERR_FAIL_NULL_V(mesh, 0.0f);
+
+		return mesh->ray_proxy_size;
+	}
+
+	_FORCE_INLINE_ RID mesh_get_ray_proxy_mesh(RID p_mesh) {
+		Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+		ERR_FAIL_NULL_V(mesh, RID());
+
+		return mesh->ray_proxy_mesh;
+	}
+
 	_FORCE_INLINE_ RID mesh_get_shadow_mesh(RID p_mesh) {
 		Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 		ERR_FAIL_NULL_V(mesh, RID());
@@ -492,6 +549,10 @@ public:
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertex_count(void *p_surface) {
 		Mesh::Surface *surface = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return surface->vertex_count;
+	}
+
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->lod_count;
 	}
 
 	_FORCE_INLINE_ bool mesh_surface_has_cluster_dag(void *p_surface) const {
@@ -519,6 +580,21 @@ public:
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
+	}
+
+	// The cluster LOD hierarchy (level 0 when cluster_dag), for the path tracer: its cluster-ordered index buffer and the
+	// host copy of its table (CLUSTER_ROW_SIZE bytes a row). 0 when the surface has none.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_cluster_dag(void *p_surface, RID &r_index_buffer, uint32_t &r_index_count, bool &r_index_16, Vector<uint8_t> &r_table) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (!s->cluster_dag || s->cluster_level_count == 0) {
+			return 0;
+		}
+		const Mesh::Surface::ClusterLevel &l = s->cluster_levels[0];
+		r_index_buffer = l.index_buffer;
+		r_index_count = l.index_count;
+		r_index_16 = l.index_16;
+		r_table = l.table_host;
+		return l.count;
 	}
 
 	// The error (edge length) a LOD level was made at, as mesh_surface_get_lod() tests it; 0 for the full mesh.
@@ -808,6 +884,21 @@ public:
 	virtual void mesh_instance_check_for_update(RID p_mesh_instance) override;
 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
 	virtual void update_mesh_instances() override;
+
+	// Uploads finished meshlet builds. Called once a frame.
+	void meshlets_process();
+	bool meshlets_is_enabled() const { return meshlets_enabled; }
+	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
+	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
+			return false;
+		}
+		r_address = s->meshlet_address;
+		r_offset = s->meshlet_lods[p_lod].offset;
+		r_count = s->meshlet_lods[p_lod].count;
+		return true;
+	}
 
 	/* CLUSTERS (docs/ideas/gpu-driven-plants.md, step 5): built on a worker, attached on the render thread */
 

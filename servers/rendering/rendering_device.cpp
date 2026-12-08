@@ -227,9 +227,22 @@ void RenderingDevice::_free_dependencies(RID p_id) {
 	HashMap<RID, HashSet<RID>>::Iterator E = dependency_map.find(p_id);
 	if (E) {
 		while (E->value.size()) {
-			free_rid(*E->value.begin());
+			const RID dependent = *E->value.begin();
+			free_rid(dependent);
+			// free_rid unlinks a live dependent from this set; a stale one (freed without its links) would stay and
+			// spin this loop forever. Report it and drop the link instead of hanging (seen as hangs at exit).
+			E = dependency_map.find(p_id);
+			if (!E) {
+				break;
+			}
+			if (E->value.has(dependent)) {
+				ERR_PRINT(vformat("RenderingDevice: a freed resource's dependent %d was already gone; its link is dropped.", dependent.get_id()));
+				E->value.erase(dependent);
+			}
 		}
-		dependency_map.remove(E);
+		if (E) {
+			dependency_map.remove(E);
+		}
 	}
 
 	// Reverse dependencies must be unreferenced.
@@ -558,11 +571,17 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	// Static fast-trace structures are compacted after their build; refitted or fast-build ones would gain little.
+	// Static fast-trace structures are compacted after their build. Refitted ones only when the caller asks
+	// (ALLOW_UPDATE | ALLOW_COMPACTION): built once, then refit, the compacted copy is refit in place, as Indiana Jones
+	// does for its swaying vegetation (NVIDIA developer blog, "Path Tracing Optimizations in Indiana Jones: Opacity
+	// MicroMaps and Compaction of Dynamic BLASs": 41% less BLAS memory). Fast builds without updates gain little.
 	BitField<AccelerationStructureFlagBits> flags = p_flags;
-	if (acceleration_structure_compaction.enabled && !flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT)) {
+	const bool refit_compaction = flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
+	if (acceleration_structure_compaction.enabled &&
+			(refit_compaction || (!flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT)))) {
 		flags.set_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 		acceleration_structure.compactable = true;
+		acceleration_structure.refit_compaction = refit_compaction;
 	} else {
 		flags.clear_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 	}
@@ -642,7 +661,16 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-	acceleration_structure.driver_id = driver->tlas_create(p_max_instance_count, p_flags);
+	if (_ptlas_enabled()) {
+		// Partitioned mode: every TLAS is one, so acceleration structure uniforms all take the same descriptor type.
+		_ptlas_state_create(&acceleration_structure);
+		acceleration_structure.driver_id = driver->ptlas_create(p_max_instance_count, acceleration_structure.ptlas->partition_count, acceleration_structure.ptlas->max_per_partition, p_flags);
+		if (!acceleration_structure.driver_id) {
+			memdelete(acceleration_structure.ptlas);
+		}
+	} else {
+		acceleration_structure.driver_id = driver->tlas_create(p_max_instance_count, p_flags);
+	}
 	ERR_FAIL_COND_V_MSG(!acceleration_structure.driver_id, RID(), "Failed to create TLAS.");
 
 	acceleration_structure.draw_tracker = RDG::resource_tracker_create();
@@ -680,6 +708,9 @@ RID RenderingDevice::micromap_create(Span<MicromapUsage> p_usages) {
 	micromap.scratch_size = scratch_size;
 	micromap.storage.size = size;
 	micromap.storage.usage = RDD::BUFFER_USAGE_MICROMAP_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT;
+	if (driver->get_cluster_acceleration_structure_capabilities().supported) {
+		micromap.storage.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT); // Cluster templates reference it by address.
+	}
 	micromap.storage.driver_id = driver->buffer_create(size, micromap.storage.usage, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!micromap.storage.driver_id, RID());
 	buffer_memory.add(micromap.storage.size);
@@ -751,6 +782,134 @@ uint64_t RenderingDevice::micromap_get_size(RID p_micromap) {
 	return micromap->size;
 }
 
+uint64_t RenderingDevice::micromap_get_device_address(RID p_micromap) {
+	ERR_RENDER_THREAD_GUARD_V(0);
+	Micromap *micromap = micromap_owner.get_or_null(p_micromap);
+	ERR_FAIL_NULL_V(micromap, 0);
+	if (!micromap->storage.usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+		return 0;
+	}
+	return driver->buffer_get_device_address(micromap->storage.driver_id);
+}
+
+const RDD::MeshShaderCapabilities &RenderingDevice::get_mesh_shader_capabilities() const {
+	return driver->get_mesh_shader_capabilities();
+}
+
+const RDD::ClusterAccelerationStructureCapabilities &RenderingDevice::get_cluster_acceleration_structure_capabilities() const {
+	return driver->get_cluster_acceleration_structure_capabilities();
+}
+
+void RenderingDevice::cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) {
+	driver->cluster_get_build_sizes(p_limits, r_size, r_scratch_size);
+}
+
+void RenderingDevice::cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_template(p_record, r_dst);
+}
+
+void RenderingDevice::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_instantiate(p_record, r_dst);
+}
+
+void RenderingDevice::cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_bottom_level(p_record, r_dst);
+}
+
+Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+	ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, ERR_UNAVAILABLE, "The current rendering device has no cluster acceleration structures.");
+	ERR_FAIL_COND_V_MSG(_any_list_active(), ERR_INVALID_PARAMETER, "Building clusters is forbidden while a draw, compute or raytracing list is being recorded.");
+	if (p_build.count == 0) {
+		return OK;
+	}
+	ERR_FAIL_COND_V(p_build.limits.max_count < p_build.count, ERR_INVALID_PARAMETER);
+
+	const RDD::ClusterAccelerationStructureCapabilities &caps = driver->get_cluster_acceleration_structure_capabilities();
+	uint32_t record_size = caps.instantiate_record_size;
+	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		record_size = caps.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+		record_size = caps.bottom_level_record_size;
+	}
+
+	Buffer *records = _get_buffer_from_owner(p_build.records);
+	Buffer *dst_addresses = _get_buffer_from_owner(p_build.dst_addresses);
+	Buffer *scratch = _get_buffer_from_owner(p_build.scratch);
+	ERR_FAIL_NULL_V_MSG(records, ERR_INVALID_PARAMETER, "The cluster records are not a valid buffer.");
+	ERR_FAIL_NULL_V_MSG(dst_addresses, ERR_INVALID_PARAMETER, "The cluster destination addresses are not a valid buffer.");
+	ERR_FAIL_NULL_V_MSG(scratch, ERR_INVALID_PARAMETER, "The cluster scratch is not a valid buffer.");
+	const bool implicit = p_build.limits.implicit_destinations;
+	for (const Buffer *input : { records, dst_addresses }) {
+		if (implicit && input == dst_addresses) {
+			ERR_FAIL_COND_V(!input->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER);
+			continue;
+		}
+		ERR_FAIL_COND_V_MSG(!input->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT) || !input->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER, "Cluster build inputs must be created with BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and BUFFER_CREATION_DEVICE_ADDRESS_BIT.");
+	}
+	uint64_t implicit_data = 0;
+	if (implicit) {
+		Buffer *storage = _get_buffer_from_owner(p_build.implicit_storage);
+		ERR_FAIL_NULL_V_MSG(storage, ERR_INVALID_PARAMETER, "Implicit cluster destinations need a valid cluster storage buffer.");
+		ERR_FAIL_COND_V_MSG(!storage->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT), ERR_INVALID_PARAMETER, "The implicit cluster block must be created with BUFFER_CREATION_CLUSTER_STORAGE_BIT.");
+		uint64_t block_size = 0;
+		uint64_t scratch_size = 0;
+		driver->cluster_get_build_sizes(p_build.limits, block_size, scratch_size);
+		ERR_FAIL_COND_V_MSG(p_build.implicit_offset + block_size + caps.cluster_alignment > storage->size, ERR_INVALID_PARAMETER, "The implicit cluster block is too small for the operation's limits.");
+		const uint64_t alignment = MAX(uint64_t(caps.cluster_alignment), uint64_t(1));
+		const uint64_t base = driver->buffer_get_device_address(storage->driver_id) + p_build.implicit_offset;
+		implicit_data = (base + alignment - 1) / alignment * alignment;
+	}
+	ERR_FAIL_COND_V(!scratch->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_build.records_offset + uint64_t(p_build.count) * record_size > records->size, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_build.dst_addresses_offset + uint64_t(p_build.count) * sizeof(uint64_t) > dst_addresses->size, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V_MSG(p_build.dst_addresses_offset % sizeof(uint64_t) != 0, ERR_INVALID_PARAMETER, "Cluster destination addresses must be 8-byte aligned.");
+	_check_transfer_worker_buffer(records);
+	_check_transfer_worker_buffer(dst_addresses);
+
+	RDD::ClusterBuild build;
+	build.limits = p_build.limits;
+	build.count = p_build.count;
+	build.src_records = driver->buffer_get_device_address(records->driver_id) + p_build.records_offset;
+	build.dst_addresses = driver->buffer_get_device_address(dst_addresses->driver_id) + p_build.dst_addresses_offset;
+	build.scratch = driver->buffer_get_device_address(scratch->driver_id);
+	build.implicit_data = implicit_data;
+	if (p_build.count_buffer.is_valid()) {
+		Buffer *count_buffer = _get_buffer_from_owner(p_build.count_buffer);
+		ERR_FAIL_NULL_V_MSG(count_buffer, ERR_INVALID_PARAMETER, "The cluster record count is not a valid buffer.");
+		ERR_FAIL_COND_V_MSG(!count_buffer->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER, "The cluster record count buffer must be created with BUFFER_CREATION_DEVICE_ADDRESS_BIT.");
+		ERR_FAIL_COND_V(p_build.count_offset % sizeof(uint32_t) != 0 || p_build.count_offset + sizeof(uint32_t) > count_buffer->size, ERR_INVALID_PARAMETER);
+		_check_transfer_worker_buffer(count_buffer);
+		build.src_count = driver->buffer_get_device_address(count_buffer->driver_id) + p_build.count_offset;
+	}
+	draw_graph.add_cluster_build(build);
+	return OK;
+}
+
+RID RenderingDevice::blas_create_from_cluster(RID p_storage, uint64_t p_offset) {
+	ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, RID(), "The current rendering device has no cluster acceleration structures.");
+	Buffer *storage = _get_buffer_from_owner(p_storage);
+	ERR_FAIL_NULL_V_MSG(storage, RID(), "The cluster storage is not a valid buffer.");
+	ERR_FAIL_COND_V_MSG(!storage->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT), RID(), "The cluster storage must be created with BUFFER_CREATION_CLUSTER_STORAGE_BIT.");
+	ERR_FAIL_COND_V(p_offset >= storage->size, RID());
+
+	AccelerationStructure acceleration_structure;
+	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+	acceleration_structure.driver_id = driver->blas_create_from_cluster(driver->buffer_get_device_address(storage->driver_id) + p_offset);
+	ERR_FAIL_COND_V(!acceleration_structure.driver_id, RID());
+	// Built by cluster_build(), never by this BLAS: TLAS builds may reference it at once.
+	acceleration_structure.invalidated = false;
+	acceleration_structure.cluster_view = true;
+	RID id = acceleration_structure_owner.make_rid(acceleration_structure);
+	if (_ptlas_enabled()) {
+		// Rebuilt in place every frame: partitioned TLASes write its instances at each build.
+		ptlas_cluster_views.insert(id);
+	}
+	// Freeing the storage frees the view with it.
+	_add_dependency(id, p_storage);
+	return id;
+}
+
 bool RenderingDevice::acceleration_structure_is_valid(RID p_acceleration_structure) {
 	return acceleration_structure_owner.owns(p_acceleration_structure);
 }
@@ -773,9 +932,11 @@ Error RenderingDevice::blas_build(RID p_blas) {
 
 	blas->invalidated = false;
 	blas->build_serial = ++acceleration_structure_build_serial;
+	blas->compaction_serial = blas->build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->compaction_serial });
 	}
 
 	return OK;
@@ -799,6 +960,7 @@ Error RenderingDevice::blas_update(RID p_blas) {
 	blas->invalidated = false;
 	blas->build_serial = ++acceleration_structure_build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 
 	return OK;
 }
@@ -824,7 +986,21 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 	thread_local LocalVector<RDG::ResourceTracker *> draw_trackers;
 	draw_trackers.clear();
 	RDG::RecordedAccelerationStructureBuild build;
-	err = _tlas_write_instances(tlas, p_tlas, p_instances, &draw_trackers, build);
+	if (tlas->ptlas) {
+		bool skip = false;
+		err = _ptlas_write(tlas, p_tlas, p_instances, Span<uint32_t>(), true, Vector3(), &draw_trackers, build, skip);
+		if (err != OK) {
+			tlas->invalidated = true;
+			return err;
+		}
+		if (skip) {
+			// Nothing changed: the structure stays as built.
+			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
+			return OK;
+		}
+	} else {
+		err = _tlas_write_instances(tlas, p_tlas, p_instances, &draw_trackers, build);
+	}
 	ERR_FAIL_COND_V(err != OK, err);
 
 	draw_graph.add_tlas_build(tlas->driver_id, tlas->scratch_buffer, build.instance_buffer, build.instance_offset, build.instance_count, tlas->draw_tracker, draw_trackers);
@@ -839,6 +1015,11 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 Error RenderingDevice::_tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset) {
 	uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 	uint32_t instance_buffer_size = instance_size * p_tlas->max_instance_count;
+	if (p_tlas->ptlas) {
+		// Update records and the header after the write records, each block aligned.
+		const RDD::PartitionedTLASCapabilities &caps = driver->get_partitioned_tlas_capabilities();
+		instance_buffer_size += caps.header_size + 4 * caps.record_alignment;
+	}
 	ERR_FAIL_COND_V(p_size > instance_buffer_size, ERR_INVALID_PARAMETER);
 
 	uint32_t instance_buffer_offset = 0;
@@ -1235,9 +1416,13 @@ Error RenderingDevice::_blas_batch_add(RID p_blas, bool p_refit) {
 
 	blas->invalidated = false;
 	blas->build_serial = acceleration_structure_build_serial;
+	if (!refit) {
+		blas->compaction_serial = blas->build_serial;
+	}
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable && !refit) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->compaction_serial });
 	}
 	return OK;
 }
@@ -1251,7 +1436,16 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 	build.acceleration_structure = tlas->driver_id;
 	Error err = OK;
 	const uint32_t extra = p_build.appended_records.is_valid() ? p_build.appended_count : 0;
-	if (p_build.keyed) {
+	if (tlas->ptlas) {
+		ERR_FAIL_COND_V_MSG(extra > 0 && p_build.appended_first != p_build.instances.size(), ERR_INVALID_PARAMETER, vformat("Partitioned TLAS records written on the GPU start at instance %d, but there are %d instances.", p_build.appended_first, p_build.instances.size()));
+		bool skip = false;
+		err = _ptlas_write(tlas, p_build.tlas, p_build.instances, p_build.changed, !p_build.keyed, p_build.origin, nullptr, build, skip, extra > 0 ? p_build.appended_records : RID(), extra);
+		if (err == OK && skip) {
+			tlas->build_serial = acceleration_structure_build_serial;
+			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
+			return OK;
+		}
+	} else if (p_build.keyed) {
 		err = _tlas_write_keyed(tlas, p_build.instances, p_build.changed, build, extra);
 	} else {
 		err = _tlas_validate_instances(tlas, p_build.instances);
@@ -1260,7 +1454,7 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 			err = _tlas_write_instances(tlas, p_build.tlas, p_build.instances, nullptr, build, extra);
 		}
 	}
-	if (err == OK && extra > 0) {
+	if (err == OK && extra > 0 && !tlas->ptlas) {
 		err = _tlas_record_appended(p_build, build);
 	}
 	if (err == OK) {
@@ -1321,7 +1515,12 @@ Error RenderingDevice::acceleration_structure_instance_encode(const Acceleration
 	rdd_instance.hit_sbt_offset = _decode_hit_sbt_range_offset(p_instance.hit_sbt_range);
 	rdd_instance.flags = p_instance.flags;
 	rdd_instance.blas = blas->driver_id;
-	driver->acceleration_structure_instance_write(r_record, rdd_instance);
+	if (_ptlas_enabled()) {
+		// A write record in the global partition; the GPU writer sets the instance index.
+		driver->ptlas_encode_write(r_record, rdd_instance, 0, RDD::PTLAS_GLOBAL_PARTITION);
+	} else {
+		driver->acceleration_structure_instance_write(r_record, rdd_instance);
+	}
 	return OK;
 }
 
@@ -1400,6 +1599,12 @@ void RenderingDevice::_blas_restore_full_storage(AccelerationStructure *p_blas) 
 		return;
 	}
 	p_blas->compacted = false;
+	// Refitted BLASes are compacted on the promise that they are seldom rebuilt; one rebuilt again and again goes
+	// back to full storage for good.
+	static constexpr uint8_t MAX_COMPACTED_REBUILDS = 2;
+	if (p_blas->refit_compaction && ++p_blas->compacted_rebuilds >= MAX_COMPACTED_REBUILDS) {
+		p_blas->compactable = false;
+	}
 	AccelerationStructureCompaction &compaction = acceleration_structure_compaction;
 	compaction.relocation_serial++;
 	compaction.retired.push_back({ old_storage, compaction.relocation_serial });
@@ -1422,7 +1627,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_copies(Span<RID>
 		}
 		AccelerationStructure *blas = acceleration_structure_owner.get_or_null(pending.blas);
 		// Freed, or built again since its size was asked: the newer build has its own query.
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != pending.build_serial) {
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->compaction_serial != pending.build_serial) {
 			continue;
 		}
 		// Built again in this batch: the same.
@@ -1480,7 +1685,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_queries() {
 	for (; taken < compaction.backlog.size() && first + count < AccelerationStructureCompaction::QUERIES_PER_FRAME; taken++) {
 		const AccelerationStructureCompaction::Query query = compaction.backlog[taken];
 		const AccelerationStructure *blas = acceleration_structure_owner.get_or_null(query.blas);
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != query.build_serial) {
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->compaction_serial != query.build_serial) {
 			continue;
 		}
 		if (count == 0) {
@@ -2524,6 +2729,11 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	if (p_creation_bits.has_flag(BUFFER_CREATION_MICROMAP_BUILD_INPUT_READ_ONLY_BIT)) {
 		ERR_FAIL_COND_V_MSG(!driver->get_opacity_micromap_capabilities().supported, RID(), "The GPU doesn't support opacity micromaps.");
 		buffer.usage.set_flag(RDD::BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT);
+	}
+	if (p_creation_bits.has_flag(BUFFER_CREATION_CLUSTER_STORAGE_BIT)) {
+		ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, RID(), "The GPU doesn't support cluster acceleration structures.");
+		buffer.usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT);
+		buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
 	}
 
 	buffer.driver_id = driver->buffer_create(buffer.size, buffer.usage, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
@@ -5303,6 +5513,12 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 			case SHADER_STAGE_INTERSECTION:
 				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_RAY_TRACING_SHADER_BIT);
 				break;
+			case SHADER_STAGE_TASK:
+				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_TASK_SHADER_BIT);
+				break;
+			case SHADER_STAGE_MESH:
+				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_MESH_SHADER_BIT);
+				break;
 			default:
 				DEV_ASSERT(false && "Unknown shader stage.");
 				break;
@@ -5896,8 +6112,12 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	ERR_FAIL_COND_V_MSG(shader->pipeline_type != PIPELINE_TYPE_RASTERIZATION, RID(),
 			"Only render shaders can be used in render pipelines");
 
-	// Validate pre-raster shader. One of stages must be vertex shader or mesh shader (not implemented yet).
-	ERR_FAIL_COND_V_MSG(!shader->stage_bits.has_flag(RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT), RID(), "Pre-raster shader (vertex shader) is not provided for pipeline creation.");
+	// Validate pre-raster shader. One of stages must be vertex shader or mesh shader.
+	const bool mesh_shading = shader->stage_bits.has_flag(RDD::PIPELINE_STAGE_MESH_SHADER_BIT);
+	ERR_FAIL_COND_V_MSG(!shader->stage_bits.has_flag(RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT) && !mesh_shading, RID(), "Pre-raster shader (vertex or mesh shader) is not provided for pipeline creation.");
+	ERR_FAIL_COND_V_MSG(mesh_shading && !driver->get_mesh_shader_capabilities().supported, RID(), "Mesh shaders are not supported by this device.");
+	// A mesh shader makes its own vertices: no vertex input.
+	ERR_FAIL_COND_V_MSG(mesh_shading && p_vertex_format != INVALID_ID, RID(), "A mesh shading pipeline takes no vertex format.");
 
 	FramebufferFormat fb_format;
 	{
@@ -6895,6 +7115,7 @@ void RenderingDevice::draw_list_bind_render_pipeline(DrawListID p_list, RID p_re
 	draw_list.validation.pipeline_active = true;
 	draw_list.validation.pipeline_dynamic_state = pipeline->validation.dynamic_state;
 	draw_list.validation.pipeline_vertex_format = pipeline->validation.vertex_format;
+	draw_list.validation.pipeline_mesh_shading = pipeline->stage_bits.has_flag(RDD::PIPELINE_STAGE_MESH_SHADER_BIT);
 	draw_list.validation.pipeline_uses_restart_indices = pipeline->validation.uses_restart_indices;
 	draw_list.validation.pipeline_primitive_divisor = pipeline->validation.primitive_divisor;
 	draw_list.validation.pipeline_primitive_minimum = pipeline->validation.primitive_minimum;
@@ -7405,6 +7626,79 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
 	}
 
+	_check_transfer_worker_buffer(buffer);
+}
+
+// The shared part of the mesh task draws: validation and the uniform sets the pipeline expects. False on an error.
+bool RenderingDevice::_draw_list_prepare_mesh_tasks() {
+	ERR_FAIL_COND_V(!draw_list.active, false);
+#ifdef DEBUG_ENABLED
+	ERR_FAIL_COND_V_MSG(!draw_list.validation.pipeline_active, false, "No render pipeline was set before attempting to draw.");
+	ERR_FAIL_COND_V_MSG(!draw_list.validation.pipeline_mesh_shading, false, "Mesh task draws need a mesh shading pipeline.");
+	if (draw_list.validation.pipeline_push_constant_size > 0) {
+		ERR_FAIL_COND_V_MSG(!draw_list.validation.pipeline_push_constant_supplied, false,
+				"The shader in this pipeline requires a push constant to be set before drawing, but it's not present.");
+	}
+	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+			continue;
+		}
+		ERR_FAIL_COND_V_MSG(draw_list.state.sets[i].pipeline_expected_format != draw_list.state.sets[i].uniform_set_format, false,
+				vformat("Uniforms supplied for set (%d) are missing or not the format the mesh shading pipeline requires.", i));
+	}
+#endif
+	if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+		for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+			if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+				continue;
+			}
+			draw_graph.add_draw_list_uniform_set_prepare_for_use(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+		}
+	}
+	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
+		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+			continue;
+		}
+		if (!draw_list.state.sets[i].bound) {
+			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+			UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
+			ERR_FAIL_NULL_V(uniform_set, false);
+			_uniform_set_update_shared(uniform_set);
+			_uniform_set_update_clears(uniform_set);
+			draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+			draw_list.state.sets[i].bound = true;
+		}
+	}
+	return true;
+}
+
+void RenderingDevice::draw_list_draw_mesh_tasks(DrawListID p_list, uint32_t p_x, uint32_t p_y, uint32_t p_z) {
+	ERR_RENDER_THREAD_GUARD();
+	if (p_x == 0 || p_y == 0 || p_z == 0) {
+		return;
+	}
+	if (!_draw_list_prepare_mesh_tasks()) {
+		return;
+	}
+	draw_graph.add_draw_list_draw_mesh_tasks(p_x, p_y, p_z);
+	draw_list.state.draw_count++;
+}
+
+void RenderingDevice::draw_list_draw_mesh_tasks_indirect(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	ERR_RENDER_THREAD_GUARD();
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL(buffer);
+	ERR_FAIL_COND_MSG(!buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Buffer provided was not created to do indirect dispatch.");
+	const uint32_t stride = p_stride ? p_stride : 12u;
+	ERR_FAIL_COND_MSG(p_draw_count == 0 || uint64_t(p_offset) + uint64_t(p_draw_count - 1) * stride + 12 > buffer->size, "The indirect records run past the end of the buffer.");
+	if (!_draw_list_prepare_mesh_tasks()) {
+		return;
+	}
+	draw_graph.add_draw_list_draw_mesh_tasks_indirect(buffer->driver_id, p_offset, p_draw_count, stride);
+	draw_list.state.draw_count++;
+	if (buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
+	}
 	_check_transfer_worker_buffer(buffer);
 }
 
@@ -8869,6 +9163,7 @@ void RenderingDevice::_free_internal(RID p_id) {
 			_tlas_remove_blas_dependencies(acceleration_structure, p_id);
 			acceleration_structure_compaction.tlases.erase(p_id);
 		}
+		_ptlas_free(acceleration_structure, p_id);
 		RDG::resource_tracker_free(acceleration_structure->draw_tracker);
 		frames[frame].acceleration_structures_to_dispose_of.push_back(*acceleration_structure);
 		acceleration_structure_owner.free(p_id);
@@ -10126,6 +10421,7 @@ void RenderingDevice::_save_pipeline_cache(void *p_data) {
 template <typename T>
 void RenderingDevice::_free_rids(T &p_owner, const char *p_type) {
 	LocalVector<RID> owned = p_owner.get_owned_list();
+	print_verbose(vformat("RenderingDevice: freeing %d left %s RIDs.", owned.size(), p_type)); // Exit-hang checkpoints.
 	if (owned.size()) {
 		if (owned.size() == 1) {
 			WARN_PRINT(vformat("1 RID of type \"%s\" was leaked.", p_type));
@@ -10310,14 +10606,17 @@ uint64_t RenderingDevice::limit_get(Limit p_limit) const {
 void RenderingDevice::finalize() {
 	ERR_RENDER_THREAD_GUARD();
 
+	print_verbose("RenderingDevice: finalizing, waiting for the frames in flight.");
 	if (!frames.is_empty()) {
 		// Wait for all frames to have finished rendering.
 		_flush_and_stall_for_all_frames(false);
 	}
 
 	// Wait for transfer workers to finish.
+	print_verbose("RenderingDevice: waiting for the transfer workers.");
 	_submit_transfer_workers();
 	_wait_for_transfer_workers();
+	print_verbose("RenderingDevice: frames and transfers done, freeing resources.");
 
 	// Delete everything the graph has created.
 	draw_graph.finalize();
@@ -10493,9 +10792,11 @@ void RenderingDevice::finalize() {
 
 	// Delete the driver once everything else has been deleted.
 	if (driver != nullptr) {
+		print_verbose("RenderingDevice: freeing the driver (device).");
 		context->driver_free(driver);
 		driver = nullptr;
 	}
+	print_verbose("RenderingDevice: finalized.");
 
 	// All these should be clear at this point.
 	ERR_FAIL_COND(dependency_map.size());
@@ -10645,6 +10946,9 @@ void RenderingDevice::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("draw_list_draw", "draw_list", "use_indices", "instances", "procedural_vertex_count"), &RenderingDevice::draw_list_draw, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("draw_list_draw_indirect", "draw_list", "use_indices", "buffer", "offset", "draw_count", "stride"), &RenderingDevice::draw_list_draw_indirect, DEFVAL(0), DEFVAL(1), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("draw_list_draw_mesh_tasks", "draw_list", "x", "y", "z"), &RenderingDevice::draw_list_draw_mesh_tasks, DEFVAL(1), DEFVAL(1));
+	ClassDB::bind_method(D_METHOD("draw_list_draw_mesh_tasks_indirect", "draw_list", "buffer", "offset", "draw_count", "stride"), &RenderingDevice::draw_list_draw_mesh_tasks_indirect, DEFVAL(0), DEFVAL(1), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("is_mesh_shading_supported"), &RenderingDevice::is_mesh_shading_supported);
 
 	ClassDB::bind_method(D_METHOD("draw_list_enable_scissor", "draw_list", "rect"), &RenderingDevice::draw_list_enable_scissor, DEFVAL(Rect2()));
 	ClassDB::bind_method(D_METHOD("draw_list_disable_scissor", "draw_list"), &RenderingDevice::draw_list_disable_scissor);
@@ -11233,6 +11537,8 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CLOSEST_HIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MISS);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_TASK);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_MESH);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MAX);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_VERTEX_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_FRAGMENT_BIT);
@@ -11244,6 +11550,8 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CLOSEST_HIT_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MISS_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION_BIT);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_TASK_BIT);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_MESH_BIT);
 
 	BIND_ENUM_CONSTANT(SHADER_LANGUAGE_GLSL);
 	BIND_ENUM_CONSTANT(SHADER_LANGUAGE_HLSL);

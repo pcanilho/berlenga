@@ -221,6 +221,12 @@
 		<member name="custom_aabb" type="AABB" setter="set_custom_aabb" getter="get_custom_aabb" default="AABB(0, 0, 0, 0, 0, 0)">
 			Overrides the [AABB] with one defined by user for use with frustum culling. Especially useful to avoid unexpected culling when using a shader to offset vertices.
 		</member>
+		<member name="ray_proxy_mesh" type="ArrayMesh" setter="set_ray_proxy_mesh" getter="get_ray_proxy_mesh">
+			An optional stand-in the path tracer traces for diffuse bounce rays in place of this mesh, such as a few opaque leaf cards in place of a plant's full canopy. Camera, shadow and specular rays keep this mesh. The stand-in is traced in its rest pose (its materials' [code]vertex()[/code] code is not run). See [method RenderingServer.mesh_set_ray_proxy_mesh] and [member ProjectSettings.rendering/pathtracing/ray_proxies].
+		</member>
+		<member name="ray_proxy_size" type="float" setter="set_ray_proxy_size" getter="get_ray_proxy_size" default="0.0">
+			The size in metres of the largest element of [member ray_proxy_mesh] (such as its longest card). Where it is smaller than a pixel at the instance, the path tracer may use the stand-in for shadow rays too. [code]0[/code] keeps shadows exact. See [method RenderingServer.mesh_set_ray_proxy_size].
+		</member>
 		<member name="shadow_mesh" type="ArrayMesh" setter="set_shadow_mesh" getter="get_shadow_mesh">
 			An optional mesh which can be used for rendering shadows and the depth prepass. Can be used to increase performance by supplying a mesh with fused vertices and only vertex position data (without normals, UVs, colors, etc.).
 			[b]Note:[/b] This mesh must have exactly the same vertex positions as the source mesh (including the source mesh's LODs, if present). If vertex positions differ, then the mesh will not draw correctly.
