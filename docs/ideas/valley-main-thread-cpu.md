@@ -1,0 +1,85 @@
+# Valley main-thread CPU (8 Dec 2026)
+
+The 4090's landscape S1 raster realtime frame was about 400-440 ms against about 95 ms of GPU. The same view
+headless (no GPU work at all) ran 433 ms a frame, so the whole frame was main-thread CPU. At that frame time the
+engine runs 8 physics ticks a frame (physics/common/max_physics_steps_per_frame), and every per-tick system is paid
+8 times (the "spiral of death", Fiedler, "Fix Your Timestep!", 2004).
+
+Profile (perf, headless, symbols): WeatherMap3D sea spray sources about 56% of the main thread (the falls' water
+contract scanned every tube per query point; each spray cell read the terrain relief again on every sweep), the
+grass flood map about 18% (4096 high-water queries in one frame every 5 s, each reading the ground four times for
+the beach slope), the mists' path tracing atlas rebuilt once per mist per tick.
+
+Fixes (same results):
+1. PhysXWaterfalls3D: a uniform grid over x/z of the tubes' bounds (Ericson, Real-Time Collision Detection, 2005,
+   7.1); a query reads only its cell's tubes, in build order, so ties resolve as before.
+2. Sea spray: the ground under a spray cell is read when the cell enters the square, then every 8th sweep (about
+   32 s); the water is still read every sweep.
+3. Grass flood map: built a few rows a frame (time slicing), and refreshed every 30 s with the camera still (tide
+   and sea state move over minutes) instead of every 5 s.
+4. Water mists: uploads mark the shared atlas and it is rebuilt once at the end of the frame (dirty flag;
+   Nystrom, Game Programming Patterns, "Dirty Flag").
+
+Round 2 (8 Dec, later):
+5. PhysXWaterSurface3D: the wind sea's sigma (a 256-step spectral sum) kept for its inputs (wind, amplitude, fetch)
+   and shared by the breaking and shore-height contracts; it was recomputed per spray cell.
+6. Mists: the path tracing atlas is not built while the view rasterises.
+7. PhysXWaterSurface3D breakers: the lip mesh and spray points (drawn geometry, emission read at a rate by GPU
+   particles) built once per drawn frame, not once per physics tick; at one tick a frame nothing changes.
+
+Headless S1 (frames per second averaged over about two minutes): 433 ms -> 212 ms (1-3) -> 157 ms (1-4) -> 74 ms
+(5-6) -> 33 ms (7). Each cut also cuts the physics ticks the next frame owes. On the 4090 the GPU (about 95 ms raster
+realtime at 1440p, tier 2) and the render thread now set the frame; the landscape CPU job measures the split.
+
+Round 3 (8 Dec, night). Headless S1 steady frame (median over about two minutes) 28.6 ms on the integration build
+(the round 1-2 averages above include warm-up frames):
+8. Grass flood map: one per viewport, shared by every GrassField3D in it (the flyweight pattern: intrinsic state held
+   once, Gamma et al., Design Patterns, 1994). Every field built the same map round the same camera from the same
+   water; now the first field to step in a process frame moves the shared map on and the rest show its texture.
+9. Sea spray ground: the full reread came every 8 sweeps of 16 ticks, about 2 s, and one cell with no ground forced
+   it on every sweep. Now the ground is read again in the first sweep after 10 min of weather time (NWS heavy snow is
+   10 cm in 12 h, its worst bursts 5-8 cm/h: about 1 cm in 10 min, far below a breaker's lift), and a cell with no
+   ground retries alone.
+Result 28.6 -> 18.9 ms. The flood map is the same map; the spray differs only where the ground changes within 10 min.
+
+Seen on the way: headless runs print "Parameter rd is null" at terrain_virtual_texture.cpp _render_frame every frame
+(terrain VT branch; no RenderingDevice headless): a guard, not a cost on the GPU.
+
+Render thread: lavapipe cannot render the valley or the meadow on the 15 GB cloud (OOM-killed at about 8.8 GB while
+LLVM compiles pipelines, even with 2 worker threads), so the 4090 landscape CPU job's REALTIME_CPU split (main
+thread, render thread CPU, frame setup, GPU) decides the next step there.
+
+Round 4 (8 Dec, early morning):
+10. PhysXWaterSurface3D breakers: every frame each wave train walked the whole grid for its wave's height, stage and
+   surf similarity (a five-term group sum per node). A node breaks only where its stage passes 0.95, and the group
+   factor of _shore_wave_set() is bounded (between lerp(1, 0, groups) and lerp(1, sqrt 5, groups)), so nodes whose
+   stage cannot reach 0.95, or with no height, are now skipped and filled only when a breaking neighbour's crest needs
+   them (a conservative bound test before the exact one, as in bounding-volume culling). Same nodes, same lip.
+Result 18.9 -> 12.5 ms.
+
+Round 5 (8 Dec, morning). Profiled at 12.8 ms median (p90 25 ms):
+11. Water raster reflections: every water node walked the whole scene tree for its sun (once a second) and its lamps
+   (twice a second); dozens of water nodes made those walks about a tenth of the frame. One walk of the tree, shared
+   by all water nodes, lists the directional, omni and spot lights at most every 15 process frames (a cache of the
+   query, as Unreal's light scene lists are kept per scene, not per primitive). Same lights chosen.
+12. PhysXWaterSurface3D breakers: height and stage change only with a bake, so the nodes that can break (round 4's
+   bound) are listed once per bake; a lake with none costs nothing, and the rest walk only their list and the cells
+   that touch an active node, in the same order. Same lip, same spray.
+13. Grass current bend (WaterCurrentBend, trample step): the water surface heights of its coarse grid come in one
+   WorldWater::heights_at batch (height_at's answer, the thread-safe producers on workers), the flow only where there
+   is water, and texels of coarse cells dry at all four corners are skipped (their bend is zero).
+14. Mist upload: the wall fade is a product of one factor per axis, taken per row and column, not per cell.
+Result 12.8 -> 8.8 ms median, p90 25 -> 11 ms.
+
+Round 6 (8 Dec, late morning):
+15. Sea strandline (PhysXWaterSurface3D::get_high_water_at): the beach slope for the run-up (Stockdon et al. 2006 take
+   the foreshore slope) now comes from the terrain ground already baked under the square every 2 m
+   (_bake_shore_ground()) where it covers the four points, instead of four reads of the deformed ground per call.
+   Every grass field's flood map asks it at each cell, so a map in the making was a spike every 30 s. The slope is the
+   terrain's, without the prints and ripples on it; elsewhere the deformed ground still answers.
+16. Drainage winds: each cell's slope (direction, sine, the smoothstep of it) is kept until the cells' heights change,
+   not taken again every frame.
+Result 8.8 -> 8.3 ms median (the strandline spike falls outside the median; p90 11.2 -> 11.1).
+
+Next on the main thread: the spray transport sweep (a steady-state solve redone every frame), the spray sources'
+depth reads, the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo.

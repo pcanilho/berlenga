@@ -25,6 +25,10 @@ on:
         description: Leave the macOS build out (for when hosted macOS runners are unavailable)
         type: boolean
         default: false
+      aftermath:
+        description: Windows editor with NVIDIA Nsight Aftermath GPU crash dumps (build-only runs; run it with --generate-spirv-debug-info)
+        type: boolean
+        default: false
   schedule:
     - cron: "0 6 * * 1"
 
@@ -143,7 +147,21 @@ jobs:
 
       - name: Build
         shell: bash
-        run: scons platform=windows target=editor precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+        run: |
+          extra=""
+          # A crash-dump build (device loss, GPU hangs): the dump names the shader and line each warp was on.
+          # Only for build-only runs, so no release ever ships it.
+          if [ "${{ inputs.aftermath && inputs.build_only }}" = "true" ]; then extra="use_aftermath=yes"; fi
+          scons platform=windows target=editor precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+
+      - name: Aftermath runtime library
+        if: inputs.aftermath && inputs.build_only
+        shell: bash
+        run: |
+          # The SDK's runtime library, loaded from beside the editor (drivers/aftermath/aftermath_context.cpp).
+          curl -sSfL -o am.zip "https://developer.nvidia.com/downloads/assets/tools/secure/nsight-aftermath-sdk/2025_5_0/windows_x64/NVIDIA_Nsight_Aftermath_SDK_2025.5.0.25317-windows_x64.zip"
+          unzip -j -o am.zip lib/x64/GFSDK_Aftermath_Lib.x64.dll -d bin/
+          unzip -p am.zip LICENSE > bin/GFSDK_Aftermath_LICENSE.txt
 
       - name: Save build cache
         if: always()
@@ -164,6 +182,7 @@ jobs:
           Copy-Item "bin/$exe", "bin/$con", LICENSE.txt, COPYRIGHT.txt pkg/
           # PhysX module runtime libraries (Blast, Flow), copied next to the editor by the module's SCsub.
           Get-ChildItem bin -Filter *.dll | Copy-Item -Destination pkg/
+          if (Test-Path bin/GFSDK_Aftermath_LICENSE.txt) { Copy-Item bin/GFSDK_Aftermath_LICENSE.txt pkg/ }
           Compress-Archive -Path pkg/* -DestinationPath "berlenga-windows-x86_64$tag-$short.zip"
           $editor = (Get-FileHash "bin/$exe" -Algorithm SHA256).Hash
           $console = (Get-FileHash "bin/$con" -Algorithm SHA256).Hash

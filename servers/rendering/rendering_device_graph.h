@@ -100,10 +100,15 @@ public:
 		Type type = TYPE_NONE;
 	};
 
-	// Async groups of a planned frame: the acceleration structure build batch, and the commands of the async scope.
+	// Async groups of a planned frame: the acceleration structure build batch, and the commands of each async scope
+	// (the sky's, the froxel fog's, the screen-space effects'; async-lighting.md; the path tracer's screen sky drawn after
+	// the trace, pt-sky-after-trace.md).
 	enum AsyncGroup {
 		ASYNC_GROUP_AS_BATCH,
 		ASYNC_GROUP_SCOPE,
+		ASYNC_GROUP_SCOPE_FOG,
+		ASYNC_GROUP_SCOPE_SCREEN,
+		ASYNC_GROUP_SCOPE_SKY_SCREEN,
 		ASYNC_GROUP_MAX,
 	};
 
@@ -617,6 +622,9 @@ private:
 	struct RecordedCaptureTimestampCommand : RecordedCommand {
 		RDD::QueryPoolID pool;
 		uint32_t index = 0;
+		// With RD_PIPELINE_STATS: the pipeline statistics query of the same index starts here (and the one before ends),
+		// so query i counts the work between timestamps i and i + 1.
+		RDD::QueryPoolID statistics_pool;
 	};
 
 	struct DrawListBindIndexBufferInstruction : DrawListInstruction {
@@ -935,10 +943,33 @@ private:
 	RDD::CommandQueueFamilyID command_queue_family;
 	RDD::CommandQueueFamilyID async_compute_queue_family;
 	bool async_compute = false;
-	bool async_scope = false; // Commands recorded now may join the async scope group (set_async_scope).
-	LocalVector<int32_t> async_scope_commands; // This frame's commands recorded in the async scope.
+	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
+	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
+	struct AsyncScopeCommand {
+		int32_t command_index = -1;
+		int8_t group = -1;
+	};
+	LocalVector<AsyncScopeCommand> async_scope_commands; // This frame's commands recorded in an async scope.
+	// Per command this frame: the async scope group it was recorded in, plus one (0: none). While sky_scope_detached is set, for the screen sky's (ASYNC_GROUP_SCOPE_SKY_SCREEN),
+	// timestamps and full barriers recorded outside any scope don't wait for those (docs/ideas/pt-sky-after-trace.md):
+	// they write only tracked textures, so their readers find them by their own edges, and the path tracer's trace
+	// (between timestamps and behind a full barrier) runs beside them. Plain synchronizations (a buffer turning
+	// mutable) still wait for them.
+	LocalVector<uint8_t> command_scope_group;
+	// Async-aware profiling (RD_PROFILE_ASYNC=1): timestamps recorded in a scope go on its queue and order only its
+	// commands; the main queue's timestamps don't wait for scope commands. Per group, its last such timestamp.
+	bool profile_async = false;
+	static_assert(ASYNC_GROUP_MAX == 5, "scope_timestamp_index's initializer.");
+	int32_t scope_timestamp_index[ASYNC_GROUP_MAX] = { -1, -1, -1, -1, -1 };
+	void _add_scope_command(int32_t p_command_index);
+	bool synchronization_from_full_barrier = false;
+	bool sky_scope_detached = false;
 	bool replay_allows_split = true; // False while a planned frame records: split draw lists stay in their segment.
 	bool parallel_recording = false;
+	bool pipeline_statistics = false;
+	RDD::QueryPoolID statistics_active_pool; // The open pipeline statistics query, if any.
+	uint32_t statistics_active_index = 0;
+	void _end_statistics_query(RDD::CommandBufferID p_command_buffer);
 	uint64_t parallel_recording_min_segment_bytes = 0;
 	bool stats_logging = false;
 	bool stats_overlap_details = false;
@@ -950,6 +981,8 @@ private:
 	uint64_t stats_async_scope_missed = 0; // Frames with an async scope whose group stayed on the main queue.
 	uint64_t stats_async_scope_levels = 0; // Main queue levels between the scope group's fork and join, summed.
 	uint64_t stats_levels = 0; // Main queue levels of the frames with the scope group, summed.
+	uint64_t stats_fill_moved = 0; // Main queue commands moved beside an async group (async_fill), summed.
+	uint64_t stats_lighting_frames = 0; // Frames whose fog or screen-space group ran on the async queue.
 	uint64_t stats_recorded_bytes = 0;
 	SafeNumeric<uint64_t> stats_segment_usec; // Sum over segments of their own recording time (parallel work).
 	uint64_t stats_record_usec = 0; // Replay of all frames (planned or not), from the sorted graph to recorded buffers.
@@ -1027,7 +1060,20 @@ public:
 	bool is_async_compute() const { return async_compute; }
 	// Compute lists, copies, buffer updates and clears recorded while on form the frame's async scope group: on the
 	// async queue with their own fork and join when the frame's graph allows it (see _record_planned_frame).
-	void set_async_scope(bool p_enabled) { async_scope = p_enabled && async_compute; }
+	// p_group is ASYNC_GROUP_SCOPE or a later scope group; each forms its own group (and, in RenderingDevice, runs on
+	// its own async queue where the hardware has several).
+	void set_async_scope(bool p_enabled, AsyncGroup p_group = ASYNC_GROUP_SCOPE) { async_scope = p_enabled && async_compute && p_group >= ASYNC_GROUP_SCOPE && p_group < ASYNC_GROUP_MAX ? int8_t(p_group) : int8_t(-1); }
+	// Timestamps and full barriers recorded from now on, outside any scope, leave this frame's sky scope commands out
+	// of what they wait for (see command_scope_group). Cleared at the end of the frame.
+	void set_sky_scope_detached(bool p_detached) { sky_scope_detached = p_detached; }
+	void set_profile_async(bool p_enabled) { profile_async = p_enabled; }
+	bool is_profile_async() const { return profile_async; }
+	// The async scope group commands recorded now join (-1: none).
+	int32_t get_async_scope() const { return async_scope; }
+	// ALAP placement (async-lighting.md): in a planned frame with async groups, a main queue command that runs before a
+	// group's fork, feeds no async group, and whose readers all come at or after that fork moves to the fork's level,
+	// so the main queue has work beside the group.
+	void set_async_fill(bool p_enabled) { async_fill = p_enabled; }
 	// Print how frames were recorded (segments, async batch) every 120 frames; RenderingDevice sets it from RD_GRAPH_STATS.
 	// p_overlap_details (RD_GRAPH_STATS=2): on those frames also list what runs beside the async scope's group.
 	void set_stats_logging(bool p_enabled, bool p_overlap_details = false) {
@@ -1035,6 +1081,10 @@ public:
 		stats_overlap_details = p_enabled && p_overlap_details;
 	}
 	bool is_parallel_recording() const { return parallel_recording; }
+	// Pipeline statistics between timestamps (RD_PIPELINE_STATS): a query must begin and end in one command buffer,
+	// so frames are recorded serially into the main command buffer (no parallel segments or async queues) and an open
+	// query ends wherever recording moves to another command buffer.
+	void set_pipeline_statistics(bool p_enabled) { pipeline_statistics = p_enabled; }
 	void initialize(RDD *p_driver, RenderPassCreationFunction p_render_pass_creation_function, uint32_t p_frame_count, RDD::CommandQueueFamilyID p_secondary_command_queue_family, uint32_t p_secondary_command_buffers_per_frame);
 	void finalize();
 	void begin();
@@ -1101,7 +1151,7 @@ public:
 	void add_texture_get_data(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, VectorView<RDD::BufferTextureCopyRegion> p_buffer_texture_copy_regions, ResourceTracker *p_dst_tracker = nullptr);
 	void add_texture_resolve(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, uint32_t p_src_layer, uint32_t p_src_mipmap, uint32_t p_dst_layer, uint32_t p_dst_mipmap);
 	void add_texture_update(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, VectorView<RecordedBufferToTextureCopy> p_buffer_copies, VectorView<ResourceTracker *> p_buffer_trackers = VectorView<ResourceTracker *>());
-	void add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index);
+	void add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index, RDD::QueryPoolID p_statistics_pool = RDD::QueryPoolID());
 	void add_synchronization();
 	void begin_label(const Span<char> &p_label_name, const Color &p_color);
 	void end_label();

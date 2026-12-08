@@ -18,7 +18,6 @@
 
 #pragma once
 
-#include "modules/world/world_contracts.h"
 #include "weather_clouds.h"
 #include "weather_contact_wetness.h"
 #include "weather_lake_effect.h"
@@ -27,14 +26,16 @@
 #include "weather_shelter.h"
 #include "weather_terrain_wind.h"
 
-#include "core/os/spin_lock.h"
 #include "core/io/image.h"
 #include "core/object/object_id.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/spin_lock.h"
 #include "core/templates/pair.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
+
+#include "modules/world/world_contracts.h"
 
 // One weather state for a region of the world, after Guerrilla's Nubis weather map
 // (Schneider 2015): a square of cells that follows the camera and holds, per cell, the
@@ -849,6 +850,11 @@ private:
 	Vector<float> cell_leaf_frost;
 	void _update_leaf_frost();
 	Vector<float> cell_drain;
+	// _update_drainage()'s slope per cell (down x, down z, sin of the slope angle, its smoothstep), kept while the
+	// cells' heights and size are those it was taken from.
+	LocalVector<float> drain_geom;
+	LocalVector<float> drain_geom_height;
+	float drain_geom_cs = 0.0f;
 	void _update_drainage(float p_dt_h);
 	Vector3 _drainage_wind_at(const Vector3 &p_position, float p_height) const;
 	Vector<float> cell_pool_depth; // m, the cell below the mean height round it
@@ -951,8 +957,15 @@ private:
 		bool sources_valid = false;
 		bool any_breaking = false;
 		int source_row = 0;
+		// The ground read everywhere again in the first sweep after GROUND_REREAD_S of weather time: NWS "heavy snow"
+		// is 10 cm in 12 h, its fiercest bursts 5 to 8 cm/h (weather.gov snowfall rate threat), so 10 min moves the
+		// ground about a centimetre at worst, far below a breaker's lift (the transport's rise test). Ruts likewise.
+		static constexpr float GROUND_REREAD_S = 600.0f;
+		float ground_age = 0.0f; // weather s since the last full read began
+		bool ground_rereading = false; // this sweep reads the ground everywhere
 		Vector<float> breaking; // m, WorldWater.breaking_at over water; -1 on land
-		Vector<float> ground; // m
+		Vector<float> ground; // m; NaN where not read yet
+		Vector<uint8_t> ground_retry; // 1 where the ground had no answer yet (ground holds a stand-in): read again next sweep
 		Vector<float> rate; // mm/h of spray settling
 		Vector<float> salt_rate; // g/m2/h
 		Vector<float> film; // mm of spray water on surfaces

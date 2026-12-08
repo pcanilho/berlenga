@@ -30,6 +30,11 @@
 #include "core/os/thread.h"
 #include "core/templates/safe_refcount.h"
 
+// Large pieces of a key are digested with XXH64 first (below); inlined here, so the module does not depend on how
+// zstd was linked.
+#define XXH_INLINE_ALL
+#include "thirdparty/zstd/common/xxhash.h"
+
 namespace {
 
 Mutex cache_mutex;
@@ -209,7 +214,7 @@ WorldCacheKey::WorldCacheKey(const char *p_stage) {
 	CryptoCore::SHA256Context *c = memnew(CryptoCore::SHA256Context);
 	c->start();
 	ctx = c;
-	const char tag[] = "berlenga world cache 1";
+	const char tag[] = "berlenga world cache 2"; // 2: large pieces by XXH64 digest
 	bytes(tag, sizeof(tag));
 	bytes(p_stage, strlen(p_stage) + 1);
 	bytes(exe_stamp, sizeof(exe_stamp));
@@ -220,9 +225,22 @@ WorldCacheKey::~WorldCacheKey() {
 }
 
 void WorldCacheKey::bytes(const void *p_data, size_t p_size) {
-	if (p_size > 0) {
-		static_cast<CryptoCore::SHA256Context *>(ctx)->update(static_cast<const uint8_t *>(p_data), p_size);
+	if (p_size == 0) {
+		return;
 	}
+	CryptoCore::SHA256Context *c = static_cast<CryptoCore::SHA256Context *>(ctx);
+	// A large piece (a terrain grid: a key over a generator's whole result hashes some hundred MB, several times a
+	// launch, issue 431) goes in as its length and two XXH64 digests under different seeds (128 bits), about 20x
+	// faster than SHA-256 in software; the key stays SHA-256 over those and the small pieces. Cache keys need no
+	// resistance to crafted inputs, only to accidental collisions (as build caches key by fast digests: ccache's
+	// BLAKE3, Bazel's remote cache by digest of content); 128 bits keeps those negligible.
+	static constexpr size_t LARGE = 64 * 1024;
+	if (p_size >= LARGE) {
+		const uint64_t d[] = { uint64_t(p_size), uint64_t(XXH64(p_data, p_size, 0x9E3779B97F4A7C15ull)), uint64_t(XXH64(p_data, p_size, 0xC2B2AE3D27D4EB4Full)) };
+		c->update(reinterpret_cast<const uint8_t *>(d), sizeof(d));
+		return;
+	}
+	c->update(static_cast<const uint8_t *>(p_data), p_size);
 }
 
 bool WorldCacheKey::object(const Object *p_object) {

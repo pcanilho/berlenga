@@ -9120,9 +9120,22 @@ void RenderingDevice::draw_command_set_label_prefix(const String &p_prefix) {
 	draw_command_label_prefix = p_prefix;
 }
 
-void RenderingDevice::set_async_compute_scope(bool p_enable) {
+void RenderingDevice::set_async_compute_scope(bool p_enable, AsyncComputeScope p_scope) {
 	ERR_RENDER_THREAD_GUARD();
-	draw_graph.set_async_scope(p_enable && async_compute_queue);
+	ERR_FAIL_INDEX(p_scope, ASYNC_COMPUTE_SCOPE_MAX);
+	static const RDG::AsyncGroup groups[ASYNC_COMPUTE_SCOPE_MAX] = { RDG::ASYNC_GROUP_SCOPE, RDG::ASYNC_GROUP_SCOPE_FOG, RDG::ASYNC_GROUP_SCOPE_SCREEN, RDG::ASYNC_GROUP_SCOPE_SKY_SCREEN };
+	const bool lane = p_scope == ASYNC_COMPUTE_SCOPE_SKY || (p_scope == ASYNC_COMPUTE_SCOPE_SKY_SCREEN ? async_compute_sky_screen_lane : async_compute_lighting_lanes);
+	if (!p_enable && async_scope_timestamped && draw_graph.get_async_scope() >= 0) {
+		// The lane's last interval ends here, on its own queue ('>' names are not printed as passes).
+		capture_timestamp(">end");
+	}
+	async_scope_timestamped = false;
+	draw_graph.set_async_scope(p_enable && async_compute_queue && lane, groups[p_scope]);
+}
+
+void RenderingDevice::set_async_sky_detached(bool p_detached) {
+	ERR_RENDER_THREAD_GUARD();
+	draw_graph.set_sky_scope_detached(p_detached);
 }
 
 String RenderingDevice::get_device_vendor_name() const {
@@ -9531,6 +9544,9 @@ void RenderingDevice::_update_recording_settings() {
 		const bool async = GLOBAL_GET("rendering/rendering_device/async_compute");
 		draw_graph.set_async_compute(async ? async_compute_queue_family : RDD::CommandQueueFamilyID());
 	}
+	if (async_fill_settings_follow) {
+		draw_graph.set_async_fill(GLOBAL_GET("rendering/rendering_device/async_compute_fill"));
+	}
 }
 
 void RenderingDevice::_begin_frame(bool p_presented) {
@@ -9584,6 +9600,10 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	if (frames[frame].timestamp_count) {
 		driver->timestamp_query_pool_get_results(frames[frame].timestamp_pool, frames[frame].timestamp_count, frames[frame].timestamp_result_values.ptr());
 		driver->command_timestamp_query_pool_reset(frames[frame].command_buffer, frames[frame].timestamp_pool, frames[frame].timestamp_count);
+		if (frames[frame].pipeline_statistics_pool) {
+			_accumulate_pipeline_statistics();
+			driver->command_pipeline_statistics_query_pool_reset(frames[frame].command_buffer, frames[frame].pipeline_statistics_pool, frames[frame].timestamp_count);
+		}
 		SWAP(frames[frame].timestamp_names, frames[frame].timestamp_result_names);
 		SWAP(frames[frame].timestamp_cpu_values, frames[frame].timestamp_cpu_result_values);
 	}
@@ -9677,7 +9697,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			for (uint32_t k = 0; k < buffer_pool.async_order_count; k++) {
 				const uint32_t g = buffer_pool.async_order[k];
 				if (submission.signal_async_forks & (1u << g)) {
-					driver->command_queue_execute_and_present(async_compute_queue, buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+					driver->command_queue_execute_and_present(async_compute_group_queues[g], buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
 				}
 			}
 		}
@@ -9908,6 +9928,10 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 
 	frame = 0;
 	max_timestamp_query_elements = GLOBAL_GET("debug/settings/profiler/max_timestamp_query_elements");
+	{
+		const String pipeline_statistics_env = OS::get_singleton()->get_environment("RD_PIPELINE_STATS");
+		pipeline_statistics = !pipeline_statistics_env.is_empty() && pipeline_statistics_env != "0";
+	}
 
 	device = context->device_get(device_index);
 	driver->set_is_main_device(singleton == this);
@@ -10007,7 +10031,47 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				}
 			}
 		}
-		print_verbose(vformat("RenderingDevice: async compute %s%s.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off", async_compute_queue && async_compute_images_shared ? ", images too" : ""));
+		if (async_compute_queue) {
+			// One queue per long-lived lane: the AS batch and the sky share the first, the fog and the screen-space
+			// effects get their own where the family has more hardware queues (each group's barriers would otherwise
+			// wait for everything before it on a shared queue, so the opaque pass would wait for the sky's march).
+			// With one hardware queue they go async only when forced (a test of the split, not of the overlap).
+			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
+				async_compute_group_queues[g] = async_compute_queue;
+			}
+			const uint32_t hardware_queues = driver->command_queue_family_get_hardware_queue_count(async_compute_queue_family);
+			async_compute_lighting_lanes = hardware_queues >= 2 || force;
+			if (hardware_queues >= 2) {
+				RDD::CommandQueueID fog_queue = driver->command_queue_create(async_compute_queue_family);
+				if (fog_queue) {
+					async_compute_extra_queues.push_back(fog_queue);
+					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_FOG] = fog_queue;
+					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SCREEN] = fog_queue;
+				} else {
+					async_compute_lighting_lanes = force;
+				}
+				if (fog_queue && hardware_queues >= 3) {
+					RDD::CommandQueueID screen_queue = driver->command_queue_create(async_compute_queue_family);
+					if (screen_queue) {
+						async_compute_extra_queues.push_back(screen_queue);
+						async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SCREEN] = screen_queue;
+					}
+				}
+			}
+			// The path tracer's screen sky (pt-sky-after-trace.md) runs beside the trace, past the octmap passes and the
+			// fog the trace waits for: on a shared queue they would wait behind it. Its own hardware queue (virtual
+			// queues share the least used one), or forced.
+			async_compute_sky_screen_lane = force;
+			if (hardware_queues >= 2 + async_compute_extra_queues.size()) {
+				RDD::CommandQueueID sky_screen_queue = driver->command_queue_create(async_compute_queue_family);
+				if (sky_screen_queue) {
+					async_compute_extra_queues.push_back(sky_screen_queue);
+					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SKY_SCREEN] = sky_screen_queue;
+					async_compute_sky_screen_lane = true;
+				}
+			}
+		}
+		print_verbose(vformat("RenderingDevice: async compute %s%s, %d queues.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off", async_compute_queue && async_compute_images_shared ? ", images too" : "", async_compute_queue ? 1 + async_compute_extra_queues.size() : 0));
 	}
 
 	if (present_queue_family) {
@@ -10066,6 +10130,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		frames[i].timestamp_cpu_result_values.resize(max_timestamp_query_elements);
 		frames[i].timestamp_result_values.resize(max_timestamp_query_elements);
 		frames[i].timestamp_result_count = 0;
+		if (pipeline_statistics) {
+			frames[i].pipeline_statistics_pool = driver->pipeline_statistics_query_pool_create(max_timestamp_query_elements);
+			frames[i].pipeline_statistics_values.resize(max_timestamp_query_elements * RDD::PIPELINE_STATISTIC_MAX);
+			if (!frames[i].pipeline_statistics_pool && i == 0) {
+				WARN_PRINT("RD_PIPELINE_STATS: this device has no pipeline statistics queries.");
+			}
+		}
 
 		// Assign the main queue family and command pool to the command buffer pool.
 		frames[i].command_buffer_pool.pool = frames[i].command_pool;
@@ -10094,6 +10165,9 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 			}
 			if (frames[i].timestamp_pool) {
 				driver->timestamp_query_pool_free(frames[i].timestamp_pool);
+			}
+			if (frames[i].pipeline_statistics_pool) {
+				driver->pipeline_statistics_query_pool_free(frames[i].pipeline_statistics_pool);
 			}
 			for (uint32_t j = 0; j < frames[i].transfer_worker_semaphores.size(); j++) {
 				if (frames[i].transfer_worker_semaphores[j]) {
@@ -10128,13 +10202,18 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		}
 		draw_graph.set_parallel_recording(parallel_recording, parallel_recording_force ? 1 : 0);
 		draw_graph.set_async_compute(async_compute_queue ? async_compute_queue_family : RDD::CommandQueueFamilyID());
+		// ALAP placement beside async groups (async-lighting.md): RD_ASYNC_FILL=0/1 overrides the setting.
+		const String fill_env = OS::get_singleton()->get_environment("RD_ASYNC_FILL");
+		draw_graph.set_async_fill(fill_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_fill")) : fill_env.to_int() != 0);
+		async_fill_settings_follow = fill_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
 		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
-		if (is_main_instance && (recording_settings_follow || async_settings_follow) && ProjectSettings::get_singleton()) {
+		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
+		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
 		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2);
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
@@ -10151,7 +10230,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	for (uint32_t i = 0; i < frames.size(); i++) {
 		// Reset all queries in a query pool before doing any operations with them..
 		driver->command_timestamp_query_pool_reset(frames[0].command_buffer, frames[i].timestamp_pool, max_timestamp_query_elements);
+		if (frames[i].pipeline_statistics_pool) {
+			driver->command_pipeline_statistics_query_pool_reset(frames[0].command_buffer, frames[i].pipeline_statistics_pool, max_timestamp_query_elements);
+		}
 	}
+	draw_graph.set_pipeline_statistics(frames.size() > 0 && frames[0].pipeline_statistics_pool);
 
 	// Convert block size from KB.
 	upload_staging_buffers.block_size = GLOBAL_GET("rendering/rendering_device/staging_buffer/block_size_kb");
@@ -10354,6 +10437,45 @@ void RenderingDevice::_free_rids(T &p_owner, const char *p_type) {
 	}
 }
 
+// Adds the frame's counts per timestamp name (query i spans timestamps i to i + 1, as the GPU profile names its passes);
+// prints the averages per frame about once a second. Run with --gpu-profile so passes have their timestamps.
+void RenderingDevice::_accumulate_pipeline_statistics() {
+	Frame &f = frames[frame];
+	if (!driver->pipeline_statistics_query_pool_get_results(f.pipeline_statistics_pool, f.timestamp_count, f.pipeline_statistics_values.ptr())) {
+		return;
+	}
+	for (uint32_t i = 0; i < f.timestamp_count; i++) {
+		const String &name = f.timestamp_names[i];
+		if (name.is_empty() || name[0] == '<' || name[0] == '>') {
+			continue;
+		}
+		PipelineStatisticsSums *sums = pipeline_statistics_sums.getptr(name);
+		if (!sums) {
+			sums = &pipeline_statistics_sums.insert(name, PipelineStatisticsSums())->value;
+		}
+		for (uint32_t s = 0; s < RDD::PIPELINE_STATISTIC_MAX; s++) {
+			sums->values[s] += f.pipeline_statistics_values[i * RDD::PIPELINE_STATISTIC_MAX + s];
+		}
+	}
+	pipeline_statistics_frames++;
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (pipeline_statistics_print_usec == 0) {
+		pipeline_statistics_print_usec = now;
+	}
+	if (now - pipeline_statistics_print_usec < 1000000) {
+		return;
+	}
+	print_line(vformat("PIPELINE STATS (per frame, %d frames): input primitives, vertex invocations, rasterized primitives, fragment invocations, compute invocations", pipeline_statistics_frames));
+	const double n = double(pipeline_statistics_frames);
+	for (const KeyValue<String, PipelineStatisticsSums> &E : pipeline_statistics_sums) {
+		const uint64_t *v = E.value.values;
+		print_line(vformat("\t-%s: ia=%d vs=%d prims=%d fs=%d cs=%d", E.key, int64_t(v[0] / n), int64_t(v[1] / n), int64_t(v[2] / n), int64_t(v[3] / n), int64_t(v[4] / n)));
+	}
+	pipeline_statistics_sums.clear();
+	pipeline_statistics_frames = 0;
+	pipeline_statistics_print_usec = now;
+}
+
 void RenderingDevice::capture_timestamp(const String &p_name) {
 	ERR_RENDER_THREAD_GUARD();
 
@@ -10362,9 +10484,18 @@ void RenderingDevice::capture_timestamp(const String &p_name) {
 	ERR_FAIL_COND_MSG(raytracing_list.active && raytracing_list.state.trace_count > 0, "Capturing timestamps during raytracing list creation is not allowed. Offending timestamp was: " + p_name);
 	ERR_FAIL_COND_MSG(frames[frame].timestamp_count >= max_timestamp_query_elements, vformat("Tried capturing more timestamps than the configured maximum (%d). You can increase this limit in the project settings under 'Debug/Settings' called 'Max Timestamp Query Elements'.", max_timestamp_query_elements));
 
-	draw_graph.add_capture_timestamp(frames[frame].timestamp_pool, frames[frame].timestamp_count);
+	// Async-aware profiling (RD_PROFILE_ASYNC=1): a timestamp in an async scope runs on the scope's queue and is named
+	// after its lane, "[sky] Sky Half Res"; the profile times each lane on its own (no pipeline statistics there).
+	const int32_t scope = draw_graph.is_profile_async() ? draw_graph.get_async_scope() : -1;
+	draw_graph.add_capture_timestamp(frames[frame].timestamp_pool, frames[frame].timestamp_count, scope >= 0 ? RDD::QueryPoolID() : frames[frame].pipeline_statistics_pool);
+	if (scope >= 0) {
+		static const char *const lane_names[RDG::ASYNC_GROUP_MAX] = { "as batch", "sky", "fog", "screen", "sky screen" };
+		async_scope_timestamped = true;
+		frames[frame].timestamp_names[frames[frame].timestamp_count] = vformat("[%s] %s", lane_names[scope], p_name);
+	} else {
+		frames[frame].timestamp_names[frames[frame].timestamp_count] = p_name;
+	}
 
-	frames[frame].timestamp_names[frames[frame].timestamp_count] = p_name;
 	frames[frame].timestamp_cpu_values[frames[frame].timestamp_count] = OS::get_singleton()->get_ticks_usec();
 	frames[frame].timestamp_count++;
 }
@@ -10604,6 +10735,9 @@ void RenderingDevice::finalize() {
 		_free_pending_resources(f);
 		driver->command_pool_free(frames[i].command_pool);
 		driver->timestamp_query_pool_free(frames[i].timestamp_pool);
+		if (frames[i].pipeline_statistics_pool) {
+			driver->pipeline_statistics_query_pool_free(frames[i].pipeline_statistics_pool);
+		}
 		if (frames[i].compaction_query_pool) {
 			driver->acceleration_structure_size_query_pool_free(frames[i].compaction_query_pool);
 		}
@@ -10685,6 +10819,10 @@ void RenderingDevice::finalize() {
 		present_queue = RDD::CommandQueueID();
 	}
 
+	for (RDD::CommandQueueID queue : async_compute_extra_queues) {
+		driver->command_queue_free(queue);
+	}
+	async_compute_extra_queues.clear();
 	if (async_compute_queue) {
 		driver->command_queue_free(async_compute_queue);
 		async_compute_queue = RDD::CommandQueueID();

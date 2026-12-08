@@ -768,6 +768,10 @@ void LightStorage::free_light_data() {
 		RD::get_singleton()->free_rid(directional_light_buffer);
 		directional_light_buffer = RID();
 	}
+	if (depth_pass_directional_light_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(depth_pass_directional_light_buffer);
+		depth_pass_directional_light_buffer = RID();
+	}
 
 	if (omni_light_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(omni_light_buffer);
@@ -840,6 +844,7 @@ void LightStorage::set_max_lights(const uint32_t p_max_lights) {
 	uint32_t directional_light_buffer_size = max_directional_lights * sizeof(DirectionalLightData);
 	directional_lights = memnew_arr(DirectionalLightData, max_directional_lights);
 	directional_light_buffer = RD::get_singleton()->uniform_buffer_create(directional_light_buffer_size);
+	depth_pass_directional_light_buffer = RD::get_singleton()->uniform_buffer_create(directional_light_buffer_size);
 }
 
 void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const PagedArray<RID> &p_lights, const Transform3D &p_camera_transform, RID p_shadow_atlas, bool p_using_shadows, uint32_t &r_directional_light_count, uint32_t &r_positional_light_count, bool &r_directional_light_soft_shadows) {
@@ -1446,6 +1451,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	if (r_directional_light_count) {
 		RD::get_singleton()->buffer_update(directional_light_buffer, 0, sizeof(DirectionalLightData) * r_directional_light_count, directional_lights);
+		// The depth passes of the next render read this copy; before, they read the main buffer before its update, so
+		// they saw the same data.
+		RD::get_singleton()->buffer_update(depth_pass_directional_light_buffer, 0, sizeof(DirectionalLightData) * r_directional_light_count, directional_lights);
 	}
 
 	// Gas glow: view space -> (u, v, w) of the glow grid and its medium, while it is current; all zero otherwise.

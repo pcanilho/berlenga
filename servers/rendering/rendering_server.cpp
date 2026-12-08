@@ -3852,6 +3852,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/msaa_2d", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Average),4× (Slow),8× (Slowest)")), 0);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/msaa_3d", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Average),4× (Slow),8× (Slowest)")), 0);
 
+	GLOBAL_DEF_RST("rendering/oit/extinction_revealage", true);
 	GLOBAL_DEF("rendering/anti_aliasing/screen_space_roughness_limiter/enabled", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/screen_space_roughness_limiter/amount", PROPERTY_HINT_RANGE, "0.01,4.0,0.01"), 0.25);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/screen_space_roughness_limiter/limit", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.18);
@@ -3934,6 +3935,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/refraction", true);
 	GLOBAL_DEF("rendering/pathtracing/hair", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
 	GLOBAL_DEF("rendering/pathtracing/subsurface_scattering", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/subsurface_scattering_scale", PROPERTY_HINT_RANGE, "0.0001,1,0.0001,or_greater,suffix:m"), 0.01);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/caustics_area", PROPERTY_HINT_RANGE, "4,512,0.1,or_greater,suffix:m"), 16.0);
@@ -3989,6 +3992,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_merged_blas_max_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 65536);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/max_samples_per_dispatch", PROPERTY_HINT_RANGE, "65536,268435456,1"), 4194304);
+	// The camera's sky drawn after the trace, which no longer waits for the sky's passes (pt-sky-after-trace.md).
+	GLOBAL_DEF("rendering/pathtracing/sky_after_trace", true);
+	GLOBAL_DEF("rendering/pathtracing/sky_after_trace_mask", true);
 	// The time one path tracing dispatch may take, from the cost the last frames measured (under 2 s: Windows TDR).
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/max_dispatch_time_ms", PROPERTY_HINT_RANGE, "1,1000,1,suffix:ms"), 100.0);
 	// Per-frame budgets of the dynamic BLAS scheduler (particles, camera-dependent MultiMesh), shared by all viewports.

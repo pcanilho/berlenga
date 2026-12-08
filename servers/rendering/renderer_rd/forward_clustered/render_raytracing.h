@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
@@ -55,6 +56,9 @@
 #define RB_TEX_RT_DEPTH SNAME("rt_depth")
 #define RB_TEX_RT_MEDIUM SNAME("rt_medium")
 #define RB_TEX_RT_SKY SNAME("rt_sky")
+#define RB_TEX_RT_SKY_WEIGHT SNAME("rt_sky_weight")
+#define RB_TEX_RT_SKY_MASK SNAME("rt_sky_mask")
+#define RB_TEX_RT_SKY_MASK_SOURCE SNAME("rt_sky_mask_source")
 
 #define RB_SCOPE_RT_TIMING SNAME("rt_timing")
 #define RB_TEX_RT_TIMING SNAME("ticks")
@@ -1532,6 +1536,9 @@ struct RTViewportState {
 	// Set per frame: the screen-space sky texture was drawn and primary-ray
 	// misses should read it instead of the prefiltered radiance octmap.
 	bool sky_screen_enabled = false;
+	// Set per frame with it: the screen sky is drawn after the trace (docs/ideas/pt-sky-after-trace.md). Misses leave
+	// it out and write their throughput to RB_TEX_RT_SKY_WEIGHT; sky_after_trace_composite() adds sky x weight.
+	bool sky_after_trace = false;
 	Color default_bg_color; // The viewport clear color (ENV_BG_CLEAR_COLOR), from update_scene_ubo().
 	// The transparent pass's traced light cache (#72): two image pairs, written in turn.
 	RID light_cache[4];
@@ -1807,6 +1814,12 @@ class RenderRaytracing {
 		RID version_shader;
 		RID pipeline;
 	} cage_shader;
+	struct SkyCompositeShader {
+		RaytracingSkyCompositeShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} sky_composite_shader;
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	bool _write_cage_transforms(RTViewportState *p_state);
@@ -2325,6 +2338,19 @@ public:
 	bool rt_has_sky_texture(RenderSceneBuffersRD *p_render_buffers) const;
 	RID rt_get_sky_texture(RenderSceneBuffersRD *p_render_buffers) const;
 	RID rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buffers) const;
+	// The sky after the trace: rendering/pathtracing/sky_after_trace (RT_SKY_AFTER_TRACE=0/1 overrides it), with a
+	// single view. The weight texture is made on first use.
+	static bool sky_after_trace_wanted();
+	void rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used);
+	// The after-trace sky's depth mask (pt-sky-after-trace.md "Sky mask"): the weight's alpha is 0 where camera rays
+	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)
+	// rejects every other pixel before shading, as the raster sky's test against scene depth does.
+	static bool sky_after_trace_mask_wanted();
+	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
+	RID rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // The mask alone.
+	RID rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // Sky colour + the mask.
+	// Adds the screen sky, drawn after the trace, times the trace's sky weight to the traced colour.
+	void sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers);
 
 	// The light cache this frame's trace wrote, for the transparent pass: false when off.
 	bool rt_get_light_cache(const RenderDataRD *p_render_data, RID &r_irradiance, RID &r_direction, float &r_near, float &r_far) const;

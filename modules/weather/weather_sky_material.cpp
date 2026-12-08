@@ -197,6 +197,7 @@ uniform vec4 cloud_sky_vis_box = vec4(0.0);
 uniform vec4 cloud_sky_vis_y = vec4(0.0, 1.0, 0.0, 0.0);
 uniform float cloud_sky_vis_grid = 1.0;
 uniform float cloud_light_grid_read : hint_range(32, 2048) = 512.0; // m along the sun path to the light grid's read (GRID_READ)
+uniform float cloud_steps_grazing_max : hint_range(1, 3) = 3.0; // the most long steps a grazing path takes, in cloud_steps (an A/B switch)
 
 float henyey_greenstein(float cos_theta, float g) {
 	const float k = 0.0795774715459;
@@ -462,7 +463,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	// Long grazing paths through the deck get more steps (up to three times, by the root of the length past
 	// 5 km), so the far clouds near the horizon are not sampled kilometres apart into dithered, stepped
 	// edges (Hillaire 2016 and Schneider's Nubis both scale the step count with the path).
-	steps = int(clamp(float(steps) * sqrt((t1 - t0) / 5000.0), float(steps), float(steps) * 3.0));
+	steps = int(clamp(float(steps) * sqrt((t1 - t0) / 5000.0), float(steps), float(steps) * cloud_steps_grazing_max));
 	float ds = (t1 - t0) / float(steps);
 	// Segmented march (docs/ideas/async-sky.md): each segment takes a run of whole long steps, so its samples lie on the
 	// same lattice as the whole ray's, from transmittance 1; the engine composites the segments front to back. Its

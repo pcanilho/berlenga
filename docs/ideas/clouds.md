@@ -1915,3 +1915,15 @@ frame 56.5 dB against the computed probes (55.1 dB worst 256 px tile, over the g
 against a base in the same session (lavapipe's spread is about 4%, and its texture reads cost almost what the cloud
 evaluations do, as the parked voxel shape showed). The 4090, where a texture tap is far cheaper than a cloud evaluation,
 decides: next-batch-clouds.md section F, shot skyvis.
+
+## Sky cost: fewer long steps on grazing paths (8 Dec 2026; issue 435)
+
+A grazing path through the deck takes up to three times cloud_steps long steps (the count grows with the root of the
+path past 5 km), the longest marches of the frame. Unreal ramps its view samples with the traced distance up to a cap
+reached at 15 km (r.VolumetricCloud.DistanceToSampleMaxCount, ViewRaySampleMaxCount 768); Nubis Cubed lengthens its
+steps with the root of the distance from the camera. cloud_steps_grazing_max (default 3, today's frame) caps the growth.
+CPU renderer, sky bench low sun cover 0.6: 2 -5% half-res pass, 65 dB; 1.5 -14%, 55.7 dB (worst tile 55.5, over the
+gate). The far deck's steps were finer than its aerial perspective shows. The 4090 decides (section F: grazing2,
+grazing15); a default change waits for its numbers and a path traced frame.
+The three switches together (baked sky light, grazing cap 1.5, fine-step relax 3), same shot: half-res pass -17% to -23%
+against the two bases either side, the radiance band -13%, 48.6 dB (47.3 dB worst tile, over the gate). Section F: stack.

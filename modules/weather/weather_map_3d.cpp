@@ -2730,27 +2730,53 @@ void WeatherMap3D::_update_drainage(float p_dt_h) {
 	const float gamma = 0.03f;
 	const float nb = Math::sqrt(9.81f * gamma / tk);
 	const float c_per_k = Math::sqrt(9.81f / (tk * gamma));
+	// The slope of each cell only changes with the heights (the map moved, or a height came in): taken once, not
+	// every frame.
+	if (drain_geom_cs != cs || drain_geom_height.size() != uint32_t(n * n) || memcmp(drain_geom_height.ptr(), h, sizeof(float) * n * n) != 0) {
+		drain_geom_cs = cs;
+		drain_geom_height.resize(n * n);
+		memcpy(drain_geom_height.ptr(), h, sizeof(float) * n * n);
+		drain_geom.resize(n * n * 4);
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				float *gm = &drain_geom[(z * n + x) * 4];
+				const float hx0 = h[z * n + MAX(x - 1, 0)], hx1 = h[z * n + MIN(x + 1, n - 1)];
+				const float hz0 = h[MAX(z - 1, 0) * n + x], hz1 = h[MIN(z + 1, n - 1) * n + x];
+				gm[0] = gm[1] = gm[2] = gm[3] = 0.0f;
+				if (!Math::is_finite(hx0 + hx1 + hz0 + hz1)) {
+					continue; // smoothstep 0: no flow
+				}
+				const Vector2 grad((hx1 - hx0) / (float(MIN(x + 1, n - 1) - MAX(x - 1, 0)) * cs), (hz1 - hz0) / (float(MIN(z + 1, n - 1) - MAX(z - 1, 0)) * cs));
+				const float tn = grad.length();
+				const float sin_a = tn / Math::sqrt(1.0f + tn * tn);
+				gm[3] = Math::smoothstep(0.03f, 0.08f, sin_a);
+				if (gm[3] != 0.0f) {
+					const Vector2 down = -grad / tn;
+					gm[0] = down.x;
+					gm[1] = down.y;
+					gm[2] = sin_a;
+				}
+			}
+		}
+	}
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
-			const float hx0 = h[z * n + MAX(x - 1, 0)], hx1 = h[z * n + MIN(x + 1, n - 1)];
-			const float hz0 = h[MAX(z - 1, 0) * n + x], hz1 = h[MIN(z + 1, n - 1) * n + x];
+			const float *gm = &drain_geom[i * 4];
 			float *o = &d[i * 3];
 			o[0] = o[1] = 0.0f;
 			o[2] = 5.0f;
-			if (!Math::is_finite(hx0 + hx1 + hz0 + hz1)) {
+			if (gm[3] == 0.0f) {
 				continue;
 			}
-			const Vector2 grad((hx1 - hx0) / (float(MIN(x + 1, n - 1) - MAX(x - 1, 0)) * cs), (hz1 - hz0) / (float(MIN(z + 1, n - 1) - MAX(z - 1, 0)) * cs));
-			const float tn = grad.length();
-			const float sin_a = tn / Math::sqrt(1.0f + tn * tn);
+			const float sin_a = gm[2];
 			const float cold = MAX(-cool[i], 0.0f) * drain_level;
 			const float warm = MIN(0.25f * MAX(cool[i], 0.0f), 5.0f) * upslope_level;
-			const float peak = 0.322f * (cold - warm) * c_per_k * Math::smoothstep(0.03f, 0.08f, sin_a); // < 0: upslope
+			const float peak = 0.322f * (cold - warm) * c_per_k * gm[3]; // < 0: upslope
 			if (peak == 0.0f) {
 				continue;
 			}
-			const Vector2 down = -grad / tn;
+			const Vector2 down(gm[0], gm[1]);
 			o[0] = down.x * peak;
 			o[1] = down.y * peak;
 			const float k = peak > 0.0f ? 0.2f : 2.0f;

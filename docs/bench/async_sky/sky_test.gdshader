@@ -3,6 +3,7 @@
 shader_type sky;
 render_mode use_half_res_pass, use_quarter_res_pass, half_res_reprojection;
 
+uniform float time_scale = 1.0; // 0: a still sky (the --pt A/B)
 uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
 uniform vec3 tint = vec3(0.25, 0.45, 0.9);
 
@@ -11,7 +12,7 @@ void sky() {
 		COLOR = tint * (0.4 + 0.6 * clamp(EYEDIR.y, 0.0, 1.0)) + texture(noise_tex, SKY_COORDS * 4.0).rgb * 0.1;
 	} else if (AT_HALF_RES_PASS) {
 		float h = max(EYEDIR.y, 0.04);
-		vec2 uv = EYEDIR.xz / h * 0.15 + vec2(TIME * 0.01, 0.0);
+		vec2 uv = EYEDIR.xz / h * 0.15 + vec2(TIME * time_scale * 0.01, 0.0);
 		float n = texture(noise_tex, uv).r;
 		float cover = smoothstep(0.45, 0.75, n);
 		// A derivative term, so a wrong quad layout shows.

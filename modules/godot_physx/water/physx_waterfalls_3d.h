@@ -127,6 +127,13 @@ private:
 	};
 	LocalVector<WaterTube> tubes;
 	AABB tubes_box;
+	// Uniform grid over x and z (Ericson 2005, Real-Time Collision Detection 7.1): each cell lists, in build order,
+	// the tubes whose bounds reach it, so a point reads only the tubes near it.
+	Vector2 tube_grid_origin;
+	float tube_grid_cell = 1.0f;
+	int tube_grid_w = 0, tube_grid_h = 0;
+	LocalVector<uint32_t> tube_grid_start; // w * h + 1 offsets into tube_grid_items
+	LocalVector<uint32_t> tube_grid_items;
 	void _build_tubes();
 	const WaterTube *_tube_at(const Vector3 &p_position, float &r_t) const;
 	double wind_wait = 0.0;

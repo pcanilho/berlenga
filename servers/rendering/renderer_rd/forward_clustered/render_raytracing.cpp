@@ -50,6 +50,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_billboard.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -595,6 +596,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		}
 	}
 
+	// The screen sky after the trace (docs/ideas/pt-sky-after-trace.md).
+	{
+		Vector<String> sky_modes;
+		sky_modes.push_back("\n");
+		sky_composite_shader.shader.initialize(sky_modes);
+		sky_composite_shader.version = sky_composite_shader.shader.version_create();
+		sky_composite_shader.version_shader = sky_composite_shader.shader.version_get_shader(sky_composite_shader.version, 0);
+		sky_composite_shader.pipeline = RD::get_singleton()->compute_pipeline_create(sky_composite_shader.version_shader);
+	}
+
 	_omm_initialize();
 }
 
@@ -633,6 +644,9 @@ RenderRaytracing::~RenderRaytracing() {
 	_free_cage_buffers();
 	if (cage_shader.version.is_valid()) {
 		cage_shader.shader.version_free(cage_shader.version);
+	}
+	if (sky_composite_shader.version.is_valid()) {
+		sky_composite_shader.shader.version_free(sky_composite_shader.version);
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
@@ -888,6 +902,103 @@ bool RenderRaytracing::rt_has_sky_texture(RenderSceneBuffersRD *p_render_buffers
 RID RenderRaytracing::rt_get_sky_texture(RenderSceneBuffersRD *p_render_buffers) const {
 	ERR_FAIL_NULL_V(p_render_buffers, RID());
 	return p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY);
+}
+
+bool RenderRaytracing::sky_after_trace_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_AFTER_TRACE");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace");
+}
+
+void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used) {
+	ERR_FAIL_NULL(p_render_buffers);
+	// Made on first use; it goes with the render buffers (a resize or the viewport's end).
+	if (p_used && !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT)) {
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1);
+		RD::TextureView view;
+		view.swizzle_r = RD::TEXTURE_SWIZZLE_A;
+		p_render_buffers->create_texture_view(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RB_TEX_RT_SKY_MASK_SOURCE, view);
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK, RD::DATA_FORMAT_D16_UNORM, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1);
+	}
+}
+
+bool RenderRaytracing::sky_after_trace_mask_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_MASK");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace_mask");
+}
+
+RID RenderRaytracing::rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	return p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) ? p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) : RID();
+}
+
+RID RenderRaytracing::rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
+}
+
+RID RenderRaytracing::rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!rt_has_sky_texture(p_render_buffers) || !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, rt_get_sky_texture(p_render_buffers), p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
+}
+
+void RenderRaytracing::sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers) {
+	ERR_FAIL_NULL(p_render_buffers);
+	if (!sky_composite_shader.pipeline.is_valid() || !rt_has_texture(p_render_buffers) || !rt_has_sky_texture(p_render_buffers) ||
+			!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT)) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const Size2i size = p_render_buffers->get_internal_size();
+
+	thread_local LocalVector<RD::Uniform> uniforms;
+	uniforms.clear();
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 0;
+	u.append_id(rt_get_texture(p_render_buffers));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 1;
+	u.append_id(p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+	u.binding = 2;
+	u.append_id(RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+	u.append_id(rt_get_sky_texture(p_render_buffers));
+	uniforms.push_back(u);
+	RID set = UniformSetCacheRD::get_singleton()->get_cache_vec(sky_composite_shader.version_shader, 0, uniforms);
+
+	struct {
+		int32_t size[2];
+		uint32_t pad[2];
+	} push = { { size.x, size.y }, { 0, 0 } };
+
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, sky_composite_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+	rd->compute_list_end();
 }
 
 RID RenderRaytracing::rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
@@ -9169,7 +9280,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENT_COUNT] = (float)p_state->transparent_instance_count;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_RANGE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_range");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? 1.0f : 0.0f;
+		// 2: drawn after the trace, misses leave it out (docs/ideas/pt-sky-after-trace.md).
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? (p_state->sky_after_trace ? 2.0f : 1.0f) : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));
@@ -10303,12 +10415,24 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	}
 
 	// Binding 33: screen-space sky drawn before the trace. Primary-ray misses read
-	// this instead of the octmap when RT_PARAM_SKY_SCREEN_ENABLED is set.
+	// this instead of the octmap when RT_PARAM_SKY_SCREEN_ENABLED is set. Drawn after the trace, the trace
+	// must not name it: the graph would order the sky's draw after the trace's read and hold the trace for it.
 	{
 		RD::Uniform u;
 		u.binding = 33;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		u.append_id(rt_has_sky_texture(rb) ? rt_get_sky_texture(rb) : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		u.append_id(rt_has_sky_texture(rb) && !p_state->sky_after_trace ? rt_get_sky_texture(rb) : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+	}
+
+	// Binding 56: the screen sky's weight per pixel, written by raygen when the sky is drawn after the trace. Otherwise
+	// the shader never touches it and the output stands in.
+	{
+		RD::Uniform u;
+		u.binding = 56;
+		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		const bool weight = p_state->sky_after_trace && rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT);
+		u.append_id(weight ? rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT) : rt_get_texture(rb));
 		uniforms.push_back(u);
 	}
 

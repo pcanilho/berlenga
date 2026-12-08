@@ -327,6 +327,13 @@ public:
 	// the batch ends (the main thread waits for it), contract_water_height_at may run on several threads at once; a
 	// producer can settle any lazy state here first. False (the default) keeps its reads on the main thread.
 	virtual bool contract_water_parallel_height_reads() const { return false; }
+	// A run of contract_water_height_at reads in one call (WorldWater::heights_at hands each worker chunk over at
+	// once), so a producer can take what every read needs (its transform, its curve) once per run. Same answers.
+	virtual void contract_water_heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const {
+		for (int i = 0; i < p_count; i++) {
+			r_heights[i] = contract_water_height_at(p_positions[i]);
+		}
+	}
 	// The last flood's high-water mark over the point: x the highest surface it reached (m, world), y the days since
 	// that peak, z and w the flow's direction at the peak (unit, x and z; zero if not known); (-INF, -1, 0, 0) where
 	// this producer kept none. Readers: wrack lines, silt lines, flood-scoured plants.

@@ -972,7 +972,7 @@ private:
 
 #ifndef DISABLE_DEPRECATED
 public:
-	enum BarrierMask {
+	enum BarrierMask{
 		BARRIER_MASK_VERTEX = 1,
 		BARRIER_MASK_FRAGMENT = 8,
 		BARRIER_MASK_COMPUTE = 2,
@@ -983,7 +983,7 @@ public:
 		BARRIER_MASK_NO_BARRIER = 0x8000,
 	};
 
-	enum InitialAction {
+	enum InitialAction{
 		INITIAL_ACTION_LOAD,
 		INITIAL_ACTION_CLEAR,
 		INITIAL_ACTION_DISCARD,
@@ -995,7 +995,7 @@ public:
 		INITIAL_ACTION_CONTINUE = INITIAL_ACTION_LOAD,
 	};
 
-	enum FinalAction {
+	enum FinalAction{
 		FINAL_ACTION_STORE,
 		FINAL_ACTION_DISCARD,
 		FINAL_ACTION_MAX,
@@ -1440,12 +1440,34 @@ public:
 	// the path tracer refits them instead until their bounds grow (see RTSchedulerBudgets::refit_area_ratio).
 	bool acceleration_structure_is_dynamic_compaction_enabled() const { return acceleration_structure_compaction.enabled && acceleration_structure_compaction.dynamic_enabled; }
 
-	// Async compute for passes that use images (async-sky.md): there is an async queue and images may be used on it.
-	bool has_async_compute_for_images() const { return async_compute_queue && async_compute_images_shared; }
-	// Compute lists, copies, buffer updates and clears recorded while the scope is on may run on the async compute queue
+	// Async scopes: the sky's passes (async-sky.md), the froxel fog update and the screen-space effects (async-lighting.md).
+	// Each scope forms its own async group, with its own fork and join; the fog and screen-space scopes run on async
+	// queues of their own, so they never wait behind the sky's long march.
+	enum AsyncComputeScope {
+		ASYNC_COMPUTE_SCOPE_SKY,
+		ASYNC_COMPUTE_SCOPE_FOG,
+		ASYNC_COMPUTE_SCOPE_SCREEN,
+		// The sky's half and quarter resolution passes when the path tracer draws the screen sky after its trace
+		// (pt-sky-after-trace.md): a group and a queue of their own, so the octmap passes the trace reads don't
+		// queue behind them.
+		ASYNC_COMPUTE_SCOPE_SKY_SCREEN,
+		ASYNC_COMPUTE_SCOPE_MAX,
+	};
+	// Async compute for passes that use images: there is an async queue for the scope and images may be used on it.
+	// The fog and screen-space scopes need a second hardware queue in the compute family (or RD_ASYNC_COMPUTE=force).
+	bool has_async_compute_for_images(AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY) const { return async_compute_queue && async_compute_images_shared && (p_scope == ASYNC_COMPUTE_SCOPE_SKY || (p_scope == ASYNC_COMPUTE_SCOPE_SKY_SCREEN ? async_compute_sky_screen_lane : async_compute_lighting_lanes)); }
+	// Compute lists, copies, buffer updates and clears recorded while the scope is on may run on an async compute queue
 	// (RenderingDeviceGraph: they form one async group with its own fork and join, or stay on the main queue when the
 	// frame's graph does not allow it). Not nested.
-	void set_async_compute_scope(bool p_enable);
+	void set_async_compute_scope(bool p_enable, AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY);
+	// From now until the frame ends (or it is turned off), timestamps and untracked barriers recorded outside any scope
+	// don't wait for the sky scope's commands, so work between them (the path tracer's trace) can run beside the sky's
+	// passes; readers of the sky's textures still wait for them (pt-sky-after-trace.md). Per-pass profiling leaves it
+	// off, so each sky pass keeps its own interval, unless the profile is async-aware.
+	void set_async_sky_detached(bool p_detached);
+	// RD_PROFILE_ASYNC=1: timestamps in an async scope run on its queue, named "[lane] pass"; main queue timestamps
+	// don't wait for scope commands, so profiles keep the async overlap (frame-graph.md).
+	bool is_profiling_async() const { return draw_graph.is_profile_async(); }
 
 private:
 	// BLAS compaction (NVIDIA's recipe): a static BLAS is built with ALLOW_COMPACTION, its compacted size is queried
@@ -2047,6 +2069,13 @@ private:
 	// Async compute (docs/ideas/frame-graph.md): a compute-only queue family, used for the passes that opt in.
 	RDD::CommandQueueFamilyID async_compute_queue_family;
 	RDD::CommandQueueID async_compute_queue;
+	// The queue each async group of a planned frame runs on: the AS batch and the sky on async_compute_queue, the fog
+	// and screen-space groups on further hardware queues of the family where it has them (async-lighting.md).
+	RDD::CommandQueueID async_compute_group_queues[RDG::ASYNC_GROUP_MAX];
+	LocalVector<RDD::CommandQueueID> async_compute_extra_queues;
+	bool async_compute_lighting_lanes = false; // The fog and screen-space scopes may go async.
+	bool async_compute_sky_screen_lane = false; // The screen sky's scope has a queue of its own (or RD_ASYNC_COMPUTE=force).
+	bool async_scope_timestamped = false; // A timestamp went on the current async scope's lane (RD_PROFILE_ASYNC).
 	bool async_compute_images_shared = false; // Images may be used on the async queue (one family, or CONCURRENT).
 
 	/**************************/
@@ -2137,8 +2166,22 @@ private:
 		TightLocalVector<uint64_t> timestamp_cpu_result_values;
 		TightLocalVector<uint64_t> timestamp_result_values;
 		uint32_t timestamp_result_count = 0;
+		// RD_PIPELINE_STATS: one pipeline statistics query per timestamp, counting the work up to the next one.
+		RDD::QueryPoolID pipeline_statistics_pool;
+		TightLocalVector<uint64_t> pipeline_statistics_values;
 		uint64_t index = 0;
 	};
+
+	// RD_PIPELINE_STATS=1: shader invocation and primitive counts per timestamp interval, printed about once a second
+	// as averages per frame, named like the GPU profile's passes (docs/ideas/frame-graph.md).
+	bool pipeline_statistics = false;
+	struct PipelineStatisticsSums {
+		uint64_t values[RDD::PIPELINE_STATISTIC_MAX] = {};
+	};
+	HashMap<String, PipelineStatisticsSums> pipeline_statistics_sums;
+	uint32_t pipeline_statistics_frames = 0;
+	uint64_t pipeline_statistics_print_usec = 0;
+	void _accumulate_pipeline_statistics();
 
 	uint32_t max_timestamp_query_elements = 0;
 
@@ -2238,6 +2281,7 @@ private:
 	// variable overrides them (RD_PARALLEL_RECORDING, RD_ASYNC_COMPUTE).
 	bool recording_settings_follow = false;
 	bool async_settings_follow = false;
+	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
 	SafeFlag recording_settings_dirty;
 	void _on_project_settings_changed();
 	void _update_recording_settings();
