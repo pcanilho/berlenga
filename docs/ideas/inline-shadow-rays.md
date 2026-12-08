@@ -325,6 +325,21 @@ RADV null device (navi31), forest `--custom`, same build, switch off -> on:
 Raygen, any-hits and callables unchanged (same SPIR-V). Lavapipe parity, on vs off (on vs on again): forest `--custom`
 53.9 dB (53.1), casters `--custom` 65.6 dB (64.2), casters `--lamps=8` 62.9 dB (62.8); means equal to 0.003.
 
+Follow-up (8 Dec): the path state now goes into the payload before the queue is traced, and only the radiance and the
+random state stay live across the shadow callable; the queue's light is added to the payload's radiance after (same
+clamp and fp16 rounding, so the values are the same by construction). No switch: it is part of `shadow_resolve_at_end`.
+RADV, same build with and without it:
+
+| closest hit | instructions | spilled VGPRs | stack (B) |
+| --- | --- | --- | --- |
+| forest base | 155.8 k -> 154.7 k | 11 168 -> 11 009 | 928 -> 880 |
+| custom leaf | 54.3 k -> 53.4 k | 3556 -> 3477 | 928 -> 880 |
+| meadow terrain | 281.5 k -> 282.4 k | 25 982 -> 26 050 | 928 -> 880 |
+
+Scratch moves by under 1 KB. With the callable taken out of the hit the stack would be 704 B: what is left across it is
+the inline loop's own state. Lavapipe: terrain (grass bench `--terrain-material`) 98.7 dB; casters `--custom` 58.0 dB
+(58.0 run to run); forest `--custom` 43.8-45.4 dB against 44.6 run to run, means equal.
+
 ## Next steps (not built)
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
