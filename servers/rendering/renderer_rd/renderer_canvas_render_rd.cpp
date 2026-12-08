@@ -36,6 +36,7 @@
 #include "core/math/math_defs.h"
 #include "core/math/math_funcs.h"
 #include "core/math/transform_interpolator.h"
+#include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -470,6 +471,45 @@ RID RendererCanvasRenderRD::_create_base_uniform_set(RID p_to_render_target, boo
 	return uniform_set;
 }
 
+bool RendererCanvasRenderRD::_precompile_canvas_pipelines_enabled() {
+	// Off on a CPU device, like the 3D surface precompile: there every draw compiles its own pipeline and speculative
+	// compiles only cost memory (PIPELINE_CPU_UBERSHADERS=1 turns both on there, for diagnosis).
+	return bool(ProjectSettings::get_singleton()->get_setting("rendering/shader_compiler/precompile_canvas_pipelines", true)) &&
+			(RD::get_singleton()->get_device_type() != RenderingDeviceEnums::DEVICE_TYPE_CPU || OS::get_singleton()->has_environment("PIPELINE_CPU_UBERSHADERS"));
+}
+
+void RendererCanvasRenderRD::_precompile_note_key(const PipelineKey &p_key) {
+	PipelineKey key = p_key;
+	key.ubershader = 0;
+	const uint32_t hash = key.hash();
+	if (hash == precompile.last_noted_hash) {
+		return; // Most batches repeat the previous one's key.
+	}
+	precompile.last_noted_hash = hash;
+
+	MutexLock lock(shader.mutex);
+	if (precompile.template_hashes.has(hash)) {
+		return;
+	}
+	precompile.template_hashes.insert(hash);
+	precompile.templates.push_back(key);
+	for (CanvasShaderData *shader_data : precompile.shaders) {
+		if (shader_data->version.is_valid()) {
+			shader_data->pipeline_hash_map.compile_pipeline(key, hash, RSE::PIPELINE_SOURCE_CANVAS, false);
+		}
+	}
+}
+
+void RendererCanvasRenderRD::_precompile_shader(CanvasShaderData *p_shader) {
+	if (!precompile.enabled || p_shader->version.is_null()) {
+		return;
+	}
+	MutexLock lock(shader.mutex);
+	for (const PipelineKey &key : precompile.templates) {
+		p_shader->pipeline_hash_map.compile_pipeline(key, key.hash(), RSE::PIPELINE_SOURCE_CANVAS, false);
+	}
+}
+
 RID RendererCanvasRenderRD::_get_pipeline_specialization_or_ubershader(CanvasShaderData *p_shader_data, PipelineKey &r_pipeline_key, PushConstant &r_push_constant, RID p_mesh_instance, void *p_surface, uint32_t p_surface_index, RID *r_vertex_array) {
 	r_pipeline_key.ubershader = 0;
 
@@ -494,7 +534,15 @@ RID RendererCanvasRenderRD::_get_pipeline_specialization_or_ubershader(CanvasSha
 
 		bool wait_for_compilation = r_pipeline_key.ubershader || ubershader_iterations == 1;
 		RSE::PipelineSource source = RSE::PIPELINE_SOURCE_CANVAS;
+		static const bool stall_log = OS::get_singleton()->has_environment("PIPELINE_STALL_LOG");
+		const uint64_t stall_t0 = stall_log ? OS::get_singleton()->get_ticks_usec() : 0;
 		RID pipeline = p_shader_data->pipeline_hash_map.get_pipeline(r_pipeline_key, r_pipeline_key.hash(), wait_for_compilation, source);
+		if (stall_log) {
+			const uint64_t stall_usec = OS::get_singleton()->get_ticks_usec() - stall_t0;
+			if (stall_usec > 100) {
+				print_line(vformat("PIPELINE_STALL %.1f ms canvas variant %d framebuffer_format %d lighting %d shader '%s'", stall_usec / 1000.0, int(r_pipeline_key.variant), int64_t(r_pipeline_key.framebuffer_format_id), int(r_pipeline_key.shader_specialization.use_lighting), p_shader_data->path));
+			}
+		}
 		if (pipeline.is_valid()) {
 			return pipeline;
 		}
@@ -1616,6 +1664,7 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
 	canvas_singleton->shader.canvas_shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
+	canvas_singleton->_precompile_shader(this);
 
 	ubo_size = gen_code.uniform_total_size;
 	ubo_offsets = gen_code.uniform_offsets;
@@ -1681,9 +1730,16 @@ RendererCanvasRenderRD::CanvasShaderData::CanvasShaderData() {
 	RendererCanvasRenderRD *canvas_singleton = static_cast<RendererCanvasRenderRD *>(RendererCanvasRender::singleton);
 	pipeline_hash_map.set_creation_object_and_function(this, &CanvasShaderData::_create_pipeline);
 	pipeline_hash_map.set_compilations(&canvas_singleton->shader.pipeline_compilations[0], &canvas_singleton->shader.mutex);
+	MutexLock lock(canvas_singleton->shader.mutex);
+	canvas_singleton->precompile.shaders.insert(this);
 }
 
 RendererCanvasRenderRD::CanvasShaderData::~CanvasShaderData() {
+	{
+		RendererCanvasRenderRD *canvas_singleton = static_cast<RendererCanvasRenderRD *>(RendererCanvasRender::singleton);
+		MutexLock lock(canvas_singleton->shader.mutex);
+		canvas_singleton->precompile.shaders.erase(this);
+	}
 	pipeline_hash_map.clear_pipelines();
 
 	if (version.is_valid()) {
@@ -2015,6 +2071,29 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		// PRIMITIVE
 		vf.write[attrib_F_index].format = RD::DATA_FORMAT_R32G32B32A32_UINT;
 		shader.primitive_vertex_format_id = RD::get_singleton()->vertex_format_create(vf);
+	}
+
+	precompile.enabled = _precompile_canvas_pipelines_enabled();
+	if (precompile.enabled) {
+		// Seed templates: rects and nine-patches into a single-sampled render target, LDR and HDR 2D, unlit. The
+		// framebuffer format is the one RD gives a render target's colour texture (TextureStorage::_update_render_target).
+		for (const bool hdr : { false, true }) {
+			RD::AttachmentFormat attachment;
+			attachment.format = RendererRD::TextureStorage::render_target_get_color_format(hdr, false);
+			attachment.samples = RD::TEXTURE_SAMPLES_1;
+			attachment.usage_flags = RendererRD::TextureStorage::render_target_get_color_usage_bits(false);
+			const RD::FramebufferFormatID format = RD::get_singleton()->framebuffer_format_create({ attachment });
+			for (const ShaderVariant variant : { SHADER_VARIANT_QUAD, SHADER_VARIANT_NINEPATCH }) {
+				PipelineKey key;
+				key.variant = variant;
+				key.framebuffer_format_id = format;
+				key.vertex_format_id = shader.quad_vertex_format_id;
+				key.render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
+				precompile.template_hashes.insert(key.hash());
+				precompile.templates.push_back(key);
+			}
+		}
+		_precompile_shader(shader.default_version_data);
 	}
 
 	{ //primitive
@@ -3062,6 +3141,9 @@ void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasSha
 			PushConstant push_constant = p_batch->push_constant();
 
 			pipeline_key.vertex_format_id = shader.quad_vertex_format_id;
+			if (precompile.enabled) {
+				_precompile_note_key(pipeline_key);
+			}
 			pipeline = _get_pipeline_specialization_or_ubershader(p_shader_data, pipeline_key, push_constant);
 			RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, pipeline);
 			if (p_batch->has_blend) {
@@ -3116,6 +3198,9 @@ void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasSha
 
 			PushConstant push_constant = p_batch->push_constant();
 			pipeline_key.vertex_format_id = shader.primitive_vertex_format_id;
+			if (precompile.enabled) {
+				_precompile_note_key(pipeline_key);
+			}
 			pipeline = _get_pipeline_specialization_or_ubershader(p_shader_data, pipeline_key, push_constant);
 			RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, pipeline);
 
