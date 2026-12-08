@@ -52,7 +52,7 @@ private:
 public:
 	static PageFeedbackRD *get_singleton() { return singleton; }
 
-	// Render thread: the buffer the colour pass writes this frame (set 1, binding 43).
+	// Render thread: the buffer the colour pass writes this frame (set 1, binding 47).
 	RID get_uniform_rid();
 	// Render thread: reads back what the last frame wrote and gives the colour pass a cleared buffer.
 	void swap();

@@ -360,7 +360,7 @@ schemes (2024-2026) found none that replace it. Battlefield 3's distance-only re
 
 Built (behind rendering/terrain/virtual_texture/feedback, per frame, off until the cloud and PC A/Bs pass):
 - A spatial fragment output PAGE_FEEDBACK (uvec2): Forward+'s colour pass stores it for one pixel of each 8 x 8 cell,
-  a different one each frame (frame_number x 37 mod 64), into a storage buffer (set 1, binding 43; 480 x 270 cells
+  a different one each frame (frame_number x 37 mod 64), into a storage buffer (set 1, binding 47; 480 x 270 cells
   cover 3840 x 2160, 1 MB). Depth, bake, mobile, Compatibility and path-traced variants drop it.
 - PageFeedbackRD (servers/rendering/renderer_rd): 3 buffers, the one written last frame read back with
   buffer_get_data_async, a cleared one bound for the next; requests = the non-zero cells.

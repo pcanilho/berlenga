@@ -570,7 +570,7 @@ material_feedback;
 
 // Page feedback (PAGE_FEEDBACK, PageFeedbackRD): one request per 8 x 8 pixel cell, up to 3840 x 2160.
 #define PAGE_FEEDBACK_CELLS (480u * 270u)
-layout(set = 1, binding = 43, std430) buffer restrict writeonly PageFeedbackBuffer {
+layout(set = 1, binding = 47, std430) buffer restrict writeonly PageFeedbackBuffer {
 	uvec2 data[];
 }
 page_feedback_buffer;

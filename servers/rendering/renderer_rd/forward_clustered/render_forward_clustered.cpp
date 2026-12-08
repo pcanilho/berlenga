@@ -4422,7 +4422,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 	{
 		// Page feedback: the page each pixel's material wants (PAGE_FEEDBACK, PageFeedbackRD).
 		RD::Uniform u;
-		u.binding = 43;
+		u.binding = 47; // 43 is PR 441's cull lists, 44-46 Mega Geometry
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(page_feedback.get_uniform_rid());
 		uniforms.push_back(u);
