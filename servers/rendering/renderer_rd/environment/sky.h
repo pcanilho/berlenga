@@ -378,6 +378,12 @@ public:
 		// realtime_time_slices): its own texture, kept between frames, drawn one band of rows a frame.
 		RID octmap_half;
 		RID octmap_half_fb;
+		// Time-sliced maps: the quarter resolution pass drawn into its own texture, read by the band and the
+		// composition, instead of the radiance map's third mip (a slice: reading it next to the trace's read of the
+		// whole map tied the band to the trace; and between compositions it overwrote a level the trace samples).
+		RID octmap_quarter;
+		RID octmap_quarter_fb;
+		Size2i octmap_quarter_size;
 		Size2i octmap_half_size;
 		int octmap_slice = 0;
 		bool octmap_half_filled = false;
@@ -388,6 +394,7 @@ public:
 		SkyMaterialData *octmap_full_material = nullptr;
 
 		void free_octmap_half();
+		void free_octmap_quarter();
 
 		// State to track when radiance octmap needs updating.
 		SkyMaterialData *prev_material = nullptr;

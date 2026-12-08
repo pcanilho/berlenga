@@ -406,9 +406,14 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		return uint32_t(p_index) < command_scope_group.size() ? int32_t(command_scope_group[p_index]) - 1 : -1;
 	};
 	// Recorded outside every scope, a timestamp or full barrier leaves the sky scope's commands out of what it waits for.
-	const bool skip_sky_scoped = sky_scope_detached && async_scope < 0 && !command_scope_group.is_empty();
+	const bool skip_sky_scoped = (sky_scope_detached || sky_band_detached) && async_scope < 0 && !command_scope_group.is_empty();
+	// Both sky groups: the screen passes and the radiance map's time-sliced band (async-sky.md), which writes a
+	// texture kept between frames that only the map's composition reads, through its own edge.
+	const auto is_sky_group = [&](int32_t p_group) {
+		return (sky_scope_detached && p_group == ASYNC_GROUP_SCOPE_SKY_SCREEN) || (sky_band_detached && p_group == ASYNC_GROUP_SCOPE);
+	};
 	const auto is_sky_scoped = [&](int32_t p_index) {
-		return scope_group_of(p_index) == ASYNC_GROUP_SCOPE_SKY_SCREEN;
+		return is_sky_group(scope_group_of(p_index));
 	};
 	const bool scoped_timestamp = profile_async && async_scope >= 0 && r_command->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP;
 
@@ -440,7 +445,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		int32_t start_command_index = uint32_t(MAX(command_timestamp_index, 0));
 		for (int32_t i = start_command_index; i < p_command_index; i++) {
 			const int32_t group = scope_group_of(i);
-			if ((skip_sky_scoped && group == ASYNC_GROUP_SCOPE_SKY_SCREEN) || (profile_async && group >= 0)) {
+			if ((skip_sky_scoped && is_sky_group(group)) || (profile_async && group >= 0)) {
 				continue;
 			}
 			_add_adjacent_command(i, p_command_index, r_command);
@@ -2563,6 +2568,7 @@ void RenderingDeviceGraph::begin() {
 	async_scope_commands.clear();
 	command_scope_group.clear();
 	sky_scope_detached = false;
+	sky_band_detached = false;
 	for (int32_t &index : scope_timestamp_index) {
 		index = -1;
 	}

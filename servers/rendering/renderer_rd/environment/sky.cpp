@@ -773,9 +773,19 @@ void SkyRD::Sky::free_octmap_half() {
 	octmap_half_storage = false;
 }
 
+void SkyRD::Sky::free_octmap_quarter() {
+	if (octmap_quarter.is_valid()) {
+		RD::get_singleton()->free_rid(octmap_quarter); // frees its framebuffer too (dependency)
+		octmap_quarter = RID();
+	}
+	octmap_quarter_fb = RID();
+	octmap_quarter_size = Size2i();
+}
+
 void SkyRD::Sky::free() {
 	free_radiance();
 	free_octmap_half();
+	free_octmap_quarter();
 	reflection.clear_reflection_data();
 
 	if (uniform_buffer.is_valid()) {
@@ -832,7 +842,9 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.binding = 2; // quarter res
 		if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
-			if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 3 && reflection.layers[0].mipmaps[2].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_QUARTER_RES) {
+			if (octmap_quarter.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_QUARTER_RES) {
+				u.append_id(octmap_quarter); // time-sliced: the quarter resolution pass in its own texture
+			} else if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 3 && reflection.layers[0].mipmaps[2].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_QUARTER_RES) {
 				u.append_id(reflection.layers[0].mipmaps[2].view);
 			} else {
 				u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
@@ -1673,10 +1685,33 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			clear_colors.push_back(Color(0.0, 0.0, 0.0));
 			RD::DrawListID octmap_draw_list;
 
+			// A time-sliced map (below) draws its quarter resolution pass into a texture of its own.
+			const Size2i quarter_size = sky->reflection.layers[0].mipmaps[2].size;
+			const Size2i half_size_q = sky->reflection.layers[0].mipmaps.size() >= 2 ? sky->reflection.layers[0].mipmaps[1].size : Size2i();
+			const bool quarter_own = realtime_time_slices > 1 && sky_mode == RSE::SKY_MODE_REALTIME && shader_data->uses_half_res && roughness_layers >= 2 &&
+					half_size_q.x > 0 && half_size_q.y >= realtime_time_slices && quarter_size.x > 0 && quarter_size.y > 0;
+			if (!quarter_own) {
+				sky->free_octmap_quarter();
+			} else if (sky->octmap_quarter_size != quarter_size || sky->octmap_quarter.is_null()) {
+				sky->free_octmap_quarter();
+				RD::TextureFormat tf;
+				tf.format = texture_format;
+				tf.width = quarter_size.x;
+				tf.height = quarter_size.y;
+				tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+				sky->octmap_quarter = RD::get_singleton()->texture_create(tf, RD::TextureView());
+				RD::get_singleton()->set_resource_name(sky->octmap_quarter, "Sky Octmap Quarter-Resolution (time-sliced)");
+				Vector<RID> fb_textures;
+				fb_textures.push_back(sky->octmap_quarter);
+				sky->octmap_quarter_fb = RD::get_singleton()->framebuffer_create(fb_textures);
+				sky->octmap_quarter_size = quarter_size;
+			}
+			const RID quarter_fb = quarter_own ? sky->octmap_quarter_fb : sky->reflection.layers[0].mipmaps[2].framebuffer;
+
 			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_OCTMAP_QUARTER_RES, sky_shader.default_shader_rd, p_render_buffers);
 
-			octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->reflection.layers[0].mipmaps[2].framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
-			_render_sky(octmap_draw_list, p_time, sky->reflection.layers[0].mipmaps[2].framebuffer, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
+			octmap_draw_list = RD::get_singleton()->draw_list_begin(quarter_fb, RD::DRAW_IGNORE_COLOR_ALL);
+			_render_sky(octmap_draw_list, p_time, quarter_fb, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
 			RD::get_singleton()->draw_list_end();
 
 			RD::get_singleton()->draw_command_end_label();

@@ -9133,9 +9133,9 @@ void RenderingDevice::set_async_compute_scope(bool p_enable, AsyncComputeScope p
 	draw_graph.set_async_scope(p_enable && async_compute_queue && lane, groups[p_scope]);
 }
 
-void RenderingDevice::set_async_sky_detached(bool p_detached) {
+void RenderingDevice::set_async_sky_detached(bool p_detached, bool p_band) {
 	ERR_RENDER_THREAD_GUARD();
-	draw_graph.set_sky_scope_detached(p_detached);
+	draw_graph.set_sky_scope_detached(p_detached, p_band);
 }
 
 String RenderingDevice::get_device_vendor_name() const {

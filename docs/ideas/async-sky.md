@@ -149,6 +149,28 @@ pixel, K=4 unshared 47.7 (+26%), K=4 shared 38.0 (lavapipe runs a group's segmen
 front is final: the best case). Images: K=4 shared vs K=1 69.3 dB, unshared 60.5 dB; forced async byte-identical. On a
 GPU the segments run together, so the saving lies between; the 4090 A/B decides.
 
+## Band beside the trace (sky_band_beside_trace)
+
+The band ran on the async queue but the path tracer's trace still waited for it, every frame. Two ties:
+- the full barrier before the fog (render_forward_clustered_pt.cpp's phase barrier) and the rule that every compute
+  list precedes a trace made the band a predecessor of the trace. The band writes only its own texture, which only
+  the map's composition reads, through its own edge; RD::set_async_sky_detached(screen, band) now leaves the sky
+  group out of those, as pt-sky-after-trace.md does for the screen passes;
+- the band read the quarter resolution pass from the radiance map's third mip, a slice. The trace reads the whole
+  map, and the graph's slice tracking made the second reader wait for the first one's layout transition: recorded
+  before the trace, the trace waited for the band; recorded after, the band waited for the trace.
+  A time-sliced map now draws its quarter resolution pass into a texture of its own (like the band's half
+  resolution texture), read by the band and the composition. This also fixes a fault: between compositions the
+  quarter pass overwrote that mip with the raw sky, and the trace and the raster pass sample it as a roughness level.
+  Memory: one quarter-size map (a 256x256 RGBA16F octmap: 512 KB).
+
+Lavapipe (async_sky --pt --ab --ab-setting=rendering/pathtracing/sky_band_beside_trace, RD_GRAPH_STATS=2): with it the
+sky group forks at level 4 and runs beside the TLAS build, the fog and the trace to the frame's end; without it the
+band joins at the barrier before the fog. On vs off 27.00 dB against a 26.90 dB off/off2 floor; no sync hazards (PT
+and raster). Gain on the 4090 = the band's time where it held the trace back (7 Dec meadow: octmap 7.7 ms at RR
+0.333, of which the band is the cloud march); unmeasured until the PC job. Setting
+rendering/pathtracing/sky_band_beside_trace (on, per frame), env RT_SKY_BAND_BESIDE_TRACE.
+
 ## Later
 
 - The radiance band in its own scope, joining at the end of the frame on non-compose frames.

@@ -366,8 +366,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// The screen sky drawn after the trace instead (docs/ideas/pt-sky-after-trace.md): misses leave it out and keep a
 	// weight, so the trace no longer waits for the sky's passes, which run beside it on the async queue.
 	bool pt_sky_after_trace = false;
+	bool pt_sky_detached = false; // Sky passes left beside the trace (set_async_sky_detached).
 
 	const bool rt_available = rb_data.is_valid() && raytracing && raytracing->get_shader();
+	// The radiance map's time-sliced band left beside the trace (async-sky.md, "Band beside the trace").
+	const bool pt_sky_band_beside = rt_available && RenderRaytracing::sky_band_beside_trace_wanted();
 	if (rt_available) {
 		RENDER_TIMESTAMP("Build Acceleration Structures");
 		RID rt_environment = p_render_data->environment.is_valid() ? p_render_data->environment : RID();
@@ -550,11 +553,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Pathtraced transparency leaves no raster surface to receive decals.
 		_setup_lights_cluster_decals(p_render_data, pt_directional_light_count, pt_positional_light_count, !pt_transparency);
 
-		if (pt_sky_after_trace && (!RSG::utilities->capturing_timestamps || RD::get_singleton()->is_profiling_async())) {
+		const bool band_beside = pt_sky_band_beside;
+		if ((pt_sky_after_trace || band_beside) && (!RSG::utilities->capturing_timestamps || RD::get_singleton()->is_profiling_async())) {
 			// The screen sky's passes run beside the trace: this barrier and the trace's timestamps don't wait for
-			// them, its draw after the trace does (pt-sky-after-trace.md). Per-pass profiling keeps each pass timed
-			// (async-aware profiling times them on their own lane).
-			RD::get_singleton()->set_async_sky_detached(true);
+			// them, its draw after the trace does (pt-sky-after-trace.md). So does the radiance map's time-sliced band,
+			// which nothing in the trace reads. Per-pass profiling keeps each pass timed (async-aware profiling times
+			// them on their own lane).
+			RD::get_singleton()->set_async_sky_detached(pt_sky_after_trace, band_beside);
+			pt_sky_detached = true;
 		}
 		if (rt_available) {
 			// The fog and the trace read what the batch built. Recorded this late so the work above can overlap the builds.
@@ -731,8 +737,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 	}
 
-	if (pt_sky_after_trace) {
-		RD::get_singleton()->set_async_sky_detached(false);
+	if (pt_sky_detached) {
+		// The band stays detached for the barrier below too: it writes only its own texture.
+		RD::get_singleton()->set_async_sky_detached(false, pt_sky_band_beside);
 	}
 	if (rt_state) {
 		// The captures and merges of later views, and other systems in later frames (particles, MultiMeshes, mesh

@@ -1464,7 +1464,9 @@ public:
 	// don't wait for the sky scope's commands, so work between them (the path tracer's trace) can run beside the sky's
 	// passes; readers of the sky's textures still wait for them (pt-sky-after-trace.md). Per-pass profiling leaves it
 	// off, so each sky pass keeps its own interval, unless the profile is async-aware.
-	void set_async_sky_detached(bool p_detached);
+	// p_band: the same for the sky group (ASYNC_GROUP_SCOPE), where the radiance map's time-sliced band runs; only the
+	// map's composition, on the cycle's last frame, reads what it draws (async-sky.md).
+	void set_async_sky_detached(bool p_detached, bool p_band = false);
 	// RD_PROFILE_ASYNC=1: timestamps in an async scope run on its queue, named "[lane] pass"; main queue timestamps
 	// don't wait for scope commands, so profiles keep the async overlap (frame-graph.md).
 	bool is_profiling_async() const { return draw_graph.is_profile_async(); }

@@ -963,7 +963,8 @@ private:
 	int32_t scope_timestamp_index[ASYNC_GROUP_MAX] = { -1, -1, -1, -1, -1 };
 	void _add_scope_command(int32_t p_command_index);
 	bool synchronization_from_full_barrier = false;
-	bool sky_scope_detached = false;
+	bool sky_scope_detached = false; // The screen sky's group (ASYNC_GROUP_SCOPE_SKY_SCREEN).
+	bool sky_band_detached = false; // The sky group (ASYNC_GROUP_SCOPE): the radiance map's time-sliced band.
 	bool replay_allows_split = true; // False while a planned frame records: split draw lists stay in their segment.
 	bool parallel_recording = false;
 	bool pipeline_statistics = false;
@@ -1065,7 +1066,10 @@ public:
 	void set_async_scope(bool p_enabled, AsyncGroup p_group = ASYNC_GROUP_SCOPE) { async_scope = p_enabled && async_compute && p_group >= ASYNC_GROUP_SCOPE && p_group < ASYNC_GROUP_MAX ? int8_t(p_group) : int8_t(-1); }
 	// Timestamps and full barriers recorded from now on, outside any scope, leave this frame's sky scope commands out
 	// of what they wait for (see command_scope_group). Cleared at the end of the frame.
-	void set_sky_scope_detached(bool p_detached) { sky_scope_detached = p_detached; }
+	void set_sky_scope_detached(bool p_screen, bool p_band) {
+		sky_scope_detached = p_screen;
+		sky_band_detached = p_band;
+	}
 	void set_profile_async(bool p_enabled) { profile_async = p_enabled; }
 	bool is_profile_async() const { return profile_async; }
 	// The async scope group commands recorded now join (-1: none).
