@@ -127,6 +127,11 @@ their stills would not hold it.
   over finished plus in flight since the splash started, held below 98% until the not-ready reasons clear. With a
   warm cache nothing is queued: the segment fills as the frames clear and shows no percentage.
 - **Sheen** running backwards over the filled part, so a long single compile still shows life.
+- **Ring for the default mark** (mocks shown to Paulo 8 Dec; built as the recommended option). The mark is a lighthouse
+  in a ring, so with the default splash the progress runs round a thin second ring outside it, from the top clockwise:
+  loading takes the first half of the turn, compiles the second. Its head is a lamp whose glow breathes while work
+  goes on (the beam turning). The caption sits centred under the lockup with the share of the whole turn. A custom
+  splash image keeps the two-segment line.
 - **Never in captures.** The splash draws into a viewport of its own that composites over the window after the root
   viewport (a transparent viewport's screen blit now alpha blends over earlier blits to the same window). Root
   viewport textures, stills and Movie Maker never hold it, so benches no longer opt out: they show the splash until

@@ -517,6 +517,75 @@ void BootSplash::_redraw() {
 		return;
 	}
 
+	Ref<Font> font = ThemeDB::get_singleton()->get_fallback_font();
+	const int font_size = (int)Math::round(11.0f * scale);
+	const float tracking = 0.14f * font_size;
+	Color text = bg_color.lerp(Color(1, 1, 1), 0.6);
+	text.a = line_alpha * (float)CLAMP(phase_time / 0.25, 0.0, 1.0);
+
+	if (default_image && image_rect.size.y > 0) {
+		// The default mark is a lighthouse in a ring: the progress runs round a second, thin ring outside it, from the
+		// top clockwise, and its head is a lamp whose glow breathes while work goes on (the beam turning). Loading
+		// takes the first half of the turn, shader and pipeline compiles the second.
+		const Vector2 k = image_rect.size / image_size;
+		const Vector2 center = (image_rect.position + MARK_CENTER * k).round() + Vector2(0.5, 0.5);
+		const float radius = (MARK_RADIUS + 13.5f) * k.y;
+		const float width = MAX(1.5f, 2.0f * scale);
+		const double fraction = CLAMP(0.5 * shown + 0.5 * shader_shown, 0.0, 1.0);
+		const int steps = 128;
+		Color track = bg_color.lerp(Color(1, 1, 1), 0.16);
+		track.a = line_alpha;
+		Vector<Point2> circle;
+		for (int i = 0; i <= steps; i++) {
+			const float a = Math::TAU * i / steps;
+			circle.push_back(center + Vector2(Math::cos(a), Math::sin(a)) * radius);
+		}
+		rs->canvas_item_add_polyline(canvas_item, circle, { track }, width, true);
+		const float end = -Math::PI * 0.5f + Math::TAU * (float)fraction;
+		if (fraction > 0.002) {
+			Vector<Point2> arc;
+			const int n = MAX(2, (int)Math::ceil(steps * fraction));
+			for (int i = 0; i <= n; i++) {
+				const float a = -Math::PI * 0.5f + Math::TAU * (float)fraction * i / n;
+				arc.push_back(center + Vector2(Math::cos(a), Math::sin(a)) * radius);
+			}
+			Color fill = LINE_FILL;
+			fill.a = line_alpha;
+			rs->canvas_item_add_polyline(canvas_item, arc, { fill }, width, true);
+		}
+		if (fraction < 0.999) {
+			const Vector2 head = center + Vector2(Math::cos(end), Math::sin(end)) * radius;
+			const float breath = 0.75f + 0.25f * Math::sin((float)elapsed * Math::TAU / (float)SHEEN_PERIOD);
+			for (int i = 0; i < 4; i++) {
+				// A soft glow from stacked discs, widest and faintest first.
+				const float gr = (11.0f - i * 2.5f) * scale;
+				rs->canvas_item_add_circle(canvas_item, head, gr, Color(1, 1, 1, 0.09f * breath * line_alpha), true);
+			}
+			rs->canvas_item_add_circle(canvas_item, head, 2.2f * scale, Color(1, 1, 1, line_alpha), true);
+		}
+
+		// The caption, centred under the lockup: the phase in spaced capitals and the share of the whole turn.
+		if (font.is_valid() && !phase.is_empty()) {
+			const String label = phase.to_upper();
+			const String percent = itos((int)Math::floor(fraction * 100.0)) + "%";
+			const float gap = Math::round(10.0f * scale);
+			float label_w = 0.0f;
+			for (int i = 0; i < label.length(); i++) {
+				label_w += font->get_char_size(label[i], font_size).x + (i + 1 < label.length() ? tracking : 0.0f);
+			}
+			const float percent_w = font->get_string_size(percent, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x;
+			float x = Math::round((size.x - label_w - gap - percent_w) * 0.5f);
+			const float baseline = line_y + font->get_ascent(font_size);
+			for (int i = 0; i < label.length(); i++) {
+				x += font->draw_char(canvas_item, Point2(x, baseline), label[i], font_size, text) + tracking;
+			}
+			Color num = text;
+			num.a = line_alpha;
+			font->draw_string(canvas_item, Point2(x - tracking + gap, baseline), percent, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, num);
+		}
+		return;
+	}
+
 	// Two segments, loading then shaders, split by the same gap that parts the filled part from the track.
 	const float gap = Math::round(4.0f * scale);
 	const float seg_w = Math::round((line_w - gap) * 0.5f);
@@ -524,15 +593,10 @@ void BootSplash::_redraw() {
 	_draw_segment(Rect2(line_x + line_w - seg_w, line_y, seg_w, line_h), shader_shown, gap, line_alpha, elapsed);
 
 	// The caption: what is happening on the left, in spaced capitals, and how far along on the right.
-	Ref<Font> font = ThemeDB::get_singleton()->get_fallback_font();
 	if (font.is_null() || phase.is_empty()) {
 		return;
 	}
-	const int font_size = (int)Math::round(11.0f * scale);
-	const float tracking = 0.14f * font_size;
 	const float baseline = line_y + line_h + Math::round(10.0f * scale) + font->get_ascent(font_size);
-	Color text = bg_color.lerp(Color(1, 1, 1), 0.6);
-	text.a = line_alpha * (float)CLAMP(phase_time / 0.25, 0.0, 1.0);
 	const String label = phase.to_upper();
 	float x = line_x;
 	for (int i = 0; i < label.length(); i++) {
