@@ -1216,7 +1216,8 @@ protected:
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
-	void _mm_cull_dispatch();
+	// p_shadows: the shadow views' jobs (their own --gpu-profile label, "MultiMesh Cull (Shadows)").
+	void _mm_cull_dispatch(bool p_shadows = false);
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
 	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
 	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);

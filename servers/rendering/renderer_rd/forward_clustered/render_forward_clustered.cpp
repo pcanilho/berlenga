@@ -2045,6 +2045,9 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	}
 
 	if (render_gi) {
+		if (render_shadows) {
+			RENDER_TIMESTAMP("Render GI"); // after the shadow views' cull, which has its own timestamp
+		}
 		gi.process_gi(rb, p_normal_roughness_slices, p_voxel_gi_buffer, p_render_data->environment, p_render_data->scene_data->view_count, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform, *p_render_data->voxel_gi_instances);
 	}
 
@@ -3184,7 +3187,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	return first_job + 1;
 }
 
-void RenderForwardClustered::_mm_cull_dispatch() {
+void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 	MultiMeshCull &c = mm_cull;
 	const uint32_t job_count = c.jobs.size();
 	const uint32_t command_count = c.commands.size() / 5;
@@ -3251,8 +3254,15 @@ void RenderForwardClustered::_mm_cull_dispatch() {
 		}
 	}
 
-	RENDER_TIMESTAMP("MultiMesh Cull");
-	rd->draw_command_begin_label("MultiMesh Cull");
+	// A timestamp ends at the next one: the shadow views' cull has its own label, and the shadow draws theirs
+	// (_render_shadow_end()), so neither bills the other in --gpu-profile.
+	if (p_shadows) {
+		RENDER_TIMESTAMP("MultiMesh Cull (Shadows)");
+		rd->draw_command_begin_label("MultiMesh Cull (Shadows)");
+	} else {
+		RENDER_TIMESTAMP("MultiMesh Cull");
+		rd->draw_command_begin_label("MultiMesh Cull");
+	}
 	RD::ComputeListID list = rd->compute_list_begin();
 	if (job_count > j0) {
 		rd->compute_list_bind_compute_pipeline(list, c.pipeline_cull);
@@ -5046,7 +5056,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 
 void RenderForwardClustered::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
-	_mm_cull_dispatch(); // Every shadow view's MultiMesh jobs, before any shadow draws.
+	_mm_cull_dispatch(true); // Every shadow view's MultiMesh jobs, before any shadow draws.
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}
@@ -5062,6 +5072,8 @@ void RenderForwardClustered::_render_shadow_process() {
 	RD::get_singleton()->draw_command_end_label();
 }
 void RenderForwardClustered::_render_shadow_end() {
+	// Its own --gpu-profile timestamp: the shadow draws, until the next one.
+	RENDER_TIMESTAMP("Render Shadows");
 	RD::get_singleton()->draw_command_begin_label("Shadow Render");
 
 	for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
