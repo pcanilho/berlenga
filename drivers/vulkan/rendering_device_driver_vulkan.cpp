@@ -452,6 +452,7 @@ uint32_t RenderingDeviceDriverVulkan::SubgroupCapabilities::supported_stages_fla
 	}
 	if (supported_stages & VK_SHADER_STAGE_MESH_BIT_EXT) {
 		flags += SHADER_STAGE_MESH_BIT;
+	}
 	if (supported_stages & VK_SHADER_STAGE_CALLABLE_BIT_KHR) {
 		flags += SHADER_STAGE_CALLABLE_BIT;
 	}
