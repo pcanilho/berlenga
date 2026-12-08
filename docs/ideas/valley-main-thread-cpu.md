@@ -49,5 +49,13 @@ Render thread: lavapipe cannot render the valley or the meadow on the 15 GB clou
 LLVM compiles pipelines, even with 2 worker threads), so the 4090 landscape CPU job's REALTIME_CPU split (main
 thread, render thread CPU, frame setup, GPU) decides the next step there.
 
-Next on the main thread: PhysXWaterSurface3D::_update_breakers (17% at one drawn frame per tick), the spray's
-transport sweep, WeatherMap3D::_update_cells, the mists' wall fade, GrassField3D::_trample_step.
+Round 4 (8 Dec, early morning):
+10. PhysXWaterSurface3D breakers: every frame each wave train walked the whole grid for its wave's height, stage and
+   surf similarity (a five-term group sum per node). A node breaks only where its stage passes 0.95, and the group
+   factor of _shore_wave_set() is bounded (between lerp(1, 0, groups) and lerp(1, sqrt 5, groups)), so nodes whose
+   stage cannot reach 0.95, or with no height, are now skipped and filled only when a breaking neighbour's crest needs
+   them (a conservative bound test before the exact one, as in bounding-volume culling). Same nodes, same lip.
+Result 18.9 -> 12.5 ms.
+
+Next on the main thread: the spray's transport sweep, WeatherMap3D::_update_cells, the mists' wall fade,
+GrassField3D::_trample_step.

@@ -4519,6 +4519,7 @@ void PhysXWaterSurface3D::_update_breakers() {
 	LocalVector<float> level;
 	LocalVector<uint8_t> active;
 	LocalVector<uint8_t> known;
+	LocalVector<uint8_t> filled;
 	LocalVector<float> node_height;
 	LocalVector<float> node_stage;
 	LocalVector<float> node_xi;
@@ -4528,6 +4529,7 @@ void PhysXWaterSurface3D::_update_breakers() {
 	level.resize(n * n);
 	active.resize(n * n);
 	known.resize(n * n);
+	filled.resize(n * n);
 	for (int t = 0; t < SHORE_TRAINS; t++) {
 		const float om = shore_omega[t];
 		if (om <= 0.0f) {
@@ -4538,24 +4540,35 @@ void PhysXWaterSurface3D::_update_breakers() {
 		const float *st = shore_stage[t].ptr();
 		const float *xi = shore_iribarren.ptr();
 		const float *dp = cell_depth.ptr();
+		// This wave's height, stage and surf similarity at node i (each wave breaks at its own place).
+		auto node_fill = [&](int i) {
+			const float r = hh[i] > 1e-3f ? _shore_wave_set(ph[i] - om * time, t) : 1.0f;
+			float h_w = hh[i];
+			float st_w = st[i];
+			_shore_per_wave(r, h_w, st_w);
+			node_height[i] = h_w;
+			node_stage[i] = st_w;
+			node_xi[i] = xi[i] / Math::sqrt(MAX(r, 0.05f));
+			filled[i] = 1;
+		};
+		// A node can only break where its stage can pass 0.95: below the stage the wave groups can lift it to (the group
+		// factor r of _shore_wave_set() lies between lerp(1, 0, groups) and lerp(1, sqrt(5), groups)), or with no
+		// height, it is still; such nodes are filled only when a breaking neighbour's crest needs them (level_at()).
+		// Most of the grid is open water far from breaking, so most of it is skipped; the nodes filled are the same.
+		const float r_max = MAX(Math::lerp(1.0f, 2.2360680f, shore_wave_groups), Math::lerp(1.0f, 0.0f, shore_wave_groups)) * 1.001f;
 		bool any = false;
-		for (int z = 0; z < n; z++) {
-			for (int x = 0; x < n; x++) {
-				const int i = z * n + x;
-				// This wave's height and stage at the node (each wave breaks at its own place).
-				const float r = hh[i] > 1e-3f ? _shore_wave_set(ph[i] - om * time, t) : 1.0f;
-				float h_w = hh[i];
-				float st_w = st[i];
-				_shore_per_wave(r, h_w, st_w);
-				node_height[i] = h_w;
-				node_stage[i] = st_w;
-				node_xi[i] = xi[i] / Math::sqrt(MAX(r, 0.05f));
-				const float s = CLAMP(st_w - 0.95f, 0.0f, 1.0f);
-				const float w = plunge_of(node_xi[i]);
-				active[i] = (h_w > 1e-3f && s > 0.0f && s < 1.0f && w > 0.01f) ? 1 : 0;
-				any = any || active[i];
-				known[i] = 0;
+		for (int i = 0; i < n * n; i++) {
+			known[i] = 0;
+			if (hh[i] <= 1e-3f || (st[i] < 2.99f && st[i] * r_max < 0.95f)) {
+				active[i] = 0;
+				filled[i] = 0;
+				continue;
 			}
+			node_fill(i);
+			const float s = CLAMP(node_stage[i] - 0.95f, 0.0f, 1.0f);
+			const float w = plunge_of(node_xi[i]);
+			active[i] = (node_height[i] > 1e-3f && s > 0.0f && s < 1.0f && w > 0.01f) ? 1 : 0;
+			any = any || active[i];
 		}
 		if (!any) {
 			continue;
@@ -4567,6 +4580,9 @@ void PhysXWaterSurface3D::_update_breakers() {
 				return level[i];
 			}
 			known[i] = 1;
+			if (!filled[i]) {
+				node_fill(i);
+			}
 			{
 				const int x = i % n;
 				const int z = i / n;
