@@ -9,9 +9,33 @@
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
+// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): a culled draw's instances are the survivors of
+// its view, listed by record; INSTANCE_INDEX (and so INSTANCE_ID, the record read, the instance state) is the record.
+layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+#ifdef POINT_SIZE_USED
+#define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#else
+#define RAW_INSTANCE_INDEX gl_InstanceIndex
+#endif
+int vertex_instance_index;
+uint vertex_record_fade;
+#undef INSTANCE_INDEX
+#define INSTANCE_INDEX vertex_instance_index
+
 #ifdef MODE_RT_CAPTURE
 #include "rt_capture_inc.glsl"
 #endif
+
+#ifdef USE_MESH_SHADING
+// Mesh shading variant: the task stage (culls meshlets, launches the mesh stage) and the mesh stage's declarations.
+#include "scene_forward_clustered_mesh_inc.glsl"
+#endif
+
+#ifndef MESH_SHADING_TASK
 
 #define SHADER_IS_SRGB false
 #define SHADER_SPACE_FAR 0.0
@@ -86,6 +110,10 @@ layout(location = 13) in vec4 previous_normal_attrib;
 
 #endif // MOTION_VECTORS
 
+#ifdef MESH_SHADING_MESH
+#include "scene_forward_clustered_mesh_fetch_inc.glsl"
+#endif
+
 void axis_angle_to_tbn(vec3 axis, float angle, out vec3 tangent, out vec3 binormal, out vec3 normal) {
 	float c = cos(angle);
 	float s = sin(angle);
@@ -138,6 +166,28 @@ float global_time;
 float global_prev_time;
 bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
 
+// INSTANCE_STATE_VALID: the half this call reads (previous frame in the motion pass's first call) was written for the
+// time this call runs at. A MultiMesh no pass of this frame gathered (or one with no state) reads as not valid, so
+// vertex() works its values out itself rather than use stale ones. Only a MultiMesh draw: a plain mesh's draw leaves
+// set 2 as the last MultiMesh bound it, whose states are not its own.
+bool instance_state_valid() {
+	if (!sc_multimesh()) {
+		return false;
+	}
+	vec4 h = instance_states.data[0];
+	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (global_previous_frame ? h.z : h.w) == global_time;
+}
+
+vec4 instance_state_read(uint k) {
+	vec4 h = instance_states.data[0];
+	uint per = uint(h.x);
+	uint count = uint(h.y);
+	if (!sc_multimesh() || k >= per || uint(INSTANCE_INDEX) >= count) {
+		return vec4(0.0);
+	}
+	return instance_states.data[1u + (global_previous_frame ? count * per : 0u) + uint(INSTANCE_INDEX) * per + k];
+}
+
 #ifdef MODE_DUAL_PARABOLOID
 
 layout(location = 9) out float dp_clip;
@@ -145,6 +195,11 @@ layout(location = 9) out float dp_clip;
 #endif
 
 layout(location = 10) out flat uint instance_index_interp;
+
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_VOXEL_GI)
+// The MultiMesh record, for the triangle IDs (sc_visibility_ids()). Location 12 is vertex lighting's, never in depth.
+layout(location = 12) out flat uint visibility_record_interp;
+#endif
 
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
@@ -193,7 +248,9 @@ uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
 layout(location = 14) out vec2 point_coord_interp;
 #endif
 
+#ifndef MESH_SHADING_MESH
 invariant gl_Position;
+#endif
 
 #GLOBALS
 
@@ -458,6 +515,9 @@ void vertex_shader(vec3 vertex_input,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -484,9 +544,23 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #endif
 
+#ifdef DISPLACEMENT_SPACING_USED
+#ifdef MODE_RT_CAPTURE
+	// The diced capture's point spacing at this point's distance (rt_rest_vertex is in view space).
+	float displacement_spacing = rt_capture_displacement_spacing(length(rt_rest_vertex));
+#else
+	float displacement_spacing = 0.0;
+#endif
+#endif
+
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
+	vertex += normalize(normal_highp) * displacement;
+#endif
 
 	float roughness = roughness_highp;
 #ifdef NORMAL_USED
@@ -808,13 +882,29 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 #endif
 }
 
+#ifdef MESH_SHADING_MESH
+void vertex_main() {
+#else
 void main() {
+#endif
+	{
+		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
+		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
+		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+		vertex_record_fade = cull_entry >> 24u;
+	}
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;
 	}
 
-	instance_index_interp = instance_index;
+	// The record's fade goes to the fragment in the top byte (instance data indices stay far below 2^24).
+	instance_index_interp = instance_index | (vertex_record_fade << 24u);
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_VOXEL_GI)
+	visibility_record_interp = sc_multimesh() ? uint(INSTANCE_INDEX) : 0u;
+#endif
 
 #ifdef MOTION_VECTORS
 	// Previous vertex.
@@ -905,6 +995,8 @@ void main() {
 			screen_position);
 }
 
+#endif // !MESH_SHADING_TASK
+
 #[fragment]
 
 #version 450
@@ -989,6 +1081,10 @@ layout(location = 9) in float dp_clip;
 #endif
 
 layout(location = 10) in flat uint instance_index_interp;
+
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_VOXEL_GI)
+layout(location = 12) in flat uint visibility_record_interp;
+#endif
 
 #ifdef USE_LIGHTMAP
 // w0, w1, w2, and w3 are the four cubic B-spline basis functions
@@ -1329,6 +1425,11 @@ layout(location = 0) out vec4 normal_roughness_output_buffer;
 
 #ifdef MODE_RENDER_VOXEL_GI
 layout(location = 1) out uvec2 voxel_gi_buffer;
+#else
+// Triangle IDs (sc_visibility_ids(), docs/ideas/visibility-buffer.md): x = 1 + instance data index (24 bits) with the
+// MultiMesh record's low byte on top, y = the primitive within the draw. Phase 1 counts distinct IDs per 2x2 quad
+// (visibility_stats.glsl); the rare record or cluster-draw collision only merges two triangles in a quad.
+layout(location = 1) out uvec2 visibility_id_output;
 #endif
 
 #endif //MODE_RENDER_NORMAL
@@ -1676,7 +1777,20 @@ vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_amb
 }
 
 void fragment_shader(in SceneData scene_data) {
-	uint instance_index = instance_index_interp;
+	uint instance_index = instance_index_interp & 0xFFFFFFu;
+	{
+		// A MultiMesh record crossfading between two forms by its own distance (multimesh_cull.glsl, step 4): one
+		// form keeps the pixels under the share, the other the rest, by the same per-pixel threshold, so each pixel
+		// shows exactly one form, opaque, through the depth prepass (UE and Unity's dithered LOD crossfade).
+		uint record_fade = instance_index_interp >> 24u;
+		if (record_fade != 0u) {
+			float share = float(record_fade & 0x7Fu) / 127.0;
+			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
+			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
+				discard;
+			}
+		}
+	}
 
 #ifdef PREMUL_ALPHA_USED
 	float premul_alpha = 1.0;
@@ -3675,6 +3789,11 @@ void fragment_shader(in SceneData scene_data) {
 	}
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
 
+#ifndef MODE_RENDER_VOXEL_GI
+	if (sc_visibility_ids()) {
+		visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_record_interp & 0xFFu) << 24u), uint(gl_PrimitiveID));
+	}
+#endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;

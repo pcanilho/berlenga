@@ -102,7 +102,7 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 
 #if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
 #ifndef RT_HIT_PRIMITIVE_ID
-#define RT_HIT_PRIMITIVE_ID gl_PrimitiveID
+#define RT_HIT_PRIMITIVE_ID RT_GL_PRIMITIVE_ID
 #endif
 // Convenience wrapper using the hit's primitive (hit shaders only).
 void get_triangle_indices(in GeometryData geom, out uint i0, out uint i1, out uint i2) {
@@ -128,7 +128,19 @@ vec3 rt_side_checked_normal(in GeometryData geom, vec3 p_normal, bool p_front_fa
 // ============================================================================
 // UV FETCHING
 // ============================================================================
-vec2 fetch_uv_vertex(in GeometryData geom, uint byte_offset, uint scale_packed, uint index) {
+
+// The attribute buffer row of vertex p_index: a merged MultiMesh (FLAG_SHARED_ATTRIBUTES) reads the source mesh's
+// attributes, so copy r's vertex r * V + v reads row v.
+uint rt_attribute_vertex(in GeometryData geom, uint p_index) {
+	if ((geom.flags & FLAG_SHARED_ATTRIBUTES) == 0u) {
+		return p_index;
+	}
+	uint copies = max(geom.primitive_count / max(geom.instance_data_primitive_divisor, 1u), 1u);
+	return p_index % max(geom.vertex_count / copies, 1u);
+}
+
+vec2 fetch_uv_vertex(in GeometryData geom, uint byte_offset, uint scale_packed, uint p_index) {
+	uint index = rt_attribute_vertex(geom, p_index);
 	uint stride_words = geom.attribute_stride >> 2;
 	uint uv_word_offset = byte_offset >> 2;
 
@@ -175,7 +187,7 @@ uint custom_attrib_size(uint fmt) {
 
 vec4 fetch_custom_vertex(in GeometryData geom, uint word_offset, uint fmt, uint index) {
 	Uint32Buffer attr = Uint32Buffer(geom.attribute_address);
-	uint w = index * (geom.attribute_stride >> 2u) + word_offset;
+	uint w = rt_attribute_vertex(geom, index) * (geom.attribute_stride >> 2u) + word_offset;
 	switch (fmt) {
 		case 0u:
 			return unpackUnorm4x8(attr.v[w]);
@@ -227,9 +239,9 @@ vec4 fetch_color(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) {
 	uint stride_words = geom.attribute_stride >> 2;
 	uint color_word_off = geom.color_byte_offset >> 2;
 
-	vec4 col0 = unpackUnorm4x8(attr.v[i0 * stride_words + color_word_off]);
-	vec4 col1 = unpackUnorm4x8(attr.v[i1 * stride_words + color_word_off]);
-	vec4 col2 = unpackUnorm4x8(attr.v[i2 * stride_words + color_word_off]);
+	vec4 col0 = unpackUnorm4x8(attr.v[rt_attribute_vertex(geom, i0) * stride_words + color_word_off]);
+	vec4 col1 = unpackUnorm4x8(attr.v[rt_attribute_vertex(geom, i1) * stride_words + color_word_off]);
+	vec4 col2 = unpackUnorm4x8(attr.v[rt_attribute_vertex(geom, i2) * stride_words + color_word_off]);
 
 	return bary.x * col0 + bary.y * col1 + bary.z * col2;
 }
@@ -405,6 +417,16 @@ bool fetch_rest_attributes(in GeometryData geom, vec2 hit_attribs, out vec3 r_ve
 	GeometryData rest = geom;
 	rest.vertex_address = geom.vertex_address + uint64_t(geom.rest_byte_offset);
 	rest.flags &= ~FLAG_COMPRESSED;
+	if ((geom.flags & FLAG_REST_SOURCE) != 0u) {
+		// One block of the source's V vertices for every copy, in the copy's space (FLAG_INSTANCE_XFORM put the
+		// copy's transform into the model matrices).
+		i0 = rt_attribute_vertex(geom, i0);
+		i1 = rt_attribute_vertex(geom, i1);
+		i2 = rt_attribute_vertex(geom, i2);
+		uint source_vertices = rt_attribute_vertex(geom, geom.vertex_count - 1u) + 1u;
+		rest.normal_byte_offset = geom.normal_byte_offset == OFFSET_NONE ? OFFSET_NONE : source_vertices * 12u;
+		rest.tangent_byte_offset = geom.tangent_byte_offset == OFFSET_NONE ? OFFSET_NONE : source_vertices * 12u;
+	}
 	Uint32Buffer vb = Uint32Buffer(rest.vertex_address);
 	vec3 p0 = uintBitsToFloat(uvec3(vb.v[i0 * 3u], vb.v[i0 * 3u + 1u], vb.v[i0 * 3u + 2u]));
 	vec3 p1 = uintBitsToFloat(uvec3(vb.v[i1 * 3u], vb.v[i1 * 3u + 1u], vb.v[i1 * 3u + 2u]));
