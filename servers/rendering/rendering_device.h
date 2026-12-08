@@ -529,6 +529,7 @@ private:
 	VRSMethod vrs_method = VRS_METHOD_NONE;
 	DataFormat vrs_format = DATA_FORMAT_MAX;
 	Size2i vrs_texel_size;
+	Size2i vrs_max_fragment_size = Size2i(1, 1); // Berlenga: the coarsest fragment the rate attachment can ask for.
 
 	static RDG::ResourceUsage _vrs_usage_from_method(VRSMethod p_method);
 	static RDD::PipelineStageBits _vrs_stages_from_method(VRSMethod p_method);
@@ -539,6 +540,7 @@ public:
 	VRSMethod vrs_get_method() const;
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
+	Size2i vrs_get_max_fragment_size() const { return vrs_max_fragment_size; }
 
 	/*********************/
 	/**** FRAMEBUFFER ****/
