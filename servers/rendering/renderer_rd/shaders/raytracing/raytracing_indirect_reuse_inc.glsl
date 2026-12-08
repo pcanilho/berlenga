@@ -46,7 +46,7 @@ layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBu
 }
 rt_ir;
 
-#define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
+#define RT_IR_HEADER 12u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h); words 4-9: the variable rate's counters
 #define RT_IR_STRIDE 13u // must match RT_INDIRECT_REUSE_STRIDE
 #define RT_IR_RECORD 30u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
@@ -111,6 +111,11 @@ bool rt_ir_temporal_visibility_shortcut() {
 	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 128u) != 0u;
 }
 
+// rendering/pathtracing/indirect_reuse_variable_rate (state bit 8): variable rate ray tracing (rt_ir_rate()).
+bool rt_ir_variable_rate() {
+	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 256u) != 0u;
+}
+
 uint rt_ir_pair_vis_uints() {
 	return rt_ir_selecting() ? RT_IR_PAIR_VIS_SELECT : RT_IR_PAIR_VIS;
 }
@@ -127,7 +132,7 @@ bool rt_ir_enabled() {
 }
 
 uint rt_ir_state() {
-	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap, bit 6: temporal fallback, bit 7: temporal visibility shortcut
+	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap, bit 6: temporal fallback, bit 7: temporal visibility shortcut, bit 8: variable rate, bits 9-14: its budget in 16ths
 }
 
 // rendering/pathtracing/indirect_reuse_enhanced: the ReSTIR PT Enhanced pieces (Lin, Kettunen and Wyman, I3D 2026).
@@ -729,6 +734,67 @@ float rt_ir_target_own(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out
 	return r.dist < 0.0 ? t * luminance(r.L) : t;
 }
 
+// Variable rate ray tracing (Olejnik, "Variable Rate Ray Tracing in Call of Duty: Modern Warfare 4", SIGGRAPH 2026
+// Advances in Real-Time Rendering): a fixed budget of rays, fewer where the history is settled. Each pixel requests a
+// rate from its reprojected reservoir, in one of three buckets: none or young history 1 (kept whole), a history at
+// the M cap RT_IR_RATE_SETTLED. Under 1, the camera hit is traced and the diffuse bounce only with that chance; a
+// bounce not traced is a null candidate and traced ones weigh 1 / rate, so the reservoir stays unbiased (Talbot et al.
+// 2005; Bitterli et al. 2020) and the reuse fills in the pixel. MW4 also traces extra rays where history is missing,
+// rebalancing them across threads; here a pixel's extra samples hold its whole warp, which cost 60% more trace time on
+// lavapipe at a budget of 1.5 for a worse image, so rates stay at most 1. The balancer keeps the mean cost at the
+// budget (rendering/pathtracing/indirect_reuse_variable_rate_budget): one pixel in 16 counts its bucket, and every
+// pixel solves for the scale of the requests that meets the budget over last frame's counts (MW4 balances within the
+// frame; a frame's delay saves a pass). The fraction is decided against interleaved gradient noise (Jimenez 2014), as
+// MW4 thresholds blue noise.
+#define RT_IR_RATE_SETTLED 0.25
+#define RT_IR_RATE_MIN 0.125 // every pixel's bounce stays traced now and then: a rate near 0 starves its reservoir
+#define RT_IR_RATE_BOUNCE_COST 0.5 // share of a sample's cost past its camera hit (the radiance cache ends most at x2)
+
+float rt_ir_rate_budget() {
+	return float((rt_ir_state() >> 9u) & 63u) / 16.0;
+}
+
+float rt_ir_rate_noise(uvec2 p_pixel) {
+	vec2 p = vec2(p_pixel) + 5.588238 * float(uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 63u);
+	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// The expected cost of rate e (at most 1), in samples.
+float rt_ir_rate_cost(float e) {
+	return 1.0 - RT_IR_RATE_BOUNCE_COST * (1.0 - e);
+}
+
+// The chance this pixel traces its diffuse bounce, for its camera hit x1 (the hit wrote its surface record).
+float rt_ir_rate(vec3 x1, float p_eye_dist) {
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	uint state = rt_ir_state();
+	uint b = rt_ir_record_base(pixel);
+	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
+	vec2 d_xy = unpackHalf2x16(rt_ir.data[b + 4u]);
+	vec2 d_z = unpackHalf2x16(rt_ir.data[b + 5u]);
+	vec3 prev_pos = x1 + vec3(d_xy, d_z.x);
+	vec2 prev_px = vec2(pixel) + 0.5 + rt_motion_vector(x1, prev_pos) * vec2(RT_LAUNCH_SIZE.xy);
+	IRReservoir prev;
+	bool has_prev = (state & 2u) != 0u && rt_ir_load_prev(ivec2(floor(prev_px)), prev_pos, N, p_eye_dist, prev);
+	bool settled = has_prev && prev.M >= RT_IR_M_CAP;
+	uint parity = uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 1u;
+	if (((pixel.x | pixel.y) & 3) == 0) {
+		atomicAdd(rt_ir.data[4u + 3u * parity + (settled ? 2u : 1u)], 1u);
+	}
+	uint last = 4u + 3u * (1u - parity);
+	float n_young = float(rt_ir.data[last + 1u]);
+	float n_settled = float(rt_ir.data[last + 2u]);
+	float budget = rt_ir_rate_budget();
+	if (n_settled <= 0.0) {
+		return 1.0;
+	}
+	// Young pixels trace whole (cost 1); settled ones get the rate e whose mean cost meets the budget.
+	float n = n_young + n_settled;
+	float e = (budget * n - n_young) / n_settled; // the settled pixels' mean cost
+	e = 1.0 - (1.0 - e) / RT_IR_RATE_BOUNCE_COST; // the rate with that cost
+	return settled ? clamp(e, RT_IR_RATE_MIN, 1.0) : 1.0;
+}
+
 // The first bounce of each sample whose camera ray's first hit took the diffuse lobe, as
 // candidates for this frame's reservoir (resampled importance sampling, Talbot et al. 2005).
 struct IRFresh {
@@ -738,6 +804,7 @@ struct IRFresh {
 	float w_sum;
 	float t; // its target
 	uint k; // candidates
+	float rate; // the chance this sample's bounce was traced (rt_ir_rate(); 1: always)
 };
 
 IRFresh rt_ir_fresh_init() {
@@ -745,6 +812,7 @@ IRFresh rt_ir_fresh_init() {
 	f.w_sum = 0.0;
 	f.t = 0.0;
 	f.k = 0u;
+	f.rate = 1.0;
 	return f;
 }
 
@@ -863,7 +931,7 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	vec3 dir_q;
 	float dist_q;
 	float t = rt_ir_target(c, x1, surf, dir_q, dist_q);
-	float w = t * inv_pdf;
+	float w = t * inv_pdf / f.rate; // a bounce traced with chance rate, else a null candidate: unbiased RIS
 	if (!(w > 0.0) || isinf(w)) {
 		return;
 	}
@@ -965,7 +1033,7 @@ bool rt_ir_fresh_add_hybrid(inout IRFresh f, vec3 x0, vec3 x1, vec3 p_dir1, vec3
 	c.F = rt_ir_f(surf, p_dir1) / p1 * g * (E2 * p2 + f2 * L3);
 	f.k++;
 	float t = luminance(c.F);
-	float w = t / (g * p2);
+	float w = t / (g * p2 * f.rate);
 	if (!(w > 0.0) || isinf(w) || any(greaterThan(L3, vec3(60000.0)))) {
 		return true;
 	}
@@ -1596,6 +1664,13 @@ void rt_ir_pair_pass() {
 // with the sample chosen, added to the trace's output.
 void rt_ir_spatial_pass() {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	if (pixel == ivec2(0)) {
+		// Next frame's variable rate counters (rt_ir_rate()); this frame's trace has read them as last frame's.
+		uint next = (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) + 1u) & 1u;
+		rt_ir.data[4u + 3u * next] = 0u;
+		rt_ir.data[5u + 3u * next] = 0u;
+		rt_ir.data[6u + 3u * next] = 0u;
+	}
 	uint state = rt_ir_state();
 	uint b = rt_ir_record_base(pixel);
 	float share = uintBitsToFloat(rt_ir.data[b + 9u]);

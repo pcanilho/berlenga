@@ -9361,7 +9361,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				RD::get_singleton()->buffer_update(p_state->indirect_reuse_buffer, remap_at * sizeof(uint32_t), prev_lights * sizeof(uint32_t), remap.ptr());
 			}
 			p_state->indirect_reuse_lights = rt_light_instances_scratch;
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding") ? 8u : 0u) + (select ? 16u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_duplication_cap") ? 0u : 32u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_temporal_fallback") ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut") ? 128u : 0u));
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding") ? 8u : 0u) + (select ? 16u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_duplication_cap") ? 0u : 32u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_temporal_fallback") ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut") ? 128u : 0u) +
+					(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_variable_rate") ? 256u : 0u) +
+					(uint32_t(CLAMP(Math::round(double(GLOBAL_GET_CACHED(float, "rendering/pathtracing/indirect_reuse_variable_rate_budget")) * 16.0), 1.0, 63.0)) << 9u));
 			p_state->indirect_reuse_history = true;
 		} else if (p_state) {
 			p_state->indirect_reuse_history = false;

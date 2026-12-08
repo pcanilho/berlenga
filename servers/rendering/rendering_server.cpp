@@ -3924,6 +3924,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_duplication_cap", true);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_fallback", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_variable_rate", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/indirect_reuse_variable_rate_budget", PROPERTY_HINT_RANGE, "0.5,1.0,0.0625"), 0.75);
 	GLOBAL_DEF("rendering/pathtracing/sky_light_sampling", true);
 	GLOBAL_DEF("rendering/pathtracing/scene_feature_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/back_lighting", true);

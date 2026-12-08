@@ -1408,6 +1408,9 @@ void main() {
 	// TODO: when we have a spp > 0 the first raycast is always identical,
 	// we should move it out of the loop
 
+	// Variable rate ray tracing (rt_ir_rate()): with one sample a pixel and the reuse on, the camera hit sets the chance
+	// the diffuse bounce is traced (ir_fresh.rate).
+	const bool vr_on = ir_allowed && rt_ir_variable_rate() && samples_per_pixel == 1u && sample_begin == 0u && sample_end == 1u;
 	[[dont_unroll]] for (uint sample_idx = sample_begin; sample_idx < sample_end; sample_idx++) {
 		// Every field must be defined: path_pack branches on the octahedral encodes,
 		// and branching on an undefined value lets the driver drop the whole path.
@@ -1501,6 +1504,7 @@ void main() {
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
+		bool vr_stop = false; // variable rate: this sample's diffuse bounce is skipped
 		[[dont_unroll]] for (uint bounce = 0u; bounce <= segment_limit + volume_scatters; bounce++) {
 			vec3 throughput_entry = ps.throughput;
 			vec3 radiance_pre = ps.radiance;
@@ -1743,6 +1747,12 @@ void main() {
 					ir_px_x1 = ir_x1;
 				}
 				ir_active = ir_surface && (f & RT_IR_DIFFUSE_FLAG) != 0u && !is_path_terminated(f);
+				if (vr_on && ir_active) {
+					vec3 eye, eye_dir, eye_start;
+					rt_camera_ray(pixel, eye, eye_dir, eye_start);
+					ir_fresh.rate = rt_ir_rate(ir_x1, max(distance(eye, ir_x1), 0.01));
+					vr_stop = rt_ir_rate_noise(pixel) >= ir_fresh.rate; // not traced: a null candidate, the reuse fills it in
+				}
 				if (ir_active) {
 					ir_radiance = ps.radiance;
 					ir_throughput = rt_fp16_pack(ps.throughput);
@@ -1977,7 +1987,7 @@ void main() {
 
 			// A path that may take a hybrid shift goes on past x2 without Russian roulette, so the density it reached x3
 			// with is x2's BSDF sampling alone (rt_ir_fresh_add_hybrid()).
-			if (opaque_terminated || (!(ir_hybrid && bounce == 1u) && !russian_roulette_survives(bounce + 1u, ps))) {
+			if (opaque_terminated || vr_stop || (!(ir_hybrid && bounce == 1u) && !russian_roulette_survives(bounce + 1u, ps))) {
 				break;
 			}
 			// Reconstruct the next ray origin from the current ray + hit distance, apply bias

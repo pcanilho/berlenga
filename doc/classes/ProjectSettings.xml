@@ -3385,6 +3385,12 @@
 		<member name="rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut" type="bool" setter="" getter="" default="false">
 			With [member rendering/pathtracing/indirect_reuse] on, a pixel reusing last frame's light for the same surface trusts the visibility that light was found with instead of tracing two visibility rays again, as NVIDIA's RTXDI does in its temporal passes. Saves most of the temporal pass's rays. An object moving between the light and the surface can leave its old shadow for a frame.
 		</member>
+		<member name="rendering/pathtracing/indirect_reuse_variable_rate" type="bool" setter="" getter="" default="false">
+			With [member rendering/pathtracing/indirect_reuse] on and one sample per pixel, variable rate ray tracing (as in Call of Duty: Modern Warfare 4): pixels whose reused history is settled trace their diffuse bounce only some frames, keeping the average cost at [member rendering/pathtracing/indirect_reuse_variable_rate_budget]. The reuse fills in the bounces not traced, so the image stays unbiased.
+		</member>
+		<member name="rendering/pathtracing/indirect_reuse_variable_rate_budget" type="float" setter="" getter="" default="0.75">
+			The average cost of a pixel that takes the diffuse bounce, in samples, that [member rendering/pathtracing/indirect_reuse_variable_rate] keeps, in steps of 1/16. Pixels without a settled history always trace their bounce, and settled ones at least one frame in 8 on average, so a low budget may not be met.
+		</member>
 		<member name="rendering/pathtracing/light_reuse" type="bool" setter="" getter="" default="false">
 			Where a camera ray first hits a surface, the positional light it picks is kept per pixel (ReSTIR DI: spatiotemporal reservoir resampling, Bitterli et al. 2020) and resampled the next frame together with the pixel's own pick from the frame before and two neighbours' picks, each weighted by the balance heuristic over the surfaces' unshadowed contributions. A light one pixel found lights the pixels around it and stays found, so scenes with many lights in range are less noisy at the same samples per pixel. Shadows are not reused, so soft shadow edges keep their shape and the image stays unbiased. Uses 48 bytes of video memory per internal-resolution pixel (100 MB at 1920x1080).
 		</member>
