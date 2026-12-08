@@ -257,6 +257,17 @@ return 0 without a ray when it is exactly 0; the visibility memory records it as
 contribution, so light selection is unchanged. Bench `--lamps=N` adds N lamps among the casters, half at 5 cm. Lavapipe
 on vs off: casters 68.6 dB, forest with 32 lamps 39.9 dB against 40.4 dB for two runs of the same mode, equal means.
 
+## The raygen's own shadow rays inline (8 Dec)
+
+RTXPT traces every visibility ray as a ray query, wherever it is cast. Here the raygen still traced its own: the light
+samples of haze (every path segment when WeatherMap3D publishes `weather_haze_medium`), water and simulated gas
+in-scattering, the transparent pass's light cache and light leaving subsurface scattering (`RT_LIGHTS_TRACE_SHADOWS_ONLY`).
+A traced ray from the raygen spills its large live state around the call. Now (setting
+`rendering/pathtracing/raygen_inline_shadows`, restart, on, with `inline_shadow_rays`) the raygen includes the hit
+helpers and material evaluation and uses the same inline loop and callables; the hit built-ins the helpers name are
+stubbed, since the loop passes its candidate's own. Bench `--haze`. Lavapipe casters `--custom --haze`, raygen inline
+on vs off: 60.1 dB, 0 px over 30, equal means; GPU time 2470 -> 2344 ms there (CPU device, indicative only).
+
 ## Next steps (not built)
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with

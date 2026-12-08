@@ -3435,6 +3435,9 @@
 		<member name="rendering/pathtracing/precompile/recorded_variants" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracing pipeline variants a project traces (its sample count, bounces, denoiser and the material features in use) are recorded in the shader cache, and on the next launch on the same device path tracing is set up on the first rendered frame and those variants are built in the background, as Unreal's bundled PSO cache does. The first traced frame then finds its pipeline built instead of being drawn raster while it compiles. Needs [member rendering/pathtracing/async_shader_compilation]. While they build, [method RenderingServer.get_rendering_not_ready_reasons] reports [constant RenderingServer.RENDERING_NOT_READY_PIPELINE_PRECOMPILE].
 		</member>
+		<member name="rendering/pathtracing/raygen_inline_shadows" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/inline_shadow_rays] is on, the shadow rays the path tracer casts outside surface shading (light scattered in haze, water and simulated gas, the transparent pass's light cache, light leaving subsurface scattering) are inline ray queries as well, decided exactly as the traced ones. The image is the same. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/scene_feature_elision" type="bool" setter="" getter="" default="true">
 			Compiles the path tracer's code for a [BaseMaterial3D] feature (snow, glaze, ground deform, mud, canopy and moving wetness, hair) out of its hit shaders while no material holds that feature. A branch no surface takes still reserves its registers on the GPU, so leaving it out lets more rays run at once. The image is the same: a frame never traces with a shader that leaves out a feature the scene uses, and while the matching shader builds the frame is traced with the full one when it is ready.
 		</member>
