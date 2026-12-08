@@ -24,6 +24,7 @@ extends Node3D
 #   --no-ground-bounce-lod   TerrainMaterial3D.bounce_lod off (docs/ideas/pt-bounce-cost.md A/B)
 #   --no-rc-before-material  rendering/pathtracing/radiance_cache_before_material off (docs/ideas/pt-bounce-cost.md A/B)
 #   --rc-every-bounce  rendering/pathtracing/radiance_cache_every_bounce on (docs/ideas/pt-bounce-cost.md, step 3)
+#   --rc-per-frame    rendering/pathtracing/radiance_cache_per_frame on: ORCA (docs/ideas/orca-radiance-cache.md)
 #   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
@@ -3904,6 +3905,8 @@ func _build_weather() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
 	if args.has("rc-every-bounce"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_every_bounce", true)
+	if args.has("rc-per-frame"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_per_frame", true)
 	if args.has("rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])

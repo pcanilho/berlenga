@@ -1,0 +1,2 @@
+### Added
+- Path tracing: rendering/pathtracing/radiance_cache_per_frame (off by default) rebuilds the radiance cache every frame instead of keeping history (ORCA): one pixel in sixteen traces full paths and fills a hash map of voxels at six sizes keyed by position and the incoming direction, and the other pixels' first bounce after a diffuse scatter reads it and ends there, so light and moving objects are right in the frame they change.
