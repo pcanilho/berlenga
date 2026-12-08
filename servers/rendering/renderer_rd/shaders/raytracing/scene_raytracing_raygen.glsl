@@ -1250,8 +1250,15 @@ void main() {
 	uint debug_tlayers = 0u; // VIS 23: primary-segment transparency hits
 #endif
 
-	if (first_run && rt_caustics_enabled()) {
+	// ORCA (rendering/pathtracing/radiance_cache_per_frame, raytracing_radiance_cache_inc.glsl): the frame is traced
+	// twice, the sparse pixels in the first pass and the others in the second; every pixel's caustic photon goes with
+	// the first, and each pass leaves the other's pixels alone.
+	const uint orca_phase = rt_orca_phase();
+	if (first_run && rt_caustics_enabled() && orca_phase != 2u) {
 		rt_caustics_photon(pixel, frame_index, inv_view[3].xyz, normalize(-inv_view[2].xyz));
+	}
+	if (orca_phase != 0u && rt_orca_is_sparse(pixel) != (orca_phase == 1u)) {
+		return;
 	}
 
 	// A camera under water (or in any medium): each pixel starts on the near plane, as raster clips
@@ -1346,6 +1353,7 @@ void main() {
 		vec3 rc_normal[RT_RC_MAX_RECORDS];
 		vec3 rc_radiance[RT_RC_MAX_RECORDS];
 		vec3 rc_throughput[RT_RC_MAX_RECORDS];
+		vec3 rc_dir0 = vec3(0.0); // ORCA keys the first record on the direction the ray reached it
 
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
@@ -1674,6 +1682,7 @@ void main() {
 				ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
 				if (rc_count < rc_records && ps.hit_t > 0.0) {
 					rc_pos[rc_count] = ray_origin + ray_dir * ps.hit_t;
+					rc_dir0 = rc_count == 0u ? ray_dir : rc_dir0;
 					rc_normal[rc_count] = ps.offset_normal;
 					rc_radiance[rc_count] = radiance_pre;
 					// The light it sent back reached the path through the medium, so it is read before that.
@@ -1915,7 +1924,11 @@ void main() {
 				vec3 t = rc_throughput[i];
 				vec3 past = ps.radiance - rc_radiance[i];
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
-				rt_rc_write(rc_pos[i], rc_normal[i], l, rc_rng);
+				if (orca_phase == 1u) {
+					rt_orca_insert(rc_pos[i], rc_dir0, l, rc_rng);
+				} else {
+					rt_rc_write(rc_pos[i], rc_normal[i], l, rc_rng);
+				}
 			}
 		}
 

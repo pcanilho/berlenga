@@ -1636,9 +1636,8 @@ bool rt_rc_training_ends(uint p_flags) {
 	return b > rt_rc_train_depth(RT_LAUNCH_ID.xy) || b >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES;
 }
 
-bool rt_rc_end_before_material(HitData h) {
-	uint flags = payload.packed_bounces_flags;
-	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || !rt_rc_enabled()) {
+bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
+	if (!rt_rc_enabled()) {
 		return false;
 	}
 	uint bounces = get_total_bounces(flags);
@@ -1655,6 +1654,36 @@ bool rt_rc_end_before_material(HitData h) {
 	bool trains = rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) && !(every && rt_rc_training_ends(flags));
 	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || trains ||
 			get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) < 0.5) {
+		return false;
+	}
+	return true;
+}
+
+// ORCA (rendering/pathtracing/radiance_cache_per_frame): in the reconstruction pass, the first bounce hit after a
+// diffuse-lobe scatter reads this frame's cache (rt_orca_lookup(), keyed on the ray's direction and dithered over
+// the cell) and ends there; a miss, or a path off a glossy lobe, traces on in full.
+bool rt_orca_end_before_material(HitData h, uint p_flags) {
+	if (rt_orca_phase() != 2u || get_total_bounces(p_flags) != 1u || !rt_ray_is_diffuse(p_flags) || (RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u ||
+			rt_caustics_covers(h.hit_pos)) {
+		return false;
+	}
+	uvec2 px = RT_LAUNCH_ID.xy;
+	uint seed = rt_rc_hash(px.x * 0x9e3779b9u ^ rt_rc_hash(px.y ^ (rt_rc_frame() * 0x85ebca6bu)));
+	vec3 dither = vec3(float(seed & 1023u), float((seed >> 10u) & 1023u), float((seed >> 20u) & 1023u)) / 1024.0 - 0.5;
+	rt_rc_pre = rt_orca_lookup(h.hit_pos, gl_WorldRayDirectionEXT, dither);
+	return rt_rc_pre.w > 0.0;
+}
+
+bool rt_rc_end_before_material(HitData h) {
+	uint flags = payload.packed_bounces_flags;
+	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags)) {
+		return false;
+	}
+	if (rt_orca_phase() != 0u) {
+		if (!rt_orca_end_before_material(h, flags)) {
+			return false;
+		}
+	} else if (!rt_rc_end_before_material_lookup(h, flags)) {
 		return false;
 	}
 	// The payload's light alone changes (path_pack() would re-encode every field); the path ends.
@@ -1816,6 +1845,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		bool rc_eligible = (rc_every ? total_bounces >= 1u : total_bounces == 1u) && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
 		bool rc_training_ends = rc_training && rc_every && rt_rc_training_ends(ps.packed_bounces_flags);
+		// ORCA's sparse pass: the first bounce's rough surface puts the light its path brings back into this frame's
+		// cache (raygen, rt_orca_insert()). Surfaces too shiny for a direction bin are left out, so a lookup there
+		// falls to a coarser cell or misses and traces in full.
+		rc_training = rc_training || (rt_orca_phase() == 1u && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS &&
+												(RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u);
 		// A surface too shiny to cache keeps its cell from being read before the material for a while
 		// (rt_rc_end_before_material(), which looked the cell up). Only a cell that has an entry can be marked: a shiny
 		// surface in a cell no path has made yet goes unmarked until its first shiny hit after the entry exists, but

@@ -3942,6 +3942,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_per_frame", false);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).

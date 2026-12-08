@@ -17,6 +17,9 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// its kernel launches in samples): each run adds its share to the running mean in the output image.
 	uint sample_begin;
 	uint sample_end;
+	// ORCA per-frame radiance cache (rendering/pathtracing/radiance_cache_per_frame): 0 off, 1 the sparse pass (one
+	// pixel per 4x4 tile traces full paths and fills the cache), 2 the reconstruction pass (the other pixels read it).
+	uint orca_phase;
 }
 rt_launch_band;
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))

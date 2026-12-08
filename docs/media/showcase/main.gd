@@ -12,6 +12,7 @@ extends Node3D
 #   surface glow off as <out>_raster_noglow.png, before the path tracer starts) --taa (raster with TAA)
 # --time-glow (raster, with a gas shot such as smokelamp: after --frames, alternates the gas's surface glow off and on
 #   in blocks of 60 frames for 8 blocks and prints the GPU frame time of each state, then quits)
+# --light-recolor=N (every light turns blue at frame N, 1 = from the start: a cache's lag shows as the old colour lingering)
 var shot := "lights"
 var spp := 16
 var out := "out.png"
@@ -29,6 +30,7 @@ var pair := false
 var capturing := false
 var gas: Node = null # the shot's PhysXFlow3D, for --pair's glow-off frame
 var time_glow := false
+var light_recolor := 0
 var n := 0
 var env := Environment.new()
 
@@ -53,6 +55,7 @@ func _ready() -> void:
 		elif a.begins_with("--gloss="): gloss = float(a.substr(8))
 		elif a == "--pair": pair = true
 		elif a == "--time-glow": time_glow = true
+		elif a.begins_with("--light-recolor="): light_recolor = int(a.substr(16))
 		elif a == "--taa": get_viewport().use_taa = true
 		elif a.begins_with("--set="):
 			var kv := a.substr(6).split(":")
@@ -1110,6 +1113,9 @@ func _process(_d: float) -> void:
 	if capturing:
 		return
 	n += 1
+	if light_recolor > 0 and n == light_recolor:
+		for l in find_children("*", "Light3D", true, false):
+			(l as Light3D).light_color = Color(0.3, 0.5, 1.0)
 	if freeze > 0 and n == frames - freeze:
 		Engine.time_scale = 0.0
 		if pair:
