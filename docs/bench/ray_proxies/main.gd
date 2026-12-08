@@ -15,6 +15,8 @@
 #   --instance-proxy  with --mm: no per-mesh proxies; each MultiMesh gets one red box round all its copies as a separate
 #                   instance (RenderingServer.instance_set_ray_proxy_instance, --proxy-size its size), as a grass tile
 #                   takes a sward shell (docs/ideas/grass-ray-standin.md)
+#   --shared-proxy  with --instance-proxy: one box round every MultiMesh, the proxy of all of them (meadow layers
+#                   sharing one shell)
 #   --bounces=N     path tracing bounces (default 2); 0 leaves camera and shadow rays only
 #   --bushes=N      N x N bushes (default 6), --cards=N leaf cards a bush (default 600)
 #   --frames=N      frames before the still (default 200); the last half are timed
@@ -129,6 +131,8 @@ func _ready() -> void:
 	for z in n:
 		for x in n:
 			transforms.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3((x - (n - 1) * 0.5) * 2.6, 0, -z * 2.6)))
+	var shared_targets: Array[MultiMeshInstance3D] = []
+	var shared_aabb := AABB()
 	if _args.has("mm"):
 		# One MultiMesh per bush mesh.
 		for k in meshes.size():
@@ -146,6 +150,10 @@ func _ready() -> void:
 			mmi.multimesh = mm
 			add_child(mmi)
 			if _args.has("instance-proxy"):
+				if _args.has("shared-proxy"):
+					shared_targets.append(mmi)
+					shared_aabb = mm.get_aabb() if shared_targets.size() == 1 else shared_aabb.merge(mm.get_aabb())
+					continue
 				var aabb := mm.get_aabb()
 				var box := BoxMesh.new()
 				box.size = aabb.size
@@ -157,6 +165,18 @@ func _ready() -> void:
 				shell.position = aabb.get_center()
 				add_child(shell)
 				RenderingServer.instance_set_ray_proxy_instance(mmi.get_instance(), shell.get_instance(), float(_arg("proxy-size", "0")))
+		if not shared_targets.is_empty():
+			var box := BoxMesh.new()
+			box.size = shared_aabb.size
+			var red := StandardMaterial3D.new()
+			red.albedo_color = Color(1, 0, 0)
+			box.material = red
+			var shell := MeshInstance3D.new()
+			shell.mesh = box
+			shell.position = shared_aabb.get_center()
+			add_child(shell)
+			for target in shared_targets:
+				RenderingServer.instance_set_ray_proxy_instance(target.get_instance(), shell.get_instance(), float(_arg("proxy-size", "0")))
 	else:
 		for i in transforms.size():
 			var mi := MeshInstance3D.new()

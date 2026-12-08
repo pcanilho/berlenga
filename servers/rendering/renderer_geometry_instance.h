@@ -33,6 +33,7 @@
 #include "core/math/color.h"
 #include "core/math/rect2.h"
 #include "core/math/transform_3d.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/templates/safe_refcount.h"
 #include "servers/rendering/storage/utilities.h"
@@ -84,10 +85,11 @@ public:
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
 	virtual void set_rt_streaming_cell(int32_t p_cell) {}
 	virtual void set_rt_prewarm(bool p_prewarm) {}
-	// RenderingServer.instance_set_ray_proxy_instance: p_other is the proxy instance (on the target) or the target
-	// (on the proxy, p_is_proxy), null to unlink. Set on both sides by RendererSceneCull, which clears them before either
-	// geometry instance is freed.
-	virtual void set_rt_ray_proxy_link(RenderGeometryInstance *p_other, float p_size, bool p_is_proxy) {}
+	// RenderingServer.instance_set_ray_proxy_instance, kept by RendererSceneCull on both sides and cleared before either
+	// geometry instance is freed. On a target: its proxy instance (null to unlink) and the stand-in size. On a proxy:
+	// every target it stands in for (empty to unlink).
+	virtual void set_rt_ray_proxy_link(RenderGeometryInstance *p_proxy, float p_size) {}
+	virtual void set_rt_ray_proxy_targets(const LocalVector<RenderGeometryInstance *> &p_targets) {}
 };
 
 // Base implementation of RenderGeometryInstance shared by internal renderers.
@@ -118,11 +120,11 @@ public:
 	RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO; // AUTO follows the shader's rt_blas render mode.
 	int32_t rt_streaming_cell = -1; // RenderingServer.instance_set_streaming_cell: its own partitioned TLAS partition.
 	bool rt_prewarm = false; // RenderingServer.instance_set_rt_prewarm: build its BLASes while it is still hidden.
-	// RenderingServer.instance_set_ray_proxy_instance: the linked instance (the proxy on a target, the target on a
-	// proxy), its stand-in size, and which side this is. The proxy band is decided on the target's bounds for both.
+	// RenderingServer.instance_set_ray_proxy_instance: on a target its proxy instance and stand-in size; on a proxy the
+	// targets it stands in for. A target's band is decided on its own bounds; a proxy's is the highest of its targets'.
 	RenderGeometryInstanceBase *rt_proxy_link = nullptr;
 	float rt_proxy_link_size = 0.0f;
-	bool rt_proxy_link_is_proxy = false;
+	LocalVector<RenderGeometryInstanceBase *> rt_proxy_targets;
 
 	bool fade_near = false;
 	float fade_near_begin = 0;
@@ -183,7 +185,8 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) override;
 	virtual void set_rt_streaming_cell(int32_t p_cell) override;
 	virtual void set_rt_prewarm(bool p_prewarm) override;
-	virtual void set_rt_ray_proxy_link(RenderGeometryInstance *p_other, float p_size, bool p_is_proxy) override;
+	virtual void set_rt_ray_proxy_link(RenderGeometryInstance *p_proxy, float p_size) override;
+	virtual void set_rt_ray_proxy_targets(const LocalVector<RenderGeometryInstance *> &p_targets) override;
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) override;
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) override;
 
