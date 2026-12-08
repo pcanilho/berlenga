@@ -233,3 +233,13 @@ What the newest sources do about non-cacheable casters:
   merging are byte-identical; shadow draw calls 57.9 -> 45.3 a frame (-22%). Render passes per light 4 -> 1.
 - Next: the multi-view MultiMesh cull jobs (one job, several cascades, records tagged per view), then the meadow
   on the 4090.
+- Multi-view MultiMesh jobs (on the plants' cull layout, PR 441): a culled MultiMesh in several cascades of a
+  merged pass is one cull job whose JobViews are the cascades (one a MultiMesh is not in rejects every record), one
+  indirect draw per LOD band for all of them; each record's cascade is read from CullListViews. Each view keeps the
+  bands its own job would have (JobView pads clamp the band), so LODs are unchanged. Cluster draws are skipped for
+  such jobs (their lists interleave views). A/B env BERLENGA_SHADOW_VIEW_JOBS=0.
+- Grass bench (meadow, cached, 150 frames, lavapipe): jobs on and off are byte-identical to each other; against
+  separate passes about 70-230 pixels of 518,400 differ by at most 16/255, worst 256 px tile 66 dB (gate 45), and
+  two runs of separate passes are byte-identical, so it is not run-to-run noise. Thin blades' edges land on
+  samples a hair differently once each cascade's projection is mapped into its rectangle of the region (the same
+  to_rect the cached pages use); a large-mesh scene (shadow_cache bench) shows no such pixel.
