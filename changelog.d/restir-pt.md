@@ -16,6 +16,7 @@
 - Indirect light reuse's passes run in a pipeline variant of their own, so the trace's shader carries none of their code (#439).
 
 ### Fixed
+- Indirect light reuse no longer lets reused light through translucent or backlit surfaces (foliage turned white with Ray Reconstruction), and drops last frame's samples whose point moved away (#439).
 - Indirect light reuse leaves out reused light that is not finite instead of adding it to the frame (#439).
 - The Enhanced duplication cap counts copies of a sample by its identity, as the paper does, instead of counting every
   sample of one point light as a copy (#439).

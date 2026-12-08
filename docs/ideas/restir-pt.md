@@ -683,6 +683,28 @@ partner, the partner's sample here; the pair pass evaluates both already, inside
 the transmittance) saved about 10 of 55-60 ms. Keeping those targets from the pair pass would need about 48 B more a
 pixel (float RGB and a luminance per table) for a 15-20% cut of that pass; left for the 4090 per-pass numbers.
 
+## Reconnections through translucent leaves (8 Dec)
+
+The 4090 meadow stills with reuse on under RR (8 Dec, on_050/on_033) showed near leaves and the far grass saturated
+white where reuse off was dark. Cloud repro: the showcase canopy with its leaves given a ShaderMaterial with a
+vertex() function and BACKLIGHT (as the meadow's wind-shader foliage): floor mean 98 with reuse on against 59 off and
+61 for a 128 spp reference. No history: 60. History capped at 2 frames: 71. Without vertex() or without BACKLIGHT: 61.
+Leaves still or swaying: the same.
+
+Cause: the reuse traced its reconnection visibility with the light shadow ray, which lets light through translucent
+and backlit surfaces (coloured shadows; such materials run the any-hit shader). For a reconnection x1 -> x2 a leaf on
+the segment means a different path, which the trace already follows through the leaf's transmission, so the light
+behind the leaf was counted twice, and temporal reuse kept such samples for up to 20 frames. Fix: a reconnection to a
+surface or the sky passes only when the segment is clear (a light's sample keeps the coloured shadow, as the trace's
+own light sample does). Canopy repro 60 against reference 61, swaying or still; night 28.16 dB, canopy 25.55 (25.57
+before), metal room unchanged.
+
+Also for moving geometry: last frame's reservoir is shifted only if its point x2 still lies on a surface (a short ray
+across x2 must meet one), since a point left in the air by a leaf that moved would pass the visibility ray. ReSTIR
+BDPT (Hedstrom et al., TOG 2025, section 2.4) moves the reconnection vertex with its geometry instead; Kajiya
+(Embark) re-traces its reservoirs' rays every third frame and lowers M where the radiance changed. Moving x2 with its
+instance is the better fix for history under motion and is not built yet.
+
 ## Hybrid shift and the every-bounce radiance cache
 
 With the radiance cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce, on by default on main) the

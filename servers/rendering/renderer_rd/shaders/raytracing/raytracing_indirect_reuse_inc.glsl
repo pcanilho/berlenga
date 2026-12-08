@@ -1054,6 +1054,9 @@ bool rt_ir_fresh_add_hybrid(inout IRFresh f, vec3 x0, vec3 x1, vec3 p_dir1, vec3
 #define RT_IR_NOWHERE ivec2(-1)
 bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_dir, out float r_dist); // raygen
 
+// Set by the temporal pass while it shifts last frame's reservoir (rt_ir_target_seen()).
+bool rt_ir_probe_x2 = false;
+
 // The target of r at the surface (x, n, ng) times whether that surface sees r's point (its luminance;
 // r_vis the transmittance). Traces only when the target is positive.
 // A hybrid sample is shifted by replaying it from p_at's camera hit (rt_ir_shift_hybrid()); r_vis is then the shifted
@@ -1097,6 +1100,25 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 	vec3 o = offset_ray_origin(x, p_s.Ng, p_eye_dist);
 	float reach = r.dist > 0.0 ? max(r_dist * 0.999 - 0.01, 0.001) : 10000.0;
 	r_vis = lights_trace_shadow_ray(o, r_dir, reach, RT_BOUNCE_MASK, rng);
+	// A reconnection is the straight segment x1 -> x2 (or to the sky): anything on it makes it another path, which the
+	// trace follows through that surface's own BSDF (a translucent leaf's transmission). A shadow ray lets light
+	// through translucent and backlit surfaces (coloured shadows, right for a light's sample), which here would count
+	// the light behind a leaf twice: once through the leaf's transmission when a path hits it, once here (8 Dec:
+	// wind-shader foliage with backlight, +60% on the floor under it). Only a clear segment passes.
+	r_vis = vec3(min(r_vis.r, min(r_vis.g, r_vis.b)) >= 0.999 ? 1.0 : 0.0);
+	if (rt_ir_probe_x2 && r.dist > 0.0 && max(r_vis.r, max(r_vis.g, r_vis.b)) > 0.0) {
+		// Last frame's sample: its point x2 must still lie on a surface. The visibility ray stops short of x2, so a
+		// point left in the air by moving geometry (a leaf in the wind) would pass and keep lighting this surface for
+		// frames, while the surface now also lights it from where it is (the scene seen twice: brighter, 8 Dec). A
+		// short ray across x2 must meet something; otherwise the shift fails (the path does not exist this frame).
+		// ReSTIR BDPT (Hedstrom et al. 2025, section 2.4) moves the reconnection vertex with its geometry instead,
+		// and Kajiya re-traces its reservoirs' rays and checks they hit about the same point.
+		float e = 0.003 + 0.0005 * r_dist;
+		vec3 probe = lights_trace_shadow_ray(o + r_dir * (r_dist - e), r_dir, 2.0 * e, RT_BOUNCE_MASK, rng);
+		if (!(min(probe.r, min(probe.g, probe.b)) < 1.0)) {
+			r_vis = vec3(0.0);
+		}
+	}
 	r_rgb = trgb * r_vis;
 	return t * luminance(r_vis);
 }
@@ -1429,7 +1451,9 @@ void rt_ir_temporal_pass() {
 	bool shortcut = rt_ir_temporal_visibility_shortcut() && has_prev && !fallback && !dual && !prev.hybrid && !fresh.hybrid;
 	vis_here[1] = prev.dist < 0.0 ? prev.L : vec3(1.0);
 	vis_there[1] = fresh.dist < 0.0 ? fresh.L : vec3(1.0);
+	rt_ir_probe_x2 = true;
 	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, shortcut, !fallback, vis_here, vis_there, rng, vis, shade) : fresh;
+	rt_ir_probe_x2 = false;
 	// Carries last frame's smoothed stagnancy to the spatial pass (-1: none, start from this frame's).
 	t.stagnancy = has_prev ? prev.stagnancy : -1.0;
 	rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, t);
