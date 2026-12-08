@@ -1033,6 +1033,7 @@ public:
 	FUNC2(instance_geometry_set_rt_blas_update, RID, RSE::RTBlasUpdate)
 	FUNC2(instance_set_streaming_cell, RID, int)
 	FUNC2(instance_set_rt_prewarm, RID, bool)
+	FUNC3(instance_set_ray_proxy_instance, RID, RID, float)
 	FUNC2(instance_geometry_set_material_override, RID, RID)
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
 

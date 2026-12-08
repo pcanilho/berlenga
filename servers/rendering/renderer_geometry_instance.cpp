@@ -115,6 +115,13 @@ void RenderGeometryInstanceBase::set_rt_streaming_cell(int32_t p_cell) {
 	}
 }
 
+void RenderGeometryInstanceBase::set_rt_ray_proxy_link(RenderGeometryInstance *p_other, float p_size, bool p_is_proxy) {
+	rt_proxy_link = static_cast<RenderGeometryInstanceBase *>(p_other);
+	rt_proxy_link_size = p_other ? MAX(p_size, 0.0f) : 0.0f;
+	rt_proxy_link_is_proxy = p_other && p_is_proxy;
+	_mark_dirty();
+}
+
 void RenderGeometryInstanceBase::set_rt_prewarm(bool p_prewarm) {
 	rt_prewarm = p_prewarm;
 }
