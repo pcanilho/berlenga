@@ -173,3 +173,13 @@ was removed with the graph. It comes back only if the CPU profile after step 1 s
 2. Async compute queue with AS builds as first user: build, cloud identity (lavapipe has one queue, so the semaphores
    and split submissions run but do not overlap), Nsight on the PC.
 3. Render-target memory measurement, then aliasing or pooling.
+
+## Memory report (RD_MEMORY_REPORT)
+
+`RD_MEMORY_REPORT=N` logs every N frames the textures and buffers that hold video memory, largest first, with their
+debug names, and splits textures into per-viewport render buffers (the only candidates for transient aliasing) and
+everything else. Cloud reading, rt_memory path traced at 1920x1080, no upscaler: render buffers 71 MB in 6 textures
+(color, depth, velocity, the path tracer's accumulation, depth and medium targets). Most of them carry history from
+frame to frame (TAA/DLSS inputs, accumulation), so they cannot share memory with anything; the transient share is a
+few MB. Aliasing is therefore held until the same report from the bamboo scene on the 4090 shows a large transient
+set. The bigger memory lever is acceleration structure memory (dynamic BLAS compaction, Indiana Jones 2025).
