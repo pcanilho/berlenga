@@ -1303,6 +1303,15 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.hair) {
 		flags |= RT_FLAG_SCENE_NO_HAIR;
 	}
+	// The inline shadow ray falls back to the pipeline only for procedural primitives and swept spheres (and for custom
+	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
+	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
+	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
+	const bool inline_shadows = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays") || GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows");
+	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
+			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
+		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
+	}
 	return flags;
 }
 
