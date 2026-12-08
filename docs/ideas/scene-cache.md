@@ -132,3 +132,13 @@ build changes the path tracer's shaders. The next PC launch prints the `GRASS_T`
 - Shipping: a game could carry the cache of its scenes (Unreal's DDC pak, PCG's pre-serialised output), so even a
   player's first launch loads. That is a choice about download size: a decision card when we get there.
 - Acceleration structure serialisation only if static BLAS builds show up in the timeline.
+
+## PC result (8 Dec, build b61e6419, 2560x1440 raster bamboo shot)
+
+First launch on the build 25.7 s to `ready_done` (46 s wall), second 12.5 s (25 s wall), third 12.2 s; every plant
+piece loaded on the warm launches, and the cloud noise already loaded on the first one (a piece kept across a rebuild).
+The species hash matches cold and warm (`48 meshes 2ac165af47157bef2ab9840048b87de4`). The frames are not comparable
+across launches: two warm launches (same data, same speed) differ in about 1 M pixels too (falling leaves, cloud and
+mist placement), so the bench's frame is not launch-repeatable with or without the cache (wall-clock budgeted bakes,
+for example `weather_ground_mist.cpp`). Next lever on the PC: the Vulkan pipeline cache passed its 1 GB
+`max_size_mb` and stopped saving, so each launch recompiles what did not fit (precompile thread).
