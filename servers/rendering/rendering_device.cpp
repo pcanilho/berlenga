@@ -8425,7 +8425,14 @@ void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker,
 }
 
 void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker) {
+	const bool on_render_thread = Thread::get_caller_id() == render_thread_id;
+	if (on_render_thread) {
+		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
+	}
 	driver->fence_wait(p_transfer_worker->command_fence);
+	if (on_render_thread) {
+		stall_gpu_wait_since_usec.set(0);
+	}
 	driver->command_pool_reset(p_transfer_worker->command_pool);
 	p_transfer_worker->staging_buffer_size_in_use = 0;
 	p_transfer_worker->submitted = false;
@@ -9085,6 +9092,9 @@ void RenderingDevice::_draw_command_begin_label(String p_label_name, const Color
 
 void RenderingDevice::draw_command_begin_label(const Span<char> p_label_name, const Color &p_color) {
 	ERR_RENDER_THREAD_GUARD();
+	if (stall_thread_started) {
+		_stall_note_label(String::utf8(p_label_name.ptr(), p_label_name.size()));
+	}
 
 	if (!context->is_debug_utils_enabled()) {
 		if (Engine::get_singleton() && Engine::get_singleton()->is_gpu_markers_enabled()) {
@@ -9172,6 +9182,12 @@ RenderingDevice::DriverWorkarounds RenderingDevice::get_driver_workarounds() con
 
 void RenderingDevice::swap_buffers(bool p_present) {
 	ERR_RENDER_THREAD_GUARD();
+
+	stall_frames.increment();
+	if (!stall_thread_started && is_main_instance) {
+		stall_thread_started = true;
+		stall_thread.start(&RenderingDevice::_stall_reporter_thread, this);
+	}
 
 	if (memory_report_interval > 0 && is_main_instance && frames_drawn > 0 && frames_drawn % memory_report_interval == 0) {
 		_log_memory_report();
@@ -9774,7 +9790,9 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 
 	if (frames[p_frame].fence_signaled) {
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
+		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
 		driver->fence_wait(frames[p_frame].fence);
+		stall_gpu_wait_since_usec.set(0);
 		frames[p_frame].fence_signaled = false;
 
 		// Flush any pending requests for asynchronous buffer downloads.
@@ -10476,8 +10494,55 @@ void RenderingDevice::_accumulate_pipeline_statistics() {
 	pipeline_statistics_print_usec = now;
 }
 
+void RenderingDevice::_stall_note_label(const String &p_label) {
+	MutexLock lock(stall_label_mutex);
+	stall_last_label = p_label;
+}
+
+void RenderingDevice::_stall_reporter_thread(void *p_self) {
+	RenderingDevice *self = static_cast<RenderingDevice *>(p_self);
+	const String env = OS::get_singleton()->get_environment("BERLENGA_STALL_REPORT_S");
+	// Off by default in the editor, which draws only when something changes.
+	const uint64_t report_s = env.is_empty() ? (Engine::get_singleton()->is_editor_hint() ? 0u : 20u) : uint64_t(MAX(env.to_int(), (int64_t)0));
+	if (report_s == 0) {
+		return;
+	}
+	uint64_t last_frames = self->stall_frames.get();
+	uint64_t last_change_usec = OS::get_singleton()->get_ticks_usec();
+	uint64_t next_report_s = report_s;
+	while (!self->stall_thread_exit.is_set()) {
+		OS::get_singleton()->delay_usec(250000);
+		const uint64_t frames_now = self->stall_frames.get();
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (frames_now != last_frames || OS::get_singleton()->is_in_low_processor_usage_mode()) {
+			last_frames = frames_now;
+			last_change_usec = now;
+			next_report_s = report_s;
+			continue;
+		}
+		const uint64_t stalled_s = (now - last_change_usec) / 1000000u;
+		if (stalled_s < next_report_s) {
+			continue;
+		}
+		next_report_s = stalled_s + 60u;
+		String label;
+		{
+			MutexLock lock(self->stall_label_mutex);
+			label = self->stall_last_label;
+		}
+		const uint64_t wait_since = self->stall_gpu_wait_since_usec.get();
+		const String where = wait_since != 0
+				? vformat("waiting on the GPU for %d s (see the GPU wait lines)", (now - wait_since) / 1000000u)
+				: String("not waiting on the GPU: a CPU-side stall (a lock, a loop, or work done on the render thread)");
+		_err_print_error_asap(vformat("Frame stall: no frame drawn for %d s (frames drawn %d). The render thread is %s. Last pass recorded: \"%s\".", stalled_s, frames_now, where, label), ERR_HANDLER_WARNING);
+	}
+}
+
 void RenderingDevice::capture_timestamp(const String &p_name) {
 	ERR_RENDER_THREAD_GUARD();
+	if (stall_thread_started) {
+		_stall_note_label(p_name);
+	}
 
 	ERR_FAIL_COND_MSG(draw_list.active && draw_list.state.draw_count > 0, "Capturing timestamps during draw list creation is not allowed. Offending timestamp was: " + p_name);
 	ERR_FAIL_COND_MSG(compute_list.active && compute_list.state.dispatch_count > 0, "Capturing timestamps during compute list creation is not allowed. Offending timestamp was: " + p_name);
@@ -10651,6 +10716,12 @@ uint64_t RenderingDevice::limit_get(Limit p_limit) const {
 
 void RenderingDevice::finalize() {
 	ERR_RENDER_THREAD_GUARD();
+
+	if (stall_thread_started) {
+		stall_thread_exit.set();
+		stall_thread.wait_to_finish();
+		stall_thread_started = false;
+	}
 
 	if (!frames.is_empty()) {
 		// Wait for all frames to have finished rendering.

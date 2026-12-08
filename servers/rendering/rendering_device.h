@@ -90,6 +90,19 @@ private:
 	bool local_device_processing = false;
 	bool is_main_instance = false;
 
+	// Stall reporter (main instance): a thread that, when no frame has been drawn for BERLENGA_STALL_REPORT_S seconds
+	// (default 20, 0 off), says whether the render thread is waiting on the GPU or stuck on the CPU, and the last pass
+	// it recorded. A GPU queue waiting on a signal that never comes, or a CPU-side stall, is otherwise silent.
+	SafeNumeric<uint64_t> stall_frames;
+	SafeNumeric<uint64_t> stall_gpu_wait_since_usec;
+	Mutex stall_label_mutex;
+	String stall_last_label;
+	Thread stall_thread;
+	SafeFlag stall_thread_exit;
+	bool stall_thread_started = false;
+	static void _stall_reporter_thread(void *p_self);
+	void _stall_note_label(const String &p_label);
+
 protected:
 	static void _bind_methods();
 

@@ -3385,7 +3385,32 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
 	if (fence_status == VK_NOT_READY) {
-		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		// A queue that waits on a signal that never comes is not running work, so the system's watchdog (TDR) never
+		// resets the device and the wait would be silent forever. Past BERLENGA_GPU_WAIT_REPORT_S seconds (default 10,
+		// 0 waits without reports) the wait says so, with the GPU's breadcrumbs, then once a minute; it keeps waiting.
+		static const uint64_t report_s = []() {
+			const String v = OS::get_singleton()->get_environment("BERLENGA_GPU_WAIT_REPORT_S");
+			return v.is_empty() ? uint64_t(10) : uint64_t(MAX(v.to_int(), (int64_t)0));
+		}();
+		VkResult err = VK_TIMEOUT;
+		if (report_s == 0) {
+			err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		} else {
+			const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+			uint64_t next_report_s = report_s;
+			while (true) {
+				err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, 1000000000ull);
+				if (err != VK_TIMEOUT) {
+					break;
+				}
+				const uint64_t waited_s = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000u;
+				if (waited_s >= next_report_s) {
+					_err_print_error_asap(vformat("GPU wait: the GPU has not finished a submission after %d s, and the device was not lost (a queue waiting on a signal that never comes, or work the system does not reset). Still waiting.", waited_s));
+					_print_breadcrumbs();
+					next_report_s = waited_s + 60u;
+				}
+			}
+		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
 	}
 
@@ -8341,7 +8366,17 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 }
 
 void RenderingDeviceDriverVulkan::print_lost_device_info() {
+	_print_breadcrumbs();
+	on_device_lost();
+}
+
+// The GPU's progress as its breadcrumbs show it: after a device loss, and while a wait for the GPU outlasts
+// BERLENGA_GPU_WAIT_REPORT_S (fence_wait), when the device is still alive and the GPU may still be writing them.
+void RenderingDeviceDriverVulkan::_print_breadcrumbs() {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	if (breadcrumb_buffer == BufferID()) {
+		return;
+	}
 	{
 		String error_msg = "Printing last known breadcrumbs in reverse order (last executed first).";
 		if (!Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
@@ -8462,7 +8497,6 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 		_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "Couldn't map breadcrumb buffer. VkResult = " + itos(map_result));
 	}
 #endif
-	on_device_lost();
 }
 
 inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
