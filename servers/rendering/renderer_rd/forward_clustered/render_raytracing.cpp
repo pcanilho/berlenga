@@ -8046,6 +8046,19 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 				masks.opaque &= uint8_t(~masks.shadow);
 				masks.shadow = 0;
 			}
+			// Linked instances (instance_set_ray_proxy_instance) are a volume standing in for other geometry, such as a
+			// grass shell over its blades, not the instance's own surfaces: bounce rays that start inside it would leave
+			// through its top or meet its sunlit sides where the real interior is shaded. So below the full camera band
+			// the proxy instance stays off the bounce lane and its targets keep their exact surfaces on it; the shadow
+			// band is unchanged.
+			if (level != RenderRaytracing::RT_PROXY_BAND_ALL) {
+				if (!p_inst.rt_proxy_targets.is_empty()) {
+					masks.proxy &= uint8_t(~RT_PROXY_BIT);
+				} else if (p_inst.rt_proxy_link != nullptr) {
+					masks.opaque |= masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+					masks.shadow |= masks.shadow != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+				}
+			}
 		} else {
 			masks.opaque |= masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
 			masks.shadow |= masks.shadow != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);

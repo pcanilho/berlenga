@@ -37,3 +37,15 @@ geometry under a pixel-error rule.
    falls by the far tiles' share.
 4. A/B on the grass bench and the bamboo shot. Judge it on crops vs raster at 45 dB, the capture reserve and trace time.
    No visual loss is the gate, as always.
+
+## Bounce lane for linked shells (8 Dec)
+
+The plants thread's lavapipe A/B (grass bench, 480x270, 2 spp, union shells over the layer tiles) found the shells on the
+diffuse-bounce lane brightened the near sward by 11-16%: bounce rays start on blades inside the shell volume and escape
+through its top, or meet sunlit shell tops and sides where the real sward interior is shaded. Plant proxies don't do
+this because their cards are the plant's own surfaces. So an instance-linked proxy (instance_set_ray_proxy_instance)
+leaves the bounce lane below the full camera band (RT_PROXY_BAND_ALL) and its targets keep their exact surfaces on it;
+the shadow band is unchanged. Their run with that rule: near sward equal to no shell (38.8 dB, row means equal), far
+sward within 3% at ray_proxy_camera_pixels 1, merged BLAS 1396 -> 1328 MB, pending surfaces 307 -> 0. Bench
+ray_proxies --mm --instance-proxy --shared-proxy --bounces=2: on vs off now within run-to-run noise (2691 vs 2601 px,
+same mean); before, 21079 px.
