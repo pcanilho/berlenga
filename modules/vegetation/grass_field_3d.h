@@ -446,10 +446,17 @@ private:
 	static constexpr int FLOOD_N = 64;
 	static constexpr float FLOOD_CELL = 6.0f;
 	bool flood_wash = true;
-	bool flood_any = false;
-	Vector2i flood_origin;
-	uint64_t flood_usec = 0;
-	Ref<ImageTexture> flood_texture;
+	bool flood_any = false; // This field's material shows a flood map.
+	// One flood map per viewport, shared by every grass field in it (they all build it round the same camera from the
+	// same water): FloodShared in grass_field_3d.cpp. A field shows the shared map's latest serial.
+	static constexpr int FLOOD_ROWS_PER_FRAME = 4; // rows a frame of a map in the making (the shown map stays until the new one is whole)
+	// The map again with the camera still: the high water moves with the tide and the sea state (minutes), so every
+	// 30 s (each cell may read the ground four times for the beach's slope).
+	static constexpr uint64_t FLOOD_REFRESH_USEC = 30000000;
+	ObjectID flood_viewport; // the shared map this field uses (its viewport), or null
+	uint64_t flood_serial = 0; // the shared map's serial this field's material shows (0: none yet)
+	void _flood_release();
+	static void _flood_finish(const LocalVector<Color> &p_cells, Ref<ImageTexture> &r_texture);
 	void _flood_step(const Vector3 &p_center, bool p_force);
 	Vector2i lodge_origin; // Cell of the grid's first corner.
 	bool lodge_placed = false;

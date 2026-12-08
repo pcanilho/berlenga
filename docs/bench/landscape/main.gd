@@ -11,7 +11,8 @@ extends Node3D
 #   --out=path.png    render a view (path traced unless --raster)
 #   --raster          raster only (TAA + SMAA; --aa=0 without)
 #   --shots=FILE      several shots of one built world in one launch: each line of FILE holds one shot's --cam, --look,
-#                     --time, --raster, --frames, --out... (SHOT_KEYS, see _load_shots); the world args stay on the command line
+#                     --time, --raster, --frames, --out, --set=<setting>:<value>... (SHOT_KEYS, see _load_shots); the
+#                     world args stay on the command line
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
@@ -19,10 +20,14 @@ extends Node3D
 #                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
 #                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
 #   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --no-ground-bounce-lod   TerrainMaterial3D.bounce_lod off (docs/ideas/pt-bounce-cost.md A/B)
+#   --no-rc-before-material  rendering/pathtracing/radiance_cache_before_material off (docs/ideas/pt-bounce-cost.md A/B)
+#   --rc-every-bounce  rendering/pathtracing/radiance_cache_every_bounce on (docs/ideas/pt-bounce-cost.md, step 3)
 #   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
-#                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
+#                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
+#                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg adds DLSS frame generation
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
@@ -3450,6 +3455,8 @@ func _build_ground() -> void:
 		# normals, grass tint, wetness and snow; the CC0 ground scans from the art repository when fetched.
 		var tm := TerrainMaterial3D.new()
 		terrain_mat = tm
+		if args.has("no-ground-bounce-lod"):
+			tm.bounce_lod = false
 		tm.use_generator(gen)
 		tm.detail_octaves = int(args.get("mdetail", "4"))
 		tm.rock_detail_enabled = args.get("rock-detail", "1") != "0"
@@ -3865,6 +3872,10 @@ func _build_weather() -> void:
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
 	if args.has("pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if args.has("no-rc-before-material"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
+	if args.has("rc-every-bounce"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_every_bounce", true)
 	if args.has("rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
@@ -11201,7 +11212,11 @@ func _rockfall_cam() -> void:
 # Each later shot moves the camera, re-sets the light and sky, waits for every stream round the new camera
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
-		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max"]
+		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set"]
+# --set=<setting>:<value> (repeatable) on a shot line: a project setting the renderer reads every frame, set for that
+# shot and put back after it (an A/B within one launch, as the grass bench's shots; restart settings need their own
+# launch). Each shot's log starts with "LANDSCAPE_SHOT i of N out=PATH" for tools/split_shot_log.py.
+var _shot_set_saved := {}
 # One-run features that do not repeat per shot: refused with --shots.
 const SHOT_CLASH := ["clip", "pt-pair", "water-ab", "hide-seq", "rockfall", "final-res", "view", "face-sun", "face-away"]
 
@@ -11228,6 +11243,15 @@ func _load_shots() -> bool:
 				push_error("--shots: %s line %d: '%s' is not an --argument" % [path, n, tok])
 				return false
 			var kv := tok.trim_prefix("--").split("=", true, 1)
+			if kv[0] == "set":
+				var sv := (kv[1] if kv.size() > 1 else "").split(":", true, 1)
+				if sv.size() != 2 or not ProjectSettings.has_setting(sv[0]):
+					push_error("--shots: %s line %d: '%s' needs --set=<existing setting>:<value>" % [path, n, tok])
+					return false
+				var sets: Array = shot.get("set", [])
+				sets.append(sv)
+				shot["set"] = sets
+				continue
 			if not SHOT_KEYS.has(kv[0]):
 				push_error("--shots: %s line %d: --%s shapes the world, not the shot; put it on the command line (one launch per world). Shot keys: %s" % [path, n, kv[0], ", ".join(SHOT_KEYS)])
 				return false
@@ -11243,7 +11267,20 @@ func _load_shots() -> bool:
 	_shot_base = args.duplicate()
 	args.merge(_shots[0], true)
 	_log("shots: %d from %s; shot 1: %s" % [_shots.size(), path, str(_shots[0])])
+	print("LANDSCAPE_SHOT 1 of %d out=%s" % [_shots.size(), args.get("out", "")])
+	_apply_shot_sets(_shots[0])
 	return true
+
+
+# The shot's --set settings over the launch's: the previous shot's put back first.
+func _apply_shot_sets(p_shot: Dictionary) -> void:
+	for k in _shot_set_saved:
+		ProjectSettings.set_setting(k, _shot_set_saved[k])
+	_shot_set_saved.clear()
+	for sv in p_shot.get("set", []):
+		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
+		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+		_log("shot setting %s = %s" % [sv[0], str(ProjectSettings.get_setting(sv[0]))])
 
 
 func _more_shots() -> void:
@@ -11251,7 +11288,9 @@ func _more_shots() -> void:
 		var t0 := Time.get_ticks_msec()
 		args = _shot_base.duplicate()
 		args.merge(_shots[si], true)
+		print("LANDSCAPE_SHOT %d of %d out=%s" % [si + 1, _shots.size(), args.get("out", "")])
 		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
+		_apply_shot_sets(_shots[si])
 		await _shot_setup()
 		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
 		await _shot_capture()
@@ -11383,12 +11422,29 @@ func _shot_capture() -> void:
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
 func _time_realtime() -> void:
 	var ms := PackedFloat64Array()
+	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
+	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
+	# GPU's own time. The rest of a frame is waiting (on the GPU, on present) or work these don't count.
+	var split := {"process": PackedFloat64Array(), "physics": PackedFloat64Array(), "render_cpu": PackedFloat64Array(), "setup_cpu": PackedFloat64Array(), "gpu": PackedFloat64Array()}
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
 		last = now
+		split["process"].append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
+		split["physics"].append(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
+		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
+		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
+		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+	var parts := PackedStringArray()
+	for k in split:
+		var v: PackedFloat64Array = split[k].duplicate()
+		v.sort()
+		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
+	_log("REALTIME_CPU " + " ".join(parts))
 	var sorted := ms.duplicate()
 	sorted.sort()
 	var mean := 0.0

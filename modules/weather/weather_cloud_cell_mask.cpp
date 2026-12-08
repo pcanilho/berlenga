@@ -73,6 +73,117 @@ void fragment() {
 }
 )";
 
+// The cell table (docs/ideas/clouds.md, "Sky cost: the cell table"): per cell of the same window, the draw wc_cells makes
+// for it, baked once a frame for the frame's evolve with the same functions (wc_cell_params, wc_cell_bump), so a sample
+// reads a cell's cloud in seven texel fetches instead of some twenty hashes, the cover noise at the cell's middle and,
+// with storms, its type and base. A cache of a procedural function's per-instance values, as a game's instance buffer
+// holds what its vertex shader would otherwise derive per vertex; the same cloud, to the table's half floats.
+static const char *CELL_TABLE_HEAD = R"(
+shader_type canvas_item;
+render_mode unshaded, blend_disabled;
+
+uniform vec2 ct_corner = vec2(0.0); // the window's corner on the cell lattice (cells)
+)";
+
+static const char *CELL_TABLE_BODY = R"(
+void fragment() {
+	vec2 px = floor(FRAGCOORD.xy);
+	int k = int(mod(px.x, 7.0));
+	int cx = int(ct_corner.x) + int(floor(px.x / 7.0));
+	int cz = int(ct_corner.y) + int(px.y);
+	vec4 a;
+	vec3 b;
+	vec2 l;
+	int sx;
+	int sz;
+	wc_cell_params(cx, cz, cloud_evolve, a, b, l, sx, sz);
+	vec2 cc = (vec2(float(cx), float(cz)) + 0.5) * cloud_cell_size + cloud_drift;
+	vec4 o = a;
+	if (k == 1) {
+		o = vec4(b, 0.0);
+	} else if (k == 2) {
+		o = vec4(l, wc_cover_type(cc).x, 0.0);
+	} else if (k == 3) {
+		o = vec4(cloud_storm_count > 0 || cloud_lake.x > 0.0 ? wc_type_at(cc, 0.0) : 0.0, cloud_storm_count > 0 ? wc_base_at(cc) : 0.0, 0.0, 0.0);
+	} else if (k >= 4) {
+		o = wc_cell_bump(sx, sz, k - 4);
+	}
+	COLOR = o;
+}
+)";
+
+void WeatherMap3D::set_cloud_cell_table(bool p_enabled) {
+	cloud_cell_table = p_enabled;
+	if (!cloud_cell_table) {
+		_free_cloud_cell_table();
+	}
+}
+
+void WeatherMap3D::_free_cloud_cell_table() {
+	if (cell_table_viewport) {
+		cell_table_viewport->queue_free();
+		cell_table_viewport = nullptr;
+	}
+	cell_table_material.unref();
+	cell_table_params.clear();
+	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
+	if (sky.is_valid()) {
+		RS::get_singleton()->material_set_param(sky->get_rid(), "cloud_cell_table_info", Vector4());
+	}
+}
+
+// Called by _update_cloud_cell_mask() with the window it baked.
+void WeatherMap3D::_update_cloud_cell_table(const Vector2 &p_corner, int p_cells) {
+	if (!cloud_cell_table) {
+		return;
+	}
+	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
+	if (sky.is_null()) {
+		return;
+	}
+	RenderingServer *rs = RS::get_singleton();
+	const RID sky_rid = sky->get_rid();
+	if (!cell_table_viewport) {
+		Ref<Shader> shader;
+		shader.instantiate();
+		shader->set_code(String(CELL_TABLE_HEAD) + String(WeatherClouds::GLSL) + String(CELL_TABLE_BODY));
+		cell_table_material.instantiate();
+		cell_table_material->set_shader(shader);
+		SubViewport *vp = memnew(SubViewport);
+		vp->set_name("CloudCellTable");
+		vp->set_size(Size2i(p_cells * 7, p_cells));
+		vp->set_disable_3d(true);
+		vp->set_transparent_background(true);
+		vp->set_use_hdr_2d(true);
+		vp->set_update_mode(SubViewport::UPDATE_ALWAYS);
+		ColorRect *rect = memnew(ColorRect);
+		rect->set_size(Size2(p_cells * 7, p_cells));
+		rect->set_material(cell_table_material);
+		vp->add_child(rect);
+		add_child(vp, false, INTERNAL_MODE_BACK);
+		cell_table_viewport = vp;
+		List<PropertyInfo> params;
+		shader->get_shader_uniform_list(&params);
+		for (const PropertyInfo &pi : params) {
+			if (!pi.name.begins_with("ct_") && !pi.name.begins_with("cloud_cell_table") && !pi.name.begins_with("cloud_cell_mask")) {
+				cell_table_params.push_back(StringName(pi.name));
+			}
+		}
+	}
+	// The sky's cloud uniforms as they stand this frame: the cells, the cover and the storms read them.
+	const RID own = cell_table_material->get_rid();
+	for (const StringName &name : cell_table_params) {
+		const Variant v = rs->material_get_param(sky_rid, name);
+		if (v.get_type() != Variant::NIL) {
+			rs->material_set_param(own, name, v);
+		}
+	}
+	const float evolve = rs->material_get_param(sky_rid, "cloud_evolve");
+	rs->material_set_param(own, "ct_corner", p_corner);
+	rs->material_set_param(sky_rid, "cloud_cell_table", cell_table_viewport->get_texture()->get_rid());
+	rs->material_set_param(sky_rid, "cloud_cell_table_info", Vector4(p_corner.x, p_corner.y, float(p_cells), evolve));
+}
+
 void WeatherMap3D::set_cloud_cell_mask(bool p_enabled) {
 	cloud_cell_mask = p_enabled;
 	if (!cloud_cell_mask) {
@@ -148,4 +259,5 @@ void WeatherMap3D::_update_cloud_cell_mask() {
 	rs->material_set_param(own, "cm_ahead", ahead);
 	rs->material_set_param(sky_rid, "cloud_cell_mask", cell_mask_viewport->get_texture()->get_rid());
 	rs->material_set_param(sky_rid, "cloud_cell_mask_info", Vector4(corner.x, corner.y, float(cells), 1.0f));
+	_update_cloud_cell_table(corner, cells);
 }

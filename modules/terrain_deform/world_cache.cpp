@@ -30,6 +30,11 @@
 #include "core/os/thread.h"
 #include "core/templates/safe_refcount.h"
 
+// Large pieces of a key are digested with XXH64 first (below); inlined here, so the module does not depend on how
+// zstd was linked.
+#define XXH_INLINE_ALL
+#include "thirdparty/zstd/common/xxhash.h"
+
 namespace {
 
 Mutex cache_mutex;
@@ -122,7 +127,8 @@ struct PieceFile {
 	bool operator<(const PieceFile &p_other) const { return time < p_other.time; }
 };
 
-void list_shard(int p_shard, LocalVector<PieceFile> &r_files) {
+// Sizes from the file system's entry (no open); write times only when p_times (eviction).
+void list_shard(int p_shard, LocalVector<PieceFile> &r_files, bool p_times) {
 	const String dir = root.path_join(String::num_int64(p_shard, 16).lpad(2, "0"));
 	Ref<DirAccess> da = DirAccess::open(dir);
 	if (da.is_null()) {
@@ -135,17 +141,16 @@ void list_shard(int p_shard, LocalVector<PieceFile> &r_files) {
 		}
 		PieceFile pf;
 		pf.path = dir.path_join(f);
-		pf.time = FileAccess::get_modified_time(pf.path);
-		Ref<FileAccess> fa = FileAccess::open(pf.path, FileAccess::READ);
-		pf.size = fa.is_valid() ? fa->get_length() : 0;
+		pf.time = p_times ? FileAccess::get_modified_time(pf.path) : 0;
+		pf.size = uint64_t(MAX(FileAccess::get_size(pf.path), int64_t(0)));
 		r_files.push_back(pf);
 	}
 	da->list_dir_end();
 }
 
-void list_all(LocalVector<PieceFile> &r_files) {
+void list_all(LocalVector<PieceFile> &r_files, bool p_times) {
 	for (int s = 0; s < 256; s++) {
-		list_shard(s, r_files);
+		list_shard(s, r_files, p_times);
 	}
 }
 
@@ -158,7 +163,7 @@ void keep_budget(const String &p_path, uint64_t p_size) {
 	if (!budget_counted) {
 		// Counted once, with the piece just stored in it.
 		LocalVector<PieceFile> files;
-		list_all(files);
+		list_all(files, false);
 		total_bytes = 0;
 		for (const PieceFile &pf : files) {
 			total_bytes += pf.size;
@@ -171,7 +176,7 @@ void keep_budget(const String &p_path, uint64_t p_size) {
 		return;
 	}
 	LocalVector<PieceFile> files;
-	list_all(files);
+	list_all(files, true);
 	files.sort();
 	uint64_t total = 0;
 	for (const PieceFile &pf : files) {
@@ -209,7 +214,7 @@ WorldCacheKey::WorldCacheKey(const char *p_stage) {
 	CryptoCore::SHA256Context *c = memnew(CryptoCore::SHA256Context);
 	c->start();
 	ctx = c;
-	const char tag[] = "berlenga world cache 1";
+	const char tag[] = "berlenga world cache 2"; // 2: large pieces by XXH64 digest
 	bytes(tag, sizeof(tag));
 	bytes(p_stage, strlen(p_stage) + 1);
 	bytes(exe_stamp, sizeof(exe_stamp));
@@ -220,9 +225,22 @@ WorldCacheKey::~WorldCacheKey() {
 }
 
 void WorldCacheKey::bytes(const void *p_data, size_t p_size) {
-	if (p_size > 0) {
-		static_cast<CryptoCore::SHA256Context *>(ctx)->update(static_cast<const uint8_t *>(p_data), p_size);
+	if (p_size == 0) {
+		return;
 	}
+	CryptoCore::SHA256Context *c = static_cast<CryptoCore::SHA256Context *>(ctx);
+	// A large piece (a terrain grid: a key over a generator's whole result hashes some hundred MB, several times a
+	// launch, issue 431) goes in as its length and two XXH64 digests under different seeds (128 bits), about 20x
+	// faster than SHA-256 in software; the key stays SHA-256 over those and the small pieces. Cache keys need no
+	// resistance to crafted inputs, only to accidental collisions (as build caches key by fast digests: ccache's
+	// BLAKE3, Bazel's remote cache by digest of content); 128 bits keeps those negligible.
+	static constexpr size_t LARGE = 64 * 1024;
+	if (p_size >= LARGE) {
+		const uint64_t d[] = { uint64_t(p_size), uint64_t(XXH64(p_data, p_size, 0x9E3779B97F4A7C15ull)), uint64_t(XXH64(p_data, p_size, 0xC2B2AE3D27D4EB4Full)) };
+		c->update(reinterpret_cast<const uint8_t *>(d), sizeof(d));
+		return;
+	}
+	c->update(static_cast<const uint8_t *>(p_data), p_size);
 }
 
 bool WorldCacheKey::object(const Object *p_object) {

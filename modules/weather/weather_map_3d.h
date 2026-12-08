@@ -18,7 +18,6 @@
 
 #pragma once
 
-#include "modules/world/world_contracts.h"
 #include "weather_clouds.h"
 #include "weather_contact_wetness.h"
 #include "weather_lake_effect.h"
@@ -27,14 +26,16 @@
 #include "weather_shelter.h"
 #include "weather_terrain_wind.h"
 
-#include "core/os/spin_lock.h"
 #include "core/io/image.h"
 #include "core/object/object_id.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/spin_lock.h"
 #include "core/templates/pair.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
+
+#include "modules/world/world_contracts.h"
 
 // One weather state for a region of the world, after Guerrilla's Nubis weather map
 // (Schneider 2015): a square of cells that follows the camera and holds, per cell, the
@@ -375,7 +376,7 @@ private:
 	static constexpr int kSkyShadowResolution = 256;
 	ShadowBake *sky_shadow_bake = nullptr;
 	WorkerThreadPool::GroupID sky_shadow_task = WorkerThreadPool::INVALID_TASK_ID;
-	double sky_shadow_timer = 0.0;
+	double sky_shadow_timer = 1e9; // the first bake on the first tick
 	Vector3 sky_shadow_axis_u;
 	Vector3 sky_shadow_axis_v;
 	Vector2 sky_shadow_corner;
@@ -425,7 +426,7 @@ private:
 	};
 	LightGridBake *light_grid_bake = nullptr;
 	WorkerThreadPool::GroupID light_grid_task = WorkerThreadPool::INVALID_TASK_ID;
-	double light_grid_timer = 0.0;
+	double light_grid_timer = 1e9; // the first bake on the first tick
 	Vector2 light_grid_corner;
 	Vector2 light_grid_drift;
 	float light_grid_y0 = 0.0f;
@@ -683,6 +684,7 @@ private:
 	// functions up to the depth buffer, so a shaft stands in front of a far ridge as well as against the sky.
 	bool distant_shafts = true;
 	bool cloud_cover_map = true;
+	bool cover_map_applied = false; // the sky reads the baked pair (_apply_cover_map)
 	class MeshInstance3D *shafts_mesh = nullptr;
 	Ref<ShaderMaterial> shafts_material;
 	void _update_shafts();
@@ -693,6 +695,7 @@ private:
 	Ref<ShaderMaterial> sky_view_material;
 	void _update_sky_view_table();
 	void _free_sky_view_table();
+	void _update_sky_reprojection_layer();
 	// The cells' reach (weather_cloud_cell_mask.cpp): which neighbouring cumulus cells can reach each texel of the
 	// cell lattice round the camera, 8 texels a cell.
 	static constexpr int kCellMaskResolution = 512;
@@ -702,6 +705,28 @@ private:
 	float cell_mask_evolve = 0.0f;
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
+	// The cell table (weather_cloud_cell_mask.cpp): each cell's draw in the mask's window, 7 texels a cell.
+	bool cloud_cell_table = false;
+	class SubViewport *cell_table_viewport = nullptr;
+	Ref<ShaderMaterial> cell_table_material;
+	LocalVector<StringName> cell_table_params;
+	void _update_cloud_cell_table(const Vector2 &p_corner, int p_cells);
+	void _free_cloud_cell_table();
+	// The clouds' sky visibility (weather_cloud_sky_vis.cpp): the sky light probes' optical depths baked round the camera.
+	static constexpr int kSkyVisResolution = 192; // texels across
+	static constexpr int kSkyVisLevels = 32; // texels up
+	static constexpr float kSkyVisTexel = 64.0f; // m
+	bool cloud_sky_vis = false;
+	class SubViewport *sky_vis_viewports[2] = {};
+	Ref<ShaderMaterial> sky_vis_materials[2];
+	Vector4 sky_vis_box[2];
+	Vector4 sky_vis_y[2];
+	int sky_vis_baking = -1;
+	int sky_vis_ready = -1;
+	uint64_t sky_vis_frame = 0;
+	double sky_vis_timer = 0.0;
+	void _update_cloud_sky_vis(double p_dt);
+	void _free_cloud_sky_vis();
 	float _haze_weight(const HazeSource &p_source, const Vector3 &p_position) const;
 	float _haze_base(const HazeSource &p_source) const;
 
@@ -832,6 +857,11 @@ private:
 	Vector<float> cell_leaf_frost;
 	void _update_leaf_frost();
 	Vector<float> cell_drain;
+	// _update_drainage()'s slope per cell (down x, down z, sin of the slope angle, its smoothstep), kept while the
+	// cells' heights and size are those it was taken from.
+	LocalVector<float> drain_geom;
+	LocalVector<float> drain_geom_height;
+	float drain_geom_cs = 0.0f;
 	void _update_drainage(float p_dt_h);
 	Vector3 _drainage_wind_at(const Vector3 &p_position, float p_height) const;
 	Vector<float> cell_pool_depth; // m, the cell below the mean height round it
@@ -934,8 +964,15 @@ private:
 		bool sources_valid = false;
 		bool any_breaking = false;
 		int source_row = 0;
+		// The ground read everywhere again in the first sweep after GROUND_REREAD_S of weather time: NWS "heavy snow"
+		// is 10 cm in 12 h, its fiercest bursts 5 to 8 cm/h (weather.gov snowfall rate threat), so 10 min moves the
+		// ground about a centimetre at worst, far below a breaker's lift (the transport's rise test). Ruts likewise.
+		static constexpr float GROUND_REREAD_S = 600.0f;
+		float ground_age = 0.0f; // weather s since the last full read began
+		bool ground_rereading = false; // this sweep reads the ground everywhere
 		Vector<float> breaking; // m, WorldWater.breaking_at over water; -1 on land
-		Vector<float> ground; // m
+		Vector<float> ground; // m; NaN where not read yet
+		Vector<uint8_t> ground_retry; // 1 where the ground had no answer yet (ground holds a stand-in): read again next sweep
 		Vector<float> rate; // mm/h of spray settling
 		Vector<float> salt_rate; // g/m2/h
 		Vector<float> film; // mm of spray water on surfaces
@@ -1432,6 +1469,11 @@ public:
 	bool is_sky_view_table() const { return sky_view_table; }
 	void set_cloud_cell_mask(bool p_enabled);
 	bool is_cloud_cell_mask() const { return cloud_cell_mask; }
+	void set_cloud_cell_table(bool p_enabled);
+	bool is_cloud_cell_table() const { return cloud_cell_table; }
+	void set_cloud_sky_vis(bool p_enabled);
+	bool is_cloud_sky_vis() const { return cloud_sky_vis; }
+	PackedStringArray get_sky_not_ready_reasons() const;
 	bool is_cloud_cover_map() const { return cloud_cover_map; }
 	// Lake-effect cloud at the point (0..1), as the sky draws it.
 	float get_lake_effect_at(Vector3 p_position) const;

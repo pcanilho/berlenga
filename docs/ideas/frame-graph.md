@@ -174,6 +174,19 @@ was removed with the graph. It comes back only if the CPU profile after step 1 s
    and split submissions run but do not overlap), Nsight on the PC.
 3. Render-target memory measurement, then aliasing or pooling.
 
+## Pipeline statistics (RD_PIPELINE_STATS)
+
+A GPU timestamp can't split one pass into vertex and pixel work, so `RD_PIPELINE_STATS=1` with `--gpu-profile` adds
+a Vulkan pipeline statistics query (`VK_QUERY_TYPE_PIPELINE_STATISTICS`, the counts PIX and Nsight show per draw)
+to every profiled interval: input primitives, vertex shader invocations, primitives that reach the rasterizer,
+fragment shader invocations and compute invocations. Query i starts at timestamp i and ends at the next one, so a
+line carries the same name as the GPU profile's pass. About once a second the log prints `PIPELINE STATS` with
+averages per frame. A query must begin and end in one command buffer, so the run records serially into the main
+command buffer (no parallel segments, no async queues) and a query ends early where recording moves to another
+command buffer. The device enables `pipelineStatisticsQuery` only under the variable, so normal runs are unchanged.
+Mesh shader draws are not counted (their task and mesh counters are another extension's). Lavapipe: frames
+byte-identical with and without, no new validation messages.
+
 ## Memory report (RD_MEMORY_REPORT)
 
 `RD_MEMORY_REPORT=N` logs every N frames the textures and buffers that hold video memory, largest first, with their
@@ -183,3 +196,39 @@ everything else. Cloud reading, rt_memory path traced at 1920x1080, no upscaler:
 frame to frame (TAA/DLSS inputs, accumulation), so they cannot share memory with anything; the transient share is a
 few MB. Aliasing is therefore held until the same report from the bamboo scene on the 4090 shows a large transient
 set. The bigger memory lever is acceleration structure memory (dynamic BLAS compaction, Indiana Jones 2025).
+
+## Async-aware GPU profiling (RD_PROFILE_ASYNC)
+
+Per-pass profiling (`--gpu-profile`) used to serialize every async group: a timestamp waits for every earlier
+command, so a profiled frame never showed the overlap the async scopes buy. Engines time each queue on its own
+track instead: Unreal 5.6's new GPU profiler records per-queue timelines in Insights, graphics and async compute
+side by side ([tutorial](https://forums.unrealengine.com/t/tutorial-new-gpu-profiler-and-rhi-submission-pipeline/2683365));
+PIX, Nsight Systems and the Radeon GPU Profiler do the same per hardware queue. Vulkan allows
+`vkCmdWriteTimestamp` on any queue with `timestampValidBits`, in one time domain per device.
+
+With `RD_PROFILE_ASYNC=1`:
+- a timestamp recorded inside an async scope joins the scope's group, so it runs on that queue and orders only the
+  scope's commands; it is named after its lane, `[sky screen] Sky Half Res Resolve`. Leaving a scope that recorded
+  a timestamp adds a `>end` marker, which closes the lane's last interval;
+- main queue timestamps no longer wait for scope commands;
+- the GPU PROFILE printer ends each interval at the next timestamp of the same lane, so lane passes and main passes
+  overlap in the listing; a main pass's interval includes any wait at the join;
+- the path tracer keeps the sky screen detached while profiling, so the trace still runs beside the sky.
+
+No pipeline statistics in scope timestamps (the queries run on the main queue). Lavapipe runs queue submissions in
+order, so the cloud profile shows the lanes but no overlap; the 4090 shows it. Lavapipe (async_sky bench, raster
+and `--pt`, `RD_ASYNC_COMPUTE=force`): sky screen group stays beside the opaque pass and the trace with profiling
+on, lane lines print, no sync hazards under `VK_KHRONOS_VALIDATION_VALIDATE_SYNC`.
+
+## Critical chains (RD_GRAPH_STATS=3)
+
+With `RD_GRAPH_STATS=3` (and `--gpu-markers` for labels), every 120th planned frame also prints two chains: from
+the first ray trace, and from the frame's last level, back along the predecessor on the highest level at each step
+(the command it waits for last), with each command's level and async group. A chain step that the command does not
+need is a false wait; the sky band and sky screen passes were found that way (async-sky.md, pt-sky-after-trace.md).
+Lavapipe, grass bench, procedural sky, PT realtime: the trace's chain is capture, AS batch, the pre-fog barrier, the
+froxel fog (which the trace samples), all real.
+Lavapipe, async_sky bench `--weather-sky --sky-dirty --pt` (the engine's weather sky, its map updating every frame as
+in play): the radiance band ("sky" group, fork after the quarter resolution octmap) runs beside levels 4 to 17 of 17
+including the trace, and the screen passes ("sky screen") beside levels 3 to 11, joining at the after-trace sky draw.
+The bamboo meadow shot itself is OOM-killed on lavapipe (13 GB), so its chains come from the 4090.

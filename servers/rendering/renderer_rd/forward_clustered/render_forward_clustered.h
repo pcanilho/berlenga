@@ -195,6 +195,12 @@ protected:
 	virtual void setup_render_buffer_data(Ref<RenderSceneBuffersRD> p_render_buffers) override;
 
 	RID render_base_uniform_set;
+	// render_base_uniform_set for depth-only passes: the light, probe and decal buffers this frame's light update
+	// rewrites are placeholders there (depth variants never read them), and the directional lights come from
+	// LightStorage's depth pass copy. A pass that reads a buffer before its update in the same frame is ordered before
+	// that update, and so before everything the update feeds (the volumetric fog): this set frees the depth pre-pass
+	// to run beside async work (async-lighting.md).
+	RID render_base_uniform_set_depth;
 
 	uint64_t lightmap_texture_array_version = 0xFFFFFFFF;
 

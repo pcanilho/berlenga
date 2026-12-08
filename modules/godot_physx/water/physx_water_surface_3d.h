@@ -30,7 +30,6 @@
 
 #pragma once
 
-#include "modules/world/world_contracts.h"
 #include "water_body_contacts.h"
 #include "water_contact_map.h"
 #include "water_raster_reflections.h"
@@ -38,8 +37,11 @@
 #include "water_wake_solver.h"
 
 #include "core/math/random_pcg.h"
+#include "core/os/spin_lock.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
+
+#include "modules/world/world_contracts.h"
 
 #include <atomic>
 
@@ -156,7 +158,10 @@ public:
 	void set_catchment_inflow(float p_discharge);
 	float get_catchment_inflow() const { return catchment_inflow; }
 	float get_rain_inflow() const { return rain_inflow; }
-	void set_flood_peak_ratio(float p_ratio) { flood_peak_ratio = MAX(p_ratio, 1.0f); _flood_marks_update(); }
+	void set_flood_peak_ratio(float p_ratio) {
+		flood_peak_ratio = MAX(p_ratio, 1.0f);
+		_flood_marks_update();
+	}
 	float get_flood_peak_ratio() const { return flood_peak_ratio; }
 	void set_flood_peak_day(int p_day) { flood_peak_day = CLAMP(p_day, 0, 364); }
 	int get_flood_peak_day() const { return flood_peak_day; }
@@ -675,6 +680,13 @@ private:
 	// number from the local beach slope, which sets plunging or spilling.
 	Vector<float> shore_stage[SHORE_TRAINS];
 	Vector<float> shore_iribarren;
+	// _bake_shore_waves() runs: the breakers' per-train list of nodes that can break (_update_breakers()) is kept
+	// until the next bake or a change of the wave groups.
+	uint32_t shore_bake_serial = 0;
+	uint32_t breaker_candidates_serial = UINT32_MAX;
+	float breaker_candidates_groups = -1.0f;
+	int breaker_candidates_n = 0;
+	LocalVector<int> breaker_candidates[2];
 	Ref<ImageTexture> shore_wave_tex_c;
 	// Plunging lips (docs/ideas/water.md "Step 5e", after Thurey et al. 2007):
 	// a closed sheet swept along each breaking crest, rebuilt every tick from
@@ -682,6 +694,7 @@ private:
 	// colour alpha 0 marks it), plus the spray it throws.
 	MeshInstance3D *breaker_instance = nullptr;
 	Ref<ArrayMesh> breaker_mesh;
+	uint64_t breakers_frame = UINT64_MAX; // process frame of the last _update_breakers()
 	GPUParticles3D *breaker_spray = nullptr;
 	Ref<ParticleProcessMaterial> breaker_spray_material;
 	Ref<ImageTexture> breaker_spray_points_tex;
@@ -870,6 +883,7 @@ private:
 	WaterContactMap contact_map;
 	Ref<ImageTexture> contact_texture;
 	bool contact_shown = false;
+	bool contact_any = false; // the contact map holds a rock face, wash or lee (_build_wave_obstacles())
 	bool contact_dirty = true; // measure again at the next tick
 	int contact_settle_ticks = 30; // one more measure this many physics ticks after the start (bodies built late)
 	void _update_contact_foam();
@@ -899,8 +913,12 @@ private:
 	// footprint's center when surface_mesh is set), and the ripple domain
 	// actually in use -- both fixed at _rebuild().
 	Vector2 grid_center;
-	mutable Vector3 breaking_sigma_key = Vector3(-1, -1, -1); // wind, amplitude, fetch of the cached sigma
+	// The wind sea's sigma over k in [0.001, 100] (_wind_sea_sigma, a 256-step spectral sum), kept for its inputs
+	// (wind, amplitude, fetch): the breaking and shore-height contracts read it per query, from any thread.
+	mutable Vector3 breaking_sigma_key = Vector3(-1, -1, -1);
 	mutable float breaking_sigma = 0.0f;
+	mutable SpinLock breaking_sigma_lock;
+	float _wind_sea_sigma_full() const;
 	Vector2 active_domain_size;
 	// Wet/dry cells from the surface_mesh footprint (empty = none set), and
 	// the still-water depth per ripple cell actually in use (<= 0 = dry;
@@ -946,6 +964,18 @@ private:
 	bool _shore_ground_at(float p_world_x, float p_world_z, float &r_ground) const;
 	mutable SafeFlag swash_queried; // sample_swash() was called: keep the swash readback on // remeasure_seabed(): rays on the next tick, then in place
 	Ref<ShaderMaterial> water_material;
+	// The features compiled into the water shader (water_variant_defines() in the .cpp): one bit per WF_ group.
+	enum ShaderFeature : uint32_t {
+		SHADER_FEATURE_SHORE_WAVES = 1,
+		SHADER_FEATURE_DETAIL = 2,
+		SHADER_FEATURE_CONTACT_FOAM = 4,
+		SHADER_FEATURE_FLOW = 8,
+		SHADER_FEATURE_SHORE_GROUND = 16,
+	};
+	uint32_t shader_features = 0;
+	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
+	String _water_src() const;
+	void _set_shader_feature(uint32_t p_feature, bool p_on);
 	Vector2 current;
 	float flow_period = 2.0f;
 	// Solved flow per ripple cell (x, z m/s), empty = the uniform current.

@@ -198,7 +198,7 @@ public:
 	static constexpr int RT_PARAM_PLIGHT_BOUNCE = 28;
 	static constexpr int RT_PARAM_PLIGHT_TILE = 29;
 	static constexpr int RT_PARAM_LIGHT_VISIBILITY = 30; // 1: light selection reads and feeds the light visibility memory (binding 44).
-	static constexpr int RT_PARAM_RADIANCE_CACHE = 31; // 1: bounce paths read and train the radiance cache (binding 45).
+	static constexpr int RT_PARAM_RADIANCE_CACHE = 31; // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (binding 45).
 	// Background for camera rays that miss when the environment shows a color, not a sky (linear, energy applied).
 	static constexpr int RT_PARAM_BG_COLOR_R = 32;
 	static constexpr int RT_PARAM_BG_COLOR_G = 33;
@@ -295,10 +295,11 @@ public:
 	static constexpr int RT_PARAM_GROUND_MUD_SCALE = 104;
 	static constexpr int RT_PARAM_GROUND_MUD_NORMAL_STRENGTH = 105;
 	static constexpr int RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN = 106;
+	static constexpr int RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL = 107; // 1: a bounce the cache ends skips the material (raytracing_radiance_cache_inc.glsl).
 	// The sand scans for the plain-material ground patch's sand (TerrainMaterial3D's sand layer and beach overlay;
 	// material.cpp ground_sand_detail()): bindless indices (0 none), 1 / tile, normal strength, roughness mean each,
 	// then the beach band (sea level, beach height), then the sand and beach scans' height maps (bindless
-	// indices, 0 none; sand puddles and drying). 107 free.
+	// indices, 0 none; sand puddles and drying).
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ALBEDO = 108;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_NORMAL = 109;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS = 110;

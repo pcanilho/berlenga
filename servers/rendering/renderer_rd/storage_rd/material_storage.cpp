@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/storage/variant_converters.h"
 
@@ -1246,40 +1247,63 @@ bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<
 		return false;
 	}
 
-	Vector<RD::Uniform> uniforms;
-
-	{
-		if (p_ubo_size) {
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-			u.binding = 0;
-			u.append_id(uniform_buffer[p_use_linear_color]);
-			uniforms.push_back(u);
-		}
-
-		const RID *textures = texture_cache.ptrw();
-		for (int i = 0, k = 0; i < p_texture_uniforms.size(); i++) {
-			const int array_size = p_texture_uniforms[i].array_size;
-
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-			u.binding = 1 + k;
-			if (array_size > 0) {
-				for (int j = 0; j < array_size; j++) {
-					u.append_id(textures[k++]);
-				}
-			} else {
-				u.append_id(textures[k++]);
-			}
-			uniforms.push_back(u);
-		}
-	}
+	Vector<RD::Uniform> uniforms = _get_parameters_uniforms(p_texture_uniforms, p_ubo_size, p_use_linear_color);
 
 	uniform_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_shader_uniform_set);
 
 	RD::get_singleton()->uniform_set_set_invalidation_callback(uniform_set, MaterialStorage::_material_uniform_set_erased, &self);
 
 	return true;
+}
+
+Vector<RD::Uniform> MaterialStorage::MaterialData::_get_parameters_uniforms(const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, bool p_use_linear_color) {
+	Vector<RD::Uniform> uniforms;
+	if (p_ubo_size) {
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		u.binding = 0;
+		u.append_id(uniform_buffer[p_use_linear_color]);
+		uniforms.push_back(u);
+	}
+
+	const RID *textures = texture_cache.ptrw();
+	for (int i = 0, k = 0; i < p_texture_uniforms.size(); i++) {
+		const int array_size = p_texture_uniforms[i].array_size;
+
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 1 + k;
+		if (array_size > 0) {
+			for (int j = 0; j < array_size; j++) {
+				u.append_id(textures[k++]);
+			}
+		} else {
+			u.append_id(textures[k++]);
+		}
+		uniforms.push_back(u);
+	}
+	return uniforms;
+}
+
+RID MaterialStorage::MaterialData::get_parameters_uniform_set_for_shader(RID p_shader, uint32_t p_shader_uniform_set, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, bool p_use_linear_color) {
+	if (p_ubo_size == 0 && p_texture_uniforms.is_empty()) {
+		return RID();
+	}
+	if (p_ubo_size && uniform_buffer[p_use_linear_color].is_null()) {
+		return RID();
+	}
+	int texture_count = 0;
+	for (int i = 0; i < p_texture_uniforms.size(); i++) {
+		texture_count += MAX(1, p_texture_uniforms[i].array_size);
+	}
+	if (texture_cache.size() < texture_count) {
+		return RID();
+	}
+	LocalVector<RD::Uniform> uniforms;
+	for (const RD::Uniform &u : _get_parameters_uniforms(p_texture_uniforms, p_ubo_size, p_use_linear_color)) {
+		uniforms.push_back(u);
+	}
+	return UniformSetCacheRD::get_singleton()->get_cache_vec(p_shader, p_shader_uniform_set, uniforms);
 }
 
 void MaterialStorage::MaterialData::set_as_used() {

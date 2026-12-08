@@ -18,11 +18,12 @@
 
 #pragma once
 
-#include "modules/world/world_contracts.h"
 #include "core/math/math_funcs.h"
 #include "core/math/vector2.h"
 #include "core/math/vector2i.h"
 #include "core/templates/local_vector.h"
+
+#include "modules/world/world_contracts.h"
 
 // A river's current laying the ground cover over (docs/ideas/world-links.md, flowing water → reeds, grass): a coarse
 // square of the drag the water puts on a submerged stem, from WorldWater's surface and flow, which the trample fields
@@ -46,6 +47,9 @@ class WaterCurrentBend {
 	float texel = 0.0f;
 	double wait = 0.0;
 	bool any = false;
+	LocalVector<uint8_t> cell_wet; // per coarse cell, (res - 1) a side: any corner bent
+	LocalVector<Vector3> points; // scratch for update()
+	LocalVector<float> surfaces;
 
 public:
 	static Vector2 bend_for(float p_depth, const Vector3 &p_flow) {
@@ -81,17 +85,34 @@ public:
 			}
 			return;
 		}
+		// The surface heights in one batch (WorldWater::heights_at gives height_at's answer and spreads the
+		// thread-safe producers over workers); the flow only where there is water over the ground.
+		points.resize(n * n);
+		surfaces.resize(n * n);
 		for (int z = 0; z < n; z++) {
 			for (int x = 0; x < n; x++) {
 				Vector3 p((origin.x + x * STRIDE) * texel, 0.0f, (origin.y + z * STRIDE) * texel);
 				p.y = p_ground(p);
-				const float surface = water->height_at(p);
-				Vector2 b;
-				if (Math::is_finite(surface) && surface > p.y) {
-					b = bend_for(surface - p.y, water->flow_at(p));
-				}
-				coarse[z * n + x] = b;
-				any = any || b.length_squared() > 1e-6f;
+				points[z * n + x] = p;
+			}
+		}
+		water->heights_at(points.ptr(), n * n, surfaces.ptr());
+		for (int i = 0; i < n * n; i++) {
+			const Vector3 &p = points[i];
+			const float surface = surfaces[i];
+			Vector2 b;
+			if (Math::is_finite(surface) && surface > p.y) {
+				b = bend_for(surface - p.y, water->flow_at(p));
+			}
+			coarse[i] = b;
+			any = any || b.length_squared() > 1e-6f;
+		}
+		// Which coarse cells have any bend at a corner: apply() skips the texels of the rest.
+		cell_wet.resize((n - 1) * (n - 1));
+		for (int z = 0; z < n - 1; z++) {
+			for (int x = 0; x < n - 1; x++) {
+				const int i = z * n + x;
+				cell_wet[z * (n - 1) + x] = coarse[i].length_squared() > 0.0f || coarse[i + 1].length_squared() > 0.0f || coarse[i + n].length_squared() > 0.0f || coarse[i + n + 1].length_squared() > 0.0f;
 			}
 		}
 	}
@@ -110,6 +131,9 @@ public:
 			for (int x = 0; x < p_res; x++) {
 				const float fx = float(x) / STRIDE;
 				const int x0 = MIN(int(fx), res - 2);
+				if (!cell_wet[z0 * (res - 1) + x0]) {
+					continue; // All four corners dry: the lerp is zero, which never bends harder.
+				}
 				const float tx = fx - x0;
 				const Vector2 a = coarse[z0 * res + x0].lerp(coarse[z0 * res + x0 + 1], tx);
 				const Vector2 c = coarse[(z0 + 1) * res + x0].lerp(coarse[(z0 + 1) * res + x0 + 1], tx);

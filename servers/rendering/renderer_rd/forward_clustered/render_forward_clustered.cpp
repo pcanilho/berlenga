@@ -117,7 +117,9 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_oit() {
 		// WBOIT targets are only used without MSAA (MSAA keeps the premul fallback).
 		const uint32_t usage = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_OIT_ACCUM, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage);
-		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_OIT_REVEAL, RD::DATA_FORMAT_R8_UNORM, usage);
+		// Revealage as a product of (1 - alpha) fits R8; as summed optical depth it needs a float.
+		const RD::DataFormat reveal_format = SceneShaderForwardClustered::oit_extinction_revealage() ? RD::DATA_FORMAT_R16_SFLOAT : RD::DATA_FORMAT_R8_UNORM;
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_OIT_REVEAL, reveal_format, usage);
 	}
 }
 
@@ -394,7 +396,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RD::FramebufferFormatID framebuffer_format = p_framebuffer_Format;
 
 	//global scope bindings
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
+	const bool depth_only = p_pass_mode != PASS_MODE_COLOR && p_pass_mode != PASS_MODE_SDF;
+	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, depth_only && render_base_uniform_set_depth.is_valid() ? render_base_uniform_set_depth : render_base_uniform_set, SCENE_UNIFORM_SET);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
 
@@ -1892,6 +1895,14 @@ uint32_t RenderForwardClustered::_count_directional_lights(const RenderDataRD *p
 	return count;
 }
 
+// The fog update and the screen-space effects on async compute queues of their own (docs/ideas/async-lighting.md):
+// rendering/rendering_device/async_compute_lighting, RD_LIGHTING_ASYNC=0/1 overrides it.
+static bool _lighting_on_async_compute(RD::AsyncComputeScope p_scope) {
+	static const String env = OS::get_singleton()->get_environment("RD_LIGHTING_ASYNC");
+	const bool enabled = env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/rendering_device/async_compute_lighting") : env.to_int() != 0;
+	return enabled && RD::get_singleton()->has_async_compute_for_images(p_scope);
+}
+
 void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_gi, const RID *p_normal_roughness_slices, RID p_voxel_gi_buffer) {
 	// Render shadows while GI is rendering, due to how barriers are handled, this should happen at the same time
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
@@ -1988,6 +1999,12 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		_render_shadow_end();
 	}
 
+	// The screen-space effects read the depth pre-pass and are read by the opaque pass: async, they run beside the
+	// shadow maps (the pairing the Vulkan and NVIDIA async compute guides name).
+	const bool screen_async = rb_data.is_valid() && ss_effects && (p_use_ssao || p_use_ssil || p_use_ssr) && _lighting_on_async_compute(RD::ASYNC_COMPUTE_SCOPE_SCREEN);
+	if (screen_async) {
+		RD::get_singleton()->set_async_compute_scope(true, RD::ASYNC_COMPUTE_SCOPE_SCREEN);
+	}
 	if (rb_data.is_valid() && ss_effects) {
 		// Note, in multiview we're allocating buffers for each eye/view we're rendering.
 		// This should allow most of the processing to happen in parallel even if we're doing
@@ -2017,6 +2034,9 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			_process_ssr(rb, p_render_data->environment, p_normal_roughness_slices, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform);
 		}
 	}
+	if (screen_async) {
+		RD::get_singleton()->set_async_compute_scope(false, RD::ASYNC_COMPUTE_SCOPE_SCREEN);
+	}
 
 	RENDER_TIMESTAMP("Pre Opaque Render");
 
@@ -2027,7 +2047,16 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	if (rb_data.is_valid()) {
 		RENDER_TIMESTAMP("Update Volumetric Fog");
 		bool directional_shadows = RendererRD::LightStorage::get_singleton()->has_directional_shadows(directional_light_count);
+		// The fog reads the shadow maps and the light clusters and is read by the opaque pass: async, the depth pre-pass
+		// moves beside it (rendering/rendering_device/async_compute_fill).
+		const bool fog_async = _lighting_on_async_compute(RD::ASYNC_COMPUTE_SCOPE_FOG);
+		if (fog_async) {
+			RD::get_singleton()->set_async_compute_scope(true, RD::ASYNC_COMPUTE_SCOPE_FOG);
+		}
 		_update_volumetric_fog(rb, p_render_data->environment, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, p_render_data->scene_data->prev_cam_transform.affine_inverse(), p_render_data->shadow_atlas, directional_light_count, directional_shadows, positional_light_count, p_render_data->voxel_gi_count, *p_render_data->fog_volumes);
+		if (fog_async) {
+			RD::get_singleton()->set_async_compute_scope(false, RD::ASYNC_COMPUTE_SCOPE_FOG);
+		}
 	}
 }
 
@@ -2052,14 +2081,20 @@ void RenderForwardClustered::_setup_lights_cluster_decals(RenderDataRD *p_render
 		}
 	} else {
 		//do not render reflections when rendering a reflection probe
+		RD::get_singleton()->draw_command_begin_label("Update Reflection Probe Buffer");
 		light_storage->update_reflection_probe_buffer(p_render_data, *p_render_data->reflection_probes, p_render_data->scene_data->cam_transform.affine_inverse(), p_render_data->environment);
+		RD::get_singleton()->draw_command_end_label();
 	}
 
 	r_directional_light_count = 0;
 	r_positional_light_count = 0;
+	RD::get_singleton()->draw_command_begin_label("Update Light Buffers");
 	light_storage->update_light_buffers(p_render_data, *p_render_data->lights, p_render_data->scene_data->cam_transform, p_render_data->shadow_atlas, using_shadows, r_directional_light_count, r_positional_light_count, p_render_data->directional_light_soft_shadows);
+	RD::get_singleton()->draw_command_end_label();
+	RD::get_singleton()->draw_command_begin_label("Update Decal Buffer");
 	static const PagedArray<RID> no_decals;
 	texture_storage->update_decal_buffer(p_raster_decals ? *p_render_data->decals : no_decals, p_render_data->scene_data->cam_transform);
+	RD::get_singleton()->draw_command_end_label();
 
 	p_render_data->directional_light_count = r_directional_light_count;
 
@@ -2633,8 +2668,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 
 			if (draw_sky || draw_sky_fog_only) {
-				// update sky half/quarter res buffers (if required)
+				// update sky half/quarter res buffers (if required). In a group of their own where the device has a queue
+				// for it: their only reader is the sky draw after the opaque pass, while the octmap band, in the sky's
+				// group, is read by the opaque pass, so together they all waited for its start (pt-sky-after-trace.md).
+				const bool sky_screen_lane = RendererRD::SkyRD::screen_scope_available();
+				sky.set_res_buffers_async_scope(sky_screen_lane ? RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN : RD::ASYNC_COMPUTE_SCOPE_SKY);
 				sky.update_res_buffers(rb, p_render_data->environment, time, sky_luminance_multiplier, sky_brightness_multiplier);
+				sky.set_res_buffers_async_scope(RD::ASYNC_COMPUTE_SCOPE_SKY);
 			}
 
 			RD::get_singleton()->draw_command_end_label();
@@ -2800,7 +2840,17 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
 			RenderListParameters render_list_params(render_list[RENDER_LIST_MOTION].elements.ptr(), render_list[RENDER_LIST_MOTION].element_info.ptr(), render_list[RENDER_LIST_MOTION].elements.size(), reverse_cull, PASS_MODE_COLOR, color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
-			_render_list_with_draw_list(&render_list_params, color_framebuffer);
+			// Diagnostic split of the pass's cost (rendering/forward_clustered/debug/motion_pass_diagnostic, read every
+			// frame; breaks the image): 1 draws every draw call with the same pipelines into a 1 x 1 pixel region, so the
+			// vertex stage and primitive setup run in full and almost no fragment does (the pass minus this is the
+			// fragment cost); 2 skips the pass. A GPU timestamp cannot split one draw's stages.
+			const int motion_diagnostic = GLOBAL_GET_CACHED(int, "rendering/forward_clustered/debug/motion_pass_diagnostic");
+			if (motion_diagnostic == 1) {
+				_render_list_with_draw_list(&render_list_params, color_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, Rect2(0, 0, 1, 1));
+			} else if (motion_diagnostic != 2) {
+				_render_list_with_draw_list(&render_list_params, color_framebuffer);
+			}
+			RENDER_TIMESTAMP("Render Motion Pass End");
 
 			RD::get_singleton()->draw_command_end_label();
 		}
@@ -3024,7 +3074,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		// accum clears to 0, revealage to 1.
 		Vector<Color> oit_clear;
 		oit_clear.push_back(Color(0, 0, 0, 0));
-		oit_clear.push_back(Color(1, 1, 1, 1));
+		// Nothing in front yet: revealage 1, or optical depth 0.
+		oit_clear.push_back(SceneShaderForwardClustered::oit_extinction_revealage() ? Color(0, 0, 0, 0) : Color(1, 1, 1, 1));
 		_render_list_with_draw_list(&oit_list_params, oit_framebuffer, RD::DrawFlags(RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_CLEAR_COLOR_1), oit_clear, 0.0f, 0u, p_render_data->render_region);
 
 		_composite_oit(rb_data);
@@ -3767,6 +3818,10 @@ void RenderForwardClustered::base_uniforms_changed() {
 		RD::get_singleton()->free_rid(render_base_uniform_set);
 	}
 	render_base_uniform_set = RID();
+	if (!render_base_uniform_set_depth.is_null() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth)) {
+		RD::get_singleton()->free_rid(render_base_uniform_set_depth);
+	}
+	render_base_uniform_set_depth = RID();
 }
 
 // The clouds' sky visibility map from the shader globals (WeatherMap3D publishes them), its rect in r_data
@@ -3815,9 +3870,12 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 		RD::get_singleton()->buffer_update(cloud_sky_buffer, 0, sizeof(cloud_sky_data), cloud_sky_data);
 	}
 
-	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
+	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || render_base_uniform_set_depth.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
 		if (render_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set)) {
 			RD::get_singleton()->free_rid(render_base_uniform_set);
+		}
+		if (render_base_uniform_set_depth.is_valid() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth)) {
+			RD::get_singleton()->free_rid(render_base_uniform_set_depth);
 		}
 
 		lightmap_texture_array_version = light_storage->lightmap_array_get_version();
@@ -4052,6 +4110,21 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 		}
 
 		render_base_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, scene_shader.default_shader_rd, SCENE_UNIFORM_SET);
+
+		// The depth-only passes' set: placeholders for the buffers no depth variant reads (omni, spot and area lights,
+		// reflection probes, decals) and the directional lights' depth pass copy (sun_visibility(), sun_direction() and
+		// the like may run in a depth pass's fragment code).
+		for (uint32_t i = 0; i < uniforms.size(); i++) {
+			RD::Uniform &u = uniforms.write[i];
+			if (u.binding == 3 || u.binding == 4 || u.binding == 5 || u.binding == 6 || u.binding == 12) {
+				u.clear_ids();
+				u.append_id(scene_shader.default_vec4_xform_buffer);
+			} else if (u.binding == 7) {
+				u.clear_ids();
+				u.append_id(light_storage->get_depth_pass_directional_light_buffer());
+			}
+		}
+		render_base_uniform_set_depth = RD::get_singleton()->uniform_set_create(uniforms, scene_shader.default_shader_rd, SCENE_UNIFORM_SET);
 	}
 }
 
@@ -4425,6 +4498,12 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.binding = 42;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		RID feedback_buffer = TextureStreaming::get_singleton() ? TextureStreaming::get_singleton()->feedback_buffer_get_uniform_rid() : RID();
+		if (p_render_data == nullptr) {
+			// Depth-only passes (the pre-pass, shadows, material and UV2 bakes) never write the feedback: bind a buffer of
+			// their own, so the frame graph does not order them after each other and the colour passes through it. The
+			// depth pre-pass has its own, so it can run beside async work that forks after the shadows (async-lighting.md).
+			feedback_buffer = p_render_list == RENDER_LIST_OPAQUE ? scene_shader.depth_prepass_material_feedback_buffer : scene_shader.default_material_feedback_buffer;
+		}
 		if (feedback_buffer.is_null()) {
 			feedback_buffer = scene_shader.default_material_feedback_buffer;
 		}
@@ -6083,7 +6162,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	/* OIT resolve */
 	{
 		Vector<String> modes;
-		modes.push_back("\n");
+		modes.push_back(SceneShaderForwardClustered::oit_extinction_revealage() ? "\n#define OIT_EXTINCTION\n" : "\n");
 		oit_resolve.shader.initialize(modes);
 		oit_resolve.shader_version = oit_resolve.shader.version_create();
 

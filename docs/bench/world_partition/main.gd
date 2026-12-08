@@ -19,6 +19,8 @@ extends Node3D
 #     --budget=US       frame_budget_usec (1500); --lead=S lead_time (2); --max-loading=N (4)
 #     --teleport        after the path, jump 1.5 km and count the frames until every needed cell is in
 #     --cell-path=DIR   (user://wp_cells)
+#     --keep=N          HLOD3D.keep_instanced (16); 0 hangs shared kinds on level 0 too
+#     --pt              path traced at 1 sample: logs the BLAS builds and triangles built per frame (the switch cost)
 
 var args := {}
 var wp: WorldPartition3D
@@ -146,6 +148,9 @@ func _build_town() -> void:
 	wp.lead_time = float(args.get("lead", "2"))
 	wp.max_loading_cells = int(args.get("max-loading", "4"))
 	wp.streaming = not args.has("resident")
+	wp.keep_instanced = int(args.get("keep", "16"))
+	if args.has("no-pt-cells"):
+		wp.path_tracing_cells = false
 	add_child(wp)
 	var box := BoxShape3D.new()
 	box.size = Vector3(10, 8, 10)
@@ -171,7 +176,8 @@ func _build_town() -> void:
 	post.height = 5.0
 	post.radial_segments = 8
 	post.material = _mat(Color(0.2, 0.2, 0.2), 9)
-	var tiles := int(ceil(side / 128.0))
+	var lamp_tile := float(args.get("lamp-tile", "128"))
+	var tiles := int(ceil(side / lamp_tile))
 	for tx in tiles:
 		for tz in tiles:
 			var mm := MultiMesh.new()
@@ -179,10 +185,10 @@ func _build_town() -> void:
 			mm.mesh = post
 			mm.instance_count = 24
 			for j in 24:
-				mm.set_instance_transform(j, Transform3D(Basis(), Vector3(rng.randf_range(0, 128), 2.5, rng.randf_range(0, 128))))
+				mm.set_instance_transform(j, Transform3D(Basis(), Vector3(rng.randf_range(0, lamp_tile), 2.5, rng.randf_range(0, lamp_tile))))
 			var mmi := MultiMeshInstance3D.new()
 			mmi.multimesh = mm
-			mmi.position = Vector3(-side * 0.5 + tx * 128.0, 0, -side * 0.5 + tz * 128.0)
+			mmi.position = Vector3(-side * 0.5 + tx * lamp_tile, 0, -side * 0.5 + tz * lamp_tile)
 			wp.add_child(mmi)
 	_log("town: %d houses, %d lamp tiles over %.0f m" % [n, tiles * tiles, side])
 
@@ -209,6 +215,9 @@ func _env() -> void:
 	e.sky = sky
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	e.tonemap_mode = Environment.TONE_MAPPER_AGX
+	if args.has("pt"):
+		e.pathtracing_enabled = true
+		ProjectSettings.set_setting("rendering/pathtracing/samples_per_pixel", 1)
 	env.environment = e
 	add_child(env)
 	cam = Camera3D.new()
@@ -242,6 +251,12 @@ func _run() -> void:
 			wp.streaming = true
 			wp.streaming = false # loads every cell
 	_log(_stats_line("after setup:"))
+	if args.has("drain") and wp:
+		var c0 := 0
+		for i in wp.get_cell_count():
+			if ResourceLoader.has_cached(wp.cells_data[i]["file"]):
+				c0 += 1
+		_log("cell scenes cached after setup: %d" % c0)
 	var speed := float(args.get("speed", "30"))
 	var every := int(args.get("every", "60"))
 	var length := float(args.get("path", "3000"))
@@ -259,11 +274,18 @@ func _run() -> void:
 	var proc: PackedFloat64Array = []
 	var unsettled_shots := 0
 	var frame_ms: PackedFloat64Array = []
+	var blas_builds: PackedInt64Array = []
+	var tris_built: PackedInt64Array = []
+	var vp := get_viewport().get_viewport_rid()
 	var last := Time.get_ticks_usec()
 	for f in frames + 1:
 		_place(f * dt * speed)
 		await get_tree().process_frame
 		var now := Time.get_ticks_usec()
+		if args.has("pt"):
+			var V := RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE
+			blas_builds.append(RenderingServer.viewport_get_render_info(vp, V, RenderingServer.VIEWPORT_RENDER_INFO_RT_BLAS_BUILDS))
+			tris_built.append(RenderingServer.viewport_get_render_info(vp, V, RenderingServer.VIEWPORT_RENDER_INFO_RT_TRIANGLES_BUILT))
 		if f % every != 1: # the frame after a shot carries the PNG save
 			frame_ms.append((now - last) / 1000.0)
 		last = now
@@ -289,6 +311,22 @@ func _run() -> void:
 	var p := proc.duplicate()
 	p.sort()
 	_log("process ms: p50 %.2f, p99 %.2f, max %.2f" % [p[p.size() / 2], p[int(p.size() * 0.99)], p[p.size() - 1]])
+	if blas_builds.size() > 0:
+		var tb := tris_built.duplicate()
+		tb.sort()
+		var bb := blas_builds.duplicate()
+		bb.sort()
+		var busy := 0
+		for t in tris_built:
+			busy += 1 if t > 0 else 0
+		_log("PT BLAS builds per frame: max %d, p99 %d; triangles built per frame: max %d, p99 %d, frames building %d of %d" % [bb[bb.size() - 1], bb[int(bb.size() * 0.99)], tb[tb.size() - 1], tb[int(tb.size() * 0.99)], busy, tb.size()])
+		var worst := []
+		for i in tris_built.size():
+			if tris_built[i] > 0:
+				worst.append([tris_built[i], i])
+		worst.sort()
+		worst.reverse()
+		_log("worst frames (triangles, frame): %s" % [worst.slice(0, 8)])
 	var fm := frame_ms.duplicate()
 	fm.sort()
 	_log("frame ms: p50 %.2f, p99 %.2f, max %.2f" % [fm[fm.size() / 2], fm[int(fm.size() * 0.99)], fm[fm.size() - 1]])
@@ -305,4 +343,17 @@ func _run() -> void:
 			await get_tree().process_frame
 			n += 1
 		_log("teleport 1.5 km: settled after %d frames (%.2f s at 30 fps); %s" % [n, n / 30.0, wp.get_streaming_stats()])
+		if args.has("drain"):
+			while wp.get_streaming_stats()["removing"] > 0 and n < 6000:
+				await get_tree().process_frame
+				n += 1
+			_log("drained after %d frames" % n)
+			var cached := 0
+			var loaded := 0
+			for i in wp.get_cell_count():
+				if ResourceLoader.has_cached(wp.cells_data[i]["file"]):
+					cached += 1
+				if wp.get_cell_state(i) == 4:
+					loaded += 1
+			_log("cell scenes still cached: %d (cells loaded %d)" % [cached, loaded])
 	get_tree().quit()

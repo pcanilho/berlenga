@@ -24,6 +24,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "scene/resources/packed_scene.h"
 
 class Camera3D;
 class GeometryInstance3D;
@@ -56,10 +57,13 @@ private:
 	real_t unload_hysteresis = 0.1;
 	int max_loading_cells = 4;
 	int frame_budget_usec = 1500;
+	bool path_tracing_cells = true; // streamed actors get a TLAS partition per cell and BLAS prewarm
 	Array cells_data; // the partition's table, saved with the scene
 
 	struct LoadJob {
 		String file;
+		bool requested = false; // the file is still being read by ResourceLoader's threaded load
+		Ref<PackedScene> scene; // read, to instantiate on a worker
 		Node *root = nullptr; // the instantiated cell, its actors detached into actors
 		LocalVector<Node *> actors;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
@@ -69,9 +73,7 @@ private:
 		Rect2 rect; // ground (x, z) in this node's space
 		real_t reach = 0.0;
 		int grid = 0;
-		LocalVector<NodePath> hold_paths; // stand-ins to hold, relative to this node
-		LocalVector<ObjectID> hold;
-		bool hold_resolved = false;
+		LocalVector<uint32_t> hold; // into holds: the stand-ins its actors hang on
 		int actor_count = 0;
 		// Run time.
 		CellState state = CELL_UNLOADED;
@@ -81,7 +83,17 @@ private:
 		uint64_t wanted_frame = 0;
 		real_t order = 0.0;
 		bool active = false; // in active_cells
+		int64_t rt_cell = -1; // path tracer partition id, unique in the process
 	};
+	struct HoldNode {
+		int child = -1; // index under HLOD3D's "HLODCells"
+		ObjectID id;
+		Vector3 center; // its box centre in this node's space
+		real_t reach = 0.0; // its begin plus margin: inside it the camera would see the originals
+		bool resolved = false;
+	};
+	LocalVector<HoldNode> holds;
+	uint32_t holds_prewarmed = 0; // holds resolved ahead of need, a slice a frame
 	struct Grid {
 		real_t size = 0.0;
 		real_t reach_max = 0.0;
@@ -98,6 +110,7 @@ private:
 	Vector3 view_last;
 	Vector3 view_velocity;
 	bool view_has_last = false;
+	bool free_now = false; // being deleted: free on this thread
 	bool held_saved = false; // editor save in progress: holds lifted
 
 	// Stats.
@@ -127,13 +140,18 @@ private:
 	void _update();
 	void _start_load(uint32_t p_cell);
 	static void _load_task(void *p_job);
-	void _finish_job(Cell &r_cell);
+	bool _advance_load(Cell &r_cell, bool p_block);
+	LocalVector<String> abandoned; // threaded requests of cells dropped while read: claimed once done
+	void _claim_abandoned(bool p_block);
 	void _free_job(LoadJob *p_job);
 	bool _step_add(Cell &r_cell);
 	bool _step_remove(Cell &r_cell);
 	void _set_holds(const HashSet<ObjectID> &p_hold);
 	void _release_holds();
-	void _resolve_holds(Cell &r_cell);
+	void _tag_rt_cell(Node *p_actor, int64_t p_cell);
+	HoldNode *_resolve_hold(uint32_t p_hold);
+	static void _free_nodes_task(void *p_nodes);
+	void _free_detached(LocalVector<Node *> &r_nodes);
 	void _load_all_now();
 	void _unload_all_now();
 
@@ -156,6 +174,8 @@ public:
 	int get_max_loading_cells() const { return max_loading_cells; }
 	void set_frame_budget_usec(int p_usec) { frame_budget_usec = MAX(p_usec, 0); }
 	int get_frame_budget_usec() const { return frame_budget_usec; }
+	void set_path_tracing_cells(bool p_enable) { path_tracing_cells = p_enable; }
+	bool is_path_tracing_cells() const { return path_tracing_cells; }
 	void set_cells_data(const Array &p_cells);
 	Array get_cells_data() const { return cells_data; }
 

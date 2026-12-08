@@ -187,6 +187,9 @@ private:
 	};
 
 	StageTemplate stage_templates[STAGE_TYPE_MAX];
+	// The stage sources as given to setup() (the generated classes' static arrays, so they live as long as the
+	// program): a shader made from another one's stage reads them (SkyRD's compute variant of the sky shader).
+	const char *setup_stage_sources[STAGE_TYPE_MAX] = {};
 
 	void _build_variant_code(StringBuilder &p_builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template);
 	Vector<String> _build_variant_stage_sources(uint32_t p_variant, CompileData p_data);
@@ -208,6 +211,9 @@ protected:
 	void setup_raytracing(const char *p_raygen_code, const char *p_any_hit_code, const char *p_closest_hit_code, const char *p_miss_code, const char *p_intersection_code, const char *p_name);
 
 public:
+	// The fragment stage source as given to setup() (SkyRD makes its compute variant from it).
+	const char *get_fragment_source() const { return setup_stage_sources[STAGE_TYPE_FRAGMENT]; }
+
 	RID version_create(bool p_embedded = true);
 
 	void version_set_code(RID p_version, const HashMap<String, String> &p_code, const String &p_uniforms, const String &p_vertex_globals, const String &p_fragment_globals, const Vector<String> &p_custom_defines);

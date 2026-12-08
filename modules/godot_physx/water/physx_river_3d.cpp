@@ -37,6 +37,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/thread.h"
 #include "core/templates/hash_set.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/gpu_particles_3d.h"
@@ -4728,17 +4729,36 @@ Array PhysXRiver3D::get_waterfalls() const {
 	return out;
 }
 
-bool PhysXRiver3D::_locate(const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const {
-	if ((int)sections.size() < 2 || get_curve().is_null() || !is_inside_tree() || !p_world.is_finite()) {
+bool PhysXRiver3D::_locate_frame(LocateFrame &r_frame) const {
+	if ((int)sections.size() < 2 || !is_inside_tree()) {
 		return false;
 	}
-	const Transform3D xf = get_global_transform();
-	const Curve3D *curve = get_curve().ptr();
+	r_frame.curve_ref = get_curve();
+	if (r_frame.curve_ref.is_null()) {
+		return false;
+	}
+	r_frame.curve = r_frame.curve_ref.ptr();
+	r_frame.xf = get_global_transform();
+	r_frame.inv = r_frame.xf.affine_inverse();
+	return true;
+}
+
+bool PhysXRiver3D::_locate(const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const {
+	LocateFrame frame;
+	return _locate_frame(frame) && _locate_in(frame, p_world, r_section, r_t, r_n);
+}
+
+bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const {
+	if (!p_world.is_finite()) {
+		return false;
+	}
+	const Transform3D &xf = p_frame.xf;
+	const Curve3D *curve = p_frame.curve;
 	const uint64_t gen = locate_generation.get();
 	const float fx = (float)p_world.x, fy = (float)p_world.y, fz = (float)p_world.z;
 	if ((real_t)fx != p_world.x || (real_t)fy != p_world.y || (real_t)fz != p_world.z) {
 		// Double builds: the key holds float bits, so only points a float holds exactly use the memo.
-		return _locate_compute(xf.affine_inverse().xform(p_world), r_section, r_t, r_n);
+		return _locate_compute(p_frame.inv.xform(p_world), curve, r_section, r_t, r_n);
 	}
 	LocateKey key;
 	memcpy(&key.x, &fx, sizeof(float));
@@ -4764,7 +4784,7 @@ bool PhysXRiver3D::_locate(const Vector3 &p_world, int &r_section, float &r_t, f
 		}
 	}
 	LocateHit hit;
-	const bool inside = _locate_compute(xf.affine_inverse().xform(p_world), hit.section, hit.t, hit.n);
+	const bool inside = _locate_compute(p_frame.inv.xform(p_world), curve, hit.section, hit.t, hit.n);
 	if (!inside) {
 		hit = LocateHit();
 	}
@@ -4787,10 +4807,10 @@ bool PhysXRiver3D::_locate(const Vector3 &p_world, int &r_section, float &r_t, f
 	return true;
 }
 
-bool PhysXRiver3D::_locate_compute(const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const {
+bool PhysXRiver3D::_locate_compute(const Vector3 &p_local, const Curve3D *p_curve, int &r_section, float &r_t, float &r_n) const {
 	const int count = (int)sections.size();
-	const Ref<Curve3D> c = get_curve();
-	if (count < 2 || c.is_null()) {
+	const Curve3D *c = p_curve;
+	if (count < 2 || c == nullptr) {
 		return false;
 	}
 	const Vector3 local = p_local;
@@ -4835,10 +4855,18 @@ float PhysXRiver3D::sample_depth(const Vector3 &p_world_pos) const {
 }
 
 float PhysXRiver3D::sample_height(const Vector3 &p_world_pos) const {
+	LocateFrame frame;
+	if (!_locate_frame(frame)) {
+		return -Math::INF;
+	}
+	return _sample_height_in(frame, p_world_pos);
+}
+
+float PhysXRiver3D::_sample_height_in(const LocateFrame &p_frame, const Vector3 &p_world_pos) const {
 	int i;
 	float t;
 	float n;
-	if (!_locate(p_world_pos, i, t, n)) {
+	if (!_locate_in(p_frame, p_world_pos, i, t, n)) {
 		return -Math::INF;
 	}
 	const float d = Math::lerp(cross_value(sections[i], sections[i].depth, n, bank_margin, cross_segments),
@@ -4859,9 +4887,8 @@ float PhysXRiver3D::sample_height(const Vector3 &p_world_pos) const {
 			local_y += a.wave_amp * Math::sin(a.wave_k * x) * Math::exp(-x / a.wave_decay) * MIN(x * a.wave_k / (float)Math::PI, 1.0f);
 		}
 	}
-	const Transform3D xf = get_global_transform();
-	const Vector3 local = xf.affine_inverse().xform(p_world_pos);
-	return xf.xform(Vector3(local.x, local_y, local.z)).y + _live_height_at(p_world_pos);
+	const Vector3 local = p_frame.inv.xform(p_world_pos);
+	return p_frame.xf.xform(Vector3(local.x, local_y, local.z)).y + _live_height_at(p_world_pos);
 }
 
 Vector3 PhysXRiver3D::sample_flow(const Vector3 &p_world_pos) const {
@@ -5102,6 +5129,33 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 
 float PhysXRiver3D::contract_water_height_at(const Vector3 &p_position) const {
 	return sample_height(p_position);
+}
+
+void PhysXRiver3D::contract_water_heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const {
+	LocateFrame frame;
+	if (!_locate_frame(frame)) {
+		for (int k = 0; k < p_count; k++) {
+			r_heights[k] = -Math::INF;
+		}
+		return;
+	}
+	for (int k = 0; k < p_count; k++) {
+		r_heights[k] = _sample_height_in(frame, p_positions[k]);
+	}
+}
+
+bool PhysXRiver3D::contract_water_parallel_height_reads() const {
+	if (!Thread::is_main_thread()) {
+		return false;
+	}
+	const Ref<Curve3D> c = get_curve();
+	if (c.is_valid()) {
+		c->get_baked_length(); // bakes a changed curve now, not on the first worker's read
+	}
+	if (is_inside_tree()) {
+		(void)get_global_transform(); // settles a dirty transform here too
+	}
+	return true;
 }
 
 void PhysXRiver3D::contract_water_disturb(uint64_t p_owner, const Vector3 &p_position, float p_radius, float p_strength) {

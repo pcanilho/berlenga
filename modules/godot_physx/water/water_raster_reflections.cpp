@@ -18,6 +18,7 @@
 
 #include "water_raster_reflections.h"
 
+#include "core/config/engine.h"
 #include "core/object/callable_mp.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/light_3d.h"
@@ -51,6 +52,40 @@ bool WaterSkyReadback::take(Ref<Image> &r_image) {
 	return true;
 }
 
+// Every directional, omni and spot light in the tree, found by one walk of the whole tree shared by all water
+// nodes and done at most every 15 process frames. Each water node searched the tree itself (once a second for
+// the sun, twice a second for lamps), and with dozens of water nodes in a valley the walks were about a tenth of
+// the main thread's frame. A light added since the last walk is seen at the next one, within a quarter second.
+static struct {
+	SceneTree *tree = nullptr;
+	uint64_t frame = 0;
+	bool valid = false;
+	LocalVector<ObjectID> directional;
+	LocalVector<ObjectID> local; // omni and spot
+} shared_lights;
+
+static void _shared_lights_refresh(Node *p_node) {
+	SceneTree *tree = p_node->get_tree();
+	const uint64_t frame = Engine::get_singleton()->get_process_frames();
+	if (shared_lights.valid && shared_lights.tree == tree && frame - shared_lights.frame < 15) {
+		return;
+	}
+	shared_lights.tree = tree;
+	shared_lights.frame = frame;
+	shared_lights.valid = true;
+	shared_lights.directional.clear();
+	shared_lights.local.clear();
+	TypedArray<Node> lights = tree->get_root()->find_children("*", "Light3D", true, false);
+	for (int i = 0; i < lights.size(); i++) {
+		Object *o = lights[i];
+		if (Object::cast_to<DirectionalLight3D>(o) != nullptr) {
+			shared_lights.directional.push_back(o->get_instance_id());
+		} else if (Object::cast_to<OmniLight3D>(o) != nullptr || Object::cast_to<SpotLight3D>(o) != nullptr) {
+			shared_lights.local.push_back(o->get_instance_id());
+		}
+	}
+}
+
 // The brightest shown directional light: the sun by day, the moon at night (a sky clock hides the body below the
 // horizon, so the first light found, the sun, stayed chosen all night and the water lost the moon's glitter path and
 // its light in the water). Searched again every second, and four times as often while the chosen one is hidden.
@@ -62,10 +97,10 @@ DirectionalLight3D *WaterRasterReflections::find_sun(Node3D *p_node) {
 		sun = ObjectID();
 		s = nullptr;
 		float best = -1.0f;
-		TypedArray<Node> lights = p_node->get_tree()->get_root()->find_children("*", "DirectionalLight3D", true, false);
-		for (int i = 0; i < lights.size(); i++) {
-			DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(lights[i]);
-			if (l == nullptr || !l->is_visible_in_tree() || l->get_sky_mode() == DirectionalLight3D::SKY_MODE_SKY_ONLY) {
+		_shared_lights_refresh(p_node);
+		for (const ObjectID &id : shared_lights.directional) {
+			DirectionalLight3D *l = ObjectDB::get_instance<DirectionalLight3D>(id);
+			if (l == nullptr || !l->is_inside_tree() || !l->is_visible_in_tree() || l->get_sky_mode() == DirectionalLight3D::SKY_MODE_SKY_ONLY) {
 				continue;
 			}
 			const Color c = l->get_color().srgb_to_linear();
@@ -108,6 +143,10 @@ void WaterRasterReflections::free_shared() {
 	shared_sky_bake.texture.unref();
 	shared_sky_bake.sky = RID();
 	shared_sky_bake.has_radiance = false;
+	shared_lights.valid = false;
+	shared_lights.tree = nullptr;
+	shared_lights.directional.reset();
+	shared_lights.local.reset();
 }
 
 void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera) {
@@ -234,18 +273,16 @@ void WaterRasterReflections::_update_lamps(Node3D *p_node, const Camera3D *p_cam
 			bool operator<(const Found &p_other) const { return dist < p_other.dist; }
 		};
 		LocalVector<Found> found;
-		for (const char *type : { "OmniLight3D", "SpotLight3D" }) {
-			TypedArray<Node> lights = p_node->get_tree()->get_root()->find_children("*", type, true, false);
-			for (int i = 0; i < lights.size(); i++) {
-				Light3D *l = Object::cast_to<Light3D>(lights[i]);
-				if (l == nullptr || !l->is_visible_in_tree() || l->get_param(Light3D::PARAM_ENERGY) <= 0.0f) {
-					continue;
-				}
-				// How near the camera its lit sphere comes; a lamp far beyond the water seen nearby is left out.
-				const float reach = l->get_global_position().distance_to(cp) - l->get_param(Light3D::PARAM_RANGE);
-				if (reach < 150.0f) {
-					found.push_back({ l->get_instance_id(), reach });
-				}
+		_shared_lights_refresh(p_node);
+		for (const ObjectID &id : shared_lights.local) {
+			Light3D *l = ObjectDB::get_instance<Light3D>(id);
+			if (l == nullptr || !l->is_inside_tree() || !l->is_visible_in_tree() || l->get_param(Light3D::PARAM_ENERGY) <= 0.0f) {
+				continue;
+			}
+			// How near the camera its lit sphere comes; a lamp far beyond the water seen nearby is left out.
+			const float reach = l->get_global_position().distance_to(cp) - l->get_param(Light3D::PARAM_RANGE);
+			if (reach < 150.0f) {
+				found.push_back({ l->get_instance_id(), reach });
 			}
 		}
 		found.sort();

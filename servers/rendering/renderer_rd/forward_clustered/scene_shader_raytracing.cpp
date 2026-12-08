@@ -2585,6 +2585,15 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
+	// Probes for the water's surface over a point in it (in-water sky light, lamps bent at the surface, the medium gap)
+	// run the custom material's light IN_ANY_HIT path, and the sky light's air leg is a visibility ray.
+	if (GLOBAL_GET("rendering/pathtracing/medium_probe_light_path")) {
+		defines += "\n#define RT_MEDIUM_PROBE_LIGHT\n";
+	}
+	// In a scattering medium the free flight is drawn before the trace, which stops there.
+	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
+		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
@@ -2708,6 +2717,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["RAY_BOUNCES"] = "int(get_total_bounces(payload.packed_bounces_flags))";
 		actions.renames["RAY_DIFFUSE_BOUNCES"] = "int(get_diffuse_bounces(payload.packed_bounces_flags))";
 		actions.renames["RAY_FOOTPRINT"] = "(rt_cone_footprint_log2 > -1e29 ? exp2(rt_cone_footprint_log2) : 0.0)";
+		actions.renames["RAY_PATH_FOOTPRINT"] = "rt_path_footprint()"; // raytracing_material_eval_inc.glsl
 		actions.renames["NORMAL_MAP"] = "normal_map";
 		actions.renames["BENT_NORMAL_MAP"] = "bent_normal_map"; // raster ambient only; the path tracer traces the real light
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth";
