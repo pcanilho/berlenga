@@ -10304,10 +10304,73 @@ void RenderRaytracing::build_decal_volumes(RTViewportState *p_state, const Rende
 //   [H + G, H + G + F) the far lights' indices,
 //   [H + G + F, + cells + 1) each cell's start in this array, then its end,
 //   then the cells' lists.
-void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid) {
+// Light power culling (rendering/pathtracing/light_power_culling): the stochastic light culling of Tokuyoshi
+// and Harada ("Stochastic Light Culling", JCGT 5(1), 2016), here for the light grid. A light's intensity at a
+// point, I(d) = luminance * d^-decay * window, is kept outright where it is at least the threshold T; below it
+// the light reaches the point only where I(d) >= xi * T, xi drawn per light and frame, and is then divided by
+// that chance, min(1, I(d) / T). The image keeps its mean: only the far, dim tail of a light turns into noise.
+// It is how UE 5.8's MegaLights culls lights early by power and falloff, without its bias (Epic's own culling
+// assumes a diffuse surface and cuts the tail outright). The shaders decide the same rule from the light data
+// (lights_power_cull() in raytracing_lights_inc.glsl); this side only needs a radius at least as large.
+static uint32_t _rt_power_cull_hash(uint32_t x) {
+	// lights_vis_hash() in raytracing_lights_inc.glsl.
+	x ^= x >> 16u;
+	x *= 0x7feb352du;
+	x ^= x >> 15u;
+	x *= 0x846ca68bu;
+	x ^= x >> 16u;
+	return x;
+}
+
+float RenderRaytracing::light_power_cull_xi(const float *p_position, uint32_t p_frame) {
+	uint32_t bits[3];
+	memcpy(bits, p_position, sizeof(bits));
+	uint32_t h = _rt_power_cull_hash(bits[0] ^ (p_frame * 0x9e3779b9u));
+	h = _rt_power_cull_hash(h ^ bits[1]);
+	h = _rt_power_cull_hash(h ^ bits[2]);
+	return (float(h >> 8u) + 0.5f) * (1.0f / 16777216.0f);
+}
+
+// How far a positional light reaches this frame under power culling: the largest distance where
+// I(d) >= xi * T, a little wider for the fp16 rounding of its data. p_range when culling leaves it whole.
+float RenderRaytracing::light_power_cull_radius(const RT_LightData &p_light, uint32_t p_frame, float p_threshold) {
+	const float range = p_light.range;
+	const float decay = Math::half_to_float(p_light.attenuation_shadow.attenuation);
+	if (!(p_threshold > 0.0f) || decay < 0.0f || range <= 0.0f) {
+		return range;
+	}
+	const float lum = Math::abs(Math::half_to_float(p_light.emission_rg.r)) * 0.2126f + Math::abs(Math::half_to_float(p_light.emission_rg.g)) * 0.7152f +
+			Math::abs(Math::half_to_float(p_light.emission_b_radius.b)) * 0.0722f;
+	const float target = light_power_cull_xi(p_light.position, p_frame) * p_threshold;
+	auto intensity = [&](float p_d) {
+		float nd = p_d / range;
+		nd *= nd;
+		nd *= nd;
+		nd = MAX(1.0f - nd, 0.0f);
+		return lum * Math::pow(MAX(p_d, 0.0001f), -decay) * nd * nd;
+	};
+	if (intensity(range * 0.5f) >= target * 1.05f && intensity(range * 0.999f) >= target * 1.05f) {
+		return range;
+	}
+	// I(d) falls with d (decay >= 0, the window falls too): bisect for where it crosses the target.
+	float lo = 0.0f;
+	float hi = range;
+	for (int i = 0; i < 32; i++) {
+		const float mid = 0.5f * (lo + hi);
+		if (intensity(mid) >= target) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	return MIN(range, hi * 1.02f + 0.01f);
+}
+
+void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid, uint32_t p_frame, float p_power_cull_threshold) {
 	r_grid.clear();
 	LocalVector<uint32_t> global;
 	LocalVector<uint32_t> bounded;
+	LocalVector<float> reach; // each bounded light's radius this frame (its range, or less under power culling)
 	LocalVector<float> ranges;
 	AABB bounds;
 	for (uint32_t i = 0; i < p_count; i++) {
@@ -10319,11 +10382,12 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 			global.push_back(i);
 			continue;
 		}
-		float r = l.range;
+		float r = light_power_cull_radius(l, p_frame, p_power_cull_threshold);
 		AABB a(Vector3(l.position[0], l.position[1], l.position[2]) - Vector3(r, r, r), Vector3(r, r, r) * 2.0f);
 		bounds = bounded.is_empty() ? a : bounds.merge(a);
 		bounded.push_back(i);
 		ranges.push_back(r);
+		reach.push_back(r);
 	}
 
 	r_grid.resize(RT_LIGHT_GRID_HEADER);
@@ -10331,6 +10395,8 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 		r_grid[i] = 0;
 	}
 	r_grid[3] = global.size();
+	// The power culling threshold the shaders test with (0: off; lights_power_cull()).
+	memcpy(&r_grid[11], &p_power_cull_threshold, sizeof(float));
 	for (uint32_t i = 0; i < global.size(); i++) {
 		r_grid.push_back(global[i]);
 	}
@@ -10351,7 +10417,7 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 	LocalVector<uint32_t> far;
 	for (uint32_t bi = 0; bi < bounded.size(); bi++) {
 		const RT_LightData &l = p_lights[bounded[bi]];
-		const float r = l.range;
+		const float r = reach[bi];
 		const AABB a(Vector3(l.position[0], l.position[1], l.position[2]) - Vector3(r, r, r), Vector3(r, r, r) * 2.0f);
 		if (!bounds.encloses(a)) {
 			far.push_back(bounded[bi]);
@@ -10390,7 +10456,7 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 		for (uint32_t bi = 0; bi < bounded.size(); bi++) {
 			const RT_LightData &l = p_lights[bounded[bi]];
 			Vector3 p(l.position[0], l.position[1], l.position[2]);
-			float r = l.range;
+			float r = reach[bi];
 			int lo[3], hi[3];
 			for (int a = 0; a < 3; a++) {
 				lo[a] = CLAMP((int)Math::floor((p[a] - r - bounds.position[a]) / cell), 0, (int)dims[a] - 1);
@@ -10429,7 +10495,7 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 		for (uint32_t bi = 0; bi < bounded.size(); bi++) {
 			const RT_LightData &l = p_lights[bounded[bi]];
 			Vector3 p(l.position[0], l.position[1], l.position[2]);
-			float r = l.range;
+			float r = reach[bi];
 			int lo[3], hi[3];
 			for (int a = 0; a < 3; a++) {
 				lo[a] = CLAMP((int)Math::floor((p[a] - r - bounds.position[a]) / cell), 0, (int)dims[a] - 1);
@@ -11005,7 +11071,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
 		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, (light_reuse || indirect_reuse) ? &rt_light_instances_scratch : nullptr);
 		// Light positions are relative to the anchor (gather_lights), so is the grid.
-		build_light_grid(rt_light_data, rt_light_count, p_render_data->scene_data->cam_transform.origin - p_state->rt_origin, rt_light_grid_scratch);
+		const float power_cull = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_power_culling") ? MAX(float(GLOBAL_GET_CACHED(double, "rendering/pathtracing/light_power_cull_threshold")), 0.0f) : 0.0f;
+		build_light_grid(rt_light_data, rt_light_count, p_render_data->scene_data->cam_transform.origin - p_state->rt_origin, rt_light_grid_scratch,
+				uint32_t(rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX]), power_cull);
+		// BERLENGA_LIGHT_GRID_STATS=1: every 16 frames, how many light entries the grid's cell lists hold.
+		static const bool grid_stats = OS::get_singleton()->get_environment("BERLENGA_LIGHT_GRID_STATS") == "1";
+		if (grid_stats && (uint32_t(rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX]) % 16) == 0 && rt_light_grid_scratch.size() >= RT_LIGHT_GRID_HEADER) {
+			const uint64_t cells = uint64_t(rt_light_grid_scratch[0]) * rt_light_grid_scratch[1] * rt_light_grid_scratch[2];
+			print_line(vformat("LIGHT_GRID_STATS lights=%d cells=%d words=%d power_cull=%f", rt_light_count, cells, rt_light_grid_scratch.size(), power_cull));
+		}
 		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, rt_light_grid_scratch);
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
@@ -11761,10 +11835,26 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	// Binding 44: the light visibility memory (SSBO; raytracing_lights_inc.glsl).
 	// Made once, zeroed (an empty table), and kept: what it learns carries over frames.
 	{
+		// With shadow_penumbra_reuse, two frames of per-pixel shadow outcomes follow the memory (raytracing_lights_inc.glsl,
+		// RT_PEN_BASE): [0] width, [1] height, [2] [3] debug counts, then 3 uints per pixel and frame. Made again when the
+		// size changes.
+		static const bool penumbra_reuse = bool(GLOBAL_GET("rendering/pathtracing/shadow_penumbra_reuse")) && bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site"));
+		const Size2i pen_size = penumbra_reuse && p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_internal_size() : Size2i();
+		if (p_state->light_visibility_buffer.is_valid() && p_state->light_visibility_pixels != pen_size) {
+			RD::get_singleton()->free_rid(p_state->light_visibility_buffer);
+			p_state->light_visibility_buffer = RID();
+		}
 		if (!p_state->light_visibility_buffer.is_valid()) {
+			const uint64_t pixels = uint64_t(pen_size.width) * uint64_t(pen_size.height);
 			Vector<uint8_t> zeros;
-			zeros.resize(RT_LIGHT_VISIBILITY_UINTS * sizeof(uint32_t));
+			zeros.resize((RT_LIGHT_VISIBILITY_UINTS + (pixels > 0 ? 4 + 6 * pixels : 0)) * sizeof(uint32_t));
 			zeros.fill(0);
+			if (pixels > 0) {
+				uint32_t *words = reinterpret_cast<uint32_t *>(zeros.ptrw());
+				words[RT_LIGHT_VISIBILITY_UINTS] = uint32_t(pen_size.width);
+				words[RT_LIGHT_VISIBILITY_UINTS + 1] = uint32_t(pen_size.height);
+			}
+			p_state->light_visibility_pixels = pen_size;
 			p_state->light_visibility_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 			RD::get_singleton()->set_resource_name(p_state->light_visibility_buffer, "RT Light Visibility");
 		}
@@ -11773,6 +11863,18 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(p_state->light_visibility_buffer);
 		uniforms.push_back(u);
+		// BERLENGA_PENUMBRA_DEBUG=1: every 16 frames, the first hits' shadow rays traced and reused since the last print
+		// (a read back that stalls; debugging only).
+		static const bool penumbra_debug = OS::get_singleton()->get_environment("BERLENGA_PENUMBRA_DEBUG") == "1";
+		if (penumbra_debug && p_state->light_visibility_pixels.width > 0 && (p_state->frame_counter % 16) == 0) {
+			const Vector<uint8_t> counts = RD::get_singleton()->buffer_get_data(p_state->light_visibility_buffer, (RT_LIGHT_VISIBILITY_UINTS + 2) * sizeof(uint32_t), 2 * sizeof(uint32_t));
+			if (counts.size() == 8) {
+				const uint32_t *c = reinterpret_cast<const uint32_t *>(counts.ptr());
+				print_line(vformat("PENUMBRA_STATS traced=%d reused=%d reused_share=%.3f", c[0], c[1], (c[0] + c[1]) > 0 ? double(c[1]) / double(c[0] + c[1]) : 0.0));
+				const uint32_t zero[2] = { 0, 0 };
+				RD::get_singleton()->buffer_update(p_state->light_visibility_buffer, (RT_LIGHT_VISIBILITY_UINTS + 2) * sizeof(uint32_t), sizeof(zero), zero);
+			}
+		}
 	}
 
 	// Binding 45: the radiance cache (SSBO; raytracing_radiance_cache_inc.glsl).
