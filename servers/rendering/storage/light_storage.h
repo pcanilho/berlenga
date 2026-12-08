@@ -218,5 +218,10 @@ public:
 
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) = 0;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) = 0;
+	// A cascade's texels across and down in the directional shadow (its rectangle need not be square).
+	virtual Size2i get_directional_light_cascade_size(RID p_light_instance) {
+		const int s = get_directional_light_shadow_size(p_light_instance);
+		return Size2i(s, s);
+	}
 	virtual void set_directional_shadow_count(int p_count) = 0;
 };
