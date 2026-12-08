@@ -71,6 +71,15 @@ Round 5 (8 Dec, morning). Profiled at 12.8 ms median (p90 25 ms):
 14. Mist upload: the wall fade is a product of one factor per axis, taken per row and column, not per cell.
 Result 12.8 -> 8.8 ms median, p90 25 -> 11 ms.
 
-Next on the main thread: the sea's strandline (get_high_water_at reads the ground four times for the beach slope at
-every flood-map cell: a spike while a flood map is made, every 30 s), the spray sources' depth reads,
-WeatherMap3D::_update_cells (rain, drainage) and the river locate memo.
+Round 6 (8 Dec, late morning):
+15. Sea strandline (PhysXWaterSurface3D::get_high_water_at): the beach slope for the run-up (Stockdon et al. 2006 take
+   the foreshore slope) now comes from the terrain ground already baked under the square every 2 m
+   (_bake_shore_ground()) where it covers the four points, instead of four reads of the deformed ground per call.
+   Every grass field's flood map asks it at each cell, so a map in the making was a spike every 30 s. The slope is the
+   terrain's, without the prints and ripples on it; elsewhere the deformed ground still answers.
+16. Drainage winds: each cell's slope (direction, sine, the smoothstep of it) is kept until the cells' heights change,
+   not taken again every frame.
+Result 8.8 -> 8.3 ms median (the strandline spike falls outside the median; p90 11.2 -> 11.1).
+
+Next on the main thread: the spray transport sweep (a steady-state solve redone every frame), the spray sources'
+depth reads, the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo.

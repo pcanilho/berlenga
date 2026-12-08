@@ -6353,7 +6353,19 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 		Vector2 up(0.0f, 0.0f);
 		float slope = 0.1f; // a typical sandy beach, when no ground answers
 		const WorldGround *g = WorldContracts::ground();
-		if (g != nullptr && g->has_provider()) {
+		// The beach slope from the terrain's ground baked under the square (_bake_shore_ground(), every 2 m) where it
+		// covers all four points: the run-up formula takes the foreshore's slope (Stockdon et al. 2006), a property of
+		// the terrain, not of the prints and ripples on it, and the four ground reads per call were most of a flood
+		// map's cost (every flood-map cell of every grass field asks). The deformed ground answers elsewhere.
+		const float e_bake = 2.0f;
+		float bx0, bx1, bz0, bz1;
+		if (_shore_ground_at(p_world_pos.x + e_bake, p_world_pos.z, bx1) && _shore_ground_at(p_world_pos.x - e_bake, p_world_pos.z, bx0) &&
+				_shore_ground_at(p_world_pos.x, p_world_pos.z + e_bake, bz1) && _shore_ground_at(p_world_pos.x, p_world_pos.z - e_bake, bz0) &&
+				MAX(MAX(bx0, bx1), MAX(bz0, bz1)) < 1.0e4f) {
+			up = Vector2(bx1 - bx0, bz1 - bz0) / (2.0f * e_bake);
+			slope = up.length();
+			up = slope > 1e-5f ? up / slope : Vector2();
+		} else if (g != nullptr && g->has_provider()) {
 			const float e = 2.0f;
 			const float hx = g->height_at(p_world_pos + Vector3(e, 0, 0)) - g->height_at(p_world_pos - Vector3(e, 0, 0));
 			const float hz = g->height_at(p_world_pos + Vector3(0, 0, e)) - g->height_at(p_world_pos - Vector3(0, 0, e));
