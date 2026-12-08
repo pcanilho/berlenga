@@ -1736,6 +1736,18 @@ class RenderRaytracing {
 	} capture_budget;
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	bool cage_allowed(const void *p_surf) const;
+	// Ray proxy bands of the view (set_proxy_band()): a camera pixel's width (m) at distance d is
+	// pixel_base + pixel_slope * d. Where the instance's largest proxy card (rt_ray_proxy_size) is no wider than a pixel,
+	// its proxy casts its shadows (ray_proxy_shadows); no wider than camera_pixels pixels, the proxy stands in for every
+	// ray and the exact surfaces leave the TLAS (ray_proxy_camera_pixels; NVIDIA, "Real-time Path Tracing of Massive
+	// Dynamic Foliage", HPG 2026: distant foliage traced as coarse proxies within a screen-space error).
+	struct RTProxyBand {
+		bool shadows = false;
+		float camera_pixels = 0.0f; // 0: the exact surfaces always meet camera rays.
+		float pixel_base = 0.0f;
+		float pixel_slope = 0.0f;
+		Vector3 camera;
+	} proxy_band;
 	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
 	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
 	// through the cage. Each tet is one TLAS instance.
@@ -2331,6 +2343,14 @@ public:
 	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
 	// The view is_rest_surface() measures against: the camera of p_render_data.
 	void set_rest_view(const RenderDataRD *p_render_data);
+	void set_proxy_band(const RenderDataRD *p_render_data);
+	enum RTProxyBandLevel : uint8_t {
+		RT_PROXY_BAND_NONE, // The proxy only meets diffuse bounces.
+		RT_PROXY_BAND_SHADOWS, // It also casts the instance's shadows.
+		RT_PROXY_BAND_ALL, // It stands in for every ray; the exact surfaces are not traced.
+	};
+	// p_aabb: the instance's world bounds; p_size: its rt_ray_proxy_size.
+	RTProxyBandLevel proxy_band_level(const AABB &p_aabb, float p_size) const;
 	// The cage p_surf (a static surface whose shader has rt_vertex_far_rest) is traced through while
 	// rendering/pathtracing/tet_cages is on, or null: not caged, or its cage is queued (r_pending) and the plain mesh
 	// stands in meanwhile.

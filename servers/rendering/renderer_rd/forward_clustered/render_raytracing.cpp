@@ -2545,6 +2545,36 @@ bool RenderRaytracing::cage_allowed(const void *p_surf) const {
 	return rest_view.planes.is_empty() || aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
 }
 
+void RenderRaytracing::set_proxy_band(const RenderDataRD *p_render_data) {
+	proxy_band = RTProxyBand();
+	if (!rt_ray_proxies_enabled() || !p_render_data || !p_render_data->scene_data) {
+		return;
+	}
+	const Projection &proj = p_render_data->scene_data->cam_projection;
+	const int height = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_internal_size().y : 0;
+	if (height <= 0 || proj.columns[1][1] == 0.0f) {
+		return;
+	}
+	proxy_band.shadows = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ray_proxy_shadows");
+	proxy_band.camera_pixels = MAX(float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/ray_proxy_camera_pixels")), 0.0f);
+	const float pixel = 2.0f / (Math::abs(float(proj.columns[1][1])) * float(height));
+	(p_render_data->scene_data->cam_orthogonal ? proxy_band.pixel_base : proxy_band.pixel_slope) = pixel;
+	proxy_band.camera = p_render_data->scene_data->main_cam_transform.origin;
+}
+
+RenderRaytracing::RTProxyBandLevel RenderRaytracing::proxy_band_level(const AABB &p_aabb, float p_size) const {
+	if (p_size <= 0.0f || (!proxy_band.shadows && proxy_band.camera_pixels <= 0.0f)) {
+		return RT_PROXY_BAND_NONE;
+	}
+	// The nearest point of the bounds decides, so a MultiMesh switches with its nearest copy.
+	const Vector3 nearest = proxy_band.camera.clamp(p_aabb.position, p_aabb.position + p_aabb.size);
+	const float pixel = proxy_band.pixel_base + proxy_band.pixel_slope * nearest.distance_to(proxy_band.camera);
+	if (proxy_band.camera_pixels > 0.0f && pixel * proxy_band.camera_pixels >= p_size) {
+		return RT_PROXY_BAND_ALL;
+	}
+	return proxy_band.shadows && pixel >= p_size ? RT_PROXY_BAND_SHADOWS : RT_PROXY_BAND_NONE;
+}
+
 bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) const {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
@@ -3839,6 +3869,10 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 		if (is_rest_surface(surf, true)) {
 			continue; // Traced from its rest mesh.
 		}
+		if (!surf->rt_ray_proxy && inst->rt_has_ray_proxy && (inst->layer_mask & p_ctx.camera_visible_layers) != 0 && !inst->rt_shadows_only &&
+				proxy_band_level(inst->transformed_aabb, inst->rt_ray_proxy_size) == RT_PROXY_BAND_ALL) {
+			continue; // Its proxy stands in for every ray: the exact surface is not traced, so not captured.
+		}
 		// Captures can only be committed once the surface's hit group is traced, so they aren't recorded before.
 		uint32_t material_slot = UINT32_MAX;
 		uint16_t material_counter = 0;
@@ -4060,6 +4094,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const RTViewFrustum frustum(p_render_data);
 	set_rest_view(p_render_data);
+	set_proxy_band(p_render_data);
 	if (dicer) {
 		dicer->set_view(p_render_data);
 	}
@@ -6886,10 +6921,14 @@ private:
 		uint8_t shadow = 0;
 		uint8_t proxy = 0; // Ray proxy surfaces: RT_PROXY_BIT alone, or 0 (see _instance_masks).
 
-		// Transparent surfaces use the transparent camera lane.
+		// Transparent surfaces use the transparent camera lane. A proxy on the camera lane stands in for every ray
+		// (RenderRaytracing::RT_PROXY_BAND_ALL): the exact surfaces are left out.
 		uint8_t for_surface(bool p_transparent, bool p_ray_proxy = false) const {
 			if (p_ray_proxy) {
 				return proxy;
+			}
+			if (proxy & RT_VIS_BIT) {
+				return 0;
 			}
 			return p_transparent ? uint8_t((camera_visible ? RT_MASK_TRANSPARENT : 0) | shadow) : opaque;
 		}
@@ -6973,11 +7012,6 @@ private:
 	float lod_threshold = 0.0f;
 	float lod_distance_multiplier = 1.0f;
 	bool lod_orthogonal = false;
-	// Ray proxy shadow band: a camera pixel's width (m) at distance d is proxy_pixel_base + proxy_pixel_slope * d.
-	bool proxy_shadows = false;
-	float proxy_pixel_base = 0.0f;
-	float proxy_pixel_slope = 0.0f;
-	Vector3 proxy_camera;
 	Vector3 lod_camera;
 	// Streaming cell of the instance whose TLAS entries are being pushed (_push_tlas_instance), -1 for none.
 	int32_t partition_group = -1;
@@ -7142,14 +7176,7 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			cluster_lod_view.threshold = 2.0f * pixel_error / (height * Math::abs(projection.columns[1][1]));
 			cluster_lod_view.z_near = MAX(p_render_data->scene_data->z_near, 0.001f);
 		}
-		const Projection &proxy_proj = p_render_data->scene_data->cam_projection;
-		const int proxy_height = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_internal_size().y : 0;
-		if (rt_ray_proxies_enabled() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ray_proxy_shadows") && proxy_height > 0 && proxy_proj.columns[1][1] != 0.0f) {
-			proxy_shadows = true;
-			const float pixel = 2.0f / (Math::abs(float(proxy_proj.columns[1][1])) * float(proxy_height));
-			(p_render_data->scene_data->cam_orthogonal ? proxy_pixel_base : proxy_pixel_slope) = pixel;
-			proxy_camera = p_render_data->scene_data->main_cam_transform.origin;
-		}
+		rt.set_proxy_band(p_render_data);
 	}
 	for (const RTCaptureRequest &capture : r_captures) {
 		pending_surface_count += capture.recorded ? 0 : 1;
@@ -7598,15 +7625,17 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 			masks.proxy = masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
 			// Shadow band: past the distance where a camera pixel is as wide as the proxy's largest card, a card is
 			// sub-pixel, so the proxy casts the instance's shadows too and the exact leaves only meet camera and specular
-			// rays. The nearest point of the instance's bounds decides, so a MultiMesh switches with its nearest copy.
-			if (proxy_shadows && masks.camera_visible && masks.shadow != 0 && p_inst.rt_ray_proxy_size > 0.0f) {
-				const AABB &aabb = p_inst.transformed_aabb;
-				const Vector3 nearest = proxy_camera.clamp(aabb.position, aabb.position + aabb.size);
-				if (proxy_pixel_base + proxy_pixel_slope * nearest.distance_to(proxy_camera) >= p_inst.rt_ray_proxy_size) {
-					masks.proxy |= masks.shadow;
-					masks.opaque &= uint8_t(~masks.shadow);
-					masks.shadow = 0;
-				}
+			// rays. Camera band (ray_proxy_camera_pixels): further still, the proxy takes the camera lane as well and the
+			// exact surfaces leave the TLAS (no traversal of their leaves, no capture).
+			const RenderRaytracing::RTProxyBandLevel level = masks.camera_visible ? rt.proxy_band_level(p_inst.transformed_aabb, p_inst.rt_ray_proxy_size) : RenderRaytracing::RT_PROXY_BAND_NONE;
+			if (level == RenderRaytracing::RT_PROXY_BAND_ALL && masks.proxy != 0) {
+				masks.proxy |= masks.opaque; // RT_VIS_BIT and the shadow groups.
+				masks.opaque = 0;
+				masks.shadow = 0;
+			} else if (level != RenderRaytracing::RT_PROXY_BAND_NONE && masks.shadow != 0) {
+				masks.proxy |= masks.shadow;
+				masks.opaque &= uint8_t(~masks.shadow);
+				masks.shadow = 0;
 			}
 		} else {
 			masks.opaque |= masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
