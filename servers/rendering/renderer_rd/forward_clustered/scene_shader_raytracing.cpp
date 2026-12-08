@@ -2995,6 +2995,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/ray_proxies")) {
 		defines += "\n#define RT_RAY_PROXIES\n";
 	}
+	// The path loop's media light sample (gas, haze, water) from one call site instead of one per medium.
+	if (GLOBAL_GET("rendering/pathtracing/raygen_single_volume_light")) {
+		defines += "\n#define RT_RAYGEN_SINGLE_VOLUME_LIGHT\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
