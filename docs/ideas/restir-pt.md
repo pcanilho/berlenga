@@ -653,6 +653,30 @@ px; Enhanced uses 30 px at 1080p and warns that a small radius raises correlatio
 small radius brings under Ray Reconstruction, so the radius stays 16 px. Reuse at a third of the resolution is worth
 +8 dB on the night street.
 
+## Fewer partners for settled pixels (8 Dec)
+
+Setting `rendering/pathtracing/indirect_reuse_adaptive_neighbors` (off; state bit 15). On lavapipe the reuse passes
+cost more than the trace (night: trace 125 ms, temporal 45, pair 63, spatial 67), unlike the 4090-class split in ReSTIR
+PT Enhanced (Lin, Kettunen and Wyman, I3D 2026, Table 1: spatial 3.4 ms of 13 after paired reuse). RTXDI-Library's
+DI spatial resampling sets the neighbour count from the history: `numDisocclusionBoostSamples` while the reservoir's
+M is under `targetHistoryLength`, `numSamples` after (DI/SpatialResampling.hlsli; defaults 8, 2 and 0, so the boost
+is off by default). Here the other way round: a pixel whose temporal reservoir holds RT_IR_SETTLED_M candidates keeps
+RT_IR_SETTLED_TABLES of its pairing tables; a pair is traced when either pixel keeps it. The count reads M only, and
+pairwise MIS weighs the candidates each pixel has, so it stays unbiased by construction (not shown by a test: in a short 64 spp run few pixels reach M 20).
+
+Lavapipe, 480x270, 24 frames, 1 spp (pair + spatial ms, PSNR):
+
+| Variant | Night | Canopy | Panning (960x540, scale 0.5) |
+| --- | --- | --- | --- |
+| 3 partners (reuse on) | 131 ms, 27.98 dB | 132 ms, 25.59 dB | 469 ms, 30.89 dB |
+| 1 partner from M 8 | 81 ms, 26.08 dB | 94 ms, 25.42 dB | 350 ms, 28.56 dB |
+| 2 partners at M 20 (kept) | 112 ms, 27.26 dB | 112 ms, 25.56 dB | 377 ms, 30.09 dB |
+
+The kept variant cuts the two passes 13-20% for 0.7-0.8 dB on night and panning (canopy flat). Raw 1 spp PSNR
+overstates what Ray Reconstruction shows; the 4090 lines under RR decide. Means at 1 spp follow the noise through the
+tonemap (reuse off 80.0, on 82.4, reference 83.2; at 64 spp off and on both 83.17), so a lower mean with fewer
+partners is noise, not bias.
+
 ## Hybrid shift and the every-bounce radiance cache
 
 With the radiance cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce, on by default on main) the

@@ -116,6 +116,12 @@ bool rt_ir_variable_rate() {
 	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 256u) != 0u;
 }
 
+// rendering/pathtracing/indirect_reuse_adaptive_neighbors (state bit 15): settled pixels resample with one partner
+// (rt_ir_kept_tables()).
+bool rt_ir_adaptive_neighbours() {
+	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 32768u) != 0u;
+}
+
 uint rt_ir_pair_vis_uints() {
 	return rt_ir_selecting() ? RT_IR_PAIR_VIS_SELECT : RT_IR_PAIR_VIS;
 }
@@ -132,7 +138,7 @@ bool rt_ir_enabled() {
 }
 
 uint rt_ir_state() {
-	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap, bit 6: temporal fallback, bit 7: temporal visibility shortcut, bit 8: variable rate, bits 9-14: its budget in 16ths
+	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap, bit 6: temporal fallback, bit 7: temporal visibility shortcut, bit 8: variable rate, bits 9-14: its budget in 16ths, bit 15: adaptive neighbour count
 }
 
 // rendering/pathtracing/indirect_reuse_enhanced: the ReSTIR PT Enhanced pieces (Lin, Kettunen and Wyman, I3D 2026).
@@ -1568,6 +1574,34 @@ uint rt_ir_selected(ivec2 p_pixel) {
 	return rt_ir_selecting() ? rt_ir.data[rt_ir_pair_vis_base(p_pixel) + RT_IR_SELECT_WORD] : (1u << RT_IR_NEIGHBOURS) - 1u;
 }
 
+// Adaptive neighbour count: RTXDI's spatial resampling takes more neighbours where a pixel's history is short
+// (numDisocclusionBoostSamples while M < targetHistoryLength, RTXDI-Library DI/SpatialResampling.hlsli); here the other
+// way round, as a cost cut: a pixel whose temporal reservoir holds RT_IR_SETTLED_M or more candidates keeps one of its
+// tables, every other pixel all of them. The count reads only the reservoir's M (its history length), never a sample
+// or its weight, and the pairwise MIS of rt_ir_combine() weighs the candidates a pixel has, so the reuse stays
+// unbiased. A pair is traced when either pixel keeps it (rt_ir_pair_pass()).
+#define RT_IR_SETTLED_M RT_IR_M_CAP
+#define RT_IR_SETTLED_TABLES 2u
+
+uint rt_ir_kept_tables(ivec2 p_pixel) {
+	uint m = rt_ir_selected(p_pixel);
+	if (!rt_ir_adaptive_neighbours() || m == 0u) {
+		return m;
+	}
+	uint f = rt_ir.data[rt_ir_base(RT_IR_TEMPORAL_SLOT, p_pixel) + 9u];
+	if ((f & 0xFFu) < RT_IR_SETTLED_M) {
+		return m;
+	}
+	// Settled: the lowest RT_IR_SETTLED_TABLES tables kept.
+	uint kept = 0u;
+	for (uint i = 0u; i < RT_IR_SETTLED_TABLES && m != 0u; i++) {
+		uint low = m & (~m + 1u);
+		kept |= low;
+		m &= ~low;
+	}
+	return kept;
+}
+
 // Whether pixels a and b reuse each other: both have a surface and a temporal reservoir, and each surface lies in
 // the other's plane with a close normal (tested both ways, so both pixels of a pair agree).
 bool rt_ir_pair_compatible(ivec2 a, IRReservoir r_a, float p_share_a, float p_eye_a, ivec2 b, out IRReservoir r_b) {
@@ -1618,7 +1652,8 @@ void rt_ir_pair_pass() {
 	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 334214u);
 	uint me = uint(pixel.y) * RT_LAUNCH_SIZE.x + uint(pixel.x);
 	bool selecting = rt_ir_selecting();
-	uint mine = rt_ir_selected(pixel);
+	bool masked = selecting || rt_ir_adaptive_neighbours();
+	uint mine = rt_ir_kept_tables(pixel);
 	uint todo = 0u; // the pairs this pixel traces
 	// This pixel's reservoir and record, read once for every table.
 	uint bp = rt_ir_record_base(pixel);
@@ -1627,9 +1662,9 @@ void rt_ir_pair_pass() {
 	IRReservoir a = rt_ir_load(RT_IR_TEMPORAL_SLOT, pixel);
 	for (uint j = 0u; j < (selecting ? RT_IR_PAIR_TABLES : RT_IR_NEIGHBOURS); j++) {
 		ivec2 q = rt_ir_partner(pixel, j);
-		if (selecting) {
+		if (masked && ((mine >> j) & 1u) == 0u) {
 			bool inside = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(RT_LAUNCH_SIZE.xy)));
-			if (((mine >> j) & 1u) == 0u && (!inside || ((rt_ir_selected(q) >> j) & 1u) == 0u)) {
+			if (!inside || ((rt_ir_kept_tables(q) >> j) & 1u) == 0u) {
 				rt_ir_store_pair_vis(pixel, j, vec3(0.0));
 				continue; // neither pixel resamples with this pair
 			}
@@ -1698,7 +1733,7 @@ void rt_ir_spatial_pass() {
 	vis_there[0] = vec3(1.0);
 	uint count = 1u;
 	// The kept tables only, one a round (see rt_ir_pair_pass()).
-	uint left = rt_ir_selected(pixel);
+	uint left = rt_ir_kept_tables(pixel);
 	while (left != 0u) {
 		uint j = uint(findLSB(left));
 		left &= left - 1u;
