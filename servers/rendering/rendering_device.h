@@ -1424,13 +1424,6 @@ private:
 		bool compactable = false;
 		// BLAS: lives in compacted storage now.
 		bool compacted = false;
-		// BLAS: the build_serial of its last full build. A refit keeps the tree's size, so a compaction asked for after
-		// that build stays valid through refits (refitted BLASes built with ALLOW_UPDATE | ALLOW_COMPACTION).
-		uint64_t compaction_serial = 0;
-		// BLAS: full builds that found it compacted (each moves it back to full storage first). A refitted BLAS that
-		// keeps being rebuilt only churns storage, so it stops being compacted after a few.
-		uint8_t compacted_rebuilds = 0;
-		bool refit_compaction = false; // BLAS: compacted although built with ALLOW_UPDATE (the caller asked).
 		// TLAS: acceleration_structure_compaction.relocation_serial when its instances last all pointed at current
 		// BLAS storage. Old storage stays alive until every TLAS has caught up with it.
 		uint64_t relocation_serial = 0;
