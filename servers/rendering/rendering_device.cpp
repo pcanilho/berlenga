@@ -571,17 +571,11 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	// Static fast-trace structures are compacted after their build. Refitted ones only when the caller asks
-	// (ALLOW_UPDATE | ALLOW_COMPACTION): built once, then refit, the compacted copy is refit in place, as Indiana Jones
-	// does for its swaying vegetation (NVIDIA developer blog, "Path Tracing Optimizations in Indiana Jones: Opacity
-	// MicroMaps and Compaction of Dynamic BLASs": 41% less BLAS memory). Fast builds without updates gain little.
+	// Static fast-trace structures are compacted after their build; refitted or fast-build ones would gain little.
 	BitField<AccelerationStructureFlagBits> flags = p_flags;
-	const bool refit_compaction = flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
-	if (acceleration_structure_compaction.enabled &&
-			(refit_compaction || (!flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT)))) {
+	if (acceleration_structure_compaction.enabled && !flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT)) {
 		flags.set_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 		acceleration_structure.compactable = true;
-		acceleration_structure.refit_compaction = refit_compaction;
 	} else {
 		flags.clear_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 	}
@@ -932,11 +926,10 @@ Error RenderingDevice::blas_build(RID p_blas) {
 
 	blas->invalidated = false;
 	blas->build_serial = ++acceleration_structure_build_serial;
-	blas->compaction_serial = blas->build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
 	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->compaction_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
 	}
 
 	return OK;
@@ -1416,13 +1409,10 @@ Error RenderingDevice::_blas_batch_add(RID p_blas, bool p_refit) {
 
 	blas->invalidated = false;
 	blas->build_serial = acceleration_structure_build_serial;
-	if (!refit) {
-		blas->compaction_serial = blas->build_serial;
-	}
 	_blas_remove_tlas_dependencies(blas, p_blas);
 	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable && !refit) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->compaction_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
 	}
 	return OK;
 }
@@ -1599,12 +1589,6 @@ void RenderingDevice::_blas_restore_full_storage(AccelerationStructure *p_blas) 
 		return;
 	}
 	p_blas->compacted = false;
-	// Refitted BLASes are compacted on the promise that they are seldom rebuilt; one rebuilt again and again goes
-	// back to full storage for good.
-	static constexpr uint8_t MAX_COMPACTED_REBUILDS = 2;
-	if (p_blas->refit_compaction && ++p_blas->compacted_rebuilds >= MAX_COMPACTED_REBUILDS) {
-		p_blas->compactable = false;
-	}
 	AccelerationStructureCompaction &compaction = acceleration_structure_compaction;
 	compaction.relocation_serial++;
 	compaction.retired.push_back({ old_storage, compaction.relocation_serial });
@@ -1627,7 +1611,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_copies(Span<RID>
 		}
 		AccelerationStructure *blas = acceleration_structure_owner.get_or_null(pending.blas);
 		// Freed, or built again since its size was asked: the newer build has its own query.
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->compaction_serial != pending.build_serial) {
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != pending.build_serial) {
 			continue;
 		}
 		// Built again in this batch: the same.
@@ -1685,7 +1669,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_queries() {
 	for (; taken < compaction.backlog.size() && first + count < AccelerationStructureCompaction::QUERIES_PER_FRAME; taken++) {
 		const AccelerationStructureCompaction::Query query = compaction.backlog[taken];
 		const AccelerationStructure *blas = acceleration_structure_owner.get_or_null(query.blas);
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->compaction_serial != query.build_serial) {
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != query.build_serial) {
 			continue;
 		}
 		if (count == 0) {

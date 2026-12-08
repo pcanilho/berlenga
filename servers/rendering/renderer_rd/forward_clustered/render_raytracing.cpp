@@ -653,9 +653,6 @@ static RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bo
 			: RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT;
 	if (p_allow_update) {
 		as_flags.set_flag(RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
-		if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/compact_refitted_blas")) {
-			as_flags.set_flag(RD::ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT); // Refit after compaction (RD's blas_create).
-		}
 	}
 	RID blas = RD::get_singleton()->blas_create(p_geometries, as_flags);
 	if (!blas.is_valid()) {
@@ -6535,10 +6532,6 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		BitField<RD::AccelerationStructureFlagBits> as_flags =
 				(transient ? RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT : RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT) |
 				RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT;
-		// Particles rebuild nearly every frame: compacting them would only move their storage back and forth.
-		if (!p_source.particles && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/compact_refitted_blas")) {
-			as_flags.set_flag(RD::ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
-		}
 		entry.blas = rd->blas_create({ &as_geom, 1 }, as_flags);
 		ERR_FAIL_COND_V(!entry.blas.is_valid(), false);
 		rd->set_resource_name(entry.blas, "RT MM merged BLAS [" + itos(cache_key) + "]");
