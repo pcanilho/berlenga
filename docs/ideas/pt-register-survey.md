@@ -89,6 +89,18 @@ Compute passes (199 distinct compute shaders in the meadow run). All are light e
    material. The biplanar layers and the VT and side-page paths are all inlined. Candidates: a cheaper bounce path
    (the RAY_PATH_FOOTPRINT bounce LOD already fades the detail; past the first diffuse bounce the layers could
    collapse to the VT page or the mean colour), and fewer texture paths live at once. Owner: terrain VT.
+   Follow-up (8 Dec, meadow `--terrain-material`, RADV):
+   - `shadow_resolve_at_end` takes the surface and material out of what is live across the shadow callable: terrain
+     closest hit 311 k -> 289 k instructions, 28.1 k -> 26.2 k spills, scratch 77 -> 39 KB, stack 1248 -> 928 B.
+     Parity 88.9 dB. Nothing else in the terrain hit is live across a call.
+   - What is left is register pressure inside the material itself, not live state. Taking out the per-pixel layer
+     blend (the path a pixel takes when no VT page serves it) drops the hit from 20.9 k to 12.1 k spills (figures on
+     a SPIR-V round trip through spirv-cross, which reads about 20% lower than the engine's own module). It shares
+     one register allocation with the VT path, so a pixel that reads its page pays for the blend's registers too.
+   - Tried and dropped: a varyings-only copy of vertex() for captured hits (the relief and wind displacement whose
+     result the capture puts back). Captured-only it saves 10% of instructions and 2.1 k spills, but captured-ness
+     is per surface at run time, so both copies stay in the shader and it grew (289 k -> 304 k). It pays only with
+     the captured state known per hit group, which is a hit-group layout change.
 4. **The displacement dicer's emit pass uses 256 VGPRs and 79 KB scratch per wave.** That is
    `raytracing_dice.glsl` in MODE_EMIT (tessellated displacement, off by default). The Mega Geometry thread is
    fixing it. The first version of this survey named the tet cage shader: the dump has no shader names and both
