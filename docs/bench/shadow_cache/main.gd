@@ -1,0 +1,229 @@
+extends Node3D
+# Cached sun shadows (docs/ideas/shadow-caching.md): a field of still casters, some swaying plants (a material whose
+# vertices move with TIME) and some boxes that slide, under a sun with four cascades, seen from a camera that walks
+# and turns while the sun turns. Everything moves by frame count, so two runs give the same frames; run once with
+# the cache on and once off and compare the shots (tools/perf_gate.py --png).
+#
+#   godot --path docs/bench/shadow_cache --rendering-driver vulkan --fixed-fps 30 -- [options]
+#     --cached=0|1      the cascades kept in two parts (near_cascades_cached and far_cascades_cached), 1
+#     --frames=N        frames drawn (240)
+#     --shots=F,F,...   frames saved as --out=prefix: prefix_F.png (120,180,239)
+#     --res=WxH         (960x540)
+#     --casters=N       still boxes and columns over 600 m round the start (3000)
+#     --plants=N        swaying plants (400), --movers=N sliding boxes (20)
+#     --speed=M         metres the camera walks per frame (0.15), --turn=DEG its turn per frame (0.1)
+#     --sun-turn=DEG    the sun's turn per frame (0.002, an hour of daylight a minute at 30 fps is 0.008)
+#     --sun-hold=T      cached_sun_turn_texels (the setting's default, 0.35)
+#     --stagger=0|1     cached_sun_turn_staggered (the setting's default, 1)
+#     --spread=N        cached_sun_turn_spread_frames (the setting's default, 4; 1 draws a turned layer whole)
+#     --depth-slack=N   cached_depth_slack_steps (the setting's default, 5; 1 is the old quarter range)
+#     --sway=M          the plants' sway at the tip in metres (0.25)
+#     --motion-bound=0|1  the plants declare their sway (vertex_motion_bound), so cascades with texels over four
+#                       times it cache them (cached_motion_bound), 0
+#     --mm-move=F       a MultiMesh with a fixed AABB whose instances move once, at frame F (its shadow must follow)
+#     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
+#   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
+#   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... objects_p95=... objects_max=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
+
+var args := {}
+var cam: Camera3D
+var sun: DirectionalLight3D
+var sway: ShaderMaterial
+var movers: Array[MeshInstance3D] = []
+var mover_x: Array[float] = []
+var per_frame: Array[int] = []
+var mm: MultiMesh
+var placed := 0
+var frame := 0
+var sums := [0.0, 0.0, 0.0]
+var counted := 0
+var times: Array[float] = []
+var last_usec := 0
+
+
+func _log(s: String) -> void:
+	print("[shadow_cache] ", s)
+
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
+		args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	var cached: bool = args.get("cached", "1") != "0"
+	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", cached)
+	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", cached)
+	if args.has("stagger"):
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", args["stagger"] != "0")
+	if args.has("depth-slack"):
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps", int(args["depth-slack"]))
+	if args.has("spread"):
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames", int(args["spread"]))
+	if args.has("sun-hold"):
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels", float(args["sun-hold"]))
+	RenderingServer.directional_shadow_atlas_set_size(int(args.get("size", "4096")), true)
+	var res: PackedStringArray = args.get("res", "960x540").split("x")
+	get_window().size = Vector2i(int(res[0]), int(res[1]))
+	_build()
+	last_usec = Time.get_ticks_usec()
+	RenderingServer.frame_post_draw.connect(_drawn)
+
+
+# A shot of the state placed for frame `placed`, once that frame is drawn.
+func _drawn() -> void:
+	var shots: PackedStringArray = args.get("shots", "120,180,239").split(",")
+	if str(placed) in shots and args.has("out"):
+		get_viewport().get_texture().get_image().save_png("%s_%d.png" % [args["out"], placed])
+
+
+func _build() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.55, 0.65, 0.8)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.35, 0.4, 0.5)
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	sun = DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	var splits: int = int(args.get("splits", "4"))
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if splits == 1 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if splits == 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
+	sun.directional_shadow_max_distance = float(args.get("shadow-max", "300"))
+	sun.rotation_degrees = Vector3(-38.0, 30.0, 0.0)
+	add_child(sun)
+
+	var ground_mat := StandardMaterial3D.new()
+	ground_mat.albedo_color = Color(0.45, 0.42, 0.36)
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(3000, 3000)
+	ground.mesh = plane
+	ground.material_override = ground_mat
+	add_child(ground)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var box := BoxMesh.new()
+	var column := CylinderMesh.new()
+	column.top_radius = 0.4
+	column.bottom_radius = 0.5
+	column.height = 1.0
+	var still_mat := StandardMaterial3D.new()
+	still_mat.albedo_color = Color(0.7, 0.68, 0.62)
+	for i in int(args.get("casters", "3000")):
+		var m := MeshInstance3D.new()
+		m.mesh = box if i % 3 else column
+		m.material_override = still_mat
+		var h := rng.randf_range(0.5, 12.0)
+		m.scale = Vector3(rng.randf_range(0.3, 4.0), h, rng.randf_range(0.3, 4.0))
+		m.position = Vector3(rng.randf_range(-300, 300), h * 0.5, rng.randf_range(-300, 300))
+		m.rotation.y = rng.randf_range(0, TAU)
+		add_child(m)
+
+	# Plants that sway: their vertices move with the bench's own time (frame / 30, set in _place()), so they are among
+	# each cascade's moving casters. Not TIME: the first bench frame lands on engine frame N or N + 1 from launch to
+	# launch, so TIME at a given shot differed and two runs gave two images.
+	sway = ShaderMaterial.new()
+	sway.shader = Shader.new()
+	sway.shader.code = """shader_type spatial;
+uniform float bench_time = 0.0;
+void vertex() {
+	float h = max(VERTEX.y + 0.5, 0.0);
+	// TIME only marks the material animated (its plants stay moving casters); the sway follows bench_time.
+	float t = bench_time + 0.0 * TIME;
+	VERTEX.x += sin(t * 1.7 + NODE_POSITION_WORLD.x * 0.3) * SWAY * h * h;
+}
+void fragment() { ALBEDO = vec3(0.25, 0.45, 0.2); }
+""".replace("SWAY", "%.4f" % float(args.get("sway", "0.25")))
+	var stalk := CylinderMesh.new()
+	stalk.top_radius = 0.05
+	stalk.bottom_radius = 0.3
+	stalk.height = 1.0
+	stalk.rings = 8
+	for i in int(args.get("plants", "400")):
+		var m := MeshInstance3D.new()
+		m.mesh = stalk
+		m.material_override = sway
+		if args.get("motion-bound", "0") != "0":
+			m.vertex_motion_bound = float(args.get("sway", "0.25"))
+		var h := rng.randf_range(1.0, 4.0)
+		m.scale = Vector3(1, h, 1)
+		m.position = Vector3(rng.randf_range(-120, 120), h * 0.5, rng.randf_range(-120, 120))
+		add_child(m)
+
+	for i in int(args.get("movers", "20")):
+		var m := MeshInstance3D.new()
+		m.mesh = box
+		m.material_override = still_mat
+		m.scale = Vector3(2, 3, 2)
+		m.position = Vector3(rng.randf_range(-100, 100), 1.5, rng.randf_range(-100, 100))
+		add_child(m)
+		movers.append(m)
+		mover_x.append(m.position.x)
+
+	# A MultiMesh with a fixed AABB whose instances are rewritten once (--mm-move=F): only its records change,
+	# so a cached cascade must see that through the MultiMesh data notification.
+	if args.has("mm-move"):
+		mm = MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = box
+		mm.instance_count = 40
+		for i in mm.instance_count:
+			mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(1.5, 4.0, 1.5)), Vector3(-6.0 - (i % 8) * 4.0, 2.0, 4.0 + int(i / 8) * 4.0)))
+		mm.custom_aabb = AABB(Vector3(-60, -1, -10), Vector3(80, 12, 60))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = still_mat
+		add_child(mmi)
+
+	cam = Camera3D.new()
+	cam.far = 2000.0
+	add_child(cam)
+	_place(0)
+
+
+func _place(f: int) -> void:
+	var speed: float = float(args.get("speed", "0.15"))
+	var turn: float = deg_to_rad(float(args.get("turn", "0.1")))
+	var yaw: float = f * turn
+	cam.transform = Transform3D(Basis.from_euler(Vector3(deg_to_rad(-12.0), yaw, 0.0)), Vector3(-f * speed, 6.0, f * speed * 0.5))
+	sun.rotation_degrees = Vector3(-38.0, 30.0 + f * float(args.get("sun-turn", "0.002")), 0.0)
+	if sway:
+		sway.set_shader_parameter("bench_time", f / 30.0)
+	for i in movers.size():
+		movers[i].position.x = mover_x[i] + 4.0 * sin(f * 0.05 + i)
+	if mm and f == int(args.get("mm-move", "-1")):
+		for i in mm.instance_count:
+			var t: Transform3D = mm.get_instance_transform(i)
+			t.origin.z += 3.0
+			mm.set_instance_transform(i, t)
+	placed = f
+
+
+func _process(_delta: float) -> void:
+	var now := Time.get_ticks_usec()
+	var vp := get_viewport().get_viewport_rid()
+	if frame > 100:
+		times.append((now - last_usec) / 1000.0)
+		var objects: int = RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME)
+		sums[0] += objects
+		per_frame.append(objects)
+		if OS.has_environment("SHADOW_BENCH_FRAMES"):
+			print("FRAME %d objects=%d" % [frame, objects])
+		sums[1] += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+		sums[2] += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
+		counted += 1
+	last_usec = now
+	frame += 1
+	if frame > int(args.get("frames", "240")):
+		times.sort()
+		_log("done")
+		print("RESULT frame_ms=%.3f" % (times[times.size() / 2] if times.size() else 0.0))
+		per_frame.sort()
+		var p95: int = per_frame[int(per_frame.size() * 0.95)] if per_frame.size() else 0
+		var top: int = per_frame[per_frame.size() - 1] if per_frame.size() else 0
+		print("SHADOWS objects=%.1f primitives=%.1f draw_calls=%.1f objects_p95=%d objects_max=%d" % [sums[0] / max(counted, 1), sums[1] / max(counted, 1), sums[2] / max(counted, 1), p95, top])
+		get_tree().quit()
+		return
+	_place(frame)
