@@ -9,6 +9,8 @@
 #   --mode=wind       custom, with a vertex() sway: captured surfaces (cluster BLASes where the device has them)
 #   --discard         custom shaders also discard (a never-taken branch): opaque micro-triangles bake unknown-opaque
 #   --bushes=N        N x N bushes (default 6), --cards=N leaf cards a bush (default 600)
+#   --mm              the bushes as one MultiMesh per bush mesh (merged MultiMesh BLASes, micromaps through replicated
+#                     per-primitive indices); with --mode=wind the merges are captured
 #   --raster          raster instead of path traced (a check that the shaders draw)
 #   --frames=N        frames before the still (default 200); the last half are timed
 #   --out=PATH        still path (default user://omm.png)
@@ -91,14 +93,33 @@ func _ready() -> void:
 	var meshes: Array[ArrayMesh] = []
 	for i in 4:
 		meshes.append(_bush(rng, cards))
+	var placed := [[], [], [], []] # Transforms per bush mesh, for --mm.
 	for z in n:
 		for x in n:
+			var mesh_index := (x + z * 3) % meshes.size()
+			var xform := Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3((x - (n - 1) * 0.5) * 2.6, 0, -z * 2.6))
+			if _args.has("mm"):
+				placed[mesh_index].append(xform)
+				continue
 			var mi := MeshInstance3D.new()
-			mi.mesh = meshes[(x + z * 3) % meshes.size()]
+			mi.mesh = meshes[mesh_index]
 			mi.material_override = mat
-			mi.position = Vector3((x - (n - 1) * 0.5) * 2.6, 0, -z * 2.6)
-			mi.rotation.y = rng.randf() * TAU
+			mi.transform = xform
 			add_child(mi)
+	# One MultiMesh per bush mesh: the path tracer merges each into one BLAS of all its copies.
+	for i in meshes.size():
+		if placed[i].is_empty():
+			continue
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = meshes[i]
+		mm.instance_count = placed[i].size()
+		for k in placed[i].size():
+			mm.set_instance_transform(k, placed[i][k])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = mat
+		add_child(mmi)
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(60, 60)

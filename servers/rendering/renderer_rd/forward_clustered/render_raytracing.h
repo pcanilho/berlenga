@@ -1182,6 +1182,8 @@ struct RTSharedReplicatedIndices {
 	uint32_t refs = 0;
 	bool filled = false; // Written by a merge dispatch (MergeShader::BAKE_INDICES_ONLY).
 	bool retired = false; // A bigger buffer replaced it for new entries; freed with its last ref.
+	// Nonzero: the buffer replicates that opacity micromap's per-primitive indices (int32, unchanged per copy).
+	uint64_t omm_serial = 0;
 };
 
 // Cache entry for a per-(MultiMesh, surface) merged BLAS.
@@ -1222,6 +1224,12 @@ struct RTMergedMMEntry {
 	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
 	// RTClusters and never freed as a plain BLAS.
 	RTClusterInstance *cluster_instance = nullptr;
+	// Opacity micromap of the source surface's LOD 0 triangles, carried by the plain BLAS through a replicated
+	// per-primitive index buffer (copy r's entries at r * T, the micromap shared by every copy), or none.
+	RTSharedReplicatedIndices *shared_omm_indices = nullptr;
+	uint64_t last_omm_serial = 0; // RTOmmEntry::serial the BLAS carries, 0 for none.
+	// Instances sharing this entry asked for different micromaps (material overrides): it never carries one.
+	bool omm_conflict = false;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -2250,7 +2258,8 @@ class RenderRaytracing {
 			RD::ComputeListID p_compute_list,
 			LocalVector<RID> &r_dirty_blas_list,
 			LocalVector<RID> &r_dirty_blas_update_list,
-			RTSurfaceData *r_surf_data);
+			RTSurfaceData *r_surf_data,
+			RTOmmEntry *p_omm = nullptr);
 	void update_procedural_blas(RTProceduralState *p_state, LocalVector<RID> &r_dirty_blas_list);
 	// Instances of the opaque or decal TLAS, and of the transparent TLAS, as handed to RD.
 	LocalVector<RD::AccelerationStructureInstance> tlas_instance_scratch;
