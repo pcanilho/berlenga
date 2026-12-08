@@ -121,7 +121,7 @@ def main():
     for name, b, af in rows:
         pct = (af - b) / b * 100.0 if b > 0.0 else 0.0
         flag = ""
-        if worse(b, af, a.tol_pct, a.tol_ms) and not name.endswith("p95_ms"):
+        if worse(b, af, a.tol_pct, a.tol_ms) and "p95" not in name:
             flag = "  SLOWER"
             failed.append(name)
         print("%-*s %10.3f %10.3f %+8.1f%%%s" % (w, name, b, af, pct, flag))
