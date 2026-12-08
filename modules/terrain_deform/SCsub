@@ -6,6 +6,12 @@ Import("env_modules")
 
 env_terrain_deform = env_modules.Clone()
 
+# The virtual texture compresses its pages with betsy's shaders (modules/betsy). That module builds them only into
+# the editor (or with betsy_export_templates); otherwise this module generates their headers itself.
+if not (env.get("module_betsy_enabled", True) and (env.editor_build or env.get("betsy_export_templates", False))):
+    for shader in ["bc1.glsl", "bc4.glsl", "alpha_stitch.glsl"]:
+        env_terrain_deform.GLSL_HEADER("#modules/betsy/" + shader)
+
 module_obj = []
 env_terrain_deform.add_source_files(module_obj, "*.cpp")
 env.modules_sources += module_obj

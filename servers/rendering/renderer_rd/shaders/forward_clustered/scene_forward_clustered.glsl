@@ -44,6 +44,19 @@ uint vertex_record_fade;
 #else
 #define SHADER_IN_PATH_TRACER false
 #endif
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the plain depth pre-pass), so a material can skip
+// its colour work there.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -1118,6 +1131,19 @@ void main() {
 #else
 #define SHADER_IN_PATH_TRACER false
 #endif
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the plain depth pre-pass), so a material can skip
+// its colour work there.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -1925,6 +1951,11 @@ void fragment_shader(in SceneData scene_data) {
 	float specular = 0.5;
 	vec3 emission = vec3(0.0);
 	float emission_indirect = 1.0;
+	// BAKE_OUTPUT0..3: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
+	vec4 bake_output0 = vec4(0.0);
+	vec4 bake_output1 = vec4(0.0);
+	vec4 bake_output2 = vec4(0.0);
+	vec4 bake_output3 = vec4(0.0);
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -3869,6 +3900,15 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 #ifdef MODE_RENDER_MATERIAL
+
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+		albedo_output_buffer = bake_output0;
+		normal_output_buffer = bake_output1;
+		orm_output_buffer = bake_output2;
+		emission_output_buffer = bake_output3;
+		depth_output_buffer.r = -vertex.z;
+		return;
+	}
 
 	albedo_output_buffer.rgb = albedo;
 	albedo_output_buffer.a = alpha;
