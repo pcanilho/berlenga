@@ -1990,6 +1990,9 @@ private:
 
 public:
 	ComputeListID compute_list_begin();
+	// Names the list in GPU markers and the pass census when it is recorded outside any label (C++ only; the default
+	// is its first shader's name). Free when neither markers nor the census are on.
+	void compute_list_set_debug_name(ComputeListID p_list, const String &p_name);
 	void compute_list_bind_compute_pipeline(ComputeListID p_list, RID p_compute_pipeline);
 	void compute_list_bind_uniform_set(ComputeListID p_list, RID p_uniform_set, uint32_t p_index);
 	void compute_list_set_push_constant(ComputeListID p_list, const void *p_data, uint32_t p_data_size);
@@ -2299,6 +2302,7 @@ private:
 	bool recording_settings_follow = false;
 	bool async_settings_follow = false;
 	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
+	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
 	SafeFlag recording_settings_dirty;
 	void _on_project_settings_changed();
 	void _update_recording_settings();
