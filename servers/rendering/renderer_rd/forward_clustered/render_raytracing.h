@@ -1739,6 +1739,8 @@ class RenderRaytracing {
 		// previous frame (_measure_capture_memory): the budget compares estimate x ratio, so it holds on the device's
 		// real BLAS sizes (larger before compaction, and per driver) rather than on the 64 B a triangle guess.
 		float ratio = 1.0f;
+		bool ratio_seeded = false;
+		uint64_t cage_bytes = 0; // Measured BLAS bytes of the tetrahedral cages (_measure_capture_memory).
 		uint64_t measured = 0; // Bytes of those entries.
 		bool over = false;
 	} capture_budget;
