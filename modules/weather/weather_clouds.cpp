@@ -1509,7 +1509,7 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	return shape * Math::lerp(0.4f, 1.0f, float(ct.x)) * Math::lerp(0.04f, 0.1f, float(ct.y)) * p_state.density;
 }
 
-// The noise volumes take no inputs: made once and kept in the world cache (its key holds the executable's stamp, so
+// The noise volumes take no inputs: made once and kept in the world cache (its key holds the code's fingerprint, so
 // a build that changes the noise makes it again). Each one is a few seconds of every launch otherwise, most of it the
 // serial rank sort in equalise().
 template <typename F>
