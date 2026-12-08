@@ -5837,6 +5837,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			// Single-pass cascades: the layer copied in now, what moves drawn with the light's other cascades in one
 			// pass when the shadows are processed (_render_shadow_flush_views()).
 			_render_shadow_add_copy(light_storage->light_instance_get_shadow_cache_pair(p_light, which, p_pass), 0, Vector3(), directional_texture, 0, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1));
+			scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].copy_to_atlas = true;
 			ShadowViewPending view;
 			view.light = p_light;
 			view.framebuffer = render_fb;
@@ -6367,6 +6368,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	shadow_pass.rect = region;
 	shadow_pass.uniform_buffer_index = uniform_buffer_index;
 	shadow_pass.shadow_views = int(buffer_index);
+	shadow_pass.after_copies = true; // over the cascades' layers copied into the atlas
 	scene_state.shadow_passes.push_back(shadow_pass);
 }
 
@@ -6392,20 +6394,22 @@ void RenderForwardClustered::_render_shadow_end() {
 	if (group_copies) {
 		// A copy on its own (copy_only: a cached cascade's layer scrolled into its other texture) stays in the first
 		// group, in order, since the page redraws after it draw over what it copied.
+		// Single-pass cascades: their layers' copies into the atlas (copy_to_atlas) go with the other atlas copies,
+		// and their merged pass (after_copies) with the passes drawn over them.
 		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
-			if (shadow_pass.copy_only) {
+			if (shadow_pass.copy_only && !shadow_pass.copy_to_atlas) {
 				copy_pass(shadow_pass);
-			} else if (!shadow_pass.copy_from.is_valid()) {
+			} else if (!shadow_pass.copy_from.is_valid() && !shadow_pass.after_copies) {
 				draw_pass(shadow_pass);
 			}
 		}
 		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
-			if (shadow_pass.copy_from.is_valid() && !shadow_pass.copy_only) {
+			if (shadow_pass.copy_from.is_valid() && (!shadow_pass.copy_only || shadow_pass.copy_to_atlas)) {
 				copy_pass(shadow_pass);
 			}
 		}
 		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
-			if (shadow_pass.copy_from.is_valid() && !shadow_pass.copy_only && shadow_pass.element_count > 0) {
+			if ((shadow_pass.copy_from.is_valid() && !shadow_pass.copy_only && shadow_pass.element_count > 0) || shadow_pass.after_copies) {
 				draw_pass(shadow_pass);
 			}
 		}
