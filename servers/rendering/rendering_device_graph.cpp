@@ -383,11 +383,22 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 				scope_command.command_index = p_command_index;
 				scope_command.group = async_scope;
 				async_scope_commands.push_back(scope_command);
+				if (async_scope == ASYNC_GROUP_SCOPE_SKY_SCREEN) {
+					if (command_sky_scoped.size() <= uint32_t(p_command_index)) {
+						command_sky_scoped.resize_initialized(p_command_index + 1);
+					}
+					command_sky_scoped[p_command_index] = 1;
+				}
 			} break;
 			default: {
 			} break;
 		}
 	}
+	// Recorded outside every scope, a timestamp or full barrier leaves the sky scope's commands out of what it waits for.
+	const bool skip_sky_scoped = sky_scope_detached && async_scope < 0 && !command_sky_scoped.is_empty();
+	const auto is_sky_scoped = [&](int32_t p_index) {
+		return uint32_t(p_index) < command_sky_scoped.size() && command_sky_scoped[p_index] != 0;
+	};
 
 	if (command_label_index >= 0) {
 		// If a label is active, tag the command with the label.
@@ -398,6 +409,9 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		// All previous commands starting from the previous timestamp should be adjacent to this command.
 		int32_t start_command_index = uint32_t(MAX(command_timestamp_index, 0));
 		for (int32_t i = start_command_index; i < p_command_index; i++) {
+			if (skip_sky_scoped && is_sky_scoped(i)) {
+				continue;
+			}
 			_add_adjacent_command(i, p_command_index, r_command);
 		}
 
@@ -411,7 +425,11 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 	if (command_synchronization_pending) {
 		// All previous commands should be adjacent to this command.
 		int32_t start_command_index = uint32_t(MAX(command_synchronization_index, 0));
+		const bool skip_sky = skip_sky_scoped && synchronization_from_full_barrier && r_command->type == RecordedCommand::TYPE_FULL_BARRIER;
 		for (int32_t i = start_command_index; i < p_command_index; i++) {
+			if (skip_sky && is_sky_scoped(i)) {
+				continue;
+			}
 			_add_adjacent_command(i, p_command_index, r_command);
 		}
 
@@ -429,7 +447,11 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		// those point to), which the graph can't see as resource usages. Treat every compute list recorded earlier in the
 		// frame as a possible writer, so a trace never starts while one of them is still running. Without this, a trace
 		// could overlap compute work it had no tracked dependency on and fault on a device address.
+		// The screen sky's passes, detached (pt-sky-after-trace.md), write only tracked textures: the trace runs beside them.
 		for (int32_t compute_command_index : frame_compute_list_commands) {
+			if (skip_sky_scoped && is_sky_scoped(compute_command_index)) {
+				continue;
+			}
 			_add_adjacent_command(compute_command_index, p_command_index, r_command);
 		}
 		r_command->memory_barrier.src_access = r_command->memory_barrier.src_access | RDD::BARRIER_ACCESS_SHADER_WRITE_BIT;
@@ -2069,7 +2091,7 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				}
 				return text;
 			};
-			static const char *const group_names[ASYNC_GROUP_MAX] = { "as batch", "sky", "fog", "screen" };
+			static const char *const group_names[ASYNC_GROUP_MAX] = { "as batch", "sky", "fog", "screen", "sky screen" };
 			for (uint32_t g = ASYNC_GROUP_SCOPE; g < ASYNC_GROUP_MAX; g++) {
 				if (!group_used[g]) {
 					continue;
@@ -2504,6 +2526,8 @@ void RenderingDeviceGraph::begin() {
 	command_synchronization_index = -1;
 	frame_compute_list_commands.clear();
 	async_scope_commands.clear();
+	command_sky_scoped.clear();
+	sky_scope_detached = false;
 	command_synchronization_pending = false;
 	command_label_index = -1;
 	frames[frame].secondary_command_buffers_used = 0;
@@ -2645,6 +2669,7 @@ void RenderingDeviceGraph::add_micromap_build(const RDD::MicromapBuild &p_build,
 
 void RenderingDeviceGraph::add_full_barrier() {
 	add_synchronization();
+	synchronization_from_full_barrier = true;
 
 	int32_t command_index;
 	RecordedCommand *command = _allocate_command(sizeof(RecordedCommand), command_index);
@@ -2654,6 +2679,7 @@ void RenderingDeviceGraph::add_full_barrier() {
 	command->memory_barrier.src_access = RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
 	command->memory_barrier.dst_access = RDD::BARRIER_ACCESS_MEMORY_READ_BIT | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
 	_add_command_to_graph(nullptr, nullptr, 0, command_index, command);
+	synchronization_from_full_barrier = false;
 	// Only commands recorded before the next synchronization become adjacent; the ones after it must wait as well.
 	command->next_stages = RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT;
 }

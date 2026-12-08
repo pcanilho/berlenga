@@ -1447,15 +1447,24 @@ public:
 		ASYNC_COMPUTE_SCOPE_SKY,
 		ASYNC_COMPUTE_SCOPE_FOG,
 		ASYNC_COMPUTE_SCOPE_SCREEN,
+		// The sky's half and quarter resolution passes when the path tracer draws the screen sky after its trace
+		// (pt-sky-after-trace.md): a group and a queue of their own, so the octmap passes the trace reads don't
+		// queue behind them.
+		ASYNC_COMPUTE_SCOPE_SKY_SCREEN,
 		ASYNC_COMPUTE_SCOPE_MAX,
 	};
 	// Async compute for passes that use images: there is an async queue for the scope and images may be used on it.
 	// The fog and screen-space scopes need a second hardware queue in the compute family (or RD_ASYNC_COMPUTE=force).
-	bool has_async_compute_for_images(AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY) const { return async_compute_queue && async_compute_images_shared && (p_scope == ASYNC_COMPUTE_SCOPE_SKY || async_compute_lighting_lanes); }
+	bool has_async_compute_for_images(AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY) const { return async_compute_queue && async_compute_images_shared && (p_scope == ASYNC_COMPUTE_SCOPE_SKY || (p_scope == ASYNC_COMPUTE_SCOPE_SKY_SCREEN ? async_compute_sky_screen_lane : async_compute_lighting_lanes)); }
 	// Compute lists, copies, buffer updates and clears recorded while the scope is on may run on an async compute queue
 	// (RenderingDeviceGraph: they form one async group with its own fork and join, or stay on the main queue when the
 	// frame's graph does not allow it). Not nested.
 	void set_async_compute_scope(bool p_enable, AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY);
+	// From now until the frame ends (or it is turned off), timestamps and untracked barriers recorded outside any scope
+	// don't wait for the sky scope's commands, so work between them (the path tracer's trace) can run beside the sky's
+	// passes; readers of the sky's textures still wait for them (pt-sky-after-trace.md). Per-pass profiling leaves it
+	// off, so each sky pass keeps its own interval.
+	void set_async_sky_detached(bool p_detached);
 
 private:
 	// BLAS compaction (NVIDIA's recipe): a static BLAS is built with ALLOW_COMPACTION, its compacted size is queried
@@ -2062,6 +2071,7 @@ private:
 	RDD::CommandQueueID async_compute_group_queues[RDG::ASYNC_GROUP_MAX];
 	LocalVector<RDD::CommandQueueID> async_compute_extra_queues;
 	bool async_compute_lighting_lanes = false; // The fog and screen-space scopes may go async.
+	bool async_compute_sky_screen_lane = false; // The screen sky's scope has a queue of its own (or RD_ASYNC_COMPUTE=force).
 	bool async_compute_images_shared = false; // Images may be used on the async queue (one family, or CONCURRENT).
 
 	/**************************/
