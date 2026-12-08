@@ -192,7 +192,7 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 				continue; // Already updated this frame by another viewport (shared entry).
 			}
 			r_actions[i] = (item.needs_build || !history) ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_REFIT;
-			_record(item, uint16_t(MAX(budgets.rebuild_interval_frames, 1u)));
+			_record(item, uint16_t(MAX(budgets.rebuild_interval_frames, 1u)), r_actions[i] == RT_SCHEDULER_REBUILD);
 			stats.every_frame++;
 			continue;
 		}
