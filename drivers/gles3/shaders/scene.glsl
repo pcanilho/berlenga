@@ -578,6 +578,8 @@ out highp vec4 prev_clip_position;
 /* clang-format on */
 invariant gl_Position;
 
+vec3 previous_vertex_unused; // PREVIOUS_VERTEX: no one-call motion vectors in this renderer.
+
 void vertex_shader(vec4 vertex_angle_attrib_input,
 		vec3 compressed_aabb_size_input,
 		vec3 compressed_aabb_position_input,

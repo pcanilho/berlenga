@@ -8057,22 +8057,24 @@ void instance_state() {
 	STATE_2 = vec4(fire_v.x, fire_v.z, plant_sway_amp(length(lw.xz)), 0.0);
 }
 
-void vertex() {
-	// Per-plant values from instance_state() when this frame's pass wrote them, else worked out here.
-	bool st = INSTANCE_STATE_VALID;
+// The plant's pose (card reduction, leaf and branch wind, the bend, trample, snow, sway, far scale, fire, ruts) at a
+// time, from that time's half of the instance state: for this frame's VERTEX and NORMAL and, in the motion pass's one
+// call (docs/ideas/gpu-driven-plants.md, step 3g), last frame's position. Work that does not change between frames
+// (hashes, the trample map's reads, the rest pose) is the same expression in both, so the compiler keeps one.
+vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom) {
 	// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
 	// pixels, cards drop out in rank order, shrinking to their pivot, and the survivors grow to
 	// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
 	// a card's triangles only once it is gone here. Projected size at a 1080p, 60 degree view from
 	// the main camera, so shadows match.
-	if (CUSTOM0.w >= 1.0) {
-		vec3 pivot = CUSTOM0.xyz;
-		float card_len = floor(CUSTOM0.w) * 0.001 * length(MODEL_MATRIX[0].xyz);
-		float rank = fract(CUSTOM0.w);
-		float d = max(length((MODEL_MATRIX * vec4(pivot, 1.0)).xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz), 0.01);
+	if (custom0.w >= 1.0) {
+		vec3 pivot = custom0.xyz;
+		float card_len = floor(custom0.w) * 0.001 * length(model[0].xyz);
+		float rank = fract(custom0.w);
+		float d = max(length((model * vec4(pivot, 1.0)).xyz - cam_w), 0.01);
 		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
 		float sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
-		VERTEX = pivot + (VERTEX - pivot) * sc;
+		v = pivot + (v - pivot) * sc;
 		// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
 		// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with
 		// measured values (Tadrist et al. 2018, a 3 m cherry in a wind tunnel; Tadrist et al. 2015, Ficus leaves):
@@ -8083,8 +8085,8 @@ void vertex() {
 		//   about 30 percent above it at about pi/4 (Ficus at 5 m/s); damping 3 to 8 percent, so two tones at
 		//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
 		// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
-		if (UV2.x > 0.0 && !rigid_sway) {
-			vec3 lw = st ? INSTANCE_STATE_0.xyz : inverse(mat3(MODEL_MATRIX)) * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
+		if (uv2.x > 0.0 && !rigid_sway) {
+			vec3 lw = st ? s0.xyz : inverse(mat3(model)) * plant_wind(model[3].xyz, max(height * 0.66, 0.05));
 			float lws = length(lw.xz);
 			if (lws > 0.3) {
 				vec3 cell = floor(pivot / 0.35);
@@ -8092,64 +8094,46 @@ void vertex() {
 				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 				float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
 				float fb = 0.8 + 0.5 * bph;
-				float tb = TIME * 6.2832 * fb + 6.2832 * bph;
+				float tb = time * 6.2832 * fb + 6.2832 * bph;
 				float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
-				float tl = TIME * 6.2832 * fl + 6.2832 * lph;
+				float tl = time * 6.2832 * fl + 6.2832 * lph;
 				float on = smoothstep(1.35, 1.35 * 1.3, lws);
 				float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
 				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
-				vec3 rel_l = VERTEX - pivot;
+				vec3 rel_l = v - pivot;
 				float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
 				rel_l = rotate_about(rel_l, across, a1);
-				NORMAL = rotate_about(NORMAL, across, a1);
+				n = rotate_about(n, across, a1);
 				vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
 				float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
 				rel_l = rotate_about(rel_l, stalk, a2);
-				NORMAL = rotate_about(NORMAL, stalk, a2);
-				VERTEX = pivot + rel_l;
+				n = rotate_about(n, stalk, a2);
+				v = pivot + rel_l;
 			}
 		}
 	}
-	float w = rigid_sway ? rigid_weight : clamp(UV2.x, 0.0, 1.0);
-	vec3 root = MODEL_MATRIX[3].xyz;
-	mat3 to_local = inverse(mat3(MODEL_MATRIX));
-	vec3 rest_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float w = rigid_sway ? rigid_weight : clamp(uv2.x, 0.0, 1.0);
+	vec3 root = model[3].xyz;
+	mat3 to_local = inverse(mat3(model));
+	vec3 rest_world = (model * vec4(v, 1.0)).xyz;
 	// Ruts, digs and puddles (mud round 6): a light print lays the plant down, a rut or standing water takes it.
-	vec3 go = st ? INSTANCE_STATE_1.xyz : grass_ground_opened(root.xz);
+	vec3 go = st ? s1.xyz : grass_ground_opened(root.xz);
 	float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
-	// Each plant's own tone, so repeated variants do not read as copies: its leaves a little
-	// lighter or darker (up to 8%) and yellower or bluer (up to 5%), as plants of one species
-	// differ by genotype, age and the soil under them. Mean 1, so far colours hold.
-	{
-		// From the instance's rank and scale (per plant, and kept by the path tracer's merged
-		// copies, where MODEL_MATRIX is the field's).
-		vec2 hk = vec2(INSTANCE_CUSTOM.x, INSTANCE_CUSTOM.z);
-		float h1 = fract(sin(dot(hk, vec2(39.3468, 11.1353))) * 24634.6345);
-		float h2 = fract(sin(dot(hk, vec2(73.1567, 52.2353))) * 31758.2347);
-		float lv = 1.0 + 0.16 * (h1 - 0.5);
-		float yl = 0.1 * (h2 - 0.5);
-		v_tone = lv * vec3(1.0 + yl, 1.0 + 0.3 * yl, 1.0 - yl);
-		// Regrowth on burnt ground (VegetationField3D, w's fraction): the first season's shoots come up a lighter,
-		// fresher yellow-green than the stand around (young leaves, richer in nitrogen on the ash: the post-fire
-		// green flush), fading over a year and a half. Living tissue only.
-		float flush = fract(INSTANCE_CUSTOM.w) / 0.99;
-		v_tone *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), clamp(flush, 0.0, 1.0) * light_response);
-	}
 	if (w > 0.0) {
 		float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
-		vec3 wind = st ? INSTANCE_STATE_0.xyz : to_local * plant_wind(root, max(height * 0.66, 0.05));
+		vec3 wind = st ? s0.xyz : to_local * plant_wind(root, max(height * 0.66, 0.05));
 		vec2 wl = wind.xz;
 		float ws = length(wl);
 		vec2 off = ws > 1e-4 ? wl / ws * min(ws * resp, 1.1) : vec2(0.0);
 		// Bodies: the trample field lays the plant down along the push, replacing the wind where
 		// it is set. Each basal organ (a frond, a cane, a tiller) turns about its own base, whose
-		// place UV2.y carries; the push's direction comes from the field at that base and at this
+		// place uv2.y carries; the push's direction comes from the field at that base and at this
 		// part, its strength from whichever is pressed harder.
-		float turns = floor(UV2.y);
-		float dist = rigid_sway ? 0.0 : (UV2.y - turns) * 2.0;
+		float turns = floor(uv2.y);
+		float dist = rigid_sway ? 0.0 : (uv2.y - turns) * 2.0;
 		float ha = (turns + 0.5) / 1024.0 * 6.2831853;
 		vec3 pivot = vec3(cos(ha) * dist, 0.0, sin(ha) * dist);
-		vec3 rel = VERTEX - pivot;
+		vec3 rel = v - pivot;
 		vec2 hd = rel.xz; // The way this part reaches out from its base.
 		float hl = length(hd);
 		hd = hl > 1e-4 ? hd / hl : vec2(0.0);
@@ -8160,7 +8144,7 @@ void vertex() {
 		float press = 0.0;
 		vec2 push = vec2(0.0);
 		if (grass_trample_rect.z > 0.0) {
-			vec2 pw = (MODEL_MATRIX * vec4(pivot, 1.0)).xz;
+			vec2 pw = (model * vec4(pivot, 1.0)).xz;
 			vec2 ub = (pw - grass_trample_rect.xy) / grass_trample_rect.zw;
 			vec2 uv = (rest_world.xz - grass_trample_rect.xy) / grass_trample_rect.zw;
 			vec2 tb = textureLod(grass_trample_map, ub, 0.0).rg * float(all(greaterThan(ub, vec2(0.0))) && all(lessThan(ub, vec2(1.0))));
@@ -8179,7 +8163,7 @@ void vertex() {
 		}
 		// Snow (docs/ideas/world-links.md): a settled pack's weight bows the plant down and out, each part
 		// over its own side, till it lies under the snow; it rises again as the pack melts.
-		float snow_p = st ? INSTANCE_STATE_1.w : snow_press(snow_pack_at(root), stiffness);
+		float snow_p = st ? s1.w : snow_press(snow_pack_at(root), stiffness);
 		if (snow_p > press) {
 			float ga = plant_rnd * 6.2831853;
 			vec2 own = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz);
@@ -8192,14 +8176,14 @@ void vertex() {
 		// as much as along it (Moore and Maguire 2004).
 		if (ws > 1e-4) {
 			vec2 wd = wl / ws;
-			vec2 org = (MODEL_MATRIX * vec4(pivot, 1.0)).xz;
+			vec2 org = (model * vec4(pivot, 1.0)).xz;
 			float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
 			float f0 = sway_hz;
 			float zeta = sway_damping;
-			float t = TIME * 6.2831853 * f0;
+			float t = time * 6.2831853 * f0;
 			float along = cos(t * (1.0 - zeta) + ph) + cos(t * (1.0 + zeta) + 2.1 + ph);
 			float acr = cos(t * (1.0 - 0.7 * zeta) + 1.3 + 1.7 * ph) + cos(t * (1.0 + 0.8 * zeta) + 0.4 + 1.7 * ph);
-			off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * (st ? INSTANCE_STATE_2.z : plant_sway_amp(ws));
+			off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * (st ? s2.z : plant_sway_amp(ws));
 		}
 		// Upright parts lean about their base along the push (or the wind). Parts that spread out
 		// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
@@ -8210,26 +8194,26 @@ void vertex() {
 		out_share = abs(out_share); // Pressed down and outwards, never folded back over its base.
 		vec2 lean = mix(off, mix(hd * out_share, push, upright), press);
 		float ang = min(length(lean), 1.3) * w;
-		float rest_y = VERTEX.y;
+		float rest_y = v.y;
 		if (ang > 1e-4) {
 			vec3 axis = normalize(cross(vec3(0.0, 1.0, 0.0), vec3(lean.x, 0.0, lean.y)));
 			rel = rotate_about(rel, axis, ang);
-			NORMAL = rotate_about(NORMAL, axis, ang);
+			n = rotate_about(n, axis, ang);
 		}
 		float swing = press * (1.0 - upright) * dot(side, vec2(-hd.y, hd.x)) * 0.6 * w;
 		if (abs(swing) > 1e-4) {
 			rel = rotate_about(rel, vec3(0.0, -1.0, 0.0), swing);
-			NORMAL = rotate_about(NORMAL, vec3(0.0, -1.0, 0.0), swing);
+			n = rotate_about(n, vec3(0.0, -1.0, 0.0), swing);
 		}
-		VERTEX = pivot + rel;
+		v = pivot + rel;
 		// Spreading parts laid down past flat would go under the ground (not in rigid sway: one body, one rotation).
 		if (!rigid_sway) {
-			VERTEX.y = max(VERTEX.y, min(rest_y, 0.01 * w));
+			v.y = max(v.y, min(rest_y, 0.01 * w));
 		}
 		// Leaf flutter: a few millimetres along the normal, out of phase across the plant.
 		float ph = dot(rest_world, vec3(7.1, 3.3, 5.7));
 		if (!rigid_sway) {
-			VERTEX += NORMAL * sin(TIME * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
+			v += n * sin(time * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
 		}
 	}
 	// Far distance (docs/ideas/plant-generator.md, stage 6): VegetationField3D gives each instance
@@ -8239,19 +8223,53 @@ void vertex() {
 	// passes its rank, and the survivors grow to hold the cover (Horizon Zero Dawn's thinning by
 	// rank, Ghost of Tsushima's widening). Measured from the main camera, so
 	// shadow and other passes thin the same plants; the ground's colour takes over (vegetation_far()).
-	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
-	if (INSTANCE_CUSTOM.y > 0.0) {
-		VERTEX *= st ? INSTANCE_STATE_0.w : vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
+	if (icustom.y > 0.0) {
+		v *= st ? s0.w : vegetation_far_scale(icustom, length(model[3].xyz - cam_w));
 	}
 	// Fire (vegetation_fire.h): a herb under the flame shrivels towards its base as it burns.
-	vec4 fire_v = st ? vec4(INSTANCE_STATE_2.x, 0.0, INSTANCE_STATE_2.y, 0.0) : fire_state_at(MODEL_MATRIX[3].xz);
+	vec4 fire_v = st ? vec4(s2.x, 0.0, s2.y, 0.0) : fire_state_at(model[3].xz);
 	if (fire_v.x > 0.0) {
 		float b = fire_v.x * (1.0 - smoothstep(0.7, 1.3, height / max(fire_v.z, 0.02)));
-		VERTEX *= vec3(mix(1.0, 0.75, b), mix(1.0, 0.3, b), mix(1.0, 0.75, b));
+		v *= vec3(mix(1.0, 0.75, b), mix(1.0, 0.3, b), mix(1.0, 0.75, b));
 	}
 	// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
-	VERTEX *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
-	VERTEX -= to_local * vec3(0.0, go.z, 0.0);
+	v *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
+	v -= to_local * vec3(0.0, go.z, 0.0);
+	return v;
+}
+
+void vertex() {
+	// Per-plant values from instance_state() when this frame's pass wrote them, else worked out here.
+	bool st = INSTANCE_STATE_VALID;
+	vec3 n = NORMAL;
+	vec3 rest_v = VERTEX;
+	vec3 rest_n = NORMAL;
+	VERTEX = plant_pose(rest_v, n, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, MODEL_MATRIX, CUSTOM0, UV2, INSTANCE_CUSTOM);
+	NORMAL = n;
+	// Last frame's position in this one call (step 3g), from last frame's half of the state and camera.
+	if (PREVIOUS_VERTEX_WANTED) {
+		vec3 prev_n = rest_n;
+		PREVIOUS_VERTEX = plant_pose(rest_v, prev_n, PREV_TIME, INSTANCE_STATE_PREVIOUS_VALID, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, MODEL_MATRIX, CUSTOM0, UV2, INSTANCE_CUSTOM);
+	}
+	// Each plant's own tone, so repeated variants do not read as copies: its leaves a little
+	// lighter or darker (up to 8%) and yellower or bluer (up to 5%), as plants of one species
+	// differ by genotype, age and the soil under them. Mean 1, so far colours hold.
+	{
+		// From the instance's rank and scale (per plant, and kept by the path tracer's merged
+		// copies, where MODEL_MATRIX is the field's).
+		vec2 hk = vec2(INSTANCE_CUSTOM.x, INSTANCE_CUSTOM.z);
+		float h1 = fract(sin(dot(hk, vec2(39.3468, 11.1353))) * 24634.6345);
+		float h2 = fract(sin(dot(hk, vec2(73.1567, 52.2353))) * 31758.2347);
+		float lv = 1.0 + 0.16 * (h1 - 0.5);
+		float yl = 0.1 * (h2 - 0.5);
+		v_tone = lv * vec3(1.0 + yl, 1.0 + 0.3 * yl, 1.0 - yl);
+		// Regrowth on burnt ground (VegetationField3D, w's fraction): the first season's shoots come up a lighter,
+		// fresher yellow-green than the stand around (young leaves, richer in nitrogen on the ash: the post-fire
+		// green flush), fading over a year and a half. Living tissue only.
+		float flush = fract(INSTANCE_CUSTOM.w) / 0.99;
+		v_tone *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), clamp(flush, 0.0, 1.0) * light_response);
+	}
+	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
 	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_geo_n = normalize(mat3(MODEL_MATRIX) * NORMAL);
 }
