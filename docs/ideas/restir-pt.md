@@ -492,6 +492,28 @@ distance fog on, so the meadow A/B ran the reuse off in every shot before this.
 Lavapipe, 480x270, 16 frames, 1 spp, against 256 spp: room under --fog=0.08 30.55 dB off, 32.51 on; night street
 under --fog=0.03 29.98 off, 34.26 on. Room 64 spp mean 125.90 on and off (no bias). Reuse off byte-identical.
 
+## Temporal fallback at disocclusions
+
+At 1 spp and a reduced internal resolution, the pixels a moving camera uncovers start with no history, and their
+reuse rests on the fresh sample and three partners. NVIDIA RTXDI 3.2 (ChangeLog, ReSTIR GI temporal resampling in
+RTXDI-Library Include/Rtxdi/GI/TemporalResampling.hlsli, and now ReSTIR DI) adds a fallback: when the reprojection
+search fails, it takes last frame's reservoir at the same pixel (zero motion), its position permuted within 4 x 4
+blocks by one offset a frame (RTXDI_ApplyPermutationSampling) so disocclusions show no repeating pattern, and skips the
+surface similarity test, on the reasoning that the surface which covered the pixel often saw the same light.
+
+Ours (rendering/pathtracing/indirect_reuse_temporal_fallback, bit 6 of the reuse state, off by default) does the same
+in the temporal pass, after the dual motion vectors fail, with two differences. RTXDI's GI temporal pass traces no
+visibility for it; ours goes through the same generalized RIS combine as any history, which traces both shifts, and
+since the surface differs, only samples that reconnect anywhere are taken (rough points, lights, the sky) and only
+those shift back (the combine's p_any_shift, as in spatial reuse), so it stays unbiased. And its confidence is capped
+at 1, the fresh sample's (GRIS allows any confidence weights): with RTXDI's full history cap the borrowed sample
+outweighed the fresh one twenty to one.
+
+Lavapipe, night street panning, 960x540 output at internal scale 0.5, 16 frames, 1 spp, against the still end view at
+256 spp (whole frame / the 15% strip the pan uncovers at the right): 0.25 m a frame, reuse 30.86 / 40.17 dB, fallback
+30.90 / 41.00 (cap 4: 30.73 / 41.62; full cap: 30.21 / 40.40); 0.08 m a frame, 30.25 / 36.68 and 30.28 / 36.77. Two
+runs of the same reuse line agree within 0.01 dB. 32 spp means equal with and without (70.21), so no bias.
+
 ## Neighbour selection by compatibility
 
 Junkins, Kettunen, Lin, Ramamoorthi and Wyman (HPG 2026, best paper) pick ReSTIR's spatial neighbours from a pool of K

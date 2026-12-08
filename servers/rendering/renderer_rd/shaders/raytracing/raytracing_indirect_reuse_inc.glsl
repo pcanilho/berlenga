@@ -57,6 +57,8 @@ rt_ir;
 #define RT_IR_PAIR_TABLES 8u // must match RT_INDIRECT_REUSE_PAIR_TABLES
 #define RT_IR_REMAP 4096u // must match RT_LIGHTS_MAX: last frame's light index -> this frame's + 1, after the pairing tables
 #define RT_IR_M_CAP 20u // frames of history
+#define RT_IR_FALLBACK_M 1u // confidence of a temporal fallback's history (another surface's): as the fresh sample's (GRIS
+// allows any confidence; at 4 the frame lost 0.13 dB on lavapipe, at RT_IR_M_CAP 0.65 dB, docs/ideas/restir-pt.md)
 #define RT_IR_NEIGHBOURS 3u
 // Partners are drawn from pairing tables matched to a uniform disk of 16 px radius (render_raytracing.cpp).
 #define RT_IR_NORMAL 0.9 // cosine a neighbour's normal must reach
@@ -96,6 +98,12 @@ bool rt_ir_selecting() {
 	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 16u) != 0u;
 }
 
+// rendering/pathtracing/indirect_reuse_temporal_fallback (state bit 6): where no history is found, last frame's
+// reservoir at this pixel (rt_ir_temporal_pass()).
+bool rt_ir_temporal_fallback() {
+	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 64u) != 0u;
+}
+
 uint rt_ir_pair_vis_uints() {
 	return rt_ir_selecting() ? RT_IR_PAIR_VIS_SELECT : RT_IR_PAIR_VIS;
 }
@@ -112,7 +120,7 @@ bool rt_ir_enabled() {
 }
 
 uint rt_ir_state() {
-	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap
+	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap, bit 6: temporal fallback
 }
 
 // rendering/pathtracing/indirect_reuse_enhanced: the ReSTIR PT Enhanced pieces (Lin, Kettunen and Wyman, I3D 2026).
@@ -975,7 +983,9 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 #define RT_IR_MAX_CANDIDATES (1u + RT_IR_NEIGHBOURS)
 // p_paired: the transmittances were found by the pair pass (p_vis_here[i]: res[i]'s sample from here,
 // p_vis_there[i]: the canonical sample from res[i]'s surface); otherwise they are traced here.
-IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, float p_eye_dist, bool p_paired,
+// p_any_shift: the others are last frame's reservoir for this same surface, so any canonical sample shifts to it;
+// otherwise (spatial partners, the temporal fallback) only rough points, lights, the sky and hybrids do.
+IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, float p_eye_dist, bool p_paired, bool p_any_shift,
 		vec3 p_vis_here[RT_IR_MAX_CANDIDATES], vec3 p_vis_there[RT_IR_MAX_CANDIDATES], inout uint rng, out vec3 r_vis, out vec3 r_shade) {
 	IRReservoir c = res[0];
 	uint k = count - 1u;
@@ -1009,7 +1019,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 			float t_ic = 0.0;
 			// Spatially only rough points and the sky reconnect, in both directions of a pair; last frame's
 			// reservoir for the same surface takes any sample, so the canonical sample shifts to it too.
-			if (!p_paired || c.rough || c.dist <= 0.0 || c.hybrid) {
+			if (p_any_shift || c.rough || c.dist <= 0.0 || c.hybrid) {
 				if (p_paired) {
 					t_ic = rt_ir_target(c, r.x1, surf[i], d, dd) * luminance(p_vis_there[i]);
 				} else {
@@ -1205,6 +1215,28 @@ void rt_ir_temporal_pass() {
 			}
 		}
 	}
+	bool fallback = false;
+	if (history && !has_prev && rt_ir_temporal_fallback()) {
+		// Temporal fallback (NVIDIA RTXDI 3.2, ReSTIR GI and DI temporal resampling): no history for this surface (a
+		// disocclusion, the frame's edge), so last frame's reservoir at this very pixel, zero motion, without the
+		// surface test; the surface that covered it then often saw the same light. Its position is permuted within
+		// 4 x 4 blocks by one offset a frame, as RTXDI does, so disocclusions show no repeating pattern. Unlike
+		// RTXDI's (which skips visibility), the combine traces both shifts as for any history (p_paired false), and
+		// since the surface differs only samples that reconnect anywhere are taken (rough points, lights, the sky)
+		// and only those shift the other way (p_any_shift false), as in spatial reuse: it stays unbiased.
+		uint u = rt_ir_hash32(uint(get_rt_param(RT_PARAM_FRAME_INDEX)) + 0x3c6ef372u);
+		ivec2 off = ivec2(int(u & 3u), int((u >> 2u) & 3u));
+		ivec2 fq = ((pixel + off) ^ ivec2(3)) - off;
+		if (all(greaterThanEqual(fq, ivec2(0))) && all(lessThan(fq, ivec2(RT_LAUNCH_SIZE.xy)))) {
+			IRReservoir f = rt_ir_load(1u - (state & 1u), fq);
+			if (f.M > 0u && f.W > 0.0 && (f.rough || f.dist <= 0.0) && !f.hybrid) {
+				prev = f;
+				prev_q = fq;
+				has_prev = true;
+				fallback = true;
+			}
+		}
+	}
 	if (has_prev && prev.dist < 0.0) {
 		// Lights are renumbered every frame (render_raytracing.cpp); a light gone takes its sample with it.
 		uint old = uint(-prev.dist) - 1u;
@@ -1226,6 +1258,9 @@ void rt_ir_temporal_pass() {
 	uint count = 1u;
 	if (has_prev) {
 		prev.M = min(prev.M, rt_ir_enhanced() && (state & 32u) == 0u ? rt_ir_decorrelated_cap(prev_q, prev, rng) : RT_IR_M_CAP);
+		if (fallback) {
+			prev.M = min(prev.M, RT_IR_FALLBACK_M);
+		}
 		prev.age = min(prev.age + 1u, RT_IR_AGE_MAX); // a frame older
 		res[count++] = prev;
 	}
@@ -1239,7 +1274,7 @@ void rt_ir_temporal_pass() {
 	vec3 vis;
 	vec3 none[RT_IR_MAX_CANDIDATES];
 	vec3 shade;
-	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, false, none, none, rng, vis, shade) : fresh;
+	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, false, !fallback, none, none, rng, vis, shade) : fresh;
 	// Carries last frame's smoothed stagnancy to the spatial pass (-1: none, start from this frame's).
 	t.stagnancy = has_prev ? prev.stagnancy : -1.0;
 	rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, t);
@@ -1528,7 +1563,7 @@ void rt_ir_spatial_pass() {
 	vec3 vis;
 	IRReservoir initial = rt_ir_load(state & 1u, pixel); // the trace's, before this pass replaces it
 	vec3 shade;
-	IRReservoir out_r = rt_ir_combine(res, surf, count, x1, eye_dist, true, vis_here, vis_there, rng, vis, shade);
+	IRReservoir out_r = rt_ir_combine(res, surf, count, x1, eye_dist, true, false, vis_here, vis_there, rng, vis, shade);
 	float stagnancy_now = min(float(out_r.age) / RT_IR_STAGNANCY_AGE, 1.0);
 	out_r.stagnancy = self_r.stagnancy < 0.0 ? stagnancy_now : mix(self_r.stagnancy, stagnancy_now, RT_IR_STAGNANCY_EMA);
 	rt_ir_store(state & 1u, pixel, out_r);
