@@ -378,6 +378,13 @@ uint rt_ir_hash32(uint x) {
 	return x;
 }
 
+// A new candidate's identity (never 0), kept by every copy a shift makes of it, so that the duplication count can
+// tell copies of one initial candidate by one word (ReSTIR PT Enhanced, section 5, compares the random replay seeds;
+// hybrid samples keep their path's seed, which serves the same). Reads the stream without drawing from it.
+uint rt_ir_sample_id(uint p_rng, uint p_k) {
+	return rt_ir_hash32(p_rng ^ rt_ir_hash32(p_k + 0x632be59bu)) | 1u;
+}
+
 struct IRReservoir {
 	vec3 x1; // the surface it belongs to
 	vec3 n1;
@@ -556,7 +563,7 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 			(r.hybrid ? RT_IR_HYBRID_BIT : 0u) | (st << RT_IR_STAGNANCY_SHIFT);
 	rt_ir.data[b + 10u] = r.hybrid ? (has ? rt_ir_pack_rgb(r.F) : 0u) : floatBitsToUint(has && r.t >= 0.0 ? r.t : -1.0);
 	rt_ir.data[b + 11u] = r.lobe_rng;
-	rt_ir.data[b + 12u] = r.seed;
+	rt_ir.data[b + 12u] = has ? r.seed : 0u;
 }
 
 // Last frame's reservoir at p_pixel, if its surface matches this one (seen where it was last frame).
@@ -572,32 +579,20 @@ bool rt_ir_load_prev(ivec2 p_pixel, vec3 p_prev_pos, vec3 N, float p_eye_dist, o
 // copied to many pixels around it (ReSTIR PT Enhanced, section 5: c_cap = lerp(20, 1, D^0.1), D the share
 // of the 17 x 17 pixels around holding the same sample). A copy of a bright sample spreads by spatial
 // reuse into a blotch that lingers for frames; capping its history lets fresh samples replace it. D is
-// estimated from RT_IR_DUP_TAPS random pixels of the window; a copy keeps the sample's light bits and the
-// point it reached.
+// estimated from RT_IR_DUP_TAPS random pixels of the window; copies share the identity the candidate got when it
+// was made (rt_ir_sample_id()).
 #define RT_IR_DUP_TAPS 16u
 uint rt_ir_decorrelated_cap(ivec2 p_pixel, IRReservoir r, inout uint rng) {
-	if (!(r.W > 0.0)) {
+	if (!(r.W > 0.0) || r.seed == 0u) {
 		return RT_IR_M_CAP;
 	}
 	uint slot = 1u - (rt_ir_state() & 1u);
-	uint b0 = rt_ir_base(slot, p_pixel);
-	uint l0 = rt_ir.data[b0 + 7u];
-	vec3 x2 = r.x1 + r.dir * r.dist;
 	uint same = 0u;
 	for (uint i = 0u; i < RT_IR_DUP_TAPS; i++) {
 		ivec2 q = p_pixel + ivec2(int(rand(rng) * 17.0) - 8, int(rand(rng) * 17.0) - 8);
-		if (q == p_pixel || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(RT_LAUNCH_SIZE.xy)))) {
-			continue;
-		}
-		uint b = rt_ir_base(slot, q);
-		if (rt_ir.data[b + 7u] != l0 || uintBitsToFloat(rt_ir.data[b + 8u]) <= 0.0) {
-			continue;
-		}
-		IRReservoir o = rt_ir_load(slot, q);
-		bool match = r.dist > 0.0 ? (o.dist > 0.0 && distance(o.x1 + o.dir * o.dist, x2) <= 0.01 + 1e-3 * r.dist)
-				: r.dist < 0.0	  ? (o.dist == r.dist && all(equal(o.u, r.u)))
-								  : (o.dist == 0.0 && dot(o.dir, r.dir) > 0.9999);
-		same += match ? 1u : 0u;
+		bool inside = q != p_pixel && all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(RT_LAUNCH_SIZE.xy)));
+		// One word a tap: the copy's identity (rt_ir_store() writes 0 for an empty reservoir).
+		same += inside && rt_ir.data[rt_ir_base(slot, q) + 12u] == r.seed ? 1u : 0u;
 	}
 	float D = float(same) / float(RT_IR_DUP_TAPS);
 	return uint(round(mix(float(RT_IR_M_CAP), 1.0, pow(D, 0.1))));
@@ -794,7 +789,7 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.lobe_rng = rt_ir.data[b + 25u];
 	c.hybrid = false;
 	c.F = vec3(0.0);
-	c.seed = 0u;
+	c.seed = rt_ir_sample_id(rng, f.k);
 	c.t = -1.0;
 	// The path's density for the direction (all the surface's lobes, surface_continuation_pdf(), recorded by the
 	// hit), in area measure at x2 when it reached a surface.
@@ -867,7 +862,7 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 	c.lobe_rng = 0u;
 	c.hybrid = false;
 	c.F = vec3(0.0);
-	c.seed = 0u;
+	c.seed = rt_ir_sample_id(rng, f.k + 0x10000u);
 	c.t = -1.0;
 	vec3 d;
 	float dd;

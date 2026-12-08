@@ -621,6 +621,27 @@ the denoiser sees no blotches. Whether it pays off is a question for Ray Reconst
 run. rendering/pathtracing/indirect_reuse_duplication_cap (default on, bit 5 of the reuse state = off) lets the 4090
 batch compare both under RR (pc-jobs/next-batch-restir.md).
 
+### Counting copies by identity (8 Dec)
+
+The paper counts copies by comparing the random seeds stored for random replay (section 5: "the samples are shifted
+copies from the same initial candidate"). Ours compared the sample instead: the same light and the same light numbers
+u, or x2 within a centimetre. A point light (radius 0.01 m or less) draws no numbers, so u is (0, 0) for every sample
+of it, and every neighbour that picked the same lamp counted as a copy. A debug image of the night street (Enhanced, 8
+frames) showed the old count matching at most light-sample pixels where no copy existed. The count was most of the
+-4 dB above. Each new candidate now gets an identity when it is made (rt_ir_sample_id(): a hash of the pixel's random
+state that draws nothing from it), kept in reservoir word 12, which only hybrid samples used (their path seed, which
+serves the same). Every shift copies it; rt_ir_store() writes 0 for an empty reservoir. A tap then reads one word
+instead of up to eight. Lavapipe, 480x270, 1 spp, 16 frames, Enhanced:
+
+| Shot | Old count | Identity |
+|---|---|---|
+| Night street, still | 24.00 dB, temporal pass 44.5 ms | 28.04 dB, 42.7 ms |
+| Night street, panning 8 cm a frame | 23.57 dB, 95.0 ms | 26.92 dB, 39.6 ms |
+| Metal room | 24.70 dB, 67.8 ms | 24.72 dB, 45.7 ms |
+
+Panning, the cap now beats no cap (25.24 dB): it does the job the paper meant. Metal room 64 spp mean 11.00 (10.99
+before), night mean 82.20 (82.28 before); reuse off byte-identical.
+
 ## Hybrid shift and the every-bounce radiance cache
 
 With the radiance cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce, on by default on main) the
