@@ -2476,10 +2476,23 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 		estimated += e->estimate_bytes;
 	}
 	capture_budget.measured = measured;
-	// Too few bytes to judge (the first captures): keep the last ratio.
+	// Too few bytes to judge (the first captures): keep the last ratio. Then a short running mean (about 8 frames), so
+	// one frame's builds or compactions don't move the budget distance back and forth.
 	if (estimated >= 16ull * 1024 * 1024) {
-		capture_budget.ratio = CLAMP(float(double(measured) / double(estimated)), 0.25f, 16.0f);
+		const float ratio = CLAMP(float(double(measured) / double(estimated)), 0.25f, 16.0f);
+		capture_budget.ratio = capture_budget.ratio_seeded ? Math::lerp(capture_budget.ratio, ratio, 0.125f) : ratio;
+		capture_budget.ratio_seeded = true;
 	}
+	// Tetrahedral cages of rested plants: one set of shared rest-pose BLASes per surface (not per copy), counted as a
+	// fixed cost the captures' room shrinks by.
+	uint64_t cage_bytes = 0;
+	for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+		for (const RID &blas : kv.value->tet_blas) {
+			cage_bytes += blas.is_valid() ? rd->acceleration_structure_get_memory_size(blas) : 0;
+		}
+		cage_bytes += kv.value->rigid_blas.is_valid() ? rd->acceleration_structure_get_memory_size(kv.value->rigid_blas) : 0;
+	}
+	capture_budget.cage_bytes = cage_bytes;
 }
 
 // rendering/pathtracing/vertex_capture_memory_budget_mb (docs/ideas/capture-memory-budget.md): the per-copy geometry of
@@ -2596,7 +2609,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	}
 	// On measured bytes: the estimates times what the resident entries really take per estimated byte.
 	const double ratio = capture_budget.ratio;
-	const double room = double(budget) - double(reserved) * ratio;
+	const double room = double(budget) - double(reserved) * ratio - double(capture_budget.cage_bytes);
 	if (double(total) * ratio <= room) {
 		return;
 	}
