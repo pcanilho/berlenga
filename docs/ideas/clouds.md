@@ -1950,3 +1950,45 @@ Measured (CPU renderer, sky bench low sun cover 0.6, two pairs): 55.7 dB against
 tile); the half-res pass -2% and -11%, the radiance band -3% and -12% (lavapipe's texel fetches cost much of what the
 hashes do; the 4090 decides, section F shot celltable). With it off the frame is 70 dB from the build before (the bump
 offset now multiplied in another order).
+
+## Sky cost: what bounds the 4090 passes (Nsight, 8 Dec 2026; issue 435)
+
+Meadow raster, 1440p at realtime 0.75, build 40c39c52, settled frame: GPU frame 58.5 ms, of which Sky Half Res
+(Reprojected) 15.4-16.2 ms, Sky Octmap Half Res 9.9-11.2 ms (40-60 ms in the first frames, the whole map at once),
+quarter and resolve under 0.2 ms.
+
+Whole-frame counters say the GPU is mostly empty: SM throughput 17% of peak, warps inactive with the SM idle 44% of the
+time, about 1.1 thread groups resident per SM on the main queue, compute warps 2.7% of peak. The passes are tiny: the 8x8
+block marches one ray per 8x8 pixels, 240 x 135 = 32,400 rays, about 1,000 warps, where the 4090 holds 128 SMs x 48
+warps; the octmap band is 128 x 8 = 1,024 rays, 32 warps. So each pass is one wave, and lasts as long as its longest
+warp's chain of dependent instructions, with two or fewer warps per scheduler to hide latency. This matches the earlier
+4090 findings: 4x more rays (4x4 block) cost about 1.85x, the settled mode's 4x fewer rays cost the same as 8x8.
+
+The cost maps (bench --debug-cost, lavapipe, cover 0.6 low sun) give the gap between what lavapipe measures (the sum)
+and what the 4090 pays (the longest warp): mean ray 118 density reads, longest 32-ray warp 838 (7x the mean); the mean
+warp's longest ray is 1.15-1.43x the mean ray as a warp's rays spread from adjacent to four pixels apart. So a lavapipe
+saving reaches the 4090 only as far as it shortens the longest rays (grazing, thick cloud); scripts/warp model in the
+clouds thread's scratch (warpmodel.py) prices that.
+
+Does the octmap need a refresh every frame? It is not redrawn every frame: one band of 1/16 is, and drawing it less
+often would not shorten the frames that draw it, since 32 warps cost the longest ray either way. The levers are the same
+as for the view pass.
+
+Plan, in the order of what each saves on a one-wave pass:
+1. Overlap the two passes: they share no data (the band writes its own texture), so with no barrier between them, or one
+   dispatch for both, the frame pays about the longer (16 ms) instead of the sum (27 ms). No image change.
+2. Run them beside the frame: compute on the main queue was active 34.5% of the frame against 16% on the async queue, and
+   the async queue showed no resident thread groups in the sampled counters, so the passes look serialised with the
+   graphics work. Started at the top of the frame on the async queue (the inputs are last frame's and the camera), the
+   rest of the frame fills the idle SMs. Owner: the frame graph (async-sky.md).
+3. Shorten the longest warp: march each ray with K invocations (REPROJECTION_SEGMENT, the k4 launch; Smolder, SIGGRAPH
+   2026 Advances, also splits volumes into at most 4 segments a pixel and leans on wave intrinsics); cap a ray's samples
+   (Unreal's view and reflection sample caps); the grazing step cap (grazing15 shot).
+4. The octmap's rays at reflection grade: cloud_radiance_refine 1 (octmap -54% lavapipe, 40 dB unfiltered, to be judged
+   on the filtered radiance) and a lower sample cap for the band, as Unreal's reflection capture does.
+Correction (coordinator, same day): the capture ran with --gpu-profile, which keeps the async groups on the main queue
+and serialises the passes, so the queue split and the back-to-back passes above are artefacts of profiling. Unprofiled,
+the two passes are separate async groups that can already overlap; 1 and 2 wait on a clean trace without --gpu-profile.
+The per-pass serial costs and the one-wave reading stand, so 3 and 4 are the work.
+Cloud checks: pixel-identical frames for 1 and 2, the frame graph's RD_GRAPH_STATS for the barrier, and warpmodel.py on
+the cost maps for 3 and 4.

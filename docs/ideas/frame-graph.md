@@ -197,6 +197,13 @@ frame to frame (TAA/DLSS inputs, accumulation), so they cannot share memory with
 few MB. Aliasing is therefore held until the same report from the bamboo scene on the 4090 shows a large transient
 set. The bigger memory lever is acceleration structure memory (dynamic BLAS compaction, Indiana Jones 2025).
 
+The report also splits the card's memory past the resources it lists. "video memory" gives the process usage the
+driver reports (VK_EXT_memory_budget), the allocator's blocks and allocations on device-local heaps, the free space
+inside those blocks, and what the process holds outside the allocator (driver pipelines and internal buffers,
+DLSS/NGX, the swapchain); a whole-card reading such as nvidia-smi adds other processes. Acceleration structures are
+grouped by name with their compactable and compacted counts. Why: the 4090 meadow path traced at 21.9-23.3 GB on
+the card while the engine's own counters summed to 14.1 GB (8 Dec), and nothing said where the other 8-9 GB were.
+
 ## Async-aware GPU profiling (RD_PROFILE_ASYNC)
 
 Per-pass profiling (`--gpu-profile`) used to serialize every async group: a timestamp waits for every earlier
@@ -232,3 +239,23 @@ Lavapipe, async_sky bench `--weather-sky --sky-dirty --pt` (the engine's weather
 in play): the radiance band ("sky" group, fork after the quarter resolution octmap) runs beside levels 4 to 17 of 17
 including the trace, and the screen passes ("sky screen") beside levels 3 to 11, joining at the after-trace sky draw.
 The bamboo meadow shot itself is OOM-killed on lavapipe (13 GB), so its chains come from the 4090.
+
+## Pass census and grouped shadow copies (8 Dec)
+
+The 4090 Nsight capture of the meadow in raster (build 40c39c52) showed the GPU idle 92% of the frame. That capture ran with `--gpu-profile`, which keeps every async group on the main queue and puts a timestamp, so a wait for idle, between passes. Its idle, async and barrier findings therefore don't describe a normal frame. Its draw count does: 14,241 draws and 2,924 dispatches, with VTG warps at 4.5%. That points to a front end limited by submission, not to barriers.
+
+`RD_PASS_CENSUS=N` (env) prints the graph's own count per pass label, averaged over N frames: lists, draws, indirect calls, dispatches, pipeline binds, and barrier calls (full barriers counted separately). Barrier calls are counted where the graph emits them, one per dependency level, and assigned to the label of the level's first command.
+
+Grass meadow raster on lavapipe, 640x360, per frame:
+
+| pass | draws | binds | barriers |
+| --- | --- | --- | --- |
+| whole frame | 3,500-3,960 | 123-143 | 19-22 |
+| Shadow Render | 1,588-1,783 | 39-44 | 1.1 |
+| Prepass | ~963 | | |
+| Opaque | ~963 | | |
+| FarColourBake radiance updates | ~25 tiny compute lists | | |
+
+Barriers are not the serialiser: about 20 barrier calls per frame. Draw submission is.
+
+`group_shadow_cache_copies` (setting `rendering/lights_and_shadows/group_shadow_cache_copies`, env `RD_SHADOW_COPIES_GROUPED`) reorders `_render_shadow_end`. Passes without a copy draw first, then every cached cascade copies, then the dynamic draws go on top. Before, each copy sat between two cascades' draw passes. Lavapipe: on, off and on again in one launch are byte-identical. This scene copies about 0.5 times per frame, so the barrier saving only shows on the 4090.

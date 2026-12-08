@@ -975,6 +975,27 @@ private:
 	bool stats_logging = false;
 	bool stats_overlap_details = false;
 	bool stats_critical_chains = false;
+	// Pass census (RD_PASS_CENSUS=N): per labelled pass (labels need --gpu-markers), the draw and compute lists,
+	// direct and indirect draws, dispatches, pipeline binds and pipeline barrier calls recorded, printed every N frames
+	// as a per-frame mean. Finds where a front-end bound frame spends its commands.
+	struct CensusRow {
+		uint64_t lists = 0;
+		uint64_t draws = 0;
+		uint64_t indirect_calls = 0;
+		uint64_t indirect_draws = 0;
+		uint64_t dispatches = 0;
+		uint64_t pipeline_binds = 0;
+		uint64_t barrier_calls = 0;
+		uint64_t full_barrier_calls = 0;
+	};
+	uint32_t census_period = 0;
+	uint32_t census_frames = 0;
+	HashMap<String, CensusRow> census_rows;
+	BinaryMutex census_mutex;
+	CensusRow census_list; // The draw or compute list being recorded.
+	String _census_label(int32_t p_label_index) const;
+	void _census_add_list(bool p_compute);
+	void _census_print();
 	uint64_t stats_frames = 0;
 	uint64_t stats_planned_frames = 0;
 	uint64_t stats_segments = 0;
@@ -1083,6 +1104,7 @@ public:
 	// p_overlap_details (RD_GRAPH_STATS=2): on those frames also list what runs beside the async scope's group.
 	// p_critical_chains (RD_GRAPH_STATS=3): also print, for the first ray trace and the frame's last level, the chain
 	// of commands each waits for last (at each step the predecessor on the highest level), to find false waits.
+	void set_pass_census(uint32_t p_period) { census_period = p_period; }
 	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false) {
 		stats_logging = p_enabled;
 		stats_overlap_details = p_enabled && p_overlap_details;
