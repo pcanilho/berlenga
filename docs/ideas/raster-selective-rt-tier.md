@@ -159,7 +159,7 @@ raster levers (GPU-driven plants, terrain VT, shadow caching) in.
 2. **4090 job**: `next-batch-rt-tier.md` (realtime split per pass, PSNR, 100% crops).
 3. **Screen-space trace first** (AC, Snowdrop, Lumen): march the depth buffer, BVH only for rays that leave it.
 4. **Variable rate** (MW4 2026): per-pixel ray probability from history validity and variance, fixed ray budget.
-5. **Half-res RT reflections** for rough-to-mirror surfaces with the same cache (AC's specular, 3.2 ms on a 4070).
+5. **RT reflections and sky occlusion** (done 8 Dec, see Step 2 below; AC's specular, 3.2 ms on a 4070).
 6. **ReSTIR GI** reuse of the gather's samples (PR 439's reservoir) and DLSS RR as the denoiser where DLSS scales;
    check ORCA for the cache.
 7. Opaque-approximated foliage for diffuse rays (AC: average-opacity triangles, about 60% of alpha-test cost), if the
@@ -193,3 +193,34 @@ the same.
 Lavapipe pass split (CPU stand-in, no claim): build 7.6, gather 32.0, temporal 6.9, anti-firefly + spatial 22.4,
 resolve 11.3 ms at 640x360; raster frame 38.9 ms, with the tier 120.6 ms. The 4090 numbers come from
 `fork/pc-jobs/next-batch-rt-tier.md`.
+
+
+**Step 2 done (8 Dec, cloud, lavapipe): reflections and sky occlusion.** Sources, newest first: AC Shadows' specular
+(Leblanc and Conte, SIGGRAPH 2025 Advances: half res shipped, GGX VNDF rays, rays skipped above a roughness threshold
+and replaced by the diffuse SH, hits fully lit, NRD-style demodulation, firefly clamp to neighbours; 3.22 ms on a 4070
+at 1440p), idTech8 (Sousa, SIGGRAPH 2025: RT only for very smooth surfaces, probes re-fit by the frame's irradiance,
+about 2 ms), COD MW4 (SIGGRAPH 2026: reflections share the GI denoiser; nothing on thresholds), Lumen's
+MaxRoughnessToTrace 0.4 and RoughnessFadeLength 0.1 (the defaults taken here, as AC gives no number).
+
+- **No new bits or bindings.** With `rendering/raytraced_gi/reflections` on, the launch is twice as tall: its lower
+  half casts one GGX visible-normal ray (Heitz 2018, alpha = roughness^2) per block from the same gathered pixel,
+  through the same path loop (bounce 1, not diffuse, singular below roughness 0.05), into the lower half of the same
+  raw images. Surfaces at or above `reflection_roughness_cutoff` (0.4) cast nothing. The cutoff rides in the launch
+  band's sample_begin field (the gather variant has no sample runs).
+- **Denoise.** Temporal per half: reflections reproject by the reflected image (the surface pushed back along the view
+  ray by the hit distance, ReBLUR's virtual motion) on smooth surfaces and by the surface on rough ones, reject on
+  surface distance, roughness and (below 0.2) hit distance. Anti-firefly as the diffuse (the hit distance kept). The
+  spatial blur scales with roughness: none on a mirror, full from 0.25, only among like roughness.
+- **Resolve** writes `RB_TEX_REFLECTION` (alpha 1): traced reflection below the cutoff, handed over to the diffuse
+  SH's irradiance / pi along the reflected direction across the 0.1 band, and that SH alone for rougher surfaces.
+  That SH is the **sky occlusion**: a floor indoors no longer reflects the open sky (`specular_occlusion`, on).
+  Reflections without occlusion leave the raster specular where no ray is traced (alpha 1 - handover).
+- Bench `--floor-rough=0.15 --metal-box` (polished floor, mirror box), PSNR against PT 64 spp: raster 13.53 dB,
+  diffuse tier only 26.75, + sky occlusion 29.33, + reflections 29.82. Mirror box mean light 5.8 (PT 6.4), occlusion
+  alone 14.8. Rough room unchanged (30.39 dB with both on). A mirror's history needed the full length: capped at 8
+  frames its hit-lighting noise showed as blotches.
+- Open: with the sun off the sky-lit interior reads walls about 25% under and the floor about 34% over PT in the tier,
+  with or without reflections, so it is the diffuse pairing (gather vs raster ambient application), not step 2. To
+  split next with a GI-buffer readout against the PT irradiance.
+- Lavapipe pass split, rough room (CPU stand-in, no claim): gather 59.5 ms with reflections on vs 23.4 off (the
+  doubled launch, mostly early-outs on lavapipe), spatial 31.7 vs 12.2. The 4090 lines time both.

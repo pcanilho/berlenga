@@ -1363,11 +1363,10 @@ void RenderForwardClusteredPT::_rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_
 		}
 		created = true;
 	}
-	if (created) {
-		RD::get_singleton()->texture_clear(p_render_buffers->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION), Color(0, 0, 0, 0), 0, 1, 0, 1);
-	}
+	// Cleared (alpha 0: the raster frame's own ambient and specular) when made and on every frame the tier falls back.
 	if (created || p_clear_ambient) {
 		RD::get_singleton()->texture_clear(p_render_buffers->get_texture(RB_SCOPE_GI, RB_TEX_AMBIENT), Color(0, 0, 0, 0), 0, 1, 0, 1);
+		RD::get_singleton()->texture_clear(p_render_buffers->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION), Color(0, 0, 0, 0), 0, 1, 0, 1);
 	}
 }
 
@@ -1424,7 +1423,11 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	const int resolution = CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/resolution"), 0, 2);
 	const uint32_t block = 1u << resolution;
 	const Size2i blocks((full.x + int(block) - 1) / int(block), (full.y + int(block) - 1) / int(block));
-	_rt_gi_ensure_images(rb.ptr(), blocks);
+	// Reflection rays (step 2): a second half of the launch and of the block images, below the diffuse one.
+	const bool reflections = GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/reflections");
+	const float trace_cutoff = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/raytraced_gi/reflection_roughness_cutoff"), 0.0f, 1.0f);
+	const Size2i extent(blocks.x, blocks.y * (reflections ? 2 : 1));
+	_rt_gi_ensure_images(rb.ptr(), extent);
 	_rt_gi_ensure_gi_buffers(rb.ptr(), false);
 
 	RD::get_singleton()->draw_command_begin_label("Ray-Traced GI");
@@ -1462,19 +1465,24 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 			rd->raytracing_list_bind_uniform_set(list, bindless_set, 1);
 		}
 		// One band: a ray per block is far below the dispatch cap the path tracer splits at.
-		const uint32_t band[4] = { 0u, (uint32_t)blocks.y, 0u, 0u };
+		// The gather variant takes no sample runs: the band's sample_begin carries the reflection trace cutoff.
+		uint32_t cutoff_bits = 0u;
+		if (reflections) {
+			memcpy(&cutoff_bits, &trace_cutoff, sizeof(cutoff_bits));
+		}
+		const uint32_t band[4] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u };
 		rd->raytracing_list_set_push_constant(list, band, sizeof(band));
-		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)blocks.x, (uint32_t)blocks.y, 1);
+		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, (uint32_t)extent.y, 1);
 		rd->raytracing_list_end();
 	}
 	rd->capture_timestamp("RTGI Gather");
 
-	_rt_gi_denoise_and_resolve(p_render_data, full, blocks, block, frame);
+	_rt_gi_denoise_and_resolve(p_render_data, full, blocks, block, frame, reflections, trace_cutoff);
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }
 
-void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame) {
+void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
 	RD *rd = RD::get_singleton();
@@ -1485,7 +1493,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		rt_gi.shader.initialize(modes, "");
 		rt_gi.version = rt_gi.shader.version_create();
 		rt_gi.pipeline = rd->compute_pipeline_create(rt_gi.shader.version_get_shader(rt_gi.version, 0));
-		rt_gi.params_buffer = rd->uniform_buffer_create(sizeof(float) * 72);
+		rt_gi.params_buffer = rd->uniform_buffer_create(sizeof(float) * 76);
 	}
 
 	// The last frame's camera for this target; a new target, size or block size starts the history over.
@@ -1495,7 +1503,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	RTGIHistory &h = rt_gi_history[rb->get_render_target()];
 	const Transform3D cam = p_render_data->scene_data->cam_transform;
 	const Projection proj = p_render_data->scene_data->get_cam_projection();
-	const bool history_valid = h.valid && h.full_size == p_full && h.block == p_block;
+	const bool history_valid = h.valid && h.full_size == p_full && h.block == p_block && h.reflections == p_reflections;
 
 	struct Params {
 		float inv_projection[16];
@@ -1508,8 +1516,12 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		uint32_t frame;
 		uint32_t max_frames;
 		uint32_t history_valid;
+		uint32_t specular;
+		float trace_cutoff;
+		float trace_fade;
+		uint32_t pad;
 	} params = {};
-	static_assert(sizeof(Params) == sizeof(float) * 72, "Matches the std140 block in rt_gi_denoise.glsl.");
+	static_assert(sizeof(Params) == sizeof(float) * 76, "Matches the std140 block in rt_gi_denoise.glsl.");
 	RendererRD::MaterialStorage::store_camera(proj.inverse(), params.inv_projection);
 	// In double precision on the CPU: both cameras may stand kilometres out, their difference does not.
 	RendererRD::MaterialStorage::store_transform(history_valid ? h.cam_transform.affine_inverse() * cam : Transform3D(), params.cur_to_prev_view);
@@ -1523,12 +1535,17 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	params.frame = p_frame;
 	params.max_frames = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/temporal_max_frames"), 1, 255);
 	params.history_valid = history_valid ? 1u : 0u;
+	params.specular = (p_reflections ? 1u : 0u) | (GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/specular_occlusion") ? 2u : 0u);
+	params.trace_cutoff = p_reflections ? p_trace_cutoff : 0.0f;
+	// Lumen's RoughnessFadeLength default.
+	params.trace_fade = 0.1f;
 	rd->buffer_update(rt_gi.params_buffer, 0, sizeof(Params), &params);
 
 	h.cam_transform = cam;
 	h.projection = proj;
 	h.full_size = p_full;
 	h.block = p_block;
+	h.reflections = p_reflections;
 	h.valid = true;
 	h.parity = !h.parity;
 
@@ -1571,21 +1588,23 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	};
 
 	// Temporal: raw sample + last history -> this frame's history.
-	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, p_blocks);
+	// The block passes cover the reflection half too (the shader keeps each pass to its own half).
+	const Size2i extent(p_blocks.x, p_blocks.y * (p_reflections ? 2 : 1));
+	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, extent);
 	rd->capture_timestamp("RTGI Temporal");
 	// Anti-firefly into the raw images (read already), then spatial: horizontal into temp, vertical back into the raw
 	// images. The history stays unclamped and unblurred, so it keeps the samples' whole energy.
-	run(Pass{ 3, 0, 1, 0 }, cur0, cur1, cur0, cur1, raw0, raw1, p_blocks);
+	run(Pass{ 3, 0, 1, 0 }, cur0, cur1, cur0, cur1, raw0, raw1, extent);
 	const RID final0 = raw0;
 	const RID final1 = raw1;
 	const int spatial_passes = CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/spatial_passes"), 0, 2);
 	for (int i = 0; i < spatial_passes; i++) {
-		run(Pass{ 1, 0, 1 << i, 0 }, final0, final1, final0, final1, temp0, temp1, p_blocks);
-		run(Pass{ 1, 1, 1 << i, 0 }, temp0, temp1, temp0, temp1, raw0, raw1, p_blocks);
+		run(Pass{ 1, 0, 1 << i, 0 }, final0, final1, final0, final1, temp0, temp1, extent);
+		run(Pass{ 1, 1, 1 << i, 0 }, temp0, temp1, temp0, temp1, raw0, raw1, extent);
 	}
 	rd->capture_timestamp("RTGI Spatial");
-	// Resolve at the internal size into the GI ambient buffer.
-	run(Pass{ 2, 0, 1, 0 }, final0, final1, final0, final1, ambient, temp0, p_full);
+	// Resolve at the internal size into the GI ambient and reflection buffers.
+	run(Pass{ 2, 0, 1, 0 }, final0, final1, final0, final1, ambient, rb->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION), p_full);
 	rd->capture_timestamp("RTGI Resolve");
 }
 

@@ -3940,6 +3940,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/max_bounces", PROPERTY_HINT_RANGE, "1,8,1"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/temporal_max_frames", PROPERTY_HINT_RANGE, "1,255,1"), 32);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/spatial_passes", PROPERTY_HINT_RANGE, "0,2,1"), 1);
+	GLOBAL_DEF("rendering/raytraced_gi/reflections", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/reflection_roughness_cutoff", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.4);
+	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);

@@ -12,6 +12,9 @@ extends Node3D
 #   --res=WxH         window size (default 640x360)
 #   --pan             the camera turns slowly (temporal stability); without it the camera is still
 #   --time-frames=N   mean frame time of N frames per shot (GPU and the RTGI timestamps), after the warm-up frames
+#   --floor-rough=R   the room floor's roughness (default 0.9; 0.15 for a polished floor, the reflections' test)
+#   --no-sun          the sun off (sky light alone: tells the indirect light apart from direct-light differences)
+#   --metal-box       the box a polished metal (roughness 0.05, metallic 1): sharp reflections
 # Run with --fixed-fps 30. Judge with tools/rt_gi_psnr.py (PSNR of raster and tier against pt, whole frame and the
 # room interior).
 
@@ -22,7 +25,7 @@ var frame := 0
 var pan := false
 
 
-func _box(size: Vector3, pos: Vector3, color: Color, rough := 0.9) -> void:
+func _box(size: Vector3, pos: Vector3, color: Color, rough := 0.9, metal := 0.0) -> void:
 	var m := MeshInstance3D.new()
 	var b := BoxMesh.new()
 	b.size = size
@@ -31,6 +34,7 @@ func _box(size: Vector3, pos: Vector3, color: Color, rough := 0.9) -> void:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
 	mat.roughness = rough
+	mat.metallic = metal
 	m.material_override = mat
 	add_child(m)
 
@@ -58,14 +62,14 @@ func _ready() -> void:
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-35, -150, 0)
-	sun.light_energy = 1.5
+	sun.light_energy = 0.0 if kv.has("no-sun") else 1.5
 	sun.shadow_enabled = true
 	add_child(sun)
 
 	# Ground outside.
 	_box(Vector3(80, 0.2, 80), Vector3(0, -0.1, 0), Color(0.45, 0.42, 0.36))
 	# The room: 6 x 3 x 6 m, open on +z, a red wall on -x, a green wall on +x, white back wall and ceiling.
-	_box(Vector3(6.4, 0.2, 6.2), Vector3(0, 0.1, -3.0), Color(0.75, 0.73, 0.70))
+	_box(Vector3(6.4, 0.2, 6.2), Vector3(0, 0.1, -3.0), Color(0.75, 0.73, 0.70), float(kv.get("floor-rough", "0.9")))
 	_box(Vector3(6.4, 0.2, 6.2), Vector3(0, 3.3, -3.0), Color(0.8, 0.8, 0.8))
 	_box(Vector3(6.4, 3.2, 0.2), Vector3(0, 1.7, -6.1), Color(0.8, 0.8, 0.8))
 	_box(Vector3(0.2, 3.2, 6.2), Vector3(-3.1, 1.7, -3.0), Color(0.75, 0.12, 0.10))
@@ -73,7 +77,10 @@ func _ready() -> void:
 	# A lintel over the opening, so the sun enters as a patch on the floor.
 	_box(Vector3(6.4, 1.2, 0.2), Vector3(0, 2.8, 0.1), Color(0.8, 0.8, 0.8))
 	# Furniture.
-	_box(Vector3(1.0, 1.0, 1.0), Vector3(-1.2, 0.7, -3.8), Color(0.85, 0.85, 0.85))
+	if kv.has("metal-box"):
+		_box(Vector3(1.0, 1.0, 1.0), Vector3(-1.2, 0.7, -3.8), Color(0.9, 0.85, 0.8), 0.05, 1.0)
+	else:
+		_box(Vector3(1.0, 1.0, 1.0), Vector3(-1.2, 0.7, -3.8), Color(0.85, 0.85, 0.85))
 	_box(Vector3(0.4, 3.0, 0.4), Vector3(1.4, 1.7, -4.5), Color(0.3, 0.35, 0.6))
 
 	cam = Camera3D.new()

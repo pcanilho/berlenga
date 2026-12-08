@@ -40,6 +40,10 @@ layout(set = 0, binding = 8, std140) uniform Params {
 	uint frame; // the gather's RT_PARAM_FRAME_INDEX
 	uint max_frames;
 	uint history_valid; // 0 on the first frame or after a resize
+	uint specular; // bit 0: the lower half of the block images holds reflection rays; bit 1: specular occlusion
+	float trace_cutoff; // roughness from which no reflection ray is cast (the diffuse SH stands in)
+	float trace_fade; // roughness band below the cutoff over which the traced reflection hands over to the SH
+	uint pad;
 }
 params;
 
@@ -66,6 +70,27 @@ ivec2 gather_pixel(ivec2 p_block) {
 	return min(ivec2(b * k) + ivec2(o % k, o / k), params.full_size - 1);
 }
 
+// The block images hold the diffuse gather in rows [0, block_size.y) and, with reflections on, the reflection rays in
+// the rows below (the raygen's launch is twice as tall). Every pass keeps to its own half.
+bool is_spec(ivec2 b) {
+	return b.y >= params.block_size.y;
+}
+
+ivec2 half_origin(ivec2 b) {
+	return ivec2(0, is_spec(b) ? params.block_size.y : 0);
+}
+
+bool in_half(ivec2 bt, ivec2 org) {
+	ivec2 q = bt - org;
+	return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, params.block_size));
+}
+
+// The raster normal-roughness buffer's roughness (dynamic-object flag folded above 0.5).
+float pixel_roughness(ivec2 p) {
+	float w = texelFetch(normal_roughness_buffer, p, 0).w;
+	return (w > 0.5 ? 1.0 - w : w) / (127.0 / 255.0);
+}
+
 float luma(vec3 c) {
 	return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -88,7 +113,93 @@ float geometry_weight(vec3 p_center, vec3 p_center_n, vec3 p_pos, vec3 p_n) {
 	return exp(-plane * plane) * nw;
 }
 
+// The reflection half's history: radiance along the sampled reflection (the split-sum's prefiltered term, the raster
+// frame applies its own BRDF), the hit distance and the roughness. Reprojected by the reflected image's position
+// (the surface point pushed back along the view ray by the hit distance, Stachowiak 2015 and NRD ReBLUR's virtual
+// motion) on smooth surfaces and by the surface itself on rough ones. A mirror's history is as long as any other: its
+// hit-lighting noise needs it (8 frames left visible blotches on lavapipe), and the hit-distance test drops it where
+// the reflected image changes.
+vec2 reproject_uv(vec3 p_view, out float r_dist_prev) {
+	vec3 pp = (params.cur_to_prev_view * vec4(p_view, 1.0)).xyz;
+	vec4 clip = params.prev_projection * vec4(pp, 1.0);
+	r_dist_prev = length(pp);
+	return clip.w > 0.0 ? clip.xy / clip.w * 0.5 + 0.5 : vec2(-1.0);
+}
+
+void temporal_spec(ivec2 b) {
+	const ivec2 org = half_origin(b);
+	ivec2 p = gather_pixel(b - org);
+	float z = texelFetch(depth_buffer, p, 0).r;
+	vec4 raw0 = imageLoad(src0, b);
+	vec4 raw1 = imageLoad(src1, b);
+	if (z <= 0.0 || raw0.a < 0.5) { // nothing drawn, or rougher than the trace cutoff
+		imageStore(dst0, b, vec4(0.0));
+		imageStore(dst1, b, vec4(0.0));
+		return;
+	}
+	vec3 pv = view_position(p, z);
+	float r = pixel_roughness(p);
+	float hit = raw1.w > 0.0 ? raw1.w : 1000.0; // a miss reflects the sky, far away
+	vec3 s0 = raw0.rgb;
+
+	vec3 h0 = vec3(0.0);
+	float hlen = 0.0;
+	float hhit = 0.0;
+	float hw = 0.0;
+	if (params.history_valid != 0u) {
+		float dist_prev;
+		vec2 uv_surface = reproject_uv(pv, dist_prev);
+		float dist_virtual;
+		vec2 uv_virtual = reproject_uv(pv + normalize(pv) * hit, dist_virtual);
+		float f = 1.0 - smoothstep(0.1, max(params.trace_cutoff, 0.11), r);
+		vec2 uv = (uv_virtual.x < 0.0) ? uv_surface : mix(uv_surface, uv_virtual, f);
+		if (uv.x >= 0.0) {
+			vec2 bq = uv * vec2(params.full_size) / float(params.block) - 0.5;
+			ivec2 b0 = ivec2(floor(bq));
+			vec2 fr = bq - vec2(b0);
+			for (int i = 0; i < 4; i++) {
+				ivec2 o = ivec2(i & 1, i >> 1);
+				ivec2 bt = b0 + o + org;
+				if (!in_half(bt, org)) {
+					continue;
+				}
+				vec4 t0 = imageLoad(src2, bt);
+				vec4 t1 = imageLoad(src3, bt);
+				// The history's surface where the surface reprojects (a disocclusion fails), of a like roughness.
+				// On a smooth surface the reflected image must also stand where it stood: a hit distance far from the
+				// history's means the virtual motion missed (another object in the reflection, NRD ReBLUR's hit
+				// distance confidence); rough lobes mix many distances and skip the test.
+				bool image_moved = r < 0.2 && abs(t1.x - hit) > 0.2 * hit + 0.1;
+				if (t0.a <= 0.0 || abs(t1.w - dist_prev) > 0.08 * dist_prev + 0.05 || abs(t1.y - r) > 0.1 || image_moved) {
+					continue;
+				}
+				float bw = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
+				h0 += t0.rgb * bw;
+				hlen += t0.a * bw;
+				hhit += t1.x * bw;
+				hw += bw;
+			}
+		}
+	}
+	float max_n = float(max(params.max_frames, 1u));
+	float n = 1.0;
+	vec3 o0 = s0;
+	float ohit = hit;
+	if (hw > 1e-3) {
+		h0 /= hw;
+		n = min(hlen / hw + 1.0, max_n);
+		o0 = mix(h0, s0, 1.0 / n);
+		ohit = mix(hhit / hw, hit, 1.0 / n);
+	}
+	imageStore(dst0, b, vec4(clamp(o0, vec3(0.0), vec3(HALF_MAX)), n));
+	imageStore(dst1, b, vec4(ohit, r, 0.0, length(pv)));
+}
+
 void temporal(ivec2 b) {
+	if (is_spec(b)) {
+		temporal_spec(b);
+		return;
+	}
 	ivec2 p = gather_pixel(b);
 	float z = texelFetch(depth_buffer, p, 0).r;
 	vec4 raw0 = imageLoad(src0, b);
@@ -167,18 +278,20 @@ void anti_firefly(ivec2 b) {
 		imageStore(dst1, b, c1);
 		return;
 	}
-	ivec2 p = gather_pixel(b);
+	const bool spec = is_spec(b);
+	const ivec2 org = half_origin(b);
+	ivec2 p = gather_pixel(b - org);
 	vec3 pc = view_position(p, texelFetch(depth_buffer, p, 0).r);
 	vec3 nc = view_normal(p);
 	float lo = 1e30;
 	float hi = -1.0;
 	for (int i = 0; i < 9; i++) {
 		ivec2 bt = b + ivec2(i % 3 - 1, i / 3 - 1);
-		if (i == 4 || any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.block_size))) {
+		if (i == 4 || !in_half(bt, org)) {
 			continue;
 		}
 		vec4 t0 = imageLoad(src0, bt);
-		ivec2 pt = gather_pixel(bt);
+		ivec2 pt = gather_pixel(bt - org);
 		float zt = texelFetch(depth_buffer, pt, 0).r;
 		if (t0.a <= 0.0 || zt <= 0.0 || geometry_weight(pc, nc, view_position(pt, zt), view_normal(pt)) < 0.1) {
 			continue;
@@ -191,7 +304,9 @@ void anti_firefly(ivec2 b) {
 	if (hi >= 0.0 && y > 1e-6) {
 		float k = clamp(y, lo, hi) / y;
 		c0.rgb *= k;
-		c1.xyz *= k;
+		if (!spec) { // the reflection half's second image is hit distance and roughness, not light
+			c1.xyz *= k;
+		}
 	}
 	imageStore(dst0, b, c0);
 	imageStore(dst1, b, c1);
@@ -205,9 +320,20 @@ void spatial(ivec2 b) {
 		imageStore(dst1, b, c1);
 		return;
 	}
-	ivec2 p = gather_pixel(b);
+	const bool spec = is_spec(b);
+	const ivec2 org = half_origin(b);
+	ivec2 p = gather_pixel(b - org);
 	vec3 pc = view_position(p, texelFetch(depth_buffer, p, 0).r);
 	vec3 nc = view_normal(p);
+	// Reflections blur with their lobe: none for a mirror, the full kernel from roughness 0.25 (as NRD ReBLUR scales its
+	// specular radius by roughness), and only among taps of a like roughness.
+	const float rc = spec ? c1.y : 1.0;
+	const float lobe = spec ? smoothstep(0.05, 0.25, rc) : 1.0;
+	if (lobe <= 0.0) {
+		imageStore(dst0, b, c0);
+		imageStore(dst1, b, c1);
+		return;
+	}
 	// Wider while the history is short (ReBLUR's idea, NRD): steps of pass.step texels, doubled for a young history.
 	int step = pass.step * (c0.a < 0.25 * float(params.max_frames) ? 2 : 1);
 	ivec2 dir = pass.axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
@@ -219,21 +345,25 @@ void spatial(ivec2 b) {
 			continue;
 		}
 		ivec2 bt = b + dir * (i * step);
-		if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.block_size))) {
+		if (!in_half(bt, org)) {
 			continue;
 		}
 		vec4 t0 = imageLoad(src0, bt);
 		if (t0.a <= 0.0) {
 			continue;
 		}
-		ivec2 pt = gather_pixel(bt);
+		ivec2 pt = gather_pixel(bt - org);
 		float zt = texelFetch(depth_buffer, pt, 0).r;
 		if (zt <= 0.0) {
 			continue;
 		}
+		vec4 t1 = imageLoad(src1, bt);
 		float g = exp(-float(i * i) / 8.0) * geometry_weight(pc, nc, view_position(pt, zt), view_normal(pt));
+		if (spec) {
+			g *= lobe * max(1.0 - abs(t1.y - rc) * 10.0, 0.0);
+		}
 		a0.rgb += t0.rgb * g;
-		a1 += imageLoad(src1, bt).xyz * g;
+		a1 += t1.xyz * g;
 		aw += g;
 	}
 	imageStore(dst0, b, vec4(a0.rgb / aw, c0.a));
@@ -244,6 +374,7 @@ void resolve(ivec2 p) {
 	float z = texelFetch(depth_buffer, p, 0).r;
 	if (z <= 0.0) {
 		imageStore(dst0, p, vec4(0.0));
+		imageStore(dst1, p, vec4(0.0));
 		return;
 	}
 	vec3 pv = view_position(p, z);
@@ -278,6 +409,7 @@ void resolve(ivec2 p) {
 	}
 	if (wany <= 0.0) {
 		imageStore(dst0, p, vec4(0.0));
+		imageStore(dst1, p, vec4(0.0));
 		return;
 	}
 	// No neighbour on this surface (a thin edge): the plain bilinear mean rather than nothing.
@@ -295,6 +427,56 @@ void resolve(ivec2 p) {
 	float ey = max(y0 + (2.0 * PI / 3.0) * SH_Y1 * dot(l1, nw), 0.0);
 	vec3 e = y0 > 1e-8 ? (PI * SH_Y00 * l0) * (ey / y0) : vec3(0.0);
 	imageStore(dst0, p, vec4(e / PI, 1.0));
+
+	// Specular (docs/ideas/raster-selective-rt-tier.md, step 2). The raster frame's indirect specular is the sky's or a
+	// probe's light with no occlusion: an interior floor shines with the sky. The SH this gather keeps holds the light
+	// that reaches the pixel, so where no reflection ray is traced its irradiance along the reflected direction stands
+	// in (AC Shadows' rough specular, Leblanc and Conte, SIGGRAPH 2025 Advances): sky occlusion for every surface.
+	// Smoother than the trace cutoff, the traced reflections, upsampled as the diffuse is and handed over to the SH over
+	// the fade band (Lumen's MaxRoughnessToTrace and RoughnessFadeLength). The raster frame applies its own BRDF.
+	const bool traced = (params.specular & 1u) != 0u;
+	const bool occlusion = (params.specular & 2u) != 0u;
+	if (!traced && !occlusion) {
+		imageStore(dst1, p, vec4(0.0));
+		return;
+	}
+	float r = pixel_roughness(p);
+	vec3 refl_dir = reflect(normalize(mat3(params.inv_view) * normalize(pv)), nw);
+	float ry = max(y0 + (2.0 * PI / 3.0) * SH_Y1 * dot(l1, refl_dir), 0.0);
+	vec3 sh_spec = y0 > 1e-8 ? (SH_Y00 * l0) * (ry / y0) : vec3(0.0); // irradiance / pi along the reflection
+	float t = traced ? smoothstep(params.trace_cutoff - params.trace_fade, params.trace_cutoff, r) : 1.0;
+	vec3 traced_spec = vec3(0.0);
+	if (t < 1.0) {
+		const ivec2 org = ivec2(0, params.block_size.y);
+		vec3 acc = vec3(0.0);
+		float aw = 0.0;
+		for (int i = 0; i < 4; i++) {
+			ivec2 o = ivec2(i & 1, i >> 1);
+			ivec2 bd = clamp(b0 + o, ivec2(0), params.block_size - 1);
+			vec4 t0 = imageLoad(src2, bd + org);
+			if (t0.a <= 0.0) {
+				continue;
+			}
+			vec4 t1 = imageLoad(src3, bd + org);
+			ivec2 pt = gather_pixel(bd);
+			float zt = texelFetch(depth_buffer, pt, 0).r;
+			float g = zt > 0.0 ? geometry_weight(pv, nv, view_position(pt, zt), view_normal(pt)) : 0.0;
+			float bw = max((o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y), 1e-3) * g * max(1.0 - abs(t1.y - r) * 10.0, 0.0);
+			acc += t0.rgb * bw;
+			aw += bw;
+		}
+		if (aw > 1e-4) {
+			traced_spec = acc / aw;
+		} else {
+			t = 1.0; // no reflection of this surface nearby: the SH
+		}
+	}
+	if (occlusion) {
+		imageStore(dst1, p, vec4(mix(traced_spec, sh_spec, t), 1.0));
+	} else {
+		// Reflections without the SH: the raster frame's own specular where no ray is traced.
+		imageStore(dst1, p, vec4(t < 1.0 ? traced_spec : vec3(0.0), 1.0 - t));
+	}
 }
 
 void main() {
@@ -306,7 +488,8 @@ void main() {
 		resolve(id);
 		return;
 	}
-	if (any(greaterThanEqual(id, params.block_size))) {
+	const ivec2 extent = ivec2(params.block_size.x, params.block_size.y * ((params.specular & 1u) != 0u ? 2 : 1));
+	if (any(greaterThanEqual(id, extent))) {
 		return;
 	}
 	if (pass.mode == 0) {

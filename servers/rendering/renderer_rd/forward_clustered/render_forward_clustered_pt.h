@@ -92,6 +92,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		Projection projection;
 		Size2i full_size;
 		uint32_t block = 0;
+		bool reflections = false;
 		bool parity = false;
 		bool valid = false;
 	};
@@ -100,7 +101,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	uint32_t _rt_gi_flags(RID p_environment) const;
 	void _rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient);
 	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size);
-	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame);
+	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
 
 	RID _transparency_layer_fb(RenderSceneBuffersRD *p_render_buffers, bool p_output_size = false, bool p_depth_only = false);
 	void _composite_transparency(const RenderDataRD *p_render_data, bool p_particles_at_output);
