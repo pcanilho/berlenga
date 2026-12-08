@@ -168,4 +168,291 @@ What changes in the design:
 
 ## Results
 
-(none yet)
+Built on branch claude/project-thread-0w9aor (620a0fb8, cadd9189), 6 Dec.
+
+- **Engine.** `RenderingServer::scenario_bake_material` draws one material's instances in a region through an
+  orthographic camera (render_material's bake pass). Material shaders get `IN_BAKE_PASS` and `BAKE_OUTPUT0..3`
+  (four attachments, formats of our choosing) and `IN_DEPTH_ONLY_PASS` (shadow and plain depth passes, so the
+  colour work can be skipped there). Godot's shader preprocessor resolves `#if` itself, so `MODE_*` defines never
+  reach material code; the bake pass is a flag in the scene data on the material variant.
+- **What the pages hold.** The blend through rock detail ("head"): albedo's square root and roughness (BC3); the
+  normal's x and z (BC5); porosity and a baked flag; the rock, scree, sand and bare shares; the gully floor and the
+  moraine's stones over the turf (BC5 pairs). 6 bytes a texel, 240 MB at 24 x 24 pages (raw RGBA8: 640 MB).
+  Compressed on the GPU as each page bakes with betsy's BC1 and BC4 shaders, stitched into BC3 and BC5.
+- **Per pixel still.** Everything after the head (grains, grass tint, far blend, deformation, stands, frost,
+  contact, far stones, wetness, snow, canopy, sky occlusion, glitter). Faces past `max_slope` (50 degrees), cliff
+  and bank relief, near scree parallax, moraine stones and opened ground take the whole blend per pixel.
+- **Sampling.** The level from the ray-cone ellipse (anisotropy up to the project's level, capped by the 4-texel
+  border); both levels around the footprint always read (one copy of the reads: the hit shader with two copies took
+  10 minutes to compile on software Vulkan); the page's v runs toward -z (found with a bake that wrote its world
+  position). The indirection is one 2D texture because the path tracer's bindless textures are 2D only.
+- **Invalidation.** Ground touch-ups rebake the pages under them (margin: the relief's reach plus 8 m); a rebuild or
+  any change to the ground material rebakes all, the coarsest level first, with the blend per pixel until it is
+  back.
+
+Checks on software Vulkan, river valley template step 1, 960 x 540, raster:
+- Setting off: pixel-identical to main (the page reads are left out of the shader at code generation). First-frame
+  compile 3.7 min, as main.
+- On vs per-pixel: mean difference 0.89/255, p99 4.7, at texel level. The pages read slightly sharper near the
+  camera: hardware anisotropic filtering along the view, where the per-pixel blend prefilters by the footprint's
+  long axis.
+- Compressed vs raw pages: 0.32/255 mean, p99 1.7.
+- 319 pages resident over 11 levels for that view.
+
+PC jobs: /mnt/project-files/fork/pc-jobs/next-batch-terrain-vt.md (S1 raster and PT, on, off, raw).
+
+Global changes (the material's layers, scans, season) mark every page stale: the old page is read until it is
+rebaked within the budget, after the missing pages, coarse levels first, so the frame never falls back to the
+per-pixel blend everywhere at once. Ground edits and rebuilds drop the pages under them at once (exact).
+
+## Follow-ups (cloud research, 6 Dec)
+
+### Cache size by quality
+
+Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
+
+| Pages a side | Slots | VRAM | Note |
+|---|---|---|---|
+| 13 | 169 | 71 MB | CoD's very low tier |
+| 18 | 324 | 135 MB | |
+| 24 | 576 | 241 MB | default |
+| 32 | 1024 | 428 MB | |
+| 42 | 1764 | 738 MB | CoD's ultra tier |
+
+- The river valley view at 960 x 540 wanted 319 pages over 11 levels. Each level's distance band and its page
+  both double per octave, so the count per level stays near 30 whatever the level; a higher resolution shifts the
+  bands toward finer levels more than it adds pages.
+- A full atlas degrades gracefully: wanted pages that find no slot are read from coarser levels.
+- Proposal for the quality ladder: Low 13, Medium 18, High 24, Ultra 32. The PC runs should log the resident count
+  at S1 and in the bamboo view before the ladder is fixed (Low may sit below a view's need: blurrier, not wrong).
+
+### Steep faces (S1 coverage, 6 Dec evening)
+
+Primary source for the shipped alternative: Jiao, "Performant High-Quality Terrain and Biome in Delta Force",
+GDC 2025 (https://media.gdcvault.com/gdc2025/Slides/Jiao_Hang_Delta+Force+Performant.pdf).
+
+The debug view (`rendering/terrain/virtual_texture/debug_view`: Reasons or Slope) on the landscape bench's S1
+view, lavapipe 960 x 540, trimmed loads:
+
+| Share of the frame | |
+|---|---|
+| Read from pages | 4.7% |
+| Faces past max_slope (50) | 52% (near wall mostly 70-80, ridges behind 50-70, about 15% past 80) |
+| Cliff or bank relief | 2.6% |
+| Sky, water, waterfall | the rest |
+
+S1 is a canyon: almost all of its ground keeps the blend per pixel, so the pages cut little of its cost as built.
+
+Why top-down pages cannot simply take steeper faces: a slope's footprint in plan is shorter down the fall line by
+cos(slope), so the shader picks a level log2(1 / cos) finer (within the anisotropy) and a steep page is wanted
+1 / cos farther out, (1 / cos)^2 the pages. Measured with residency by slope (below):
+
+| max_slope | Pages wanted at S1 | Atlas (24 x 24) |
+|---|---|---|
+| 50 | 1006 | 576 |
+| 80 | 4321 | 576 |
+
+At 80 the full atlas sent the far ridges to coarser pages: their erosion detail went visibly soft. Delta Force
+(GDC 2025, Jiao, "Performant High-Quality Terrain and Biome") bakes triplanar into its runtime VT the same way and
+accepts the lower close-up resolution on cliffs; this fork does not accept that loss.
+
+Built (branch, 6 Dec):
+- Each chunk measures its steepest step per 16 m sub-cell (`Chunk::steep`, 4 x 4 a chunk, as an angle byte);
+  the virtual texture keeps a max pyramid of them and wants a page out to 1 / cos(its steepest face) farther,
+  never past max_slope or the anisotropy.
+- Guard in the shader: a pixel whose own level is not resident (still baking, or more pages wanted than the atlas
+  holds) keeps the blend per pixel instead of a coarser page; the trilinear partner is only the next level. This also
+  fixed a latent softening on 40-50 degree slopes, which read the level above their footprint when the finer level
+  was not wanted.
+- `get_wanted_count()` reports the pages the view wanted.
+
+With the guard, S1 at 50 degrees read only 0.3% of its frame from pages (8.8% wanted a page that the full atlas
+could not hold): its earlier 4.7% had been coarser pages, softer than the blend.
+
+#### Side pages (built 6 Dec night, branch)
+
+Faces that look more along x or z than up (the shader's dominant triplanar axis, as its biplanar blend picks) read
+pages in that axis's plane. Their count follows the faces' true area: in the side plane a face is foreshortened by
+1 / sqrt 3 at worst, the same bound a page from above now has (it serves only faces that look most up).
+
+- Measure: each chunk's 16 m sub-cells record which ways their steep steps look (past 40 degrees: +x, -x, +z, -z)
+  and their height range (`Landscape3D::SteepCells`); the virtual texture keeps an OR / min / max pyramid of them.
+  Pages finer than a sub-cell ask Landscape3D for the grid points under them (`_vt_fine_range`).
+- Residency: per level, the plan's cells of the level's page size within its band (sqrt 3 farther, as above); a cell
+  with steep faces wants, per side it has, the pages over its height range. Key: level, side, lateral index, height
+  index, slab index (along the side's axis).
+- Lookup: no clipmap (the faces are sparse): a 64 x 64 RGBA32F hash table (lateral, height, slab, slot + 4096 x
+  (level x 4 + side)), 8 linear probes, the same integer hash on the CPU and in the shader.
+- Bake: an orthographic camera on the slab's outer face looking against the side's normal, right = up x normal, so
+  the first face it meets is one that looks its way (back faces culled). The bake writes that face's depth over the
+  slot's width (layer 3.b, a seventh atlas: BC5 of layer 3's .ba).
+- Read: a pixel compares its own depth in the slab with the page's: off by more than 4 texels (another face of the
+  slab, or a ridge in front of it) it keeps the blend per pixel; the coarser level of the pair is dropped the same
+  way.
+- Priority: pages by the pixels they serve (distance x pixel angle over the level's texel), not coarse levels first;
+  with the atlas full, a missing page evicts the wanted page worth the fewest pixels when it is clearly worth more.
+- Settings: `side_pages` (on), `max_slope` (90: every face; without side pages at most 50).
+
+Fixes after the first S1 run (7 Dec, 341d8e0d): the BC4 compressor read .w for channel 2 (depth, porosity and sand
+pages were wrong); with the atlas full the bake loop stopped, so stale resident pages never rebaked (the coarse
+streaming ground stayed in them); pages rebake where a chunk's or tile's mesh changes by more than half their texel
+(`invalidate_geometry`); the material bake pass is double-sided, so a side bake discards faces that do not pick its
+side. Verified by a position-coded bake: texel u is the camera's right, row 0 the slab's bottom.
+
+S1 result (cloud, 960x540, both sides `--min-settle=450`): nearly every cliff pixel reads a side page (debug view 3);
+VT on vs off: bias 0.3/255, high-pass detail wall 1.03, far ridges 0.99, valley 0.99. S1 wants about 1556 pages
+against the 576 slots. An earlier A/B without `--min-settle` showed +2/255 and 8% softer ridges: the VT side settled
+the ground cover in about 150 frames and the off side in about 400, and the scene kept changing meanwhile (waterfall
+mist, volumetrics). A/B stills need the same frame count on both sides.
+
+### Page borders, anisotropy and the atlas mip (PC tier 2, 7 Dec)
+
+The PC's first S1 A/B (c2ccaeb7, 4090) showed thin dark seams on the canyon wall with VT on (28 dB worst tile in
+realtime) and the opaque pass 4-6% slower than per pixel. The seams: the hardware's anisotropic filter reaching past
+a page's border into the next slot's page in the atlas. The cloud's CPU device filters isotropically, so it never
+showed there.
+
+What shipped systems do (newest first):
+- Call of Duty terrain (Etienne, SIGGRAPH Advances 2023, "Large Scale Terrain Rendering"): physical pages with
+  4-texel borders, "required for 8X anisotropic filtering"; the physical textures have 2 mips.
+- Unreal Engine 5 (Virtual Texturing settings docs): "Larger borders enable a higher degree of anisotropic
+  filtering"; runtime VT border 2 fixes bilinear seams, more is needed for anisotropic sampling. r.VT.MaxAnisotropy
+  defaults to 8.
+- Far Cry 4 (Chen, GDC 2015): 256 pages with 4-texel borders (264 viewport), 8x anisotropic.
+- id Tech 5 (van Waveren, "Software Virtual Textures", 2012): the footprint stays in one page "when the maximum
+  anisotropy is less-equal to twice the border width"; trilinear filtering by one extra mip in the physical texture
+  (25% more memory); a 4-texel border for anisotropy up to 8.
+- Sparse (reserved) resources, where the hardware's page table filters across tiles with no borders
+  (PLAYERUNKNOWN Productions' VT): not usable here, the side pages are keyed by a hash, not a virtual 2D texture.
+
+Why the rule broke here: it assumes the hardware picks the mip so the footprint's short axis is at most a texel.
+This atlas had one mip and blended two page levels in the shader, with the finer level the floor of the footprint's
+log2: its short axis is 1 to 2 texels there, so the long axis reaches twice the anisotropy (16 texels at 8x) and
+half of it each way crosses a 4-texel border. The pixels past 8:1 were also filtered by the sampler at 16x.
+
+The fix, as the shipped systems: 8-texel borders (272 slots, +6%) and a second mip in each atlas (the slot's 2x2 box
+average, compressed as the first), sampled once with the hardware's trilinear filter: the long axis then stays
+within 8 texels at the 8x cap (4 at the mip, inside its 4-texel border). Pixels more anisotropic than 8:1 keep the
+blend per pixel, which filters them at the full 16x (no blur across the short axis). One read per layer instead of
+two (the coarser level's page is no longer read), and a level serves only footprints of 1 to 2 texels, so fewer pages
+are wanted.
+
+Cloud check (S1, 960, lavapipe, 59386137): opaque pass 38% cheaper with VT on than off (CPU device, indicative
+only; a 4x cache changed it by under 1%); the debug view shows most of the wall reading pages and the grazing strip
+past 8:1 per pixel. The dark lines in the PC's worst tile are the rock's own cracks: VT off rendered at 1920 and
+box-filtered to 960 (a 2x supersampled reference) shows them in the same places, and against that reference VT on
+scores 33.3 dB on the wall and the per-pixel blend 30.1 dB (whole frame 33.2 vs 31.2). The per-pixel path fades them
+on grazing walls (its footprint's long axis); the pages keep them as the reference does.
+
+### GPU page feedback (8 Dec)
+
+Snag: S1 wants 1529 pages at 960 x 540 (1188 side pages, 341 from above, 184 out of view; TERRAIN_VT_STATS) against
+576 slots. The distance rule asks for every page whose footprint band meets its distance range, with no occlusion:
+every steep face of a cell (each side, over its whole height range) counts, hidden or not.
+
+Research (latest first): Call of Duty's terrain (Etienne, Advances 2023) writes one 32-bit request per pixel of a
+240 x 136 feedback buffer in the opaque pass (desired mip, sector, quad-tree node), unsynchronised, read back 3 frames
+later; the CPU counts unique requests, sorts by popularity, rescues pages already visible, requests at most a third of
+the cache at once and recycles pages unrequested for 3 frames. Its ultra cache is 42 x 42 pages. Unreal's runtime and
+streaming virtual textures run the same loop (feedback buffer at a fraction of the screen, Feedback Resolution Factor;
+lower factors cost more and cut latency). id Tech 5 (van Waveren 2009, 2012) started it. A search for newer shipped
+schemes (2024-2026) found none that replace it. Battlefield 3's distance-only residency (ours so far) predates it.
+
+Built (behind rendering/terrain/virtual_texture/feedback, per frame, off until the cloud and PC A/Bs pass):
+- A spatial fragment output PAGE_FEEDBACK (uvec2): Forward+'s colour pass stores it for one pixel of each 8 x 8 cell,
+  a different one each frame (frame_number x 37 mod 64), into a storage buffer (set 1, binding 47; 480 x 270 cells
+  cover 3840 x 2160, 1 MB). Depth, bake, mobile, Compatibility and path-traced variants drop it.
+- PageFeedbackRD (servers/rendering/renderer_rd): 3 buffers, the one written last frame read back with
+  buffer_get_data_async, a cleared one bound for the next; requests = the non-zero cells.
+- The ground shader writes the 64-bit key of the page it wanted (level + 1 in the top bits), resident or not.
+- TerrainVirtualTexture keeps each asked-for page 90 frames past its last readback (one pixel in 64 a frame), ranks
+  them by a decayed count of the cells that asked, and wants them first. The distance rule stays: out of view for
+  path-traced bounces and shadows, and in view as a prefetch that only takes slots left over (its priority sits far
+  above the eviction margin, so it never evicts an asked-for page). No terrain requests for 90 frames (a path-traced
+  view without a colour pass, no ground in view): the distance rule alone, as before.
+
+Gotchas found building it: the swap runs at the start of the renderer's scene render (both the plain and the path
+tracer's entry points; a consumer's call_on_render_thread never reached it), and the path-tracing renderer replaces
+the plain one at start-up, so the old one's teardown must not clear the newer singleton. The landscape bench's settle
+frames are undrawn (disable_3d), so requests start with the first drawn frame. First S1 readbacks: ~7,900 requests a
+frame (of 8,100 cells at 960 x 540) naming ~200 distinct pages, against 1,529 pages by distance.
+
+### Cheaper terrain hits for path-traced bounces (8 Dec)
+
+Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the
+TerrainMaterial3D closest hit is 311 k instructions with 28 k spilled VGPRs, about twice the base material.
+
+Research (latest first):
+- Assassin's Creed Shadows (Advances 2025, "Raytracing the world of Assassin's Creed Shadows"): hit materials are
+  unified PBR constants; tri-planar materials are baked into atlases and terrain hits read a world-space texture
+  atlas updated in patches round the camera. Specular hits reproject to the G-buffer where they can.
+- Unreal (hardware ray tracing tips, current docs): Ray Tracing Quality Switch Replace swaps parts of a material for
+  cheaper logic in every ray tracing hit (its example drops the normal map and simplifies roughness).
+- id Tech 8 (Advances 2025): hits shade through the raster's own lighting code, multiple bounces from cached
+  irradiance; no material LOD.
+- Indiana Jones (NVIDIA, 2025): the win in the main trace was live state (222 to 84 spilled bytes, 15%), not
+  material LOD.
+- Our own: the VT already is AC Shadows' atlas; RAY_PATH_FOOTPRINT (PR 440) already floors bounce footprints.
+
+Step 1 (built): a diffuse bounce whose footprint's page is not resident reads the next coarser resident page (a side
+page's falls back to the pages from above), down to the coarsest level, which is always resident, instead of the
+whole layer blend. Setting rendering/terrain/virtual_texture/bounce_coarser (shader build time, on). This saves
+executed instructions on bounces only; the shader's static size and spills stay, because primary hits still need the
+blend.
+
+Measured (grass bench --terrain-material, GRASS_DIAG=nofog,nograss, 480 x 270, 4 spp; RADV navi31 through
+tools/rt_shader_stats): the TerrainMaterial3D closest hit is 388.4 k instructions and 38.0 k spilled VGPRs with both
+switches off, 387.4 k and 37.9 k with both on (-0.3%). Frames match at 104 dB (no VT in that bench, so the bounce
+fallback does not run there). As expected, step 1 saves executed work, not static size.
+
+Compiled-in features (rendering/terrain/compiled_features, shader build time, on): the 5 material switches that
+branched at run time (geology, dune tone, granule ripples, bare soil, face multiplanar) become constants, so a switch
+that is off removes its code from every pass. The rest of the shader's features were already compiled in or out by
+the builder; the remaining run-time branches test scene data published by other systems (stand, cover, frost, canopy
+and sky maps, cliff and bank relief), which change at run time and stay uniforms. The VT makes the blend's features
+moot at run time on pixels that read pages, but not for registers: the code still counts toward the shader's
+allocation, which is what the bounce ray type (step 2) would fix for bounces.
+
+Step 2 (proposed, path tracer core): a second ray type for bounces, with a hit group per material compiled with
+RAY_IS_PRIMARY false and the blend replaced by the coarsest page, so the bounce shader is small and the primary one
+keeps its full detail. Costs: SBT stride 2, twice the hit-group compiles (pipeline precompile thread), the core's
+traceRayEXT calls take an sbtRecordOffset.
+
+### Feedback and a smaller cache; bounces without the blend (8 Dec, afternoon)
+
+Smaller cache: S1 at 960 with cache_pages 20 (400 slots, 259 MB instead of 373 MB), debug view Reasons, one launch:
+with feedback 80% of the ground's pixels read pages, without it 61% (the rest by distance was spent on pages the view
+never shows). Lavapipe's opaque time is flat (-0.7%); the PC decides whether the smaller cache is free.
+
+Bounces without the blend (rendering/terrain/virtual_texture/bounce_pages_only, build time, on): a path-traced
+bounce takes whatever page serves it (coarser down to the coarsest, no anisotropy or depth refusal) and never runs the
+blend per pixel. With PR 454's bounce hit groups (RAY_IS_PRIMARY compiled false) the blend folds out of the bounce
+shader; with one hit group it is a run-time test. Only for a material a Landscape3D's virtual texture bakes
+(TerrainMaterial3D.vt_driven, set by Landscape3D): elsewhere there are no pages and the blend stays.
+New built-in IN_RAY_TRACING (true in path-traced hit shaders, false in raster) for compile-time splits.
+
+Register cost of the blend (RADV navi31, rt_shader_stats, grass bench with the ground marked VT-driven): the terrain
+closest hit spills 37.9 k VGPRs with the blend and 19.3 k without it (pt_pages_only_test, a diagnostic that drops the
+blend from every path-traced hit), code size 2.17 MB to 1.17 MB. That is what the bounce hit group gets once PR 454
+lands. NVIDIA's guidance (RTX best practices, 2022/2023): separate hit shaders per material model rather than an
+uber-shader, simpler shading for secondary hits. Its ray tracing pipelines appear to run every shader with one
+register count (Nsight shows the same #Reg for raygen and hits), so the gain is in spill traffic more than occupancy:
+the PC measures it before a primary-hit split (the blend as a callable with its own allocation) is built.
+
+### Neural texture compression for the source layers (RTXNTC)
+
+NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
+(40 to 50 dB PSNR) against about 24 for BCn. A 2K bundle: BCn 12 MB; NTC 2.5 MB on disk, and 12 MB (on load) or
+2.5 MB (on sample) in VRAM. Inference on sample needs cooperative vectors (`VK_NV_cooperative_vector`; Ada
+recommended), with a DP4a fallback that is very slow.
+
+What the virtual texture changes: the source scans are now read only by the page bake (16 pages a frame at most)
+and by the per-pixel fallback (steep faces, relief, near scree, edits). Inference on sample is therefore affordable
+for the bake: the scans could stay NTC-compressed in VRAM (about 5x smaller than BC) at a cost paid per page, not
+per pixel. The fallback paths still sample per pixel and would need inference on load (BC in VRAM) or their own
+BC copy.
+
+Order, when VRAM becomes the limit:
+1. Inference on load for every scan (disk and download about 5x smaller, no shader change, any GPU).
+2. Inference on sample in the bake pass only, the fallback on BC: needs the SDK's shader library in Godot's
+   shading language or a compute bake, and the beta's licence checked before shipping.
