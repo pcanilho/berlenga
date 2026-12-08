@@ -1,3 +1,7 @@
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
+
 #define M_PI 3.14159265359
 #define M_TAU 6.28318530718
 #define ROUGHNESS_MAX_LOD 5
@@ -615,6 +619,13 @@ layout(set = 1, binding = 42, std430) buffer restrict MaterialFeedbackBuffer {
 }
 material_feedback;
 #endif
+
+// Page feedback (PAGE_FEEDBACK, PageFeedbackRD): one request per 8 x 8 pixel cell, up to 3840 x 2160.
+#define PAGE_FEEDBACK_CELLS (480u * 270u)
+layout(set = 1, binding = 47, std430) buffer restrict writeonly PageFeedbackBuffer {
+	uvec2 data[];
+}
+page_feedback_buffer;
 
 /* Set 2 Skeleton & Instancing (can change per item) */
 
