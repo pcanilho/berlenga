@@ -806,6 +806,8 @@ func _ready() -> void:
 		cover.name = "Cover"
 		cover.populate_on_ready = false
 		cover.tile_size = 4.0
+		if OS.get_cmdline_user_args().has("--no-draw-blocks") and "draw_block_size" in cover:
+			cover.draw_block_size = 0.0 # --no-draw-blocks: every streamed tile its own cells (the A/B baseline)
 		cover.biome = _cover_biome()
 		if flood.x >= 0.0 or river:
 			var fsp: Array[PlantSpecies] = []
@@ -2211,6 +2213,8 @@ func _near_plants() -> void:
 	f.far_volume = false
 	f.populate_on_ready = false
 	f.tile_size = 4.0
+	if OS.get_cmdline_user_args().has("--no-draw-blocks") and "draw_block_size" in f:
+		f.draw_block_size = 0.0
 	var b := Biome.new()
 	b.species = species
 	f.biome = b
@@ -3167,7 +3171,13 @@ func _checks() -> void:
 						# The range a species is drawn to (its pixel reach for small ones, VegetationField3D.detail_reach);
 						# a cell ends past it by up to its own width (0.75 of a tile cut in cells).
 						var rng := cover.get_species_range(int(cd.a))
-						if cd.r < 0.0 or cd.r > 1.0 or absf(floorf(cd.g) - floorf(rng)) > 1e-3 or ch.visibility_range_end < rng * 1.05 - 1e-3 or ch.visibility_range_end > rng * 1.05 + 0.75 * cover.tile_size + 1e-3:
+						# A draw block (VegetationField3D.draw_block_size, names "..._b<x>_<z>") ends past it by its own width.
+						var span: float = cover.tile_size
+						if "_b" in String(ch.name):
+							span = maxf(1.0, roundf(cover.draw_block_size / cover.tile_size)) * cover.tile_size
+							if "_bp" in String(ch.name):
+								span *= 4.0 # a parent of sparse blocks (VegetationField3D DRAW_BLOCK_FAN)
+						if cd.r < 0.0 or cd.r > 1.0 or absf(floorf(cd.g) - floorf(rng)) > 1e-3 or ch.visibility_range_end < rng * 1.05 - 1e-3 or ch.visibility_range_end > rng * 1.05 + 0.75 * span + 1e-3:
 							bad += 1
 		_check("plants carry rank and range for thinning", ranged > 1000 and bad == 0, "%d ranged, %d bad" % [ranged, bad])
 	_path_checks()

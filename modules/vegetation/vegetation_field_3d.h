@@ -470,7 +470,47 @@ private:
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
 	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
-	void _commit_species(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species, LocalVector<MultiMeshInstance3D *> &r_nodes, float p_max_rank = 1.0f);
+	// Draw blocks (raster): a streamed tile's records join one MultiMesh per species, variant and form for a block of
+	// draw_block_size metres, which the GPU culls, LODs and fades per record (docs/ideas/gpu-driven-plants.md,
+	// "Draw blocks"). r_blocks takes the tile's share (none passed: cells as before).
+	struct BlockRef {
+		Vector4i key; // x: species | variant << 12 | pass << 22, y, z: the block
+		uint32_t member = 0;
+	};
+	void _commit_species(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species, LocalVector<MultiMeshInstance3D *> &r_nodes, float p_max_rank = 1.0f, LocalVector<BlockRef> *r_blocks = nullptr);
+	// A cell's node for p_pass (0 far, 1 near, 2 hull) over p_span metres, its ranges set as _commit_species() sets them.
+	MultiMeshInstance3D *_cell_node(const PlaceSetup &p_setup, int p_species, int p_variant, int p_pass, const Ref<Mesh> &p_draw_mesh, bool p_near_swap, bool p_hull, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_name);
+	struct DrawBlock {
+		struct Member {
+			LocalVector<Transform3D> xforms;
+			LocalVector<Color> customs;
+		};
+		HashMap<uint32_t, Member> members;
+		LocalVector<MultiMeshInstance3D *> nodes;
+		Ref<Mesh> draw_mesh;
+		uint32_t total = 0; // records, as last flushed
+		bool near_swap = false;
+		bool dirty = false;
+		bool sparse = false; // fewer than MM_RECORDS_PER_RECORD_FADE: drawn in its parent
+	};
+	// Key bit of a parent (DRAW_BLOCK_FAN x DRAW_BLOCK_FAN blocks), which draws its sparse blocks as one.
+	static constexpr int DRAW_BLOCK_PARENT = 1 << 30;
+	static constexpr int DRAW_BLOCK_FAN = 4;
+	// RenderForwardClustered's MM_CULL_MIN_INSTANCES: from this many records a MultiMesh is culled, LODed and faded per
+	// record on the GPU.
+	static constexpr uint32_t MM_RECORDS_PER_RECORD_FADE = 64;
+	HashMap<Vector4i, DrawBlock> draw_blocks;
+	LocalVector<Vector4i> draw_blocks_dirty;
+	uint32_t draw_block_serial = 0;
+	float draw_block_size = 32.0f;
+	bool draw_blocks_active = false; // As last decided by _draw_blocks_wanted() for the commits since.
+	bool _draw_blocks_wanted() const;
+	void _draw_blocks_flush(const PlaceSetup *p_setup = nullptr);
+	void _draw_blocks_release(LocalVector<BlockRef> &r_refs);
+	void _draw_blocks_clear();
+	void _draw_block_node_added(MultiMeshInstance3D *p_node, int p_pass, const Ref<Mesh> &p_draw_mesh);
+	void _draw_block_node_free(MultiMeshInstance3D *p_node);
+	void _draw_blocks_recommit(); // Path tracing switched: every streamed tile's records back to cells, or into blocks.
 	Vector3 stream_eye; // The stream centre when tiles were last committed (skyline trees, trees.md 9c).
 	bool stream_eye_valid = false;
 	static bool _on_skyline(const TerrainDataMap3D *p_map, const Vector3 &p_eye, const Vector3 &p_top);
@@ -731,6 +771,7 @@ private:
 	struct StreamTile {
 		TileOut out;
 		LocalVector<LocalVector<MultiMeshInstance3D *>> nodes; // Per species.
+		LocalVector<LocalVector<BlockRef>> blocks; // Per species: its records in draw blocks.
 		LocalVector<bool> committed;
 		LocalVector<float> committed_keep; // Per species: the share of its plants (by rank) the tile's cells hold.
 		LocalVector<Vector3> committed_eye; // Per species: the stream centre its skyline trees were judged from (trees.md 9c).
@@ -1084,6 +1125,8 @@ public:
 	void set_stream_radius(float p_radius) { stream_radius = MAX(p_radius, 1.0f); }
 	float get_stream_radius() const { return stream_radius; }
 	void set_stream_budget_msec(float p_msec) { stream_budget_msec = MAX(p_msec, 0.1f); }
+	void set_draw_block_size(float p_size);
+	float get_draw_block_size() const { return draw_block_size; }
 	float get_stream_budget_msec() const { return stream_budget_msec; }
 	void set_stream_maps_radius(float p_radius) { stream_maps_radius = MAX(p_radius, 8.0f); }
 	float get_stream_maps_radius() const { return stream_maps_radius; }

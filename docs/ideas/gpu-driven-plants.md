@@ -619,6 +619,48 @@ Lavapipe, grass bench, 640x360, FSR 2 at half scale, SSAO, wind 7 m/s, `--fixed-
 normal-roughness prepass (no SSAO, SSR, SSIL or SDFGI) the filter stays off: forcing that prepass for the IDs costs a
 target the colour pass may outweigh, which the PC line measures before any such switch.
 
+### Step 5k: draw blocks, fewer and larger plant draws (built, 8 Dec)
+
+The 4090 trace of the meadow raster frame (Nsight, 8 Dec) put the motion pass at 11.1 ms for 3,040 draws at 30% SM
+with warps absent 91% of the time, and "Instance State" at 2.2 ms (3.3 ms path traced) at 3% SM: many tiny draws and
+dispatches, not shading. They came from VegetationField3D. Its tiles are small where the scene asks for them (4 m in
+the grass bench, 8 m in the landscape) and each tile drew a MultiMesh per species, variant and form: thousands of
+MultiMeshes of 1 to 9 plants. Below 64 records (MM_CULL_MIN_INSTANCES) the renderer gives a MultiMesh no GPU cull, no
+per-record LOD, ranges or visible-record filter, and one in a fade margin went to the alpha-blended pass; each also cost
+an instance_state() dispatch.
+
+What engines do: Unity 6's GPU Resident Drawer draws every renderer with the same mesh and material variant as one
+instanced draw (the "Hybrid Batch Group" in its frame debugger; Unity 6.6 manual, "GPU Resident Drawer performance").
+Unreal keeps instances in one GPU scene and merges mesh draw commands that match (dynamic instancing), and its foliage
+and PCG partition instances into grid cells sized for culling, not for placement. Here the per-record work the GPU
+already does (steps 2, 3b and 4) is what made the small cells unnecessary: they existed because Godot measures
+visibility ranges and LOD to a whole MultiMesh.
+
+Built: while rasterized, a streamed (or placed-once) tile that would be one cell adds its records to a block instead,
+one MultiMesh per species, variant and form for every `draw_block_size` metres (32, rounded to whole tiles). A block
+with fewer than 64 records is drawn in its parent (4 x 4 blocks) together with its sparse siblings, so a sparse species
+still gets few draws. A block is rebuilt as a new MultiMesh when its tiles change (a refilled buffer would give records
+another's previous transform for one frame's motion vectors). Kept in cells: species that swap near and far forms
+(below), near meshes on demand (built by the far cell's centre), crown hulls, heavy meshes (a cell picks their LOD by
+its nearest point), and everything under the path tracer, whose merged BLASes are sized by the cells (switching path
+tracing recommits the tiles). Blocks only while `rendering/gpu_driven/multimesh_culling`, `multimesh_lod` and
+`multimesh_visibility_range` are on. Property `VegetationField3D.draw_block_size` (0: off); bench flag
+`--no-draw-blocks` (grass).
+
+Lavapipe, grass bamboo shot (640x360, FSR 2 so the motion pass runs, wind 7 m/s, `--fixed-fps 30`), last frame:
+
+| Pass | Cells (draws) | Blocks (draws) |
+| --- | --- | --- |
+| Depth prepass | 2,417 | 1,448 |
+| Motion pass | 2,061 | 1,092 |
+| Shadow cascade 0 | 1,031 | 699 |
+
+The frame is not byte-identical: records now take LOD and range per plant instead of per 4 m cell (worst tile 37.9 dB
+against the cells). Judged against the same shot with mesh LOD off (`GRASS_DIAG=nolod`, full detail), the blocks are
+as close as the cells: worst tile 24.55 dB against 24.42. With the swap species in blocks too the draws fell further
+(motion 806) but their near shrubs moved off the full-detail frame (20.0 dB): left in cells until that is understood
+(not the swap distance, LOD, cluster LOD or history; each was tested).
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
