@@ -1986,5 +1986,9 @@ Plan, in the order of what each saves on a one-wave pass:
    (Unreal's view and reflection sample caps); the grazing step cap (grazing15 shot).
 4. The octmap's rays at reflection grade: cloud_radiance_refine 1 (octmap -54% lavapipe, 40 dB unfiltered, to be judged
    on the filtered radiance) and a lower sample cap for the band, as Unreal's reflection capture does.
+Correction (coordinator, same day): the capture ran with --gpu-profile, which keeps the async groups on the main queue
+and serialises the passes, so the queue split and the back-to-back passes above are artefacts of profiling. Unprofiled,
+the two passes are separate async groups that can already overlap; 1 and 2 wait on a clean trace without --gpu-profile.
+The per-pass serial costs and the one-wave reading stand, so 3 and 4 are the work.
 Cloud checks: pixel-identical frames for 1 and 2, the frame graph's RD_GRAPH_STATS for the barrier, and warpmodel.py on
 the cost maps for 3 and 4.
