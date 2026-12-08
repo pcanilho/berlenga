@@ -2374,19 +2374,29 @@ uvec2 tm_vt_key(int p_side, int p_level, vec3 p_wp) {
 // Compressed (params2.z 1): atlas 0 is BC3 (albedo's root, roughness), the others BC5 pairs (normal x z; porosity,
 // baked; rock, scree; sand, bare; gully, till; depth, spare). Uncompressed, atlases 1 to 6 are the bake's layers 1,
 // 1, 2, 2, 3, 3 and each second pair is the layer's .ba.
-// p_side as tm_vt_find; p_dx and p_dy the footprint's world axes. r_key: the page wanted (tm_vt_key), resident or not.
-bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key) {
-	r_key = uvec2(0u);
-	// The footprint in the page's own axes (u, v): from above x and -z; a side page its right and up.
-	vec2 dx, dy;
+// The footprint in a page's own axes (u, v): from above x and -z; a side page its right and up.
+void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) {
 	if (p_side < 0) {
-		dx = vec2(p_dx.x, -p_dx.z);
-		dy = vec2(p_dy.x, -p_dy.z);
+		r_dx = vec2(p_dx.x, -p_dx.z);
+		r_dy = vec2(p_dy.x, -p_dy.z);
 	} else {
 		float sg = (p_side == 0 || p_side == 3) ? -1.0 : 1.0;
-		dx = vec2(sg * (p_side < 2 ? p_dx.z : p_dx.x), p_dx.y);
-		dy = vec2(sg * (p_side < 2 ? p_dy.z : p_dy.x), p_dy.y);
+		r_dx = vec2(sg * (p_side < 2 ? p_dx.z : p_dx.x), p_dx.y);
+		r_dy = vec2(sg * (p_side < 2 ? p_dy.z : p_dy.x), p_dy.y);
 	}
+}
+
+// p_side as tm_vt_find; p_dx and p_dy the footprint's world axes. r_key: the page wanted (tm_vt_key), resident or not.
+// p_coarser (path-traced diffuse bounces only): a page not resident at the footprint's level gives way to the next
+// coarser one, a side page's to the pages from above, down to the coarsest level (always resident), instead of the
+// blend per pixel. A bounce's footprint is already a ray cone's (RAY_PATH_FOOTPRINT), far wider than a page texel
+// near the camera: the coarser page only blurs what the bounce blurs anyway (Assassin's Creed Shadows shades its
+// terrain hits from a world-space atlas round the camera, Advances 2025; Unreal swaps in cheaper hit materials with
+// its Ray Tracing Quality Switch).
+bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key) {
+	r_key = uvec2(0u);
+	vec2 dx, dy;
+	tm_vt_axes(p_side, p_dx, p_dy, dx, dy);
 	float la = length(dx);
 	float lb = length(dy);
 	// Footprints more anisotropic than the pages' borders allow (terrain_vt_params2.x, at most 7.5 for 8-texel
@@ -2403,16 +2413,39 @@ bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out
 	vec2 uv;
 	float sc, dep;
 	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
-	// per pixel, never a coarser page's blur.
-	if (!tm_vt_find(p_side, int(floor(lf)), p_wp, uv, sc, dep)) {
+	// per pixel, never a coarser page's blur (bounces: the coarser pages, above). One tm_vt_find call site.
+	int side = p_side;
+	int lv = int(floor(lf));
+	bool found = false;
+	for (int it = 0; it < 2 * 16; it++) {
+		if (tm_vt_find(side, lv, p_wp, uv, sc, dep)) {
+			found = true;
+			break;
+		}
+		if (!p_coarser) {
+			break;
+		}
+		lv++;
+		if (lv >= int(terrain_vt_params.y)) {
+			if (side < 0) {
+				break;
+			}
+			side = -1;
+			lv = int(floor(lf));
+		}
+	}
+	if (!found) {
 		r0 = r1 = r2 = vec4(0.0);
 		r3 = vec4(0.0, 0.0, 0.0, 1.0); // a: why not (the debug view): 1 the level not resident
 		return false;
 	}
+	if (side != p_side) {
+		tm_vt_axes(side, p_dx, p_dy, dx, dy);
+	}
 	vec2 gx = dx * sc, gy = dy * sc;
 	float bc = terrain_vt_params2.z;
 	float down = 0.0;
-	if (p_side >= 0 || p_depth) {
+	if (side >= 0 || p_depth) {
 		// A side page holds the first face its camera met in the slab: another face of the slab (behind it, or a
 		// ridge in front) reads a depth that is not its own and keeps the blend per pixel. From above (the relief's
 		// ledges only) the height, wrapped over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
@@ -2420,7 +2453,7 @@ bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out
 		vec4 d0 = textureGrad(terrain_vt_atlas6, uv, gx, gy);
 		float got = mix(d0.b, d0.r, bc);
 		float off = abs(got - dep);
-		off = (p_side < 0 ? min(off, 1.0 - off) : off) * 272.0;
+		off = (side < 0 ? min(off, 1.0 - off) : off) * 272.0;
 		if (off > 4.0) {
 			r0 = r1 = r2 = vec4(0.0);
 			float baked = mix(textureGrad(terrain_vt_atlas1, uv, gx, gy).a, textureGrad(terrain_vt_atlas2, uv, gx, gy).g, bc);
@@ -2546,7 +2579,7 @@ void fragment() {
 		}
 		vec4 vt0, vt1, vt2, vt3;
 		uvec2 vt_key;
-		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key);
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, TM_VT_COARSER, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key);
 		// The page this pixel wanted, for the GPU page feedback (params2.w + 2: on).
 		if (terrain_vt_params2.w > 1.5) {
 			PAGE_FEEDBACK = vt_key;
@@ -3882,6 +3915,24 @@ void fragment() {
 		c = c.replace("TM_VT_DEBUG", "if (tm_vt_side >= 0) { ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? vec3(0.1, 0.5, 0.6) : (tm_vt_why < -0.5 ? vec3(0.4) : (tm_vt_why < 0.5 ? vec3(0.7, 0.7, 0.1) : (tm_vt_why < 1.5 ? vec3(0.8, 0.4, 0.0) : (tm_vt_why < 2.5 ? vec3(0.1, 0.1, 0.7) : (tm_vt_why < 3.5 ? vec3(0.7, 0.1, 0.1) : vec3(0.6, 0.1, 0.6)))))), 0.85); }");
 	}
 	c = c.replace("TM_VT_DEBUG", vt_debug > 0 ? "ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? (tm_vt_side >= 0 ? vec3(0.1, 0.5, 0.6) : vec3(0.1, 0.6, 0.1)) : (tm_pn.y <= terrain_vt_params2.y ? " + vt_steep + " : (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0 ? vec3(0.7, 0.1, 0.7) : vec3(0.7, 0.7, 0.1))), 0.85);" : "");
+	// Path-traced diffuse bounces read coarser pages rather than the blend per pixel (tm_vt_sample).
+	c = c.replace("TM_VT_COARSER", bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_coarser", true)) ? "(tm_lod_fp > 0.0)" : "false");
+	// The material's feature switches compiled in (specialisation, not a uniform branch): a switch that is off takes
+	// its code out of the shader, and with it the registers it held in every pass (the path tracer's hit shader
+	// most). Setting rendering/terrain/compiled_features (shader build time, on); off, they stay uniforms.
+	if (bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/compiled_features", true))) {
+		const struct {
+			const char *name;
+			bool value;
+		} feats[] = { { "tm_geology", geology_enabled }, { "tm_dune_tone_on", sand_dune_tone }, { "tm_granule_on", sand_granule_ripples }, { "tm_bare_on", climate_bare_soil }, { "tm_face_multiplanar", face_multiplanar } };
+		for (const auto &f : feats) {
+			const String decl = vformat("uniform bool %s = ", f.name);
+			const int at = c.find(decl);
+			ERR_CONTINUE_MSG(at < 0, vformat("TerrainMaterial3D: no uniform %s to compile in.", f.name));
+			const int end = c.find(";", at);
+			c = c.substr(0, at) + vformat("const bool %s = %s", f.name, f.value ? "true" : "false") + c.substr(end);
+		}
+	}
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	return c;
@@ -4219,9 +4270,9 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 		update_shader(); \
 	}
 
-MAT_SETTER(bool, geology_enabled, p_value)
-MAT_SETTER(bool, sand_dune_tone, p_value)
-MAT_SETTER(bool, sand_granule_ripples, p_value)
+MAT_SETTER_CODE(bool, geology_enabled)
+MAT_SETTER_CODE(bool, sand_dune_tone)
+MAT_SETTER_CODE(bool, sand_granule_ripples)
 MAT_SETTER(float, sea_level, p_value)
 MAT_SETTER(float, beach_height, MAX(p_value, 0.0f))
 MAT_SETTER(float, rock_slope, CLAMP(p_value, 0.0f, 90.0f))
@@ -4230,13 +4281,13 @@ MAT_SETTER(float, alluvium_area, p_value)
 MAT_SETTER(float, blend_depth, MAX(p_value, 0.001f))
 MAT_SETTER(int, detail_octaves, CLAMP(p_value, 0, 8))
 MAT_SETTER(float, snow_max_slope, CLAMP(p_value, 0.0f, 90.0f))
-MAT_SETTER(bool, climate_bare_soil, p_value)
+MAT_SETTER_CODE(bool, climate_bare_soil)
 MAT_SETTER(const Color &, bare_soil_color, p_value)
 MAT_SETTER(const Color &, bare_alluvium_color, p_value)
 MAT_SETTER(const Color &, bare_cold_color, p_value)
 MAT_SETTER(const Color &, cured_cover_color, p_value)
 MAT_SETTER(const Color &, tundra_cover_color, p_value)
-MAT_SETTER(bool, face_multiplanar, p_value)
+MAT_SETTER_CODE(bool, face_multiplanar)
 MAT_SETTER_CODE(const String &, detail_code)
 MAT_SETTER_CODE(bool, grass_tint_enabled)
 // RockField3D's ground detail cover (see the shader's tm_gc_cover): null maps turn it off.

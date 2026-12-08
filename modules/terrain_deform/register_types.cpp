@@ -52,6 +52,12 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	GLOBAL_DEF("rendering/terrain/virtual_texture/reads", true);
 	// Read per frame: the pages the colour pass asks for (GPU feedback, Forward+) lead; off, pages by distance only.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/feedback", false); // on once the cloud and PC A/Bs pass
+	// Path-traced diffuse bounces read the next coarser resident page (down to the coarsest level) rather than the
+	// blend per pixel when their own level is not resident. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_coarser", true);
+	// TerrainMaterial3D's feature switches (geology, dune tone, granule ripples, bare soil, face multiplanar) compiled
+	// into its shader rather than read as uniforms. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/compiled_features", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 24);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
 	// BC3 / BC5 pages compressed on the GPU as they bake (6 bytes a texel instead of 16).

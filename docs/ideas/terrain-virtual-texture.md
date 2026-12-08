@@ -377,6 +377,47 @@ the plain one at start-up, so the old one's teardown must not clear the newer si
 frames are undrawn (disable_3d), so requests start with the first drawn frame. First S1 readbacks: ~7,900 requests a
 frame (of 8,100 cells at 960 x 540) naming ~200 distinct pages, against 1,529 pages by distance.
 
+### Cheaper terrain hits for path-traced bounces (8 Dec)
+
+Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the
+TerrainMaterial3D closest hit is 311 k instructions with 28 k spilled VGPRs, about twice the base material.
+
+Research (latest first):
+- Assassin's Creed Shadows (Advances 2025, "Raytracing the world of Assassin's Creed Shadows"): hit materials are
+  unified PBR constants; tri-planar materials are baked into atlases and terrain hits read a world-space texture
+  atlas updated in patches round the camera. Specular hits reproject to the G-buffer where they can.
+- Unreal (hardware ray tracing tips, current docs): Ray Tracing Quality Switch Replace swaps parts of a material for
+  cheaper logic in every ray tracing hit (its example drops the normal map and simplifies roughness).
+- id Tech 8 (Advances 2025): hits shade through the raster's own lighting code, multiple bounces from cached
+  irradiance; no material LOD.
+- Indiana Jones (NVIDIA, 2025): the win in the main trace was live state (222 to 84 spilled bytes, 15%), not
+  material LOD.
+- Our own: the VT already is AC Shadows' atlas; RAY_PATH_FOOTPRINT (PR 440) already floors bounce footprints.
+
+Step 1 (built): a diffuse bounce whose footprint's page is not resident reads the next coarser resident page (a side
+page's falls back to the pages from above), down to the coarsest level, which is always resident, instead of the
+whole layer blend. Setting rendering/terrain/virtual_texture/bounce_coarser (shader build time, on). This saves
+executed instructions on bounces only; the shader's static size and spills stay, because primary hits still need the
+blend.
+
+Measured (grass bench --terrain-material, GRASS_DIAG=nofog,nograss, 480 x 270, 4 spp; RADV navi31 through
+tools/rt_shader_stats): the TerrainMaterial3D closest hit is 388.4 k instructions and 38.0 k spilled VGPRs with both
+switches off, 387.4 k and 37.9 k with both on (-0.3%). Frames match at 104 dB (no VT in that bench, so the bounce
+fallback does not run there). As expected, step 1 saves executed work, not static size.
+
+Compiled-in features (rendering/terrain/compiled_features, shader build time, on): the 5 material switches that
+branched at run time (geology, dune tone, granule ripples, bare soil, face multiplanar) become constants, so a switch
+that is off removes its code from every pass. The rest of the shader's features were already compiled in or out by
+the builder; the remaining run-time branches test scene data published by other systems (stand, cover, frost, canopy
+and sky maps, cliff and bank relief), which change at run time and stay uniforms. The VT makes the blend's features
+moot at run time on pixels that read pages, but not for registers: the code still counts toward the shader's
+allocation, which is what the bounce ray type (step 2) would fix for bounces.
+
+Step 2 (proposed, path tracer core): a second ray type for bounces, with a hit group per material compiled with
+RAY_IS_PRIMARY false and the blend replaced by the coarsest page, so the bounce shader is small and the primary one
+keeps its full detail. Costs: SBT stride 2, twice the hit-group compiles (pipeline precompile thread), the core's
+traceRayEXT calls take an sbtRecordOffset.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
