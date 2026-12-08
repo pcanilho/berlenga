@@ -184,5 +184,16 @@ Grass bench (cloud): 56 shells, 35,442 triangles in all (the first build had a s
 36,692 triangles), against about 9,000 blades per near tile. Raster frames are byte-identical with and without the
 shells, because the link never draws them.
 
-Open: path traced crops vs blades (45 dB) and the capture memory on the stack build, then the 4090 A/B. Mega's
+Path traced on lavapipe (stack build, 480x270, 2 spp, 12 frames, `--no-ray-shells` as the reference):
+- **Diffuse lane:** with the shell on the proxy's diffuse lane everywhere (Mega's first rule), the near sward comes
+  out 11 to 16% brighter (row means 22.9 vs 25.2 and 19.2 vs 22.3). A bounce ray leaving a blade hits the opaque
+  shell top from inside the blades' volume and sees lit grass colour where the blades would have shadowed it.
+- **Band-only rule:** outside the camera band the shell takes no rays and the target's exact blades keep the
+  diffuse lane; inside the band the shell takes every ray. Near rows then match (38.8 dB). Mega was asked (8 Dec) to
+  make this the rule for instance links.
+- **Band at 1 px with band-only:** far rows within about 3%, 8x8-smoothed 36.7 dB (2 spp noise bounds it; the 4090
+  gate at 45 dB is the judge). Merged BLAS 1,396 -> 1,328 MB, measured 1,776 -> 1,682 MB, with captures 2,500 ->
+  2,442 MB, pending surfaces 307 -> 0.
+
+Open: the 4090 A/B (lines in next-batch-gpu-driven.md), once an integration build carries Mega's lane rule. Mega's
 camera-band size rule decides where the blades leave.
