@@ -973,11 +973,34 @@ protected:
 
 	// Instance state pass (docs/ideas/gpu-driven-plants.md): every MultiMesh this frame's passes draw whose material has
 	// an instance_state() gets it run once, before the first pass. Called at the top of each view's render.
+	// DispatchParams in instance_state.glsl.
+	struct InstanceStateParams {
+		float model[12];
+		float prev_model[12];
+		uint32_t count;
+		uint32_t stride;
+		uint32_t color_offset;
+		uint32_t custom_offset;
+		uint32_t current_base;
+		uint32_t previous_base;
+		uint32_t per;
+		uint32_t format_2d;
+		uint32_t records_address[2]; // Batched only (rendering/gpu_driven/instance_state_batched).
+		uint32_t states_address[2];
+		uint32_t first_group; // The job's first workgroup in its batch.
+		uint32_t pad[3];
+	};
+	static_assert(sizeof(InstanceStateParams) == 160);
 	struct InstanceStateDispatch {
 		RID multimesh;
 		RID material;
 		RID pipeline;
+		RID records;
+		RID states;
 		uint32_t count = 0;
+		uint32_t order = 0; // Gather order: ties in the batched sort.
+		bool batched = false;
+		InstanceStateParams params;
 	};
 	LocalVector<InstanceStateDispatch> instance_state_dispatches;
 	LocalVector<uint8_t> instance_state_params;

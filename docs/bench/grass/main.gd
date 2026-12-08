@@ -426,6 +426,7 @@ func _ready() -> void:
 			raster = true # Checks only: no need to path trace every frame.
 		elif a == "--raster": raster = true
 		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
+		elif a == "--no-instance-state-batched": ProjectSettings.set_setting("rendering/gpu_driven/instance_state_batched", false)
 		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
 		elif a == "--no-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/occlusion_culling", false)
 		elif a == "--no-mm-lod": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_lod", false)

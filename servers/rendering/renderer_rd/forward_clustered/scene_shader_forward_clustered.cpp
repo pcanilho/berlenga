@@ -334,6 +334,9 @@ void SceneShaderForwardClustered::ShaderData::_free_instance_state() {
 	if (instance_state.pipeline.is_valid()) {
 		RD::get_singleton()->free_rid(instance_state.pipeline);
 	}
+	if (instance_state.pipeline_batched.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state.pipeline_batched);
+	}
 	if (instance_state.version.is_valid() && SceneShaderForwardClustered::singleton) {
 		SceneShaderForwardClustered::singleton->instance_state_shader.version_free(instance_state.version);
 	}
@@ -399,6 +402,12 @@ void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
 		return;
 	}
 	instance_state.pipeline = RD::get_singleton()->compute_pipeline_create(shader_rd);
+	if (ss->instance_state_shader.is_variant_enabled(1)) {
+		RID batched_rd = ss->instance_state_shader.version_get_shader(instance_state.version, 1);
+		if (batched_rd.is_valid()) {
+			instance_state.pipeline_batched = RD::get_singleton()->compute_pipeline_create(batched_rd);
+		}
+	}
 	instance_state.per = per;
 	instance_state.cull = writes_cull;
 	instance_state.ubo_size = gen.uniform_total_size;
@@ -1449,7 +1458,11 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		// Instance state pass (docs/ideas/gpu-driven-plants.md, instance_state.glsl).
 		Vector<String> modes;
 		modes.push_back("");
+		modes.push_back("\n#define INSTANCE_STATE_BATCHED\n"); // One dispatch per material, MultiMeshes by device address.
 		instance_state_shader.initialize(modes, "#define SAMPLERS_BINDING_FIRST_INDEX " + itos(INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX) + "\n");
+		if (!RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			instance_state_shader.set_variant_enabled(1, false);
+		}
 
 		ShaderCompiler::DefaultIdentifierActions actions;
 		actions.renames["INDEX"] = "state_index";

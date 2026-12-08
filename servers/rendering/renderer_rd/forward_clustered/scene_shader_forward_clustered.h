@@ -374,6 +374,7 @@ public:
 			bool valid = false;
 			RID version;
 			RID pipeline;
+			RID pipeline_batched; // INSTANCE_STATE_BATCHED: every MultiMesh of the material in one dispatch.
 			uint32_t per = 0; // STATE_n written: vec4s per record
 			bool cull = false; // writes CULL
 			uint32_t ubo_size = 0;
