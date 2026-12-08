@@ -37,6 +37,7 @@
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -345,6 +346,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	ERR_FAIL_COND(!scene_singleton->sky.sky_shader.shader.version_is_valid(version));
 
 	// The compute variants of the lower resolution passes (async-sky.md), single view only.
+	wait_compute_pipelines();
 	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
 		compute_shaders[i] = RID();
 		compute_pipelines[i] = RID(); // Freed with their shader.
@@ -397,6 +399,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 void SkyRD::SkyShaderData::compile_compute(int p_group) {
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 	SkyComputeShaderRD &compute_shader = scene_singleton->sky.sky_compute.shader;
+	wait_compute_pipelines(); // their shaders are about to be freed
 	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
 		compute_shaders[i] = RID();
 		compute_pipelines[i] = RID(); // Freed with their shader.
@@ -418,13 +421,51 @@ void SkyRD::SkyShaderData::compile_compute(int p_group) {
 	}
 	compute_shader.version_set_compute_code(compute_version, compute_code, compute_uniforms, compute_globals, defines);
 	if (compute_shader.version_is_valid(compute_version)) {
-		// The pipelines are made on first use (SkyRD::_compute_sky), as the raster ones are on first draw.
 		for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
 			compute_shaders[i] = compute_shader.version_get_shader(compute_version, i);
+		}
+		// The pipelines are made on a worker now (is_compute_ready()), or on first use (SkyRD::_compute_sky) with
+		// rendering/environment/sky/async_compute_pipelines off.
+		if (GLOBAL_GET_CACHED(bool, "rendering/environment/sky/async_compute_pipelines")) {
+			// One per variant, side by side (each is a whole driver compile); reported meanwhile by
+			// get_rendering_not_ready_reasons() as a pipeline compilation.
+			for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
+				pipeline_hash_map_rd_compilations_in_flight.increment();
+			}
+			compute_task = WorkerThreadPool::get_singleton()->add_native_group_task(
+					[](void *p_data, uint32_t p_index) { static_cast<SkyShaderData *>(p_data)->_make_compute_pipeline(SkyComputeVersion(p_index)); },
+					this, SKY_COMPUTE_VERSION_MAX, -1, true, "Sky compute pipelines");
 		}
 	} else {
 		WARN_PRINT_ONCE("A sky shader's compute variant failed to compile: its lower resolution passes stay raster.");
 	}
+}
+
+void SkyRD::SkyShaderData::_make_compute_pipeline(SkyComputeVersion p_version) {
+	if (compute_shaders[p_version].is_valid()) {
+		const uint64_t start = OS::get_singleton()->get_ticks_usec();
+		compute_pipelines[p_version] = RD::get_singleton()->compute_pipeline_create(compute_shaders[p_version]);
+		if (compute_pipelines[p_version].is_valid()) {
+			compute_ready_mask.fetch_or(1u << p_version, std::memory_order_release);
+		}
+		print_verbose(vformat("Sky: compute pipeline %d made on a worker in %d ms.", p_version, int((OS::get_singleton()->get_ticks_usec() - start) / 1000)));
+	}
+	pipeline_hash_map_rd_compilations_in_flight.decrement();
+}
+
+void SkyRD::SkyShaderData::wait_compute_pipelines() {
+	if (compute_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(compute_task);
+		compute_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	compute_ready_mask.store(0, std::memory_order_relaxed);
+}
+
+bool SkyRD::SkyShaderData::is_compute_ready(SkyComputeVersion p_version) const {
+	if (!GLOBAL_GET_CACHED(bool, "rendering/environment/sky/async_compute_pipelines")) {
+		return true; // made on first use
+	}
+	return compute_ready_mask.load(std::memory_order_acquire) & (1u << p_version);
 }
 
 int SkyRD::_compute_group() const {
@@ -465,6 +506,7 @@ Pair<ShaderRD *, RID> SkyRD::SkyShaderData::get_native_shader_and_version() cons
 }
 
 SkyRD::SkyShaderData::~SkyShaderData() {
+	wait_compute_pipelines(); // the worker writes into this
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 	ERR_FAIL_NULL(scene_singleton);
 	//pipeline variants will clear themselves if shader is gone
@@ -1977,6 +2019,10 @@ SkyRD::SkyResMode SkyRD::_res_mode(const SkyShaderData *p_shader_data) const {
 	if ((p_shader_data->uses_half_res && p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES].is_null()) || (p_shader_data->uses_quarter_res && p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_QUARTER_RES].is_null())) {
 		return SKY_RES_RASTER;
 	}
+	// Raster until the worker has made the compute pipelines (the same image; the sky's textures start again once).
+	if ((p_shader_data->uses_half_res && !p_shader_data->is_compute_ready(SKY_COMPUTE_VERSION_HALF_RES)) || (p_shader_data->uses_quarter_res && !p_shader_data->is_compute_ready(SKY_COMPUTE_VERSION_QUARTER_RES))) {
+		return SKY_RES_RASTER;
+	}
 	if (sky_compute.main_queue) {
 		return SKY_RES_COMPUTE;
 	}
@@ -1999,7 +2045,7 @@ bool SkyRD::screen_scope_available() {
 }
 
 SkyRD::SkyResMode SkyRD::_octmap_band_mode(const SkyShaderData *p_shader_data) const {
-	if (!sky_compute.supported || texture_format != RD::DATA_FORMAT_R16G16B16A16_SFLOAT || p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES].is_null()) {
+	if (!sky_compute.supported || texture_format != RD::DATA_FORMAT_R16G16B16A16_SFLOAT || p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES].is_null() || !p_shader_data->is_compute_ready(SKY_COMPUTE_VERSION_OCTMAP_HALF_RES)) {
 		return SKY_RES_RASTER;
 	}
 	if (sky_compute.main_queue) {
