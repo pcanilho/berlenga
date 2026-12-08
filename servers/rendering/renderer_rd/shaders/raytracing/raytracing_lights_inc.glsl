@@ -652,6 +652,15 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 	return mix(near, vec3(lights_cloud_far_beam(p_pos, to_sun) * projector.a), far_w);
 }
 
+// Shadow rays' opacity flags (opaque shadow traversal; raytracing_shadow_query_inc.glsl says more).
+#ifndef RT_SHADOW_OPACITY_RAY_FLAGS
+#ifdef RT_OPAQUE_SHADOW_TRAVERSAL
+#define RT_SHADOW_OPACITY_RAY_FLAGS gl_RayFlagsNoneEXT
+#else
+#define RT_SHADOW_OPACITY_RAY_FLAGS gl_RayFlagsNoOpaqueEXT
+#endif
+#endif
+
 // Raygen (the transparent pass's light cache) has no geometry tables: it traces its shadow rays.
 #ifndef RT_LIGHTS_TRACE_SHADOWS_ONLY
 #include "raytracing_shadow_query_inc.glsl"
@@ -687,7 +696,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
 			p_shadow_mask, 0, 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
@@ -713,7 +722,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	path_pack(payload, shadow_ps);
 
 	traceRayEXT(tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
 			p_shadow_mask, 0, 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 

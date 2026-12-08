@@ -9,6 +9,21 @@
 #define RT_SHADOW_QUERY_REFRACTION rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION)
 #endif
 
+// Shadow rays and shadow queries. With opaque shadow traversal (rendering/pathtracing/opaque_shadow_traversal) only
+// geometry that lets no light through carries the opaque flag, so the hardware accepts it during traversal and
+// ends the ray there (TerminateOnFirstHit), with no any-hit launched and no candidate handed back to a query loop
+// (NVIDIA, "Real-Time Path Tracing in Games: Best Practices", June 2026: shadow and visibility rays with minimal
+// opacity handling; Arm GPU Best Practices: mark geometry opaque wherever possible). Opacity micromaps then also
+// act on shadow rays: their opaque micro-triangles end the ray in traversal. Without it every candidate is forced
+// through the any-hit or the loop (NoOpaque), the geometry flag being only alpha scissor's.
+#ifndef RT_SHADOW_OPACITY_RAY_FLAGS
+#ifdef RT_OPAQUE_SHADOW_TRAVERSAL
+#define RT_SHADOW_OPACITY_RAY_FLAGS gl_RayFlagsNoneEXT
+#else
+#define RT_SHADOW_OPACITY_RAY_FLAGS gl_RayFlagsNoOpaqueEXT
+#endif
+#endif
+
 // UV1 of a candidate hit with the material's scale and offset.
 vec2 ray_query_uv(uint geometry_idx, uint primitive_id, vec2 candidate_bary, MaterialData mat) {
 	vec3 bary = vec3(1.0 - candidate_bary.x - candidate_bary.y, candidate_bary.x, candidate_bary.y);
@@ -45,11 +60,12 @@ bool ray_query_alpha_test(uint geometry_idx, uint primitive_id, vec2 candidate_b
 }
 
 // Colored transmittance along the ray, 0 when an opaque caster is hit. Transparent casters filter the light
-// by their coverage, so all candidates must be visited (no opaque traversal flags).
+// by their coverage, so all of them must be visited: they never carry the opaque flag under opaque shadow traversal,
+// and without it NoOpaque hands every candidate to this loop.
 vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, inout uint rng_state) {
 	vec3 transmittance = vec3(1.0);
 	rayQueryEXT shadow_rq;
-	rayQueryInitializeEXT(shadow_rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsNoOpaqueEXT, mask, origin, t_min, direction, t_max);
+	rayQueryInitializeEXT(shadow_rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_RAY_FLAGS, mask, origin, t_min, direction, t_max);
 
 	while (rayQueryProceedEXT(shadow_rq)) {
 		if (!RT_RQ_IS_TRIANGLE(shadow_rq)) {

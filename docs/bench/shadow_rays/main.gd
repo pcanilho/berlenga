@@ -10,6 +10,8 @@ extends Node3D
 #     --custom                      add the custom-shader casters (inline: their shadow callables; traced: their
 #                                   any-hits). With --scene=forest the cards are a custom leaf shader instead
 #     --scene=forest --custom       the cards cut and back-lit by a ShaderMaterial (custom hit group), as plants are
+#     --scene=forest --albedo-opacity  the cards are BaseMaterial3D code with render_mode rt_opacity_albedo (inline:
+#                                   hit group 0's alpha test against its threshold, no callable)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
 #     --frames=N                    frames rendered before the still and timing (8)
 #     --time=N                      then time N frames and print SHADOW_RAYS_BENCH (0: none)
@@ -252,10 +254,43 @@ void fragment() {
 		_card(Vector3(x0 + 4.5 * dx, 1.2, 0.0), blade)
 
 
+# A leaf written as BaseMaterial3D code with render_mode rt_opacity_albedo: its cut-out is the albedo's, so inline
+# shadow rays test that alpha themselves instead of running the shader as a callable.
+const ALBEDO_OPACITY_LEAF_SHADER := """shader_type spatial;
+render_mode cull_disabled, rt_opacity_albedo;
+uniform vec4 albedo : source_color;
+uniform sampler2D texture_albedo : source_color, filter_linear_mipmap, repeat_enable;
+uniform float alpha_scissor_threshold;
+uniform vec3 uv1_scale;
+uniform vec3 uv1_offset;
+void vertex() {
+	UV = UV * uv1_scale.xy + uv1_offset.xy;
+}
+void fragment() {
+	vec4 albedo_tex = texture(texture_albedo, UV);
+	ALBEDO = albedo.rgb * albedo_tex.rgb;
+	ALPHA = albedo.a * albedo_tex.a;
+	ALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;
+	BACKLIGHT = ALBEDO * 0.5;
+}
+"""
+
+
 # A field of alpha-cut cards, for timing: most shadow rays pass several cut-outs before they reach the floor.
 func _forest() -> void:
 	var leaf: Material
-	if args.has("custom"):
+	if args.has("albedo-opacity"):
+		var sh := Shader.new()
+		sh.code = ALBEDO_OPACITY_LEAF_SHADER
+		var sm := ShaderMaterial.new()
+		sm.shader = sh
+		sm.set_shader_parameter("albedo", Color(0.4, 0.7, 0.3))
+		sm.set_shader_parameter("texture_albedo", _checker(true, 64, 16))
+		sm.set_shader_parameter("alpha_scissor_threshold", 0.35)
+		sm.set_shader_parameter("uv1_scale", Vector3(1.5, 1.5, 1.0))
+		sm.set_shader_parameter("uv1_offset", Vector3(0.25, 0.0, 0.0))
+		leaf = sm
+	elif args.has("custom"):
 		var sh := Shader.new()
 		sh.code = BLADE_SHADER
 		leaf = ShaderMaterial.new()

@@ -6,11 +6,19 @@
 //   attribs, RT_HIT_GEOMETRY_IDX, RT_HIT_PRIMITIVE_ID, payload (the shadow throughput and ray flags)
 
 	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
-	// Shadow rays run this for every candidate (gl_RayFlagsNoOpaqueEXT), and most are opaque: decide from the flags
-	// word alone, before the geometry record and the whole material are read.
+	// Decide from the flags word alone where it can, before the geometry record and the whole material are read:
+	// without opaque shadow traversal, shadow rays run this for every candidate (gl_RayFlagsNoOpaqueEXT), most of
+	// them opaque.
 	uint entry_flags = rt_entry_material_flags(geometry_idx);
 	bool transparent = (entry_flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
 	bool alpha_scissor = (entry_flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
+#ifdef RT_OPAQUE_SHADOW_TRAVERSAL
+	// Blended, faded, glass and back-lit surfaces lose the opaque geometry flag only so shadow rays filter through
+	// them (_rt_geometry_opaque()); every other ray accepts them as the flag did.
+	if (!alpha_scissor && !is_shadow_ray(payload.packed_bounces_flags)) {
+		return;
+	}
+#endif
 	// Thin glass lets shadow rays through; other rays hit it as an opaque surface.
 	bool shadow_transmission = rt_material_feature(RT_MATERIAL_FEATURE_TRANSMISSION);
 	bool shadow_back_lighting = rt_material_feature(RT_MATERIAL_FEATURE_BACK_LIGHTING);

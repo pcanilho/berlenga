@@ -56,10 +56,11 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	const float saved_tex_lod = rt_tex_lod;
 	const bool saved_tex_aniso = rt_tex_aniso;
 
-	// NoOpaque, as the traced shadow ray: every candidate comes back here, and an opaque one ends the query
-	// on its first return (TerminateOnFirstHit), where the pipeline would have launched an any-hit shader.
+	// The traced shadow ray's flags: geometry that lets no light through ends the query in traversal under opaque
+	// shadow traversal (RT_SHADOW_OPACITY_RAY_FLAGS); every other candidate comes back here. Without it all do, and
+	// an opaque one ends the query on its first return (TerminateOnFirstHit).
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsNoOpaqueEXT, p_mask, p_origin, p_t_min, p_direction, p_t_max);
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_RAY_FLAGS, p_mask, p_origin, p_t_min, p_direction, p_t_max);
 
 	while (rayQueryProceedEXT(rq)) {
 		if (!RT_RQ_IS_TRIANGLE(rq)) {
@@ -78,7 +79,16 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			continue;
 		}
 		const uint sbt_record = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false);
-		if (sbt_record != 0u) {
+		// A custom shader whose cut-out is the albedo's (render_mode rt_opacity_albedo) and that nothing else lets
+		// light through: hit group 0's alpha test below, against its own threshold, instead of its callable.
+		float scissor_threshold = 0.5;
+		bool albedo_opacity = false;
+		if (sbt_record != 0u && alpha_scissor && !transparent) {
+			const uint shadow_opacity = materials[geometries[geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].shadow_opacity;
+			albedo_opacity = (shadow_opacity & RT_MAT_SHADOW_OPACITY_ALBEDO) != 0u;
+			scissor_threshold = albedo_opacity ? unpackHalf2x16(shadow_opacity).x : 0.5;
+		}
+		if (sbt_record != 0u && !albedo_opacity) {
 			// A custom shader's hit group: its any-hit runs the shader's fragment().
 #ifdef RT_INLINE_SHADOW_CALLABLES
 #ifdef RT_LSS
@@ -112,7 +122,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 #endif
 		}
 
-		// Hit group 0: StandardMaterial3D alpha, as the any-hit evaluates it.
+		// Hit group 0 (and an rt_opacity_albedo custom shader): StandardMaterial3D alpha, as the any-hit evaluates it.
 		const GeometryData geom = geometries[geometry_idx];
 		const MaterialData mat = rt_entry_material(geometry_idx);
 		const vec2 candidate_bary = RT_RQ_BARYCENTRICS(rq, false);
@@ -149,7 +159,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			continue;
 		}
 
-		hit_alpha = rt_entry_alpha(mat, hit_alpha, 0.5);
+		hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold);
 		const uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
 		if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
 			hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
@@ -158,7 +168,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			if (hit_alpha <= 0.0) {
 				continue;
 			}
-		} else if (!transparent && hit_alpha < 0.5) {
+		} else if (!transparent && hit_alpha < scissor_threshold) {
 			continue; // Cut out.
 		}
 		if (transparent && hit_alpha < (1.0 / 255.0) &&
