@@ -247,3 +247,8 @@ padding, unused by the gather variant).
   18.7 ms. Not a 4090 claim.
 - Not done: variance buckets, the load balancer, temporal gradients (a light switched on in a converged area reaches
   the history at the converged rate: half speed at 0.5).
+
+**Repeatable frames (8 Dec, after the freeze).** Last frame's folds (the radiance cache's resolve; PR 455 adds the
+light visibility memory's) run in a dispatch of their own before the gather (256 x 256 threads, sample_end
+0xfffffffe as PR 455's path tracer), not at the start of each gather thread. Lavapipe, two launches of the same 48
+frames: before, 4991 pixels differed by 1/255; now bit-identical. PSNR unchanged.

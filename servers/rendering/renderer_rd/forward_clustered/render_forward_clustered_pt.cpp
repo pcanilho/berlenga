@@ -1471,6 +1471,21 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 
 	{
 		RID bindless_set = raytracing->get_bindless_uniform_set();
+		// Last frame's folds (the radiance cache's resolve) in a dispatch of their own before the gather, as the path
+		// tracer's (PR 455): the gather's frames repeat exactly. A thread per slot stripe; sample_end marks it.
+		{
+			static constexpr uint32_t FOLD_SIDE = 256;
+			RD::RaytracingListID fold_list = rd->raytracing_list_begin();
+			rd->raytracing_list_bind_raytracing_pipeline(fold_list, pipeline);
+			rd->raytracing_list_bind_uniform_set(fold_list, uniform_set, 0);
+			if (bindless_set.is_valid()) {
+				rd->raytracing_list_bind_uniform_set(fold_list, bindless_set, 1);
+			}
+			const uint32_t fold_band[8] = { 0u, FOLD_SIDE, 0u, 0xfffffffeu, 0u, 0u, 0u, 0u };
+			rd->raytracing_list_set_push_constant(fold_list, fold_band, sizeof(fold_band));
+			rd->raytracing_list_trace_rays(fold_list, 0, rt_shader->get_hit_sbt(flags), FOLD_SIDE, FOLD_SIDE, 1);
+			rd->raytracing_list_end();
+		}
 		RD::RaytracingListID list = rd->raytracing_list_begin();
 		rd->raytracing_list_bind_raytracing_pipeline(list, pipeline);
 		rd->raytracing_list_bind_uniform_set(list, uniform_set, 0);

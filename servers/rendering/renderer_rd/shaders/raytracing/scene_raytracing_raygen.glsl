@@ -1218,10 +1218,9 @@ float rt_hgi_roughness(float p_w) {
 	return (p_w > 0.5 ? 1.0 - p_w : p_w) / (127.0 / 255.0);
 }
 
-// What the trace folds from last frame before it reads: the radiance cache's resolve. PR 455 (rc-resolve-pass) moves
-// that into a dispatch of its own and adds the light visibility memory's fold, lights_vis_fold(p_thread, p_threads):
-// whichever merges second adds that call here (or runs this as the tier's own pre-trace dispatch), or the light
-// memory stops learning in the tier.
+// What the gather folds from last frame before it reads, in its own dispatch (rt_hybrid_gi_main()): the radiance
+// cache's resolve. PR 455 (rc-resolve-pass) adds the light visibility memory's fold, lights_vis_fold(p_thread,
+// p_threads): whichever merges second adds that call here, or the light memory stops learning in the tier.
 void rt_hgi_fold_last_frame(uint p_thread, uint p_threads) {
 	if (rt_rc_enabled()) {
 		rt_rc_resolve(p_thread, p_threads);
@@ -1316,13 +1315,19 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 // runs: the launch band's sample_begin carries the trace cutoff's float bits instead.
 void rt_hybrid_gi_main() {
 	const uvec2 launch = RT_LAUNCH_ID.xy;
+	// Last frame's folds in a dispatch of their own before the gather (as PR 455 does for the path tracer, sample_end
+	// 0xfffffffe there too): folded inside the gather, a ray could read a cell before or after its thread resolved
+	// it, and the frame changed with the GPU's thread order.
+	if (rt_launch_band.sample_end == 0xfffffffeu) {
+		rt_hgi_fold_last_frame(launch.y * RT_LAUNCH_SIZE.x + launch.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+		return;
+	}
 	const ivec2 full = textureSize(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), 0);
 	const uint k = max(1u, (uint(full.x) + RT_LAUNCH_SIZE.x - 1u) / RT_LAUNCH_SIZE.x);
 	const uint rows = (uint(full.y) + k - 1u) / k;
 	const bool specular = launch.y >= rows;
 	const uvec2 block = specular ? uvec2(launch.x, launch.y - rows) : launch;
 	const uint frame_index = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
-	rt_hgi_fold_last_frame(launch.y * RT_LAUNCH_SIZE.x + launch.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 	const ivec2 pixel = rt_hgi_gather_pixel(block, k, frame_index, full);
 	const float depth = texelFetch(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
 	if (depth <= 0.0) { // reverse Z: nothing drawn (sky)
