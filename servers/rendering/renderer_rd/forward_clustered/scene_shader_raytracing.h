@@ -774,7 +774,10 @@ private:
 	bool scene_features_settled = false;
 	uint64_t prediction_start_usec = 0;
 	uint64_t last_slot_fill_usec = 0;
+	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
+	uint32_t frames_since_slot_fill = 0;
 	static constexpr uint64_t SCENE_FEATURES_SETTLE_USEC = 5000000; // No material arrived for this long: loaded.
+	static constexpr uint32_t SCENE_FEATURES_SETTLE_FRAMES = 120; // ... and for this many frames.
 	static constexpr uint64_t SCENE_FEATURES_GIVE_UP_USEC = 120000000; // Settle regardless (a build that never lands).
 	String _scene_features_path() const;
 	void _load_scene_features();

@@ -217,7 +217,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// traced variant holds every material that has arrived: built beside it while the scene loads, it doubled
 			// each rebuild and kept the traced one waiting for the single build lane.
 			static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
-			if (rt_flags != full_rt_flags && !cpu_device && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
+			// Not without async compilation either: there each build holds the frame (the standby alone held one
+			// 25 s on the 4090), and a returning feature builds its variant then.
+			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
+			if (rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {

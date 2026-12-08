@@ -1127,6 +1127,13 @@ uint32_t SceneShaderRaytracing::predict_loading_variant(uint32_t p_rt_flags) {
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		seen_present_features |= RT_FLAG_SCENE_ELISION_MASK & ~p_rt_flags;
 	}
+	// Frames since a material last arrived: with builds on the render thread a frame can take seconds, so the
+	// quiet period counts frames as well as time.
+	if (last_slot_fill_usec != frames_quiet_since_fill) {
+		frames_quiet_since_fill = last_slot_fill_usec;
+		frames_since_slot_fill = 0;
+	}
+	frames_since_slot_fill++;
 	const uint32_t predicted = p_rt_flags & ~predicted_present_features;
 	if (!scene_features_settled && predicted != p_rt_flags) {
 		// A predicted feature has not arrived: settled once the materials the last launch held have all arrived
@@ -1135,7 +1142,7 @@ uint32_t SceneShaderRaytracing::predict_loading_variant(uint32_t p_rt_flags) {
 		for (uint32_t i = 1; i < hit_group_slots.size() && !held_slot_left; i++) {
 			held_slot_left = hit_group_slots[i].reserved;
 		}
-		const bool quiet = !held_slot_left && now - MAX(last_slot_fill_usec, prediction_start_usec) >= SCENE_FEATURES_SETTLE_USEC && is_pipeline_bundle_complete(predicted);
+		const bool quiet = !held_slot_left && now - MAX(last_slot_fill_usec, prediction_start_usec) >= SCENE_FEATURES_SETTLE_USEC && frames_since_slot_fill >= SCENE_FEATURES_SETTLE_FRAMES && is_pipeline_bundle_complete(predicted);
 		if (quiet || now - prediction_start_usec >= SCENE_FEATURES_GIVE_UP_USEC) {
 			scene_features_settled = true;
 			_pt_pipeline_log("settled", p_rt_flags, vformat("predicted 0x%x", predicted));
@@ -2755,14 +2762,22 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			_start_variant_task(predicted, true);
 			_start_variant_task(predicted | RT_FLAG_DLSS_RR_ENABLED, true);
 		} else if (!async_compilation_enabled) {
-			const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);
+			// Built here, on the render thread, before the first frame. The variant the last launch traced most when
+			// there is one (it is the one the frames will ask for, on the 4090 an 18 s build each way); else a guess.
+			const bool recorded = !recorded_variants.is_empty() && GLOBAL_GET("rendering/pathtracing/precompile/recorded_variants");
+			uint32_t startup_flags = recorded ? recorded_variants[0].rt_flags : uint32_t(RT_FLAG_NONE);
+			if (recorded && GLOBAL_GET("rendering/pathtracing/precompile/predict_scene_features")) {
+				// As predict_loading_variant() will ask for it: the features the scene ended up using stay in.
+				startup_flags &= ~predicted_present_features;
+			}
+			const PipelineBundle &b = ensure_pipeline_bundle(startup_flags);
 			if (!b.pipeline.is_valid()) {
 				WARN_PRINT("Failed to create default raytracing pipeline bundle");
 			}
 			// A start-up guess, not a use: frames usually trace another variant (their sample
 			// count and bounces are part of the flags), so this one must not be kept rebuilding.
-			HashMap<uint32_t, PipelineBundle>::Iterator guess = pipeline_bundles.find(RT_FLAG_NONE);
-			if (guess != pipeline_bundles.end()) {
+			HashMap<uint32_t, PipelineBundle>::Iterator guess = pipeline_bundles.find(startup_flags);
+			if (!recorded && guess != pipeline_bundles.end()) {
 				guess->value.last_used_tick = 0;
 				guess->value.last_used_usec = 0;
 			}

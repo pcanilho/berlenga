@@ -248,7 +248,7 @@ Changes (all on by default, each with an off switch, the image unchanged):
   the scene ended up using are written by name to RaytracingSPIRV/scene_features.txt. While the next launch loads,
   its variant keeps them compiled in, so the variant built is the one the scene ends with (the recorded one), not one
   per loading step. When every predicted feature arrives the prediction is the scene. Otherwise it settles once
-  every material the last launch held has arrived (no held hit group slot left), none came for 5 s and the predicted
+  every material the last launch held has arrived (no held hit group slot left), none came for 5 s and 120 frames, and the predicted
   variant holds them all; then the variant follows the scene again (PT_PIPELINE settled line); 120 s cap.
 - **Standby after the traced variant**: the variant that leaves nothing out is requested only once the traced variant
   holds every material that has arrived, so it no longer doubles each loading rebuild on the single build lane.
@@ -265,3 +265,18 @@ Cloud check (lavapipe, bench `--materials=3 --stagger=15 --snow --spp=4`, 320x18
   and its image are checked on the PC (frame on against off, and the PT_PIPELINE pipeline ms of each rebuild).
 - Validation also reports VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999 for the empty hit group's library
   (no stages); it predates this change and is left for the PC run to judge.
+
+PC follow-up (8 Dec, b61e6419 meadow PT 0.5, landscape bench runs with async_shader_compilation off, so each build
+holds the frame): an unused 0x0 start-up guess (18 s), the standby variant (26 s), transient variants and 7 s relinks
+made ~130 s of a 234 s start. Added: without async compilation the start-up build is the recorded variant (with the
+predicted features kept in) instead of RT_FLAG_NONE, and no standby variant is built; the settle also needs 120 frames
+since the last arrival (seconds alone pass in a few blocking frames). Cloud, async off, second launch: one variant,
+ready 27.8 s against 137 s, image within noise.
+
+Pipeline cache (same run: "Pipeline cache (1024 MiB) exceeds max_size_mb; no longer saving it"): a VkPipelineCache
+has no eviction ([VK_KHR_pipeline_binary proposal](https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_pipeline_binary.html)
+lists bounded, app-managed caching as its motivation) and its header names only the driver, so our file, carried
+across engine builds, kept every build's pipelines until the cap and then saved nothing new. The file name now holds
+the engine build (12 hex of the commit) and other builds' files for the same method and device are deleted at start;
+library-only RT links (which compile nothing and whose key changes on every rebuild) no longer go through the cache.
+Later option: VK_KHR_pipeline_binary for a bounded LRU cache of our own.
