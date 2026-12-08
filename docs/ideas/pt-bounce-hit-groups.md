@@ -61,3 +61,21 @@ switch is the closest shipped equivalent, done at the material level.
 - GPU instance writers on other branches (cluster LOD, GPU plants, world partition) must write the slot times
   `RT_SBT_RAY_TYPES` into the instance record's SBT offset.
 - Traces on other branches (ReSTIR PT's replays) stay correct on record 0 until they pass `rt_sbt_ray_type()`.
+
+## Cloud results (8 Dec, afc714c8)
+
+Registers (RADV null device, RDNA3 navi31, tools/rt_shader_stats from the inline shadow branch with a specialization
+constant option; SPIR-V dumped from docs/bench/displaced_varyings on lavapipe, variant 0x2c03f900). Camera hit group
+vs bounce hit group, same module:
+
+| Closest hit | Code size (B) | Spilled VGPRs | Spilled SGPRs | Scratch (B) | Stack (B) |
+| --- | --- | --- | --- | --- | --- |
+| Base (StandardMaterial3D) | 382 152 -> 330 808 (-13%) | 3487 -> 1907 (-45%) | 301 -> 103 | 19 200 -> 11 776 | 864 -> 752 |
+| Custom, displaced vertex() | 248 568 -> 180 356 (-27%) | 3410 -> 1194 (-65%) | 371 -> 44 | 18 944 -> 10 752 | 864 -> 736 |
+
+These come from the core's first-hit work alone: neither shader branches on `RAY_IS_PRIMARY`. TerrainMaterial3D
+gains this and, once it moves its layer blend under `RAY_IS_PRIMARY` (terrain VT step 2), its own blend.
+
+Parity (lavapipe, displaced_varyings, 320 x 180, 16 spp): on vs off 78.3 dB, on vs on again 74.4 dB (the noise floor);
+means equal. Pipeline rebuild with 2 material hit groups: 8 to 17 s either way (lavapipe noise; the PC job measures
+the build cost). Trace time needs the 4090: pc-jobs/next-batch-bounce-hit-groups.md.
