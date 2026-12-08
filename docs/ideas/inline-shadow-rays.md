@@ -227,7 +227,26 @@ casts a plain shadow in the any-hit too. Bench `--scene=forest --albedo-opacity`
 inline 54.4 dB, equal means (noise 55-56 dB); a debug build forcing the threshold to 2 removed every leaf shadow, so
 the path is taken.
 
+## NEE out of the closest-hit: what the newest sources do (8 Dec)
+
+- NVIDIA RTXPT (NVIDIA-RTX/RTXPT main, 2026; the reference behind the June 2026 PT best-practices whitepaper): the
+  raygen traces the scatter ray (a ray query, then SER `HitObject` reorder and invoke), and the material's hit shader
+  runs `PathTracer::HandleHit` (PathTracerHandleHit.hlsli), which does next event estimation there
+  (PathTracerNEE.hlsli). Visibility is `Bridge::traceVisibilityRay`: an inline `RayQuery` with
+  `ACCEPT_FIRST_HIT_AND_END_SEARCH`, opacity micromaps allowed and no forced non-opaque flag, non-opaque candidates
+  alpha-tested in the loop, procedural primitives skipped. That is this branch's design: NEE stays in the hit shader
+  and no hit shader traces.
+- The whitepaper's "closest-hit returns a compact surface record, raygen integrates" is advice for material LOD and
+  specialization by ray class; RTXPT itself does not move NEE out of the hit shader.
+- What moving NEE out would still buy here: the hit shader never traces, so the pipeline could drop to recursion
+  depth 1 and a smaller stack. With inline shadows and callables, a hit shader only traces for procedural primitives
+  and swept spheres in custom hit groups; no newer source shows a measurable gain from depth 1 alone.
+
+Decision: not built. It would rewrite the integrator (material evaluation, ReSTIR, the radiance cache and the bounce
+material LOD all sit in the hit shading) for a gain the newest reference does not take. Revisit if the 4090 A/B shows
+the closest-hit occupancy-bound by the inline loop (Nsight: live registers around the query).
+
 ## Next steps (not built)
 
-1. Next event estimation moved out of the closest-hit into raygen, so no hit shader traces: recursion depth 1
-   (AMD) and no live state across a nested trace (NVIDIA).
+1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
+   recursion depth 1 and an explicit stack size where no procedural or swept-sphere caster is in the scene.
