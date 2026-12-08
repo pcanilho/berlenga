@@ -1243,6 +1243,10 @@ protected:
 		};
 		static_assert(sizeof(JobView) == 160);
 		LocalVector<JobView> job_views;
+		// Single-pass cascades (_render_shadow_append_views()): the multi-view job a surface's element draws in place of
+		// its own, and whether the element just culled drew one (its instance then reads its cascade per record).
+		HashMap<const GeometryInstanceSurfaceDataCache *, uint32_t> forced_job;
+		bool element_multi_view = false;
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;
 		uint32_t job_views_uploaded = 0;
@@ -1447,6 +1451,21 @@ protected:
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
+	// A shadow view's cull state (_mm_cull_set_view() and the receiver mask), kept for a multi-view job.
+	struct MultiMeshViewCull {
+		Plane planes[6];
+		uint32_t plane_count = 0;
+		Vector3 eye;
+		bool lod = false;
+		float lod_multiplier = 0.0f;
+		float lod_threshold = 0.0f;
+		float lod_floor = 0.0f;
+		bool camera_free = false;
+		uint32_t receiver_mask = 0xFFFFFFFF;
+	};
+	void _mm_cull_view_snapshot(MultiMeshViewCull &r_view) const;
+	// One job for a MultiMesh surface in the cascades of p_mask (at their p_lods), 0xFFFFFFFF when it can't be one.
+	uint32_t _mm_cull_multi_view_job(GeometryInstanceSurfaceDataCache *p_surface, const MultiMeshViewCull *p_views, const uint32_t *p_lods, uint32_t p_mask);
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
