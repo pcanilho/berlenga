@@ -8530,8 +8530,8 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
 	if (pipeline_stats_enabled) {
-		// Groups: hit groups first (in the order the hit group slots were added), then callables.
-		_pipeline_stats_dump(vk_pipeline, vformat("rt_library hit_groups=%d callables=%d", p_hit_groups.size(), p_callable_shader_indices.size()), shader_groups, group_count);
+		// Groups: general (raygen, miss) first, then hit groups (in the order the hit group slots were added), then callables.
+		_pipeline_stats_dump(vk_pipeline, vformat("rt_library general=%d hit_groups=%d callables=%d", p_general_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size()), shader_groups, group_count);
 	}
 
 	return RaytracingPipelineID(vk_pipeline);
