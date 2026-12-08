@@ -1344,6 +1344,14 @@ protected:
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
+	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): a raster frame whose ambient light comes from a
+	// ray-traced diffuse gather, written into the GI buffers SDFGI and VoxelGI write (RB_TEX_AMBIENT). The base
+	// renderer has no ray tracing; the path tracing renderer answers both.
+	virtual bool _rt_gi_wanted(const RenderDataRD *p_render_data) { return false; }
+	// After the depth + normal-roughness prepass and before the opaque pass. False when the gather could not run this
+	// frame (its pipeline still building): the GI buffers then hold alpha 0 and the raster ambient stays.
+	virtual bool _render_rt_gi(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, const Color &p_default_bg_color) { return false; }
+
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.
 	enum Scale3DMode {
 		SCALE_3D_NONE,
