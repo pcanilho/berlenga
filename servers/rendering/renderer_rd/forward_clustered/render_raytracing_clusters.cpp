@@ -21,6 +21,7 @@
 #include "core/config/project_settings.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "core/string/print_string.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -956,6 +957,8 @@ Error RTClusters::_layout(uint64_t p_frame) {
 	LocalVector<Chunk> layout;
 	uint64_t total_clusters = 0;
 	uint32_t lod_clusters = 0;
+	uint64_t lod_triangles = 0;
+	uint64_t lod_full_triangles = 0;
 	blas_max_clusters = 0;
 	const auto chunk_size = [&](const Chunk &p_chunk) {
 		RD::ClusterOperationLimits limits;
@@ -982,6 +985,8 @@ Error RTClusters::_layout(uint64_t p_frame) {
 			add.total_triangles = instance->selection_triangles;
 			add.total_vertices = instance->selection_vertices;
 			lod_clusters += add.record_count;
+			lod_triangles += instance->selection_triangles;
+			lod_full_triangles += t->dag_full_triangles;
 		} else {
 			add.record_count = t->partition.clusters.size() * instance->replicas;
 			add.max_cluster_triangles = t->partition.max_triangles;
@@ -1013,6 +1018,11 @@ Error RTClusters::_layout(uint64_t p_frame) {
 	ERR_FAIL_COND_V(total_clusters > UINT32_MAX / 8, ERR_OUT_OF_MEMORY);
 	built_clusters = uint32_t(total_clusters);
 	stats.lod_clusters = lod_clusters;
+	// BERLENGA_CLUSTER_LOD_STATS=1: what the cuts trace against full detail, once a second at 60 fps.
+	static const bool print_lod_stats = OS::get_singleton()->has_environment("BERLENGA_CLUSTER_LOD_STATS");
+	if (print_lod_stats && lod_full_triangles > 0 && RSG::rasterizer->get_frame_number() % 60 == 0) {
+		print_line(vformat("CLUSTER_LOD cluster_copies=%d clusters=%d triangles=%d full_triangles=%d (%.1f%%)", int(used.size()), lod_clusters, int64_t(lod_triangles), int64_t(lod_full_triangles), 100.0 * double(lod_triangles) / double(lod_full_triangles)));
+	}
 	stats.clas_needed = 0;
 	for (const Chunk &chunk : layout) {
 		stats.clas_needed += chunk_size(chunk);
