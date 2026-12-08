@@ -189,6 +189,13 @@ const vec3 UP = vec3(0.0, 1.0, 0.0);
 const float rayleigh_zenith_size = 8.4e3;
 const float mie_zenith_size = 1.25e3;
 const float PLANET_RADIUS = 6371000.0;
+// The clouds' sky visibility baked round the camera (WeatherMap3D.cloud_sky_vis, weather_cloud_sky_vis.cpp): the sky light
+// probes' optical depths per 64 m voxel. box: corner x, z in the drift frame of the bake, texel (m), on; y: the levels'
+// bottom, spacing (m), drift at the bake (x, z). cloud_sky_vis_grid 0 computes the probes per sample (an A/B switch).
+uniform sampler2D cloud_sky_vis : filter_linear, repeat_disable;
+uniform vec4 cloud_sky_vis_box = vec4(0.0);
+uniform vec4 cloud_sky_vis_y = vec4(0.0, 1.0, 0.0, 0.0);
+uniform float cloud_sky_vis_grid = 1.0;
 uniform float cloud_light_grid_read : hint_range(32, 2048) = 512.0; // m along the sun path to the light grid's read (GRID_READ)
 
 float henyey_greenstein(float cos_theta, float g) {
@@ -374,6 +381,46 @@ float light_march_to_top(vec3 p, vec3 sun_dir, float d, float p_step) {
 // at that scale is a few texels across, whose trilinear blend thresholded is a box (flat faces,
 // square corners). Along the ray the jitter (and the reprojection) average the steps instead.
 // r_depth: the distance to the clouds seen, weighted by how much each step hides (for the air in front).
+// The baked sky visibility at p (WeatherMap3D.cloud_sky_vis): the probes' optical depths (up, azimuths 0, 120 and 240
+// degrees) and the 100 m read up, the levels blended; false outside the grid or before its first bake. r_edge: 1 over
+// the grid's outer tenth, where the march blends to the computed probes so no line rings the camera.
+bool sky_vis_read(vec3 p, out vec4 r_probes, out float r_up, out float r_edge) {
+	r_probes = vec4(0.0);
+	r_up = 0.0;
+	r_edge = 1.0;
+	if (cloud_sky_vis_grid < 0.5 || cloud_sky_vis_box.w < 0.5) {
+		return false;
+	}
+	float n = float(textureSize(cloud_sky_vis, 0).y) / 8.0;
+	vec2 g = (p.xz - (cloud_drift - cloud_sky_vis_y.zw) - cloud_sky_vis_box.xy) / cloud_sky_vis_box.z - 0.5;
+	float l = (p.y - cloud_sky_vis_y.x) / cloud_sky_vis_y.y - 0.5;
+	if (any(lessThan(g, vec2(0.0))) || any(greaterThan(g, vec2(n - 1.0))) || l < -0.5 || l > 31.5) {
+		return false;
+	}
+	l = clamp(l, 0.0, 31.0);
+	vec2 e = abs((g + 0.5) / n * 2.0 - 1.0);
+	r_edge = smoothstep(0.8, 1.0, max(e.x, e.y));
+	float l0 = floor(l);
+	float l1 = min(l0 + 1.0, 31.0);
+	vec2 size = vec2(8.0 * n);
+	vec2 uv = g + 0.5;
+	vec2 t0 = vec2(mod(l0, 4.0) * 2.0 * n, floor(l0 / 4.0) * n);
+	vec2 t1 = vec2(mod(l1, 4.0) * 2.0 * n, floor(l1 / 4.0) * n);
+	float w = l - l0;
+	r_probes = mix(textureLod(cloud_sky_vis, (t0 + uv) / size, 0.0), textureLod(cloud_sky_vis, (t1 + uv) / size, 0.0), w);
+	r_up = mix(textureLod(cloud_sky_vis, (t0 + vec2(n, 0.0) + uv) / size, 0.0).r, textureLod(cloud_sky_vis, (t1 + vec2(n, 0.0) + uv) / size, 0.0).r, w);
+	return true;
+}
+
+// The baked probes' optical depth toward azimuth a (radians from +x toward +z), 35 degrees up: the first order Fourier
+// series through the three baked azimuths (0, 120, 240 degrees), exact at them and smooth between.
+float sky_vis_azimuth(vec4 p_probes, float a) {
+	float c0 = (p_probes.y + p_probes.z + p_probes.w) / 3.0;
+	float c1 = (2.0 / 3.0) * (p_probes.y - 0.5 * (p_probes.z + p_probes.w));
+	float s1 = (p_probes.z - p_probes.w) / sqrt(3.0);
+	return max(c0 + c1 * cos(a) + s1 * sin(a), 0.0);
+}
+
 // p_seg of p_segs: the stretch of the ray this invocation marches (the sky's segmented march, REPROJECTION_SEGMENT; one
 // segment marches it all).
 vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, out float r_depth) {
@@ -663,8 +710,15 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// Sky light from above is cut by the cloud over the point (Nubis Cubed scales its ambient by the summed
 		// density toward the sky; SunshineClouds2 reads the density one step up): one coarse read 100 m above,
 		// so undersides and the lee of towers darken while the tops stay open to the sky.
-		float up_tau = vis > 0.15 ? wc_extinction(p + vec3(0.0, 100.0, 0.0), ct, false, 100.0) * 100.0 : 2.0 * (1.0 - hf);
-		dbg_eval += vis > 0.15 ? 1 : 0;
+		vec4 sv_probes;
+		float sv_up;
+		float sv_edge;
+		bool sv_on = vis > 0.15 && sky_vis_read(p, sv_probes, sv_up, sv_edge);
+		float up_tau = vis > 0.15 ? (sv_on && sv_edge <= 0.0 ? sv_up : wc_extinction(p + vec3(0.0, 100.0, 0.0), ct, false, 100.0) * 100.0) : 2.0 * (1.0 - hf);
+		if (sv_on && sv_edge > 0.0) {
+			up_tau = mix(sv_up, up_tau, sv_edge);
+		}
+		dbg_eval += vis > 0.15 && !(sv_on && sv_edge <= 0.0) ? 1 : 0;
 		float sky_vis = mix(0.5, 1.0, exp(-up_tau));
 		// Sky visibility over a turret's reach (cloud_sky_occlusion_reach, 250 m): the transmittance toward four points
 		// of the upper hemisphere (up, and 35 degrees up toward the camera and either side), as ambient occlusion is
@@ -675,6 +729,30 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (vis > 0.5 ? 0.25 : 0.5) : -1.0;
 		if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15 && abs(t - occ_t) < occ_keep) {
 			sky_vis = occ_v;
+		} else if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15 && sv_on) {
+			// From the baked field: up, and toward the camera and either side through its azimuth series.
+			float a = atan(-rd.z, -rd.x);
+			float v = 0.4 * exp(-sv_probes.x);
+			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a));
+			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a + 0.5 * PI));
+			v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a - 0.5 * PI));
+			if (sv_edge > 0.0) {
+				// The grid's outer tenth: toward the probes computed, as past the grid.
+				float L = cloud_sky_occlusion_reach;
+				vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
+				vec3 sv = vec3(-hv.z, 0.0, hv.x);
+				vec3 d1 = normalize(hv + vec3(0.0, 0.7, 0.0));
+				vec3 d2 = normalize(sv + vec3(0.0, 0.7, 0.0));
+				vec3 d3 = normalize(-sv + vec3(0.0, 0.7, 0.0));
+				float vc = 0.4 * exp(-wc_extinction(p + vec3(0.0, L, 0.0), ct, false, L) * L);
+				vc += 0.2 * exp(-wc_extinction(p + d1 * L, wc_cover_type((p + d1 * L).xz), false, L) * L);
+				vc += 0.2 * exp(-wc_extinction(p + d2 * L, wc_cover_type((p + d2 * L).xz), false, L) * L);
+				vc += 0.2 * exp(-wc_extinction(p + d3 * L, wc_cover_type((p + d3 * L).xz), false, L) * L);
+				v = mix(v, vc, sv_edge);
+			}
+			sky_vis = mix(0.15, 1.0, v);
+			occ_t = t;
+			occ_v = sky_vis;
 		} else if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15) {
 			float L = cloud_sky_occlusion_reach;
 			vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));

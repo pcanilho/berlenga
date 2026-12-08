@@ -35,9 +35,10 @@ PROFILE_LINE = re.compile(r"^\s*-(.+?):\s*([0-9.]+)ms")
 LOG_TAG = re.compile(r"^\[[a-z0-9_]+\] ")
 KV = re.compile(r"(\w+)=([0-9.]+)")
 TIMING_PREFIXES = ("REALTIME ", "GRASS_REALTIME ", "RESULT ")
+BENCH_LINE = re.compile(r"^([A-Z][A-Z0-9_]*_BENCH) ")
 
 
-def parse(path):
+def parse(path, keep_last=0):
     """Per-pass medians over the settled profile blocks (see settled_blocks), the GPU total's median over the same
     blocks, the timing lines, and how many blocks were used."""
     blocks = []  # (total, {pass: ms}, index of the timing line seen before this block)
@@ -58,6 +59,12 @@ def parse(path):
                     current[m.group(1).strip()] = current.get(m.group(1).strip(), 0.0) + float(m.group(2))
                     continue
                 current = None
+            m = BENCH_LINE.match(line)
+            if m:
+                # Bench summary lines (OMM_BENCH, DICE_BENCH, CLUSTER_LOD_BENCH ...): means over the measured frames.
+                for k, v in KV.findall(line):
+                    if k.endswith("_ms"):
+                        timings[m.group(1) + "." + k] = float(v)
             for p in TIMING_PREFIXES:
                 if line.startswith(p):
                     kv = dict(KV.findall(line))
@@ -67,6 +74,8 @@ def parse(path):
                     if "frames" in kv and "mean_ms" in kv and rt_at is None:
                         rt_at = (len(blocks), float(kv["frames"]), float(kv["mean_ms"]))
     used = settled_blocks(blocks, rt_at)
+    if keep_last:
+        used = used[-keep_last:]
     passes = {}
     for _, cur in used:
         for k, v in cur.items():
@@ -96,7 +105,12 @@ def settled_blocks(blocks, rt_at):
     for j, (t, _) in enumerate(blocks[:-3]):
         if abs(t - tail) > 0.1 * tail:
             i = j + 1
-    return blocks[i:]
+    blocks = blocks[i:]
+    # Short runs (a still or a 100-frame bench prints 2-4 blocks): a warm-up block can sit inside the last three,
+    # where the 10% rule does not look. Drop leading blocks more than 50% off the last block.
+    while len(blocks) > 1 and abs(blocks[0][0] - blocks[-1][0]) > 0.5 * blocks[-1][0]:
+        blocks = blocks[1:]
+    return blocks
 
 
 def worse(before, after, tol_pct, tol_ms):
@@ -171,7 +185,16 @@ def main():
 
     tb, pb, rb, nb = parse(a.before)
     ta, pa, ra, na = parse(a.after)
+    if nb != na and min(nb, na) < 5:
+        # Short runs: compare the same number of settled blocks from the end of each, so one side's extra, less
+        # settled block does not move its median.
+        n = min(nb, na)
+        tb, pb, rb, nb = parse(a.before, n)
+        ta, pa, ra, na = parse(a.after, n)
     failed = []
+    # Under 3 settled one-second profile blocks a side, the blocks are too few to judge; a bench summary line (its mean
+    # over every measured frame) is the measurement then, and the profile rows are printed for information.
+    profile_info = min(nb, na) < 3 and any(k.endswith("_BENCH.gpu_ms") or k.startswith("RESULT.") for k in set(rb) & set(ra))
     print("profile blocks: before %d, after %d" % (nb, na))
     rows = []
     if tb is not None and ta is not None:
@@ -187,8 +210,11 @@ def main():
         pct = (af - b) / b * 100.0 if b > 0.0 else 0.0
         flag = ""
         if worse(b, af, a.tol_pct, a.tol_ms) and "p95" not in name:
-            flag = "  SLOWER"
-            failed.append(name)
+            if profile_info and "_BENCH." not in name and not name.startswith(("RESULT.", "REALTIME.", "GRASS_REALTIME.")):
+                flag = "  slower (info: under 3 profile blocks, the bench line decides)"
+            else:
+                flag = "  SLOWER"
+                failed.append(name)
         print("%-*s %10.3f %10.3f %+8.1f%%%s" % (w, name, b, af, pct, flag))
 
     if a.png and a.ref:
