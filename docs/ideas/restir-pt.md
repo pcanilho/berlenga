@@ -642,6 +642,17 @@ instead of up to eight. Lavapipe, 480x270, 1 spp, 16 frames, Enhanced:
 Panning, the cap now beats no cap (25.24 dB): it does the job the paper meant. Metal room 64 spp mean 11.00 (10.99
 before), night mean 82.20 (82.28 before); reuse off byte-identical.
 
+## Spatial radius at a third of the resolution (8 Dec)
+
+The light-cache tie-in that Cyberpunk and the RTX path tracers use (SHaRC: end paths in a hash radiance cache) is
+already here: paths end in the radiance cache at every bounce (PR 440, 449), and the reuse's x2 light is what the
+cache returned. At RR 0.333's internal size the question left was the spatial radius, which is in internal pixels (16
+px; Enhanced uses 30 px at 1080p and warns that a small radius raises correlation). Lavapipe, 960x540 output at scale
+0.333, 1 spp, 16 frames, against 256 spp at the same scale: night street off 22.03 dB, reuse at 8 / 16 / 24 px 31.25
+/ 30.28 / 29.29; canopy 26.31 / 26.96 / 26.85. Neither direction wins both, and raw PSNR cannot see the correlation a
+small radius brings under Ray Reconstruction, so the radius stays 16 px. Reuse at a third of the resolution is worth
++8 dB on the night street.
+
 ## Hybrid shift and the every-bounce radiance cache
 
 With the radiance cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce, on by default on main) the
