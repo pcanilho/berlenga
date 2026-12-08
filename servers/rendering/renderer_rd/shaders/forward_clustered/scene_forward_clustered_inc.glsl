@@ -180,6 +180,12 @@ bool sc_visibility_ids() {
 	return ((sc_packed_1() >> 15) & 1U) != 0;
 }
 
+// A directional light's cascades drawn in one pass over the atlas (docs/ideas/shadow-caching.md, single-pass
+// cascades): each instance takes its cascade's scene data from ShadowViews and is placed in that cascade's rectangle.
+bool sc_shadow_views() {
+	return ((sc_packed_1() >> 16) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
@@ -218,6 +224,11 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_USE_SH_LIGHTMAP (1 << 9)
 #define INSTANCE_FLAGS_USE_VOXEL_GI (1 << 10)
 #define INSTANCE_FLAGS_PARTICLES (1 << 11)
+// Single-pass cascades: the cascade of a CPU-listed instance (bits 12-13), or (bit 14) a GPU-culled MultiMesh draw whose
+// records carry their cascade in CullListViews.
+#define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 12
+#define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
+#define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 14)
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
 #define INSTANCE_FLAGS_FADE_SHIFT 24
 //3 bits of stride
@@ -371,6 +382,14 @@ layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
 	SceneData prev_data;
 }
 scene_data_block;
+
+// Single-pass cascades (sc_shadow_views()): per cascade, its scene data and its rectangle of the atlas in clip space
+// (xy: scale, zw: offset). Bound to a one-element dummy otherwise.
+layout(set = 1, binding = 49, std140) restrict readonly buffer ShadowViews {
+	vec4 rect[4];
+	SceneData data[];
+}
+shadow_views;
 
 struct ImplementationData {
 	uint cluster_shift;
