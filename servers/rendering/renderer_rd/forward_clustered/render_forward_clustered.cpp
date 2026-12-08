@@ -108,7 +108,9 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_oit() {
 		// WBOIT targets are only used without MSAA (MSAA keeps the premul fallback).
 		const uint32_t usage = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_OIT_ACCUM, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage);
-		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_OIT_REVEAL, RD::DATA_FORMAT_R8_UNORM, usage);
+		// Revealage as a product of (1 - alpha) fits R8; as summed optical depth it needs a float.
+		const RD::DataFormat reveal_format = SceneShaderForwardClustered::oit_extinction_revealage() ? RD::DATA_FORMAT_R16_SFLOAT : RD::DATA_FORMAT_R8_UNORM;
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_OIT_REVEAL, reveal_format, usage);
 	}
 }
 
@@ -3051,7 +3053,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		// accum clears to 0, revealage to 1.
 		Vector<Color> oit_clear;
 		oit_clear.push_back(Color(0, 0, 0, 0));
-		oit_clear.push_back(Color(1, 1, 1, 1));
+		// Nothing in front yet: revealage 1, or optical depth 0.
+		oit_clear.push_back(SceneShaderForwardClustered::oit_extinction_revealage() ? Color(0, 0, 0, 0) : Color(1, 1, 1, 1));
 		_render_list_with_draw_list(&oit_list_params, oit_framebuffer, RD::DrawFlags(RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_CLEAR_COLOR_1), oit_clear, 0.0f, 0u, p_render_data->render_region);
 
 		_composite_oit(rb_data);
@@ -6053,7 +6056,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	/* OIT resolve */
 	{
 		Vector<String> modes;
-		modes.push_back("\n");
+		modes.push_back(SceneShaderForwardClustered::oit_extinction_revealage() ? "\n#define OIT_EXTINCTION\n" : "\n");
 		oit_resolve.shader.initialize(modes);
 		oit_resolve.shader_version = oit_resolve.shader.version_create();
 

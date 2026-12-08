@@ -3323,6 +3323,9 @@
 			[b]Note:[/b] Enabling occlusion culling has a cost on the CPU. Only enable occlusion culling if you actually plan to use it. Large open scenes with few or no objects blocking the view will generally not benefit much from occlusion culling. Large open scenes generally benefit more from mesh LOD and visibility ranges ([member GeometryInstance3D.visibility_range_begin] and [member GeometryInstance3D.visibility_range_end]) compared to occlusion culling.
 			[b]Note:[/b] Due to memory constraints, occlusion culling is not supported by default in Web export templates. It can be enabled by compiling custom Web export templates with [code]module_raycast_enabled=yes[/code].
 		</member>
+		<member name="rendering/oit/extinction_revealage" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [code]render_mode blend_oit[/code] surfaces (weighted blended order-independent transparency, Forward+ without MSAA) sum their optical depth [code]-ln(1 - ALPHA)[/code] into a 16-bit float target with additive blending, and the resolve takes [code]exp(-sum)[/code] as the share of the background still seen. If [code]false[/code], they multiply [code]1 - ALPHA[/code] into an 8-bit target instead. Both give the same coverage; the sum keeps more precision under many layers, and both targets then use the same blend. Takes effect after a restart.
+		</member>
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>

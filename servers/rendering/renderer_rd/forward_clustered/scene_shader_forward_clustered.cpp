@@ -699,7 +699,8 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 			}
 
 			if (p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_OIT) {
-				// WBOIT MRT: accum (ONE/ONE) + revealage (ZERO/ONE_MINUS_SRC_COLOR).
+				// WBOIT MRT: accum (ONE/ONE) + revealage (ZERO/ONE_MINUS_SRC_COLOR), or with
+				// oit_extinction_revealage() optical depth summed (ONE/ONE), as the accumulation is.
 				RD::PipelineColorBlendState::Attachment accum_attachment;
 				accum_attachment.enable_blend = true;
 				accum_attachment.color_blend_op = RD::BLEND_OP_ADD;
@@ -717,6 +718,9 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 				reveal_attachment.dst_color_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
 				reveal_attachment.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
 				reveal_attachment.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+				if (oit_extinction_revealage()) {
+					reveal_attachment = accum_attachment;
+				}
 
 				blend_state.attachments = { accum_attachment, reveal_attachment };
 				depth_stencil_state.enable_depth_write = false; // OIT never writes depth.
@@ -975,7 +979,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			"\n#define USE_LIGHTMAP\n", // SHADER_COLOR_PASS_FLAG_LIGHTMAP
 			"\n#define USE_MULTIVIEW\n", // SHADER_COLOR_PASS_FLAG_MULTIVIEW
 			"\n#define MOTION_VECTORS\n", // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
-			"\n#define MODE_OIT\n", // SHADER_COLOR_PASS_FLAG_OIT
+			oit_extinction_revealage() ? "\n#define MODE_OIT\n#define OIT_EXTINCTION\n" : "\n#define MODE_OIT\n", // SHADER_COLOR_PASS_FLAG_OIT
 		};
 
 		for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
@@ -1408,6 +1412,15 @@ void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecial
 
 void SceneShaderForwardClustered::enable_multiview_shader_group() {
 	shader.enable_group(SHADER_GROUP_MULTIVIEW);
+}
+
+// Weighted blended OIT's revealage as summed optical depth (extinction): Activision, "Adaptive Voxel-Based
+// Order-Independent Transparency" (SIGGRAPH 2025 Advances) keeps -log(1 - alpha) in an additive target and resolves
+// exp(-sum), as moment-based OIT's zeroth moment does (Muenstermann et al., I3D 2018). The product of (1 - alpha) is
+// the same number; both targets then blend alike (ONE/ONE), and the sum needs no multiply blend.
+bool SceneShaderForwardClustered::oit_extinction_revealage() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/oit/extinction_revealage"));
+	return enabled;
 }
 
 void SceneShaderForwardClustered::enable_oit_shader_group(bool p_needs_multiview) {
