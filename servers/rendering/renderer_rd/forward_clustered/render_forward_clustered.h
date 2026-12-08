@@ -44,7 +44,11 @@
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 
 #ifdef METAL_ENABLED
@@ -67,6 +71,7 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
 	friend SceneShaderRaytracing;
 	friend class RenderRaytracing;
+	friend class RTDisplacementDicer;
 	friend class RTTlasBuilder;
 
 protected:
@@ -133,7 +138,8 @@ public:
 		enum DepthFrameBufferType {
 			DEPTH_FB,
 			DEPTH_FB_ROUGHNESS,
-			DEPTH_FB_ROUGHNESS_VOXELGI
+			DEPTH_FB_ROUGHNESS_VOXELGI,
+			DEPTH_FB_ROUGHNESS_VISIBILITY, // + triangle IDs (docs/ideas/visibility-buffer.md)
 		};
 
 		RID render_sdfgi_uniform_set;
@@ -241,6 +247,32 @@ protected:
 	} oit_resolve;
 
 	void _composite_oit(Ref<RenderBufferDataForwardClustered> p_rb_data);
+
+	// Mesh shading occlusion (docs/ideas/raster-mesh-shader-clusters.md, step 5) against the camera's depth pyramid
+	// (DepthPyramid, built by _depth_pyramid_update() and shared with the GPU-driven culling): the colour pass's task
+	// stage skips meshlets behind it.
+	struct MeshHiZ {
+		RID texture; // The pyramid of this frame's prepass, set for the opaque colour and motion passes, else null.
+		bool want_pyramid = false; // This frame's prepass needs the pyramid even with GPU-driven occlusion off.
+
+		// Two-phase occlusion of the camera's depth prepass (Nanite, Granite): phase 1 tests meshlets against last
+		// frame's pyramid and lists those it skips; the pyramid is rebuilt from that depth, and phase 2 re-tests the
+		// listed meshlets against it and draws the ones in view (indirect, one record per draw).
+		int phase = 0; // 1 or 2 while the camera's prepass records, else 0.
+		RID prev_texture; // Last frame's pyramid, bound for phase 1 (the same texture, rebuilt for phase 2).
+		RID recheck_list; // uvec2 (instance offset, meshlet) per skipped meshlet.
+		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count.
+		uint32_t list_capacity = 0;
+		uint32_t slot_capacity = 0;
+		uint32_t list_used = 0;
+		uint32_t slots_used = 0;
+		uint32_t list_wanted = 0; // Grown into at the next prepass when a frame ran out.
+		uint32_t slots_wanted = 0;
+		LocalVector<uint32_t> element_slot; // Per render list element: its draw's record, or UINT32_MAX.
+		LocalVector<uint32_t> element_offset; // Its first list entry.
+	} mesh_hiz;
+
+	void _mesh_hiz_reserve(uint32_t p_entries, uint32_t p_draws);
 
 	enum PassMode {
 		PASS_MODE_COLOR,
@@ -379,6 +411,20 @@ protected:
 			float pt_light_cache_near;
 			float pt_light_cache_inv_log;
 			float pt_particle_anisotropy;
+		};
+
+		// Push constant of the mesh shading variant (scene_forward_clustered_inc.glsl, USE_MESH_SHADING).
+		struct MeshPushConstant {
+			uint32_t base_index;
+			uint32_t uv_offset;
+			uint32_t multimesh_motion_vectors_current_offset;
+			uint32_t multimesh_motion_vectors_previous_offset;
+			uint32_t meshlet_address[2];
+			uint32_t meshlet_first;
+			uint32_t meshlet_count;
+			uint32_t mesh_flags;
+			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
+			uint32_t mesh_recheck_slot;
 		};
 
 		struct PushConstantUbershader {
@@ -558,10 +604,14 @@ protected:
 				uint32_t uses_projector : 1;
 				uint32_t uses_forward_gi : 1;
 				uint32_t uses_lightmap : 1;
+				uint32_t cull_bands : 4; // LOD bands of a culled MultiMesh draw: one indirect draw per LOD from lod_index
+				uint32_t cluster_bands : 4; // of those (or of a lone mesh's 1), how many from the first draw by clusters
 			};
 			uint32_t value;
 		};
 		uint32_t repeat;
+		uint32_t cull_command; // 1 + the culled indirect draw command (MultiMeshCull), 0: drawn directly.
+		uint32_t cluster_job; // 1 + the first cluster job (one per band in cluster_bands, in order), 0: none.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -585,6 +635,23 @@ protected:
 	};
 
 	// Cached data for drawing surfaces
+	// The diced copies of a MultiMesh surface in raster: indexed indirect draws of the undiced ranges of copies (per
+	// mesh surface drawn, the surface then its shadow surface, per LOD level), then each diced copy's dice mesh.
+	struct RasterDiceCopies {
+		uint64_t frame = UINT64_MAX;
+		RID range_args;
+		uint32_t range_args_bytes = 0;
+		uint32_t range_count = 0;
+		uint32_t lod_levels = 0; // LOD levels of the surface (its own level 0 included).
+		uint32_t shadow_levels = 0; // LOD levels of the shadow surface, when it is another surface; else 0.
+		struct Copy {
+			void *dice_surface = nullptr;
+			RID args;
+			uint32_t args_offset = 0;
+		};
+		LocalVector<Copy> copies;
+	};
+
 	struct GeometryInstanceSurfaceDataCache {
 		enum {
 			FLAG_PASS_DEPTH = 1,
@@ -650,11 +717,26 @@ protected:
 		bool rt_base_pass = false;
 		// Material the surface was added with (override, surface or mesh material, or the default).
 		RID rt_material;
+		// A surface of the base mesh's ray proxy (RenderingServer.mesh_set_ray_proxy_mesh): the path tracer traces it
+		// for diffuse bounce rays only, raster never draws it. rt_mesh is the proxy mesh owning `surface`.
+		bool rt_ray_proxy = false;
+		RID rt_mesh;
 
 		mutable RID rt_deformed_handle;
 		// Index into RenderRaytracing::capture_bindings, valid while rt_capture_view is that view's number.
 		mutable uint32_t rt_capture_binding = 0;
 		mutable uint64_t rt_capture_view = 0;
+		// Tessellated displacement in raster: the dice mesh drawn in place of the surface (indexed indirect draw from
+		// raster_dice_args), valid while raster_dice_frame is the frame number. Set by RenderForwardClusteredPT.
+		void *raster_dice_surface = nullptr;
+		RID raster_dice_args;
+		uint32_t raster_dice_args_offset = 0;
+		uint64_t raster_dice_frame = UINT64_MAX;
+		bool is_raster_diced() const;
+		// A MultiMesh surface whose nearest copies are diced (RenderForwardClusteredPT::_prepare_raster_dicing): the
+		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
+		RasterDiceCopies *raster_dice_copies = nullptr;
+		uint64_t raster_dice_copies_frame = UINT64_MAX; // raster_dice_copies is only read while this is the frame.
 
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardClustered *owner = nullptr;
@@ -680,6 +762,8 @@ protected:
 		uint32_t rt_index = UINT32_MAX;
 		// Number of nodes in surface_caches.
 		uint32_t rt_surface_count = 0;
+		bool rt_has_ray_proxy = false; // Some surface_caches are ray proxy surfaces (rt_ray_proxy).
+		float rt_ray_proxy_size = 0.0f; // The proxy's largest element (m), RenderingServer.mesh_set_ray_proxy_size.
 		// Renewed whenever surface_caches or the procedural state change; never repeats across instances or over time.
 		uint64_t rt_surfaces_version = 0;
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
@@ -688,6 +772,8 @@ protected:
 		// Whether the camera cut-out can reach this instance this frame (its bounds meet the cut): only then does the
 		// camera's depth prepass draw a cut-out material with its own shader (_fill_render_list).
 		bool in_camera_cutout = true;
+		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
+		RID instance_state_material;
 
 		// lightmap
 		RID lightmap_instance;
@@ -816,6 +902,7 @@ protected:
 	void _update_global_pipeline_data_requirements_from_project();
 	void _update_global_pipeline_data_requirements_from_light_storage();
 	void _geometry_instance_add_surface_with_material(GeometryInstanceForwardClustered *ginstance, uint32_t p_surface, SceneShaderForwardClustered::MaterialData *p_material, uint32_t p_material_id, uint32_t p_shader_id, RID p_mesh);
+	void _geometry_instance_add_ray_proxy(GeometryInstanceForwardClustered *ginstance, RID p_mesh);
 	void _geometry_instance_add_surface_with_material_chain(GeometryInstanceForwardClustered *ginstance, uint32_t p_surface, SceneShaderForwardClustered::MaterialData *p_material, RID p_mat_src, RID p_mesh, bool p_rt_base_pass);
 	void _geometry_instance_add_surface(GeometryInstanceForwardClustered *ginstance, uint32_t p_surface, RID p_material, RID p_mesh);
 	void _geometry_instance_update(RenderGeometryInstance *p_geometry_instance);
@@ -959,6 +1046,265 @@ protected:
 	/* Rendering */
 
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
+
+	// Instance state pass (docs/ideas/gpu-driven-plants.md): every MultiMesh this frame's passes draw whose material has
+	// an instance_state() gets it run once, before the first pass. Called at the top of each view's render.
+	struct InstanceStateDispatch {
+		RID multimesh;
+		RID material;
+		RID pipeline;
+		uint32_t count = 0;
+	};
+	LocalVector<InstanceStateDispatch> instance_state_dispatches;
+	LocalVector<uint8_t> instance_state_params;
+	RID instance_state_params_buffer;
+	uint32_t instance_state_params_capacity = 0;
+	RID instance_state_frame_buffer;
+	RID instance_state_frame_set;
+	void _gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame);
+	void _update_instance_states(RenderDataRD *p_render_data);
+
+	// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): while a camera or shadow pass's render list
+	// is filled, each large MultiMesh element gets a job (its records against that view's planes) and an indirect draw
+	// command; the jobs run in compute before the pass draws, and the vertex stage reads its record through the job's
+	// index list (set 1 binding 43). Raster passes only: the path tracer's lists never set a view.
+public:
+	// The camera's depth pyramid (docs/ideas/gpu-driven-plants.md, step 2b), shared with every raster occlusion test
+	// (MultiMesh/cluster culling, the mesh-shader path). Built after the full depth prepass, before the colour pass,
+	// from the prepass depth at internal resolution: R32F, each texel the farthest depth (reverse Z: the smallest
+	// value) under it. Level 0 is a power of two per axis, at least half the depth buffer, and every level halves the
+	// one below exactly: texel x of level k covers full-resolution pixels [x * 2^(k+1), (x + 1) * 2^(k+1)); texels
+	// wholly past the screen hold 0 (no occluder). It lives in the render buffers (RB_SCOPE_FORWARD_CLUSTERED,
+	// "mm_depth_pyramid") and keeps its content until the next build, so a pass before this frame's prepass reads
+	// last frame's pyramid with that frame's view_projection.
+	struct DepthPyramid {
+		RID texture; // all levels; slices via the render buffers
+		Size2i size; // level 0 (power of two per axis)
+		Vector2 screen_texels; // the depth buffer's size / 2: level-0 texels across the screen
+		uint32_t levels = 0;
+		Projection view_projection; // jittered, depth-corrected: clip z / w is the depth the prepass wrote
+		uint64_t frame = 0; // RSG::rasterizer->get_frame_number() of the build; 0: never built
+		RID uniform_buffer; // UBO (mat4 view_projection, vec2 screen_texels, float levels, float enabled) of the newest build of any viewport: valid for this one only between its build and the next viewport's
+	};
+
+protected:
+	struct MultiMeshCull {
+		MultimeshCullShaderRD shader;
+		RID shader_version;
+		RID pipeline_cull;
+		RID pipeline_fill;
+
+		struct Job {
+			float node[12];
+			float aabb_position[4];
+			float aabb_size[4];
+			float planes[6][4];
+			uint32_t count;
+			uint32_t stride;
+			uint32_t base;
+			uint32_t format_2d;
+			uint32_t plane_count;
+			uint32_t list_offset;
+			uint32_t counter;
+			uint32_t flags; // 1: also against the depth pyramid
+			uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
+			float state_time;
+			uint32_t lod_bands; // LOD levels the records are sorted into (step 3b), 1: all at the element's own
+			uint32_t lod_first; // the LOD of band 0 (stats only)
+			float lod_eye[4]; // xyz: the main camera (as the CPU's LOD test), w: the view's LOD distance multiplier
+			float lod_edge[8]; // 0-6: the effective distance where band 1 to 7 starts, 7: the shadow LOD floor
+			// Step 4: the instance's visibility range fade, per record (flags 2: fades in over near_begin to near_end,
+			// 4: fades out over far_begin to far_end), by the record's own distance from lod_eye.
+			float range[4]; // near_begin, near_end, far_begin, far_end
+			// Two-phase prepass occlusion (flag 8): the list of records phase 1 hid (a count, then the records).
+			uint32_t reject_offset;
+			uint32_t receiver_mask; // step 5f: the masked directional cascade it culls against, 0xFFFFFFFF: none
+			uint32_t pad_j[2];
+		};
+		static_assert(sizeof(Job) == 304);
+		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
+
+		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
+		DepthPyramidShaderRD pyramid_shader;
+		RID pyramid_shader_version;
+		RID pipeline_pyramid_from_depth;
+		RID pipeline_pyramid_from_level;
+		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, enabled
+		HashMap<ObjectID, DepthPyramid> depth_pyramids; // per render buffers, the last one built (kept across frames)
+		uint64_t depth_pyramid_requested = 0; // frame a caller asked for one even without occlusion jobs
+		bool view_occlusion = false; // the list being filled is drawn after the prepass (the motion list)
+		bool occlusion_pending = false; // occlusion jobs wait for the pyramid
+		// The camera's opaque list feeds the depth prepass and then the colour pass: its jobs (flag 8, cluster flag 4) run
+		// for the prepass with the frustum alone, then again against the prepass's pyramid before the colour pass.
+		bool view_recull = false;
+		// Two-phase occlusion of the camera's depth prepass (docs/ideas/gpu-driven-plants.md, step 5e; the scheme of
+		// the mesh-shader path, mesh_hiz.phase): the opaque list's jobs cull against last frame's pyramid first, phase
+		// 2 re-tests what they hid against the pyramid of phase 1's depth and draws what shows.
+		bool two_phase = false; // decided before the opaque list is filled
+		bool two_phase_ran = false; // phase 1 culled this frame: phase 2 must follow
+		int prepass_phase = 0; // 1 or 2 while the camera's prepass records (the render list skips in phase 2)
+		Size2i two_phase_size; // the render buffers' internal size the previous pyramid must match
+		RID prev_occlusion_buffer; // UBO as occlusion_buffer, for last frame's pyramid
+
+		// Step 5f: receiver masks of this frame's masked directional cascades (shadow_receiver_mask.glsl), which the
+		// shadow views' MultiMesh jobs cull their records against.
+		static constexpr uint32_t RECEIVER_MASK_MAX = 16;
+		static constexpr uint32_t RECEIVER_GRID = 128;
+		static constexpr uint32_t RECEIVER_BOX_MAX = 1024;
+		ShadowReceiverMaskShaderRD receiver_shader;
+		RID receiver_shader_version;
+		RID pipeline_receiver_depth;
+		RID pipeline_receiver_boxes;
+		RID receiver_mask_buffer; // RECEIVER_MASK_MAX x 80 bytes
+		RID receiver_grid_buffer; // RECEIVER_MASK_MAX x grid x grid uints
+		RID receiver_camera_buffer; // UBO
+		RID receiver_box_buffer; // RECEIVER_BOX_MAX x 2 vec4
+		LocalVector<const void *> receiver_mask_owner; // the RenderShadowData each mask was built for
+		uint32_t view_receiver_mask = 0xFFFFFFFF; // the mask the shadow list being filled culls against
+		RID prev_pyramid;
+		RID counter_snapshot_buffer; // the counters as phase 1 left them
+		LocalVector<uint32_t> reject_clears; // (offset, uints) list regions to zero before phase 1
+		uint32_t recull_job_begin = 0;
+		uint32_t recull_job_end = 0;
+		uint32_t recull_cluster_begin = 0;
+		uint32_t recull_cluster_end = 0;
+
+		// The view the render list being filled is drawn from; valid only while a camera or shadow list is filled.
+		bool view_valid = false;
+		uint32_t view_id = 0;
+		uint32_t view_plane_count = 0;
+		Plane view_planes[6];
+		// The view's LOD test (step 3b): records sorted per LOD by their own distance, as each were its own instance.
+		bool view_lod = false;
+		// This render's camera views pick each record's form (visibility range, fading itself) on the GPU, with a
+		// dither crossfade per record; RendererSceneCull widens those instances' range tests to match.
+		bool record_ranges = false;
+		Vector3 view_eye;
+		float view_lod_multiplier = 1.0;
+		float view_lod_threshold = 0.0;
+		float view_lod_floor = 0.0;
+		// Cluster LOD (step 5c): the same measure, on whatever the multimesh_lod setting says.
+		float view_dag_threshold = 0.0;
+		float view_dag_multiplier = 1.0;
+		float view_dag_floor = 0.0;
+
+		LocalVector<Job> jobs;
+		LocalVector<RID> job_multimesh;
+		HashMap<uint64_t, uint32_t> job_of; // (instance, view) -> job
+		LocalVector<uint32_t> commands; // 5 uints each
+		LocalVector<uint32_t> command_counters;
+		// BERLENGA_MM_CULL_STATS=1 per view: each command's view (index into stat_views x 2, + 1 for the motion list),
+		// triangles per instance, and 1 when its material discards (alpha scissor or discard).
+		LocalVector<uint32_t> stat_command_view;
+		LocalVector<uint32_t> stat_command_tris;
+		LocalVector<uint8_t> stat_command_alpha;
+		LocalVector<String> stat_views;
+		LocalVector<uint32_t> stat_cluster_view; // per cluster job, as stat_command_view
+		HashSet<uint32_t> stat_clustered_jobs; // instance jobs whose draws go through cluster jobs
+		uint32_t stat_shadow_views = 0;
+		uint32_t list_used = 0;
+		uint32_t jobs_dispatched = 0;
+		uint32_t commands_dispatched = 0;
+
+		// Capacities for this frame's buffers, grown at the next frame from what the last one needed.
+		uint32_t list_capacity = 0;
+		uint32_t job_capacity = 0;
+		uint32_t command_capacity = 0;
+		uint32_t list_needed = 0;
+		uint32_t job_needed = 0;
+		uint32_t command_needed = 0;
+
+		RID job_buffer;
+		RID list_buffer;
+		RID counter_buffer;
+		RID command_buffer;
+		RID command_counter_buffer;
+		RID frame_set;
+
+		// Step 5: cluster culling (multimesh_cull.glsl, MODE_CLUSTER).
+		struct ClusterJob {
+			float node[12];
+			float planes[6][4];
+			float eye[4]; // xyz: the view's position, w: margin on each cluster's radius
+			uint32_t plane_count;
+			uint32_t instance_job; // 0xFFFFFFFF: a lone mesh
+			uint32_t cluster_count;
+			uint32_t record_count;
+			uint32_t command_offset; // uints into cluster_command_buffer: a command per cluster (compacted)
+			uint32_t count_slot; // how many commands
+			uint32_t flags; // 1: backface cones, 2: against the depth pyramid
+			uint32_t band; // the instance job's LOD band it reads
+			uint32_t counters; // uints into cluster_command_buffer: per cluster, the records it survived in
+			uint32_t cluster_list; // into the list buffer: per cluster, record_count entries (MultiMesh only)
+			float lod_threshold; // cluster LOD (step 5c): 0 draws the original geometry only
+			float lod_floor;
+			float lod_eye[4]; // xyz: the main camera, w: the LOD distance multiplier
+			uint32_t drawn_bits; // two-phase prepass (flag 4): a bit per record slot x cluster phase 1 drew; 0xFFFFFFFF: none
+			uint32_t pad_c[3];
+		};
+		static_assert(sizeof(ClusterJob) == 240);
+		RID pipeline_cluster;
+		RID pipeline_cluster_fill;
+		LocalVector<ClusterJob> cluster_jobs;
+		LocalVector<RID> cluster_job_multimesh; // null for a lone mesh
+		LocalVector<RID> cluster_job_table;
+		LocalVector<RID> cluster_job_index_array;
+		uint32_t cluster_commands_used = 0; // uints after the count slots
+		uint32_t cluster_jobs_dispatched = 0;
+		uint32_t cluster_job_capacity = 0;
+		uint32_t cluster_command_capacity = 0; // uints
+		uint32_t cluster_job_needed = 0;
+		uint32_t cluster_command_needed = 0;
+		RID cluster_job_buffer;
+		RID cluster_command_buffer; // cluster_job_capacity count slots, then the commands
+		RID dummy_buffer; // set 1 for a lone mesh
+		RID dummy_set;
+		bool view_shadow = false;
+		// A shadow layer drawn for a cache (lod_distance_multiplier 0, PR 443's whole, rect and band layer draws): what
+		// it draws must not depend on the camera, or pages drawn at different times disagree and never update.
+		bool view_camera_free = false;
+		Vector3 view_origin; // the view's own position (the light's, in a shadow)
+		bool cluster_supported = false;
+	} mm_cull;
+
+	static bool _mm_cull_stats_enabled();
+	void _mm_cull_begin(const RenderDataRD *p_render_data);
+	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
+	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
+	// The element's job and command (or 0 for none), recorded as its list is filled.
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job);
+	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
+	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
+	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
+	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
+	void _mm_cull_dispatch();
+	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
+	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
+	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
+	// Builds the prepass's depth pyramid once per frame (when the occlusion_culling setting is on, a single view and
+	// a resolved prepass depth exist) and fills mm_cull.depth_pyramid and the occlusion UBO. Returns the pyramid, or
+	// an invalid RID (the UBO then says disabled).
+	RID _depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth, bool p_force = false);
+	// Step 5f: the receiver masks of this frame's masked directional cascades, from the camera's prepass depth.
+	void _mm_receiver_masks_build(const RenderDataRD *p_render_data);
+	// Two-phase prepass (step 5e): after phase 1's draws, the pyramid of its depth and phase 2's cull and commands.
+	void _mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers);
+
+	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
+	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
+	struct VisibilityStats {
+		VisibilityStatsShaderRD shader;
+		RID shader_version;
+		RID pipeline;
+		RID buffer; // 8 uints (visibility_stats.glsl)
+		bool pending = false;
+		Size2i size;
+	} visibility_stats;
+	static bool _visibility_stats_enabled();
+	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _visibility_stats_print();
+	RID _mm_cull_list_buffer() const;
+	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.
@@ -993,6 +1339,13 @@ protected:
 
 public:
 	static RenderForwardClustered *get_singleton() { return singleton; }
+
+	// Call before the depth prepass of a frame (e.g. while filling the render list) to have the pyramid built this
+	// frame even when no MultiMesh occlusion job asked for it.
+	void request_depth_pyramid();
+	// The last pyramid built for these render buffers (texture invalid if none); check frame against the current
+	// frame number to tell this frame's from last frame's.
+	DepthPyramid get_depth_pyramid(const Ref<RenderSceneBuffersRD> &p_render_buffers) const;
 
 	// True when FRONT_FACING follows the mesh winding on mirrored instances instead of the screen winding.
 	bool is_front_facing_preserved_when_mirrored() const { return preserve_front_facing_when_mirrored; }

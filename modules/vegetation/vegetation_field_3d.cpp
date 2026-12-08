@@ -24,6 +24,7 @@
 #include "plant_generator.h"
 #include "vegetation_detail.h"
 #include "vegetation_light.h"
+#include "vegetation_motion_bound.h"
 
 // Rigged trees (TreeWind3D, from the trees work) when that class is in the module.
 #include "tree_bark_detail.h"
@@ -9030,6 +9031,7 @@ void VegetationField3D::_notification(int p_what) {
 				break;
 			}
 			_contact_trample_step(get_process_delta_time());
+			_motion_bound_step(get_process_delta_time());
 			// A few times a second: has path tracing been switched on or off?
 			impostor_check -= get_process_delta_time();
 			if (impostor_check <= 0.0) {
@@ -9111,6 +9113,60 @@ VegetationField3D *VegetationField3D::contact_trample_owner = nullptr;
 
 // One VegetationField3D keeps the ground cover's trample field when no GrassField3D does (grass keeps its own, with
 // its wear and recovery tuned to the sward): bodies then lay herbs, ferns and heath down on bare ground too.
+// The plant cells' motion bounds (vegetation_motion_bound.h): the most the plant shader moves a vertex from rest
+// at the strongest wind the weather blows (WeatherMap3D.get_wind_speed_bound(), stepped up to a power of 1.1 so the
+// per-mesh bounds are reused), times the cell's largest record scale. Without a weather map or with a snowpack (it
+// presses the plants without saying where), the hard caps. Cells join the pressable group, so trample maps that
+// change under them redraw their shadows.
+void VegetationField3D::_motion_bound_step(double p_delta) {
+	motion_bound_clock -= p_delta;
+	if (motion_bound_clock > 0.0) {
+		return;
+	}
+	motion_bound_clock = 0.5;
+	float speed = 0.0f; // the hard caps
+	const WeatherMap3D *wm = WeatherMap3D::get_active();
+	const WorldSnow *snow = WorldContracts::snow();
+	if (wm && !(snow && snow->has_provider())) {
+		const float bound = MAX(wm->get_wind_speed_bound(), 0.01f);
+		speed = Math::pow(1.1f, Math::ceil(Math::log(bound) / Math::log(1.1f)));
+	}
+	if (speed != motion_bound_speed) {
+		motion_bound_speed = speed;
+		motion_offsets.clear();
+	}
+	for (int i = 0; i < get_child_count(true); i++) {
+		MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(get_child(i, true));
+		if (!mmi) {
+			continue;
+		}
+		const String name = mmi->get_name();
+		if (!name.begins_with("Plants") && !name.ends_with("_Near")) {
+			continue; // far volumes and impostors do not sway
+		}
+		const Ref<MultiMesh> mm = mmi->get_multimesh();
+		const Ref<Mesh> mesh = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
+		if (mesh.is_null()) {
+			continue;
+		}
+		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
+		if (!offset) {
+			offset = &motion_offsets.insert(mesh->get_instance_id(), float(PlantGenerator::get_bend_bounds(mesh, speed)["offset"]))->value;
+		}
+		// The cell's largest record scale: its LOD bias is set to it when the cell is made (_lod_scale()).
+		const float scale = mmi->get_lod_bias();
+		bool valid = false;
+		const float current = mmi->get(SNAME("vertex_motion_bound"), &valid);
+		if (!valid) {
+			return; // a build without the motion bound API
+		}
+		VegetationMotionBound::set_bound(mmi, VegetationMotionBound::settle(current, *offset * scale));
+		if (!mmi->is_in_group(VegetationMotionBound::pressable_group())) {
+			mmi->add_to_group(VegetationMotionBound::pressable_group());
+		}
+	}
+}
+
 void VegetationField3D::_contact_trample_step(double p_delta) {
 	bool grass = false;
 	for (Node *n : get_tree()->get_nodes_in_group(SNAME("grass_trample_field"))) {

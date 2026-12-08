@@ -308,6 +308,8 @@ class ArrayMesh : public Mesh {
 	Array _get_surfaces() const;
 	void _set_surfaces(const Array &p_data);
 	Ref<ArrayMesh> shadow_mesh;
+	Ref<ArrayMesh> ray_proxy_mesh;
+	float ray_proxy_size = 0.0f;
 
 private:
 	struct Surface {
@@ -399,6 +401,11 @@ public:
 
 	void set_shadow_mesh(const Ref<ArrayMesh> &p_mesh);
 	Ref<ArrayMesh> get_shadow_mesh() const;
+
+	void set_ray_proxy_mesh(const Ref<ArrayMesh> &p_mesh);
+	Ref<ArrayMesh> get_ray_proxy_mesh() const;
+	void set_ray_proxy_size(float p_size);
+	float get_ray_proxy_size() const;
 
 	ArrayMesh();
 
