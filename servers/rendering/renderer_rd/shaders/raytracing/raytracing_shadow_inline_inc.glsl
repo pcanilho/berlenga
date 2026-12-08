@@ -99,7 +99,9 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 #endif
 			// Its own any-hit code, through the callable record beside its hit record (the same index).
 			rt_shadow_call.object_to_world = rayQueryGetIntersectionObjectToWorldEXT(rq, false);
+#ifndef RT_SHADOW_CALL_COMPACT
 			rt_shadow_call.world_to_object = rayQueryGetIntersectionWorldToObjectEXT(rq, false);
+#endif
 			rt_shadow_call.ray_origin = p_origin;
 			rt_shadow_call.hit_t = rayQueryGetIntersectionTEXT(rq, false);
 			rt_shadow_call.ray_direction = p_direction;
@@ -109,10 +111,16 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			rt_shadow_call.bary = RT_RQ_BARYCENTRICS(rq, false);
 			rt_shadow_call.instance_id = rayQueryGetIntersectionInstanceIdEXT(rq, false);
 			rt_shadow_call.flags = rayQueryGetIntersectionFrontFaceEXT(rq, false) ? RT_SHADOW_CALL_FRONT_FACING : 0u;
+#ifdef RT_SHADOW_CALL_COMPACT
+			executeCallableEXT(sbt_record, 1);
+			transmittance = rt_shadow_call.throughput;
+			if (rt_shadow_call.flags == RT_SHADOW_CALL_ACCEPT) {
+#else
 			rt_shadow_call.result = RT_SHADOW_CALL_ACCEPT;
 			executeCallableEXT(sbt_record, 1);
 			transmittance = rt_shadow_call.throughput;
 			if (rt_shadow_call.result == RT_SHADOW_CALL_ACCEPT) {
+#endif
 				rayQueryConfirmIntersectionEXT(rq);
 			}
 			continue;

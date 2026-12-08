@@ -9,9 +9,15 @@
 // Per-geometry entry (geometries, materials, motion) of a hit. A TLAS instance's custom index is its
 // first entry; multi-geometry BLASes store one entry per geometry, in geometry order.
 // A shadow ray query candidate handed to its hit group's shadow callable (scene_raytracing_raygen.glsl #[callable]).
+// It is live across the call in the caller's stack, so it stays small (NVIDIA's path tracing best practices: small
+// payloads, little live state across calls). With RT_SHADOW_CALL_COMPACT (rendering/pathtracing/shadow_call_compact)
+// the callable inverts the instance transform itself instead of receiving it (48 B), and the flags word carries the
+// result back: 112 B instead of 164.
 struct RTShadowCallData {
 	mat4x3 object_to_world;
+#ifndef RT_SHADOW_CALL_COMPACT
 	mat4x3 world_to_object;
+#endif
 	vec3 ray_origin;
 	float hit_t;
 	vec3 ray_direction;
@@ -20,8 +26,10 @@ struct RTShadowCallData {
 	uint primitive;
 	vec2 bary;
 	int instance_id;
-	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING.
+	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING. Out, with RT_SHADOW_CALL_COMPACT: RT_SHADOW_CALL_*.
+#ifndef RT_SHADOW_CALL_COMPACT
 	uint result; // Out: RT_SHADOW_CALL_*.
+#endif
 };
 #define RT_SHADOW_CALL_FRONT_FACING 1u
 #define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).

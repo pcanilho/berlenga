@@ -3527,6 +3527,9 @@
 		<member name="rendering/pathtracing/shadow_single_site" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the closest hit shader queues the shadow rays of its light samples (directional, positional and emissive) and traces them from one place, instead of each sample carrying its own inlined copy of the shadow query. The rays and the image are the same; the shader is about half the size with fewer registers spilled. Changing this setting requires a restart.
 		</member>
+		<member name="rendering/pathtracing/shadow_call_compact" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the shader that runs a custom material's shadow test for an inline shadow ray (see [member rendering/pathtracing/inline_shadow_callables]) inverts the object's transform itself rather than being handed it, so less has to be kept across the call. The image is the same up to rounding. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/shadow_ray_skip_unlit" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces no shadow ray toward a light that would add nothing to the point even if nothing were in the way (a lamp behind the surface, outside the material's lobe). The image is the same. If [code]false[/code], every light sample traces its shadow ray first. Changing this setting requires a restart.
 		</member>

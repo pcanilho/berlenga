@@ -340,6 +340,14 @@ Scratch moves by under 1 KB. With the callable taken out of the hit the stack wo
 the inline loop's own state. Lavapipe: terrain (grass bench `--terrain-material`) 98.7 dB; casters `--custom` 58.0 dB
 (58.0 run to run); forest `--custom` 43.8-45.4 dB against 44.6 run to run, means equal.
 
+The 176 B between that and the 704 B the hit needs without the callable is the callable's own data (164 B, held in
+the caller's stack across the call), not the shadow queue or the loop: resolving one request instead of three
+changes nothing. `rendering/pathtracing/shadow_call_compact` (restart, on) leaves out the inverse transform (the
+callable inverts the instance's 3x4 transform itself, 48 more instructions where the shader reads it, none where it
+does not) and returns the result in the flags word: 112 B. RADV, forest `--custom`, switch off -> on: base closest hit
+stack 880 -> 816 B, custom leaf 880 -> 816 B, instructions and spills flat. Lavapipe, on vs off (on vs on again):
+casters `--custom` 55.2-57.3 dB (57.0), forest `--custom` 43.8 dB (44.6), means equal.
+
 ## Next steps (not built)
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
