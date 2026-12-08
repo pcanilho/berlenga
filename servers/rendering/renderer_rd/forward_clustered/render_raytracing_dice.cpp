@@ -182,6 +182,7 @@ void RTDisplacementDicer::_dice_initialize() {
 	// A check that runs on devices without clusters (BERLENGA_DICE_CLUSTER_CHECK=1): the dice passes write their cluster
 	// lists, read back and rebuilt from the templates' indices against the dice mesh (_dice_check_clusters()).
 	cluster_check = OS::get_singleton()->has_environment("BERLENGA_DICE_CLUSTER_CHECK");
+	output_hash = OS::get_singleton()->has_environment("BERLENGA_DICE_HASH");
 }
 
 void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
@@ -519,6 +520,14 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 	}
 	rd->compute_list_end();
 	RD::get_singleton()->draw_command_end_label();
+	if (output_hash) {
+		for (const RTCaptureRequest &request : p_requests) {
+			const DiceJob *job = request.dice_surface ? dice_jobs.getptr(DiceKey{ request.surf, request.dice_record }) : nullptr;
+			if (job && job->surface == request.dice_surface) {
+				_dice_print_hash(*job);
+			}
+		}
+	}
 	if (cluster_check) {
 		for (const RTCaptureRequest &request : p_requests) {
 			const DiceJob *job = request.dice_surface ? dice_jobs.getptr(DiceKey{ request.surf, request.dice_record }) : nullptr;
@@ -1000,6 +1009,66 @@ Error RTDisplacementDicer::flush_clusters() {
 	build.dst_addresses = blas_addresses;
 	build.scratch = cluster_scratch;
 	return rd->cluster_build(build);
+}
+
+// Reads back a job's dice mesh (a stall: parity checks only) and prints a hash of what it holds that does not depend on
+// where records landed (split records reserve their slots with atomics, so slots differ run to run): every written
+// triangle as its three points' bytes (position, normal and tangent, attributes), rotated to start at its smallest
+// point, the triangles sorted.
+void RTDisplacementDicer::_dice_print_hash(const DiceJob &p_job) {
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID attribute_buffer = mesh_storage->mesh_surface_get_attribute_buffer(p_job.surface);
+	const Vector<uint8_t> vertex_data = rd->buffer_get_data(mesh_storage->mesh_surface_get_vertex_buffer(p_job.surface));
+	const Vector<uint8_t> attribute_data = attribute_buffer.is_valid() ? rd->buffer_get_data(attribute_buffer) : Vector<uint8_t>();
+	const Vector<uint8_t> index_data = rd->buffer_get_data(mesh_storage->mesh_surface_get_index_buffer(p_job.surface, 0), 0, p_job.index_bytes);
+	const uint32_t vertices = p_job.vertex_capacity;
+	const uint32_t triangle_capacity = p_job.base_triangles + p_job.extra_triangles;
+	ERR_FAIL_COND(vertices == 0 || uint64_t(vertex_data.size()) < uint64_t(vertices) * 12);
+	const uint32_t normal_stride = uint32_t(vertex_data.size() / vertices) - 12;
+	const uint32_t attribute_stride = uint32_t(attribute_data.size() / vertices);
+	const bool wide = uint64_t(index_data.size()) >= uint64_t(triangle_capacity) * 12;
+	const auto index_at = [&](uint64_t p_slot) -> uint32_t {
+		return wide ? reinterpret_cast<const uint32_t *>(index_data.ptr())[p_slot] : uint32_t(reinterpret_cast<const uint16_t *>(index_data.ptr())[p_slot]);
+	};
+	const uint32_t point_bytes = 12 + normal_stride + attribute_stride;
+	const auto point_of = [&](uint32_t p_vertex, uint8_t *r_bytes) {
+		memcpy(r_bytes, vertex_data.ptr() + uint64_t(p_vertex) * 12, 12);
+		memcpy(r_bytes + 12, vertex_data.ptr() + uint64_t(vertices) * 12 + uint64_t(p_vertex) * normal_stride, normal_stride);
+		if (attribute_stride > 0) {
+			memcpy(r_bytes + 12 + normal_stride, attribute_data.ptr() + uint64_t(p_vertex) * attribute_stride, attribute_stride);
+		}
+	};
+	LocalVector<String> triangles;
+	LocalVector<uint8_t> tri;
+	tri.resize(point_bytes * 3);
+	LocalVector<uint8_t> rotated;
+	rotated.resize(point_bytes * 3);
+	for (uint32_t t = 0; t < triangle_capacity; t++) {
+		const uint32_t v[3] = { index_at(uint64_t(t) * 3), index_at(uint64_t(t) * 3 + 1), index_at(uint64_t(t) * 3 + 2) };
+		if ((v[0] == v[1] && v[1] == v[2]) || v[0] >= vertices || v[1] >= vertices || v[2] >= vertices) {
+			continue;
+		}
+		for (uint32_t k = 0; k < 3; k++) {
+			point_of(v[k], tri.ptr() + k * point_bytes);
+		}
+		uint32_t first = 0;
+		for (uint32_t k = 1; k < 3; k++) {
+			if (memcmp(tri.ptr() + k * point_bytes, tri.ptr() + first * point_bytes, point_bytes) < 0) {
+				first = k;
+			}
+		}
+		for (uint32_t k = 0; k < 3; k++) {
+			memcpy(rotated.ptr() + k * point_bytes, tri.ptr() + ((first + k) % 3) * point_bytes, point_bytes);
+		}
+		triangles.push_back(String::hex_encode_buffer(rotated.ptr(), rotated.size()));
+	}
+	triangles.sort();
+	uint32_t hash = HASH_MURMUR3_SEED;
+	for (const String &triangle : triangles) {
+		hash = hash_murmur3_one_32(triangle.hash(), hash);
+	}
+	print_line(vformat("DICE_HASH base_triangles=%d triangles=%d point_bytes=%d hash=%08x", p_job.base_triangles, triangles.size(), point_bytes, hash_fmix32(hash)));
 }
 
 // Reads back a job's dicing (a stall: checks only) and rebuilds every listed cluster's triangles from its template's
