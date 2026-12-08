@@ -677,6 +677,12 @@ overstates what Ray Reconstruction shows; the 4090 lines under RR decide. Means 
 tonemap (reuse off 80.0, on 82.4, reference 83.2; at 64 spp off and on both 83.17), so a lower mean with fewer
 partners is noise, not bias.
 
+Where the spatial pass's time goes (lavapipe, night, an experiment build, not kept): with no rays of its own it still
+costs about as much as the pair pass. Skipping its two target evaluations a partner (the canonical sample at the
+partner, the partner's sample here; the pair pass evaluates both already, inside rt_ir_shift_vis(), and keeps only
+the transmittance) saved about 10 of 55-60 ms. Keeping those targets from the pair pass would need about 48 B more a
+pixel (float RGB and a luminance per table) for a 15-20% cut of that pass; left for the 4090 per-pass numbers.
+
 ## Hybrid shift and the every-bounce radiance cache
 
 With the radiance cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce, on by default on main) the
