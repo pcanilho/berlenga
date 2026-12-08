@@ -9123,9 +9123,14 @@ void RenderingDevice::draw_command_set_label_prefix(const String &p_prefix) {
 void RenderingDevice::set_async_compute_scope(bool p_enable, AsyncComputeScope p_scope) {
 	ERR_RENDER_THREAD_GUARD();
 	ERR_FAIL_INDEX(p_scope, ASYNC_COMPUTE_SCOPE_MAX);
-	static const RDG::AsyncGroup groups[ASYNC_COMPUTE_SCOPE_MAX] = { RDG::ASYNC_GROUP_SCOPE, RDG::ASYNC_GROUP_SCOPE_FOG, RDG::ASYNC_GROUP_SCOPE_SCREEN };
-	const bool lane = p_scope == ASYNC_COMPUTE_SCOPE_SKY || async_compute_lighting_lanes;
+	static const RDG::AsyncGroup groups[ASYNC_COMPUTE_SCOPE_MAX] = { RDG::ASYNC_GROUP_SCOPE, RDG::ASYNC_GROUP_SCOPE_FOG, RDG::ASYNC_GROUP_SCOPE_SCREEN, RDG::ASYNC_GROUP_SCOPE_SKY_SCREEN };
+	const bool lane = p_scope == ASYNC_COMPUTE_SCOPE_SKY || (p_scope == ASYNC_COMPUTE_SCOPE_SKY_SCREEN ? async_compute_sky_screen_lane : async_compute_lighting_lanes);
 	draw_graph.set_async_scope(p_enable && async_compute_queue && lane, groups[p_scope]);
+}
+
+void RenderingDevice::set_async_sky_detached(bool p_detached) {
+	ERR_RENDER_THREAD_GUARD();
+	draw_graph.set_sky_scope_detached(p_detached);
 }
 
 String RenderingDevice::get_device_vendor_name() const {
@@ -10046,6 +10051,18 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 						async_compute_extra_queues.push_back(screen_queue);
 						async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SCREEN] = screen_queue;
 					}
+				}
+			}
+			// The path tracer's screen sky (pt-sky-after-trace.md) runs beside the trace, past the octmap passes and the
+			// fog the trace waits for: on a shared queue they would wait behind it. Its own hardware queue (virtual
+			// queues share the least used one), or forced.
+			async_compute_sky_screen_lane = force;
+			if (hardware_queues >= 2 + async_compute_extra_queues.size()) {
+				RDD::CommandQueueID sky_screen_queue = driver->command_queue_create(async_compute_queue_family);
+				if (sky_screen_queue) {
+					async_compute_extra_queues.push_back(sky_screen_queue);
+					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SKY_SCREEN] = sky_screen_queue;
+					async_compute_sky_screen_lane = true;
 				}
 			}
 		}

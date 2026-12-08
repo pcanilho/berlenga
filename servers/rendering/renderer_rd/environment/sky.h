@@ -336,6 +336,7 @@ public:
 		SKY_RES_COMPUTE_ASYNC,
 	};
 	SkyResMode _res_mode(const SkyShaderData *p_shader_data) const;
+	RD::AsyncComputeScope res_async_scope = RD::ASYNC_COMPUTE_SCOPE_SKY;
 	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;
 	// p_band: for the radiance map's band, the rows drawn of the p_size map (the whole target otherwise).
 	void _compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, const Rect2i &p_band = Rect2i(), float p_border_size = 0.0f);
@@ -436,6 +437,10 @@ public:
 	void setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_size);
 	void update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 	void update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
+	// The async scope the lower resolution passes record in: the sky's, or the screen sky's when the path tracer draws
+	// it after its trace (pt-sky-after-trace.md). Set before update_radiance_buffers() (whose octmap band then stays on
+	// the main queue) and update_res_buffers().
+	void set_res_buffers_async_scope(RD::AsyncComputeScope p_scope) { res_async_scope = p_scope; }
 	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 
 	void invalidate_sky(Sky *p_sky);

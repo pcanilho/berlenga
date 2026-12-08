@@ -1750,12 +1750,15 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 					compose_radiance = !realtime_filter_per_cycle || sky->octmap_slice == 0;
 				}
 				if (band_compute) {
-					if (band_mode == SKY_RES_COMPUTE_ASYNC) {
+					// Beside the screen sky's scope (pt-sky-after-trace.md) the band stays on the main queue: the screen
+					// sky's passes read what it writes, and a group can't wait for another group.
+					const bool band_async = band_mode == SKY_RES_COMPUTE_ASYNC && res_async_scope == RD::ASYNC_COMPUTE_SCOPE_SKY;
+					if (band_async) {
 						RD::get_singleton()->set_async_compute_scope(true);
 					}
 					RID compute_texture_set = sky->get_textures(SKY_TEXTURE_SET_OCTMAP_HALF_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES], p_render_buffers);
 					_compute_sky(shader_data, material, SKY_COMPUTE_VERSION_OCTMAP_HALF_RES, compute_texture_set, sky->octmap_half, RID(), half_size, p_time, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, band, sky->uv_border_size);
-					if (band_mode == SKY_RES_COMPUTE_ASYNC) {
+					if (band_async) {
 						RD::get_singleton()->set_async_compute_scope(false);
 					}
 				} else {
@@ -1849,7 +1852,7 @@ SkyRD::SkyResMode SkyRD::_res_mode(const SkyShaderData *p_shader_data) const {
 		return SKY_RES_COMPUTE;
 	}
 	// Compute on the main queue would only trade raster for compute: the variants are for the async queue.
-	return RD::get_singleton()->has_async_compute_for_images() ? SKY_RES_COMPUTE_ASYNC : SKY_RES_RASTER;
+	return RD::get_singleton()->has_async_compute_for_images(res_async_scope) ? SKY_RES_COMPUTE_ASYNC : SKY_RES_RASTER;
 }
 
 SkyRD::SkyResMode SkyRD::_octmap_band_mode(const SkyShaderData *p_shader_data) const {
@@ -2264,7 +2267,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	// On the async compute queue, everything up to the end of this function: the passes, the reprojection's resolve,
 	// its copies and resample. The graph forks after their inputs and joins before the sky draw that reads them.
 	if (res_mode == SKY_RES_COMPUTE_ASYNC) {
-		RD::get_singleton()->set_async_compute_scope(true);
+		RD::get_singleton()->set_async_compute_scope(true, res_async_scope);
 	}
 
 	Basis sky_transform = RendererSceneRenderRD::get_singleton()->environment_get_sky_orientation(p_env);
@@ -2315,7 +2318,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_HALF_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES], p_render_buffers);
 			_compute_sky(shader_data, material, SKY_COMPUTE_VERSION_HALF_RES, texture_uniform_set, texture, depth_target, half_size, p_time, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier);
 			if (res_mode == SKY_RES_COMPUTE_ASYNC) {
-				RD::get_singleton()->set_async_compute_scope(false);
+				RD::get_singleton()->set_async_compute_scope(false, res_async_scope);
 			}
 			RD::get_singleton()->draw_command_end_label();
 			return;
@@ -2337,7 +2340,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	}
 
 	if (res_mode == SKY_RES_COMPUTE_ASYNC) {
-		RD::get_singleton()->set_async_compute_scope(false);
+		RD::get_singleton()->set_async_compute_scope(false, res_async_scope);
 	}
 	RD::get_singleton()->draw_command_end_label(); // Setup Sky resolution buffers
 }
