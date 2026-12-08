@@ -1022,8 +1022,9 @@ struct RTMaterialData {
 	uint32_t rt_sbt_offset = 0;
 	bool is_custom_shader = false;
 	float alpha_scissor_threshold = 0.5f; // A custom shader's alpha_scissor_threshold uniform (opacity micromaps).
-	RID uniform_buffer; // Buffer pointer for mats > 512 bytes.
-	uint32_t uniform_pool_slot = UINT32_MAX; // Index into the material UBO pool, or UINT32_MAX (unused)
+	RID uniform_buffer; // Unused since every material lives in the pool (kept for the validation layer's lookup).
+	uint32_t uniform_pool_slot = UINT32_MAX; // First slot of the material's run in the material UBO pool, or UINT32_MAX (unused)
+	uint32_t uniform_pool_slots = 0; // Slots in that run (uniform size rounded up to whole slots).
 	RID albedo_texture_rd;
 	RID normal_texture_rd;
 	RID orm_texture_rd;
@@ -2307,19 +2308,24 @@ class RenderRaytracing {
 	void _free_viewport_state_internal(RTViewportState *p_state);
 
 	// Material UBO sub-allocation pool. One large device-address buffer divided
-	// into fixed-size slots for performance reasons, and easier to debug.
+	// into fixed-size slots; a material larger than one slot takes a run of
+	// adjacent slots. The pool is bound in the trace's uniform set (binding 60)
+	// so the render graph orders every update before the trace and waits for
+	// the initial upload: hit shaders only read it through BDA.
 	RID mat_ubo_pool_buffer;
 	uint64_t mat_ubo_pool_bda = 0;
-	LocalVector<uint32_t> mat_ubo_pool_free_slots;
-	uint32_t mat_ubo_pool_free_count = 0;
+	HashMap<uint32_t, LocalVector<uint32_t>> mat_ubo_pool_free_runs; // Run length -> first slots of free runs.
 	uint32_t mat_ubo_pool_next_slot = 0;
 
 	void mat_ubo_pool_ensure_initialized();
 	static bool _debug_skip_custom_hit_group(RID p_material);
-	uint32_t mat_ubo_pool_allocate(); // Returns slot index or UINT32_MAX if pool is exhausted.
-	void mat_ubo_pool_release(uint32_t p_slot);
-	void mat_ubo_pool_update(uint32_t p_slot, const void *p_data, uint32_t p_size);
+	uint32_t mat_ubo_pool_allocate(uint32_t p_slots); // Returns the first slot of a run of p_slots, or UINT32_MAX if the pool is exhausted.
+	void mat_ubo_pool_release(uint32_t p_slot, uint32_t p_slots);
+	void mat_ubo_pool_update(uint32_t p_slot, uint32_t p_slots, const void *p_data, uint32_t p_size);
 	uint64_t mat_ubo_pool_get_address(uint32_t p_slot) const;
+	uint64_t mat_ubo_pool_get_zero_address() const; // A run of zeros as large as the biggest material, never written.
+	static uint32_t mat_ubo_pool_slots_for(uint32_t p_size);
+	static bool _material_uniform_guards();
 
 	// Frees the uniform buffer of a material that didn't fit a pool slot.
 	void _mat_free_dedicated_buffer(RTMaterialData *p_mat_data);
