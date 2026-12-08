@@ -1925,3 +1925,5 @@ steps with the root of the distance from the camera. cloud_steps_grazing_max (de
 CPU renderer, sky bench low sun cover 0.6: 2 -5% half-res pass, 65 dB; 1.5 -14%, 55.7 dB (worst tile 55.5, over the
 gate). The far deck's steps were finer than its aerial perspective shows. The 4090 decides (section F: grazing2,
 grazing15); a default change waits for its numbers and a path traced frame.
+The three switches together (baked sky light, grazing cap 1.5, fine-step relax 3), same shot: half-res pass -17% to -23%
+against the two bases either side, the radiance band -13%, 48.6 dB (47.3 dB worst tile, over the gate). Section F: stack.
