@@ -1216,6 +1216,14 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			actions.renames["INSTANCE_STATE_" + itos(i)] = "instance_state_read(" + itos(i) + "u)";
 		}
 		actions.renames["INSTANCE_STATE_VALID"] = "instance_state_valid()";
+		// One-call motion vectors (step 3g): last frame's half of the state, camera and position.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "instance_state_read_half(" + itos(i) + "u, true)";
+		}
+		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "instance_state_valid_half(true, global_prev_time)";
+		actions.renames["PREVIOUS_VERTEX"] = "global_previous_vertex";
+		actions.renames["PREVIOUS_VERTEX_WANTED"] = "global_previous_vertex_wanted";
+		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.prev_data.main_cam_inv_view_matrix";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
@@ -1334,6 +1342,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["PREVIOUS_VERTEX"] = "#define PREVIOUS_VERTEX_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";

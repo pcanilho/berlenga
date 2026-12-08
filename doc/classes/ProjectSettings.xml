@@ -3139,6 +3139,9 @@
 		<member name="rendering/gpu_driven/instance_state" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], shaders with an [code]instance_state()[/code] function have it run once per [MultiMesh] instance per frame in compute (Forward+ only), and their [code]vertex()[/code] reads the result through [code]INSTANCE_STATE_0[/code] to [code]INSTANCE_STATE_3[/code] instead of working out per-instance values (such as wind) in every vertex of every pass. When [code]false[/code], [code]INSTANCE_STATE_VALID[/code] is [code]false[/code] and [code]vertex()[/code] uses its own fallback. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/motion_previous_vertex" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the motion vector pass runs [code]vertex()[/code] once, not twice, for materials that write [code]PREVIOUS_VERTEX[/code] (Forward+ only): their last frame's position comes from the same call. When [code]false[/code], [code]PREVIOUS_VERTEX_WANTED[/code] is [code]false[/code] and [code]vertex()[/code] runs a second time for last frame. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
 		</member>

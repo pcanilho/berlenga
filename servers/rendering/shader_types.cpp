@@ -137,6 +137,19 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_2"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_3"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_VALID"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Last frame's position in one call (docs/ideas/gpu-driven-plants.md, step 3g; Unity URP's Custom motion vectors): when
+	// PREVIOUS_VERTEX_WANTED, the motion pass does not run vertex() a second time for last frame. vertex() writes
+	// PREVIOUS_VERTEX, where VERTEX was last frame in the same space, worked out with PREV_TIME,
+	// INSTANCE_STATE_PREVIOUS_0 to _3 and PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX; last frame's transforms and camera take it
+	// to the screen. Only sharing the work that does not change between frames saves anything.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["PREVIOUS_VERTEX"] = ShaderLanguage::TYPE_VEC3;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["PREVIOUS_VERTEX_WANTED"] = constt(ShaderLanguage::TYPE_BOOL);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_0"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_1"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_2"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_3"] = constt(ShaderLanguage::TYPE_VEC4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_STATE_PREVIOUS_VALID"] = constt(ShaderLanguage::TYPE_BOOL);
 
 	// instance_state(): run in compute once per MultiMesh record per frame, before any pass draws it. Writes STATE_0 to
 	// STATE_3, which vertex() reads as INSTANCE_STATE_0 to INSTANCE_STATE_3. Per-plant work (a wind sample at the

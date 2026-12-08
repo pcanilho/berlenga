@@ -261,6 +261,51 @@ GPU PCG (5.7) keep blades on the GPU and group their dispatches, which was the p
 Not built. Who dirties so many instances each frame is a question for the next CPU profile on the PC (the meadow is
 GPU-bound there).
 
+**Built, 3g (8 Dec): last frame's position from the one vertex() call.** The motion pass (15 to 21 ms of the 4090's
+82 ms meadow) runs `vertex()` twice per vertex: once for last frame at `PREV_TIME` with last frame's transforms, and
+once for this frame. The two calls share nothing the compiler can merge, because last frame's call reads its own vertex
+stream, transform and MultiMesh record.
+
+Research (newest first):
+- Unreal 5.7 (Nov 2025) added an experimental per-pixel "Motion Vector World Offset" output
+  (`r.Velocity.PixelShaderMotionVectorWorldOffset.Supported`). It works only in a separate velocity pass for
+  non-Nanite meshes, and a forum thread (2025) reports that it does nothing. It is an approximation the material
+  supplies.
+- Unreal's `PreviousFrameSwitch` lets a material give its own expression for last frame's offset. It still runs in
+  a second evaluation.
+- Unity 6 URP has two modes for shader motion vectors. "Time-Based" runs the vertex graph twice, current and
+  previous time, as Godot does. "Custom" adds a vertex output: "a 3D local object space offset for each vertex from
+  where it was in the previous frame", applied before the projection. One call.
+So the established one-call form is a material output for last frame's position, in object space, projected by the
+engine with last frame's transforms. That is what is built, exact rather than approximated.
+
+- Builtins (vertex): `PREVIOUS_VERTEX` (write), `PREVIOUS_VERTEX_WANTED`, `INSTANCE_STATE_PREVIOUS_0` to `_3` with
+  `INSTANCE_STATE_PREVIOUS_VALID` (last frame's half of the instance state), `PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX`.
+  `PREV_TIME` already existed. Mobile, Compatibility and the path tracer map them to false or a dummy.
+- Template (scene_forward_clustered.glsl): a material that writes `PREVIOUS_VERTEX` skips the previous-frame call
+  where the vertex stream, the instance transform and the MultiMesh record (all fields) equal last frame's. It then
+  projects `PREVIOUS_VERTEX` with last frame's transform, record and camera, in the order the second call used
+  (`previous_vertex_clip()`). Everything else takes the two calls as before, for example a tile whose buffer was just
+  written or a moving instance. The first build without the record test differed in 36,000 px, because records
+  rewritten in the first frames were read as this frame's.
+- Grass: `grass_blade_point()` (bend, arch, taper, view widening, fade, steps) runs once with this frame's pose and
+  once with last frame's (the state's previous half, else `grass_blade_pose()` at `PREV_TIME`). The blade's
+  setup and fragment values are shared.
+- PlantGenerator plants: `plant_pose()` (card reduction, leaf wind, bend, trample, snow, sway, far scale, fire,
+  ruts) runs at both times. Their hashes, trample reads and rest pose are the same expressions in both, so the
+  compiler keeps one copy.
+- Not changed: crops, tree leaf flutter (trees thread), impostors. They keep two calls.
+- Setting `rendering/gpu_driven/motion_previous_vertex` (on, read every frame). Benches (grass, plants, landscape):
+  `--no-motion-previous-vertex`.
+
+Cloud, grass bench with TAA (motion vectors on), 14 frames at fixed fps:
+- Off is byte-identical to the 3f build (1 px by 1/255).
+- On vs off: 79.7 dB, 364 px differ, worst 8/255. Debug runs that compared both paths per vertex found every motion
+  vector within 1e-4 NDC (0.05 px) except flower heads in just-rewritten records, which the record test now sends to
+  the two calls.
+Lavapipe shades on the CPU, so its timing says nothing about a vertex-bound pass. The 4090's Render Motion Pass time
+and pipeline statistics (vs invocations) decide it.
+
 ### Step 4: far forms chosen on the GPU
 
 The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to
@@ -546,3 +591,8 @@ triangles is where it pays).
   unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4
 - Guerrilla, "Between Tech and Art: The Vegetation of Horizon Zero Dawn", GDC 2018.
 - Jahrmann and Wimmer, "Responsive Real-Time Grass Rendering for General 3D Scenes", I3D 2017.
+- Unity, "Motion vectors shader support" (URP, Unity 6.6 manual): Time-Based and Custom modes,
+  docs.unity.com/en-us/engine/6000.6/manual/cameras/urp/motion-vectors/shader-support
+- Epic Games, UMaterialExpressionMotionVectorWorldOffsetOutput (UE 5.7 API); forum "Motion Vector World Offset node is
+  not working", forums.unrealengine.com/t/motion-vector-world-offset-node-is-not-working/2695444
+- Epic forums, "How to use the Previous Frame Switch node?", forums.unrealengine.com/t/how-to-use-the-previous-frame-switch-node/392081
