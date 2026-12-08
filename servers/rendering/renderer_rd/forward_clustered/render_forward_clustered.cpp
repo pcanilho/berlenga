@@ -2817,7 +2817,17 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
 			RenderListParameters render_list_params(render_list[RENDER_LIST_MOTION].elements.ptr(), render_list[RENDER_LIST_MOTION].element_info.ptr(), render_list[RENDER_LIST_MOTION].elements.size(), reverse_cull, PASS_MODE_COLOR, color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
-			_render_list_with_draw_list(&render_list_params, color_framebuffer);
+			// Diagnostic split of the pass's cost (rendering/forward_clustered/debug/motion_pass_diagnostic, read every
+			// frame; breaks the image): 1 draws every draw call with the same pipelines into a 1 x 1 pixel region, so the
+			// vertex stage and primitive setup run in full and almost no fragment does (the pass minus this is the
+			// fragment cost); 2 skips the pass. A GPU timestamp cannot split one draw's stages.
+			const int motion_diagnostic = GLOBAL_GET_CACHED(int, "rendering/forward_clustered/debug/motion_pass_diagnostic");
+			if (motion_diagnostic == 1) {
+				_render_list_with_draw_list(&render_list_params, color_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, Rect2(0, 0, 1, 1));
+			} else if (motion_diagnostic != 2) {
+				_render_list_with_draw_list(&render_list_params, color_framebuffer);
+			}
+			RENDER_TIMESTAMP("Render Motion Pass End");
 
 			RD::get_singleton()->draw_command_end_label();
 		}

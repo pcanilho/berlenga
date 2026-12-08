@@ -3045,6 +3045,9 @@
 		<member name="rendering/environment/volumetric_fog/volume_size" type="int" setter="" getter="" default="64">
 			Base size used to determine size of froxel buffer in the camera X-axis and Y-axis. The final size is scaled by the aspect ratio of the screen, so actual values may differ from what is set. Set a larger size for more detailed fog, set a smaller size for better performance.
 		</member>
+		<member name="rendering/forward_clustered/debug/motion_pass_diagnostic" type="int" setter="" getter="" default="0">
+			Debug only, breaks the image: splits the cost of the motion vector colour pass (the Forward+ pass that draws moving objects, such as plants in the wind). [code]1[/code] draws the pass with the same pipelines into a 1 x 1 pixel region, so its vertex stage and primitive setup run in full and almost no fragment does; [code]2[/code] skips it. The pass's time minus the [code]1[/code] time is its fragment cost. Read every frame.
+		</member>
 		<member name="rendering/gl_compatibility/driver" type="String" setter="" getter="" default="&quot;opengl3&quot;">
 			Sets the driver to be used by the renderer when using the Compatibility renderer. Editing this property has no effect in the default configuration, as first-party platforms each have platform-specific overrides. Use those overrides to configure the driver for each platform.
 			This can be overridden using the [code]--rendering-driver &lt;driver&gt;[/code] command line argument.
