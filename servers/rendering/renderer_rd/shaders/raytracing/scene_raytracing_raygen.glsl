@@ -1216,6 +1216,12 @@ float rt_hgi_roughness(float p_w) {
 	return (p_w > 0.5 ? 1.0 - p_w : p_w) / (127.0 / 255.0);
 }
 
+// The tier's one radiance cache write. Main writes by position and normal; ReSTIR (PR 439) writes by key,
+// rt_rc_write_key(rt_rc_key(p, n), ...): whichever merges second changes this line alone.
+void rt_hgi_rc_write(vec3 p_pos, vec3 p_normal, vec3 p_radiance, inout uint r_rng) {
+	rt_rc_write(p_pos, p_normal, p_radiance, r_rng);
+}
+
 // One gather ray through the path loop from bounce 1 (the start's own shading is the raster frame's): the light it
 // brings back, with the radiance cache trained and read as the path traced frame does.
 vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p_flags, float p_cone_width, inout uint r_rng, out float r_first_hit_t) {
@@ -1281,7 +1287,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 		vec3 past = ps.radiance - rc_radiance;
 		vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 		uint rc_rng = init_rng(p_pixel, p_frame, 7919u);
-		rt_rc_write(rc_pos, rc_normal, l, rc_rng);
+		rt_hgi_rc_write(rc_pos, rc_normal, l, rc_rng);
 	}
 	r_rng = ps.rng_state;
 	vec3 radiance = clamp(ps.radiance, vec3(0.0), vec3(60000.0));
