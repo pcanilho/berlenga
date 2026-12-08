@@ -324,6 +324,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 
 	uniform_buffer = p_uniform_buffer;
 	RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	if (scene_data_out) {
+		memcpy(scene_data_out, &ubo, sizeof(UBO));
+	}
 }
 
 RID RenderSceneDataRD::get_uniform_buffer() const {
