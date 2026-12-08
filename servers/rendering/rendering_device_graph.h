@@ -87,6 +87,9 @@ public:
 			TYPE_DRAW_INDEXED,
 			TYPE_DRAW_INDIRECT,
 			TYPE_DRAW_INDEXED_INDIRECT,
+			TYPE_DRAW_INDEXED_INDIRECT_COUNT,
+			TYPE_DRAW_MESH_TASKS,
+			TYPE_DRAW_MESH_TASKS_INDIRECT,
 			TYPE_EXECUTE_COMMANDS,
 			TYPE_NEXT_SUBPASS,
 			TYPE_SET_BLEND_CONSTANTS,
@@ -134,6 +137,7 @@ public:
 			TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH,
 			TYPE_FULL_BARRIER,
 			TYPE_MICROMAP_BUILD,
+			TYPE_CLUSTER_BUILD,
 			TYPE_MAX
 		};
 
@@ -424,6 +428,10 @@ private:
 		RDD::MicromapBuild build;
 	};
 
+	struct RecordedClusterBuildCommand : RecordedCommand {
+		RDD::ClusterBuild build;
+	};
+
 	struct RecordedAccelerationStructureBuildBatchCommand : RecordedCommand {
 		uint32_t build_count = 0;
 		bool async_compute = false; // May run on the async compute queue (see set_async_compute).
@@ -707,10 +715,22 @@ private:
 		uint32_t stride = 0;
 	};
 
+	struct DrawListDrawMeshTasksInstruction : DrawListInstruction {
+		uint32_t group_count[3] = {};
+	};
+
 	struct DrawListDrawIndexedIndirectInstruction : DrawListInstruction {
 		RDD::BufferID buffer;
 		uint32_t offset = 0;
 		uint32_t draw_count = 0;
+		uint32_t stride = 0;
+	};
+
+	struct DrawListDrawIndexedIndirectCountInstruction : DrawListInstruction {
+		RDD::BufferID buffer;
+		uint32_t offset = 0;
+		uint32_t count_offset = 0; // In the same buffer.
+		uint32_t max_draw_count = 0;
 		uint32_t stride = 0;
 	};
 
@@ -1061,6 +1081,9 @@ public:
 	void add_full_barrier();
 	// The inputs are read and the micromap's storage written; the driver adds the barriers the micromap stage needs.
 	void add_micromap_build(const RDD::MicromapBuild &p_build, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
+	// A cluster operation reads and writes only through device addresses, so it tracks no resources: it waits for
+	// every command recorded before it and every command recorded after it waits for it, as add_full_barrier().
+	void add_cluster_build(const RDD::ClusterBuild &p_build);
 	void add_buffer_clear(RDD::BufferID p_dst, ResourceTracker *p_dst_tracker, uint32_t p_offset, uint32_t p_size);
 	void add_buffer_copy(RDD::BufferID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, ResourceTracker *p_dst_tracker, RDD::BufferCopyRegion p_region);
 	void add_buffer_get_data(RDD::BufferID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, RDD::BufferCopyRegion p_region);
@@ -1099,7 +1122,10 @@ public:
 	void add_draw_list_draw(uint32_t p_vertex_count, uint32_t p_instance_count);
 	void add_draw_list_draw_indexed(uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index);
 	void add_draw_list_draw_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
+	void add_draw_list_draw_mesh_tasks(uint32_t p_x, uint32_t p_y, uint32_t p_z);
+	void add_draw_list_draw_mesh_tasks_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
 	void add_draw_list_draw_indexed_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
+	void add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride);
 	void add_draw_list_execute_commands(RDD::CommandBufferID p_command_buffer);
 	void add_draw_list_next_subpass(RDD::CommandBufferType p_command_buffer_type);
 	void add_draw_list_set_blend_constants(const Color &p_color);

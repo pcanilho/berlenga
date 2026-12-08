@@ -191,7 +191,9 @@ private:
 	// program): a shader made from another one's stage reads them (SkyRD's compute variant of the sky shader).
 	const char *setup_stage_sources[STAGE_TYPE_MAX] = {};
 
-	void _build_variant_code(StringBuilder &p_builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template);
+	void _build_variant_code(StringBuilder &p_builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template, const char *p_stage_defines = nullptr);
+	bool _is_mesh_variant(uint32_t p_variant) const;
+	static String _mesh_stage_from_vertex(const String &p_vertex_source);
 	Vector<String> _build_variant_stage_sources(uint32_t p_variant, CompileData p_data);
 
 	void _add_stage(const char *p_code, StageType p_stage_type);

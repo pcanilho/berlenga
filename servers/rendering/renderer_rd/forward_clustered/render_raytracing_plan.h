@@ -66,6 +66,7 @@ struct RTPlanKey {
 	uint64_t surfaces_version = 0; // Unique, so it also identifies the instance.
 	uint8_t mask_opaque = 0;
 	uint8_t mask_shadow = 0;
+	uint8_t mask_proxy = 0; // The ray proxy surfaces' mask (RT_PROXY_BIT or 0).
 	uint8_t transparency = 0;
 	bool camera_visible = false;
 };
