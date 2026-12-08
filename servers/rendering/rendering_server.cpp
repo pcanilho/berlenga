@@ -3831,6 +3831,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/camera/auto_exposure/local_shadow_contrast", PROPERTY_HINT_RANGE, "0,1,0.01"), 1.0);
 
 	GLOBAL_DEF_RST("rendering/environment/sky/async_compute", true);
+	GLOBAL_DEF_RST("rendering/environment/sky/async_compute_pipelines", true);
 	GLOBAL_DEF("rendering/environment/sky/async_radiance_filter", true);
 	GLOBAL_DEF("rendering/lights_and_shadows/group_shadow_cache_copies", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/environment/sky/march_segments", PROPERTY_HINT_RANGE, "1,8,1"), 1);
