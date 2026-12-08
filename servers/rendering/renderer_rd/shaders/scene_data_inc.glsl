@@ -19,6 +19,7 @@
 #define SCENE_DATA_FLAGS_PEEL_ACTIVE (1 << 13)
 #define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
 #define SCENE_DATA_FLAGS_BAKE_PASS (1 << 15)
+#define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
 
 struct SceneData {
 	mat4 projection_matrix;
