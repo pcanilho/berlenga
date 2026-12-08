@@ -1544,6 +1544,7 @@ void Environment::_bind_methods() {
 	GLOBAL_DEF("rendering/pathtracing/use_simple_shadows", false);
 	GLOBAL_DEF("rendering/pathtracing/inline_shadow_rays", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/inline_shadow_callables", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/opaque_shadow_traversal", true);
 
 	ADD_GROUP("Pathtracing", "pathtracing_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pathtracing_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_pathtracing_enabled", "is_pathtracing_enabled");

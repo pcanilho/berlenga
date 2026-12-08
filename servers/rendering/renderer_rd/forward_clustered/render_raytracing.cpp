@@ -493,6 +493,21 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 	return inst;
 }
 
+// Whether a surface gets the opaque geometry flag. Every ray accepts such a candidate without its any-hit, so with
+// opaque shadow traversal (SceneShaderRaytracing::opaque_shadow_traversal()) shadow rays drop gl_RayFlagsNoOpaqueEXT
+// and only a surface that lets no light through is flagged: not one cut by alpha scissor, blended or faded, nor glass,
+// back-lit or a custom shader's transmitted shadow. Without it, shadow rays force every candidate through the
+// any-hit, and only alpha scissor clears the flag, as before.
+static bool _rt_geometry_opaque(bool p_alpha_scissor, uint32_t p_entry_flags) {
+	if (p_alpha_scissor) {
+		return false;
+	}
+	if (!SceneShaderRaytracing::opaque_shadow_traversal()) {
+		return true;
+	}
+	return (p_entry_flags & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_INSTANCE_FADE | RT_MAT_FLAG_TRANSMISSIVE | RT_MAT_FLAG_BACKLIT | RT_MAT_FLAG_CUSTOM_TRANSMITTANCE)) == 0;
+}
+
 static uint32_t _rt_tlas_flags(const RTSurfaceGroupKey &p_key, const RTTriangleFacing &p_facing) {
 	return p_facing.instance_flags | (p_key.opaque ? uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT) : 0u);
 }
@@ -5070,6 +5085,13 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		if (!is_builtin_standard && (!cse || cse->alpha_texture_buffer_offset == UINT32_MAX)) {
 			mat.flags |= RT_MAT_FLAG_NO_RAY_QUERY_ALPHA;
 		}
+		// render_mode rt_opacity_albedo: shadow rays (inline, raytracing_shadow_inline_inc.glsl) test hit group 0's
+		// albedo alpha against the shader's threshold instead of running its any-hit as a callable. Only for a cut-out
+		// that nothing else changes: no other discard (the camera cut-out never runs in the tracer), no medium (its
+		// cut surface filters light), no swept spheres, no intersection shader.
+		// shadow_opacity (threshold and albedo) is set once the render mode and the material's own alpha_scissor_threshold
+		// exist (opacity micromaps on foliage, Mega Geometry branch); until then it stays 0 and every custom cut-out keeps
+		// the shadow callable.
 		if (cse && cse->uniform_total_size > 0) {
 			Vector<uint8_t> ubo_data;
 			ubo_data.resize(cse->uniform_total_size);
@@ -7403,8 +7425,8 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		_fill_surface_key(surf->shader, mat_data, blend_class, tlas_mask, rec.key, surface.material_flags);
 		if (hit_group_fallback) {
 			rec.key.sbt_offset = 0;
-			rec.key.opaque = true;
 			surface.material_flags &= ~uint32_t(RT_MAT_FLAG_ALPHA_SCISSOR | RT_MAT_FLAG_CUSTOM_TRANSMITTANCE);
+			rec.key.opaque = _rt_geometry_opaque(false, surface.material_flags | mat_data->data.flags);
 		}
 		// Captured positions already include the billboard.
 		if (surf->shader && surface.deformed_kind != RT_PLAN_DEFORMED_CAPTURED) {
@@ -7903,7 +7925,6 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	r_key.cull_mode = medium ? RSE::CULL_MODE_DISABLED : _rt_cull_mode(p_shader);
 	r_key.sbt_offset = p_mat_data->rt_sbt_offset;
 	r_key.tlas_mask = p_tlas_mask;
-	r_key.opaque = !alpha_scissor;
 	r_material_flags = _rt_surface_mat_flags(p_shader, p_blend_class);
 	if (alpha_scissor) {
 		r_material_flags |= RT_MAT_FLAG_ALPHA_SCISSOR;
@@ -7914,6 +7935,8 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	if (p_blend_class != ShaderData::RT_BLEND_OPAQUE && _shader_blend_class(p_shader) == ShaderData::RT_BLEND_OPAQUE) {
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
 	}
+	// The flags the any-hit reads (rt_entry_material_flags()): the surface's and its material's.
+	r_key.opaque = _rt_geometry_opaque(alpha_scissor, r_material_flags | p_mat_data->data.flags);
 }
 
 // A cage traced at rest: every tet keeps its rest shape, so each traces under the instance's own transform, grown by

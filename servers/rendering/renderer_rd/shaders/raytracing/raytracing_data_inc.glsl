@@ -134,6 +134,9 @@ struct InstanceMotionData {
 // GeometryData::material_index keeps the instance transparency where albedo_texture does (C++ RT_MATERIAL_INDEX_MASK).
 #define RT_MATERIAL_INDEX_MASK RT_TEXTURE_INDEX_MASK
 
+// MaterialData::shadow_opacity bit 16 (C++ RT_MaterialData::shadow_opacity.albedo).
+#define RT_MAT_SHADOW_OPACITY_ALBEDO 0x10000u
+
 struct MaterialData {
 	uint albedo_texture; // Bits 24-31: transparency of the TLAS entry's instance (set by rt_entry_material()), see rt_instance_alpha().
 	uint normal_texture; // Bits 24-31: back light green, see rt_material_backlight().
@@ -176,6 +179,10 @@ struct MaterialData {
 	uint hair_mask_texture; // Where the surface is hair; 0 (white) = everywhere.
 	uint hair_crown_xy; // fp16x2 hair_crown, object space.
 	uint hair_crown_z; // fp16 in bits 0-15; BaseMaterial3D snow_amount (16-23) and snow_max_slope / 90 (24-31), see rt_material_snow().
+	uint shadow_opacity; // fp16 alpha_scissor_threshold in bits 0-15; bit 16: shadows test the albedo alpha, see rt_material_albedo_opacity().
+	uint reserved0; // std430 rounds the struct to its vec4 alignment (C++ RT_MaterialData::reserved).
+	uint reserved1;
+	uint reserved2;
 };
 
 // Bindless index of a MaterialData *_texture.

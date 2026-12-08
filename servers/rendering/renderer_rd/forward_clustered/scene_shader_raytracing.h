@@ -568,6 +568,9 @@ public:
 	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
 	static bool use_inline_shadow_rays();
 	static bool _shadow_callables_enabled();
+	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
+	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
+	static bool opaque_shadow_traversal();
 
 	struct MaterialData : public RendererRD::MaterialStorage::MaterialData {
 		ShaderData *shader_data = nullptr;
