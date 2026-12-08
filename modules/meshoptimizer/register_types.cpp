@@ -35,6 +35,14 @@
 
 #include <thirdparty/meshoptimizer/meshoptimizer.h>
 
+// The renderer's cluster LOD build (clusterlod.h in mesh_storage.cpp) calls these directly. Referencing them here keeps
+// their objects when the module library is linked before the servers library (GNU ld resolves archives in order).
+size_t (*meshoptimizer_partition_clusters)(unsigned int *, const unsigned int *, size_t, const unsigned int *, size_t, const float *, size_t, size_t, size_t) = meshopt_partitionClusters;
+void (*meshoptimizer_spatial_sort_remap)(unsigned int *, const float *, size_t, size_t) = meshopt_spatialSortRemap;
+// The same for the cluster build itself (clusterizer.cpp, meshletutils.cpp).
+size_t (*meshoptimizer_build_meshlets)(meshopt_Meshlet *, unsigned int *, unsigned char *, const unsigned int *, size_t, const float *, size_t, size_t, size_t, size_t, float) = meshopt_buildMeshlets;
+size_t (*meshoptimizer_extract_meshlet_indices)(unsigned int *, unsigned char *, const unsigned int *, size_t) = meshopt_extractMeshletIndices;
+
 static_assert(sizeof(RendererMeshStorage::MeshletDesc) == sizeof(meshopt_Meshlet));
 static_assert(sizeof(RendererMeshStorage::MeshletBounds) == sizeof(meshopt_Bounds));
 

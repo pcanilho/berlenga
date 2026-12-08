@@ -87,6 +87,7 @@ public:
 			TYPE_DRAW_INDEXED,
 			TYPE_DRAW_INDIRECT,
 			TYPE_DRAW_INDEXED_INDIRECT,
+			TYPE_DRAW_INDEXED_INDIRECT_COUNT,
 			TYPE_DRAW_MESH_TASKS,
 			TYPE_DRAW_MESH_TASKS_INDIRECT,
 			TYPE_EXECUTE_COMMANDS,
@@ -722,6 +723,14 @@ private:
 		uint32_t stride = 0;
 	};
 
+	struct DrawListDrawIndexedIndirectCountInstruction : DrawListInstruction {
+		RDD::BufferID buffer;
+		uint32_t offset = 0;
+		uint32_t count_offset = 0; // In the same buffer.
+		uint32_t max_draw_count = 0;
+		uint32_t stride = 0;
+	};
+
 	struct DrawListEndRenderPassInstruction : DrawListInstruction {
 		// No contents.
 	};
@@ -1100,6 +1109,7 @@ public:
 	void add_draw_list_draw_mesh_tasks(uint32_t p_x, uint32_t p_y, uint32_t p_z);
 	void add_draw_list_draw_mesh_tasks_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
 	void add_draw_list_draw_indexed_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride);
+	void add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride);
 	void add_draw_list_execute_commands(RDD::CommandBufferID p_command_buffer);
 	void add_draw_list_next_subpass(RDD::CommandBufferType p_command_buffer_type);
 	void add_draw_list_set_blend_constants(const Color &p_color);

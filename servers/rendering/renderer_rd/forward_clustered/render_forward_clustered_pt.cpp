@@ -123,6 +123,9 @@ using namespace RendererSceneRenderImplementation;
 void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	ERR_FAIL_NULL(p_render_data);
 
+	// Before the path tracer's captures run vertex() (docs/ideas/gpu-driven-plants.md).
+	_update_instance_states(p_render_data);
+
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 	Ref<RenderBufferDataForwardClustered> rb_data;

@@ -318,6 +318,13 @@ public:
 		PagedArray<RenderGeometryInstance *> dynamic_instances;
 		bool cached = false;
 		bool static_redraw = true;
+		// A directional cascade drawn for this frame's camera alone (cull_hidden_casters): its casters that move
+		// (`dynamic_instances` when cached, else `instances`) may be culled to what the camera sees, which samples it
+		// between these view depths; receivers grow by soft_expand (the soft shadows' widest blocker search).
+		bool receiver_masked = false;
+		float receiver_near = 0.0;
+		float receiver_far = 0.0;
+		float soft_expand = 0.0;
 	};
 
 	struct RenderSDFGIData {
