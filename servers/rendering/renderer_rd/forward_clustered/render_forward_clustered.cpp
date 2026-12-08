@@ -1435,7 +1435,12 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		uint32_t cull_bands = 1;
 		uint32_t cull_job = 0xFFFFFFFF;
 		// Surfaces drawn as dice copies this frame draw their records raw: no GPU cull list remaps them.
+		mm_cull.element_multi_view = false;
 		const uint32_t cull_command = (surface->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surface->raster_dice_copies) ? 0u : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job);
+		if (cull_command && mm_cull.element_multi_view) {
+			instance_data.flags |= INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL; // Each record's cascade from CullListViews.
+		}
+		mm_cull.element_multi_view = false;
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
 		uint32_t cluster_bands = 0;
 		// A diced surface draws its dice mesh, not the source's clusters.
@@ -3352,6 +3357,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	// Single-pass cascades: the multi-view job made for this surface (_mm_cull_multi_view_job()), from its first LOD.
+	const uint32_t *forced = c.forced_job.is_empty() ? nullptr : c.forced_job.getptr(p_surface);
+	if (forced) {
+		p_lod_index = c.jobs[*forced].lod_first;
+	}
 	// A shadow view draws the shadow mesh, with its own LODs (_fill_render_list()).
 	void *lod_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(lod_surface, p_lod_index);
@@ -3365,7 +3375,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
 	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
-	if (c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
+	if (!forced && c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
 		for (int a = 0; a < 3; a++) {
@@ -3389,7 +3399,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	// Surfaces sorted per LOD keep their own job: their bands start at their own distances.
 	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0);
 	uint32_t job_index;
-	const uint32_t *found = c.job_of.getptr(key);
+	const uint32_t *found = forced ? forced : c.job_of.getptr(key);
 	if (found) {
 		job_index = *found;
 	} else {
@@ -3477,6 +3487,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 
 	const MultiMeshCull::Job &job = c.jobs[job_index];
 	bands = job.lod_bands;
+	// A multi-view job's band b holds count x views entries (its views' records together).
+	const uint32_t job_views = job.views == 0 ? 1 : ((job.views >> 24) & 0xF);
+	c.element_multi_view = job.views != 0;
 	const uint32_t command = c.commands.size() / 5;
 	c.command_needed = MAX(c.command_needed, command + bands);
 	if (command + bands > c.command_capacity) {
@@ -3487,7 +3500,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.commands.push_back(0); // instance count, from the band's counter
 		c.commands.push_back(0);
 		c.commands.push_back(0);
-		c.commands.push_back(b * job.count); // first instance: the band's list follows the one before
+		c.commands.push_back(b * job.count * job_views); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
@@ -3499,6 +3512,185 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	r_bands = bands;
 	r_job = job_index;
 	return command + 1;
+}
+
+void RenderForwardClustered::_mm_cull_view_snapshot(MultiMeshViewCull &r_view) const {
+	const MultiMeshCull &c = mm_cull;
+	for (uint32_t i = 0; i < c.view_plane_count; i++) {
+		r_view.planes[i] = c.view_planes[i];
+	}
+	r_view.plane_count = c.view_valid ? c.view_plane_count : 0;
+	r_view.eye = c.view_eye;
+	r_view.lod = c.view_lod;
+	r_view.lod_multiplier = c.view_lod ? c.view_lod_multiplier : 0.0f;
+	r_view.lod_threshold = c.view_lod ? c.view_lod_threshold : 0.0f;
+	r_view.lod_floor = c.view_lod ? c.view_lod_floor : 0.0f;
+	r_view.camera_free = c.view_camera_free;
+	r_view.receiver_mask = c.view_receiver_mask;
+}
+
+// Single-pass cascades (docs/ideas/shadow-caching.md): one cull job for a MultiMesh surface in several cascades of a
+// merged pass. Views 0 to the last cascade in p_mask, a cascade not in it rejecting every record, so a record's view
+// is its cascade. Each view keeps the LODs its own job would: from its instance LOD to that of the box's farthest
+// point (the band clamp in the JobView's pads), with its own band edges and floor.
+uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurfaceDataCache *p_surface, const MultiMeshViewCull *p_views, const uint32_t *p_lods, uint32_t p_mask) {
+	MultiMeshCull &c = mm_cull;
+	const uint32_t none = 0xFFFFFFFF;
+	GeometryInstanceForwardClustered *inst = p_surface->owner;
+	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
+		return none;
+	}
+	if ((p_surface->shader && p_surface->shader->uses_point_size) || (p_surface->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && p_surface->raster_dice_copies)) {
+		return none;
+	}
+	const uint32_t view_count = 32 - __builtin_clz(p_mask);
+	if (view_count < 2 || view_count > 4) {
+		return none;
+	}
+	const uint32_t first_view = __builtin_ctz(p_mask);
+	const MultiMeshViewCull &v0 = p_views[first_view];
+	for (uint32_t v = 0; v < view_count; v++) {
+		if (!(p_mask & (1u << v))) {
+			continue;
+		}
+		// What the job holds once for every view: the camera-free choice and the LOD distance multiplier.
+		if (p_views[v].camera_free != v0.camera_free || p_views[v].lod != v0.lod || p_views[v].lod_multiplier != v0.lod_multiplier || p_views[v].eye != v0.eye) {
+			return none;
+		}
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *lod_surface = p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
+	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	if (dag) {
+		return none; // Its cluster job picks the detail, per view.
+	}
+	const bool ranges = _mm_cull_record_ranges(inst) && !v0.camera_free;
+	const float scale = inst->lod_model_scale * inst->lod_bias;
+	const bool has_lod = v0.lod && mesh_storage->mesh_surface_has_lod(lod_surface);
+
+	// Each view's LOD range, as _mm_cull_element() takes it for that view alone.
+	uint32_t first_lod = 0xFFFFFFFF;
+	uint32_t last_lod[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	for (uint32_t v = 0; v < view_count; v++) {
+		if (!(p_mask & (1u << v))) {
+			continue;
+		}
+		first_lod = MIN(first_lod, p_lods[v]);
+		last_lod[v] = p_lods[v];
+		if (has_lod) {
+			const AABB &box = inst->transformed_aabb;
+			Vector3 far_point;
+			for (int a = 0; a < 3; a++) {
+				const real_t lo = box.position[a];
+				const real_t hi = box.position[a] + box.size[a];
+				far_point[a] = Math::abs(p_views[v].eye[a] - lo) > Math::abs(p_views[v].eye[a] - hi) ? lo : hi;
+			}
+			uint32_t far_indices = 0;
+			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices);
+			if (far_lod > p_lods[v]) {
+				last_lod[v] = p_lods[v] + MIN(far_lod - p_lods[v] + 1, MM_CULL_MAX_BANDS) - 1;
+			}
+		}
+	}
+	uint32_t bands = 1;
+	for (uint32_t v = 0; v < view_count; v++) {
+		if (p_mask & (1u << v)) {
+			bands = MAX(bands, last_lod[v] - first_lod + 1);
+		}
+	}
+	if (bands > MM_CULL_MAX_BANDS || mesh_storage->mesh_surface_get_index_count(lod_surface, first_lod) == 0) {
+		return none;
+	}
+
+	RendererRD::MeshStorage::MultiMeshCullLayout layout;
+	if (!mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) || layout.count == 0) {
+		return none;
+	}
+	const uint32_t count = MIN(layout.count, inst->instance_count);
+	if (ranges && count >= (1u << 24)) {
+		return none;
+	}
+	const uint32_t entries = count * bands * view_count;
+	c.job_needed = MAX(c.job_needed, c.jobs.size() + 1);
+	c.list_needed = MAX(c.list_needed, c.list_used + entries);
+	if (c.jobs.size() + 1 > c.job_capacity || c.list_used + entries > c.list_capacity) {
+		return none;
+	}
+	MultiMeshCull::JobView job_views[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	for (uint32_t v = 0; v < view_count; v++) {
+		MultiMeshCull::JobView &jv = job_views[v];
+		jv.receiver_mask = 0xFFFFFFFF;
+		if (!(p_mask & (1u << v))) {
+			// Not in this cascade: one plane every box lies outside of (0 . centre - (-1) > 0).
+			jv.planes[0][3] = -1.0f;
+			jv.plane_count = 1;
+			continue;
+		}
+		const MultiMeshViewCull &view = p_views[v];
+		for (uint32_t i = 0; i < view.plane_count; i++) {
+			jv.planes[i][0] = view.planes[i].normal.x;
+			jv.planes[i][1] = view.planes[i].normal.y;
+			jv.planes[i][2] = view.planes[i].normal.z;
+			jv.planes[i][3] = view.planes[i].d;
+		}
+		jv.plane_count = view.plane_count;
+		if (has_lod) {
+			for (uint32_t b = 1; b < bands; b++) {
+				jv.lod_edge[b - 1] = mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, first_lod + b) * scale / view.lod_threshold;
+			}
+		}
+		jv.lod_edge[MM_CULL_MAX_BANDS - 1] = view.lod_floor;
+		jv.receiver_mask = view.receiver_mask;
+		jv.pad0 = p_lods[v] - first_lod; // the view's bands, first and last
+		jv.pad1 = last_lod[v] - first_lod;
+	}
+	const uint32_t views = _mm_cull_job_views_add(job_views, view_count);
+	if (views == 0) {
+		return none;
+	}
+
+	MultiMeshCull::Job job = {};
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
+	const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+	const float margin = 0.33f * float(aabb.get_longest_axis_size()); // as _mm_cull_element()
+	job.aabb_position[0] = aabb.position.x;
+	job.aabb_position[1] = aabb.position.y;
+	job.aabb_position[2] = aabb.position.z;
+	job.aabb_position[3] = margin;
+	job.aabb_size[0] = aabb.size.x;
+	job.aabb_size[1] = aabb.size.y;
+	job.aabb_size[2] = aabb.size.z;
+	job.plane_count = 0; // the views' own
+	job.count = count;
+	job.stride = layout.stride;
+	job.base = layout.base;
+	job.format_2d = layout.format_2d ? 1 : 0;
+	job.list_offset = c.list_used;
+	job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
+	job.flags = (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0);
+	job.range[0] = inst->fade_near_begin;
+	job.range[1] = inst->fade_near_end;
+	job.range[2] = inst->fade_far_begin;
+	job.range[3] = inst->fade_far_end;
+	job.cull_flags = v0.camera_free ? 0xFFFFFFFF : layout.cull_flags;
+	job.state_time = c.frame_time;
+	job.lod_bands = bands;
+	job.lod_first = first_lod;
+	job.lod_eye[0] = v0.eye.x;
+	job.lod_eye[1] = v0.eye.y;
+	job.lod_eye[2] = v0.eye.z;
+	job.lod_eye[3] = v0.lod_multiplier;
+	job.reject_offset = 0xFFFFFFFF;
+	job.receiver_mask = 0xFFFFFFFF;
+	job.visible_base = 0xFFFFFFFF;
+	job.views = views;
+	c.list_used += entries;
+	const uint32_t job_index = c.jobs.size();
+	c.jobs.push_back(job);
+	c.job_multimesh.push_back(inst->data->base);
+	c.job_visible_ok.push_back(0);
+	c.job_visible_source.push_back(0xFFFFFFFF);
+	return job_index;
 }
 
 // Step 5 (docs/ideas/gpu-driven-plants.md): a mesh with clusters (MeshStorage::_mesh_build_clusters()) drawn at full
@@ -3518,6 +3710,9 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	const bool multimesh = inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
 	if (multimesh && p_instance_job == 0xFFFFFFFF) {
 		return 0;
+	}
+	if (multimesh && c.jobs[p_instance_job].views != 0) {
+		return 0; // A multi-view job's lists interleave its views: its records draw whole (single-pass cascades).
 	}
 	// Shadow passes, and the camera's depth prepass where the material has no vertex() of its own, draw the mesh's
 	// shadow mesh (surface_shadow: a Godot import's merged, position-only copy) with its own vertex buffer. The clusters
@@ -5897,6 +6092,12 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	thread_local LocalVector<SceneState::InstanceData> view_capture;
 	keys.clear();
 	capture.clear();
+	thread_local LocalVector<Pair<uint64_t, uint64_t>> fill_keys;
+	fill_keys.clear();
+	uint32_t view_from[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	uint32_t view_size[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	MultiMeshViewCull view_culls[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+	RenderSceneDataRD scene_datas[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 	for (uint32_t v = 0; v < p_count; v++) {
 		const ShadowViewPending &view = p_views[v];
 		const double sx = double(view.rect.size.x) / region.size.x;
@@ -5926,7 +6127,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			r_data.main_cam_transform = view.main_cam_transform;
 			r_data.shadow_pass = true;
 		};
-		RenderSceneDataRD scene_data;
+		RenderSceneDataRD &scene_data = scene_datas[v];
 		fill_scene_data(scene_data, view.projection);
 		RenderDataRD render_data;
 		render_data.scene_data = &scene_data;
@@ -5975,7 +6176,79 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
 		const uint32_t list_size = render_list[RENDER_LIST_SECONDARY].elements.size() - list_from;
 		render_list[RENDER_LIST_SECONDARY].sort_by_key_range(list_from, list_size);
-		_mm_cull_set_view(view.projection, view.transform, true, &scene_data);
+		view_from[v] = list_from;
+		view_size[v] = list_size;
+		// The keys as this cascade's list set them (a surface in several cascades holds the last one's).
+		for (uint32_t i = 0; i < list_size; i++) {
+			const GeometryInstanceSurfaceDataCache *surface = render_list[RENDER_LIST_SECONDARY].elements[list_from + i];
+			fill_keys.push_back(Pair<uint64_t, uint64_t>(surface->sort.sort_key1, surface->sort.sort_key2));
+		}
+		_mm_cull_set_view(view.projection, view.transform, true, &scene_datas[v]);
+		mm_cull.view_receiver_mask = view.receiver_mask;
+		_mm_cull_view_snapshot(view_culls[v]);
+		mm_cull.view_receiver_mask = 0xFFFFFFFF;
+		_mm_cull_clear_view();
+
+		flip_cull = view.reverse_cull_face != view.flip_y;
+	}
+
+	// Multi-view MultiMesh jobs: a culled MultiMesh in several cascades is one job whose records each cascade tests
+	// (planes, receiver mask, LOD band from its JobView), one indirect draw per band for all of them, each record's
+	// cascade beside it in CullListViews. The job draws with the first cascade's element; the others' are dropped.
+	static const bool multi_view_jobs = !OS::get_singleton()->has_environment("BERLENGA_SHADOW_VIEW_JOBS") || OS::get_singleton()->get_environment("BERLENGA_SHADOW_VIEW_JOBS") != "0";
+	mm_cull.forced_job.clear();
+	struct ViewGroup {
+		uint32_t mask = 0;
+		uint32_t lods[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+	};
+	thread_local HashMap<GeometryInstanceSurfaceDataCache *, ViewGroup> groups;
+	groups.clear();
+	if (multi_view_jobs && p_count > 1 && mm_cull.job_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling")) {
+		for (uint32_t v = 0; v < p_count; v++) {
+			for (uint32_t i = 0; i < view_size[v]; i++) {
+				GeometryInstanceSurfaceDataCache *surface = render_list[RENDER_LIST_SECONDARY].elements[view_from[v] + i];
+				if (!(surface->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || surface->owner->instance_count < MM_CULL_MIN_INSTANCES) {
+					continue;
+				}
+				ViewGroup &group = groups[surface];
+				group.mask |= 1u << v;
+				group.lods[v] = uint32_t(fill_keys[view_from[v] + i - render_list_from].first & 0xFF); // lod_index, the low byte
+			}
+		}
+		for (KeyValue<GeometryInstanceSurfaceDataCache *, ViewGroup> &kv : groups) {
+			if ((kv.value.mask & (kv.value.mask - 1)) == 0) {
+				continue; // In one cascade: its own job.
+			}
+			const uint32_t job = _mm_cull_multi_view_job(kv.key, view_culls, kv.value.lods, kv.value.mask);
+			if (job != 0xFFFFFFFF) {
+				mm_cull.forced_job.insert(kv.key, job);
+			}
+		}
+	}
+
+	// Per cascade: its keys back, the elements a multi-view job draws for it dropped, then its instances.
+	uint32_t write = render_list_from;
+	for (uint32_t v = 0; v < p_count; v++) {
+		const ShadowViewPending &view = p_views[v];
+		RenderList &rl = render_list[RENDER_LIST_SECONDARY];
+		const uint32_t list_from = write;
+		for (uint32_t i = 0; i < view_size[v]; i++) {
+			GeometryInstanceSurfaceDataCache *surface = rl.elements[view_from[v] + i];
+			const Pair<uint64_t, uint64_t> &key = fill_keys[view_from[v] + i - render_list_from];
+			surface->sort.sort_key1 = key.first;
+			surface->sort.sort_key2 = key.second;
+			const uint32_t *job = mm_cull.forced_job.is_empty() ? nullptr : mm_cull.forced_job.getptr(surface);
+			if (job) {
+				const ViewGroup &group = groups[surface];
+				if ((group.mask & ((1u << v) - 1)) != 0) {
+					continue; // An earlier cascade's element draws the job.
+				}
+				surface->sort.lod_index = mm_cull.jobs[*job].lod_first;
+			}
+			rl.elements[write++] = surface;
+		}
+		const uint32_t list_size = write - list_from;
+		_mm_cull_set_view(view.projection, view.transform, true, &scene_datas[v]);
 		mm_cull.view_receiver_mask = view.receiver_mask;
 		fill_instance_flags_or = v << INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT;
 		view_capture.resize(list_size);
@@ -5986,22 +6259,23 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		fill_instance_flags_or = 0;
 		// What the merge below needs of each element: its data and its keys (the surface's own are the last view's).
 		for (uint32_t i = 0; i < list_size; i++) {
-			const GeometryInstanceSurfaceDataCache *surface = render_list[RENDER_LIST_SECONDARY].elements[list_from + i];
+			const GeometryInstanceSurfaceDataCache *surface = rl.elements[list_from + i];
 			capture.push_back(view_capture[i]);
 			MergeKey key;
 			key.key1 = surface->sort.sort_key1;
 			key.key2 = surface->sort.sort_key2;
 			key.index = list_from + i - render_list_from;
-			const RenderElementInfo &info = render_list[RENDER_LIST_SECONDARY].element_info[list_from + i];
+			const RenderElementInfo &info = rl.element_info[list_from + i];
 			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && !surface->is_raster_diced() && surface->owner->instance_count <= 1;
 			key.mirror = surface->owner->mirror;
 			keys.push_back(key);
 		}
 		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 		_mm_cull_clear_view();
-
-		flip_cull = view.reverse_cull_face != view.flip_y;
 	}
+	mm_cull.forced_job.clear();
+	render_list[RENDER_LIST_SECONDARY].elements.resize(write);
+	render_list[RENDER_LIST_SECONDARY].element_info.resize(write);
 	// Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw, each instance
 	// carrying its cascade (still casters whose draws aren't culled jobs; the MultiMesh and cluster draws keep their own,
 	// first, in the order they were filled). Depth is the nearest whatever the order, so the image is unchanged.

@@ -233,7 +233,7 @@ layout(location = 9) out float dp_clip;
 layout(location = 10) out flat uint instance_index_interp;
 #if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
 // Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
-layout(location = 15) out flat uint shadow_view_interp;
+layout(location = 13) out flat uint shadow_view_interp; // 13 is vertex lighting's, never in depth; 15 on are varyings
 out float gl_ClipDistance[4];
 #endif
 
@@ -1270,7 +1270,7 @@ layout(location = 9) in float dp_clip;
 
 layout(location = 10) in flat uint instance_index_interp;
 #if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-layout(location = 15) in flat uint shadow_view_interp;
+layout(location = 13) in flat uint shadow_view_interp;
 #endif
 
 #ifdef MODE_VISIBILITY_IDS
