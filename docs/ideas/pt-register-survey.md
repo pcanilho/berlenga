@@ -127,6 +127,8 @@ Compute passes (199 distinct compute shaders in the meadow run). All are light e
    if the 4090 shows stack pressure. `shadow_resolve_at_end` (8 Dec) traces the queue after the next ray is sampled,
    so the surface and material are no longer live across the shadow callable: forest base closest hit stack 1248 ->
    928 B, scratch 68 -> 36 KB (docs/ideas/inline-shadow-rays.md).
+   Packing the payload before the queue is traced (8 Dec) takes every closest hit from 928 to 880 B. The shadow
+   callable inside the inline loop sets that figure: without it the hit needs 704 B.
 
 Parity (lavapipe, grass bench `--terrain-material`, GRASS_DIAG=nofog,nograss, `--fixed-fps 30`, 4 spp): switch on vs off
 61.7 dB, 1 px over 30, means equal; on vs on again 61.7 dB (the noise floor). With grass the stills differ run to run

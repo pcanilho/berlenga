@@ -312,6 +312,13 @@ void path_pack(inout PathPayload p, PathState s) {
 	p.bsdf_pdf = s.bsdf_pdf;
 }
 
+// Replaces the radiance path_pack() stored, with the same clamp and rounding, and keeps the throughput beside it.
+void payload_set_radiance(inout PathPayload p, vec3 p_radiance) {
+	vec3 r = clamp(p_radiance, vec3(0.0), vec3(65504.0));
+	p.packed_rt[0] = packHalf2x16(vec2(r.r, r.g));
+	p.packed_rt[1] = (p.packed_rt[1] & 0xffff0000u) | (packHalf2x16(vec2(r.b, 0.0)) & 0xffffu);
+}
+
 // Peel ray setup. p_scene_depth: NDC depth of the segment's opaque hit, 0.0 = far.
 void path_pack_peel(inout PathPayload p, PathState s, float p_scene_depth) {
 	path_pack(p, s);
