@@ -2146,6 +2146,8 @@ RenderForwardClustered::Scale3DMode RenderForwardClustered::_resolve_scale_3d_mo
 }
 
 void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr) {
+	// The frame's tail: the next frame's async work may start beside it (async-frame-overlap.md).
+	RD::get_singleton()->mark_frame_tail();
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);

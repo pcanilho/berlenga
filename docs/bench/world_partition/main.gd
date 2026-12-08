@@ -149,6 +149,8 @@ func _build_town() -> void:
 	wp.max_loading_cells = int(args.get("max-loading", "4"))
 	wp.streaming = not args.has("resident")
 	wp.keep_instanced = int(args.get("keep", "16"))
+	if args.has("node-cells"):
+		wp.fast_geometry = false
 	if args.has("no-pt-cells"):
 		wp.path_tracing_cells = false
 	add_child(wp)

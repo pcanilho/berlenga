@@ -905,6 +905,8 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 		}
 	}
 	const RD::ComputeListID list = c->rd->compute_list_begin();
+	// Flow records outside the renderer's labels: name each pass for GPU markers and the pass census.
+	c->rd->compute_list_set_debug_name(list, String("Flow ") + (p_params->debugLabel ? String::utf8(p_params->debugLabel) : String("pass")));
 	c->rd->compute_list_bind_compute_pipeline(list, p->pipeline);
 	for (int s = 0; s < MAX_SETS; s++) {
 		if (uniform_sets[s].is_valid()) {
