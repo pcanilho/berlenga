@@ -80,6 +80,14 @@ rt_screen_uv = vec2(RT_LAUNCH_ID.xy) / vec2(RT_LAUNCH_SIZE.xy);
 rt_frag_coord = vec4(RT_LAUNCH_ID.xy, 0.0, 1.0);
 // IN_SHADOW_PASS: true for every ray but the camera's.
 rt_in_shadow_pass = is_shadow_ray(payload.packed_bounces_flags) || get_total_bounces(payload.packed_bounces_flags) != 0u;
+// STOCHASTIC_RANDOM: a hash of the path's random state, which is left as it was so the path's own samples do not
+// change with the setting (PCG output permutation, Jarzynski and Olano, JCGT 9(3) 2020).
+{
+	uint rt_sr = payload.rng_state * 747796405u + 2891336453u;
+	rt_sr = ((rt_sr >> ((rt_sr >> 28u) + 4u)) ^ rt_sr) * 277803737u;
+	rt_sr = (rt_sr >> 22u) ^ rt_sr;
+	rt_stochastic_random = float(rt_sr >> 8u) * (1.0 / 16777216.0);
+}
 
 // Both relative to rt_origin, so the product stays precise far from the world origin.
 mat4 rt_default_modelview_matrix = rt_view_matrix * mat4(RT_OBJECT_TO_WORLD);
