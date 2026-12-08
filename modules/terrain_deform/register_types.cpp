@@ -44,6 +44,38 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(TerrainDeformer3D);
 	GDREGISTER_CLASS(TerrainDataMap3D);
 	GDREGISTER_CLASS(TerrainGenerator3D);
+	GDREGISTER_CLASS(TerrainVirtualTexture);
+	// The ground material's runtime virtual texture (docs/ideas/terrain-virtual-texture.md): cache_pages per side of
+	// the page atlas (256-texel pages), bake_budget pages baked a frame at most.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/enabled", true);
+	// Read per frame: off, the shader reads no page and nothing bakes (the same shader: an A/B within one launch).
+	GLOBAL_DEF("rendering/terrain/virtual_texture/reads", true);
+	// Read per frame: the pages the colour pass asks for (GPU feedback, Forward+) lead; off, pages by distance only.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/feedback", false); // on once the cloud and PC A/Bs pass
+	// Path-traced diffuse bounces read the next coarser resident page (down to the coarsest level) rather than the
+	// blend per pixel when their own level is not resident. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_coarser", true);
+	// TerrainMaterial3D's feature switches (geology, dune tone, granule ripples, bare soil, face multiplanar) compiled
+	// into its shader rather than read as uniforms. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/compiled_features", true);
+	// Diagnostic only (frames lose detail): the path tracer's ground hit shader without the blend per pixel, to measure
+	// what its registers cost. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/pt_pages_only_test", false);
+	// Path-traced bounces read pages only (coarser ones down to the coarsest), never the blend per pixel: in the bounce
+	// hit groups (RAY_IS_PRIMARY false at compile time) the blend folds away. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_pages_only", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 24);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
+	// BC3 / BC5 pages compressed on the GPU as they bake (6 bytes a texel instead of 16).
+	GLOBAL_DEF("rendering/terrain/virtual_texture/compression", true);
+	// Debug tint, read when the ground shader is built (start-up): Reasons, the ground read from the pages green and
+	// why the rest keeps the blend per pixel; Slope, the steep faces kept per pixel by their slope band.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/debug_view", PROPERTY_HINT_ENUM, "Off,Reasons,Slope,Side"), 0);
+	// Faces steeper than this keep the layer blend per pixel.
+	// Faces that look more along x or z than up are paged in that axis's plane (side pages); off, faces past 50 degrees
+	// keep the blend per pixel.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/side_pages", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/terrain/virtual_texture/max_slope", PROPERTY_HINT_RANGE, "10,90,1,suffix:\u00b0"), 90.0);
 	// The world cache (world_cache.h): stage results kept on disk under a hash of their inputs.
 	GLOBAL_DEF("world/cache/enabled", true);
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "world/cache/path", PROPERTY_HINT_GLOBAL_DIR), "");
