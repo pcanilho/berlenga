@@ -3498,6 +3498,18 @@
 		<member name="rendering/pathtracing/persistent_instances" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], each traced mesh instance keeps its acceleration-structure instances and geometry data from frame to frame, and only instances that changed (moved, changed material, mesh, layers or visibility) are written again. In scenes with many static objects this removes most of the path tracer's per-object CPU work each frame. A changed material rewrites only the instances that use it; changing a mesh, the shadow-caster masks of the lights or the camera's cull mask, or moving the relative origin, rewrites them all once. A MultiMesh above [member rendering/pathtracing/multimesh_merged_blas_max_triangles] keeps its per-record instances the same way, and writes them all again in a frame where any record changes. Skinned, blend-shape, vertex-captured, billboard and mesh-LOD surfaces, merged MultiMeshes and particles are written every frame as before. When disabled, every instance is written every frame, as Godot does.
 		</member>
+		<member name="rendering/pathtracing/precompile/max_variants" type="int" setter="" getter="" default="4">
+			How many of the recorded path tracing pipeline variants are built at start-up when [member rendering/pathtracing/precompile/recorded_variants] is on, the most traced first. Each holds a pipeline in video memory until a few seconds of tracing show it is not used.
+		</member>
+		<member name="rendering/pathtracing/precompile/on_cpu_device" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], recorded variants and parallel hit group builds are also used on a CPU Vulkan device (such as lavapipe). Off by default: a CPU driver keeps each hit group's compiled code in system memory and needs gigabytes for a link, so there each pipeline is built when a frame first draws with it.
+		</member>
+		<member name="rendering/pathtracing/precompile/parallel_hit_groups" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], when the path tracing pipeline is rebuilt for new materials, each new material's hit shaders and hit group library are compiled on their own thread and then linked, instead of one after another. The pipeline is the same; materials are path traced sooner after they appear.
+		</member>
+		<member name="rendering/pathtracing/precompile/recorded_variants" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the path tracing pipeline variants a project traces (its sample count, bounces, denoiser and the material features in use) are recorded in the shader cache, and on the next launch on the same device path tracing is set up on the first rendered frame and those variants are built in the background, as Unreal's bundled PSO cache does. The first traced frame then finds its pipeline built instead of being drawn raster while it compiles. Needs [member rendering/pathtracing/async_shader_compilation]. While they build, [method RenderingServer.get_rendering_not_ready_reasons] reports [constant RenderingServer.RENDERING_NOT_READY_PIPELINE_PRECOMPILE].
+		</member>
 		<member name="rendering/pathtracing/scene_feature_elision" type="bool" setter="" getter="" default="true">
 			Compiles the path tracer's code for a [BaseMaterial3D] feature (snow, glaze, ground deform, mud, canopy and moving wetness, hair) out of its hit shaders while no material holds that feature. A branch no surface takes still reserves its registers on the GPU, so leaving it out lets more rays run at once. The image is the same: a frame never traces with a shader that leaves out a feature the scene uses, and while the matching shader builds the frame is traced with the full one when it is ready.
 		</member>
@@ -3926,6 +3938,12 @@
 		</member>
 		<member name="rendering/shader_compiler/early_variant_groups" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer starts compiling the shader variants that draw motion vectors as soon as a viewport turns on TAA or a temporal upscaler, so materials loaded afterwards compile them with their other variants, rather than all at once on the first frame that needs them. The compiled shaders are identical either way.
+		</member>
+		<member name="rendering/shader_compiler/precompile_canvas_pipelines" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], canvas item shaders compile their pipelines in the background ahead of their first draw. Canvas items have no ubershader, so otherwise a shader's first draw into a render target compiles its pipeline on the spot. Every pipeline key that rects, nine-patches and primitives draw with (render target format, lighting, primitive) is compiled for every canvas shader: for those already loaded when the key is first drawn, and for later ones when their code is set. The keys of single-sampled LDR and HDR render targets are known from the start. Has no effect on a CPU rendering device.
+		</member>
+		<member name="rendering/shader_compiler/precompile_extra_passes" type="bool" setter="" getter="" default="true">
+			Also compiles ahead, with each surface's other pipelines, the pipelines of the passes that draw it besides the main ones: the weighted blended OIT pass for [code]blend_oit[/code] materials (whose shader variants then compile when such a material loads, not on its first drawn frame), the depth-only passes of [member rendering/transparency/refraction_second_layer] for materials that read the screen, and the path-traced transparency layer once DLSS Ray Reconstruction runs. Without it each is compiled on the first frame that draws it. Has no effect on a CPU rendering device, where every draw compiles its own pipeline.
 		</member>
 		<member name="rendering/shader_compiler/share_identical_compiles" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], materials whose shader code is identical share each compiled variant while their compiles are in flight, so that code compiles once. This mostly helps when a variant group is enabled at run time and every material recompiles at once. The compiled shaders are identical either way.
