@@ -1087,8 +1087,13 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 		return vec3(0.0);
 	}
 	float w = rt_mis_power(pdf_l, rt_pt_continuation_pdf(N, V, L, material));
+#ifdef RT_SHADOW_DEFER_NEE
+	rt_shadow_push(rt_shadow_origin(p_origin, L), L, max(dist * 0.999 - 0.002, 0.0), p_shadow_mask, -1.0, f * Le * (w / pdf_l), vec3(1.0));
+	return vec3(0.0);
+#else
 	vec3 vis = lights_trace_shadow_ray(rt_shadow_origin(p_origin, L), L, max(dist * 0.999 - 0.002, 0.0), p_shadow_mask, rng_state);
 	return f * Le * vis * (w / pdf_l);
+#endif
 }
 
 // Whether a bounce ray from p_origin along p_dir would leave the scene (raytracing_sky_nee_inc.glsl): the bounce rays'
@@ -1267,6 +1272,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active()) {
 		lit += rt_sky_light_sample(hit_pos_offset, N, V, material, rng_state);
 	}
+#if defined(RT_SHADOW_DEFER_NEE) && !defined(RT_SHADOW_RESOLVE_AT_END)
+	lit += rt_shadow_resolve(rng_state);
+#endif
 	return lit;
 }
 
@@ -1944,6 +1952,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	if (shade) {
 		lit = shade_local_surface(h, m, N, V, shade_indirect, ps.bsdf_pdf, ps.rng_state);
 	}
+#ifdef RT_SHADOW_RESOLVE_AT_END
+	// What this surface's light is multiplied by on its way into ps.radiance: the light the queued shadow rays let
+	// through takes the same factor at the end of the hit.
+	vec3 shadow_light_scale = vec3(0.0);
+#endif
 
 	bool sample_continuation = true;
 	if (peel) {
@@ -1955,6 +1968,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			} else {
 				ps.radiance += contribution;
 			}
+#ifdef RT_SHADOW_RESOLVE_AT_END
+			shadow_light_scale = (bclass == RT_BLEND_CLASS_SUB ? -source_alpha : source_alpha) * ps.throughput;
+#endif
 			// Add/Sub don't attenuate the destination (peel_alpha above), but they
 			// still need a chance at their own indirect bounce so they can pick up
 			// GI/sky ambient like every other blend class does. Premult adds its
@@ -1993,6 +2009,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		sample_continuation = rand(ps.rng_state) < continuation_alpha;
 	} else {
 		ps.radiance += ps.throughput * lit;
+#ifdef RT_SHADOW_RESOLVE_AT_END
+		shadow_light_scale = ps.throughput;
+#endif
 		light_reuse_here = false;
 
 		// =================================================================
@@ -2036,6 +2055,16 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 
 	bool continued = sample_continuation && !ir_replay && sample_surface_continuation(h, m, N, V, ps);
 
+#ifdef RT_SHADOW_RESOLVE_AT_END
+	// rendering/pathtracing/shadow_resolve_at_end: the queued shadow rays go last, once the surface, its material and
+	// the next ray's sampling are done with, so only the path state stays live across the shadow callable
+	// (NVIDIA, "Path Tracing Optimization in Indiana Jones: SER and Live State Reductions", 2025).
+	if (peel) {
+		if (continued) {
+			ps.packed_bounces_flags |= PEEL_HAS_CONTINUATION_FLAG;
+		}
+	} else {
+#else
 	if (peel) {
 		if (continued) {
 			ps.packed_bounces_flags |= PEEL_HAS_CONTINUATION_FLAG;
@@ -2044,6 +2073,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		payload_set_peel_alpha(payload, peel_alpha);
 		return;
 	}
+#endif
 
 	if (!continued) {
 		ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
@@ -2071,5 +2101,14 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	if (rc_training) {
 		ps.packed_bounces_flags |= RT_RC_ELIGIBLE_FLAG;
 	}
+#ifdef RT_SHADOW_RESOLVE_AT_END
+	}
+	ps.radiance += shadow_light_scale * rt_shadow_resolve(ps.rng_state);
 	path_pack(payload, ps);
+	if (peel) {
+		payload_set_peel_alpha(payload, peel_alpha);
+	}
+#else
+	path_pack(payload, ps);
+#endif
 }
