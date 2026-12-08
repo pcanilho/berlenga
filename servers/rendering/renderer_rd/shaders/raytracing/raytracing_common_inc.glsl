@@ -15,8 +15,12 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// The samples this dispatch traces, [sample_begin, sample_end); sample_end 0 is all of them. A pixel whose samples
 	// alone outrun the dispatch cap is traced in runs of samples, one dispatch each (as Cycles' render scheduler sizes
 	// its kernel launches in samples): each run adds its share to the running mean in the output image.
-	uint sample_begin; // the ray-traced GI tier's variant: the reflection trace cutoff's float bits
+	uint sample_begin;
 	uint sample_end;
+	uint pass; // RT_PASS_*: the trace, or a reuse pass after it (one dispatch over the whole frame)
+	uint pad0;
+	uint pad1;
+	uint pad2;
 }
 rt_launch_band;
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))

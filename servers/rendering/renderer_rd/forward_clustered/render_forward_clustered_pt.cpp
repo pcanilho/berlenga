@@ -672,7 +672,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			const uint32_t sample_begin = whole ? 0u : uint32_t(s0);
 			const uint32_t sample_end = whole ? 0u : (s0 + run_samples >= spp ? UINT32_MAX : uint32_t(s0 + run_samples));
 			for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
-				const uint32_t band[4] = { y, (uint32_t)height, sample_begin, sample_end };
+				const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, 0u, 0u, 0u };
 				RD::get_singleton()->raytracing_list_set_push_constant(raytracing_list, band, sizeof(band));
 				RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
 			}
@@ -1483,7 +1483,8 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		if (reflections) {
 			memcpy(&cutoff_bits, &trace_cutoff, sizeof(cutoff_bits));
 		}
-		const uint32_t band[4] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u };
+		// The raygen's RTLaunchBand, 8 words as PR 439 (ReSTIR) laid it out: pass 0 is the trace.
+		const uint32_t band[8] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u, 0u, 0u, 0u, 0u };
 		rd->raytracing_list_set_push_constant(list, band, sizeof(band));
 		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, (uint32_t)extent.y, 1);
 		rd->raytracing_list_end();
