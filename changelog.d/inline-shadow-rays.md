@@ -10,4 +10,5 @@
 - The path tracer's closest hit shader traces its light samples' shadow rays from one place, about halving its size (rendering/pathtracing/shadow_single_site).
 
 ### Fixed
+- The path tracer traces TerrainMaterial3D and other shaders whose only discards are for baking or the camera cut-out as opaque: they ran their whole material as an any-hit on every ray (rendering/pathtracing/ignore_raster_only_discards).
 - The volumetric fog's ray-query shadows now tint premultiplied-alpha casters as the path tracer does.

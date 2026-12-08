@@ -571,6 +571,8 @@ public:
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
 	static bool opaque_shadow_traversal();
+	static bool raster_only_discards_ignored();
+	static bool _discards_only_raster_passes(const String &p_code);
 
 	struct MaterialData : public RendererRD::MaterialStorage::MaterialData {
 		ShaderData *shader_data = nullptr;

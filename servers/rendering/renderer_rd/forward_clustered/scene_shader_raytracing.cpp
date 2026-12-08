@@ -120,6 +120,143 @@ bool SceneShaderRaytracing::_shadow_callables_enabled() {
 	return enabled;
 }
 
+// rendering/pathtracing/ignore_raster_only_discards (restart, on): see _discards_only_raster_passes().
+bool SceneShaderRaytracing::raster_only_discards_ignored() {
+	static const bool on = bool(GLOBAL_GET("rendering/pathtracing/ignore_raster_only_discards"));
+	return on;
+}
+
+// Whether every `discard` in a spatial shader sits under a condition the path tracer never meets, so its hit
+// group needs no any-hit: inside an if whose condition is a conjunction with IN_BAKE_PASS (renamed false in the
+// path tracer) or a camera cut-out (camera_cutout_discard(), which the raygen does by starting camera rays past
+// the cut). TerrainMaterial3D guards its cut-out with !IN_BAKE_PASS too, which BaseMaterial3D's exact-text test
+// (MaterialStorage::shader_discards_only_for_camera_cutout) misses, and discards side-page bake faces: so the
+// ground, the most-hit surface, ran a 133k-instruction any-hit on every ray and its shadow callable on every
+// shadow ray (tools/rt_shader_stats, RDNA3). Conservative: any other discard, an || in a guard, or a guard that
+// cannot be read keeps the any-hit.
+bool SceneShaderRaytracing::_discards_only_raster_passes(const String &p_code) {
+	// Comments blanked, same length.
+	String code = p_code;
+	{
+		char32_t *c = code.ptrw();
+		const int len = code.length();
+		int comment = 0;
+		for (int i = 0; i < len; i++) {
+			if (comment == 1) {
+				if (c[i] == '\n') {
+					comment = 0;
+				} else {
+					c[i] = ' ';
+				}
+				continue;
+			}
+			if (comment == 2) {
+				if (c[i] == '*' && i + 1 < len && c[i + 1] == '/') {
+					c[i] = ' ';
+					c[i + 1] = ' ';
+					comment = 0;
+					i++;
+				} else if (c[i] != '\n') {
+					c[i] = ' ';
+				}
+				continue;
+			}
+			if (c[i] == '/' && i + 1 < len && (c[i + 1] == '/' || c[i + 1] == '*')) {
+				comment = c[i + 1] == '/' ? 1 : 2;
+				c[i] = ' ';
+				c[i + 1] = ' ';
+				i++;
+			}
+		}
+	}
+	const char32_t *c = code.get_data();
+	const int len = code.length();
+
+	// An if header's condition guards code the path tracer never runs.
+	auto raster_only_guard = [&](const String &p_header) -> bool {
+		String h = p_header.strip_edges();
+		if (h.begins_with("else")) {
+			h = h.substr(4).strip_edges();
+		}
+		if (!h.begins_with("if")) {
+			return false;
+		}
+		const int open = h.find_char('(');
+		const int close = h.rfind_char(')');
+		if (open < 0 || close <= open) {
+			return false;
+		}
+		const String cond = h.substr(open + 1, close - open - 1);
+		if (cond.contains("||")) {
+			return false;
+		}
+		if (cond.contains("camera_cutout_discard(")) {
+			return true;
+		}
+		const Vector<String> terms = cond.split("&&");
+		for (const String &t : terms) {
+			String term = t.strip_edges();
+			while (term.begins_with("(") && term.ends_with(")")) {
+				term = term.substr(1, term.length() - 2).strip_edges();
+			}
+			if (term == "IN_BAKE_PASS") {
+				return true;
+			}
+		}
+		return false;
+	};
+	// The statement text that ends at p_end (exclusive): back to the previous ';', '{' or '}'.
+	auto header_before = [&](int p_end) -> String {
+		int b = p_end - 1;
+		int paren = 0;
+		while (b >= 0) {
+			if (c[b] == ')') {
+				paren++;
+			} else if (c[b] == '(') {
+				paren--;
+			} else if (paren == 0 && (c[b] == ';' || c[b] == '{' || c[b] == '}')) {
+				break;
+			}
+			b--;
+		}
+		return code.substr(b + 1, p_end - b - 1);
+	};
+
+	int discards = 0;
+	for (int i = 0; i < len; i++) {
+		if (c[i] != 'd' || i + 7 > len || code.substr(i, 7) != "discard") {
+			continue;
+		}
+		if ((i > 0 && is_ascii_identifier_char(c[i - 1])) || (i + 7 < len && is_ascii_identifier_char(c[i + 7]))) {
+			continue;
+		}
+		discards++;
+		bool guarded = false;
+		// A braceless `if (...) discard;`.
+		if (raster_only_guard(header_before(i))) {
+			guarded = true;
+		}
+		// Every enclosing block's header.
+		int depth = 0;
+		for (int b = i - 1; b >= 0 && !guarded; b--) {
+			if (c[b] == '}') {
+				depth++;
+			} else if (c[b] == '{') {
+				if (depth > 0) {
+					depth--;
+				} else if (raster_only_guard(header_before(b))) {
+					guarded = true;
+				}
+			}
+		}
+		if (!guarded) {
+			return false;
+		}
+		i += 6;
+	}
+	return discards > 0;
+}
+
 bool SceneShaderRaytracing::opaque_shadow_traversal() {
 	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/opaque_shadow_traversal"));
 	return enabled;
@@ -944,7 +1081,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.is_procedural = p_is_procedural;
 	// The camera cut-out's discard is raygen's to do (camera rays start past the cut, rt_cutout_tmin()): a shader whose
 	// only discards are that cut-out stays opaque, with no any-hit, as its shadow maps keep the shared material.
-	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code));
+	r_entry.uses_alpha_clip = detected_alpha_clip || (detected_discard && !RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code) && !(raster_only_discards_ignored() && _discards_only_raster_passes(code)));
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.may_refract = uses_transmission && uses_ior;
