@@ -4831,10 +4831,13 @@ int Main::start() {
 
 			if (!game_path.is_empty()) {
 				// Berlenga: with a window and a boot image, load the main scene on a thread under a splash that keeps
-				// drawing its progress (docs/ideas/boot-splash-progress.md). Otherwise the upstream path.
+				// drawing its progress (docs/ideas/boot-splash-progress.md). Otherwise the upstream path. The splash
+				// draws into its own viewport, never into the root one, so frames saved from the root viewport
+				// (screenshots, stills) never hold it.
 				const bool splash_progress = GLOBAL_GET("application/boot_splash/show_progress") && boot_splash_image.is_valid() &&
 						DisplayServer::get_singleton()->get_name() != "headless" &&
-						Engine::get_singleton()->get_write_movie_path().is_empty();
+						Engine::get_singleton()->get_write_movie_path().is_empty() &&
+						OS::get_singleton()->get_current_rendering_method() != "gl_compatibility"; // Composites as a second screen blit (RD only).
 				if (splash_progress) {
 					BootSplash *splash = memnew(BootSplash);
 					splash->setup(boot_splash_image, boot_splash_image_bg, boot_splash_image_stretch, boot_splash_image_filter, boot_splash_image_default, minimum_time_msec);

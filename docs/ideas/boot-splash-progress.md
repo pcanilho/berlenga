@@ -83,3 +83,56 @@ splash.
 - `application/boot_splash/intro` (on): the live mark, default splash only.
 
 The overlay is skipped in headless runs, in the editor and the project manager, and when no main scene is set.
+
+## Shader compile progress (8 Dec 2026, evening)
+
+Paulo asked for the splash to cover shader compiles, look modern, and follow how the best games and engines do it. A
+bench sat on a grey window for over two minutes while pipelines compiled, because benches had opted out of the splash so
+their stills would not hold it.
+
+### What current games and engines do (latest first)
+
+- **Advanced Shader Delivery (Microsoft, Nov 2026).** 74 games in the Xbox app on PC ship precompiled shaders,
+  including Call of Duty: Black Ops 7 and Modern Warfare 4, Crimson Desert, Kingdom Come: Deliverance II, STALKER 2 and
+  Oblivion Remastered ([list](https://developer.microsoft.com/en-us/games/articles/2026/11/great-games-that-load-faster-with-advanced-shader-delivery/)).
+  The best compile screen is none, which needs a store and a driver path we do not have. For everyone else the
+  compile stays on the player's machine.
+- **Modern Warfare 4 (Oct 2026).** Shader preloading in the launcher before Play; Steam still compiles once at first
+  launch ([report](https://www.scenegamers.com/en/artikel/modern-warfare-4-das-nervige-compiling-shaders-auf-dem-pc-ist-geschichte.html)).
+- **Phantom Blade Zero (2026).** Full-screen key art, "Compiling Shaders..." with a percentage and a thin bar under it,
+  cannot be skipped ([guide](https://allthings.how/phantom-blade-zero-compiling-shaders/)). The common shape in 2025-26
+  releases: one quiet line, a label, a percentage.
+- **Unreal Engine 5.6/5.7.** Hold the first loading screen until `FShaderPipelineCache::NumPrecompilesRemaining()` is
+  zero, global shaders included; budget under a minute on a cold driver cache
+  ([docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)). Epic, on the
+  forum: this is the recommended approach, and their own projects let it run on every launch
+  ([thread](https://forums.unrealengine.com/t/pso-precache-loading-screen/2658405)). No built-in bar; a game
+  divides the remaining count against its start.
+- **What players dislike** (PC Gamer, Aug 2025, [article](https://www.pcgamer.com/games/the-compiling-shaders-screen-is-the-worst-screen-in-gaming-heres-how-to-make-it-suck-less)):
+  raw counts such as "1,239 of 22,594 shaders" and a screen with no sign of life.
+- **Linear progress style.** Material 3's 2024 update gives the line rounded ends, a gap between the filled part and
+  the rest of the track ([Flutter notes](https://docs.flutter.dev/release/breaking-changes/updated-material-3-progress-indicators)).
+  Harrison et al. ([CHI 2010](https://www.chrisharrison.net/index.php/Research/ProgressBars2)): a pattern moving
+  backwards over the filled part makes the same wait feel shorter.
+
+### Design
+
+- **Two segments** on one line: loading (scene, then the game's own progress), then shaders. A phase never resets the
+  line, and each segment reads on its own. Gap and rounded ends as in Material 3; silver fill to match the mark.
+- **Caption** under the line: the phase in spaced capitals on the left ("LOADING", "COMPILING SHADERS", or the game's
+  own text) and a percentage on the right. No counts.
+- **Real numbers.** New `RenderingServer.get_rendering_info()` values `RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT`
+  and `RENDERING_INFO_PIPELINE_COMPILES_FINISHED` count raster pipelines (`PipelineHashMapRD`) and path tracing
+  variants (the `PT_PIPELINE` start and landing points, recorded precompiles included). The shader share is finished
+  over finished plus in flight since the splash started, held below 98% until the not-ready reasons clear. With a
+  warm cache nothing is queued: the segment fills as the frames clear and shows no percentage.
+- **Sheen** running backwards over the filled part, so a long single compile still shows life.
+- **Never in captures.** The splash draws into a viewport of its own that composites over the window after the root
+  viewport (a transparent viewport's screen blit now alpha blends over earlier blits to the same window). Root
+  viewport textures, stills and Movie Maker never hold it, so benches no longer opt out: they show the splash until
+  rendering is ready. Not used with the Compatibility renderer, which presents per viewport.
+- **Slow frames.** Ready also when two clear frames span half a second, so a path traced bench at seconds per frame
+  is not held for 30 frames.
+
+A compile that blocks the main or render thread (synchronous path tracing compiles) still freezes the window: nothing
+can draw then.

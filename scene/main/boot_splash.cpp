@@ -29,6 +29,7 @@
 #include "scene/resources/image_texture.h"
 #include "scene/resources/packed_scene.h"
 #include "scene/theme/theme_db.h"
+#include "servers/display/display_server.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
 
@@ -44,12 +45,13 @@
 #include "scene/resources/sky.h"
 #endif
 
-// Steel accent of the default editor theme, so the line reads as the engine's.
-static const Color HAIRLINE_FILL = Color(0.56, 0.71, 0.85);
+// The silver of the mark, so the line reads as part of the lockup.
+static const Color LINE_FILL = Color(0.88, 0.88, 0.9);
 static constexpr double FADE_SECONDS = 0.35;
 static constexpr double LINE_DELAY = 0.6; // Seconds before the line shows.
-static constexpr double WARM_CAP = 0.97; // The line stops short of the end until the scene is ready.
-static constexpr double COMPILES_SCALE = 48.0; // Compiles that bring the warm-up share most of the way.
+static constexpr double SHADER_CAP = 0.98; // The shader segment stops short of the end until rendering is ready.
+static constexpr double READY_SECONDS = 0.5; // Clear this long (and two frames) also counts as ready, for slow frames.
+static constexpr double SHEEN_PERIOD = 1.6; // Seconds for the sheen to cross the filled part.
 
 // Where the mark sits in main/splash.png (800 x 600): the centre and outer radius of its ring, in pixels.
 static const Vector2 MARK_CENTER = Vector2(399.5, 254.5);
@@ -94,7 +96,8 @@ void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::
 Error BootSplash::start_scene_load(const String &p_path) {
 	scene_path = p_path;
 	state = STATE_LOADING;
-	phase = "Loading";
+	_set_phase("Loading");
+	finished_base = RenderingServer::get_singleton()->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED);
 	return ResourceLoader::load_threaded_request(p_path, "PackedScene");
 }
 
@@ -109,15 +112,6 @@ void BootSplash::release(bool p_fade) {
 void BootSplash::set_game_progress(double p_fraction, const String &p_text) {
 	game_progress = CLAMP(p_fraction, 0.0, 1.0);
 	game_text = p_text;
-}
-
-uint64_t BootSplash::_pipeline_compilations() {
-	RenderingServer *rs = RenderingServer::get_singleton();
-	return rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS) +
-			rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_MESH) +
-			rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE) +
-			rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW) +
-			rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION);
 }
 
 void BootSplash::_intro_build() {
@@ -264,7 +258,7 @@ void BootSplash::_scene_loaded() {
 		return;
 	}
 	state = STATE_SCENE;
-	target = MAX(target, LOAD_END);
+	target = MAX(target, GAME_START);
 	// Runs the scene's _ready(). Work done there blocks the main thread, and the line waits for it.
 	get_tree()->add_current_scene(scene);
 }
@@ -301,7 +295,7 @@ void BootSplash::_step(double p_delta) {
 			float progress = 0.0;
 			ResourceLoader::ThreadLoadStatus status = ResourceLoader::load_threaded_get_status(scene_path, &progress);
 			if (status == ResourceLoader::THREAD_LOAD_IN_PROGRESS) {
-				target = MAX(target, LOAD_END * progress);
+				target = MAX(target, GAME_START * progress);
 			} else if (status == ResourceLoader::THREAD_LOAD_LOADED) {
 				_scene_loaded();
 			} else {
@@ -314,14 +308,14 @@ void BootSplash::_step(double p_delta) {
 			if (released) {
 				state = STATE_FADING;
 			} else if (game_progress >= 0.0 && game_progress < 1.0) {
-				target = MAX(target, LOAD_END + (GAME_END - LOAD_END) * game_progress);
-				phase = game_text.is_empty() ? String("Loading") : game_text;
+				target = MAX(target, GAME_START + (1.0 - GAME_START) * game_progress);
+				_set_phase(game_text.is_empty() ? String("Loading") : game_text);
 			} else if (wait_until_ready) {
 				state = STATE_WARMING;
-				target = MAX(target, GAME_END);
-				compiles_base = _pipeline_compilations();
+				target = 1.0;
 				warm_time = 0.0;
 				clear_frames = 0;
+				clear_time = 0.0;
 			} else {
 				state = STATE_FADING;
 			}
@@ -332,25 +326,39 @@ void BootSplash::_step(double p_delta) {
 				break;
 			}
 			warm_time += p_delta;
-			BitField<RSE::RenderingNotReadyReason> reasons = RenderingServer::get_singleton()->get_rendering_not_ready_reasons();
+			RenderingServer *rs = RenderingServer::get_singleton();
+			BitField<RSE::RenderingNotReadyReason> reasons = rs->get_rendering_not_ready_reasons();
 			// Animated scenes keep stale geometry set for as long as they move; it is not a warm-up.
 			reasons.clear_flag(RSE::RENDERING_NOT_READY_RT_STALE_GEOMETRY);
-			if (reasons.has_flag(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION) || reasons.has_flag(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES)) {
-				phase = "Preparing path tracing";
-			} else if (reasons.has_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION)) {
-				phase = "Compiling pipelines";
+			if (shown > 0.995) {
+				// Every reason left is a shader or pipeline compile (raster, path tracing, or a recorded precompile).
+				_set_phase("Compiling shaders");
 			}
 			// The path tracer's reasons flip before they settle, so one clear frame is not enough.
-			clear_frames = (uint32_t)reasons == 0 ? clear_frames + 1 : 0;
+			if ((uint32_t)reasons == 0) {
+				clear_frames++;
+				clear_time += p_delta;
+			} else {
+				clear_frames = 0;
+				clear_time = 0.0;
+			}
 
-			const double compiles = (double)(_pipeline_compilations() - compiles_base);
-			target = MAX(target, GAME_END + (WARM_CAP - GAME_END) * (1.0 - Math::exp(-compiles / COMPILES_SCALE)));
-			if (clear_frames >= ready_frames || warm_time >= ready_timeout) {
-				if (warm_time >= ready_timeout && clear_frames < ready_frames) {
+			// Compiles since the splash started, finished against all queued: the share of the known work done.
+			const uint64_t in_flight = rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT);
+			const uint64_t finished = rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED) - finished_base;
+			if (in_flight > 0 || (uint32_t)reasons != 0) {
+				shaders_seen = shaders_seen || in_flight > 0;
+				if (finished + in_flight > 0) {
+					shader_target = MAX(shader_target, SHADER_CAP * (double)finished / (double)(finished + in_flight));
+				}
+			}
+			const bool ready = clear_frames >= ready_frames || (clear_frames >= 2 && clear_time >= READY_SECONDS);
+			if (ready || warm_time >= ready_timeout) {
+				if (!ready) {
 					print_verbose(vformat("Boot splash: released after %.0f s with rendering still not ready.", warm_time));
 				}
-				target = 1.0;
-				if (shown > 0.995 && minimum_shown && !_intro_running()) {
+				shader_target = 1.0;
+				if (shown > 0.995 && shader_shown > 0.995 && minimum_shown && !_intro_running()) {
 					state = STATE_FADING;
 				}
 			}
@@ -360,6 +368,7 @@ void BootSplash::_step(double p_delta) {
 				break;
 			}
 			target = 1.0;
+			shader_target = 1.0;
 			fade = fade_out ? fade - p_delta / FADE_SECONDS : 0.0;
 			if (fade <= 0.0) {
 				fade = 0.0;
@@ -372,22 +381,95 @@ void BootSplash::_step(double p_delta) {
 		} break;
 	}
 
-	// Ease toward the target; never move back.
-	shown = MAX(shown, shown + (target - shown) * MIN(1.0, p_delta * 6.0));
+	// Ease toward the targets; never move back. The shader segment fills after the loading one.
+	const double ease = MIN(1.0, p_delta * 6.0);
+	shown = MAX(shown, shown + (target - shown) * ease);
+	if (shown > 0.995) {
+		shader_shown = MAX(shader_shown, shader_shown + (shader_target - shader_shown) * ease);
+	}
+	phase_time += p_delta;
+}
+
+void BootSplash::_set_phase(const String &p_phase) {
+	if (p_phase != phase) {
+		phase = p_phase;
+		phase_time = 0.0;
+	}
+}
+
+void BootSplash::_update_viewport() {
+	const Size2i size = DisplayServer::get_singleton()->window_get_size(DisplayServerEnums::MAIN_WINDOW_ID);
+	if (size == splash_size || size.x < 1 || size.y < 1) {
+		return;
+	}
+	splash_size = size;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	rs->viewport_set_size(splash_viewport, size.x, size.y);
+	rs->viewport_attach_to_screen(splash_viewport, Rect2(Vector2(), size), DisplayServerEnums::MAIN_WINDOW_ID);
+}
+
+// One segment of the line, in the current style of linear progress (Material 3, 2024): rounded ends, a gap between
+// the filled part and the rest of the track, and a sheen running backwards over the filled part while it works,
+// which makes the wait feel shorter (Harrison et al., "Faster Progress Bars", CHI 2010).
+void BootSplash::_draw_segment(const Rect2 &p_rect, double p_fraction, float p_gap, float p_alpha, double p_time) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const float h = p_rect.size.y;
+	const float r = h * 0.5f;
+	Color track = bg_color.lerp(Color(1, 1, 1), 0.16);
+	track.a = p_alpha;
+	Color fill = LINE_FILL;
+	fill.a = p_alpha;
+
+	auto pill = [&](float p_x0, float p_x1, const Color &p_color) {
+		if (p_x1 - p_x0 < h) {
+			p_x1 = p_x0 + MIN(h, p_rect.size.x);
+		}
+		rs->canvas_item_add_rect(canvas_item, Rect2(p_x0 + r, p_rect.position.y, p_x1 - p_x0 - h, h), p_color);
+		rs->canvas_item_add_circle(canvas_item, Vector2(p_x0 + r, p_rect.position.y + r), r, p_color, true);
+		rs->canvas_item_add_circle(canvas_item, Vector2(p_x1 - r, p_rect.position.y + r), r, p_color, true);
+	};
+
+	const float x0 = p_rect.position.x;
+	const float x1 = p_rect.position.x + p_rect.size.x;
+	const float fill_x = Math::round(x0 + p_rect.size.x * (float)CLAMP(p_fraction, 0.0, 1.0));
+	if (p_fraction >= 0.999) {
+		pill(x0, x1, fill);
+		return;
+	}
+	if (fill_x - x0 >= 1.0f) {
+		pill(x0, fill_x, fill);
+		// The sheen: a soft band of light crossing the filled part from its front back to its start.
+		const float w = fill_x - x0;
+		const float band = MIN(w, h * 24.0f);
+		const float u = 1.0f - (float)Math::fmod(p_time / SHEEN_PERIOD, 1.0);
+		const float cx = x0 - band + (w + band * 2.0f) * u;
+		Color hi = Color(1, 1, 1, 0.55f * p_alpha);
+		Color lo = Color(1, 1, 1, 0.0f);
+		const float a = MAX(x0 + r, cx - band), b = MIN(fill_x - r, cx), c = MIN(fill_x - r, cx + band);
+		const float y0 = p_rect.position.y, y1 = p_rect.position.y + h;
+		auto quad = [&](float p_l, float p_r, const Color &p_cl, const Color &p_cr) {
+			if (p_r - p_l < 0.5f) {
+				return;
+			}
+			Vector<Point2> points = { Point2(p_l, y0), Point2(p_r, y0), Point2(p_r, y1), Point2(p_l, y1) };
+			Vector<Color> colors = { p_cl, p_cr, p_cr, p_cl };
+			rs->canvas_item_add_polygon(canvas_item, points, colors);
+		};
+		const float span = MAX(band, 1.0f);
+		quad(a, b, lo.lerp(hi, CLAMP(1.0f - (cx - a) / span, 0.0f, 1.0f)), lo.lerp(hi, CLAMP(1.0f - (cx - b) / span, 0.0f, 1.0f)));
+		quad(MAX(b, x0 + r), c, lo.lerp(hi, CLAMP(1.0f - (MAX(b, x0 + r) - cx) / span, 0.0f, 1.0f)), lo.lerp(hi, CLAMP(1.0f - (c - cx) / span, 0.0f, 1.0f)));
+	}
+	const float rest_x = fill_x - x0 >= 1.0f ? fill_x + p_gap : x0;
+	if (x1 - rest_x >= h) {
+		pill(rest_x, x1, track);
+	}
 }
 
 void BootSplash::_redraw() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	rs->canvas_item_clear(canvas_item);
-
-	Viewport *vp = Node::get_viewport();
-	if (!vp) {
-		return;
-	}
-	// Draw in render pixels, the space of the boot blit.
-	const Transform2D final_xform = vp->get_final_transform();
-	set_transform(final_xform.affine_inverse());
-	const Size2 size = final_xform.basis_xform(vp->get_visible_rect().size).abs();
+	_update_viewport();
+	const Size2 size = splash_size;
 	if (size.x < 1 || size.y < 1) {
 		return;
 	}
@@ -415,8 +497,8 @@ void BootSplash::_redraw() {
 	}
 
 	const float scale = MAX(1.0f, Math::round(size.y / 1080.0f * 2.0f) * 0.5f);
-	const float line_w = Math::round(CLAMP(size.x * 0.16f, 160.0f * scale, 320.0f * scale));
-	const float line_h = MAX(1.0f, Math::round(scale));
+	const float line_w = Math::round(CLAMP(size.x * 0.16f, 200.0f * scale, 320.0f * scale));
+	const float line_h = MAX(2.0f, Math::round(3.0f * scale));
 	float line_y;
 	if (default_image && image_rect.size.y > 0) {
 		// Under the lockup of the default splash (its lettering ends at 77% of the image).
@@ -435,37 +517,57 @@ void BootSplash::_redraw() {
 		return;
 	}
 
-	Color track = bg_color.lerp(Color(1, 1, 1), 0.14);
-	track.a = line_alpha;
-	rs->canvas_item_add_rect(canvas_item, Rect2(line_x, line_y, line_w, line_h), track);
-	const float fill_w = Math::round(line_w * (float)CLAMP(shown, 0.0, 1.0));
-	if (fill_w > 0) {
-		Color fill = HAIRLINE_FILL;
-		fill.a = line_alpha;
-		rs->canvas_item_add_rect(canvas_item, Rect2(line_x, line_y, fill_w, line_h), fill);
-		// A soft tip, so the front of the line reads as moving.
-		Color glow = HAIRLINE_FILL;
-		glow.a = 0.35 * line_alpha;
-		rs->canvas_item_add_rect(canvas_item, Rect2(line_x + fill_w - 6.0f * scale, line_y - line_h, 6.0f * scale, line_h * 3.0f), glow);
+	// Two segments, loading then shaders, split by the same gap that parts the filled part from the track.
+	const float gap = Math::round(4.0f * scale);
+	const float seg_w = Math::round((line_w - gap) * 0.5f);
+	_draw_segment(Rect2(line_x, line_y, seg_w, line_h), shown, gap, line_alpha, elapsed);
+	_draw_segment(Rect2(line_x + line_w - seg_w, line_y, seg_w, line_h), shader_shown, gap, line_alpha, elapsed);
+
+	// The caption: what is happening on the left, in spaced capitals, and how far along on the right.
+	Ref<Font> font = ThemeDB::get_singleton()->get_fallback_font();
+	if (font.is_null() || phase.is_empty()) {
+		return;
+	}
+	const int font_size = (int)Math::round(11.0f * scale);
+	const float tracking = 0.14f * font_size;
+	const float baseline = line_y + line_h + Math::round(10.0f * scale) + font->get_ascent(font_size);
+	Color text = bg_color.lerp(Color(1, 1, 1), 0.6);
+	text.a = line_alpha * (float)CLAMP(phase_time / 0.25, 0.0, 1.0);
+	const String label = phase.to_upper();
+	float x = line_x;
+	for (int i = 0; i < label.length(); i++) {
+		x += font->draw_char(canvas_item, Point2(x, baseline), label[i], font_size, text) + tracking;
 	}
 
-	Ref<Font> font = ThemeDB::get_singleton()->get_fallback_font();
-	if (font.is_valid() && !phase.is_empty()) {
-		const int font_size = (int)Math::round(13.0f * scale);
-		Color text = bg_color.lerp(Color(1, 1, 1), 0.55);
-		text.a = line_alpha;
-		const float ascent = font->get_ascent(font_size);
-		font->draw_string(canvas_item, Point2(line_x, line_y + line_h + 8.0f * scale + ascent), phase, HORIZONTAL_ALIGNMENT_CENTER, line_w, font_size, text);
+	// Percent only for work it can measure: the load, and shader compiles once one was queued.
+	const bool in_shaders = shown > 0.995 && state != STATE_LOADING && state != STATE_SCENE;
+	if (!in_shaders || shaders_seen) {
+		const double fraction = in_shaders ? shader_shown : shown;
+		const String percent = itos((int)Math::floor(CLAMP(fraction, 0.0, 1.0) * 100.0)) + "%";
+		Color num = bg_color.lerp(Color(1, 1, 1), 0.6);
+		num.a = line_alpha;
+		const float w = font->get_string_size(percent, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x;
+		font->draw_string(canvas_item, Point2(line_x + line_w - w, baseline), percent, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, num);
 	}
 }
 
 void BootSplash::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
-			canvas_item = RenderingServer::get_singleton()->canvas_item_create();
-			RenderingServer::get_singleton()->canvas_item_set_parent(canvas_item, get_canvas());
+			RenderingServer *rs = RenderingServer::get_singleton();
+			// A viewport of its own, drawn after the root viewport and composited over it on the window.
+			splash_canvas = rs->canvas_create();
+			splash_viewport = rs->viewport_create();
+			rs->viewport_set_disable_3d(splash_viewport, true);
+			rs->viewport_set_transparent_background(splash_viewport, true);
+			rs->viewport_attach_canvas(splash_viewport, splash_canvas);
+			rs->viewport_set_update_mode(splash_viewport, RSE::VIEWPORT_UPDATE_ALWAYS);
+			rs->viewport_set_active(splash_viewport, true);
+			splash_size = Size2i();
+			canvas_item = rs->canvas_item_create();
+			rs->canvas_item_set_parent(canvas_item, splash_canvas);
 			if (image_texture.is_valid()) {
-				RenderingServer::get_singleton()->canvas_item_set_default_texture_filter(canvas_item, use_filter ? RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR : RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST);
+				rs->canvas_item_set_default_texture_filter(canvas_item, use_filter ? RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR : RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST);
 			}
 			start_usec = OS::get_singleton()->get_ticks_usec();
 			set_process_internal(true);
@@ -477,10 +579,7 @@ void BootSplash::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			_intro_free();
-			if (canvas_item.is_valid()) {
-				RenderingServer::get_singleton()->free_rid(canvas_item);
-				canvas_item = RID();
-			}
+			_free_rids();
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			_step(get_process_delta_time());
@@ -491,13 +590,27 @@ void BootSplash::_notification(int p_what) {
 	}
 }
 
+void BootSplash::_free_rids() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (canvas_item.is_valid()) {
+		rs->free_rid(canvas_item);
+		canvas_item = RID();
+	}
+	if (splash_viewport.is_valid()) {
+		rs->viewport_set_active(splash_viewport, false);
+		rs->free_rid(splash_viewport);
+		splash_viewport = RID();
+	}
+	if (splash_canvas.is_valid()) {
+		rs->free_rid(splash_canvas);
+		splash_canvas = RID();
+	}
+}
+
 BootSplash::BootSplash() {
-	set_layer(1 << 20); // Above every layer a game uses.
 	set_process_mode(PROCESS_MODE_ALWAYS);
 }
 
 BootSplash::~BootSplash() {
-	if (canvas_item.is_valid()) {
-		RenderingServer::get_singleton()->free_rid(canvas_item);
-	}
+	_free_rids();
 }

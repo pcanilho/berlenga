@@ -44,6 +44,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/shader_types.h"
@@ -813,6 +814,7 @@ void SceneShaderRaytracing::_precompile_recorded_variants() {
 		const uint32_t key = _compile_context_key(flags);
 		if (context_keys.has(key) && !variant_compile_contexts.has(key)) {
 			pending_precompiles.push_back(flags);
+			rendering_rt_compiles_in_flight.increment(); // Waiting for its context; counts as queued.
 			continue;
 		}
 		context_keys.insert(key);
@@ -838,6 +840,9 @@ void SceneShaderRaytracing::poll_precompiles() {
 			continue;
 		}
 		pending_precompiles.remove_at(i);
+		if (rendering_rt_compiles_in_flight.get() > 0) {
+			rendering_rt_compiles_in_flight.decrement(); // Its own task, if any, counts from its start.
+		}
 		bool asked = pipeline_bundles.has(flags);
 		for (const VariantBuildTask *task : variant_tasks) {
 			asked = asked || (task->rt_flags == flags && !task->ctx_only);
@@ -1607,6 +1612,13 @@ bool SceneShaderRaytracing::_compile_variant_context(const Vector<String> &p_sou
 //   PT_PIPELINE built|rebuilt|failed variant 0x<flags> <ms> ms [shaders]
 static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest) {
 	print_line(vformat("PT_PIPELINE %s variant 0x%x %s", p_what, p_rt_flags, p_rest));
+	// The same start and landing points feed the warm-up progress (rendering_compile_counters.h).
+	if (strcmp(p_what, "compiling") == 0 || strcmp(p_what, "rebuilding") == 0) {
+		rendering_rt_compiles_in_flight.increment();
+	} else if (rendering_rt_compiles_in_flight.get() > 0) {
+		rendering_rt_compiles_in_flight.decrement(); // built, rebuilt, failed
+		rendering_compiles_finished.increment();
+	}
 }
 
 void SceneShaderRaytracing::_variant_build_worker_static(void *p_userdata) {

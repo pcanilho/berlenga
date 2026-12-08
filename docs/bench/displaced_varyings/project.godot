@@ -1,6 +1,5 @@
 config_version=5
 [application]
-boot_splash/show_progress=false
 config/name="Displaced varyings bench"
 run/main_scene="res://main.tscn"
 [display]

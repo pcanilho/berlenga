@@ -316,7 +316,7 @@
 			Minimum boot splash display time (in milliseconds). It is not recommended to set too high values for this setting.
 		</member>
 		<member name="application/boot_splash/ready_frames" type="int" setter="" getter="" default="30">
-			Berlenga: frames in a row with rendering ready (no pipeline or path tracing shader compiles, no pending path tracing surfaces) before the boot splash is released. Only used when [member application/boot_splash/wait_until_ready] is [code]true[/code].
+			Berlenga: frames in a row with rendering ready (no pipeline or path tracing shader compiles, no pending path tracing surfaces) before the boot splash is released. Two ready frames spanning half a second also count, for scenes whose frames are slow. Only used when [member application/boot_splash/wait_until_ready] is [code]true[/code].
 		</member>
 		<member name="application/boot_splash/ready_timeout" type="float" setter="" getter="" default="120.0">
 			Berlenga: longest time, in seconds, the boot splash waits for rendering to be ready after the main scene is added. Only used when [member application/boot_splash/wait_until_ready] is [code]true[/code].
@@ -325,7 +325,7 @@
 			If [code]true[/code], displays the image specified in [member application/boot_splash/image] when the engine starts. If [code]false[/code], only displays the plain color specified in [member application/boot_splash/bg_color].
 		</member>
 		<member name="application/boot_splash/show_progress" type="bool" setter="" getter="" default="true">
-			Berlenga: if [code]true[/code], the boot splash keeps drawing until the game takes over, with a progress line and a phase label under it. The main scene is loaded on a thread, then the splash waits for [method SceneTree.release_boot_splash], for the game's own progress ([method SceneTree.set_boot_splash_progress]) to reach 1, or for rendering to be ready ([member application/boot_splash/wait_until_ready]). If [code]false[/code], the splash is drawn once and the main scene loads on the main thread, as in Godot. Not used in headless runs or when writing a movie.
+			Berlenga: if [code]true[/code], the boot splash keeps drawing until the game takes over, with a progress line and a phase label under it. The line has two parts: loading, then shader and pipeline compiles (raster and path tracing), each with its percentage. The splash composites over the window in a viewport of its own, so images taken from the root viewport ([method Viewport.get_texture]) never show it. The main scene is loaded on a thread, then the splash waits for [method SceneTree.release_boot_splash], for the game's own progress ([method SceneTree.set_boot_splash_progress]) to reach 1, or for rendering to be ready ([member application/boot_splash/wait_until_ready]). If [code]false[/code], the splash is drawn once and the main scene loads on the main thread, as in Godot. Not used in headless runs, when writing a movie, or with the Compatibility renderer.
 		</member>
 		<member name="application/boot_splash/stretch_mode" type="int" setter="" getter="" default="1" keywords="disabled, keep, keep_width, keep_height, cover, ignore">
 			Specifies how the splash image will be stretched. For the original size without stretching, set to disabled. See [enum RenderingServer.SplashStretchMode] constants for more information.
