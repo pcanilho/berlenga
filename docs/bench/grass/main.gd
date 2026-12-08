@@ -141,7 +141,8 @@ extends Node3D
 #                    thins under it (GrassField3D.undergrowth_field), unless --sward-shade=0
 #   --far=0          without the plants' colour on the ground beyond their range (before/after)
 #   --far            a high view over the land, to see plants thin out and the ground take over
-#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames)
+#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames); GRASS_DOLLY: each walking
+#                    frame's wall time and the grass tiles it built
 #   --terrain-material  the ground drawn with TerrainMaterial3D (its grass tint calls grass_ground())
 #   --clearing       a closed wood with a clearing opened by VegetationField3D.density_mask, seen
 #                    from 40 m up across its edge; --clearing=0 the same wood and camera, no mask
@@ -257,6 +258,8 @@ var no_impostors := false
 var clearing := -1 # -1 off, 0 the wood without its mask, 1 with it.
 const CLEARING_C := Vector2(0.0, 24.0)
 var dolly := false
+var dolly_last_us := 0 # --dolly: the last walking frame's time and tile builds (GRASS_DOLLY lines).
+var dolly_builds := Vector3i()
 var swamp := false
 var swamp_close := false
 var ground_mat: ShaderMaterial
@@ -4226,6 +4229,13 @@ func _process(dt: float) -> void:
 	if test:
 		return
 	if dolly and n >= 20:
+		# Every walking frame's wall time and the tiles it built: what crossing a tile row costs.
+		var now_us := Time.get_ticks_usec()
+		var tb: Vector3i = grass.get_tile_builds()
+		if dolly_last_us > 0:
+			print("GRASS_DOLLY n=%d ms=%.1f built=%s grass_build_ms=%.1f ring_ms=%.1f" % [n, (now_us - dolly_last_us) / 1000.0, str(tb - dolly_builds), grass.get_build_time_msec(), grass.get_ring_build_msec()])
+		dolly_last_us = now_us
+		dolly_builds = tb
 		# Walk into the land: plants grow in one by one as they come into range.
 		var fwd := -cam.global_transform.basis.z
 		fwd.y = 0.0

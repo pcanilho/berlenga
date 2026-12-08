@@ -3428,7 +3428,40 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	p_material->set_shader_parameter("crop_lai", density * 4.0f * cs.leaf_length * leaf_scale * 2.0f * cs.leaf_width * 0.75f);
 }
 
+// BERLENGA_GRASS_TILE_PROF=1: where a near tile's build spends its CPU time (diagnostics, stage sums printed every
+// 32 tiles): light grid, undergrowth and wear grids, candidates, rules grid, heights, MultiMesh setup, fill dispatch
+// queued, node.
+static void tile_prof_mark(int p_stage) {
+	static int enabled = -1;
+	if (enabled < 0) {
+		enabled = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1" ? 1 : 0;
+	}
+	if (!enabled) {
+		return;
+	}
+	static uint64_t last = 0;
+	static double sums[8] = {};
+	static int tiles_seen = 0;
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (p_stage == -1) {
+		last = now;
+		return;
+	}
+	if (p_stage == -2) {
+		if (++tiles_seen % 32 == 0) {
+			print_line(vformat("GRASS_TILE_PROF tiles=%d ms_per_tile light=%.2f grids=%.2f cand=%.2f rules=%.2f heights=%.2f setup=%.2f fill=%.2f node=%.2f", tiles_seen, sums[0] / 32000.0, sums[1] / 32000.0, sums[2] / 32000.0, sums[3] / 32000.0, sums[4] / 32000.0, sums[5] / 32000.0, sums[6] / 32000.0, sums[7] / 32000.0));
+			for (double &v : sums) {
+				v = 0.0;
+			}
+		}
+		return;
+	}
+	sums[p_stage] += double(now - last);
+	last = now;
+}
+
 void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
+	tile_prof_mark(-1);
 	const float keep = 1.0f / float(1 << p_lod);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
 	const float x0 = p_tile.x * tile_size;
@@ -3457,6 +3490,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 			light_grid[gz * lg + gx] = (1.0f - sh) * (p_map ? VegetationLight::exposure(p_map, sun_mean, q.x, q.z) : 1.0f);
 		}
 	}
+	tile_prof_mark(0);
 	// The undergrowth's shade on the sward (bracken, bramble), on the same grid: the blades thin
 	// out under their stands.
 	const VegetationField3D *under = _get_undergrowth();
@@ -3486,6 +3520,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 	const float width = blade_width / Math::sqrt(keep);
 	// Crops are CPU-built for now (farmland stage 1).
 	const bool tile_excluded = !exclusions.is_empty() && exclusions.any_in(Rect2(x0, z0, tile_size, tile_size));
+	tile_prof_mark(1);
 	if (gpu_fill && crop == CROP_NONE && !tile_excluded && is_gpu_fill_available()) {
 		_build_tile_gpu(p_tile, p_lod, p_map, r.ptr(), canopy, light_grid, sward_grid, wear_grid, lg, width);
 		return;
@@ -3771,6 +3806,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 		}
 	}
 	const int count = int(cand.size() / 3);
+	tile_prof_mark(2);
 	Tile tile;
 	tile.lod = p_lod;
 	tile.generation = generation;
@@ -3806,6 +3842,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 				suit[j * sg_n + i] = v;
 			}
 		}
+		tile_prof_mark(3);
 		map_rect = p_map->get_map_rect();
 		if (height_image.is_null() || height_rect != map_rect) {
 			height_image = p_map->get_channel_image(TerrainDataMap3D::CHANNEL_HEIGHT);
@@ -3836,6 +3873,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 			}
 		}
 	}
+	tile_prof_mark(4);
 	if (suit.is_empty()) {
 		suit.push_back(1.0f);
 	}
@@ -3914,13 +3952,17 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	const float reach = 1.0f + _hay_reach(); // Hay is gathered across its rows in the shader.
 	const AABB world_box(Vector3(x0 - reach, y_min - 0.2f, z0 - reach), Vector3(tile_size + 2.0f * reach, y_max - y_min + top + 0.2f, tile_size + 2.0f * reach));
 	mm->set_custom_aabb(to_local.xform(world_box));
+	tile_prof_mark(5);
 	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), in, count));
+	tile_prof_mark(6);
 	tile.mmi = memnew(MultiMeshInstance3D);
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
 	blade_count += count;
 	tiles.insert(p_tile, tile);
+	tile_prof_mark(7);
+	tile_prof_mark(-2);
 }
 
 void GrassField3D::_free_tile(Tile &p_tile) {
@@ -6820,20 +6862,30 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		}
 	}
 	want.sort();
+	const uint64_t t_want = OS::get_singleton()->get_ticks_usec();
 	// Replace a tile only once its successor is ready, so no hole flashes; limit the work a frame.
 	int built = 0;
+	uint64_t rocks_usec = 0;
+	uint64_t free_usec = 0;
+	uint64_t build_usec = 0;
 	for (const Want &w : want) {
 		if (max_tiles_per_frame > 0 && built >= max_tiles_per_frame) {
 			break;
 		}
 		Tile *existing = tiles.getptr(w.tile);
+		const uint64_t tf0 = OS::get_singleton()->get_ticks_usec();
 		if (existing) {
 			_free_tile(*existing);
 			tiles.erase(w.tile);
 		}
+		free_usec += OS::get_singleton()->get_ticks_usec() - tf0;
+		const uint64_t tr0 = OS::get_singleton()->get_ticks_usec();
 		_rocks_for(Rect2(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size));
+		rocks_usec += OS::get_singleton()->get_ticks_usec() - tr0;
 		tile_builds.x++;
+		const uint64_t tb0 = OS::get_singleton()->get_ticks_usec();
 		_build_tile(w.tile, _lod_for(w.d), map);
+		build_usec += OS::get_singleton()->get_ticks_usec() - tb0;
 		built++;
 	}
 	for (const Vector2i &t : drop) {
@@ -6850,8 +6902,14 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		build_msec = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	}
 	last_built = int(want.size()); // Anything wanted (built now or left for later frames), with the far rings' and shell's.
+	const uint64_t tu1 = OS::get_singleton()->get_ticks_usec();
 	_update_rings(c, map);
+	const uint64_t tu2 = OS::get_singleton()->get_ticks_usec();
 	_update_shell(c, map);
+	static const bool update_prof = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1";
+	if (update_prof && (built > 0 || tu2 - tu1 > 2000)) {
+		print_line(vformat("GRASS_UPDATE_PROF before_loop=%.1f free=%.1f build=%.1f near=%.1f ms (rocks %.1f) rings=%.1f ms shell=%.1f ms built=%d", (t_want - t0) / 1000.0, free_usec / 1000.0, build_usec / 1000.0, (tu1 - t0) / 1000.0, rocks_usec / 1000.0, (tu2 - tu1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - tu2) / 1000.0, built));
+	}
 }
 
 // Ground tint: where grass grows the ground under it takes the grass's colour, so the gaps

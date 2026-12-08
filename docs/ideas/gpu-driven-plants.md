@@ -216,6 +216,22 @@ the same wind sum. Lavapipe frame time (wall, 6 live frames, median, two rounds)
 10.6 s with no instance state at all. Lavapipe runs vertices on the CPU, so this is the vertex share only; the PC A/B
 (`next-batch-gpu-driven.md`, `raster_noblade_state`) gives the 4090's number.
 
+**Measured and not built, 3e (8 Dec): one batched dispatch for the tile fill.** The 4090's meadow raster ran 82 ms
+median, 162 ms at the 95th percentile, and tile crossings were the suspect. Ghost of Tsushima (GDC 2021) and Unreal's
+GPU PCG (5.7) keep blades on the GPU and group their dispatches, which was the planned fix. Measured first on the cloud
+(`BERLENGA_GRASS_TILE_PROF=1`; bench `GRASS_TILE_BUILDS`, `GRASS_REALTIME_FRAMES`, `GRASS_DOLLY`):
+- The bamboo shot's camera is still. No tile was built in its timed frames, and the frame times were flat (median
+  42.1 s, min 41.4 s on lavapipe). The slow frames on the 4090 are something else; the new per-frame list in
+  GRASS_REALTIME_FRAMES will show their pattern on the next run.
+- Walking (`--dolly`, 0.3 m a frame): a near tile costs 0.1 to 0.2 ms of CPU (candidates about 0.07, fill dispatch
+  queued 0.03 to 0.07, node 0.01). Batching the dispatches would save hundredths of a millisecond.
+- The 24 to 77 ms the update seemed to spend freeing a replaced tile is `RendererSceneCull::free()` running
+  `update_dirty_instances()` (11 to 36 ms here) for every instance dirtied that frame. That runs before the frame is
+  drawn anyway, so the tiles move the work earlier and add none. Far rings: the same 20 to 30 ms on the frames that
+  free a ring tile.
+Not built. Who dirties so many instances each frame is a question for the next CPU profile on the PC (the meadow is
+GPU-bound there).
+
 ### Step 4: far forms chosen on the GPU
 
 The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to
