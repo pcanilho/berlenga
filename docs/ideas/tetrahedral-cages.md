@@ -126,6 +126,12 @@ cluster-based acceleration structures.
   - Lavapipe, 3000 copies behind the camera, 160x90: full capture 8046 ms and 3709 MB, far-rest 49.5 ms and 53 MB,
     cages 172 ms and 226 MB. The coarser cage shows at an extreme bend (2148 px of a 640x360 frame differ from full
     capture, on silhouettes); plant sway is far smaller. A 4090 rerun decides the default.
+- Default review (6 Dec): cages replace far-rest (frozen) for off-view `rt_vertex_far_rest` surfaces, so against
+  today's default they add memory and time (about 0.25 MB and 0.25 ms a copy on lavapipe) and buy off-view sway in
+  shadows and bounces; against full capture they save about three quarters. With partitioned TLASes (on by default
+  where the GPU has them) the moving path was off and cages traced frozen, one CPU instance per tet; fixed: the GPU
+  now writes partitioned records (docs/ideas/partitioned-tlas.md, "Cages in partitioned mode"). Default stays off
+  until the 4090 run: cages vs far-rest vs full, PTLAS on, time, memory and frame difference.
 - Next, cage resolution from the plant's bend (Vegetation, 3cf98f69: `PlantGenerator.get_bend_bounds()` and
   `GrassField3D.get_bend_bounds()`, angle, largest vertex move and reach per wind speed). A cage is piecewise linear, so
   a stem bent through angle a over reach r, cut into n cells along it, strays from the true arc by about r a / (8 n^2)

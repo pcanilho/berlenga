@@ -1024,6 +1024,7 @@ public:
 
 	void set_wind_speed(float p_speed);
 	float get_wind_speed() const { return wind_speed; }
+	float get_wind_speed_bound() const;
 	void set_wind_direction(Vector2 p_direction);
 	Vector2 get_wind_direction() const { return wind_direction; }
 	void set_roughness_length(float p_z0);
