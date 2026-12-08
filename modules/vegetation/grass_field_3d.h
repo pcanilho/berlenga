@@ -536,7 +536,21 @@ private:
 	bool ray_shells = true;
 	Ref<ShaderMaterial> ray_shell_material;
 	int ray_shell_triangles = 0;
-	void _attach_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map);
+	struct RayShellArea {
+		MeshInstance3D *shell = nullptr; // A child of targets[0].
+		LocalVector<MultiMeshInstance3D *> targets; // The layers' tiles linked to it.
+		int tris = 0;
+		Transform3D world; // The building field's, whose space its vertices are in.
+	};
+	static HashMap<Vector2i, RayShellArea> ray_shell_areas;
+	static LocalVector<GrassField3D *> meadow_nodes; // Meadow (not crop) fields in the tree: the shells' layers.
+	bool _ray_shells_wanted() const;
+	float _ray_shell_size() const;
+	void _link_ray_shell(MultiMeshInstance3D *p_target, MeshInstance3D *p_shell);
+	MeshInstance3D *_make_ray_shell(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, int &r_tris);
+	void _attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3D *p_map);
+	void _attach_ring_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map);
+	void _detach_ray_shell(MultiMeshInstance3D *p_mmi);
 	void _count_ray_shell_free(MultiMeshInstance3D *p_mmi);
 	void _free_shell_tile(ShellTile &p_tile);
 	void _free_shell();

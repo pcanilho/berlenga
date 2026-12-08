@@ -160,24 +160,29 @@ fallback, and nobody traces far blades one by one. The engine side is `Rendering
 camera band it takes every ray while the target's blades leave the TLAS and the captures.
 
 The plant side's shell is the raster far shell's sward (`_shell_mesh()`: voxel columns, as Unreal 5.7's Nanite
-Foliage voxels and Loubet and Neyret 2017), built over each near and ring tile:
-- Columns are 1 m wide on near tiles and 1.5 m on rings, at most 42 a side. Their heights come from the rules, the
-  clumps and the season at the blades' mean height, as the far shell's do. The colour is the far ground's
-  `grass_ground()`.
-- It is static and opaque. Only its outer faces are front faces (`cull_back`), so a bounce ray leaving a blade inside
-  the sward passes out through the top and is not shut in.
-- It is a `RayShell` child of the tile's MultiMeshInstance3D, so it is freed and hidden with the tile. It is linked by
-  name when the renderer has the method.
-- Proxy size: the sward's mean standing height (0.26 m on the grass bench). That is the shell's own shape error. The
-  raster switches to its far shell at about the same distance (a 0.27 m pixel at 250 m at 1080p).
-- Switch: `GrassField3D.ray_shells` (on). It acts only with `rendering/pathtracing/ray_proxies` on.
-  `BERLENGA_RAY_PROXY_STATS=1` prints `GRASS_RAY_SHELL` per tile. `BERLENGA_RAY_SHELL_SHOW=1` builds the shells
-  without the link, so raster draws them, to look at their shape.
+Foliage voxels and Loubet and Neyret 2017):
+- **Near areas:** one shell per 16 m area, built with 1 m columns from every meadow layer: the tallest layer's column
+  where several grow, the lower layers' where only they do. Mega asked for this union (8 Dec): nested shells per layer
+  would be two or three overlapping BLASes, and a ray stops at the outer one anyway. Each layer's near tiles link to
+  the area shell under their middle, through Mega's shared proxy (one proxy, many targets). The neighbouring areas'
+  shells cover a tile's edges.
+- **Far rings:** each ring tile (the widest field's only) gets a shell of its own, with 1.5 m columns and at most 42 a
+  side.
+- **Heights and colour:** heights come from the rules, the clumps and the season at the blades' mean height, as the
+  far shell's do. The colour is the far ground's `grass_ground()`.
+- **Faces:** static and opaque. Only the outer faces are front faces (`cull_back`), so a bounce ray leaving a blade
+  inside the sward passes out through the top and is not shut in.
+- **Lifetime:** an area shell lives under one of its linked tiles. It moves to another linked tile when that one
+  goes, and is freed with the last. Ring shells are children of their tile.
+- **Proxy size:** the sward's mean standing height (0.26 m on the grass bench), which is the shell's own shape
+  error. The raster takes its far shell at about the same distance (a 0.27 m pixel at 250 m at 1080p).
+- **Switch and debugging:** `GrassField3D.ray_shells` (on). It acts only with `rendering/pathtracing/ray_proxies`
+  on. `BERLENGA_RAY_PROXY_STATS=1` prints `GRASS_RAY_SHELL` per shell. `BERLENGA_RAY_SHELL_SHOW=1` builds the shells
+  without the link, so raster draws them and you can look at their shape.
 
-Grass bench (cloud): 227 tiles get shells of 160 to 214 triangles each, against about 9,000 blades a tile. Raster
-frames are byte-identical with and without (the link never draws). Every meadow layer (tall blades, undercoat,
-clover) gets its own shell under its own heights. The lower layers' shells sit inside the tall layer's and cost a few
-hundred triangles a tile.
+Grass bench (cloud): 56 shells, 35,442 triangles in all (the first build had a shell per layer tile: 227 shells,
+36,692 triangles), against about 9,000 blades per near tile. Raster frames are byte-identical with and without the
+shells, because the link never draws them.
 
 Open: path traced crops vs blades (45 dB) and the capture memory on the stack build, then the 4090 A/B. Mega's
 camera-band size rule decides where the blades leave.

@@ -3839,7 +3839,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 		tile.mmi->set_multimesh(mm);
 		tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 		add_child(tile.mmi, false, INTERNAL_MODE_BACK);
-		_attach_ray_shell(tile.mmi, p_tile, tile_size, p_map);
+		_attach_ray_shell(tile.mmi, p_map);
 		blade_count += xforms.size();
 	}
 	tiles.insert(p_tile, tile);
@@ -4063,18 +4063,11 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
-	_attach_ray_shell(tile.mmi, p_tile, tile_size, p_map);
+	_attach_ray_shell(tile.mmi, p_map);
 	blade_count += count;
 	tiles.insert(p_tile, tile);
 	tile_prof_mark(7);
 	tile_prof_mark(-2);
-}
-
-void GrassField3D::_count_ray_shell_free(MultiMeshInstance3D *p_mmi) {
-	MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_mmi->get_node_or_null(NodePath("RayShell")));
-	if (mi && mi->get_mesh().is_valid() && mi->get_mesh()->get_surface_count() > 0) {
-		ray_shell_triangles -= mi->get_mesh()->surface_get_array_index_len(0) / 3;
-	}
 }
 
 void GrassField3D::_free_tile(Tile &p_tile) {
@@ -4520,7 +4513,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
-	_attach_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << level), p_map);
+	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << level), p_map);
 	ring_blade_count += xforms.size();
 }
 
@@ -4639,7 +4632,7 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
-	_attach_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
+	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
 	ring_blade_count += count;
 }
 
@@ -4779,46 +4772,145 @@ void GrassField3D::_ensure_shell_materials() {
 	}
 }
 
-// A blade tile's path tracing stand-in (docs/ideas/grass-ray-standin.md, with the Mega Geometry thread): the tile's blades
-// are shaped in vertex() and never rest, so every tile is a capture of its own. The stand-in is the far shell's sward
-// (_shell_mesh(): columns at the blades' mean height and the far ground's colour, real geometry as NVIDIA's distant
-// small plants stamped into the terrain, HPG 2026, and Unreal 5.7's Nanite Foliage voxels) over the tile, static and
-// opaque, faces outward. A child of the tile, so it goes with it. The renderer gives it the diffuse bounces and, past
-// where a camera pixel is as wide as the sward is tall (the shell's own error; the raster takes the far shell at about
-// that distance too), every ray, while the tile's blades leave the path tracer.
-void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map) {
+// Path tracing stand-ins for the blade tiles (docs/ideas/grass-ray-standin.md, with the Mega Geometry thread): the
+// blades are shaped in vertex() and never rest, so every tile is a capture of its own. The stand-in is the far shell's
+// sward (_shell_mesh(): columns at the blades' mean height and the far ground's colour; real geometry, as NVIDIA's
+// distant small plants stamped into the terrain, HPG 2026, and Unreal 5.7's Nanite Foliage voxels), static and opaque,
+// facing out. One shell per 16 m area holds every meadow layer (the tallest layer's columns where it grows, the lower
+// layers' where only they do): nested shells per layer would be overlapping BLASes for no visible gain, since a ray
+// stops at the outer one. Each layer's near tiles link to the area shell under their middle (its neighbours' shells
+// cover their edges); the far rings, the widest field's only, each get one of their own. The renderer gives a shell the
+// diffuse bounces and, past where a camera pixel is as wide as the sward is tall (the shell's own error; the raster
+// takes its far shell at about that distance too), every ray, while the linked tiles' blades leave the path tracer.
+namespace {
+constexpr float RAY_SHELL_AREA = 16.0f;
+const StringName &ray_proxy_method() {
 	static const StringName method = "instance_set_ray_proxy_instance";
-	RenderingServer *rs = RenderingServer::get_singleton();
-	// BERLENGA_RAY_SHELL_SHOW=1: build them without the renderer's link, so raster draws them (a look at their shape).
+	return method;
+}
+bool ray_shell_show() {
+	// BERLENGA_RAY_SHELL_SHOW=1: shells without the renderer's link, so raster draws them (a look at their shape).
 	static const bool show = OS::get_singleton()->get_environment("BERLENGA_RAY_SHELL_SHOW") == "1";
-	if (!ray_shells || !p_mmi || crop != CROP_NONE || !rs || (!rs->has_method(method) && !show) || !p_mmi->is_inside_tree()) {
-		return;
+	return show;
+}
+bool ray_shell_stats() {
+	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_RAY_PROXY_STATS") == "1";
+	return stats;
+}
+} // namespace
+
+HashMap<Vector2i, GrassField3D::RayShellArea> GrassField3D::ray_shell_areas;
+LocalVector<GrassField3D *> GrassField3D::meadow_nodes;
+
+bool GrassField3D::_ray_shells_wanted() const {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	return ray_shells && crop == CROP_NONE && rs && (rs->has_method(ray_proxy_method()) || ray_shell_show());
+}
+
+float GrassField3D::_ray_shell_size() const {
+	// The sward's mean standing height: how far the shell's top may be from any blade's.
+	return MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
+}
+
+void GrassField3D::_link_ray_shell(MultiMeshInstance3D *p_target, MeshInstance3D *p_shell) {
+	if (!ray_shell_show() && p_target->is_inside_tree() && p_shell->is_inside_tree()) {
+		RenderingServer::get_singleton()->call(ray_proxy_method(), p_target->get_instance(), p_shell->get_instance(), _ray_shell_size());
 	}
+}
+
+MeshInstance3D *GrassField3D::_make_ray_shell(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, int &r_tris) {
 	_ensure_shell_materials();
-	// Columns about a metre wide near, 1.5 m on the rings, at most 42 a side as the far shell's.
-	const float width = p_tile <= tile_size + 0.01f ? 1.0f : 1.5f;
-	const int cells = CLAMP(int(Math::round(p_tile / width)), 1, 42);
 	int columns = 0;
-	Ref<ArrayMesh> mesh = _shell_mesh(p_key, p_tile, cells, p_map, true, columns);
+	Ref<ArrayMesh> mesh = _shell_mesh(p_key, p_tile, p_cells, p_map, true, columns);
+	r_tris = 0;
 	if (mesh.is_null()) {
-		return;
+		return nullptr;
 	}
 	MeshInstance3D *mi = memnew(MeshInstance3D);
 	mi->set_mesh(mesh);
 	mi->set_name("RayShell");
-	// The tile's own transform is the field's, so the shell's field-space vertices need none.
-	p_mmi->add_child(mi, false, INTERNAL_MODE_BACK);
-	const float size = MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
-	if (!show) {
-		rs->call(method, p_mmi->get_instance(), mi->get_instance(), size);
+	r_tris = mesh->surface_get_array_index_len(0) / 3;
+	ray_shell_triangles += r_tris;
+	if (ray_shell_stats()) {
+		print_line(vformat("GRASS_RAY_SHELL area=%d,%d size_m=%.1f columns=%d tris=%d proxy_size=%.3f", p_key.x, p_key.y, p_tile, columns, r_tris, _ray_shell_size()));
 	}
-	const int tris = mesh->get_surface_count() > 0 ? mesh->surface_get_array_index_len(0) / 3 : 0;
-	ray_shell_triangles += tris;
-	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_RAY_PROXY_STATS") == "1";
-	if (stats) {
-		const Ref<MultiMesh> mm = p_mmi->get_multimesh();
-		print_line(vformat("GRASS_RAY_SHELL tile=%d,%d size_m=%.1f blades=%d columns=%d tris=%d proxy_size=%.3f", p_key.x, p_key.y, p_tile, mm.is_valid() ? mm->get_instance_count() : 0, columns, tris, size));
+	return mi;
+}
+
+void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3D *p_map) {
+	if (!p_mmi || !_ray_shells_wanted() || !p_mmi->is_inside_tree()) {
+		return;
 	}
+	const AABB box = p_mmi->get_global_transform().xform(p_mmi->get_aabb());
+	const Vector3 mid = box.get_center();
+	const Vector2i key(int(Math::floor(mid.x / RAY_SHELL_AREA)), int(Math::floor(mid.z / RAY_SHELL_AREA)));
+	RayShellArea *area = ray_shell_areas.getptr(key);
+	if (!area) {
+		RayShellArea a;
+		a.shell = _make_ray_shell(key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, a.tris); // 1 m columns.
+		if (!a.shell) {
+			return;
+		}
+		// Hosted by a tile linked to it, so it leaves with the last of them (_detach_ray_shell() moves it on).
+		a.world = get_global_transform(); // Its vertices are in this field's space.
+		p_mmi->add_child(a.shell, false, INTERNAL_MODE_BACK);
+		a.shell->set_global_transform(a.world);
+		ray_shell_areas.insert(key, a);
+		area = ray_shell_areas.getptr(key);
+	}
+	area->targets.push_back(p_mmi);
+	_link_ray_shell(p_mmi, area->shell);
+}
+
+void GrassField3D::_detach_ray_shell(MultiMeshInstance3D *p_mmi) {
+	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		RayShellArea &a = kv.value;
+		if (!a.targets.has(p_mmi)) {
+			continue;
+		}
+		a.targets.erase(p_mmi);
+		if (a.shell->get_parent() == p_mmi) {
+			if (a.targets.is_empty()) {
+				ray_shell_triangles -= a.tris;
+				p_mmi->remove_child(a.shell);
+				memdelete(a.shell); // The renderer drops the links.
+				ray_shell_areas.erase(kv.key);
+			} else {
+				// To another tile linked to it, in the same place; its links stay.
+				a.shell->reparent(a.targets[0], false);
+				if (a.shell->is_inside_tree()) {
+					a.shell->set_global_transform(a.world);
+				}
+			}
+		}
+		return;
+	}
+}
+
+void GrassField3D::_attach_ring_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map) {
+	if (!p_mmi || !_ray_shells_wanted() || !p_mmi->is_inside_tree()) {
+		return;
+	}
+	// Columns 1.5 m wide, at most 42 a side as the far shell's.
+	int tris = 0;
+	MeshInstance3D *mi = _make_ray_shell(p_key, p_tile, CLAMP(int(Math::round(p_tile / 1.5f)), 1, 42), p_map, tris);
+	if (!mi) {
+		return;
+	}
+	p_mmi->add_child(mi, false, INTERNAL_MODE_BACK); // The ring tile's transform is the field's.
+	_link_ray_shell(p_mmi, mi);
+}
+
+void GrassField3D::_count_ray_shell_free(MultiMeshInstance3D *p_mmi) {
+	MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_mmi->get_node_or_null(NodePath("RayShell")));
+	bool area_hosted = false;
+	for (const KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		area_hosted = area_hosted || kv.value.shell == mi;
+	}
+	if (mi && !area_hosted && mi->get_mesh().is_valid() && mi->get_mesh()->get_surface_count() > 0) {
+		ray_shell_triangles -= mi->get_mesh()->surface_get_array_index_len(0) / 3;
+	}
+	_detach_ray_shell(p_mmi);
 }
 
 void GrassField3D::set_ray_shells(bool p_enabled) {
@@ -4956,6 +5048,14 @@ Ref<ArrayMesh> GrassField3D::_shell_mesh(const Vector2i &p_key, float p_tile, in
 	for (int j = 0; j < n; j++) {
 		for (int i = 0; i < n; i++) {
 			hgt[j * n + i] = _shell_column(bx + i - 1, bz + j - 1, cell, r.ptr(), p_map);
+			if (p_ray) {
+				// Every meadow layer: the tallest column where several grow.
+				for (const GrassField3D *g : meadow_nodes) {
+					if (g != this && g->rules.is_valid()) {
+						hgt[j * n + i] = MAX(hgt[j * n + i], g->_shell_column(bx + i - 1, bz + j - 1, cell, g->rules.ptr(), p_map));
+					}
+				}
+			}
 		}
 	}
 	// Corners: jittered by a hash shared with the neighbours, on the ground. With a ring of two more, for the lift below.
@@ -8378,6 +8478,9 @@ void GrassField3D::_notification(int p_what) {
 			} else {
 				add_to_group(SNAME("vegetation_crop_aware"));
 				crop_mask = get_crop_field_mask();
+				if (!meadow_nodes.has(this)) {
+					meadow_nodes.push_back(this);
+				}
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -8401,6 +8504,13 @@ void GrassField3D::_notification(int p_what) {
 			if (plant_color_registered) {
 				WorldContracts::unregister_plant_color(this);
 				plant_color_registered = false;
+			}
+			meadow_nodes.erase(this);
+			// The tiles stay with the node; their links to shared shells do not (the shells may be hosted elsewhere).
+			for (KeyValue<Vector2i, Tile> &kv : tiles) {
+				if (kv.value.mmi) {
+					_detach_ray_shell(kv.value.mmi);
+				}
 			}
 			if (crop_nodes.has(this)) {
 				crop_nodes.erase(this);
