@@ -37,12 +37,12 @@
 #include "core/io/file_access.h"
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
-
-#include <atomic>
-#include <memory>
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
+
+#include <atomic>
+#include <memory>
 
 #if defined(STREAMLINE_ENABLED)
 #include "drivers/streamline/streamline.h"
@@ -1462,7 +1462,10 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 
 	VkQueueFlags queue_flags_mask = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
 	const uint32_t max_queue_count_per_family = 1;
-	static const float queue_priorities[max_queue_count_per_family] = {};
+	// Compute-only families get several queues: each async compute group of a frame runs on its own, so a long group
+	// (the sky's march) does not hold up a short one that the main queue waits for soon (async-lighting.md).
+	const uint32_t max_queue_count_per_compute_family = 4;
+	static const float queue_priorities[max_queue_count_per_compute_family] = {};
 	for (uint32_t i = 0; i < queue_family_count; i++) {
 #ifdef STREAMLINE_ENABLED
 		if (queue_family_properties[i].queueCount == 1 &&
@@ -1480,7 +1483,8 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 		VkDeviceQueueCreateInfo create_info = {};
 		create_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
 		create_info.queueFamilyIndex = i;
-		create_info.queueCount = MIN(queue_family_properties[i].queueCount, max_queue_count_per_family);
+		const bool compute_only = (queue_family_properties[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+		create_info.queueCount = MIN(queue_family_properties[i].queueCount, compute_only ? max_queue_count_per_compute_family : max_queue_count_per_family);
 		create_info.pQueuePriorities = queue_priorities;
 		r_queue_create_info.push_back(create_info);
 
@@ -3507,6 +3511,11 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 	}
 
 	return CommandQueueID(command_queue);
+}
+
+uint32_t RenderingDeviceDriverVulkan::command_queue_family_get_hardware_queue_count(CommandQueueFamilyID p_cmd_queue_family) {
+	ERR_FAIL_COND_V(p_cmd_queue_family.id == 0, 0);
+	return queue_families[p_cmd_queue_family.id - 1].size();
 }
 
 Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {

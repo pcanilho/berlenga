@@ -9120,9 +9120,12 @@ void RenderingDevice::draw_command_set_label_prefix(const String &p_prefix) {
 	draw_command_label_prefix = p_prefix;
 }
 
-void RenderingDevice::set_async_compute_scope(bool p_enable) {
+void RenderingDevice::set_async_compute_scope(bool p_enable, AsyncComputeScope p_scope) {
 	ERR_RENDER_THREAD_GUARD();
-	draw_graph.set_async_scope(p_enable && async_compute_queue);
+	ERR_FAIL_INDEX(p_scope, ASYNC_COMPUTE_SCOPE_MAX);
+	static const RDG::AsyncGroup groups[ASYNC_COMPUTE_SCOPE_MAX] = { RDG::ASYNC_GROUP_SCOPE, RDG::ASYNC_GROUP_SCOPE_FOG, RDG::ASYNC_GROUP_SCOPE_SCREEN };
+	const bool lane = p_scope == ASYNC_COMPUTE_SCOPE_SKY || async_compute_lighting_lanes;
+	draw_graph.set_async_scope(p_enable && async_compute_queue && lane, groups[p_scope]);
 }
 
 String RenderingDevice::get_device_vendor_name() const {
@@ -9531,6 +9534,9 @@ void RenderingDevice::_update_recording_settings() {
 		const bool async = GLOBAL_GET("rendering/rendering_device/async_compute");
 		draw_graph.set_async_compute(async ? async_compute_queue_family : RDD::CommandQueueFamilyID());
 	}
+	if (async_fill_settings_follow) {
+		draw_graph.set_async_fill(GLOBAL_GET("rendering/rendering_device/async_compute_fill"));
+	}
 }
 
 void RenderingDevice::_begin_frame(bool p_presented) {
@@ -9677,7 +9683,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			for (uint32_t k = 0; k < buffer_pool.async_order_count; k++) {
 				const uint32_t g = buffer_pool.async_order[k];
 				if (submission.signal_async_forks & (1u << g)) {
-					driver->command_queue_execute_and_present(async_compute_queue, buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+					driver->command_queue_execute_and_present(async_compute_group_queues[g], buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
 				}
 			}
 		}
@@ -10007,7 +10013,35 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				}
 			}
 		}
-		print_verbose(vformat("RenderingDevice: async compute %s%s.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off", async_compute_queue && async_compute_images_shared ? ", images too" : ""));
+		if (async_compute_queue) {
+			// One queue per long-lived lane: the AS batch and the sky share the first, the fog and the screen-space
+			// effects get their own where the family has more hardware queues (each group's barriers would otherwise
+			// wait for everything before it on a shared queue, so the opaque pass would wait for the sky's march).
+			// With one hardware queue they go async only when forced (a test of the split, not of the overlap).
+			for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
+				async_compute_group_queues[g] = async_compute_queue;
+			}
+			const uint32_t hardware_queues = driver->command_queue_family_get_hardware_queue_count(async_compute_queue_family);
+			async_compute_lighting_lanes = hardware_queues >= 2 || force;
+			if (hardware_queues >= 2) {
+				RDD::CommandQueueID fog_queue = driver->command_queue_create(async_compute_queue_family);
+				if (fog_queue) {
+					async_compute_extra_queues.push_back(fog_queue);
+					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_FOG] = fog_queue;
+					async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SCREEN] = fog_queue;
+				} else {
+					async_compute_lighting_lanes = force;
+				}
+				if (fog_queue && hardware_queues >= 3) {
+					RDD::CommandQueueID screen_queue = driver->command_queue_create(async_compute_queue_family);
+					if (screen_queue) {
+						async_compute_extra_queues.push_back(screen_queue);
+						async_compute_group_queues[RDG::ASYNC_GROUP_SCOPE_SCREEN] = screen_queue;
+					}
+				}
+			}
+		}
+		print_verbose(vformat("RenderingDevice: async compute %s%s, %d queues.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off", async_compute_queue && async_compute_images_shared ? ", images too" : "", async_compute_queue ? 1 + async_compute_extra_queues.size() : 0));
 	}
 
 	if (present_queue_family) {
@@ -10128,11 +10162,15 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		}
 		draw_graph.set_parallel_recording(parallel_recording, parallel_recording_force ? 1 : 0);
 		draw_graph.set_async_compute(async_compute_queue ? async_compute_queue_family : RDD::CommandQueueFamilyID());
+		// ALAP placement beside async groups (async-lighting.md): RD_ASYNC_FILL=0/1 overrides the setting.
+		const String fill_env = OS::get_singleton()->get_environment("RD_ASYNC_FILL");
+		draw_graph.set_async_fill(fill_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_fill")) : fill_env.to_int() != 0);
+		async_fill_settings_follow = fill_env.is_empty();
 		// Without an environment override both follow their settings at run time too, so an A/B can switch them
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
 		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
-		if (is_main_instance && (recording_settings_follow || async_settings_follow) && ProjectSettings::get_singleton()) {
+		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
@@ -10685,6 +10723,10 @@ void RenderingDevice::finalize() {
 		present_queue = RDD::CommandQueueID();
 	}
 
+	for (RDD::CommandQueueID queue : async_compute_extra_queues) {
+		driver->command_queue_free(queue);
+	}
+	async_compute_extra_queues.clear();
 	if (async_compute_queue) {
 		driver->command_queue_free(async_compute_queue);
 		async_compute_queue = RDD::CommandQueueID();

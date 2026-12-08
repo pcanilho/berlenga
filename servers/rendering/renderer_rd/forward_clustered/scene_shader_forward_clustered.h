@@ -523,6 +523,9 @@ public:
 	RID default_vec4_xform_buffer;
 	RID default_vec4_xform_uniform_set;
 	RID default_material_feedback_buffer;
+	// Bound by the depth pre-pass alone: depth variants never write the feedback, and a buffer shared with other passes
+	// would order them after it in the frame graph (async-lighting.md).
+	RID depth_prepass_material_feedback_buffer;
 
 	RID shadow_sampler;
 

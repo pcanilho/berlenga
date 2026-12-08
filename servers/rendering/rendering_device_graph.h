@@ -100,10 +100,13 @@ public:
 		Type type = TYPE_NONE;
 	};
 
-	// Async groups of a planned frame: the acceleration structure build batch, and the commands of the async scope.
+	// Async groups of a planned frame: the acceleration structure build batch, and the commands of each async scope
+	// (the sky's, the froxel fog's, the screen-space effects'; async-lighting.md).
 	enum AsyncGroup {
 		ASYNC_GROUP_AS_BATCH,
 		ASYNC_GROUP_SCOPE,
+		ASYNC_GROUP_SCOPE_FOG,
+		ASYNC_GROUP_SCOPE_SCREEN,
 		ASYNC_GROUP_MAX,
 	};
 
@@ -935,8 +938,13 @@ private:
 	RDD::CommandQueueFamilyID command_queue_family;
 	RDD::CommandQueueFamilyID async_compute_queue_family;
 	bool async_compute = false;
-	bool async_scope = false; // Commands recorded now may join the async scope group (set_async_scope).
-	LocalVector<int32_t> async_scope_commands; // This frame's commands recorded in the async scope.
+	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
+	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
+	struct AsyncScopeCommand {
+		int32_t command_index = -1;
+		int8_t group = -1;
+	};
+	LocalVector<AsyncScopeCommand> async_scope_commands; // This frame's commands recorded in an async scope.
 	bool replay_allows_split = true; // False while a planned frame records: split draw lists stay in their segment.
 	bool parallel_recording = false;
 	uint64_t parallel_recording_min_segment_bytes = 0;
@@ -950,6 +958,8 @@ private:
 	uint64_t stats_async_scope_missed = 0; // Frames with an async scope whose group stayed on the main queue.
 	uint64_t stats_async_scope_levels = 0; // Main queue levels between the scope group's fork and join, summed.
 	uint64_t stats_levels = 0; // Main queue levels of the frames with the scope group, summed.
+	uint64_t stats_fill_moved = 0; // Main queue commands moved beside an async group (async_fill), summed.
+	uint64_t stats_lighting_frames = 0; // Frames whose fog or screen-space group ran on the async queue.
 	uint64_t stats_recorded_bytes = 0;
 	SafeNumeric<uint64_t> stats_segment_usec; // Sum over segments of their own recording time (parallel work).
 	uint64_t stats_record_usec = 0; // Replay of all frames (planned or not), from the sorted graph to recorded buffers.
@@ -1027,7 +1037,13 @@ public:
 	bool is_async_compute() const { return async_compute; }
 	// Compute lists, copies, buffer updates and clears recorded while on form the frame's async scope group: on the
 	// async queue with their own fork and join when the frame's graph allows it (see _record_planned_frame).
-	void set_async_scope(bool p_enabled) { async_scope = p_enabled && async_compute; }
+	// p_group is ASYNC_GROUP_SCOPE or a later scope group; each forms its own group (and, in RenderingDevice, runs on
+	// its own async queue where the hardware has several).
+	void set_async_scope(bool p_enabled, AsyncGroup p_group = ASYNC_GROUP_SCOPE) { async_scope = p_enabled && async_compute && p_group >= ASYNC_GROUP_SCOPE && p_group < ASYNC_GROUP_MAX ? int8_t(p_group) : int8_t(-1); }
+	// ALAP placement (async-lighting.md): in a planned frame with async groups, a main queue command that runs before a
+	// group's fork, feeds no async group, and whose readers all come at or after that fork moves to the fork's level,
+	// so the main queue has work beside the group.
+	void set_async_fill(bool p_enabled) { async_fill = p_enabled; }
 	// Print how frames were recorded (segments, async batch) every 120 frames; RenderingDevice sets it from RD_GRAPH_STATS.
 	// p_overlap_details (RD_GRAPH_STATS=2): on those frames also list what runs beside the async scope's group.
 	void set_stats_logging(bool p_enabled, bool p_overlap_details = false) {
