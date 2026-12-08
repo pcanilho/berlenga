@@ -3579,6 +3579,9 @@
 			Maximum total triangle count ([code]instance_count * triangles_per_surface[/code]) for a [MultiMesh] surface to use a single merged BLAS in the path tracer. When the combined triangle count exceeds this value, the path tracer falls back to one TLAS entry per instance sharing a common BLAS instead. Lower this value to reduce peak GPU memory for large MultiMeshes; raise it to prefer the merged path (which avoids per-instance TLAS overhead).
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
+		<member name="rendering/pathtracing/multimesh_merged_source_vertices" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a merged MultiMesh whose records are plain 3D transforms (not captured, not billboards or particles) lets its baked vertex buffer go once its bake has not changed for 30 frames: its built acceleration structure no longer needs it, and hits read the source mesh's vertices with the copy's own transform instead, as the bake computed them. This saves 20 bytes a vertex of every copy (12 with normals only). A change to the MultiMesh bakes and builds it again. Traced frames are unchanged apart from rounding.
+		</member>
 		<member name="rendering/pathtracing/opacity_micromap_2state_indirect" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/opacity_micromaps] is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there. Camera and shadow rays keep the exact alpha test. Takes effect on restart.
 		</member>

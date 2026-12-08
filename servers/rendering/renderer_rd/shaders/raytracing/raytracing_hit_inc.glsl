@@ -288,9 +288,20 @@ TBNResult fetch_tbn_uncompressed_vertex(in GeometryData geom, uint idx) {
 	uint norm_base = geom.normal_byte_offset >> 2;
 	uint norm_stride = geom.normal_stride >> 2;
 
+	// A static merge traced from its source mesh: the copy's basis turns the source's directions, as the bake did.
+	bool source = (geom.flags & FLAG_SOURCE_VERTICES) != 0u;
+	mat3 basis = mat3(1.0);
+	if (source) {
+		vec3 origin;
+		idx = rt_source_vertex(geom, idx, basis, origin);
+	}
+
 	uint n_packed = vb.v[norm_base + idx * norm_stride];
 	vec2 n_oct = vec2(float(n_packed & 0xFFFFu), float(n_packed >> 16)) / 65535.0 * 2.0 - 1.0;
 	result.normal = oct_to_vec3(n_oct);
+	if (source) {
+		result.normal = normalize(basis * result.normal);
+	}
 
 	if (geom.normal_stride >= 8u) {
 		uint t_packed = vb.v[norm_base + idx * norm_stride + 1u];
@@ -298,6 +309,9 @@ TBNResult fetch_tbn_uncompressed_vertex(in GeometryData geom, uint idx) {
 
 		vec2 t_oct = vec2(t_raw.x, abs(t_raw.y) * 2.0 - 1.0);
 		result.tangent = oct_to_vec3(t_oct);
+		if (source) {
+			result.tangent = normalize(basis * result.tangent);
+		}
 		result.bitangent_sign = sign(t_raw.y);
 		result.binormal = normalize(cross(result.normal, result.tangent) * result.bitangent_sign);
 	} else {

@@ -502,6 +502,8 @@ const uint FLAG_CAGE_RECORD = 1024u;
 const uint FLAG_SHARED_ATTRIBUTES = 2048u;
 // With FLAG_REST and FLAG_INSTANCE_XFORM: the rest block is the source mesh's V vertices in the copy's own space.
 const uint FLAG_REST_SOURCE = 4096u;
+// A static merged MultiMesh traced from the source mesh: vertex i is copy i / V's vertex i % V (rt_source_vertex()).
+const uint FLAG_SOURCE_VERTICES = 8192u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)
