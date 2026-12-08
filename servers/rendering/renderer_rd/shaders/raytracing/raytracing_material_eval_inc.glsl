@@ -108,7 +108,7 @@ float rt_path_footprint() {
 	float w = rt_cone_footprint_log2 > -1e29 ? exp2(rt_cone_footprint_log2) : 0.0;
 	uint f = payload.packed_bounces_flags;
 	if (!is_shadow_ray(f) && get_total_bounces(f) > 0u && rt_ray_is_diffuse(f)) {
-		w = max(w, gl_HitTEXT);
+		w = max(w, RT_HIT_T);
 	}
 	return w;
 }
