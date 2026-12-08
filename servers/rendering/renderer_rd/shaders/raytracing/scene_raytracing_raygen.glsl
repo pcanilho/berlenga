@@ -1391,7 +1391,7 @@ float rt_hgi_roughness(float p_w) {
 // The tier's one radiance cache write. Main writes by position and normal; ReSTIR (PR 439) writes by key,
 // rt_rc_write_key(rt_rc_key(p, n), ...): whichever merges second changes this line alone.
 void rt_hgi_rc_write(vec3 p_pos, vec3 p_normal, vec3 p_radiance, inout uint r_rng) {
-	rt_rc_write(p_pos, p_normal, p_radiance, r_rng);
+	rt_rc_write_key(rt_rc_key(p_pos, p_normal), p_radiance, r_rng);
 }
 
 // One gather ray through the path loop from bounce 1 (the start's own shading is the raster frame's): the light it
