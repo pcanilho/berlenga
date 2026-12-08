@@ -216,6 +216,35 @@ the same wind sum. Lavapipe frame time (wall, 6 live frames, median, two rounds)
 10.6 s with no instance state at all. Lavapipe runs vertices on the CPU, so this is the vertex share only; the PC A/B
 (`next-batch-gpu-driven.md`, `raster_noblade_state`) gives the 4090's number.
 
+**Built, 3f (8 Dec): the blade's whole pose once per blade per frame.** The motion pass (15 to 21 ms of the 4090's
+82 ms meadow frame, the largest pass after the sky) is the colour pass of everything that sways, and it runs
+`vertex()` twice (this frame and last). From the cull stats, a 1080p meadow frame draws about 200k blades of 10
+vertices in it, so about 4 M `vertex()` calls against about 1.5 M fragment lanes; every depth and shadow pass runs
+the same vertex work again. After 3d the wind was per blade, but the rest of the pose was still per vertex: the
+stand (season, burn, grazing, drylands with their noise, mowing, fairy-ring noise, terracettes), trampling, snow,
+the melt swirl, ruts, dormancy, lodging, deer beds, flood combing, fire, hay, the outer band's or far ring's scale
+and the ground lifts.
+
+Research (newest first): Unreal 5.7 (Nov 2025) moved Nanite foliage from World Position Offset to GPU skinning,
+because WPO "is generally not suitable for Nanite due to its increased rendering cost", and added an experimental
+per-pixel motion-vector offset so the previous frame's offset is not worked out by a second vertex evaluation
+(Looman, "Unreal Engine 5.7 performance highlights"). Ghost of Tsushima (Wohllaib, GDC 2021) and AMD's mesh-shader
+grass (GPUOpen 2024) keep everything about a blade except its curve parameter in per-blade data. So: the pose per
+blade, the vertex only bends.
+
+Built: `grass_blade_pose()` works out the whole pose; `instance_state()` writes it as STATE_0 to STATE_2 (lean and
+turn, height, width; bitten share, band scale, flags, ground sink; hay shift and lift, terracette step), each half
+at its own time. `vertex()` reads it and only bends, tapers, widens to the camera and lifts; what the fragment needs
+(grazing, hay, cut, fairy ring, melt, flood, snow cover) comes from the same function called for those outputs only,
+which a depth or shadow pass drops entirely. 96 bytes a blade per half against 3d's 32.
+`GrassField3D.blade_pose_state` (on) chooses it; off keeps 3d (a different shader: the field rebuilds). Bench
+`--blade-wind-state` (3d) and `--no-blade-state` (neither).
+
+Cloud, grass bench as 3d: off is byte-identical to before 3d; `--blade-wind-state` is byte-identical to the 3d build;
+the pose differs from before in 20 pixels by 1/255. Lavapipe frame (two rounds, min): 3d 6.54 and 6.37 s, 3f 6.28 and
+6.16 s (-3%). Lavapipe shades on the CPU, where the fragment work dominates; the 4090's split comes from the frame
+graph thread's pipeline statistics (next-batch-motion-diag.md) and the PC A/B lines.
+
 **Measured and not built, 3e (8 Dec): one batched dispatch for the tile fill.** The 4090's meadow raster ran 82 ms
 median, 162 ms at the 95th percentile, and tile crossings were the suspect. Ghost of Tsushima (GDC 2021) and Unreal's
 GPU PCG (5.7) keep blades on the GPU and group their dispatches, which was the planned fix. Measured first on the cloud

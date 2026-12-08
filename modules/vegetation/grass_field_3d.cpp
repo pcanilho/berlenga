@@ -1311,6 +1311,9 @@ void fragment() {
 }
 )";
 	} else {
+		if (blade_pose_state) {
+			code += "#define GRASS_BLADE_POSE\n"; // Step 3f: the blade's whole pose per blade (else 3d: its wind only).
+		}
 		code += R"(
 varying float v_t;
 varying float v_dry;
@@ -1533,56 +1536,23 @@ void grass_blade_stand(vec3 base_w, mat3 to_local, float rnd, inout float h, ino
 	}
 }
 
-// Once per blade per frame in compute (docs/ideas/gpu-driven-plants.md, step 3d): the blade's wind, a sum of the
-// weather's gust waves through its oscillator (grass_weather_wind()), and its terracette step are per blade, yet
-// vertex() would work them out for each of its vertices in every pass (twice in the motion pass). STATE_0: the wind
-// in the blade's frame (xyz), the terracette lift (w). Blades certain to be gone are culled and get no state.
-void instance_state() {
-	bool gone = grass_blade_gone(MODEL_MATRIX[3].xyz, INSTANCE_CUSTOM);
-	CULL = gone;
-	STATE_0 = vec4(0.0);
-	if (!gone && blade_state) {
-		// As vertex() works them out, so the values are the same to the bit.
-		float h = INSTANCE_CUSTOM.x * season_height;
-		float w = INSTANCE_CUSTOM.y;
-		float rnd = fract(INSTANCE_CUSTOM.w);
-		vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-		mat3 to_local = inverse(mat3(MODEL_MATRIX));
-		float graze, crop, hay, hay_lift, fairy_dead;
-		vec3 cut, hay_shift, fairy;
-		vec2 hay_lay;
-		grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
-		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-		STATE_0 = vec4(to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd), grass_terracette_lift(base_w));
-	}
-}
-
-void vertex() {
+// The blade's pose (docs/ideas/gpu-driven-plants.md, step 3f): everything vertex() needs of a blade that is the same
+// for all its vertices, worked out by instance_state() once per blade per frame (each half at its own time) or by
+// vertex() itself without a state. 0: the lean and turn (off), the height, the width. 1: the bitten share (crop), the
+// outer band's or far ring's scale, flags (1 lying face up, 2 a far ring blade), the ground opened's sink (go.z).
+// 2: the hay's gathering shift (x, z) and lift, the terracette step. wind_given: the wind (xyz) and the terracette step
+// (w) come from wind_lift (step 3d's state, when only those are kept per blade). The other outs are what the fragment needs
+// (vertex() passes them on as varyings; a pass that reads none of them leaves their work out).
+void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool wind_given, vec4 wind_lift, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 fairy, out vec3 melt, out vec2 wash, out vec2 snow_pk) {
 	// The season's standing height (GrassField3D.season_height_for): short in winter, regrown by early summer.
-	float h = INSTANCE_CUSTOM.x * season_height;
-	float w = INSTANCE_CUSTOM.y;
-	float light_q = floor(INSTANCE_CUSTOM.z / 4.0);
-	float rest_lean = INSTANCE_CUSTOM.z - light_q * 4.0;
-	v_trod = smoothstep(1.1, 2.2, rest_lean);
-	v_light = light_q / 100.0 * 1.5;
-	float rnd = fract(INSTANCE_CUSTOM.w);
-	float t = VERTEX.y;
-	float side = VERTEX.x;
-	vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-	mat3 to_local = inverse(mat3(MODEL_MATRIX));
-	float graze, crop, hay, hay_lift, fairy_dead;
-	vec3 cut, hay_shift, fairy;
+	float h = custom.x * season_height;
+	float w = custom.y;
+	float rest_lean = custom.z - floor(custom.z / 4.0) * 4.0;
+	float rnd = fract(custom.w);
+	float hay_lift;
+	vec3 hay_shift;
 	vec2 hay_lay;
 	grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
-	v_graze = graze;
-	v_hay = hay;
-	v_cut = cut;
-	v_fairy_dead = fairy_dead;
-	// A far ring blade (negative width; GrassField3D::_build_ring_tile()): one of a set thinned with the square of
-	// the distance from the field's centre, each blade dropping at its own rank (w's integer part: -log2 of it, in
-	// 1/1024ths) and the ones left widened, so coverage holds and no ring shows (Ghost of Tsushima, Wohllaib GDC
-	// 2021). They come in over the near blades' outer band, which they mirror, and go over the rings' own end
-	// band, where the voxel shell takes over. From the field's centre, not the camera: the shadow pass agrees.
 	bool ring_blade = w < 0.0;
 	float ring_s = 1.0;
 	if (ring_blade) {
@@ -1592,7 +1562,7 @@ void vertex() {
 		w *= min(inversesqrt(rk), ring_band.w);
 		float near_keep = fade_band.w > 0.0 ? clamp((fade_band.z - rd) / fade_band.w, 0.0, 1.0) : 0.0;
 		float far_keep = ring_band.z > 0.0 ? clamp((ring_band.y - rd) / ring_band.z, 0.0, 1.0) : 1.0;
-		float rank = exp2(-floor(INSTANCE_CUSTOM.w) / 1024.0);
+		float rank = exp2(-floor(custom.w) / 1024.0);
 		ring_s = smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank);
 	}
 
@@ -1600,8 +1570,7 @@ void vertex() {
 	// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
 	// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
 	float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-	bool st = INSTANCE_STATE_VALID && blade_state;
-	vec3 wind_l = st ? INSTANCE_STATE_0.xyz : to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
+	vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h * 0.66, 0.05), time, omega0, rnd);
 	vec2 wl = wind_l.xz;
 	float ws = length(wl);
 	// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
@@ -1626,7 +1595,7 @@ void vertex() {
 	}
 	// Snow (docs/ideas/world-links.md): a settled pack's weight presses the sward flat, each blade its own way (the
 	// snow press, Koerner 2003); it stands again as the pack melts.
-	vec2 snow_pk = snow_pack_at(base_w);
+	snow_pk = snow_pack_at(base_w);
 	float snow_p = snow_press(snow_pk, 1.0);
 	if (snow_p > 0.0) {
 		float sa = fract(rnd * 61.7) * 6.2832;
@@ -1638,7 +1607,7 @@ void vertex() {
 	// flat in swirls, pale from the dark, and where it lay 45 to 60 days and more, with patches of grey snow mould
 	// (Typhula; UMass Extension, Penn State turf lab): grey lint-like mycelium at the melt, then straw to grey-brown,
 	// brittle, matted patches. It stands and greens again over about three weeks. Drifts and hollows lie longer.
-	v_melt = vec3(0.0);
+	melt = vec3(0.0);
 	if (snowmelt > 0.0) {
 		float fi = clamp((base_w.y - melt_band0.x) / melt_band0.y, 0.0, 14.999);
 		int bi = int(fi);
@@ -1652,7 +1621,7 @@ void vertex() {
 			off = mix(off, vec2(cos(swirl), sin(swirl)) * 1.35, mat);
 			float spot = smoothstep(0.6, 0.68, grass_noise(base_w.xz * 2.2 + 9.1)) * smoothstep(0.3, 0.5, grass_noise(base_w.xz * 0.15 + 77.0));
 			float mould = spot * smoothstep(45.0, 75.0, lie) * (1.0 - smoothstep(12.0, 40.0, since));
-			v_melt = vec3(mat, mould, since);
+			melt = vec3(mat, mould, since);
 		}
 	}
 	// Ruts and puddles (mud round 5): pressed blades lie flat, each its own way; where the soil is opened they are gone.
@@ -1679,7 +1648,7 @@ void vertex() {
 		vec2 luv = (base_w.xz - lodge_rect.xy) / lodge_rect.zw;
 		if (all(greaterThan(luv, vec2(0.0))) && all(lessThan(luv, vec2(1.0)))) {
 			vec3 lg = textureLod(lodge_map, luv, 0.0).rgb;
-			float la = lg.b * (1.0 - v_graze);
+			float la = lg.b * (1.0 - graze);
 			float lr = fract(rnd * 61.7);
 			if (la > 0.004 && lr < la * 1.6) {
 				vec2 ld = lg.rg * 2.0 - 1.0;
@@ -1698,7 +1667,7 @@ void vertex() {
 	// before lying and pressed out from the middle, standing up again over about ten days. Not in a mown meadow or a
 	// lawn too short to show it.
 	float bed_face_up = 0.0;
-	if (deer_beds > 0.0 && v_hay < 0.0 && h > 0.12) {
+	if (deer_beds > 0.0 && hay < 0.0 && h > 0.12) {
 		vec3 bed = deer_bed(base_w.xz, deer_bed_day);
 		if (bed.x > 0.0) {
 			float bj = (fract(rnd * 23.9) - 0.5) * 0.5;
@@ -1719,7 +1688,7 @@ void vertex() {
 	// Under the last flood's mark (WorldWater.high_water_at): the current combed the blades flat downstream and left
 	// them grey with silt, with a sharp line at the crest (USGS, Koenig et al. 2016: folded-grass wash lines); they
 	// stand again over weeks, the silt washes off over months.
-	v_wash = vec2(0.0);
+	wash = vec2(0.0);
 	if (flood_rect.z > 0.0) {
 		vec2 fuv = (base_w.xz - flood_rect.xy) / flood_rect.zw;
 		if (all(greaterThan(fuv, vec2(0.0))) && all(lessThan(fuv, vec2(1.0)))) {
@@ -1737,7 +1706,7 @@ void vertex() {
 				// Pressed lowest in the strand line's band just under the crest, where the wrack lies on them.
 				float strand = smoothstep(line - 0.12, line - 0.07, base_w.y);
 				h *= mix(1.0, mix(0.9, 0.4, strand), comb);
-				v_wash = vec2(comb, under * (1.0 - smoothstep(20.0, 120.0, fl.g)));
+				wash = vec2(comb, under * (1.0 - smoothstep(20.0, 120.0, fl.g)));
 			}
 		}
 	}
@@ -1751,9 +1720,111 @@ void vertex() {
 		w *= mix(1.0, 0.6, gone);
 		off *= 1.0 - 0.8 * gone;
 	}
-	if (v_hay >= 0.0) {
+	if (hay >= 0.0) {
 		off = hay_lay * (1.42 + 0.06 * fract(rnd * 9.7)); // Cut: lying, not standing.
 	}
+	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
+	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
+	// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
+	// where the last blade is gone, the width of the band.
+	float scale = 1.0;
+	if (ring_blade) {
+		scale = ring_s;
+	} else if (fade_band.w > 0.0) {
+		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
+		float order = floor(custom.w) / 256.0;
+		scale = smoothstep(order, order + 0.15, keep_b * 1.15);
+	}
+	// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
+	r_pose0 = vec4(off, h, w);
+	r_pose1 = vec4(crop, scale, bed_face_up + (ring_blade ? 2.0 : 0.0), go.z);
+	r_pose2 = vec4(hay_shift.x, hay_shift.z, hay_lift, wind_given ? wind_lift.w : grass_terracette_lift(base_w));
+}
+
+// Once per blade per frame in compute (docs/ideas/gpu-driven-plants.md, steps 3d and 3f): the blade's pose
+// (grass_blade_pose(): its stand, the wind through its oscillator, trampling, snow, lodging and the rest) is per
+// blade, yet vertex() would work it out for each of its vertices in every pass (twice in the motion pass). STATE_0 to
+// STATE_2: the pose. Blades certain to be gone are culled and get no state.
+void instance_state() {
+	bool gone = grass_blade_gone(MODEL_MATRIX[3].xyz, INSTANCE_CUSTOM);
+	CULL = gone;
+	STATE_0 = vec4(0.0);
+#ifdef GRASS_BLADE_POSE
+	STATE_1 = vec4(0.0);
+	STATE_2 = vec4(0.0);
+#endif
+	if (!gone && blade_state) {
+		// As vertex() works them out, so the values are the same to the bit.
+		vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+		mat3 to_local = inverse(mat3(MODEL_MATRIX));
+#ifdef GRASS_BLADE_POSE
+		vec4 s0, s1, s2;
+		float graze, crop, hay, fairy_dead;
+		vec3 cut, fairy, melt;
+		vec2 wash, snow_pk;
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), s0, s1, s2, graze, crop, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+		STATE_0 = s0;
+		STATE_1 = s1;
+		STATE_2 = s2;
+#else
+		// Step 3d: the wind and the terracette step only (one vec4 a blade).
+		float h = INSTANCE_CUSTOM.x * season_height;
+		float w = INSTANCE_CUSTOM.y;
+		float rnd = fract(INSTANCE_CUSTOM.w);
+		float graze, crop, hay, hay_lift, fairy_dead;
+		vec3 cut, hay_shift, fairy;
+		vec2 hay_lay;
+		grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
+		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
+		STATE_0 = vec4(to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd), grass_terracette_lift(base_w));
+#endif
+	}
+}
+
+void vertex() {
+	float light_q = floor(INSTANCE_CUSTOM.z / 4.0);
+	float rest_lean = INSTANCE_CUSTOM.z - light_q * 4.0;
+	v_trod = smoothstep(1.1, 2.2, rest_lean);
+	v_light = light_q / 100.0 * 1.5;
+	float rnd = fract(INSTANCE_CUSTOM.w);
+	float t = VERTEX.y;
+	float side = VERTEX.x;
+	vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	mat3 to_local = inverse(mat3(MODEL_MATRIX));
+	// The blade's pose from the instance state when it is there (once per blade per frame), else worked out here.
+	// The fragment's values come from the same function either way: in the state's branch only they are kept.
+	bool st = INSTANCE_STATE_VALID && blade_state;
+	vec4 pose0, pose1, pose2;
+	float graze, crop_f, hay, fairy_dead;
+	vec3 cut, fairy, melt;
+	vec2 wash, snow_pk;
+#ifdef GRASS_BLADE_POSE
+	if (st) {
+		vec4 unused0, unused1, unused2;
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), unused0, unused1, unused2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+		pose0 = INSTANCE_STATE_0;
+		pose1 = INSTANCE_STATE_1;
+		pose2 = INSTANCE_STATE_2;
+	} else {
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+	}
+#else
+	grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+#endif
+	v_graze = graze;
+	v_hay = hay;
+	v_cut = cut;
+	v_fairy_dead = fairy_dead;
+	v_melt = melt;
+	v_wash = wash;
+	vec2 off = pose0.xy;
+	float h = pose0.z;
+	float w = pose0.w;
+	float crop = pose1.x;
+	float bed_face_up = mod(pose1.z, 2.0);
+	bool ring_blade = pose1.z >= 2.0;
+	vec3 hay_shift = vec3(pose2.x, 0.0, pose2.y);
+	float hay_lift = pose2.z;
 	// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
 	float ang = min(length(off), 1.45);
 	vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
@@ -1804,19 +1875,15 @@ void vertex() {
 	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
 	// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
 	// where the last blade is gone, the width of the band.
-	if (ring_blade) {
-		p *= ring_s;
-	} else if (fade_band.w > 0.0) {
-		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
-		float order = floor(INSTANCE_CUSTOM.w) / 256.0;
-		p *= smoothstep(order, order + 0.15, keep_b * 1.15);
+	if (ring_blade || fade_band.w > 0.0) {
+		p *= pose1.y;
 	}
-	p -= to_local * vec3(0.0, go.z, 0.0);
+	p -= to_local * vec3(0.0, pose1.w, 0.0);
 	if (v_hay >= 0.0) {
 		p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
 	}
 	// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
-	p += to_local * vec3(0.0, st ? INSTANCE_STATE_0.w : grass_terracette_lift(base_w), 0.0);
+	p += to_local * vec3(0.0, pose2.w, 0.0);
 	VERTEX = p;
 	NORMAL = normalize(n + across * side * 0.9);
 
@@ -7758,6 +7825,14 @@ void GrassField3D::set_blade_state(bool p_enabled) {
 	}
 }
 
+void GrassField3D::set_blade_pose_state(bool p_enabled) {
+	if (blade_pose_state == p_enabled) {
+		return;
+	}
+	blade_pose_state = p_enabled;
+	rebuild(); // The shader's code changes (its state holds the whole pose or the wind only).
+}
+
 void GrassField3D::set_ground_tint(const Color &p_color) {
 	ground_tint = p_color;
 	ground_baked = false;
@@ -8874,6 +8949,7 @@ void GrassField3D::_bind_methods() {
 	GRASS_BIND(set_blade_arch, get_blade_arch, "arch")
 	GRASS_BIND(set_shadow_lods, is_shadow_lods, "enabled")
 	GRASS_BIND(set_blade_state, is_blade_state, "enabled")
+	GRASS_BIND(set_blade_pose_state, is_blade_pose_state, "enabled")
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &GrassField3D::set_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_shot"), &GrassField3D::is_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_frozen"), &GrassField3D::is_still_frozen);
@@ -8983,6 +9059,7 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blade_arch", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_blade_arch", "get_blade_arch");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_lods"), "set_shadow_lods", "is_shadow_lods");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_state"), "set_blade_state", "is_blade_state");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_pose_state"), "set_blade_pose_state", "is_blade_pose_state");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lean", PROPERTY_HINT_RANGE, "0,1.4,0.01,radians_as_degrees"), "set_lean", "get_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "base_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_base_color", "get_base_color");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "tip_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_tip_color", "get_tip_color");

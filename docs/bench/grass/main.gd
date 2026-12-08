@@ -17,6 +17,7 @@ extends Node3D
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --no-shadow-lods  GrassField3D.shadow_lods off: every sun cascade draws the full blades (A/B)
 #   --no-blade-state  GrassField3D.blade_state off: each blade vertex works out its wind again (A/B)
+#   --blade-wind-state  GrassField3D.blade_pose_state off: only the wind per blade, the pose per vertex (A/B)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
@@ -385,6 +386,11 @@ func _no_blade_state(p_node: Node) -> void:
 	if p_node is GrassField3D:
 		p_node.blade_state = false
 
+# --blade-wind-state: every field keeps only the wind per blade (step 3d), not its whole pose (3f).
+func _blade_wind_state(p_node: Node) -> void:
+	if p_node is GrassField3D:
+		p_node.blade_pose_state = false
+
 # --no-shadow-lods: every field, also those made later.
 func _no_shadow_lods(p_node: Node) -> void:
 	if p_node is GrassField3D:
@@ -423,6 +429,7 @@ func _ready() -> void:
 		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 		elif a == "--no-shadow-lods": get_tree().node_added.connect(_no_shadow_lods)
 		elif a == "--no-blade-state": get_tree().node_added.connect(_no_blade_state)
+		elif a == "--blade-wind-state": get_tree().node_added.connect(_blade_wind_state)
 		elif a == "--weather": weather = true
 		elif a == "--fairy": fairy = true
 		elif a == "--deer-bed": deer_bed = true
