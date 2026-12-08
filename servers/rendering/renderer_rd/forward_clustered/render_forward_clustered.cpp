@@ -7176,8 +7176,6 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		v.append_id(shadow_views_bind.is_valid() ? shadow_views_bind : _shadow_views_buffer(0));
 		uniforms.push_back(v);
 	}
-		uniforms.push_back(u);
-	}
 	{
 		// Page feedback: the page each pixel's material wants (PAGE_FEEDBACK, PageFeedbackRD).
 		RD::Uniform u;
