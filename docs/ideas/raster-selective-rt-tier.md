@@ -104,8 +104,11 @@ Not in main and not needed for step 1: screen-space trace, irradiance probe volu
    emissive surfaces, bounced sun and lamps). Output: incoming radiance as L1 SH in YCoCg (two RGBA16F images) and
    the hit distance.
 4. **Temporal accumulation** (compute, quarter res): reproject by world position to the previous frame, reject on
-   plane distance and normal, blend with 1/(n+1) down to 1/32, clamp fireflies against the history's luma.
-5. **Spatial filter** (compute, quarter res): two separable bilateral passes (idTech8), weights on depth plane, normal
+   plane distance and normal, blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
+   took 25-40% of the shade's light).
+5. **Anti-firefly, then spatial filter** (compute, quarter res): NRD ReLAX's RCRS clamp (a block's luma to the range
+   of its eight same-surface neighbours, `Shaders/RELAX_AntiFirefly.cs.hlsl`) on the history's output, not fed back.
+   Then the spatial filter (compute, quarter res): two separable bilateral passes (idTech8), weights on depth plane, normal
    and hit distance, radius shrinking with history length (ReBLUR's idea).
 6. **Upsample and resolve** (compute, full res): joint bilateral upsample from the four nearest quarter-res samples
    (Kopf et al. 2007: bilinear times depth and normal similarity), SH evaluated with the full-resolution normal into
@@ -135,9 +138,9 @@ leaking into interiors and under canopies, bounce from off-screen surfaces, emis
 | `rendering/raytraced_gi/max_bounces` | 2 | path length after the first hit when the cache does not end it |
 | `rendering/raytraced_gi/temporal_max_frames` | 32 | history cap |
 | `rendering/raytraced_gi/spatial_passes` | 1 | 0 off, each pass is one separable pair |
-| `rendering/raytraced_gi/debug` | 0 | 1 shows the resolved ambient alone |
 
-Where it sits on the Low-to-Ultra ladder is Paulo's choice (card in the thread).
+Ladder (Paulo, 8 Dec): off by default until the 4090 gate passes; then High turns it on (rendering_quality.cpp row
+in GROUP_EFFECTS) and Ultra stays path traced. View the resolved ambient alone with the viewport debug draw GI buffer.
 
 ### Cost model and what decides it on the 4090
 
@@ -164,4 +167,29 @@ raster levers (GPU-driven plants, terrain VT, shadow caching) in.
 
 ## Status
 
-(filled in as steps land)
+**Step 1 done (8 Dec, cloud, lavapipe).** Code: raygen `rt_hybrid_gi_main()` (RT_FLAG bit 19 `RT_FLAG_HYBRID_GI`,
+compile key bit 28, raygen set bindings 57 normal-roughness, 58/59 raw sample), `shaders/effects/rt_gi_denoise.glsl`
+(modes 0 temporal, 3 anti-firefly, 1 spatial, 2 resolve), `RenderForwardClusteredPT::_render_rt_gi()` before the
+opaque pass, the culler's `rt_gather` (RT instance lists without turning raster shadows off).
+
+Bench `docs/bench/rt_gi` (640x360, 96 frames, PT reference 64 spp, linear tonemap), PSNR against the PT shot
+(`tools/rt_gi_psnr.py`):
+
+| shot | frame | interior |
+|---|---|---|
+| raster | 14.33 dB | 14.90 dB |
+| tier (quarter, cache on) | 30.20 dB | 30.57 dB |
+| tier, cache off | 30.48 dB | 30.93 dB |
+| tier, full res | 29.93 dB | 30.28 dB |
+| tier, sixteenth | 29.85 dB | 30.16 dB |
+
+Mean linear light against PT (x1000): back wall 10.3 vs 11.3, red wall 8.4 vs 8.2, box 24.6 vs 27.8, floor 16.2 vs
+13.1. The floor's excess is the raster frame's own sky reflection (specular ambient stays raster, no occlusion): the
+tier does not cover specular (build step 5). Snag found and fixed: the first version capped each sample at 8x the
+history's luma, which cut the rare rays that find sunlit surfaces and left the shade 25-40% dark (more bounces came
+out darker still). NRD keeps its anti-firefly out of the history (ReBLUR history fix, ReLAX RCRS); this tier now does
+the same.
+
+Lavapipe pass split (CPU stand-in, no claim): build 7.6, gather 32.0, temporal 6.9, anti-firefly + spatial 22.4,
+resolve 11.3 ms at 640x360; raster frame 38.9 ms, with the tier 120.6 ms. The 4090 numbers come from
+`fork/pc-jobs/next-batch-rt-tier.md`.

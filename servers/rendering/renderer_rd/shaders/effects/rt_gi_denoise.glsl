@@ -13,6 +13,7 @@
 //    history reprojected by position (rejected where the reprojected depth disagrees).
 //  1 spatial: one axis of a separable bilateral blur on depth plane and normal (idTech8), wider while history is short.
 //    Its output is never fed back into the history (Call of Duty MW4's variable rate tracing, SIGGRAPH 2026 Advances).
+//  3 anti-firefly (between them): NRD ReLAX's RCRS clamp of a block's luma to its neighbours', not fed back.
 //  2 resolve: per full-resolution pixel, a joint bilateral upsample of the four nearest blocks (Kopf et al., "Joint
 //    Bilateral Upsampling", SIGGRAPH 2007), evaluated as irradiance with the pixel's own normal (normal-map detail
 //    kept, idTech8's reason for SH) into the raster GI ambient buffer.
@@ -145,16 +146,6 @@ void temporal(ivec2 b) {
 		h0 /= hw;
 		h1 /= hw;
 		len = h0.a;
-		// Fireflies: a sample far brighter than an established history is scaled down to it (its direction kept).
-		if (len >= 4.0) {
-			float cap = 8.0 * luma(h0.rgb) + 1e-4;
-			float y = luma(s0);
-			if (y > cap) {
-				float k = cap / y;
-				s0 *= k;
-				s1 *= k;
-			}
-		}
 	}
 	float n = min(len + 1.0, float(max(params.max_frames, 1u)));
 	float a = 1.0 / n;
@@ -162,6 +153,48 @@ void temporal(ivec2 b) {
 	vec3 o1 = hw > 1e-3 ? mix(h1.xyz, s1, a) : s1;
 	imageStore(dst0, b, vec4(clamp(o0, vec3(0.0), vec3(HALF_MAX)), n));
 	imageStore(dst1, b, vec4(clamp(o1, vec3(-HALF_MAX), vec3(HALF_MAX)), length(pv)));
+}
+
+// Fireflies, after the history and never fed back into it (so the history keeps the sample's whole energy): NRD
+// ReLAX's anti-firefly, a cross-bilateral rank-conditioned rank-selection filter (RCRS) that clamps the block's luma
+// to the range of its eight neighbours on the same surface (NRD Shaders/RELAX_AntiFirefly.cs.hlsl). An isolated
+// spike leaves; light that its neighbours share stays.
+void anti_firefly(ivec2 b) {
+	vec4 c0 = imageLoad(src0, b);
+	vec4 c1 = imageLoad(src1, b);
+	if (c0.a <= 0.0) {
+		imageStore(dst0, b, c0);
+		imageStore(dst1, b, c1);
+		return;
+	}
+	ivec2 p = gather_pixel(b);
+	vec3 pc = view_position(p, texelFetch(depth_buffer, p, 0).r);
+	vec3 nc = view_normal(p);
+	float lo = 1e30;
+	float hi = -1.0;
+	for (int i = 0; i < 9; i++) {
+		ivec2 bt = b + ivec2(i % 3 - 1, i / 3 - 1);
+		if (i == 4 || any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.block_size))) {
+			continue;
+		}
+		vec4 t0 = imageLoad(src0, bt);
+		ivec2 pt = gather_pixel(bt);
+		float zt = texelFetch(depth_buffer, pt, 0).r;
+		if (t0.a <= 0.0 || zt <= 0.0 || geometry_weight(pc, nc, view_position(pt, zt), view_normal(pt)) < 0.1) {
+			continue;
+		}
+		float y = luma(t0.rgb);
+		lo = min(lo, y);
+		hi = max(hi, y);
+	}
+	float y = luma(c0.rgb);
+	if (hi >= 0.0 && y > 1e-6) {
+		float k = clamp(y, lo, hi) / y;
+		c0.rgb *= k;
+		c1.xyz *= k;
+	}
+	imageStore(dst0, b, c0);
+	imageStore(dst1, b, c1);
 }
 
 void spatial(ivec2 b) {
@@ -278,6 +311,8 @@ void main() {
 	}
 	if (pass.mode == 0) {
 		temporal(id);
+	} else if (pass.mode == 3) {
+		anti_firefly(id);
 	} else {
 		spatial(id);
 	}

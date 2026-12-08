@@ -1573,15 +1573,15 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	// Temporal: raw sample + last history -> this frame's history.
 	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, p_blocks);
 	rd->capture_timestamp("RTGI Temporal");
-	// Spatial: horizontal into temp, vertical into the raw images (read already); the history stays unblurred.
-	RID final0 = cur0;
-	RID final1 = cur1;
+	// Anti-firefly into the raw images (read already), then spatial: horizontal into temp, vertical back into the raw
+	// images. The history stays unclamped and unblurred, so it keeps the samples' whole energy.
+	run(Pass{ 3, 0, 1, 0 }, cur0, cur1, cur0, cur1, raw0, raw1, p_blocks);
+	const RID final0 = raw0;
+	const RID final1 = raw1;
 	const int spatial_passes = CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/spatial_passes"), 0, 2);
 	for (int i = 0; i < spatial_passes; i++) {
 		run(Pass{ 1, 0, 1 << i, 0 }, final0, final1, final0, final1, temp0, temp1, p_blocks);
 		run(Pass{ 1, 1, 1 << i, 0 }, temp0, temp1, temp0, temp1, raw0, raw1, p_blocks);
-		final0 = raw0;
-		final1 = raw1;
 	}
 	rd->capture_timestamp("RTGI Spatial");
 	// Resolve at the internal size into the GI ambient buffer.
