@@ -28,6 +28,7 @@ extends Node3D
 var args := {}
 var cam: Camera3D
 var sun: DirectionalLight3D
+var sway: ShaderMaterial
 var movers: Array[MeshInstance3D] = []
 var mover_x: Array[float] = []
 var per_frame: Array[int] = []
@@ -120,13 +121,18 @@ func _build() -> void:
 		m.rotation.y = rng.randf_range(0, TAU)
 		add_child(m)
 
-	# Plants that sway: their vertices move with TIME, so they are among each cascade's moving casters.
-	var sway := ShaderMaterial.new()
+	# Plants that sway: their vertices move with the bench's own time (frame / 30, set in _place()), so they are among
+	# each cascade's moving casters. Not TIME: the first bench frame lands on engine frame N or N + 1 from launch to
+	# launch, so TIME at a given shot differed and two runs gave two images.
+	sway = ShaderMaterial.new()
 	sway.shader = Shader.new()
 	sway.shader.code = """shader_type spatial;
+uniform float bench_time = 0.0;
 void vertex() {
 	float h = max(VERTEX.y + 0.5, 0.0);
-	VERTEX.x += sin(TIME * 1.7 + NODE_POSITION_WORLD.x * 0.3) * SWAY * h * h;
+	// TIME only marks the material animated (its plants stay moving casters); the sway follows bench_time.
+	float t = bench_time + 0.0 * TIME;
+	VERTEX.x += sin(t * 1.7 + NODE_POSITION_WORLD.x * 0.3) * SWAY * h * h;
 }
 void fragment() { ALBEDO = vec3(0.25, 0.45, 0.2); }
 """.replace("SWAY", "%.4f" % float(args.get("sway", "0.25")))
@@ -183,6 +189,8 @@ func _place(f: int) -> void:
 	var yaw: float = f * turn
 	cam.transform = Transform3D(Basis.from_euler(Vector3(deg_to_rad(-12.0), yaw, 0.0)), Vector3(-f * speed, 6.0, f * speed * 0.5))
 	sun.rotation_degrees = Vector3(-38.0, 30.0 + f * float(args.get("sun-turn", "0.002")), 0.0)
+	if sway:
+		sway.set_shader_parameter("bench_time", f / 30.0)
 	for i in movers.size():
 		movers[i].position.x = mover_x[i] + 4.0 * sin(f * 0.05 + i)
 	if mm and f == int(args.get("mm-move", "-1")):
