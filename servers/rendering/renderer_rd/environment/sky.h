@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/rid_owner.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/environment/sky.glsl.gen.h"
@@ -146,6 +147,14 @@ private:
 		Vector<String> compute_defines;
 		int compute_group = -1; // The shape compiled (SkyRD::_compute_group()), -1 none.
 		void compile_compute(int p_group);
+		// The compute pipelines are made on a worker as soon as their shaders exist (UE's PSO precaching: compile
+		// ahead and skip the work until the PSO is ready, never wait for it): a pass stays raster until its bit is set
+		// (rendering/environment/sky/async_compute_pipelines). One variant took about 50 s in the 4090's driver.
+		std::atomic<uint32_t> compute_ready_mask{ 0 };
+		WorkerThreadPool::GroupID compute_task = WorkerThreadPool::INVALID_TASK_ID;
+		void _make_compute_pipeline(SkyComputeVersion p_version);
+		void wait_compute_pipelines();
+		bool is_compute_ready(SkyComputeVersion p_version) const;
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
 		Vector<uint32_t> ubo_offsets;
