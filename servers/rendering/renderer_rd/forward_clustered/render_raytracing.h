@@ -49,6 +49,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device.h"
 
@@ -1914,6 +1915,47 @@ class RenderRaytracing {
 		RID version_shader;
 		RID pipeline;
 	} cage_shader;
+	// Instanced MultiMesh copies whose TLAS records the GPU writes from their record buffer
+	// (rendering/pathtracing/gpu_tlas_records, multimesh_tlas_records.glsl; docs/ideas/gpu-tlas-records.md). Their
+	// records sit in the cage block (record_first counts on from cage_record_count) and share one entry per level and
+	// mirroring, which finds each copy's MultiMesh record in the cage record table.
+	static constexpr uint32_t MM_RECORD_LEVELS = 8;
+	struct MMRecordJob {
+		float node[12] = {}; // Node transform, trace space, rows.
+		float sphere[4] = {}; // Surface bounding sphere in mesh space.
+		uint32_t record_first = 0;
+		uint32_t count = 0;
+		uint32_t mm_first = 0; // Float offset of its first record in the MultiMesh buffer.
+		uint32_t mm_stride = 0;
+		uint32_t level_count = 1;
+		uint32_t mask_word = 0;
+		uint32_t sbt_flags_word[2] = {}; // Not mirrored, mirrored.
+		uint32_t entries[2 * MM_RECORD_LEVELS] = {};
+		uint32_t blas[2 * MM_RECORD_LEVELS] = {}; // Per level, the BLAS address words as a record holds them.
+		float switches[MM_RECORD_LEVELS] = {};
+		float cull_tan = 0.0f;
+		uint32_t pad[3] = {};
+	};
+	static_assert(sizeof(MMRecordJob) == 272, "Must match Job in multimesh_tlas_records.glsl.");
+	struct MMRecordView {
+		float planes[16] = {}; // Cull band side planes, trace space: normal, distance.
+		float cull_eye[4] = {}; // Cull band camera, trace space; w: RT_CULL_BAND_MOVE.
+		float lod_camera[4] = {}; // Trace space; w: 1 to pick levels by distance.
+	};
+	LocalVector<MMRecordJob> mm_record_jobs;
+	LocalVector<RID> mm_record_job_buffers; // Per job, its MultiMesh's record buffer.
+	MMRecordView mm_record_view;
+	RID mm_record_job_buffer;
+	uint32_t mm_record_job_capacity = 0;
+	RID mm_record_view_buffer;
+	bool mm_gpu_records = false; // The pass is ready and the driver's records have a layout it writes.
+	struct MMRecordsShader {
+		MultimeshTlasRecordsShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} mm_records_shader;
+	bool _write_mm_records(uint32_t p_key_base, uint32_t p_row_offset);
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	bool _write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base);
@@ -2441,6 +2483,10 @@ public:
 	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
+	bool has_mm_gpu_records() const { return mm_gpu_records; }
+	// Queues the GPU-written records of p_count instanced MultiMesh copies (multimesh_tlas_records.glsl); returns the
+	// first record's index in the cage block.
+	uint32_t add_mm_record_job(const MMRecordJob &p_job, RID p_mm_buffer);
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
 	RTDisplacementDicer *get_dicer() const { return dicer; }
 	void set_dicer(RTDisplacementDicer *p_dicer) { dicer = p_dicer; }

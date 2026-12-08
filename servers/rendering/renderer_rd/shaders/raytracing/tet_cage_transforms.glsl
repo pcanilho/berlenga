@@ -85,7 +85,7 @@ layout(push_constant, std430) uniform Params {
 	int lod_mode; // -2: errors are measured for the CPU's next pick.
 	float lod_tolerance; // Allowed error per metre of distance.
 	vec3 camera; // Trace space.
-	uint pad;
+	uint row_offset; // Persistent instance rows before this frame's: added to every custom index.
 	uint key_base; // Partitioned records: instance index of record 0.
 	uint record_words; // 16, or 26 for partitioned write records.
 	uint pad2;
@@ -169,7 +169,7 @@ void main() {
 			records.words[w + r * 4u + 2u] = floatBitsToUint(t_rows[r].z);
 			records.words[w + r * 4u + 3u] = floatBitsToUint(t_rows[r].w);
 		}
-		uint entry = (job.entry_base + lv.z + t) & 0x00FFFFFFu;
+		uint entry = (job.entry_base + lv.z + t + params.row_offset) & 0x00FFFFFFu;
 		uvec2 address = blas.addresses[tet];
 		if (params.record_words == 26u) {
 			for (uint b = 12u; b < 18u; b++) {
