@@ -40,7 +40,8 @@ extends Node3D
 #   --raster-time[=N]  before the still, the viewport's GPU time over N live frames (8) as GRASS_RASTER_TIME (raster A/Bs)
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
-#                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg adds DLSS frame generation
+#                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg[=N] adds DLSS frame generation
+#                    at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
@@ -192,6 +193,8 @@ var raster_time := 0 # --raster-time[=N]: N live frames timed on the GPU before 
 var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the frames timed (see the header).
 var time_frames := 240
 var frame_gen := false
+var frame_gen_multiplier := 2
+var reflex_mode := -1
 var wind := Vector2(3, 1)
 var weather := false
 var storm_hours := 0.0
@@ -307,7 +310,8 @@ var t_frames := 0
 # --time-frames=N, --sr-preset=X / --rr-preset=X (back to the launch's, or the driver's default '?'),
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table"]
+# --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "fg", "reflex"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
@@ -673,6 +677,10 @@ func _ready() -> void:
 		elif a == "--raster-time": raster_time = 8
 		elif a.begins_with("--raster-time="): raster_time = int(a.substr(14))
 		elif a == "--fg": frame_gen = true
+		elif a.begins_with("--fg="):
+			frame_gen = true
+			frame_gen_multiplier = int(a.substr(5))
+		elif a.begins_with("--reflex="): reflex_mode = int(a.substr(9))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a == "--tundra": tundra = 6.0
 		elif a.begins_with("--tundra="): tundra = float(a.substr(9))
@@ -1143,6 +1151,7 @@ void fragment() {
 		spp = 1
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = realtime
+		_frame_gen_params(frame_gen_multiplier, reflex_mode)
 		get_viewport().frame_generation = frame_gen
 		_dlss_presets(OS.get_cmdline_user_args())
 	env.pathtracing_samples_per_pixel = spp
@@ -4727,7 +4736,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4802,6 +4811,11 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
+		# --fg[=N] / --reflex=M per shot: frame generation and Reflex switch per frame, so off/on is one launch.
+		frame_gen = p_shot.has("fg") or bool(_shot_cmd["fg"])
+		var fg_mult := int(p_shot.get("fg", _shot_cmd["fg-mult"]))
+		_frame_gen_params(2 if fg_mult == 1 else fg_mult, int(p_shot.get("reflex", _shot_cmd["reflex"])))
+		get_viewport().frame_generation = frame_gen
 	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
@@ -4905,6 +4919,43 @@ func _time_realtime() -> void:
 	var vp := get_viewport()
 	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+	print(_frame_gen_report(frame_gen, mean))
+
+# --fg[=N]: DLSS frame generation at N x (2, 3 or 4 frames shown per rendered frame; 0 = the most the GPU allows; plain
+# --fg is 2x). --reflex=M sets Reflex (0 off, 1 low latency, 2 low latency + boost) so a frame generation off run has
+# the same latency baseline: frame generation turns Reflex on by itself.
+static func _frame_gen_params(multiplier: int, reflex: int) -> void:
+	if not Engine.has_singleton("Streamline"):
+		return
+	var sl = Engine.get_singleton("Streamline")
+	if ClassDB.class_has_integer_constant("Streamline", "STREAMLINE_PARAM_DLSSG_MULTIPLIER"):
+		sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", "STREAMLINE_PARAM_DLSSG_MULTIPLIER"), multiplier)
+	if reflex >= 0:
+		sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", "STREAMLINE_PARAM_REFLEX_MODE"), float(reflex))
+
+# FG_REPORT, after the timed frames: rendered fps from the wall times, frames shown per rendered frame from DLSS-G
+# (numFramesActuallyPresented), and Reflex's latency report (mean of its last 64 frames: simulation start to the GPU
+# finishing the frame, and to the present returning). PC latency to the display needs FrameView on top.
+static func _frame_gen_report(frame_gen: bool, mean_ms: float) -> String:
+	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
+	var multiplier := 1
+	var presented := 1
+	var status := -1
+	var ui_tagged := false
+	var lat := {}
+	if Engine.has_singleton("Streamline"):
+		var sl = Engine.get_singleton("Streamline")
+		var st: Dictionary = sl.get_frame_generation_state()
+		if st.get("active", false):
+			multiplier = int(st.get("multiplier", 2))
+			presented = maxi(1, int(st.get("presented", 1)))
+			status = int(st.get("status", -1))
+			ui_tagged = bool(st.get("ui_tagged", false))
+		if sl.has_method("get_latency_report"):
+			lat = sl.get_latency_report()
+	return "FG_REPORT fg=%s multiplier=%d presented=%d status=%d ui_tagged=%s rendered_fps=%.1f shown_fps=%.1f latency_valid=%s sim_to_render_end_ms=%.2f sim_to_present_end_ms=%.2f reflex_gpu_frame_ms=%.2f" % [
+			frame_gen, multiplier, presented, status, ui_tagged, rendered_fps, rendered_fps * presented, lat.get("valid", false),
+			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0]
 
 # --raster-time[=N] (8): the viewport's GPU render time over N live frames (the wind moving), for raster A/Bs of the
 # per-vertex work (docs/ideas/gpu-driven-plants.md). GRASS_RASTER_TIME: GPU median, wall median and min per frame

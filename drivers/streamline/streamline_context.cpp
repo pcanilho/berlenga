@@ -265,6 +265,7 @@ void StreamlineContext::dlssg_disable() {
 		slDLSSGSetOptions(dlssg_viewport, dlssGOptions);
 
 		dlssg_viewport = sl::ViewportHandle(-1);
+		dlssg_frames_active = 0;
 	}
 }
 
