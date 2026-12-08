@@ -10,6 +10,7 @@ config_version=5
 
 [application]
 
+boot_splash/show_progress=false
 config/name="Editor tools bench"
 run/main_scene="res://world.tscn"
 config/features=PackedStringArray("4.8")
