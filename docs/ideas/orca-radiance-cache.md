@@ -89,3 +89,13 @@ ORCA holds the buffer (RT_PARAM_RADIANCE_CACHE 0); the per-frame clear comes aft
 - Speed: not measured on lavapipe (CPU timing drifts 10-20%); the 4090 A/B is in
   pc-jobs/next-batch-orca.md (trace pass ms on vs off, the history cache as the third arm).
 
+## Results on the integration tree 4eb0145c (with PR 439 and PR 455, fog on)
+
+- Setting off: byte-identical to 4eb0145c (--spp=2 --frames=3, radiance_cache:0), with and without --fog=0.05.
+- 16 spp against no cache: no fog 13.64 vs 13.88 (blurred 39.3 dB; the earlier pair on main was 13.78 vs 13.77, so
+  the gap is within these runs' noise, to confirm on the 4090 reference); fog 0.05: 108.87 vs 108.88 (49.2 dB).
+- Lag (change at 22, capture at 24, 4 spp): history cache red/blue 1.39 vs 0.49 settled (34.9 dB); ORCA 0.483 vs
+  0.483 (138 dB).
+- 4eb0145c does not build as is: grass_field_3d.cpp:5794 calls the member _motion_bump_tiles() from the static
+  _flood_finish(); these runs removed that call locally (not committed).
+
