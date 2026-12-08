@@ -213,6 +213,11 @@ Results (cloud, lavapipe):
   The worst teleport frame stays about 2.3 ms: with the renderer on the main thread ("Safe" thread model, every
   project here), the instances the workers queued run on the main thread at its next renderer call, which can fall
   inside the activation step. With rendering on its own thread that work leaves the main thread.
+- 44 km bowl (30,000 houses, 1,936 cells), against round 2 node cells: partition 37 -> 29 s; update p99 0.8 ->
+  0.31 ms (max 0.49 ms over 1,501 frames); teleport 1.5 km settles in 5 frames; peak memory unchanged (3.5 GB). The
+  worst teleport frame read 4.8 ms (round 2: 1.8 ms), split between claiming reads and the view pass, which does no
+  more work after a teleport; on the cloud lavapipe renders on the same 4 cores, so single-frame phase times there are
+  noisy. PC job 4 in next-batch-world-partition.md times it on real hardware.
 
 ## Sources
 
