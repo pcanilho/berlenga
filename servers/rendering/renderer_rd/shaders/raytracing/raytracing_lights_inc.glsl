@@ -1444,6 +1444,9 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 	return queued;
 #else
 	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
+	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
+		rt_pt_cap_vis = shadow_transmittance;
+	}
 	r_visible = max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.5 ? 1.0 : 0.0;
 	if (max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.0 && rt_caustics_enabled()) {
 		// Under water, a lamp's light bent at the surface and gathered by its waves (raytracing_caustics_inc.glsl).
