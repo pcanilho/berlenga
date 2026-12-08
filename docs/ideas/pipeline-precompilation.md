@@ -213,3 +213,55 @@ valley material: 66 s to 34 s. Cliff relief needs the landscape's vertex data, w
 the same transform. Not changed: the face weathering's four rosette calls (inside `fragment()`, which the terrain VT
 branch is rewriting) and `ground_deform_vertex`'s five ripple samples (shared ground code, another owner). The
 4090's compile and frame time are in `pc-jobs/next-batch-raster-precompile.md` section 3.
+
+## Cold start: link once (8 Dec)
+
+The 7-8 Dec meadow PT logs on a cold build (new engine build, so the driver cache misses) spent about 2 min of
+"rebuilt with" lines before PT was ready: variants 0x2007e19e (traced) and 0x2004019e (the standby that leaves no
+feature out) were each rebuilt with 1, 10, 11 and 13 material hit groups (6.5-18.6 s each), then 0x2007619e (the scene
+now held canopy wetness) built all 13 again (20 s). The rebuild with 11 groups compiled one new group and still took
+6.5 s: the link itself compiled the raygen and miss shaders every time, as own stages of the final pipeline, while
+only the hit groups came from cached libraries.
+
+What #442 did: recorded variants precompile only the base pipeline (default hit group); materials then rebuild it as
+they register. Nothing waited for the known materials, and the variant traced while the scene loaded was not the one
+it ended with.
+
+Established practice:
+- Compile shaders as separate libraries/collections in parallel, reuse them across pipelines, and keep the final link
+  cheap (NVIDIA, [Parallel Shader Compilation for Ray Tracing Pipeline States](https://developer.nvidia.com/blog/parallel-shader-compilation-ray-tracing-pipeline-states/);
+  [Best Practices for Using NVIDIA RTX Ray Tracing (Updated)](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/):
+  collections for multithreaded compile, AddToStateObject to grow a state object incrementally). Vulkan's equivalent
+  is VK_KHR_pipeline_library; VK_KHR_deferred_host_operations lets several threads join one pipeline build, which
+  only helps where one build holds many shaders (ours are already one library per hit group, built in parallel).
+- Unreal precaches PSOs from what the content will use (bundled caches, PSO precaching) and creates ray tracing
+  pipelines without blocking, tracing with what is ready meanwhile
+  ([PSO precaching](https://dev.epicgames.com/documentation/unreal-engine/pso-precaching-for-unreal-engine)). Its RT
+  pipeline cache flags page did not render for us, so the details of its RT path are not verified here.
+
+Changes (all on by default, each with an off switch, the image unchanged):
+- **Raygen and miss as a cached library** (rendering/pathtracing/precompile/general_shader_library): the Vulkan driver
+  builds them once per (shaders, specialization constants) as a library, like the hit groups, and the final pipeline
+  links libraries only, so a rebuild for new materials compiles just those materials. Group order is unchanged (the
+  first library's groups come first, as the link's own groups did).
+- **Scene-feature prediction** (rendering/pathtracing/precompile/predict_scene_features): the BaseMaterial3D features
+  the scene ended up using are written by name to RaytracingSPIRV/scene_features.txt. While the next launch loads,
+  its variant keeps them compiled in, so the variant built is the one the scene ends with (the recorded one), not one
+  per loading step. When every predicted feature arrives the prediction is the scene. Otherwise it settles once
+  every material the last launch held has arrived (no held hit group slot left), none came for 5 s and the predicted
+  variant holds them all; then the variant follows the scene again (PT_PIPELINE settled line); 120 s cap.
+- **Standby after the traced variant**: the variant that leaves nothing out is requested only once the traced variant
+  holds every material that has arrived, so it no longer doubles each loading rebuild on the single build lane.
+- **Timing split**: the PT_PIPELINE rebuilt line now reads
+  `rebuilt <ms> ms groups <n> compiled <n> queued <ms> ms shaders <ms> ms pipeline <ms> ms` (lane wait, hit group
+  SPIR-V and shader objects, then driver libraries and link), so the PC logs show compile against link.
+
+Cloud check (lavapipe, bench `--materials=3 --stagger=15 --snow --spp=4`, 320x180):
+- Prediction, second launch: one variant (0x2803f100) built and rebuilt as the three materials arrived, PT ready in
+  24.9 s against 34.6 s without (which built 0x2803f900, rebuilt it twice, then built 0x2803f100 with all three groups
+  when the snowy material arrived). Image within noise (PSNR 32.4 dB on against off, 30.5 dB off against off).
+- Raygen/miss library: on lavapipe (Mesa 25.2.8) the frame comes out wrong when the raygen shader is linked from a
+  library, so the setting is off on a CPU device unless rendering/pathtracing/precompile/on_cpu_device is on. Its speed
+  and its image are checked on the PC (frame on against off, and the PT_PIPELINE pipeline ms of each rebuild).
+- Validation also reports VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999 for the empty hit group's library
+  (no stages); it predates this change and is left for the PC run to judge.

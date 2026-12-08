@@ -94,6 +94,7 @@
 #include "render_forward_clustered_pt.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -105,8 +106,6 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
-
-#include "core/os/os.h"
 
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -185,6 +184,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
 		rt_flags |= SceneShaderRaytracing::compute_scene_elision_flags();
+		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
+		// step of the loading.
+		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
 
 		// A variant's first build runs on a worker thread instead of stalling this
 		// frame (seconds on a desktop GPU). Meanwhile trace with the variant that
@@ -211,9 +213,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// snowy area streamed in) is traced with it at once, not drawn raster while it builds. Not on a CPU device:
 			// its driver keeps every hit group's compiled code in system memory and links the whole pipeline into one
 			// program, so this standby set doubles the memory and its link alone needs gigabytes; a variant takes it
-			// minutes to build in any case. The frames traced are the same (this variant only stands by).
+			// minutes to build in any case. The frames traced are the same (this variant only stands by). Only once the
+			// traced variant holds every material that has arrived: built beside it while the scene loads, it doubled
+			// each rebuild and kept the traced one waiting for the single build lane.
 			static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
-			if (rt_flags != full_rt_flags && !cpu_device) {
+			if (rt_flags != full_rt_flags && !cpu_device && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {
