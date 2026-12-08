@@ -2744,6 +2744,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		}
 	}
 	c.jobs.clear();
+	c.job_views.clear();
+	c.job_views_uploaded = 0;
 	c.job_multimesh.clear();
 	c.job_of.clear();
 	c.job_visible_ok.clear();
@@ -2816,6 +2818,17 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		// Step 5j: a bit per list entry (a prepass job's list offset + record).
 		c.mark_capacity = c.list_capacity / 32 + 1;
 		c.mark_buffer = rd->storage_buffer_create(c.mark_capacity * sizeof(uint32_t));
+		if (c.list_view_buffer.is_valid()) {
+			rd->free_rid(c.list_view_buffer);
+		}
+		c.list_view_buffer = rd->storage_buffer_create(c.list_capacity * sizeof(uint32_t));
+		remade = true;
+	}
+	if (grow(c.job_view_needed, 64, c.job_view_capacity)) {
+		if (c.job_view_buffer.is_valid()) {
+			rd->free_rid(c.job_view_buffer);
+		}
+		c.job_view_buffer = rd->storage_buffer_create(c.job_view_capacity * sizeof(MultiMeshCull::JobView));
 		remade = true;
 	}
 	if (grow(c.command_needed, 1024, c.command_capacity)) {
@@ -2841,8 +2854,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	}
 	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
 		Vector<RD::Uniform> uniforms;
-		const RID buffers[11] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer, c.mark_buffer };
-		for (int i = 0; i < 11; i++) {
+		const RID buffers[13] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer, c.mark_buffer, c.list_view_buffer, c.job_view_buffer };
+		for (int i = 0; i < 13; i++) {
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 			u.binding = i;
@@ -2852,6 +2865,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		c.frame_set = rd->uniform_set_create(uniforms, c.shader.version_get_shader(c.shader_version, 0), 0);
 	}
 	c.job_needed = 0;
+	c.job_view_needed = 0;
 	c.list_needed = 0;
 	c.command_needed = 0;
 	c.cluster_job_needed = 0;
@@ -3218,6 +3232,11 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 			job.visible_base = c.jobs[src].list_offset;
 			c.visible_filter_jobs = true;
 		}
+	}
+	if (c.job_views.size() > c.job_views_uploaded) {
+		const uint32_t v0 = c.job_views_uploaded;
+		rd->buffer_update(c.job_view_buffer, v0 * sizeof(MultiMeshCull::JobView), (c.job_views.size() - v0) * sizeof(MultiMeshCull::JobView), c.job_views.ptr() + v0);
+		c.job_views_uploaded = c.job_views.size();
 	}
 	if (job_count > j0) {
 		rd->buffer_update(c.job_buffer, j0 * sizeof(MultiMeshCull::Job), (job_count - j0) * sizeof(MultiMeshCull::Job), c.jobs.ptr() + j0);
@@ -3753,6 +3772,26 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 
 RID RenderForwardClustered::_mm_cull_list_buffer() const {
 	return mm_cull.list_buffer.is_valid() ? mm_cull.list_buffer : RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer();
+}
+
+RID RenderForwardClustered::_mm_cull_list_view_buffer() const {
+	return mm_cull.list_view_buffer.is_valid() ? mm_cull.list_view_buffer : RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer();
+}
+
+uint32_t RenderForwardClustered::_mm_cull_job_views_add(const MultiMeshCull::JobView *p_views, uint32_t p_count) {
+	// The views of one multi-view job, consecutive; the job's views field = the returned value. 0 when they do not fit
+	// this frame's buffer (grown for the next frame): the caller then makes a job per view.
+	MultiMeshCull &c = mm_cull;
+	ERR_FAIL_COND_V(p_count < 2 || p_count > 4, 0);
+	const uint32_t first = c.job_views.size();
+	c.job_view_needed = MAX(c.job_view_needed, first + p_count);
+	if (first + p_count > c.job_view_capacity || c.job_view_buffer.is_null()) {
+		return 0;
+	}
+	for (uint32_t i = 0; i < p_count; i++) {
+		c.job_views.push_back(p_views[i]);
+	}
+	return first | (p_count << 24);
 }
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
@@ -6046,6 +6085,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.append_id(_mm_cull_list_buffer());
 		uniforms.push_back(u);
 	}
+	{
+		// The view of each multi-view job's list entry (single-pass shadow cascades).
+		RD::Uniform u;
+		u.binding = 48;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(_mm_cull_list_view_buffer());
+		uniforms.push_back(u);
+	}
 	for (int i = 0; i < 2; i++) {
 		// The path tracer's light cache for transparents (#72).
 		RD::Uniform u;
@@ -6231,6 +6278,14 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		u.binding = 43;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(_mm_cull_list_buffer());
+		uniforms.push_back(u);
+	}
+	{
+		// The view of each multi-view job's list entry (single-pass shadow cascades).
+		RD::Uniform u;
+		u.binding = 48;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(_mm_cull_list_view_buffer());
 		uniforms.push_back(u);
 	}
 
@@ -7807,7 +7862,7 @@ RenderForwardClustered::RenderForwardClustered() {
 
 RenderForwardClustered::~RenderForwardClustered() {
 	{
-		const RID buffers[9] = { mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer, mm_cull.cluster_job_buffer, mm_cull.cluster_command_buffer, mm_cull.dummy_buffer, mm_cull.mark_buffer };
+		const RID buffers[11] = { mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer, mm_cull.cluster_job_buffer, mm_cull.cluster_command_buffer, mm_cull.dummy_buffer, mm_cull.mark_buffer, mm_cull.list_view_buffer, mm_cull.job_view_buffer };
 		for (const RID &b : buffers) {
 			if (b.is_valid()) {
 				RD::get_singleton()->free_rid(b); // The frame set goes with them.

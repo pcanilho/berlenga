@@ -1047,9 +1047,30 @@ protected:
 			// Step 5j: list offset of the camera's prepass job whose marks filter this job after the prepass,
 			// 0xFFFFFFFF: none.
 			uint32_t visible_base;
-			uint32_t pad_j;
+			// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own
+			// view; else bits 0-23 the first JobView (job_views, _mm_cull_job_views_add()), bits 24-27 how many (2-4).
+			// Its lists then hold lod_bands x count x views entries, band b at list_offset + b * count * views, each
+			// entry's view beside it in list_views at the same index; each band's counter is the total over views.
+			uint32_t views;
 		};
 		static_assert(sizeof(Job) == 304);
+		// A view of a multi-view job: its planes, LOD band edges (lod_edge[7]: its shadow LOD floor) and receiver mask,
+		// in place of the job's own.
+		struct JobView {
+			float planes[6][4];
+			float lod_edge[8];
+			uint32_t plane_count;
+			uint32_t receiver_mask; // 0xFFFFFFFF: none
+			uint32_t pad0;
+			uint32_t pad1;
+		};
+		static_assert(sizeof(JobView) == 144);
+		LocalVector<JobView> job_views;
+		uint32_t job_view_capacity = 0;
+		uint32_t job_view_needed = 0;
+		uint32_t job_views_uploaded = 0;
+		RID job_view_buffer;
+		RID list_view_buffer; // a uint per list entry: the view of a multi-view job's entry (cull binding 11, scene 48)
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
 		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
@@ -1247,6 +1268,9 @@ protected:
 	void _mm_visible_marks(Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_stats_print();
 	RID _mm_cull_list_buffer() const;
+	RID _mm_cull_list_view_buffer() const;
+	// Multi-view jobs (single-pass shadow cascades): their views, 2 to 4; returns the Job.views value, 0 if out of room.
+	uint32_t _mm_cull_job_views_add(const MultiMeshCull::JobView *p_views, uint32_t p_count);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 

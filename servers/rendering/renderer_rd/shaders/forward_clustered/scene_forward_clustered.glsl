@@ -16,6 +16,12 @@ layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
 }
 cull_lists;
 
+// The view of each entry of a multi-view job's list, at the same index (single-pass shadow cascades: the cascade).
+layout(set = 1, binding = 48, std430) restrict readonly buffer CullListViews {
+	uint data[];
+}
+cull_list_views;
+
 #ifdef POINT_SIZE_USED
 #define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
 #else
