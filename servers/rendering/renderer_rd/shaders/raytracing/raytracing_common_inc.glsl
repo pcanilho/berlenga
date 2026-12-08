@@ -1,6 +1,6 @@
 // Shared defines and common bindings for all RT shader stages.
 // Include AFTER raytracing_inc.glsl and scene_data_inc.glsl.
-// The includer must set exactly one of RT_STAGE_{RAYGEN,MISS,CLOSEST_HIT,ANY_HIT,INTERSECTION}.
+// The includer must set exactly one of RT_STAGE_{RAYGEN,MISS,CLOSEST_HIT,ANY_HIT,INTERSECTION,CALLABLE}.
 
 // Specialization constant (bits 0-25: flags, 26-27: sample mode, 28-31: bounces).
 layout(constant_id = 0) const uint RT_FLAGS = 0u;
@@ -159,7 +159,7 @@ ivec3 rt_world_cell(vec3 p, float p_cell) {
 	return ivec3(a_whole) + ivec3(floor(p / p_cell + (a - a_whole)));
 }
 
-#ifndef RT_STAGE_ANY_HIT
+#if !defined(RT_STAGE_ANY_HIT) && !defined(RT_STAGE_CALLABLE)
 
 // Uses unjittered VP matrices matching the raster motion_vectors_store convention.
 vec2 rt_motion_vector(vec3 p_pos, vec3 p_prev_pos) {
@@ -254,7 +254,7 @@ void dlss_rr_write_replaced_guides(vec3 p_virtual_pos, vec3 p_virtual_motion, ve
 }
 #endif
 
-#endif // !RT_STAGE_ANY_HIT
+#endif // !RT_STAGE_ANY_HIT && !RT_STAGE_CALLABLE
 
 // Shared hitAttributeEXT layout for all hit-group stages.
 // Vulkan requires every shader in a hit group to agree on this layout.
