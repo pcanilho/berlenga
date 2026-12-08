@@ -5627,7 +5627,13 @@ void main() {
 	rt_call_ray_origin = rt_shadow_call.ray_origin;
 	rt_call_ray_direction = rt_shadow_call.ray_direction;
 	rt_call_object_to_world = rt_shadow_call.object_to_world;
+#ifdef RT_SHADOW_CALL_COMPACT
+	// The instance's inverse, as the ray query would give it (an affine inverse; equal to rounding).
+	const mat3 rt_call_inv_linear = inverse(mat3(rt_shadow_call.object_to_world));
+	rt_call_world_to_object = mat4x3(rt_call_inv_linear[0], rt_call_inv_linear[1], rt_call_inv_linear[2], -(rt_call_inv_linear * rt_shadow_call.object_to_world[3]));
+#else
 	rt_call_world_to_object = rt_shadow_call.world_to_object;
+#endif
 	rt_call_front_facing = (rt_shadow_call.flags & RT_SHADOW_CALL_FRONT_FACING) != 0u;
 	rt_call_bary = rt_shadow_call.bary;
 
@@ -5646,5 +5652,9 @@ void main() {
 	rt_shadow_any_hit();
 
 	rt_shadow_call.throughput = path_unpack(payload).throughput;
+#ifdef RT_SHADOW_CALL_COMPACT
+	rt_shadow_call.flags = rt_call_result;
+#else
 	rt_shadow_call.result = rt_call_result;
+#endif
 }
