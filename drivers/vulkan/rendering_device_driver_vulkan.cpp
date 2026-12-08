@@ -450,6 +450,9 @@ uint32_t RenderingDeviceDriverVulkan::SubgroupCapabilities::supported_stages_fla
 	if (supported_stages & VK_SHADER_STAGE_MESH_BIT_EXT) {
 		flags += SHADER_STAGE_MESH_BIT;
 	}
+	if (supported_stages & VK_SHADER_STAGE_CALLABLE_BIT_KHR) {
+		flags += SHADER_STAGE_CALLABLE_BIT;
+	}
 
 	return flags;
 }
@@ -4779,6 +4782,7 @@ static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_
 	VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
 	VK_SHADER_STAGE_TASK_BIT_EXT,
 	VK_SHADER_STAGE_MESH_BIT_EXT,
+	VK_SHADER_STAGE_CALLABLE_BIT_KHR,
 };
 
 // Our glslang knows GL_NV_compute_shader_derivatives only and writes OpExtension "SPV_NV_compute_shader_derivatives".
@@ -4932,7 +4936,8 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 				stage == ShaderStage::SHADER_STAGE_ANY_HIT ||
 				stage == ShaderStage::SHADER_STAGE_CLOSEST_HIT ||
 				stage == ShaderStage::SHADER_STAGE_MISS ||
-				stage == ShaderStage::SHADER_STAGE_INTERSECTION) {
+				stage == ShaderStage::SHADER_STAGE_INTERSECTION ||
+				stage == ShaderStage::SHADER_STAGE_CALLABLE) {
 			has_raytracing_stages = true;
 			break;
 		}
@@ -5169,7 +5174,7 @@ void RenderingDeviceDriverVulkan::shader_free(ShaderID p_shader) {
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		LocalVector<RTHitGroupLibraryKey> stale;
 		for (const KeyValue<RTHitGroupLibraryKey, RaytracingPipelineID> &kv : rt_hit_group_library_cache) {
-			if (kv.key.closest_hit.shader_id == p_shader.id || kv.key.any_hit.shader_id == p_shader.id || kv.key.intersection.shader_id == p_shader.id) {
+			if (kv.key.closest_hit.shader_id == p_shader.id || kv.key.any_hit.shader_id == p_shader.id || kv.key.intersection.shader_id == p_shader.id || kv.key.callable.shader_id == p_shader.id) {
 				stale.push_back(kv.key);
 				// Linked pipelines do not need their libraries once created, and the caller frees a
 				// shader only after the frames that traced with it are done.
@@ -8101,13 +8106,13 @@ void RenderingDeviceDriverVulkan::command_bind_raytracing_uniform_set(CommandBuf
 	vkCmdBindDescriptorSets(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, shader_info->vk_pipeline_layout, p_set_index, 1, &usi->vk_descriptor_set, 0, nullptr);
 }
 
-void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) {
+void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffer, const ShaderBindingTable &p_raygen_sbt, const ShaderBindingTable &p_miss_sbt, const ShaderBindingTable &p_hit_sbt, const ShaderBindingTable &p_callable_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth) {
 #if VULKAN_RAYTRACING_ENABLED
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	VkStridedDeviceAddressRegionKHR raygen_sbt = _sbt_to_vk_strided_device_address_region(p_raygen_sbt);
 	VkStridedDeviceAddressRegionKHR miss_sbt = _sbt_to_vk_strided_device_address_region(p_miss_sbt);
 	VkStridedDeviceAddressRegionKHR hit_sbt = _sbt_to_vk_strided_device_address_region(p_hit_sbt);
-	VkStridedDeviceAddressRegionKHR callable_sbt = {};
+	VkStridedDeviceAddressRegionKHR callable_sbt = _sbt_to_vk_strided_device_address_region(p_callable_sbt);
 	device_functions.CmdTraceRaysKHR(command_buffer->vk_command_buffer, &raygen_sbt, &miss_sbt, &hit_sbt, &callable_sbt, p_width, p_height, p_depth);
 #endif
 }
@@ -8122,7 +8127,8 @@ static const uint32_t RT_LIBRARY_MAX_PAYLOAD_SIZE = 36;
 static const uint32_t RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE = 24;
 #endif
 
-RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+// The library of one hit group, or with p_callable_shader_index set (and an empty p_hit_group), of one callable.
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_callable_shader_index, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 	auto _sub = [&](uint32_t p_index) -> RTHitGroupLibraryKey::Sub {
 		RTHitGroupLibraryKey::Sub sub;
 		if (p_index == UINT32_MAX) {
@@ -8141,6 +8147,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	key.closest_hit = _sub(p_hit_group.closest_hit_shader_index);
 	key.any_hit = _sub(p_hit_group.any_hit_shader_index);
 	key.intersection = _sub(p_hit_group.intersection_shader_index);
+	key.callable = _sub(p_callable_shader_index);
 	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
 
 	{
@@ -8165,11 +8172,14 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	lib_hit_group.closest_hit_shader_index = _remap(p_hit_group.closest_hit_shader_index);
 	lib_hit_group.any_hit_shader_index = _remap(p_hit_group.any_hit_shader_index);
 	lib_hit_group.intersection_shader_index = _remap(p_hit_group.intersection_shader_index);
+	const uint32_t lib_callable = _remap(p_callable_shader_index);
 
 	// Unlocked: the (possibly slow) driver call shouldn't stall other threads' cache lookups. If
 	// another thread built the same key concurrently, we just lose the race below and this build
 	// becomes an unused, never-freed extra library — cheap and harmless, not a correctness issue.
-	RaytracingPipelineID lib = _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(lib_hit_group), p_max_trace_recursion_depth, p_layout_defining_shader);
+	RaytracingPipelineID lib = lib_callable != UINT32_MAX
+			? _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(), VectorView<uint32_t>(lib_callable), p_max_trace_recursion_depth, p_layout_defining_shader)
+			: _rt_pipeline_library_create(lib_shaders, VectorView<HitGroup>(lib_hit_group), VectorView<uint32_t>(), p_max_trace_recursion_depth, p_layout_defining_shader);
 	if (lib) {
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_hit_group_library_cache.getptr(key);
@@ -8228,7 +8238,7 @@ void RenderingDeviceDriverVulkan::_rt_parallel_for(uint32_t p_count, F &p_fn) {
 	memdelete_arr(helper_threads);
 }
 
-RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
 	// Hit groups never end up here directly — each is content-cached as its own library below,
@@ -8256,8 +8266,9 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		own_miss_indices.push_back(_remap(p_miss_shader_indices[i]));
 	}
 
+	// Hit group libraries, then callable libraries: the link appends library groups in this order, after its own.
 	LocalVector<RaytracingPipelineID> libraries;
-	libraries.resize(p_hit_groups.size());
+	libraries.resize(p_hit_groups.size() + p_callable_shader_indices.size());
 	if (_rt_parallel_library_builds()) {
 		// Each distinct hit group's library compiles on its own thread, then one link (DXR collections /
 		// VK_KHR_pipeline_library; docs/ideas/pipeline-precompilation.md). Hit groups naming the same shaders build
@@ -8288,7 +8299,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		LocalVector<RaytracingPipelineID> unique_libraries;
 		unique_libraries.resize(uniques.size());
 		auto build = [&](uint32_t u) {
-			unique_libraries[u] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[uniques[u]], p_max_trace_recursion_depth, p_layout_defining_shader);
+			unique_libraries[u] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[uniques[u]], UINT32_MAX, p_max_trace_recursion_depth, p_layout_defining_shader);
 		};
 		_rt_parallel_for(uniques.size(), build);
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
@@ -8299,10 +8310,26 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		}
 	} else {
 		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
-			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
+			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], UINT32_MAX, p_max_trace_recursion_depth, p_layout_defining_shader);
 			if (!libraries[i]) {
 				return RaytracingPipelineID();
 			}
+		}
+	}
+	// Callable libraries (already unique), on threads like the hit groups when those are.
+	auto build_callable = [&](uint32_t i) {
+		libraries[p_hit_groups.size() + i] = _rt_get_or_build_hit_group_library(p_shaders, HitGroup(), p_callable_shader_indices[i], p_max_trace_recursion_depth, p_layout_defining_shader);
+	};
+	if (_rt_parallel_library_builds()) {
+		_rt_parallel_for(p_callable_shader_indices.size(), build_callable);
+	} else {
+		for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+			build_callable(i);
+		}
+	}
+	for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+		if (!libraries[p_hit_groups.size() + i]) {
+			return RaytracingPipelineID();
 		}
 	}
 
@@ -8362,7 +8389,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_
 		}
 	}
 	// Unlocked, as for the hit groups: a concurrent build of the same key only wastes its library.
-	RaytracingPipelineID lib = _rt_pipeline_library_create(p_shaders, VectorView<HitGroup>(), p_max_trace_recursion_depth, p_layout_defining_shader, general_indices);
+	RaytracingPipelineID lib = _rt_pipeline_library_create(p_shaders, VectorView<HitGroup>(), VectorView<uint32_t>(), p_max_trace_recursion_depth, p_layout_defining_shader, general_indices);
 	if (lib) {
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_general_library_cache.getptr(key);
@@ -8375,7 +8402,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_
 	return lib;
 }
 
-RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader, VectorView<uint32_t> p_general_shader_indices) {
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader, VectorView<uint32_t> p_general_shader_indices) {
 #if VULKAN_RAYTRACING_ENABLED
 	VkPipelineShaderStageCreateInfo *stages = ALLOCA_ARRAY(VkPipelineShaderStageCreateInfo, p_shaders.size());
 
@@ -8416,16 +8443,17 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 		ERR_FAIL_COND_V_MSG(!found_shader_stage, RaytracingPipelineID(), vformat("Shader \"%s\" doesn't have a stage compatible with the specified raytracing PipelineShaderStage.", shader_info->name));
 	}
 
-	// General groups (raygen, miss) first, then the hit groups.
+	// General groups (raygen, miss) first, then the hit groups, then the callables (a library holds one kind).
 	const uint32_t general_count = p_general_shader_indices.size();
-	const uint32_t group_count = general_count + p_hit_groups.size();
+	const uint32_t callable_from = general_count + p_hit_groups.size();
+	const uint32_t group_count = callable_from + p_callable_shader_indices.size();
 	VkRayTracingShaderGroupCreateInfoKHR *shader_groups = ALLOCA_ARRAY(VkRayTracingShaderGroupCreateInfoKHR, group_count);
-	for (uint32_t i = 0; i < general_count; i++) {
-		VkRayTracingShaderGroupCreateInfoKHR &vk_shader_group = shader_groups[i];
+	for (uint32_t i = 0; i < general_count + p_callable_shader_indices.size(); i++) {
+		VkRayTracingShaderGroupCreateInfoKHR &vk_shader_group = shader_groups[i < general_count ? i : callable_from + (i - general_count)];
 		vk_shader_group = {};
 		vk_shader_group.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
 		vk_shader_group.type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
-		vk_shader_group.generalShader = p_general_shader_indices[i];
+		vk_shader_group.generalShader = i < general_count ? p_general_shader_indices[i] : p_callable_shader_indices[i - general_count];
 		vk_shader_group.closestHitShader = VK_SHADER_UNUSED_KHR;
 		vk_shader_group.anyHitShader = VK_SHADER_UNUSED_KHR;
 		vk_shader_group.intersectionShader = VK_SHADER_UNUSED_KHR;

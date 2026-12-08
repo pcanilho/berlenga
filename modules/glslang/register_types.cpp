@@ -61,6 +61,7 @@ Vector<uint8_t> compile_glslang_shader(RenderingDeviceCommons::ShaderStage p_sta
 		EShLangIntersect,
 		EShLangTask,
 		EShLangMesh,
+		EShLangCallable,
 	};
 
 	int ClientInputSemanticsVersion = 100; // maps to, say, #define VULKAN 100
