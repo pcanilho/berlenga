@@ -655,9 +655,21 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 	return mix(near, vec3(lights_cloud_far_beam(p_pos, to_sun) * projector.a), far_w);
 }
 
+// Shadow rays' opacity flags (opaque shadow traversal; raytracing_shadow_query_inc.glsl says more).
+#ifndef RT_SHADOW_OPACITY_RAY_FLAGS
+#ifdef RT_OPAQUE_SHADOW_TRAVERSAL
+#define RT_SHADOW_OPACITY_RAY_FLAGS gl_RayFlagsNoneEXT
+#else
+#define RT_SHADOW_OPACITY_RAY_FLAGS gl_RayFlagsNoOpaqueEXT
+#endif
+#endif
+
 // Raygen (the transparent pass's light cache) has no geometry tables: it traces its shadow rays.
 #ifndef RT_LIGHTS_TRACE_SHADOWS_ONLY
 #include "raytracing_shadow_query_inc.glsl"
+#ifdef USE_RAY_QUERY_SHADOWS
+#include "raytracing_shadow_inline_inc.glsl"
+#endif
 #endif
 
 #include "raytracing_caustics_inc.glsl"
@@ -667,16 +679,12 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // Shadow Ray (traceRayEXT pipeline)
 // ============================================================================
 
-// Returns colored light transmittance.
+// Returns colored light transmittance, traced through the pipeline.
 // Uses SkipClosestHitShader so only any_hit (alpha test) and miss are invoked.
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
 // p_shadow_mask is the light's 8-bit shadow-caster group mask.
-vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
-#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
-	// Ray queries are faster but approximate custom or animated material outputs
-	// with a direct albedo texture sample.
-	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, 0.0, rng_state);
-#elif defined(USE_SER)
+vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
+#if defined(USE_SER)
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -691,7 +699,7 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
 			p_shadow_mask, 0, 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
@@ -717,7 +725,7 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 	path_pack(payload, shadow_ps);
 
 	traceRayEXT(tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
 			p_shadow_mask, 0, 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
@@ -730,6 +738,23 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 
 	return transmittance;
 #endif
+}
+
+// Returns colored light transmittance. With rendering/pathtracing/inline_shadow_rays, a ray query answers in
+// the calling shader, exactly as the pipeline's any-hit would (raytracing_shadow_inline_inc.glsl); a ray that
+// meets a custom shader's hit group or a procedural primitive is traced through the pipeline instead.
+vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
+#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+	vec3 inline_transmittance;
+	if (rt_inline_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, inline_transmittance)) {
+		return inline_transmittance;
+	}
+#ifdef RT_INLINE_SHADOWS_ONLY
+	// Debug (BERLENGA_RT_INLINE_SHADOWS_ONLY): no nested trace at all; custom hit groups approximated.
+	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, 0.0, rng_state);
+#endif
+#endif
+	return lights_trace_shadow_ray_pipeline(origin, direction, max_dist, p_shadow_mask, rng_state);
 }
 
 // Shadow transmittance from origin towards the light, blended towards 1 by the light's shadow opacity.
@@ -1263,16 +1288,6 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 		return vec3(0.0);
 	}
 
-	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
-	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
-		rt_pt_cap_vis = shadow_transmittance;
-	}
-	r_visible = max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.5 ? 1.0 : 0.0;
-	if (max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.0 && rt_caustics_enabled()) {
-		// Under water, a lamp's light bent at the surface and gathered by its waves (raytracing_caustics_inc.glsl).
-		shadow_transmittance *= rt_caustics_lamp_ratio(light, hit_pos);
-	}
-
 	// Evaluate BRDF (diffuse incl. backlight, specular separately for specular_amount control).
 	vec3 brdf_diffuse, brdf_specular;
 	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
@@ -1288,7 +1303,24 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 	float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
 
 	// NdotL is already included in brdf_value.
-	return brdf_value * light.emission * projector_color * shadow_transmittance * atten * indirect_mul;
+	const vec3 unshadowed = brdf_value * light.emission * projector_color * atten * indirect_mul;
+#ifdef RT_SHADOW_SKIP_UNLIT
+	if (all(equal(unshadowed, vec3(0.0)))) {
+		// Nothing to shadow (behind the surface, outside the lobe): no shadow ray, as pbrt-v4's SampleLd. Counted as
+		// blocked, which is what the visibility memory recorded for a zero contribution anyway.
+		r_visible = 0.0;
+		return vec3(0.0);
+	}
+#endif
+
+	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
+	r_visible = max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.5 ? 1.0 : 0.0;
+	if (max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.0 && rt_caustics_enabled()) {
+		// Under water, a lamp's light bent at the surface and gathered by its waves (raytracing_caustics_inc.glsl).
+		shadow_transmittance *= rt_caustics_lamp_ratio(light, hit_pos);
+	}
+
+	return unshadowed * shadow_transmittance;
 }
 
 // Unweighted contribution of one directional light, one shadow ray. r_visible as for
@@ -1313,6 +1345,21 @@ vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V
 		return vec3(0.0);
 	}
 
+	vec3 brdf_diffuse, brdf_specular;
+	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+
+	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
+	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
+
+	float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
+	const vec3 unshadowed = brdf_value * light.emission * indirect_mul;
+#ifdef RT_SHADOW_SKIP_UNLIT
+	if (all(equal(unshadowed, vec3(0.0)))) {
+		r_visible = 0.0; // As lights_evaluate_positional: nothing to shadow, no shadow ray.
+		return vec3(0.0);
+	}
+#endif
+
 	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, ls.max_distance, p_receiver_shadow_mask, rng_state) * projector_color;
 	if (rt_relief_sun_visibility < 1.0 && light.position == lights_get(0u).position) {
 		shadow_transmittance *= rt_relief_sun_visibility;
@@ -1323,15 +1370,7 @@ vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V
 		shadow_transmittance *= rt_caustics_ratio(hit_pos);
 	}
 
-	vec3 brdf_diffuse, brdf_specular;
-	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
-
-	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
-	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
-
-	float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
-
-	return brdf_value * light.emission * shadow_transmittance * indirect_mul;
+	return unshadowed * shadow_transmittance;
 }
 
 // NEE with one shadow ray to a single light selected among all lights.

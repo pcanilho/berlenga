@@ -282,6 +282,7 @@ ShaderFileEditor::ShaderFileEditor() {
 		"Intersection",
 		"Task",
 		"Mesh",
+		"Callable",
 	};
 
 	stage_hb = memnew(HFlowContainer);
