@@ -1218,6 +1218,16 @@ float rt_hgi_roughness(float p_w) {
 	return (p_w > 0.5 ? 1.0 - p_w : p_w) / (127.0 / 255.0);
 }
 
+// What the trace folds from last frame before it reads: the radiance cache's resolve. PR 455 (rc-resolve-pass) moves
+// that into a dispatch of its own and adds the light visibility memory's fold, lights_vis_fold(p_thread, p_threads):
+// whichever merges second adds that call here (or runs this as the tier's own pre-trace dispatch), or the light
+// memory stops learning in the tier.
+void rt_hgi_fold_last_frame(uint p_thread, uint p_threads) {
+	if (rt_rc_enabled()) {
+		rt_rc_resolve(p_thread, p_threads);
+	}
+}
+
 // The tier's one radiance cache write. Main writes by position and normal; ReSTIR (PR 439) writes by key,
 // rt_rc_write_key(rt_rc_key(p, n), ...): whichever merges second changes this line alone.
 void rt_hgi_rc_write(vec3 p_pos, vec3 p_normal, vec3 p_radiance, inout uint r_rng) {
@@ -1312,9 +1322,7 @@ void rt_hybrid_gi_main() {
 	const bool specular = launch.y >= rows;
 	const uvec2 block = specular ? uvec2(launch.x, launch.y - rows) : launch;
 	const uint frame_index = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
-	if (rt_rc_enabled()) {
-		rt_rc_resolve(launch.y * RT_LAUNCH_SIZE.x + launch.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
-	}
+	rt_hgi_fold_last_frame(launch.y * RT_LAUNCH_SIZE.x + launch.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 	const ivec2 pixel = rt_hgi_gather_pixel(block, k, frame_index, full);
 	const float depth = texelFetch(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
 	if (depth <= 0.0) { // reverse Z: nothing drawn (sky)
