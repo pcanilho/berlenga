@@ -348,6 +348,9 @@ static bool _rt_ensure_prev_pos_buffer(RTMergedMMEntry &r_entry, uint32_t p_byte
 // prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
 // Frames a merged entry may sit unused before it is freed while the capture budget is exceeded.
 static constexpr uint32_t RT_BUDGET_EVICT_FRAMES = 30;
+// Most mesh LOD levels a MultiMesh record picks from (mesh_lod_per_record); coarser ones trace the last.
+static constexpr uint32_t RT_RECORD_LOD_MAX = 16;
+
 // Frames a static merge's bake stays unchanged before it lets its baked vertices go (multimesh_merged_source_vertices).
 static constexpr uint32_t RT_SOURCE_VERTICES_QUIET_FRAMES = 30;
 
@@ -1916,7 +1919,8 @@ void RenderRaytracing::_evict_surface_lods(uint32_t p_frame) {
 	static const uint32_t LOD_TTL = 120; // Frames a level stays after its last use.
 	LocalVector<uint64_t> expired;
 	for (KeyValue<uint64_t, RTCacheEntry> &kv : surface_lod_cache) {
-		if (p_frame - kv.value.last_used_frame > LOD_TTL) {
+		// Persistent slots (expanded MultiMesh records at their own level) trace a level without touching its entry.
+		if (p_frame - kv.value.last_used_frame > LOD_TTL && !(kv.value.ptr && kv.value.ptr->blas.is_valid() && _persistent_blas_referenced(kv.value.ptr->blas))) {
 			expired.push_back(kv.key);
 		}
 	}
@@ -6187,6 +6191,14 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	key = hash_murmur3_one_64(cage_version, key);
 	// The merge cap (read every frame) decides which MultiMeshes expand into per-record entries kept in slots.
 	key = hash_murmur3_one_64(uint64_t(GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/multimesh_merged_blas_max_triangles")), key);
+	// Expanded records' own levels: kept while the camera stays inside each slot's lod_keep sphere, made with these.
+	if (lod) {
+		key = hash_murmur3_one_64(uint64_t(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_per_record")), key);
+		key = hash_murmur3_one_64(hash_murmur3_one_float(scene_data->screen_mesh_lod_threshold), key);
+		key = hash_murmur3_one_64(hash_murmur3_one_float(scene_data->lod_distance_multiplier), key);
+		key = hash_murmur3_one_64(uint64_t(scene_data->cam_orthogonal), key);
+	}
+	p.camera = scene_data ? Vector3(scene_data->main_cam_transform.origin) : Vector3();
 	bool reset = key != p.global_key;
 	p.global_key = key;
 
@@ -7423,6 +7435,7 @@ private:
 		AABB aabb; // World-space instance bounds, for scheduling.
 		RSE::RTBlasUpdate blas_update = RSE::RT_BLAS_UPDATE_AUTO; // Resolved against the shader, for scheduling.
 		int32_t partition_group = -1; // The instance's streaming cell.
+		float lod_bias = 1.0f; // The instance's LOD bias, for its records' own levels (_add_expanded_mm_surface).
 	};
 
 	struct MergedJob {
@@ -7468,6 +7481,11 @@ private:
 	float lod_distance_multiplier = 1.0f;
 	bool lod_orthogonal = false;
 	Vector3 lod_camera;
+	// rendering/pathtracing/mesh_lod_per_record: expanded MultiMesh records pick their own level.
+	bool record_lod = false;
+	// How far the camera may move before any record of the MultiMesh being written changes level (INF: never), kept
+	// with its persistent slot (RTPersistentInstances::lod_keep). _add_expanded_mm_surface lowers it.
+	float record_lod_margin = Math::INF;
 	// Streaming cell of the instance whose TLAS entries are being pushed (_push_tlas_instance), -1 for none.
 	int32_t partition_group = -1;
 	struct PartitionGroupScope {
@@ -7619,6 +7637,7 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			lod_distance_multiplier = p_render_data->scene_data->lod_distance_multiplier;
 			lod_orthogonal = p_render_data->scene_data->cam_orthogonal;
 			lod_camera = p_render_data->scene_data->main_cam_transform.origin;
+			record_lod = lod_threshold > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_per_record");
 		}
 		rt.set_proxy_band(p_render_data);
 		// RTClusterLodView: a group's error is acceptable while it spans at most pixel_error pixels of the output
@@ -7957,6 +7976,8 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	// A slot written with motion is written again next frame, which has none once the instance stops.
 	p.flags[index] = RTPersistentInstances::SLOT_STATIC | RTPersistentInstances::SLOT_ENABLED | (moved ? RTPersistentInstances::SLOT_REWRITE : 0);
 	p.generations[index] = p_inst.rt_generation;
+	p.lod_keep[index] = Vector4(lod_camera.x, lod_camera.y, lod_camera.z, record_lod_margin);
+	record_lod_margin = Math::INF;
 	p.stamps[index] = p.build;
 	p.enabled++;
 	p.stamped++;
@@ -8005,6 +8026,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		const uint32_t end = m + 1 < mm_instances.size() ? first_fallback[m + 1] : fallbacks.size();
 		const bool keep = persistent && surfaces.persistable && !_persistent_listed_twice(*surfaces.inst);
 		const RTPersistentInstances::Mark mark = keep ? _persistent_mark() : RTPersistentInstances::Mark();
+		record_lod_margin = Math::INF;
 		bool complete = true;
 		for (uint32_t f = first_fallback[m]; f < end; f++) {
 			complete = _add_expanded_mm_surface(pending_mm_surfaces[fallbacks[f].pending_index], fallbacks[f].instance_data) && complete;
@@ -8022,6 +8044,11 @@ void RTTlasBuilder::finish() {
 		// Slots kept this frame: enabled ones not written this frame, after RenderRaytracing::_persistent_finish's sweep.
 		tlas_instance_count += uint32_t(persistent->enabled_instances - persistent->written_instances);
 		tlas_primitive_count += uint32_t(persistent->enabled_primitives - persistent->written_primitives);
+		// BERLENGA_PERSISTENT_STATS=1: what the slots kept and wrote this frame.
+		static const bool persistent_stats = OS::get_singleton()->get_environment("BERLENGA_PERSISTENT_STATS").to_int() != 0;
+		if (persistent_stats) {
+			print_line(vformat("RT_PERSISTENT enabled_instances=%d written_instances=%d enabled_primitives=%d written_primitives=%d", persistent->enabled_instances, persistent->written_instances, persistent->enabled_primitives, persistent->written_primitives));
+		}
 	}
 	if (collect_render_info) {
 		int *visible_info = render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE];
@@ -8269,6 +8296,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.raster_mirror = p_inst.mirror;
 		pending.aabb = p_inst.transformed_aabb;
 		pending.bake.lod = is_particles ? 0u : _mm_surface_lod(p_inst, mm_surf);
+		pending.lod_bias = p_inst.lod_bias;
 		pending.blas_update = rt_resolve_blas_update(p_inst.rt_blas_update, mm_surf->shader->rt_blas_update);
 		pending.mat_data = mat_data;
 		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, pending.key, pending.material_flags);
@@ -8921,6 +8949,28 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		surf_data = rt._omm_surface(p_pending.mm_surf, p_pending.surface_counter, p_pending.mat_data, p_pending.material_flags, p_pending.instance_alpha, surf_data, dirty_blas_list);
 	}
 
+	// rendering/pathtracing/mesh_lod_per_record: each record traces the level the rasterizer would draw it at on its
+	// own (Godot's screen-space edge test on the record's bounding sphere, scaled by the record), not the whole
+	// MultiMesh's. A level's BLAS is shared by every record and instance at it (process_surface_lod), as the static
+	// meshes share theirs. Switch distances are fixed per surface and scale: level L is drawn from
+	// lod_switch[L - 1] * scale on. Ray proxies, billboards and cages keep full detail.
+	const uint32_t lod_count = record_lod && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.mm_surf->rt_ray_proxy ? mesh_storage->mesh_surface_get_lod_count(p_pending.mesh_surface) : 0;
+	float lod_switch[RT_RECORD_LOD_MAX];
+	RTSurfaceData *lod_surfaces[RT_RECORD_LOD_MAX + 1] = {};
+	uint32_t lod_prims[RT_RECORD_LOD_MAX + 1] = {};
+	const uint32_t lod_levels = MIN(lod_count, RT_RECORD_LOD_MAX);
+	uint32_t lod_cache_key = 0;
+	uint32_t lod_mesh_version = 0;
+	if (lod_levels > 0) {
+		RenderRaytracing::_surface_cache_key(p_pending.mm_surf, lod_cache_key, lod_mesh_version);
+		const float to_distance = p_pending.lod_bias / (lod_threshold * lod_distance_multiplier);
+		for (uint32_t l = 0; l < lod_levels; l++) {
+			lod_switch[l] = mesh_storage->mesh_surface_get_lod_edge_length(p_pending.mesh_surface, l + 1) * to_distance;
+		}
+		lod_surfaces[0] = surf_data;
+	}
+	const bool lod_by_camera = lod_levels > 0 && !lod_orthogonal;
+
 	// multimesh_set_rt_offscreen_cull(): records outside the viewport's cull band (and 1 m or ten sizes past it, so the
 	// band's own lag and their shadows stay covered) that look smaller than the set angle stay out of the TLAS.
 	const bool cull = source.offscreen_cull > 0.0f && state && state->cull_band_valid && p_pending.bake.billboard_index == UINT32_MAX;
@@ -8930,6 +8980,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	const float surf_radius = Vector3(sg.aabb_size_x, sg.aabb_size_y, sg.aabb_size_z).length() * 0.5f;
 	const Vector3 cull_eye = cull ? state->cull_band_camera.origin : Vector3();
 	uint32_t pushed = 0;
+	uint64_t record_prims = 0;
 
 	for (uint32_t mi = 0; mi < source.count; mi++) {
 		const float *d = mm_data + (source.current_offset + mi) * source.stride;
@@ -8964,21 +9015,60 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			continue;
 		}
 
-		RT_GeometryData geom = surf_data->geometry;
-		RTGeometrySources sources = surf_data->sources;
+		RTSurfaceData *record_surf = surf_data;
+		uint32_t level = 0;
+		if (lod_levels > 0) {
+			// Distance to the record's bounding sphere and its largest axis scale, as Godot's lod_model_scale.
+			const float scale = MAX(world.basis.get_column(0).length(), MAX(world.basis.get_column(1).length(), world.basis.get_column(2).length()));
+			float distance = 1.0f;
+			if (lod_by_camera) {
+				distance = MAX(0.0f, float(world.xform(surf_center).distance_to(lod_camera)) - surf_radius * scale);
+			}
+			// mesh_surface_get_lod(): the coarsest level before the first one whose edge looks too long.
+			while (level < lod_levels && distance >= lod_switch[level] * scale) {
+				level++;
+			}
+			if (lod_by_camera) {
+				// The distance moves no faster than the camera: the level holds while it moves less than this.
+				for (uint32_t l = 0; l < lod_levels; l++) {
+					record_lod_margin = MIN(record_lod_margin, Math::abs(distance - lod_switch[l] * scale));
+				}
+			}
+			if (level > 0) {
+				if (!lod_surfaces[level]) {
+					RTSurfaceData *coarse = rt.process_surface_lod(p_pending.mm_surf, lod_cache_key, lod_mesh_version, p_pending.surface_counter, level, dirty_blas_list);
+					// A level without a BLAS (empty) traces the full mesh, as before.
+					lod_surfaces[level] = coarse && coarse->blas.is_valid() ? coarse : surf_data;
+				}
+				record_surf = lod_surfaces[level];
+			}
+		}
+		if (collect_render_info) {
+			if (lod_prims[level] == 0) {
+				uint32_t indices = mesh_storage->mesh_surface_get_vertices_drawn_count(p_pending.mesh_surface);
+				if (record_surf != surf_data) {
+					indices = mesh_storage->mesh_surface_get_lod_index_count(p_pending.mesh_surface, level);
+				}
+				lod_prims[level] = _rt_indices_to_primitives(p_pending.mm_surf->primitive, indices);
+			}
+			record_prims += lod_prims[level];
+		}
+
+		RT_GeometryData geom = record_surf->geometry;
+		RTGeometrySources sources = record_surf->sources;
 		if (p_instance_data.address != 0) {
 			geom.instance_data_address = p_instance_data.address + uint64_t(mi) * p_instance_data.stride_bytes;
 			geom.instance_data_layout = p_instance_data.layout;
 			sources.instance_data = p_instance_data.source;
 		}
-		const uint32_t facing_flags = _push_tlas_instance(world, surf_data->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		const uint32_t facing_flags = _push_tlas_instance(world, record_surf->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index);
 	}
 
 	if (collect_render_info) {
 		const uint32_t vertices = mesh_storage->mesh_surface_get_vertices_drawn_count(p_pending.mesh_surface);
 		const uint32_t prim_count = _rt_indices_to_primitives(p_pending.mm_surf->primitive, vertices);
-		_record_stats(mark, pushed, prim_count * pushed, prim_count);
+		_record_stats(mark, pushed, cage ? prim_count * pushed : uint32_t(MIN(record_prims, uint64_t(UINT32_MAX))), prim_count);
 	}
 	return true;
 }
@@ -9281,6 +9371,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		return nullptr;
 	}
 
+	// BERLENGA_TLAS_CPU_STATS=N: every N frames, the mean CPU time of each step of this function and what the TLAS
+	// held (RT_TLAS_CPU line), to see how much of a CPU-bound frame filling the TLAS takes.
+	static const int cpu_stats_interval = OS::get_singleton()->get_environment("BERLENGA_TLAS_CPU_STATS").to_int();
+	uint64_t cpu_t[8] = {};
+	cpu_t[0] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	prepare_frame();
 	mesh_group_build_first_use = mesh_group_use_counter;
 
@@ -9314,13 +9409,16 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	for (const RID &blas : cage_blas) {
 		builder.dirty_blas_list.push_back(blas);
 	}
+	cpu_t[1] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	// GPU timestamps split what follows the capture draws (the "RT Vertex Capture" bucket ran to the BLAS build):
 	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
 	RENDER_TIMESTAMP("RT Gather Instances");
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
 	builder.prewarm_instances();
+	cpu_t[2] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	RENDER_TIMESTAMP("RT Multimesh Merge");
 	builder.add_multimesh_surfaces();
+	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	_persistent_finish(state);
 	builder.finish();
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
@@ -9332,8 +9430,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		_annotate_dynamic_geometry(builder.dirty_blas_list, builder.dirty_blas_update_list);
 	}
 
+	cpu_t[4] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
+	const uint32_t frame_instances = tlas_instances.blass.size() + tlas_transparent_instances.blass.size();
 	// A TLAS that failed to build must not be traced: its instances would index this frame's geometry and material tables.
 	const Error build_err = build_acceleration_structures(state, builder.dirty_blas_list, builder.dirty_blas_update_list);
+	cpu_t[5] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	_record_memory_info(p_render_data);
 	if (build_err != OK) {
 		return nullptr;
@@ -9345,6 +9446,34 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	}
 #endif
 	finalize_buffers(state);
+	if (cpu_stats_interval > 0) {
+		cpu_t[6] = OS::get_singleton()->get_ticks_usec();
+		// Sums over the interval: cages+plan context, gather (plan + apply), multimesh, finish, AS build (instance
+		// conversion, keyed upload, BLAS/TLAS recording), finalize (geometry rows, materials).
+		static uint64_t sums[6] = {};
+		static uint64_t instances_sum = 0, frame_sum = 0, kept_sum = 0, written_sum = 0, rows_sum = 0;
+		static int frames = 0;
+		for (int i = 0; i < 6; i++) {
+			sums[i] += cpu_t[i + 1] - cpu_t[i];
+		}
+		const RTPersistentInstances *p = state->persistent && state->persistent->active ? state->persistent : nullptr;
+		frame_sum += frame_instances;
+		kept_sum += p ? p->enabled_instances - p->written_instances : 0;
+		written_sum += p ? p->written_instances : 0;
+		instances_sum += frame_instances + (p ? p->enabled_instances : 0);
+		rows_sum += geometry_data.size();
+		if (++frames >= cpu_stats_interval) {
+			const double n = frames;
+			const auto ms = [&](int i) { return double(sums[i]) / 1000.0 / n; };
+			print_line(vformat("RT_TLAS_CPU frames=%d total_ms=%.3f cages_ms=%.3f gather_ms=%.3f multimesh_ms=%.3f finish_ms=%.3f as_build_ms=%.3f finalize_ms=%.3f instances=%d per_frame_instances=%d slot_kept=%d slot_written=%d frame_rows=%d",
+					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(written_sum / frames), int(rows_sum / frames)));
+			for (int i = 0; i < 6; i++) {
+				sums[i] = 0;
+			}
+			instances_sum = frame_sum = kept_sum = written_sum = rows_sum = 0;
+			frames = 0;
+		}
+	}
 
 	return state;
 }

@@ -606,6 +606,12 @@ public:
 		return s->lods[p_lod - 1].edge_length;
 	}
 
+	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_index_count(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count ? s->index_count : s->lods[p_lod - 1].index_count;
+	}
+
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertices_drawn_count(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->index_count ? s->index_count : s->vertex_count;
