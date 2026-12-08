@@ -5,6 +5,17 @@ extends Node3D
 # godot --path docs/bench/grass --rendering-driver vulkan -- [options]
 #   --test           checks, print PASS/FAIL, quit
 #   --raster         raster only (default path traced)
+#   --no-instance-state  rendering/gpu_driven/instance_state off: each vertex() works its plant wind out itself (A/B)
+#   --no-mm-cull     rendering/gpu_driven/multimesh_culling off: MultiMeshes draw every instance in every view (A/B)
+#   --no-occlusion   rendering/gpu_driven/occlusion_culling off: the motion pass culls MultiMeshes by view only (A/B)
+#   --no-mm-lod      rendering/gpu_driven/multimesh_lod off: every MultiMesh instance at the LOD of its nearest point (A/B)
+#   --no-mm-ranges   rendering/gpu_driven/multimesh_visibility_range off: near/far cells swap whole, alpha-faded (A/B)
+#   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
+#   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
+#   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
+#   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
+#   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
+#   --no-shadow-lods  GrassField3D.shadow_lods off: every sun cascade draws the full blades (A/B)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out and any --set=<setting>:<value> (e.g. a raster and a path traced pair,
 #                    or realtime A/Bs of per-frame settings); the scene args stay on the command line.
@@ -396,6 +407,12 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	get_tree().quit(code)
 	return true
 
+# --no-shadow-lods: every field, also those made later.
+func _no_shadow_lods(p_node: Node) -> void:
+	if p_node is GrassField3D:
+		p_node.shadow_lods = false
+
+
 func _ready() -> void:
 	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
@@ -424,6 +441,17 @@ func _ready() -> void:
 			test = true
 			raster = true # Checks only: no need to path trace every frame.
 		elif a == "--raster": raster = true
+		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
+		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
+		elif a == "--no-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/occlusion_culling", false)
+		elif a == "--no-mm-lod": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_lod", false)
+		elif a == "--no-mm-ranges": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_visibility_range", false)
+		elif a == "--no-clusters": ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
+		elif a == "--no-color-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
+		elif a == "--no-prepass-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
+		elif a == "--no-shadow-receiver-mask": ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
+		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
+		elif a == "--no-shadow-lods": get_tree().node_added.connect(_no_shadow_lods)
 		elif a == "--weather": weather = true
 		elif a == "--fairy": fairy = true
 		elif a == "--deer-bed": deer_bed = true
