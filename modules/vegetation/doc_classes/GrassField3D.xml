@@ -23,6 +23,12 @@
 				Days since the hay meadow of [member hay_meadows] over [param position] was mown, or -1 outside them or before their mowing day.
 			</description>
 		</method>
+		<method name="get_ray_shell_triangles" qualifiers="const">
+			<return type="int" />
+			<description>
+				Triangles in the blade tiles' path tracing stand-ins (see [member ray_shells]) built so far and not freed.
+			</description>
+		</method>
 		<method name="get_tile_builds" qualifiers="const">
 			<return type="Vector3i" />
 			<description>
@@ -377,6 +383,9 @@
 		</member>
 		<member name="far_rings" type="bool" setter="set_far_rings" getter="is_far_rings" default="true">
 			Past the near tiles, one set of wider blades with fewer vertices out to [member far_ring_range], thinned with the square of the distance by each blade's own rank and widened to keep the sward's cover (Ghost of Tsushima, Wohllaib GDC 2021). They fade in over the near tiles' outer band, so no ring or seam shows. Only the widest meadow field (not a crop) grows them.
+		</member>
+		<member name="ray_shells" type="bool" setter="set_ray_shells" getter="is_ray_shells" default="true">
+			If [code]true[/code], each blade tile gets a static sward shell (the far shell's columns at the blades' mean height and colour) as its path tracing stand-in, through [method RenderingServer.instance_set_ray_proxy_instance] when the renderer has it: diffuse bounces trace the shell, and far enough out (a camera pixel as wide as the sward is tall) every ray does while the tile's blades leave the path tracer. Only acts with [member ProjectSettings.rendering/pathtracing/ray_proxies] on. Raster never draws the shells.
 		</member>
 		<member name="far_shell" type="bool" setter="set_far_shell" getter="is_far_shell" default="true">
 			Past the far rings, the sward as voxel columns standing on the ground out to [member far_shell_range]: real geometry in the far ground's own colour, so raster and the path tracer see the same shape. It rises out of the ground as the rings thin out and sinks back at its end.

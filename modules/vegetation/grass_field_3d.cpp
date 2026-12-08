@@ -3839,6 +3839,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 		tile.mmi->set_multimesh(mm);
 		tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 		add_child(tile.mmi, false, INTERNAL_MODE_BACK);
+		_attach_ray_shell(tile.mmi, p_tile, tile_size, p_map);
 		blade_count += xforms.size();
 	}
 	tiles.insert(p_tile, tile);
@@ -4062,10 +4063,18 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
+	_attach_ray_shell(tile.mmi, p_tile, tile_size, p_map);
 	blade_count += count;
 	tiles.insert(p_tile, tile);
 	tile_prof_mark(7);
 	tile_prof_mark(-2);
+}
+
+void GrassField3D::_count_ray_shell_free(MultiMeshInstance3D *p_mmi) {
+	MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_mmi->get_node_or_null(NodePath("RayShell")));
+	if (mi && mi->get_mesh().is_valid() && mi->get_mesh()->get_surface_count() > 0) {
+		ray_shell_triangles -= mi->get_mesh()->surface_get_array_index_len(0) / 3;
+	}
 }
 
 void GrassField3D::_free_tile(Tile &p_tile) {
@@ -4074,6 +4083,7 @@ void GrassField3D::_free_tile(Tile &p_tile) {
 		if (mm.is_valid()) {
 			blade_count -= mm->get_instance_count();
 		}
+		_count_ray_shell_free(p_tile.mmi);
 		remove_child(p_tile.mmi);
 		memdelete(p_tile.mmi);
 		p_tile.mmi = nullptr;
@@ -4151,6 +4161,7 @@ void GrassField3D::_free_ring_tile(RingTile &p_tile) {
 		if (mm.is_valid()) {
 			ring_blade_count -= mm->get_instance_count();
 		}
+		_count_ray_shell_free(p_tile.mmi);
 		remove_child(p_tile.mmi);
 		memdelete(p_tile.mmi);
 		p_tile.mmi = nullptr;
@@ -4509,6 +4520,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
+	_attach_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << level), p_map);
 	ring_blade_count += xforms.size();
 }
 
@@ -4627,6 +4639,7 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
+	_attach_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
 	ring_blade_count += count;
 }
 
@@ -4679,50 +4692,23 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 	return mean * (0.55f + 0.6f * unit(hp, 0)) * (0.85f + 0.3f * unit(hc, 0)) * MIN(suit * 1.25f, 1.0f);
 }
 
-void GrassField3D::_free_shell_tile(ShellTile &p_tile) {
-	if (p_tile.mi) {
-		remove_child(p_tile.mi);
-		memdelete(p_tile.mi);
-		p_tile.mi = nullptr;
-	}
-}
-
-void GrassField3D::_free_shell() {
-	for (KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
-		_free_shell_tile(kv.value);
-	}
-	shell_tiles.clear();
-	shell_column_count = 0;
-}
-
-void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_map) {
-	if (!far_shell || crop != CROP_NONE || !is_inside_tree() || fade_owner != this || radius <= 0.0f) {
-		if (!shell_tiles.is_empty()) {
-			_free_shell();
-		}
-		return;
-	}
-	const bool rings = _rings_active();
-	const float in_end = rings ? far_ring_range : fade_band.z;
-	const float in_band = rings ? far_ring_range * 0.2f : fade_band.w;
-	const float out_end = MAX(far_shell_range, in_end + 1.0f);
-	const float out_band = MIN(out_end * 0.2f, out_end - in_end);
-	if (shell_material.is_null()) {
-		Ref<Shader> sh;
-		sh.instantiate();
-		String code = "shader_type spatial;\nrender_mode cull_disabled;\n\n";
-		code += "// GrassField3D far shell (docs/ideas/grass.md, \"Far grass\"): the sward as voxel columns on the ground.\n";
-		code += "uniform float sward_height = 0.3; // The blades' mean height (m) this season: how thin snow covers the sward.\n";
-		code += "uniform float season_height = 1.0; // The columns' height over their summer height (GrassField3D.season_height_for).\n";
-		code += "uniform vec2 shell_center;\nuniform vec4 shell_band; // x: where it is fully up, y: the band it rises over, z: where it is gone, w: the band it sinks over.\n";
-		// The climate code first: the turf (get_ground_shader_code()) cures by its wc_climate_cured.
-		code += "uniform bool climate_bare = true;\nglobal uniform sampler2D terrain_climate_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_climate_rect;\nglobal uniform vec4 weather_climate;\nglobal uniform sampler2D terrain_frost_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_frost_rect;\n";
-		code += WorldContracts::climate_bare_shader_code();
-		code += get_ground_shader_code();
-		// Thin snow over the far sward, as on the blades (get_snow_sward_shader_code()).
-		code += BaseMaterial3D::get_snow_functions_code(true);
-		code += get_snow_sward_shader_code();
-		code += R"(
+// The shell's shader: the far shell's (cull disabled, rising in and sinking out over its bands) or, for p_ray, the
+// blade tiles' path tracing stand-ins' (_attach_ray_shell(): only their outer faces, so a ray leaving a blade inside
+// the sward passes out through the top).
+String GrassField3D::_shell_shader_code(bool p_ray) const {
+	String code = p_ray ? "shader_type spatial;\nrender_mode cull_back;\n\n" : "shader_type spatial;\nrender_mode cull_disabled;\n\n";
+	code += "// GrassField3D far shell (docs/ideas/grass.md, \"Far grass\"): the sward as voxel columns on the ground.\n";
+	code += "uniform float sward_height = 0.3; // The blades' mean height (m) this season: how thin snow covers the sward.\n";
+	code += "uniform float season_height = 1.0; // The columns' height over their summer height (GrassField3D.season_height_for).\n";
+	code += "uniform vec2 shell_center;\nuniform vec4 shell_band; // x: where it is fully up, y: the band it rises over, z: where it is gone, w: the band it sinks over.\n";
+	// The climate code first: the turf (get_ground_shader_code()) cures by its wc_climate_cured.
+	code += "uniform bool climate_bare = true;\nglobal uniform sampler2D terrain_climate_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_climate_rect;\nglobal uniform vec4 weather_climate;\nglobal uniform sampler2D terrain_frost_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_frost_rect;\n";
+	code += WorldContracts::climate_bare_shader_code();
+	code += get_ground_shader_code();
+	// Thin snow over the far sward, as on the blades (get_snow_sward_shader_code()).
+	code += BaseMaterial3D::get_snow_functions_code(true);
+	code += get_snow_sward_shader_code();
+	code += R"(
 varying vec3 v_wp;
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -4772,13 +4758,106 @@ void fragment() {
 	SPECULAR = grass_ground_specular(v_wp, 0.3);
 }
 )";
-		sh->set_code(add_camera_cutout(code));
-		shell_material.instantiate();
-		shell_material->set_shader(sh);
-		shell_material->set_shader_parameter("climate_bare", climate_bare);
+	return add_camera_cutout(code);
+}
+
+void GrassField3D::_ensure_shell_materials() {
+	for (int k = 0; k < 2; k++) {
+		Ref<ShaderMaterial> &m = k == 0 ? shell_material : ray_shell_material;
+		if (m.is_null()) {
+			Ref<Shader> sh;
+			sh.instantiate();
+			sh->set_code(_shell_shader_code(k == 1));
+			m.instantiate();
+			m->set_shader(sh);
+			m->set_shader_parameter("climate_bare", climate_bare);
+			// The stand-ins stand at full height everywhere: no bands.
+			m->set_shader_parameter("shell_band", Vector4());
+		}
+		m->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
+		m->set_shader_parameter("season_height", season_height);
 	}
-	shell_material->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
-	shell_material->set_shader_parameter("season_height", season_height);
+}
+
+// A blade tile's path tracing stand-in (docs/ideas/grass-ray-standin.md, with the Mega Geometry thread): the tile's blades
+// are shaped in vertex() and never rest, so every tile is a capture of its own. The stand-in is the far shell's sward
+// (_shell_mesh(): columns at the blades' mean height and the far ground's colour, real geometry as NVIDIA's distant
+// small plants stamped into the terrain, HPG 2026, and Unreal 5.7's Nanite Foliage voxels) over the tile, static and
+// opaque, faces outward. A child of the tile, so it goes with it. The renderer gives it the diffuse bounces and, past
+// where a camera pixel is as wide as the sward is tall (the shell's own error; the raster takes the far shell at about
+// that distance too), every ray, while the tile's blades leave the path tracer.
+void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map) {
+	static const StringName method = "instance_set_ray_proxy_instance";
+	RenderingServer *rs = RenderingServer::get_singleton();
+	// BERLENGA_RAY_SHELL_SHOW=1: build them without the renderer's link, so raster draws them (a look at their shape).
+	static const bool show = OS::get_singleton()->get_environment("BERLENGA_RAY_SHELL_SHOW") == "1";
+	if (!ray_shells || !p_mmi || crop != CROP_NONE || !rs || (!rs->has_method(method) && !show) || !p_mmi->is_inside_tree()) {
+		return;
+	}
+	_ensure_shell_materials();
+	// Columns about a metre wide near, 1.5 m on the rings, at most 42 a side as the far shell's.
+	const float width = p_tile <= tile_size + 0.01f ? 1.0f : 1.5f;
+	const int cells = CLAMP(int(Math::round(p_tile / width)), 1, 42);
+	int columns = 0;
+	Ref<ArrayMesh> mesh = _shell_mesh(p_key, p_tile, cells, p_map, true, columns);
+	if (mesh.is_null()) {
+		return;
+	}
+	MeshInstance3D *mi = memnew(MeshInstance3D);
+	mi->set_mesh(mesh);
+	mi->set_name("RayShell");
+	// The tile's own transform is the field's, so the shell's field-space vertices need none.
+	p_mmi->add_child(mi, false, INTERNAL_MODE_BACK);
+	const float size = MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
+	if (!show) {
+		rs->call(method, p_mmi->get_instance(), mi->get_instance(), size);
+	}
+	const int tris = mesh->get_surface_count() > 0 ? mesh->surface_get_array_index_len(0) / 3 : 0;
+	ray_shell_triangles += tris;
+	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_RAY_PROXY_STATS") == "1";
+	if (stats) {
+		const Ref<MultiMesh> mm = p_mmi->get_multimesh();
+		print_line(vformat("GRASS_RAY_SHELL tile=%d,%d size_m=%.1f blades=%d columns=%d tris=%d proxy_size=%.3f", p_key.x, p_key.y, p_tile, mm.is_valid() ? mm->get_instance_count() : 0, columns, tris, size));
+	}
+}
+
+void GrassField3D::set_ray_shells(bool p_enabled) {
+	if (ray_shells == p_enabled) {
+		return;
+	}
+	ray_shells = p_enabled;
+	rebuild();
+}
+
+void GrassField3D::_free_shell_tile(ShellTile &p_tile) {
+	if (p_tile.mi) {
+		remove_child(p_tile.mi);
+		memdelete(p_tile.mi);
+		p_tile.mi = nullptr;
+	}
+}
+
+void GrassField3D::_free_shell() {
+	for (KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
+		_free_shell_tile(kv.value);
+	}
+	shell_tiles.clear();
+	shell_column_count = 0;
+}
+
+void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_map) {
+	if (!far_shell || crop != CROP_NONE || !is_inside_tree() || fade_owner != this || radius <= 0.0f) {
+		if (!shell_tiles.is_empty()) {
+			_free_shell();
+		}
+		return;
+	}
+	const bool rings = _rings_active();
+	const float in_end = rings ? far_ring_range : fade_band.z;
+	const float in_band = rings ? far_ring_range * 0.2f : fade_band.w;
+	const float out_end = MAX(far_shell_range, in_end + 1.0f);
+	const float out_band = MIN(out_end * 0.2f, out_end - in_end);
+	_ensure_shell_materials();
 	shell_material->set_shader_parameter("shell_center", p_center);
 	shell_material->set_shader_parameter("shell_band", Vector4(in_end, in_band, out_end, out_band));
 	const float start = in_end - in_band;
@@ -4844,11 +4923,28 @@ void fragment() {
 void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, TerrainDataMap3D *p_map, ShellTile &r_tile) {
 	r_tile.generation = generation;
 	r_tile.cells = p_cells;
+	int columns = 0;
+	Ref<ArrayMesh> mesh = _shell_mesh(p_key, SHELL_TILE, p_cells, p_map, false, columns);
+	if (mesh.is_null()) {
+		return;
+	}
+	r_tile.mi = memnew(MeshInstance3D);
+	r_tile.mi->set_mesh(mesh);
+	// Its shadows are under a pixel this far out; the path tracer traces them anyway.
+	r_tile.mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	r_tile.mi->set_name(vformat("GrassShell_%d_%d", p_key.x, p_key.y));
+	add_child(r_tile.mi, false, INTERNAL_MODE_BACK);
+	shell_column_count += columns;
+}
+
+// The sward's columns over the tile p_key of p_tile metres (p_cells a side), in the field's space: the far shell's
+// mesh and, with p_ray, a blade tile's path tracing stand-in (outward-facing triangles, the stand-in material).
+Ref<ArrayMesh> GrassField3D::_shell_mesh(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, bool p_ray, int &r_columns) {
 	Ref<PlantSpecies> r = rules;
 	if (r.is_null()) {
 		r.instantiate();
 	}
-	const float cell = SHELL_TILE / float(p_cells);
+	const float cell = p_tile / float(p_cells);
 	const int bx = p_key.x * p_cells;
 	const int bz = p_key.y * p_cells;
 	const int n = p_cells + 2;
@@ -4856,6 +4952,7 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 	LocalVector<float> hgt;
 	hgt.resize(n * n);
 	int columns = 0;
+	r_columns = 0;
 	for (int j = 0; j < n; j++) {
 		for (int i = 0; i < n; i++) {
 			hgt[j * n + i] = _shell_column(bx + i - 1, bz + j - 1, cell, r.ptr(), p_map);
@@ -4932,7 +5029,12 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 			colors.push_back(Color(p_shade[c], p_shade[c], p_shade[c], 1.0f));
 			uv2s.push_back(Vector2(p_h[c], 0.0f));
 		}
-		idx.append_array(PackedInt32Array({ first_v, first_v + 1, first_v + 2, first_v, first_v + 2, first_v + 3 }));
+		// A stand-in's faces look out (front faces wind clockwise in Godot: their cross product points away).
+		if (p_ray && (p_v[1] - p_v[0]).cross(p_v[2] - p_v[0]).dot(p_out) > 0.0f) {
+			idx.append_array(PackedInt32Array({ first_v, first_v + 2, first_v + 1, first_v, first_v + 3, first_v + 2 }));
+		} else {
+			idx.append_array(PackedInt32Array({ first_v, first_v + 1, first_v + 2, first_v, first_v + 2, first_v + 3 }));
+		}
 	};
 	// The four sides: neighbour offset, and the two corners (in the corner grid) of the shared edge.
 	const int side_d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
@@ -4971,7 +5073,7 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 		}
 	}
 	if (verts.is_empty()) {
-		return;
+		return Ref<ArrayMesh>();
 	}
 	Array arrays;
 	arrays.resize(Mesh::ARRAY_MAX);
@@ -4983,14 +5085,9 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
-	mesh->surface_set_material(0, shell_material);
-	r_tile.mi = memnew(MeshInstance3D);
-	r_tile.mi->set_mesh(mesh);
-	// Its shadows are under a pixel this far out; the path tracer traces them anyway.
-	r_tile.mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-	r_tile.mi->set_name(vformat("GrassShell_%d_%d", p_key.x, p_key.y));
-	add_child(r_tile.mi, false, INTERNAL_MODE_BACK);
-	shell_column_count += columns;
+	mesh->surface_set_material(0, p_ray ? ray_shell_material : shell_material);
+	r_columns = columns;
+	return mesh;
 }
 
 void GrassField3D::set_far_shell(bool p_enabled) {
@@ -5132,8 +5229,10 @@ void GrassField3D::set_climate_bare(bool p_on) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("climate_bare", climate_bare && crop == CROP_NONE);
 	}
-	if (shell_material.is_valid()) {
-		shell_material->set_shader_parameter("climate_bare", climate_bare);
+	for (Ref<ShaderMaterial> m : { shell_material, ray_shell_material }) {
+		if (m.is_valid()) {
+			m->set_shader_parameter("climate_bare", climate_bare);
+		}
 	}
 }
 
@@ -8800,9 +8899,11 @@ void GrassField3D::_set_season_height(float p_height) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("season_height", season_height);
 	}
-	if (shell_material.is_valid()) {
-		shell_material->set_shader_parameter("season_height", season_height);
-		shell_material->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
+	for (Ref<ShaderMaterial> m : { shell_material, ray_shell_material }) {
+		if (m.is_valid()) {
+			m->set_shader_parameter("season_height", season_height);
+			m->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
+		}
 	}
 }
 
@@ -9014,6 +9115,9 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ring_blade_count"), &GrassField3D::get_ring_blade_count);
 	ClassDB::bind_method(D_METHOD("get_ring_tile_count"), &GrassField3D::get_ring_tile_count);
 	ClassDB::bind_method(D_METHOD("get_ring_build_msec"), &GrassField3D::get_ring_build_msec);
+	ClassDB::bind_method(D_METHOD("set_ray_shells", "enabled"), &GrassField3D::set_ray_shells);
+	ClassDB::bind_method(D_METHOD("is_ray_shells"), &GrassField3D::is_ray_shells);
+	ClassDB::bind_method(D_METHOD("get_ray_shell_triangles"), &GrassField3D::get_ray_shell_triangles);
 	ClassDB::bind_method(D_METHOD("set_far_shell", "enabled"), &GrassField3D::set_far_shell);
 	ClassDB::bind_method(D_METHOD("is_far_shell"), &GrassField3D::is_far_shell);
 	ClassDB::bind_method(D_METHOD("set_far_shell_range", "range"), &GrassField3D::set_far_shell_range);
@@ -9112,6 +9216,7 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "radius", PROPERTY_HINT_RANGE, "0,500,0.5,or_greater,suffix:m"), "set_radius", "get_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_rings"), "set_far_rings", "is_far_rings");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_ring_range", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_far_ring_range", "get_far_ring_range");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_shells"), "set_ray_shells", "is_ray_shells");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_shell"), "set_far_shell", "is_far_shell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_bake"), "set_far_bake", "is_far_bake");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_shell_range", PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m"), "set_far_shell_range", "get_far_shell_range");

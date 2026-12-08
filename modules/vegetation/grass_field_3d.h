@@ -528,6 +528,16 @@ private:
 	int shell_column_count = 0;
 	void _update_shell(const Vector2 &p_center, TerrainDataMap3D *p_map);
 	void _build_shell_tile(const Vector2i &p_key, int p_cells, TerrainDataMap3D *p_map, ShellTile &r_tile);
+	Ref<ArrayMesh> _shell_mesh(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, bool p_ray, int &r_columns);
+	String _shell_shader_code(bool p_ray) const;
+	void _ensure_shell_materials();
+	// Path tracing stand-ins (docs/ideas/grass-ray-standin.md): each blade tile gets a static sward shell, handed to
+	// RenderingServer.instance_set_ray_proxy_instance (called by name; acts with rendering/pathtracing/ray_proxies).
+	bool ray_shells = true;
+	Ref<ShaderMaterial> ray_shell_material;
+	int ray_shell_triangles = 0;
+	void _attach_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map);
+	void _count_ray_shell_free(MultiMeshInstance3D *p_mmi);
 	void _free_shell_tile(ShellTile &p_tile);
 	void _free_shell();
 	float _shell_column(int p_x, int p_z, float p_cell, const PlantSpecies *p_rules, TerrainDataMap3D *p_map) const;
@@ -829,6 +839,9 @@ public:
 	int get_ring_blade_count() const { return ring_blade_count; }
 	int get_ring_tile_count() const { return ring_tiles.size(); }
 	double get_ring_build_msec() const { return ring_build_msec; }
+	void set_ray_shells(bool p_enabled);
+	bool is_ray_shells() const { return ray_shells; }
+	int get_ray_shell_triangles() const { return ray_shell_triangles; }
 	void set_far_shell(bool p_enabled);
 	bool is_far_shell() const { return far_shell; }
 	void set_far_shell_range(float p_range);

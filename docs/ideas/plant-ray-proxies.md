@@ -149,3 +149,35 @@ Bamboo's stand-in has 20% of the plant's triangles; a grove's static BLAS is sha
 - Epic Games forums, "Bad raytraced shadows with voxelised Nanite Foliage in 5.7",
   forums.unrealengine.com/t/bad-raytraced-shadows-with-voxelised-nanite-foliage-in-5-7/2696233
 - Cook, Halstead, Planck, Ryu, "Stochastic Simplification of Aggregate Detail", SIGGRAPH 2007.
+
+## Grass: a sward shell per blade tile (built 8 Dec, plant side)
+
+GrassField3D blades are shaped in vertex(), so they never rest and each tile is its own capture. The Mega Geometry
+thread's note (docs/ideas/grass-ray-standin.md on the cluster-LOD stack) and research: NVIDIA's HPG 2026 foliage paper
+stamps small distant plants into the terrain, Unreal 5.7 stops WPO in rays past a radius and traces Nanite Foliage's
+fallback, and nobody traces far blades one by one. The engine side is `RenderingServer.instance_set_ray_proxy_instance`
+(Mega, stack 630dcb57): a proxy instance that is never rastered takes the target's diffuse bounces, and inside the
+camera band it takes every ray while the target's blades leave the TLAS and the captures.
+
+The plant side's shell is the raster far shell's sward (`_shell_mesh()`: voxel columns, as Unreal 5.7's Nanite
+Foliage voxels and Loubet and Neyret 2017), built over each near and ring tile:
+- Columns are 1 m wide on near tiles and 1.5 m on rings, at most 42 a side. Their heights come from the rules, the
+  clumps and the season at the blades' mean height, as the far shell's do. The colour is the far ground's
+  `grass_ground()`.
+- It is static and opaque. Only its outer faces are front faces (`cull_back`), so a bounce ray leaving a blade inside
+  the sward passes out through the top and is not shut in.
+- It is a `RayShell` child of the tile's MultiMeshInstance3D, so it is freed and hidden with the tile. It is linked by
+  name when the renderer has the method.
+- Proxy size: the sward's mean standing height (0.26 m on the grass bench). That is the shell's own shape error. The
+  raster switches to its far shell at about the same distance (a 0.27 m pixel at 250 m at 1080p).
+- Switch: `GrassField3D.ray_shells` (on). It acts only with `rendering/pathtracing/ray_proxies` on.
+  `BERLENGA_RAY_PROXY_STATS=1` prints `GRASS_RAY_SHELL` per tile. `BERLENGA_RAY_SHELL_SHOW=1` builds the shells
+  without the link, so raster draws them, to look at their shape.
+
+Grass bench (cloud): 227 tiles get shells of 160 to 214 triangles each, against about 9,000 blades a tile. Raster
+frames are byte-identical with and without (the link never draws). Every meadow layer (tall blades, undercoat,
+clover) gets its own shell under its own heights. The lower layers' shells sit inside the tall layer's and cost a few
+hundred triangles a tile.
+
+Open: path traced crops vs blades (45 dB) and the capture memory on the stack build, then the 4090 A/B. Mega's
+camera-band size rule decides where the blades leave.
