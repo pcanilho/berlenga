@@ -1426,7 +1426,7 @@ void main() {
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
 		const bool ir_on = ir_allowed;
-		const uint ir_path_seed = pcg_hash(init_rng(pixel, frame_index, sample_idx) ^ 0x2545f491u); // per-segment streams
+		const uint ir_path_seed = pcg_hash(init_rng(pixel, frame_index, sample_idx) ^ 0x2545f491u) | 1u; // per-segment streams; never 0, the duplicate count's "no identity"
 		bool ir_surface = false;
 		bool ir_active = false;
 		bool ir_traced = false;

@@ -1452,23 +1452,19 @@ uint rt_ir_selected(ivec2 p_pixel) {
 
 // Whether pixels a and b reuse each other: both have a surface and a temporal reservoir, and each surface lies in
 // the other's plane with a close normal (tested both ways, so both pixels of a pair agree).
-bool rt_ir_pair_compatible(ivec2 a, ivec2 b, out IRReservoir r_a, out IRReservoir r_b) {
+bool rt_ir_pair_compatible(ivec2 a, IRReservoir r_a, float p_share_a, float p_eye_a, ivec2 b, out IRReservoir r_b) {
 	if (any(lessThan(b, ivec2(0))) || any(greaterThanEqual(b, ivec2(RT_LAUNCH_SIZE.xy))) || a == b) {
 		return false;
 	}
-	uint ba = rt_ir_record_base(a);
 	uint bb = rt_ir_record_base(b);
-	float sa = uintBitsToFloat(rt_ir.data[ba + 9u]);
 	float sb = uintBitsToFloat(rt_ir.data[bb + 9u]);
-	if (sa < 0.0 || sb < 0.0) {
+	if (p_share_a < 0.0 || sb < 0.0) {
 		return false;
 	}
-	r_a = rt_ir_load(RT_IR_TEMPORAL_SLOT, a);
 	r_b = rt_ir_load(RT_IR_TEMPORAL_SLOT, b);
-	float ea = uintBitsToFloat(rt_ir.data[ba + 8u]);
 	float eb = uintBitsToFloat(rt_ir.data[bb + 8u]);
 	return r_a.M > 0u && r_b.M > 0u && dot(r_a.n1, r_b.n1) >= RT_IR_NORMAL &&
-			abs(dot(r_a.n1, r_b.x1 - r_a.x1)) <= RT_IR_PLANE * ea && abs(dot(r_b.n1, r_a.x1 - r_b.x1)) <= RT_IR_PLANE * eb;
+			abs(dot(r_a.n1, r_b.x1 - r_a.x1)) <= RT_IR_PLANE * p_eye_a && abs(dot(r_b.n1, r_a.x1 - r_b.x1)) <= RT_IR_PLANE * eb;
 }
 
 // The transmittance from surface (x, its record's Ng) to r's sample, if r's sample may be reconnected to and its
@@ -1506,6 +1502,11 @@ void rt_ir_pair_pass() {
 	bool selecting = rt_ir_selecting();
 	uint mine = rt_ir_selected(pixel);
 	uint todo = 0u; // the pairs this pixel traces
+	// This pixel's reservoir and record, read once for every table.
+	uint bp = rt_ir_record_base(pixel);
+	float share = uintBitsToFloat(rt_ir.data[bp + 9u]);
+	float eye = uintBitsToFloat(rt_ir.data[bp + 8u]);
+	IRReservoir a = rt_ir_load(RT_IR_TEMPORAL_SLOT, pixel);
 	for (uint j = 0u; j < (selecting ? RT_IR_PAIR_TABLES : RT_IR_NEIGHBOURS); j++) {
 		ivec2 q = rt_ir_partner(pixel, j);
 		if (selecting) {
@@ -1515,9 +1516,8 @@ void rt_ir_pair_pass() {
 				continue; // neither pixel resamples with this pair
 			}
 		}
-		IRReservoir a;
 		IRReservoir b;
-		bool ok = rt_ir_pair_compatible(pixel, q, a, b);
+		bool ok = rt_ir_pair_compatible(pixel, a, share, eye, q, b);
 		if (!ok) {
 			rt_ir_store_pair_vis(pixel, j, vec3(0.0));
 			continue;
@@ -1531,16 +1531,13 @@ void rt_ir_pair_pass() {
 	// the trace inside the loop over tables a warp steps through every table any of its lanes traces, most lanes idle
 	// in each; with eight tables and partners chosen per pixel that was most of the pass's cost (ReSTIR PT Enhanced,
 	// section 6.2.2, compacts its replay pairs against the same warp divergence).
-	if (todo != 0u) {
-		IRReservoir a = rt_ir_load(RT_IR_TEMPORAL_SLOT, pixel);
-		while (todo != 0u) {
-			uint j = uint(findLSB(todo));
-			todo &= todo - 1u;
-			ivec2 q = rt_ir_partner(pixel, j);
-			IRReservoir b = rt_ir_load(RT_IR_TEMPORAL_SLOT, q);
-			rt_ir_store_pair_vis(pixel, j, rt_ir_shift_vis(b, pixel, a, rng));
-			rt_ir_store_pair_vis(q, j, rt_ir_shift_vis(a, q, b, rng));
-		}
+	while (todo != 0u) {
+		uint j = uint(findLSB(todo));
+		todo &= todo - 1u;
+		ivec2 q = rt_ir_partner(pixel, j);
+		IRReservoir b = rt_ir_load(RT_IR_TEMPORAL_SLOT, q);
+		rt_ir_store_pair_vis(pixel, j, rt_ir_shift_vis(b, pixel, a, rng));
+		rt_ir_store_pair_vis(q, j, rt_ir_shift_vis(a, q, b, rng));
 	}
 }
 
@@ -1581,9 +1578,8 @@ void rt_ir_spatial_pass() {
 		uint j = uint(findLSB(left));
 		left &= left - 1u;
 		ivec2 q = rt_ir_partner(pixel, j);
-		IRReservoir a;
 		IRReservoir r;
-		if (count < RT_IR_MAX_CANDIDATES && rt_ir_pair_compatible(pixel, q, a, r)) {
+		if (count < RT_IR_MAX_CANDIDATES && rt_ir_pair_compatible(pixel, self_r, share, eye_dist, q, r)) {
 			res[count] = r;
 			surf[count] = rt_ir_surface(q);
 			vis_here[count] = rt_ir_load_pair_vis(pixel, j);
@@ -1592,24 +1588,29 @@ void rt_ir_spatial_pass() {
 		}
 	}
 	vec3 vis;
-	IRReservoir initial = rt_ir_load(state & 1u, pixel); // the trace's, before this pass replaces it
 	vec3 shade;
 	IRReservoir out_r = rt_ir_combine(res, surf, count, x1, eye_dist, true, false, vis_here, vis_there, rng, vis, shade);
 	float stagnancy_now = min(float(out_r.age) / RT_IR_STAGNANCY_AGE, 1.0);
 	out_r.stagnancy = self_r.stagnancy < 0.0 ? stagnancy_now : mix(self_r.stagnancy, stagnancy_now, RT_IR_STAGNANCY_EMA);
+	// With Ray Reconstruction, a stagnant pixel now and then shows its own sample, traced from here (the trace's
+	// reservoir, which the store below replaces): read whole only when it is shown.
+	bool own = false;
+	IRReservoir initial;
+	if ((RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u && uintBitsToFloat(rt_ir.data[rt_ir_base(state & 1u, pixel) + 8u]) > 0.0) {
+		float p = clamp(4.0 * RT_IR_DECORRELATION * sqrt(out_r.stagnancy), 0.0, 1.0);
+		if (rand(rng) < p) {
+			initial = rt_ir_load(state & 1u, pixel);
+			own = true;
+		}
+	}
 	rt_ir_store(state & 1u, pixel, out_r);
 	// Step 5: the kept direction teaches the cell's guide (a light sample's or a hybrid's is not a bounce's).
 	if (rt_ir_guiding() && out_r.W > 0.0 && !out_r.hybrid && !(out_r.dist < 0.0) && surf[0].mat.roughness >= RT_IR_MIN_ROUGHNESS) {
 		rt_ir_guide_splat(x1, surf[0].N, out_r.dir);
 	}
-	bool own = false;
-	if ((RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u && initial.W > 0.0) {
-		float p = clamp(4.0 * RT_IR_DECORRELATION * sqrt(out_r.stagnancy), 0.0, 1.0);
-		if (rand(rng) < p) {
-			out_r = initial; // the pixel's own sample, traced from here
-			vis = vec3(1.0);
-			own = true;
-		}
+	if (own) {
+		out_r = initial;
+		vis = vec3(1.0);
 	}
 	if (!own) {
 		// Vector weights (rt_ir_combine()): every candidate's colour, not the chosen sample's alone.
