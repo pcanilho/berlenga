@@ -269,6 +269,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	uses_quarter_res = false;
 	uses_position = false;
 	uses_light = false;
+	uses_radiance = false;
 	bool uses_segments = false;
 
 	actions.render_mode_flags["use_half_res_pass"] = &uses_half_res;
@@ -276,6 +277,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["use_quarter_res_pass"] = &uses_quarter_res;
 
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["RADIANCE"] = &uses_radiance;
 	actions.usage_flag_pointers["REPROJECTION_SEGMENT"] = &uses_segments;
 	actions.usage_flag_pointers["POSITION"] = &uses_position;
 	actions.usage_flag_pointers["LIGHT0_ENABLED"] = &uses_light;
@@ -786,7 +788,7 @@ void SkyRD::Sky::free() {
 	}
 }
 
-RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers) {
+RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_radiance) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
 	thread_local LocalVector<RD::Uniform> uniforms;
@@ -796,7 +798,7 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 		RD::Uniform u;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.binding = 0;
-		if (radiance.is_valid() && p_version <= SKY_TEXTURE_SET_QUARTER_RES) {
+		if (radiance.is_valid() && p_version <= SKY_TEXTURE_SET_QUARTER_RES && p_radiance) {
 			u.append_id(radiance_first_layer_slice.is_valid() ? radiance_first_layer_slice : radiance);
 		} else {
 			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
@@ -1750,9 +1752,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 					compose_radiance = !realtime_filter_per_cycle || sky->octmap_slice == 0;
 				}
 				if (band_compute) {
-					// Beside the screen sky's scope (pt-sky-after-trace.md) the band stays on the main queue: the screen
-					// sky's passes read what it writes, and a group can't wait for another group.
-					const bool band_async = band_mode == SKY_RES_COMPUTE_ASYNC && res_async_scope == RD::ASYNC_COMPUTE_SCOPE_SKY;
+					const bool band_async = band_mode == SKY_RES_COMPUTE_ASYNC;
 					if (band_async) {
 						RD::get_singleton()->set_async_compute_scope(true);
 					}
@@ -2054,12 +2054,12 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 
 	if (p_mode != SKY_RES_RASTER) {
 		// The compute variant writes every pixel, the cleared values where the 16x16 settled turn skips one.
-		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_HALF_RES, p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES], p_render_buffers);
+		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_HALF_RES, p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES], p_render_buffers, p_shader_data->uses_radiance);
 		_compute_sky(p_shader_data, p_material, SKY_COMPUTE_VERSION_HALF_RES, texture_uniform_set, new_tex, new_depth_tex, low_size, p_time, jittered, p_orientation, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier);
 	} else {
 		PipelineCacheRD *pipeline = &p_shader_data->pipelines[SKY_VERSION_HALF_RES];
 		RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(1, new_tex, new_depth_tex);
-		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_HALF_RES, sky_shader.default_shader_rd, p_render_buffers);
+		RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_HALF_RES, sky_shader.default_shader_rd, p_render_buffers, p_shader_data->uses_radiance);
 		// 16x16 settled: the tiles not drawn keep alpha -1 (the resolve's marker); their depth 0.
 		RD::DrawListID draw_list;
 		if (tiled) {
@@ -2289,12 +2289,12 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 		RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_QUARTER_TEXTURE, texture_format, pass_target_usage, RD::TEXTURE_SAMPLES_1, quarter_size);
 
 		if (res_mode != SKY_RES_RASTER) {
-			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_QUARTER_RES], p_render_buffers);
+			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_QUARTER_RES], p_render_buffers, shader_data->uses_radiance);
 			_compute_sky(shader_data, material, SKY_COMPUTE_VERSION_QUARTER_RES, texture_uniform_set, texture, RID(), quarter_size, p_time, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier);
 		} else {
 			RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(sky_scene_state.view_count, texture);
 
-			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, sky_shader.default_shader_rd, p_render_buffers);
+			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, sky_shader.default_shader_rd, p_render_buffers, shader_data->uses_radiance);
 
 			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 			_render_sky(draw_list, p_time, framebuffer, pipeline, material->uniform_set, texture_uniform_set, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
@@ -2315,7 +2315,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 		RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_HALF_TEXTURE, texture_format, usage_bits, RD::TEXTURE_SAMPLES_1, half_size);
 		if (res_mode != SKY_RES_RASTER) {
 			RID depth_target = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_HALF_DEPTH, RD::DATA_FORMAT_R32_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, half_size);
-			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_HALF_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES], p_render_buffers);
+			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_HALF_RES, shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES], p_render_buffers, shader_data->uses_radiance);
 			_compute_sky(shader_data, material, SKY_COMPUTE_VERSION_HALF_RES, texture_uniform_set, texture, depth_target, half_size, p_time, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier);
 			if (res_mode == SKY_RES_COMPUTE_ASYNC) {
 				RD::get_singleton()->set_async_compute_scope(false, res_async_scope);
@@ -2332,7 +2332,7 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 			framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(1, texture, depth_target);
 		}
 
-		RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_HALF_RES, sky_shader.default_shader_rd, p_render_buffers);
+		RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_HALF_RES, sky_shader.default_shader_rd, p_render_buffers, shader_data->uses_radiance);
 
 		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 		_render_sky(draw_list, p_time, framebuffer, pipeline, material->uniform_set, texture_uniform_set, projection, sky_transform, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);

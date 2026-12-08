@@ -32,8 +32,10 @@ the octmap band passes (read by the trace) shared the sky's async group, so its 
 
 - The lower resolution passes record in a scope of their own (`ASYNC_COMPUTE_SCOPE_SKY_SCREEN`, graph group
   "sky screen") on a hardware compute queue of their own; without a spare queue they stay in the sky's scope.
-- In that mode the octmap's time-sliced band stays on the main queue: the screen passes read it, and a group can't
-  wait for another group (on lavapipe the group was dropped every frame until then).
+- The screen passes bind the radiance map only when the sky shader reads RADIANCE (SkyShaderData::uses_radiance).
+  Bound unread, it tied them to the octmap band, which writes it on the sky's own group: a group can't wait for
+  another group, so the screen group was dropped every frame (lavapipe). Now the octmap band runs async beside the
+  acceleration structure builds (joined at the barrier before the trace) and the screen passes beside the trace.
 - `RD::set_async_sky_detached()`: while set, timestamps and full barriers recorded outside any scope skip that
   group's commands, and so does the rule that makes every compute list of the frame a predecessor of a trace (for
   device-address reads). They write tracked textures only, so their reader (the sky draw after the trace) still waits

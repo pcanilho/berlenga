@@ -151,6 +151,7 @@ private:
 		bool uses_half_res_reprojection = false;
 		bool uses_quarter_res = false;
 		bool uses_light = false;
+		bool uses_radiance = false; // RADIANCE read: the lower resolution passes bind the radiance map only then.
 
 		virtual void set_code(const String &p_Code);
 		virtual bool is_animated() const;
@@ -397,7 +398,9 @@ public:
 
 		void free();
 
-		RID get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers);
+		// p_radiance false: the shader doesn't read RADIANCE, so the radiance map isn't bound (no false ordering against
+		// the passes that write it; pt-sky-after-trace.md).
+		RID get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_radiance = true);
 		bool set_radiance_size(int p_radiance_size);
 		int get_radiance_size() const;
 		bool set_mode(RSE::SkyMode p_mode);
@@ -438,8 +441,7 @@ public:
 	void update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 	void update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 	// The async scope the lower resolution passes record in: the sky's, or the screen sky's when the path tracer draws
-	// it after its trace (pt-sky-after-trace.md). Set before update_radiance_buffers() (whose octmap band then stays on
-	// the main queue) and update_res_buffers().
+	// it after its trace (pt-sky-after-trace.md). Set before update_res_buffers().
 	void set_res_buffers_async_scope(RD::AsyncComputeScope p_scope) { res_async_scope = p_scope; }
 	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 
