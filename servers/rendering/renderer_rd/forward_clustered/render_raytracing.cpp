@@ -7997,7 +7997,10 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 			// sub-pixel, so the proxy casts the instance's shadows too and the exact leaves only meet camera and specular
 			// rays. Camera band (ray_proxy_camera_pixels): further still, the proxy takes the camera lane as well and the
 			// exact surfaces leave the TLAS (no traversal of their leaves, no capture).
-			const RenderRaytracing::RTProxyBandLevel level = masks.camera_visible ? rt.proxy_band_level(p_inst.transformed_aabb, p_inst.rt_ray_proxy_size) : RenderRaytracing::RT_PROXY_BAND_NONE;
+			// A linked proxy instance (instance_set_ray_proxy_instance) switches on its target's bounds, so the two never
+			// disagree about which one the camera sees.
+			const Instance *band_inst = (p_inst.rt_proxy_link && p_inst.rt_proxy_link_is_proxy) ? static_cast<const Instance *>(p_inst.rt_proxy_link) : &p_inst;
+			const RenderRaytracing::RTProxyBandLevel level = masks.camera_visible ? rt.proxy_band_level(band_inst->transformed_aabb, band_inst->rt_ray_proxy_size) : RenderRaytracing::RT_PROXY_BAND_NONE;
 			if (level == RenderRaytracing::RT_PROXY_BAND_ALL && masks.proxy != 0) {
 				masks.proxy |= masks.opaque; // RT_VIS_BIT and the shadow groups.
 				masks.opaque = 0;

@@ -617,6 +617,9 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 			case RSE::INSTANCE_MULTIMESH:
 			case RSE::INSTANCE_PARTICLES: {
 				InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+				if (instance->rt_ray_proxy_instance.is_valid() || instance->rt_ray_proxy_target.is_valid()) {
+					_rt_ray_proxy_link_clear(instance);
+				}
 				scene_render->geometry_instance_free(geom->geometry_instance);
 			} break;
 			case RSE::INSTANCE_LIGHT: {
@@ -757,6 +760,9 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
 				geom->geometry_instance->set_rt_streaming_cell(instance->rt_streaming_cell);
 				geom->geometry_instance->set_rt_prewarm(instance->rt_prewarm);
+				if (instance->rt_ray_proxy_instance.is_valid() || instance->rt_ray_proxy_target.is_valid()) {
+					_rt_ray_proxy_link_update(instance);
+				}
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -1414,6 +1420,61 @@ void RendererSceneCull::instance_set_streaming_cell(RID p_instance, int p_cell_i
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
 		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_streaming_cell(instance->rt_streaming_cell);
 	}
+}
+
+static RenderGeometryInstance *_rt_geometry_instance(RendererSceneCull::Instance *p_instance) {
+	if (!p_instance || !((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !p_instance->base_data) {
+		return nullptr;
+	}
+	return static_cast<RendererSceneCull::InstanceGeometryData *>(p_instance->base_data)->geometry_instance;
+}
+
+// Pushes the target-proxy link of p_instance (either side) to both geometry instances, or clears it where one is missing.
+void RendererSceneCull::_rt_ray_proxy_link_update(Instance *p_instance) {
+	Instance *target = p_instance->rt_ray_proxy_target.is_valid() ? instance_owner.get_or_null(p_instance->rt_ray_proxy_target) : p_instance;
+	Instance *proxy = target ? instance_owner.get_or_null(target->rt_ray_proxy_instance) : nullptr;
+	RenderGeometryInstance *target_geometry = _rt_geometry_instance(target);
+	RenderGeometryInstance *proxy_geometry = _rt_geometry_instance(proxy);
+	const bool linked = target_geometry && proxy_geometry;
+	if (target_geometry) {
+		target_geometry->set_rt_ray_proxy_link(linked ? proxy_geometry : nullptr, target->rt_ray_proxy_size, false);
+	}
+	if (proxy_geometry) {
+		proxy_geometry->set_rt_ray_proxy_link(linked ? target_geometry : nullptr, target ? target->rt_ray_proxy_size : 0.0f, true);
+	}
+}
+
+// Before p_instance's geometry instance goes: the other side forgets it.
+void RendererSceneCull::_rt_ray_proxy_link_clear(Instance *p_instance) {
+	const RID other_rid = p_instance->rt_ray_proxy_target.is_valid() ? p_instance->rt_ray_proxy_target : p_instance->rt_ray_proxy_instance;
+	RenderGeometryInstance *other = other_rid.is_valid() ? _rt_geometry_instance(instance_owner.get_or_null(other_rid)) : nullptr;
+	if (other) {
+		other->set_rt_ray_proxy_link(nullptr, 0.0f, false);
+	}
+}
+
+void RendererSceneCull::instance_set_ray_proxy_instance(RID p_instance, RID p_proxy_instance, float p_size) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	Instance *proxy = p_proxy_instance.is_valid() ? instance_owner.get_or_null(p_proxy_instance) : nullptr;
+	ERR_FAIL_COND(p_proxy_instance.is_valid() && (!proxy || proxy == instance));
+	ERR_FAIL_COND_MSG(instance->rt_ray_proxy_target.is_valid(), "A ray proxy instance cannot have a ray proxy of its own.");
+	ERR_FAIL_COND_MSG(proxy && (proxy->rt_ray_proxy_instance.is_valid() || (proxy->rt_ray_proxy_target.is_valid() && proxy->rt_ray_proxy_target != p_instance)), "The ray proxy instance already belongs to another instance.");
+	// Unlink the previous proxy.
+	Instance *old = instance->rt_ray_proxy_instance.is_valid() ? instance_owner.get_or_null(instance->rt_ray_proxy_instance) : nullptr;
+	if (old && old != proxy) {
+		_rt_ray_proxy_link_clear(old);
+		if (RenderGeometryInstance *g = _rt_geometry_instance(old)) {
+			g->set_rt_ray_proxy_link(nullptr, 0.0f, false);
+		}
+		old->rt_ray_proxy_target = RID();
+	}
+	instance->rt_ray_proxy_instance = proxy ? p_proxy_instance : RID();
+	instance->rt_ray_proxy_size = proxy ? MAX(p_size, 0.0f) : 0.0f;
+	if (proxy) {
+		proxy->rt_ray_proxy_target = p_instance;
+	}
+	_rt_ray_proxy_link_update(instance);
 }
 
 void RendererSceneCull::instance_set_rt_prewarm(RID p_instance, bool p_prewarm) {
@@ -5035,6 +5096,18 @@ bool RendererSceneCull::free(RID p_rid) {
 		update_dirty_instances();
 
 		Instance *instance = instance_owner.get_or_null(p_rid);
+
+		// A freed target loses its proxy link, a freed proxy its target's (the geometry instances unlink in set_base).
+		if (instance->rt_ray_proxy_target.is_valid()) {
+			if (Instance *target = instance_owner.get_or_null(instance->rt_ray_proxy_target)) {
+				target->rt_ray_proxy_instance = RID();
+				target->rt_ray_proxy_size = 0.0f;
+			}
+		} else if (instance->rt_ray_proxy_instance.is_valid()) {
+			if (Instance *proxy = instance_owner.get_or_null(instance->rt_ray_proxy_instance)) {
+				proxy->rt_ray_proxy_target = RID();
+			}
+		}
 
 		instance_geometry_set_lightmap(p_rid, RID(), Rect2(), 0);
 		instance_set_scenario(p_rid, RID());

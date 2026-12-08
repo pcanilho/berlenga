@@ -2144,6 +2144,15 @@
 				[b]Note:[/b] [method instance_set_rt_procedural] must be called with [code]procedural = true[/code] before this method has any effect.
 			</description>
 		</method>
+		<method name="instance_set_ray_proxy_instance">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="proxy_instance" type="RID" />
+			<param index="2" name="size" type="float" />
+			<description>
+				Gives [param instance] a path tracing stand-in: [param proxy_instance], another instance (usually a single static mesh) that is never drawn by raster and that the path tracer traces in its place, as [method mesh_set_ray_proxy_mesh] does per mesh. Use it when the stand-in belongs to the whole instance rather than to each copy, such as a sward shell over a MultiMesh tile of grass blades. Diffuse bounces trace the proxy. Past the distance where a camera pixel is [param size] meters wide, the proxy also casts the instance's shadows, and with [member ProjectSettings.rendering/pathtracing/ray_proxy_camera_pixels] it takes the camera's rays too while the instance's own surfaces leave the path tracer (not traced, not captured). Both decide on [param instance]'s bounds. Keep the two instances' visibility in step. An empty [param proxy_instance] removes the link. Only acts with [member ProjectSettings.rendering/pathtracing/ray_proxies] on; the proxy instance is never drawn either way.
+			</description>
+		</method>
 		<method name="instance_set_rt_prewarm">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
