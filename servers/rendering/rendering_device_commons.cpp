@@ -992,4 +992,5 @@ const char *RenderingDeviceCommons::SHADER_STAGE_NAMES[SHADER_STAGE_MAX] = {
 	"Intersection",
 	"Task",
 	"Mesh",
+	"Callable",
 };
