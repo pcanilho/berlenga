@@ -55,6 +55,7 @@ public:
 		SHADER_GROUP_OIT_MULTIVIEW,
 		SHADER_GROUP_OIT_UNUSED, // OIT combos that are never requested; never enabled.
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
+		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -84,6 +85,10 @@ public:
 
 	// Single variant after the color pass combinations; has no ubershader.
 	static constexpr uint16_t SHADER_VERSION_RT_CAPTURE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+	// The normal-roughness prepass that also writes triangle IDs (docs/ideas/visibility-buffer.md), then its ubershader.
+	// A version, not a specialization: its fragment stage has a second output, which only the IDs' framebuffer takes.
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS = SHADER_VERSION_RT_CAPTURE + 1;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER = SHADER_VERSION_RT_CAPTURE + 2;
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -97,6 +102,7 @@ public:
 		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW,
 		PIPELINE_VERSION_COLOR_PASS,
 		PIPELINE_VERSION_RT_CAPTURE,
+		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS,
 		PIPELINE_VERSION_MAX
 	};
 
@@ -259,7 +265,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_RT_CAPTURE + 1;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER + 1;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -580,6 +586,7 @@ public:
 	void set_default_specialization(const ShaderSpecialization &p_specialization);
 	void enable_multiview_shader_group();
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
+	void enable_visibility_ids_shader_group();
 	void enable_oit_shader_group(bool p_needs_multiview = false);
 	bool is_multiview_shader_group_enabled() const;
 	bool is_advanced_shader_group_enabled(bool p_multiview) const;

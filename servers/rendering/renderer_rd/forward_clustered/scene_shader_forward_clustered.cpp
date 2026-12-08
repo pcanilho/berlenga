@@ -619,6 +619,8 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 		} break;
 		case PIPELINE_VERSION_RT_CAPTURE:
 			return SHADER_VERSION_RT_CAPTURE;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
+			return p_ubershader ? SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER : SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS;
 		default: {
 			DEV_ASSERT(false && "Unknown pipeline version.");
 			return 0;
@@ -821,9 +823,11 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		switch (p_pipeline_key.version) {
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW:
-				// A second attachment holds triangle IDs (docs/ideas/visibility-buffer.md): the ubershader key carries
-				// no specialization, so go by the framebuffer.
-				blend_state = RD::get_singleton()->framebuffer_format_get_color_attachment_count(p_pipeline_key.framebuffer_format_id) > 1 ? RD::PipelineColorBlendState::create_disabled(2) : blend_state_depth_normal_roughness;
+				blend_state = blend_state_depth_normal_roughness;
+				break;
+			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
+				// A second attachment holds triangle IDs (docs/ideas/visibility-buffer.md).
+				blend_state = RD::PipelineColorBlendState::create_disabled(2);
 				break;
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW:
@@ -1134,6 +1138,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		// SHADER_VERSION_RT_CAPTURE. Always reads normals and tangents so every mesh format captures a full TBN.
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_RT_CAPTURE, "\n#define MODE_RENDER_DEPTH\n#define MODE_RT_CAPTURE\n#define NORMAL_USED\n#define TANGENT_USED\n", false));
+		// SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS and its ubershader.
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define UBERSHADER\n\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
@@ -1155,6 +1162,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i, false);
 				}
 			}
+			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER, false);
 		}
 
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
@@ -1609,6 +1617,10 @@ void SceneShaderForwardClustered::enable_oit_shader_group(bool p_needs_multiview
 		shader.enable_group(SHADER_GROUP_OIT_MULTIVIEW);
 	}
 	shader.enable_group(SHADER_GROUP_OIT);
+}
+
+void SceneShaderForwardClustered::enable_visibility_ids_shader_group() {
+	shader.enable_group(SHADER_GROUP_VISIBILITY_IDS);
 }
 
 void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_multiview) {
