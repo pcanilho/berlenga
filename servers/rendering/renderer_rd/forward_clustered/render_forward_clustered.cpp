@@ -6993,22 +6993,19 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 
 	// RenderingServer.instance_set_ray_proxy_instance: a proxy instance's surfaces are path tracer stand-ins only (never
 	// drawn by raster); its target keeps its exact surfaces off the proxy lane and leaves the TLAS in the camera band.
-	if (ginstance->rt_proxy_link) {
-		if (ginstance->rt_proxy_link_is_proxy) {
-			for (GeometryInstanceSurfaceDataCache *surf = ginstance->surface_caches; surf; surf = surf->next) {
-				if (!surf->rt_ray_proxy) {
-					surf->rt_ray_proxy = true;
-					surf->rt_mesh = ginstance->data->base_type == RSE::INSTANCE_MESH ? ginstance->data->base : mesh_storage->multimesh_get_mesh(ginstance->data->base);
-				}
+	if (!ginstance->rt_proxy_targets.is_empty()) {
+		for (GeometryInstanceSurfaceDataCache *surf = ginstance->surface_caches; surf; surf = surf->next) {
+			if (!surf->rt_ray_proxy) {
+				surf->rt_ray_proxy = true;
+				surf->rt_mesh = ginstance->data->base_type == RSE::INSTANCE_MESH ? ginstance->data->base : mesh_storage->multimesh_get_mesh(ginstance->data->base);
 			}
-			ginstance->rt_has_ray_proxy = ginstance->surface_caches != nullptr;
-			ginstance->rt_ray_proxy_size = ginstance->rt_proxy_link_size;
-		} else {
-			static const bool ray_proxies = GLOBAL_GET("rendering/pathtracing/ray_proxies");
-			if (ray_proxies && ginstance->mesh_instance.is_null()) {
-				ginstance->rt_has_ray_proxy = true;
-				ginstance->rt_ray_proxy_size = MAX(ginstance->rt_ray_proxy_size, ginstance->rt_proxy_link_size);
-			}
+		}
+		ginstance->rt_has_ray_proxy = ginstance->surface_caches != nullptr;
+	} else if (ginstance->rt_proxy_link) {
+		static const bool ray_proxies = GLOBAL_GET("rendering/pathtracing/ray_proxies");
+		if (ray_proxies && ginstance->mesh_instance.is_null()) {
+			ginstance->rt_has_ray_proxy = true;
+			ginstance->rt_ray_proxy_size = MAX(ginstance->rt_ray_proxy_size, ginstance->rt_proxy_link_size);
 		}
 	}
 

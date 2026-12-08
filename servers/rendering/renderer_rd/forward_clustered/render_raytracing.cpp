@@ -8024,8 +8024,19 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 			// exact surfaces leave the TLAS (no traversal of their leaves, no capture).
 			// A linked proxy instance (instance_set_ray_proxy_instance) switches on its target's bounds, so the two never
 			// disagree about which one the camera sees.
-			const Instance *band_inst = (p_inst.rt_proxy_link && p_inst.rt_proxy_link_is_proxy) ? static_cast<const Instance *>(p_inst.rt_proxy_link) : &p_inst;
-			const RenderRaytracing::RTProxyBandLevel level = masks.camera_visible ? rt.proxy_band_level(band_inst->transformed_aabb, band_inst->rt_ray_proxy_size) : RenderRaytracing::RT_PROXY_BAND_NONE;
+			RenderRaytracing::RTProxyBandLevel level = RenderRaytracing::RT_PROXY_BAND_NONE;
+			if (masks.camera_visible) {
+				if (p_inst.rt_proxy_targets.is_empty()) {
+					level = rt.proxy_band_level(p_inst.transformed_aabb, p_inst.rt_ray_proxy_size);
+				} else {
+					// A proxy instance (instance_set_ray_proxy_instance) switches as soon as any of its targets does: a
+					// target that leaves is then always covered (a short overlap, never a hole).
+					for (const RenderGeometryInstanceBase *target : p_inst.rt_proxy_targets) {
+						const Instance *t = static_cast<const Instance *>(target);
+						level = MAX(level, rt.proxy_band_level(t->transformed_aabb, t->rt_ray_proxy_size));
+					}
+				}
+			}
 			if (level == RenderRaytracing::RT_PROXY_BAND_ALL && masks.proxy != 0) {
 				masks.proxy |= masks.opaque; // RT_VIS_BIT and the shadow groups.
 				masks.opaque = 0;
