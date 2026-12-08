@@ -103,6 +103,34 @@ Raster frame with adaptive on and off in one launch (--fixed-fps 30, the grass s
 ground, grass edges, plant silhouettes and sky; tools/perf_gate.py image PSNR per tile plus eye check. Off must stay
 byte-identical to the fork before this change when `rendering/vrs/mode` = 0.
 
+## Other passes: path traced frame, motion, shadows, fog (8 Dec)
+
+Checked where else coarse shading could cut cost:
+
+- Path traced frame. The trace replaces the opaque and motion vector passes (render_forward_clustered_pt.cpp), the
+  sun and lights use ray queries instead of shadow maps (`shadows_from_ray_queries`), and the volumetric fog is a
+  compute pass over froxels. What is left on the raster side is the sky setup and the transparent layer. In the
+  7 Dec 4090 canopy profile (pc-results/restir_7dec) all of it is about 0.2 ms of a 34 ms frame (trace 23.6 ms,
+  ReSTIR reuse 7.4 ms, DLSS 2.2 ms, fog 0.11 ms). Nothing for VRS to win there; PT frames stay at 1x1.
+- Motion pass (raster frames with upscaling). It draws into the colour pass framebuffer, which carries the VRS
+  attachment, so the adaptive rate already covers it. Coverage, depth and the choice of surface stay per pixel at a
+  coarse rate; only the interpolated motion vector inside one surface is taken at the coarse fragment centre, an
+  error well under a pixel on the calm tiles that get coarse rates. The PC crop gate (TAA/DLSS on) covers it. The
+  pass's cost is still to be split into vertex and fragment work (next-batch-motion-diag.md): if it is vertex
+  bound, no shading rate helps it.
+- Shadow passes. Depth only: no fragment shader runs except for discard materials, which are forced to 1x1 anyway.
+  The shading rate cannot reduce rasterisation or depth testing, so VRS gives nothing. The shadow cost levers are
+  caching and LOD (shadow caching thread, shadow-only blade LODs).
+- Volumetric fog and other full screen compute. Already decoupled from the pixel grid (froxels). Variable rate
+  compute (DOOM TDA) only pays for full screen compute shading, which this fork does not have until a visibility
+  buffer resolve exists.
+- The path traced counterpart is Variable Rate Ray Tracing (Olejnik, SIGGRAPH 2026 Advances, COD MW4):
+  undersampling stable tiles with temporal reconstruction, supersampling disocclusions, a ray budget load balancer
+  and temporal gradients (Schied A-SVGF) to detect change. It is built around the engine's own temporal denoiser.
+  Here DLSS RR is the denoiser and its guide documents no sparse or variable ray input, so skipped pixels would
+  reach RR as holes; the parts that fit are per pixel path continuation (PT bounce cost owner) and reservoir reuse
+  in stable areas (ReSTIR owner), not a raster change.
+
 ## Not built (follow-ups)
 
 - Motion adaptation (NVIDIA eq. 17-22, display persistence blur): needs per-object velocity, not only the camera's;
