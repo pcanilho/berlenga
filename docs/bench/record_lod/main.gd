@@ -7,6 +7,7 @@
 #   --per-record=0|1   rendering/pathtracing/mesh_lod_per_record (default 1)
 #   --mesh-lod=0|1     rendering/pathtracing/mesh_lod (default 1)
 #   --persistent=0|1   rendering/pathtracing/persistent_instances (default 1)
+#   --gpu-records=0|1  rendering/pathtracing/gpu_tlas_records (default 0): the rocks' TLAS records written on the GPU
 #   --rows=N           rocks deep (default 40, 4 m apart), 8 across, in 4 MultiMeshes
 #   --segments=N       rock sphere segments (default 64)
 #   --move=M           the camera moves M metres forward over frames 10..40, then holds (default 0)
@@ -16,6 +17,7 @@
 # Run with --fixed-fps 30 --resolution 320x180. Checks on lavapipe:
 #   --per-record=0 vs 1: fewer TLAS primitives; the still differs only where far rocks change level.
 #   --move=30 with --persistent=1 vs --persistent=0: identical stills (kept slots follow the camera's LOD changes).
+#   --gpu-records=1 vs 0 (still and --move=30): identical stills (the GPU picks the same levels).
 # Prints RECORD_LOD_BENCH tlas_instances=.. tlas_primitives=.. triangles_built=.. cpu_ms=.. gpu_ms=.. at the end.
 extends Node3D
 
@@ -62,6 +64,7 @@ func _ready() -> void:
 	ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", _arg("per-record", "1") == "1")
 	ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", _arg("persistent", "1") == "1")
 	ProjectSettings.set_setting("rendering/pathtracing/multimesh_merged_blas_max_triangles", 256)
+	ProjectSettings.set_setting("rendering/pathtracing/gpu_tlas_records", _arg("gpu-records", "0") == "1")
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11
 	var rows := int(_arg("rows", "40"))
@@ -130,7 +133,7 @@ func _ready() -> void:
 		return RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, kind)
 	var out := _arg("out", "user://record_lod.png")
 	get_viewport().get_texture().get_image().save_png(out)
-	print("RECORD_LOD_BENCH per_record=%s persistent=%s move=%s tlas_instances=%d tlas_primitives=%d triangles_built=%d cpu_ms=%.3f gpu_ms=%.3f out=%s" % [_arg("per-record", "1"), _arg("persistent", "1"), move,
+	print("RECORD_LOD_BENCH per_record=%s persistent=%s gpu_records=%s move=%s tlas_instances=%d tlas_primitives=%d triangles_built=%d cpu_ms=%.3f gpu_ms=%.3f out=%s" % [_arg("per-record", "1"), _arg("persistent", "1"), _arg("gpu-records", "0"), move,
 			info.call(RenderingServer.VIEWPORT_RENDER_INFO_RT_TLAS_INSTANCES), info.call(RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME),
 			info.call(RenderingServer.VIEWPORT_RENDER_INFO_RT_TRIANGLES_BUILT), cpu / maxi(timed, 1), gpu / maxi(timed, 1), out])
 	get_tree().quit()

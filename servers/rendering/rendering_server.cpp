@@ -3989,6 +3989,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod_per_record", true);
+	GLOBAL_DEF("rendering/pathtracing/gpu_tlas_records", false);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
