@@ -615,6 +615,34 @@ void tm_plane(vec3 p, float tilt, int k, float scale, out vec2 uv, out vec3 t, o
 	uv = vec2(dot(p, t), dot(p, b)) * scale;
 }
 
+// Stochastic texture filtering's choice among up to four weights (Pharr et al. 2024, eq. 5): the one chosen with
+// probability equal to its weight takes their whole sum, the others none, and xi is rescaled into [0, 1) inside the
+// chosen interval for the next choice (eq. 6). A negative xi leaves the weights as they are.
+vec4 tm_pick4(vec4 w, inout float xi) {
+	if (xi < 0.0) {
+		return w;
+	}
+	float s = w.x + w.y + w.z + w.w;
+	float u = xi * s;
+	float c = 0.0;
+	int last = 0;
+	for (int k = 0; k < 4; k++) {
+		if (w[k] > 0.0) {
+			last = k;
+		}
+	}
+	for (int k = 0; k < 4; k++) {
+		if (w[k] > 0.0 && (u < c + w[k] || k == last)) {
+			xi = clamp((u - c) / w[k], 0.0, 0.99999994);
+			vec4 r = vec4(0.0);
+			r[k] = s;
+			return r;
+		}
+		c += w[k];
+	}
+	return w;
+}
+
 TmProj tm_projection(vec3 p, vec3 n, float scale, bool cliff) {
 	TmProj r;
 	r.uv0 = p.xz * scale;
@@ -1039,7 +1067,7 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 	// Godot passes a sampler to a function only with one filter/repeat/hint setting per function, so the hex sampler
 	// is written once per kind of map: albedo (source_color), normal, roughness and height.
 	{
-		const String hex = R"(vec4 tm_hex(sampler2D t, vec2 uv, vec2 dx, vec2 dy, bool nmap) {
+		const String hex = R"(vec4 tm_hex(sampler2D t, vec2 uv, vec2 dx, vec2 dy, bool nmap, float xi) {
 	// Footprints past half a tile all take the last mips anyway; unbounded ones (a face seen edge on: the cone
 	// stretches by 1 / cos up to 20 times) sent anisotropic filtering out of range, black patches over the cliffs.
 	dx *= min(1.0, 0.5 / max(length(dx), 1e-8));
@@ -1061,6 +1089,11 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 	// average instead of 3, at most 2% of the weight moved to the other tiles of the same scan.
 	w *= step(0.01, w);
 	w /= max(w.x + w.y + w.z, 1e-6);
+	if (xi >= 0.0) {
+		// Stochastic texture filtering (Pharr et al. 2024, eq. 5): the one tile chosen with probability equal to its
+		// weight, whose average over frames is the blend above (docs/ideas/stochastic-texture-filtering.md).
+		w = xi < w.x ? vec3(1.0, 0.0, 0.0) : (xi < w.x + w.y ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+	}
 	vec4 acc = vec4(0.0);
 	for (int k = 0; k < 3; k++) {
 		if (w[k] <= 0.0) {
@@ -1094,17 +1127,24 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 		const bool r = p_l.is_valid() && p_l->get_roughness_texture().is_valid();
 		const bool h = p_l.is_valid() && p_l->get_height_texture().is_valid();
 		o += vformat("\tTmProj pr = tm_projection(p, n, tm_%s_scale, cliff);\n", p_n);
+		// Under stochastic filtering one projection for the colour reads (prw), chosen with the random number, which is
+		// then rescaled for the hex tile choice (prx, Pharr et al. 2024, eq. 6). The height keeps every projection and
+		// tile (pra): it decides the layer blend, which is not linear in it.
+		o += "\tvec4 pra = vec4(pr.w0, pr.w1, pr.w2, pr.w3);\n\tfloat prx = xi;\n\tvec4 prw = tm_pick4(pra, prx);\n";
 		o += "\tsd = vec3(1.0);\n\tsr = 1.0;\n\tsdn = vec3(0.0);\n\tsh = 0.5;\n";
 		if (!(a || nn || r || h)) {
 			return o;
 		}
 		// Each projection's sample (up to four on faces, tm_projection), its footprint in the plane's coordinates for
 		// the hex-tiled samples' mips.
-		auto each = [](const String &p_pr, const String &p_body) -> String {
+		// $W: the projection weights the reads take (p_pr + "w" under stochastic filtering, one of them chosen; p_pr +
+		// "a": all of them), $X: the random number left for the hex tiles (negative: blend them all).
+		auto each = [](const String &p_pr, const String &p_body, bool p_stochastic = true) -> String {
 			String r;
+			const String w = p_pr + (p_stochastic ? "w" : "a");
 			for (int k = 0; k < 4; k++) {
-				String b = p_body.replace("$K", itos(k)).replace("$P", p_pr);
-				r += vformat("\tif (%s.w%d > 0.0) {\n", p_pr, k) + b + "\t}\n";
+				String b = p_body.replace("$W", w).replace("$X", p_stochastic ? p_pr + "x" : String("-1.0")).replace("$K", itos(k)).replace("$P", p_pr);
+				r += vformat("\tif (%s[%d] > 0.0) {\n", w, k) + b + "\t}\n";
 			}
 			return r;
 		};
@@ -1112,18 +1152,18 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 			// detail_only: the scan gives the detail around the layer's colour (divided by its own mean), so any scan
 			// keeps the colour the geology and the layer set.
 			o += "\tsd = vec3(0.0);\n";
-			o += each("pr", vformat("\t\tsd += tm_hex_a(tm_%s_albedo_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false).rgb * $P.w$K;\n", p_n, p_n, p_n));
+			o += each("pr", vformat("\t\tsd += tm_hex_a(tm_%s_albedo_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false, $X).rgb * $W[$K];\n", p_n, p_n, p_n));
 			o += vformat("\tsd /= tm_%s_albedo_mean;\n", p_n);
 		}
 		if (r) {
 			// detail_only: around the layer's roughness too (scans' roughness maps follow no common scale: some wet mud
 			// at 0.5, some dry rock at 0.95), so a dry layer is not glossy because its scan's map is.
 			o += "\tsr = 0.0;\n";
-			o += each("pr", vformat("\t\tsr += tm_hex_r(tm_%s_roughness_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false).g * $P.w$K;\n", p_n, p_n, p_n));
+			o += each("pr", vformat("\t\tsr += tm_hex_r(tm_%s_roughness_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false, $X).g * $W[$K];\n", p_n, p_n, p_n));
 			o += vformat("\tsr /= tm_%s_roughness_mean;\n", p_n);
 		}
 		if (nn) {
-			o += each("pr", vformat("\t\tvec3 nk = tm_hex_n(tm_%s_normal_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, true).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(nk.xy * tm_%s_normal, $P.t$K, $P.b$K) * $P.w$K;\n", p_n, p_n, p_n, p_n));
+			o += each("pr", vformat("\t\tvec3 nk = tm_hex_n(tm_%s_normal_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, true, $X).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(nk.xy * tm_%s_normal, $P.t$K, $P.b$K) * $W[$K];\n", p_n, p_n, p_n, p_n));
 		}
 		if (p_macro && (a || nn)) {
 			// The same scan again at six times its size (UE's landscape "macro variation", Far Cry 5's colour and detail
@@ -1133,19 +1173,21 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 			// self-similar over these scales (joints and fractures at every size), loose grains and stones are not (a
 			// scree scan six times over is a field of flat boulders).
 			o += vformat("\tTmProj pm = tm_projection(p, n, tm_%s_scale * 0.1667, cliff);\n", p_n);
+			// Its own choice, from the random number turned by the golden ratio (a Cranley-Patterson rotation).
+			o += "\tvec4 pma = vec4(pm.w0, pm.w1, pm.w2, pm.w3);\n\tfloat pmx = xi < 0.0 ? -1.0 : fract(xi + 0.61803399);\n\tvec4 pmw = tm_pick4(pma, pmx);\n";
 			if (a) {
 				o += "\tvec3 macro_a = vec3(0.0);\n";
-				o += each("pm", vformat("\t\tmacro_a += tm_hex_a(tm_%s_albedo_tex, $P.uv$K + 0.37, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale * 0.1667, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale * 0.1667, false).rgb * $P.w$K;\n", p_n, p_n, p_n));
+				o += each("pm", vformat("\t\tmacro_a += tm_hex_a(tm_%s_albedo_tex, $P.uv$K + 0.37, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale * 0.1667, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale * 0.1667, false, $X).rgb * $W[$K];\n", p_n, p_n, p_n));
 				o += vformat("\tmacro_a /= tm_%s_albedo_mean;\n", p_n);
 				o += "\tsd *= mix(vec3(1.0), macro_a, 0.6);\n";
 			}
 			if (nn) {
-				o += each("pm", vformat("\t\tvec3 mk = tm_hex_n(tm_%s_normal_tex, $P.uv$K + 0.37, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale * 0.1667, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale * 0.1667, true).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(mk.xy * tm_%s_normal * 0.7, $P.t$K, $P.b$K) * $P.w$K;\n", p_n, p_n, p_n, p_n));
+				o += each("pm", vformat("\t\tvec3 mk = tm_hex_n(tm_%s_normal_tex, $P.uv$K + 0.37, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale * 0.1667, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale * 0.1667, true, $X).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(mk.xy * tm_%s_normal * 0.7, $P.t$K, $P.b$K) * $W[$K];\n", p_n, p_n, p_n, p_n));
 			}
 		}
 		if (h) {
 			o += "\tsh = 0.0;\n";
-			o += each("pr", vformat("\t\tsh += tm_hex_h(tm_%s_height_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false).r * $P.w$K;\n", p_n, p_n, p_n));
+			o += each("pr", vformat("\t\tsh += tm_hex_h(tm_%s_height_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false, $X).r * $W[$K];\n", p_n, p_n, p_n), false);
 		}
 		return o;
 	};
@@ -1155,7 +1197,7 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 			continue;
 		}
 		const String n = String("ov_") + OVERLAY_NAMES[i];
-		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, out vec3 sd, out float sr, out vec3 sdn, out float sh) {\n", n);
+		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, float xi, out vec3 sd, out float sr, out vec3 sdn, out float sh) {\n", n);
 		c += scan_code(n, overlays[i], i == OVERLAY_CLIFF || i == OVERLAY_ROCK_VARIANT);
 		c += "}\n";
 	}
@@ -1165,7 +1207,7 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 		const Ref<TerrainMaterialLayer> &l = layers[i];
 		const String n = LAYER_NAMES[i];
 		const bool has_a = l.is_valid() && l->get_albedo_texture().is_valid();
-		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, vec4 om, vec4 om2, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
+		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, float xi, vec4 om, vec4 om2, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
 		c += "\tvec3 sd;\n\tfloat sr;\n\tvec3 sdn;\n\tfloat sh;\n\t{\n";
 		c += scan_code(n, l, i == LAYER_ROCK).replace("\n\t", "\n\t\t").replace("\tTmProj", "\t\tTmProj");
 		c += "\t}\n";
@@ -1177,7 +1219,7 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 			// mask is part way the scan standing higher in its height map wins, so cracked crust or straw ends in clumps
 			// and plates, not a soft cross-fade.
 			c += vformat("\tif (%s > 1e-3) {\n", OVERLAY_MASK[k]);
-			c += vformat("\t\tvec3 od;\n\t\tfloat orr;\n\t\tvec3 odn;\n\t\tfloat oh;\n\t\ttm_ov_%s(p, n, cliff, dpx, dpy, od, orr, odn, oh);\n", OVERLAY_NAMES[k]);
+			c += vformat("\t\tvec3 od;\n\t\tfloat orr;\n\t\tvec3 odn;\n\t\tfloat oh;\n\t\ttm_ov_%s(p, n, cliff, dpx, dpy, xi, od, orr, odn, oh);\n", OVERLAY_NAMES[k]);
 			c += vformat("\t\tfloat m = clamp(%s, 0.0, 1.0);\n", OVERLAY_MASK[k]);
 			c += "\t\tfloat a1 = m + oh * tm_blend_depth;\n\t\tfloat a0 = 1.0 - m + sh * tm_blend_depth;\n\t\tfloat tp = max(a0, a1) - tm_blend_depth;\n";
 			c += "\t\tfloat b1 = max(a1 - tp, 0.0);\n\t\tfloat b0 = max(a0 - tp, 0.0);\n\t\tfloat mm = b1 / max(b0 + b1, 1e-5);\n";
@@ -2525,6 +2567,10 @@ void fragment() {
 	// The camera's distance for fades by distance; in the bake, the distance at which the main camera's pixel spans
 	// the page's texel (terrain_bank_relief.z: Landscape3D's view distance per metre of footprint).
 	float tm_cam_d = IN_BAKE_PASS ? tm_pix * max(terrain_bank_relief.z, 1.0) : length(wp - CAMERA_POSITION_WORLD);
+	// Stochastic texture filtering (docs/ideas/stochastic-texture-filtering.md): with a temporal resolve after the frame
+	// (TAA, DLSS) or the path tracer's own averaging, each blend of projections and hex tiles is read once, at the
+	// projection and tile chosen with probability equal to its weight (Pharr et al. 2024). Negative: blend them all.
+	float tm_xi = (STOCHASTIC_FILTERING && !IN_BAKE_PASS) ? STOCHASTIC_RANDOM : -1.0;
 	vec3 tm_dpx, tm_dpy;
 	{
 		vec3 v = tm_view_v;
@@ -2785,7 +2831,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_rock(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_rock, tm_om2_rock, a, r, d, h);
+		tm_rock(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_rock, tm_om2_rock, a, r, d, h);
 		alb[0] = a;
 		rgh[0] = r;
 		dns[0] = d;
@@ -2796,7 +2842,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_scree(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_scree, tm_om2_scree, a, r, d, h);
+		tm_scree(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_scree, tm_om2_scree, a, r, d, h);
 		// Patches of fresher and older, lichened blocks: a tone that varies by about a fifth over 10 to 30 m (mean
 		// kept), so a talus slope is not one flat colour at a distance (world coordinates, unrotated, as above).
 		{
@@ -2858,7 +2904,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_soil(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_soil, tm_om2_soil, a, r, d, h);
+		tm_soil(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_soil, tm_om2_soil, a, r, d, h);
 		a *= mix(mix(mix(mix(tm_soil_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_soil_rgb), tm_cured), tm_bare_soil_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_soil_color.rgb, vec3(1e-3));
 		alb[2] = a;
 		rgh[2] = r;
@@ -2870,7 +2916,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_alluvium(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_alluvium, tm_om2_alluvium, a, r, d, h);
+		tm_alluvium(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_alluvium, tm_om2_alluvium, a, r, d, h);
 		a *= mix(mix(mix(mix(tm_alluvium_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_alluvium_rgb), 0.8 * tm_cured), tm_bare_alluvium_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_alluvium_color.rgb, vec3(1e-3));
 		alb[3] = a;
 		rgh[3] = r;
@@ -2882,7 +2928,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_sand(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_sand, tm_om2_sand, a, r, d, h);
+		tm_sand(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, tm_om_sand, tm_om2_sand, a, r, d, h);
 		d += tm_sand_grain(wp, tm_fp0, a);
 		// The dune field's colour at this scale: redder old sand, coarse dark interdune flats, pale slip faces.
 		float tm_sdepth = terrain_sand_interdune(wp);
@@ -3682,7 +3728,7 @@ void fragment() {
 			vec3 sv_d;
 			float sv_r;
 			float sv_h;
-			tm_ov_snow(wp, tm_pn, cliff, tm_dpx, tm_dpy, sv_d, sv_r, snow_dn, sv_h);
+			tm_ov_snow(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_xi, sv_d, sv_r, snow_dn, sv_h);
 			rough = clamp(rough * mix(1.0, sv_r, snow * (1.0 - snow_wet)), 0.02, 1.0);
 		}
 		sn = normalize(mix(sn, normalize(wn + snow_dn), snow));
