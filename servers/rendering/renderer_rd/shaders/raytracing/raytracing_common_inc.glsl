@@ -71,10 +71,25 @@ rt_launch_band;
 // lane, bits 2-7 = shadow-caster groups.
 #define RT_VIS_MASK 0x01u
 #define RT_TMASK_TRANSPARENT 0x02u
+#ifdef RT_RAY_PROXIES
+// Ray proxies (RenderingServer.mesh_set_ray_proxy_mesh): bit 7 is the diffuse bounce lane, five shadow-caster groups.
+// Every instance a bounce ray meets carries it, except the exact surfaces of an instance with a proxy, whose proxy
+// surfaces carry it alone (RTTlasBuilder::_instance_masks).
+#define RT_SHADOW_GROUPS_MASK 0x7Cu
+#define RT_PROXY_BOUNCE_MASK 0x80u
+#else
 #define RT_SHADOW_GROUPS_MASK 0xFCu
+#endif
 // Bounce rays also meet shadow-only instances (hidden from the camera, as in raster), so
 // a hidden wall or ceiling still bounces light back into the room.
 #define RT_BOUNCE_MASK (RT_VIS_MASK | RT_SHADOW_GROUPS_MASK)
+// A path segment's mask from its flags (rt_ray_is_diffuse()): diffuse bounces trace the ray proxies, specular ones (a
+// mirror-like puddle or window showing a grove) the exact geometry, as Assassin's Creed Shadows keeps specular exact.
+#ifdef RT_RAY_PROXIES
+#define RT_PATH_BOUNCE_MASK(m_flags) (rt_ray_is_diffuse(m_flags) ? RT_PROXY_BOUNCE_MASK : RT_BOUNCE_MASK)
+#else
+#define RT_PATH_BOUNCE_MASK(m_flags) RT_BOUNCE_MASK
+#endif
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 #define RT_SAMPLE_MODE_SHIFT 26u
@@ -91,6 +106,17 @@ rt_launch_band;
 
 // Cull back faces by default; double-sided instances override via CULL_DISABLE flag.
 #define RT_RAY_FLAGS gl_RayFlagsCullBackFacingTrianglesEXT
+
+// Indirect rays (bounces, caustic photons, the specular inline ray) read opacity micromaps in their two-state form:
+// unknown micro-triangles count as opaque, so alpha-tested foliage skips the any-hit (Indiana Jones and the Great
+// Circle, NVIDIA 2025: trace pass 7.90 -> 3.58 ms). Camera and shadow rays keep the conservative four-state form
+// and the exact alpha test (rendering/pathtracing/opacity_micromap_2state_indirect; docs/ideas/opacity-micromaps.md).
+#ifdef RT_OMM_2STATE_INDIRECT
+#extension GL_EXT_opacity_micromap : require
+#define RT_INDIRECT_RAY_FLAGS (RT_RAY_FLAGS | gl_RayFlagsForceOpacityMicromap2StateEXT)
+#else
+#define RT_INDIRECT_RAY_FLAGS RT_RAY_FLAGS
+#endif
 
 layout(set = 0, binding = 2, std140) uniform SceneDataBlock {
 	SceneData data;

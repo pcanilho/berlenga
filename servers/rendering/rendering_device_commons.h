@@ -599,6 +599,8 @@ public:
 		SHADER_STAGE_CLOSEST_HIT,
 		SHADER_STAGE_MISS,
 		SHADER_STAGE_INTERSECTION,
+		SHADER_STAGE_TASK, // Mesh shading (VK_EXT_mesh_shader): an optional task stage, then the mesh stage.
+		SHADER_STAGE_MESH,
 		SHADER_STAGE_MAX,
 		SHADER_STAGE_VERTEX_BIT = (1 << SHADER_STAGE_VERTEX),
 		SHADER_STAGE_FRAGMENT_BIT = (1 << SHADER_STAGE_FRAGMENT),
@@ -610,6 +612,8 @@ public:
 		SHADER_STAGE_CLOSEST_HIT_BIT = (1 << SHADER_STAGE_CLOSEST_HIT),
 		SHADER_STAGE_MISS_BIT = (1 << SHADER_STAGE_MISS),
 		SHADER_STAGE_INTERSECTION_BIT = (1 << SHADER_STAGE_INTERSECTION),
+		SHADER_STAGE_TASK_BIT = (1 << SHADER_STAGE_TASK),
+		SHADER_STAGE_MESH_BIT = (1 << SHADER_STAGE_MESH),
 	};
 
 	enum ShaderLanguage {
@@ -970,6 +974,117 @@ public:
 		uint32_t triangle_entry_size = 0; // Bytes of one entry of a build's triangle array.
 	};
 
+	// ----- CLUSTER ACCELERATION STRUCTURES (VK_NV_cluster_acceleration_structure) -----
+	//
+	// RTX Mega Geometry's cluster level: a cluster template is built once from a cluster's indices (at most
+	// max_triangles_per_cluster triangles over max_vertices_per_cluster vertices); instantiating it with a vertex
+	// buffer makes a cluster acceleration structure (CLAS), and a cluster BLAS is built from CLAS addresses. A
+	// cluster BLAS goes into a TLAS like any BLAS (blas_create_from_cluster()). Nothing is refitted: animated
+	// geometry instantiates and builds again every frame. Asked for by
+	// rendering/pathtracing/cluster_acceleration_structures (restart).
+
+	enum ClusterOperation {
+		CLUSTER_OPERATION_BUILD_TEMPLATES,
+		CLUSTER_OPERATION_INSTANTIATE,
+		CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL,
+	};
+
+	// The bounds of one cluster operation: the size query's input, and the build's (which must not exceed what
+	// its scratch was sized for). Triangle operations read the cluster fields, bottom level builds the BLAS ones.
+	struct ClusterOperationLimits {
+		ClusterOperation operation = CLUSTER_OPERATION_INSTANTIATE;
+		uint32_t max_count = 0; // Templates, CLAS or cluster BLASes the operation writes.
+		uint32_t max_cluster_triangles = 0;
+		uint32_t max_cluster_vertices = 0;
+		uint32_t max_total_triangles = 0;
+		uint32_t max_total_vertices = 0;
+		uint32_t max_geometry_index = 0;
+		uint32_t max_total_clusters = 0;
+		uint32_t max_clusters_per_blas = 0;
+		// Implicit destinations: the operation packs its structures into one block (the size query gives its size)
+		// and writes each one's address to the destination array. Explicit: the array holds the addresses to build at.
+		bool implicit_destinations = false;
+		// Templates and clusters may carry opacity micromaps (ClusterTemplateRecord::opacity_micromap_address). Must
+		// match between the templates and their instantiations.
+		bool allow_opacity_micromaps = false;
+	};
+
+	// Records the operations read from GPU memory, written in the driver's layout by cluster_encode_*().
+	// Addresses are device addresses (buffer_get_device_address()).
+	struct ClusterTemplateRecord {
+		uint32_t cluster_id = 0; // gl_ClusterIDNV of the hits (plus the instantiation's offset).
+		uint32_t triangle_count = 0;
+		uint32_t vertex_count = 0; // Unique vertices the triangles use.
+		bool index_32_bit = false;
+		uint64_t index_address = 0; // triangle_count * 3 indices, into the vertex buffer of each instantiation.
+		uint32_t geometry_index = 0;
+		BitField<AccelerationStructureGeometryFlagBits> geometry_flags = {};
+		// An opacity micromap (RenderingDevice::micromap_get_device_address()) and its int32 index per triangle of the
+		// cluster (an entry or a MicromapSpecialIndex). 0: none. Needs ClusterOperationLimits::allow_opacity_micromaps.
+		uint64_t opacity_micromap_address = 0;
+		uint64_t opacity_micromap_index_address = 0;
+	};
+
+	struct ClusterInstantiateRecord {
+		uint32_t cluster_id_offset = 0;
+		uint32_t geometry_index_offset = 0;
+		uint64_t template_address = 0;
+		uint64_t vertex_address = 0; // float3 positions.
+		uint32_t vertex_stride = 12;
+	};
+
+	struct ClusterBottomLevelRecord {
+		uint32_t cluster_count = 0;
+		uint64_t cluster_addresses = 0; // cluster_count uint64 CLAS addresses.
+	};
+
+	// Mesh shading (VK_EXT_mesh_shader): render pipelines whose geometry comes from task and mesh stages, drawn with
+	// draw_list_draw_mesh_tasks*() instead of vertex arrays.
+	struct MeshShaderCapabilities {
+		bool supported = false; // Mesh stage.
+		bool task_supported = false;
+		uint32_t max_output_vertices = 0;
+		uint32_t max_output_primitives = 0;
+		uint32_t max_mesh_work_group_invocations = 0;
+		uint32_t max_task_work_group_invocations = 0;
+		uint32_t max_task_payload_size = 0;
+		uint32_t max_mesh_work_group_total_count = 0; // Of one draw.
+		uint32_t max_task_work_group_total_count = 0;
+		uint32_t max_mesh_work_group_count[3] = {};
+		uint32_t max_task_work_group_count[3] = {};
+		uint32_t preferred_mesh_work_group_invocations = 0;
+		uint32_t preferred_task_work_group_invocations = 0;
+	};
+
+	struct ClusterAccelerationStructureCapabilities {
+		bool supported = false; // The device has the extension; ray-tracing pipelines then opt into cluster BLASes.
+		uint32_t max_vertices_per_cluster = 0;
+		uint32_t max_triangles_per_cluster = 0;
+		uint32_t max_geometry_index = 0;
+		uint32_t scratch_alignment = 1;
+		uint32_t cluster_alignment = 1; // Of a CLAS's address.
+		uint32_t template_alignment = 1;
+		uint32_t bottom_level_alignment = 1;
+		// Bytes of one record of each operation, as cluster_encode_*() write them.
+		uint32_t template_record_size = 0;
+		uint32_t instantiate_record_size = 0;
+		uint32_t bottom_level_record_size = 0;
+	};
+
+	// VK_NV_partitioned_acceleration_structure: TLASes kept between builds as partitions, each rebuilt only when one of
+	// its instances is written (RenderingDeviceDriver::ptlas_*()).
+	struct PartitionedTLASCapabilities {
+		bool supported = false; // The device has the extension.
+		bool enabled = false; // Every TLAS is partitioned (rendering/pathtracing/partitioned_tlas at startup).
+		uint32_t max_partition_count = 0;
+		// Bytes of one record of each operation, as ptlas_encode_*() write them, and of the header.
+		uint32_t write_record_size = 0;
+		uint32_t update_record_size = 0;
+		uint32_t translation_record_size = 0; // 0: no partition translation.
+		uint32_t header_size = 0;
+		uint32_t record_alignment = 1; // Of each block of records and of the header.
+	};
+
 	/**************/
 	/**** MISC ****/
 	/**************/
@@ -1078,6 +1193,8 @@ public:
 		SUPPORTS_RAYTRACING_INVOCATION_REORDER,
 		SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES,
 		SUPPORTS_COMPUTE_SHADER_DERIVATIVES,
+		// Indirect draws whose count the GPU writes (Vulkan 1.2 drawIndirectCount).
+		SUPPORTS_DRAW_INDIRECT_COUNT,
 	};
 
 	enum SubgroupOperations {

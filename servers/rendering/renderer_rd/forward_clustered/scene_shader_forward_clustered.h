@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_state.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_billboard.h"
@@ -54,6 +55,7 @@ public:
 		SHADER_GROUP_OIT_MULTIVIEW,
 		SHADER_GROUP_OIT_UNUSED, // OIT combos that are never requested; never enabled.
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
+		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -83,6 +85,16 @@ public:
 
 	// Single variant after the color pass combinations; has no ubershader.
 	static constexpr uint16_t SHADER_VERSION_RT_CAPTURE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+	// Task and mesh stages instead of the vertex stage (docs/ideas/raster-mesh-shader-clusters.md); no ubershader.
+	// Depth, depth with normal and roughness (and voxel GI), then opaque colour by separate specular (bit 0) and motion
+	// vectors (bit 1).
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS = SHADER_VERSION_RT_CAPTURE + 1;
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS = SHADER_VERSION_MESH_DEPTH_PASS + 1;
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI = SHADER_VERSION_MESH_DEPTH_PASS + 2;
+	static constexpr uint16_t SHADER_VERSION_MESH_COLOR_PASS = SHADER_VERSION_MESH_DEPTH_PASS + 3;
+	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
+	// The color pass flags a mesh shading colour variant exists for.
+	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -148,6 +160,7 @@ public:
 				uint32_t volumetric_fog_sampling : 2; // RSE::EnvironmentVolumetricFogSampling.
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
+				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
 			};
 		};
 
@@ -234,6 +247,7 @@ public:
 			ShaderSpecialization shader_specialization = {};
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
+			uint32_t mesh_shading = false; // The variant with task and mesh stages; vertex_format_id is INVALID_ID.
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -248,6 +262,7 @@ public:
 				h = hash_murmur3_one_32(shader_specialization.packed_2, h);
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
+				h = hash_murmur3_one_32(mesh_shading, h);
 				return hash_fmix32(h);
 			}
 		};
@@ -257,7 +272,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_RT_CAPTURE + 1;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_MAX;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -292,6 +307,10 @@ public:
 		// to camera-facing ribbons in clip space), so its geometry is world geometry the path tracer traces.
 		bool rt_position_raster_only = false;
 		bool uses_discard = false;
+		// render_mode rt_opacity_albedo: the cut-out is BaseMaterial3D's (texture_albedo.a * albedo.a at UV1 against
+		// alpha_scissor_threshold) and anything else only cuts more, so opacity micromaps can be baked from those
+		// uniforms. Opaque micro-triangles are exact only when the camera cut-out is the shader's only discard.
+		bool rt_opacity_albedo = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;
@@ -327,6 +346,11 @@ public:
 		bool uses_vertex_time = false;
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
+		bool mesh_cull_safe = false; // Moves no vertex: the mesh shading path may cull its meshlets with their bounds.
+		// Also: fragments keep the raster depth and the normal depth test, stencil off: meshlets behind the depth
+		// prepass draw nothing in the colour pass, so its task stage may skip them.
+		bool mesh_hiz_safe = false;
+		bool writes_depth = false;
 		bool uses_world_coordinates = false;
 		RenderingBillboard::Settings billboard;
 		RTVertexCapture::ShaderTraits rt_capture;
@@ -365,6 +389,20 @@ public:
 			bool fog_disabled = false; // render_mode fog_disabled in the RT variant
 		};
 		RTClassification *rt = nullptr;
+
+		// Instance state (docs/ideas/gpu-driven-plants.md): the shader's instance_state(), compiled for the compute pass
+		// that runs it once per MultiMesh record per frame. Not valid when the shader has none.
+		struct InstanceState {
+			bool valid = false;
+			RID version;
+			RID pipeline;
+			uint32_t per = 0; // STATE_n written: vec4s per record
+			bool cull = false; // writes CULL
+			uint32_t ubo_size = 0;
+			Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
+		} instance_state;
+		void _compile_instance_state();
+		void _free_instance_state();
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -475,6 +513,8 @@ public:
 		virtual RenderingServerTypes::ShaderNativeSourceCode get_native_source_code() const override;
 		virtual Pair<ShaderRD *, RID> get_native_shader_and_version() const override;
 		uint16_t _get_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
+		// The mesh shading variant for a pass, or 0 when there is none.
+		static uint16_t get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags);
 		RID _get_shader_variant(uint16_t p_shader_version) const;
 		void _clear_vertex_input_mask_cache();
 		RID get_shader_variant(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
@@ -504,6 +544,9 @@ public:
 		virtual void set_render_priority(int p_priority);
 		virtual void set_next_pass(RID p_pass);
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
+		// The material's uniforms and textures for the instance state pass (its set 3), made on first use.
+		RID instance_state_uniform_set;
+		RID get_instance_state_uniform_set();
 		virtual ~MaterialData();
 	};
 
@@ -514,6 +557,21 @@ public:
 
 	SceneForwardClusteredShaderRD shader;
 	ShaderCompiler compiler;
+
+	// Instance state pass (docs/ideas/gpu-driven-plants.md).
+	enum {
+		INSTANCE_STATE_SET_BASE = 0, // samplers, global shader uniforms
+		INSTANCE_STATE_SET_MULTIMESH = 1, // records, state
+		INSTANCE_STATE_SET_FRAME = 2, // dispatch parameters, frame
+		INSTANCE_STATE_SET_MATERIAL = 3,
+		INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX = 3,
+	};
+	InstanceStateShaderRD instance_state_shader;
+	ShaderCompiler instance_state_compiler;
+	RID instance_state_default_version;
+	RID instance_state_default_shader_rd;
+	RID instance_state_base_uniform_set;
+	RID get_instance_state_base_uniform_set();
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
 
