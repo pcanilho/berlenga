@@ -205,6 +205,8 @@ static XRServer *xr_server = nullptr;
 #endif // XR_DISABLED
 static Streamline *streamline = nullptr;
 static Aftermath *aftermath = nullptr;
+// Whether Main::setup() reached initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE) (its error path undoes it).
+static bool core_modules_initialized = false;
 // We error out if setup2() doesn't turn this true
 static bool _start_success = false;
 
@@ -2313,6 +2315,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	register_early_core_singletons();
 	initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+	core_modules_initialized = true;
 	register_core_extensions(); // core extensions must be registered after globals setup and before display
 
 	if (!editor) {
@@ -3033,6 +3036,12 @@ error:
 
 	unregister_core_driver_types();
 	unregister_core_extensions();
+	// As Main::cleanup() does: core-level modules may hold objects (singletons) that must go before the engine and
+	// the object database, or a setup that fails after they were initialized (no main scene, a bad argument) leaks them.
+	if (core_modules_initialized) {
+		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+		core_modules_initialized = false;
+	}
 
 	if (engine) {
 		memdelete(engine);
