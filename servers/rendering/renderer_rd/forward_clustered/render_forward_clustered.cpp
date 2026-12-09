@@ -816,7 +816,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						index_array_rd = mm_cull.cluster_job_index_array[k];
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
-						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count, 5 * sizeof(uint32_t));
+						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count, 5 * sizeof(uint32_t), mm_cull.cluster_count_buffer);
 						continue;
 					}
 					if (b > 0 || element_info.cluster_bands > 0) {
@@ -2891,8 +2891,10 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		}
 	}
 	if (stats && c.cluster_jobs_dispatched > 0) {
-		const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(c.cluster_command_buffer, 0, (c.cluster_job_capacity + c.cluster_commands_used) * sizeof(uint32_t));
+		const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(c.cluster_count_buffer, 0, (c.cluster_job_capacity + c.cluster_counts_used) * sizeof(uint32_t));
 		const uint32_t *u = reinterpret_cast<const uint32_t *>(data.ptr());
+		const Vector<uint8_t> command_data = c.cluster_commands_used ? RD::get_singleton()->buffer_get_data(c.cluster_command_buffer, 0, c.cluster_commands_used * sizeof(uint32_t)) : Vector<uint8_t>();
+		const uint32_t *cmd = reinterpret_cast<const uint32_t *>(command_data.ptr());
 		uint64_t possible = 0;
 		uint64_t kept = 0;
 		uint64_t draws = 0;
@@ -2913,7 +2915,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 			uint64_t tris = 0;
 			for (uint32_t d = 0; d < u[cj.count_slot] && d < cj.cluster_count; d++) {
 				const uint32_t at = cj.command_offset + d * 5;
-				tris += uint64_t(u[at] / 3) * u[at + 1];
+				tris += uint64_t(cmd[at] / 3) * cmd[at + 1];
 			}
 			const uint32_t v = c.stat_cluster_view[i];
 			if (!view_tris.has(v)) {
@@ -2948,6 +2950,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.cluster_job_table.clear();
 	c.cluster_job_index_array.clear();
 	c.cluster_commands_used = 0;
+	c.cluster_counts_used = 0;
 	c.cluster_jobs_dispatched = 0;
 	c.recull_job_begin = c.recull_job_end = 0;
 	c.recull_cluster_begin = c.recull_cluster_end = 0;
@@ -2961,7 +2964,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.stat_cluster_view.clear();
 	c.stat_clustered_jobs.clear();
 	c.list_used = 0;
-	c.job_spill = c.list_spill = c.command_spill = c.job_view_spill = c.cluster_job_spill = c.cluster_command_spill = 0;
+	c.job_spill = c.list_spill = c.command_spill = c.job_view_spill = c.cluster_job_spill = c.cluster_command_spill = c.cluster_count_spill = 0;
 	c.jobs_dispatched = 0;
 	c.commands_dispatched = 0;
 	c.view_occlusion = false;
@@ -3042,14 +3045,18 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		remade = true;
 	}
 	const bool cluster_jobs_grew = grow(c.cluster_job_needed, 64, c.cluster_job_capacity, sizeof(MultiMeshCull::ClusterJob), "cluster jobs");
-	const bool cluster_commands_grew = grow(c.cluster_command_needed, 1 << 16, c.cluster_command_capacity, sizeof(uint32_t), "cluster commands");
-	if (cluster_jobs_grew || cluster_commands_grew) {
+	const bool cluster_commands_grew = grow(c.cluster_command_needed, 5 << 16, c.cluster_command_capacity, sizeof(uint32_t), "cluster commands");
+	// The counts buffer adds the count slots (a uint per cluster job) to this: small next to it.
+	const bool cluster_counts_grew = grow(c.cluster_count_needed, 1 << 16, c.cluster_count_capacity, sizeof(uint32_t), "cluster counts");
+	if (cluster_jobs_grew || cluster_commands_grew || cluster_counts_grew) {
 		if (c.cluster_job_buffer.is_valid()) {
 			rd->free_rid(c.cluster_job_buffer);
 			rd->free_rid(c.cluster_command_buffer);
+			rd->free_rid(c.cluster_count_buffer);
 		}
 		c.cluster_job_buffer = rd->storage_buffer_create(c.cluster_job_capacity * sizeof(MultiMeshCull::ClusterJob));
-		c.cluster_command_buffer = rd->storage_buffer_create((c.cluster_job_capacity + c.cluster_command_capacity) * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		c.cluster_command_buffer = rd->storage_buffer_create(c.cluster_command_capacity * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		c.cluster_count_buffer = rd->storage_buffer_create((c.cluster_job_capacity + c.cluster_count_capacity) * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		remade = true;
 	}
 	if (grow(c.batch_needed, 256, c.batch_capacity, sizeof(MultiMeshCull::BatchEntry), "batch entries")) {
@@ -3061,8 +3068,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	}
 	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
 		Vector<RD::Uniform> uniforms;
-		const RID buffers[14] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer, c.mark_buffer, c.list_view_buffer, c.job_view_buffer, c.batch_buffer };
-		for (int i = 0; i < 14; i++) {
+		const RID buffers[15] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer, c.mark_buffer, c.list_view_buffer, c.job_view_buffer, c.batch_buffer, c.cluster_count_buffer };
+		for (int i = 0; i < 15; i++) {
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 			u.binding = i;
@@ -3078,6 +3085,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.command_needed = 0;
 	c.cluster_job_needed = 0;
 	c.cluster_command_needed = 0;
+	c.cluster_count_needed = 0;
 }
 
 void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data) {
@@ -3392,11 +3400,13 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		job.drawn_bits = bits ? c.list_used + uint32_t(list_entries) : 0xFFFFFFFF;
 		list_entries += bit_uints;
 		const uint32_t job_index = c.cluster_jobs.size();
-		const uint32_t command_uints = cluster_count * 6;
+		const uint32_t command_uints = cluster_count * 5;
 		c.cluster_job_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_job_needed), job_index + c.cluster_job_spill + 1), uint64_t(UINT32_MAX)));
 		c.cluster_command_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_command_needed), c.cluster_commands_used + c.cluster_command_spill + command_uints), uint64_t(UINT32_MAX)));
+		c.cluster_count_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_count_needed), c.cluster_counts_used + c.cluster_count_spill + cluster_count), uint64_t(UINT32_MAX)));
 		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + list_entries), uint64_t(UINT32_MAX)));
-		if (job_index + 1 > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.list_used + list_entries > c.list_capacity) {
+		if (job_index + 1 > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.cluster_counts_used + cluster_count > c.cluster_count_capacity || c.list_used + list_entries > c.list_capacity) {
+			c.cluster_count_spill += cluster_count;
 			c.cluster_job_spill++;
 			c.cluster_command_spill += command_uints;
 			c.list_spill += list_entries;
@@ -3404,11 +3414,12 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		}
 		job.cluster_count = cluster_count;
 		job.count_slot = job_index;
-		job.counters = c.cluster_job_capacity + c.cluster_commands_used;
-		job.command_offset = job.counters + cluster_count;
+		job.counters = c.cluster_job_capacity + c.cluster_counts_used;
+		job.command_offset = c.cluster_commands_used;
 		job.cluster_list = c.list_used;
 		job.band = b;
 		c.cluster_commands_used += command_uints;
+		c.cluster_counts_used += cluster_count;
 		if (bits) {
 			c.reject_clears.push_back(job.drawn_bits);
 			c.reject_clears.push_back(bit_uints);
@@ -3480,11 +3491,11 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 		LocalVector<uint32_t> zeros;
 		zeros.resize(cluster_job_count - k0);
 		memset(zeros.ptr(), 0, zeros.size() * sizeof(uint32_t));
-		rd->buffer_update(c.cluster_command_buffer, k0 * sizeof(uint32_t), zeros.size() * sizeof(uint32_t), zeros.ptr()); // Their count slots.
-		// Their per cluster counts and commands, laid out one job after another.
+		rd->buffer_update(c.cluster_count_buffer, k0 * sizeof(uint32_t), zeros.size() * sizeof(uint32_t), zeros.ptr()); // Their count slots.
+		// Their per cluster counts, laid out one job after another (a command past a job's count is never read).
 		const uint32_t from = c.cluster_jobs[k0].counters;
-		const uint32_t to = c.cluster_job_capacity + c.cluster_commands_used;
-		rd->buffer_clear(c.cluster_command_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
+		const uint32_t to = c.cluster_job_capacity + c.cluster_counts_used;
+		rd->buffer_clear(c.cluster_count_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
 	}
 
 	// Two-phase prepass (step 5e): the reject counts and drawn bits start at 0.
@@ -3887,11 +3898,11 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 			rd->buffer_clear(c.counter_buffer, c.recull_job_begin * MM_CULL_MAX_BANDS * sizeof(uint32_t), (c.recull_job_end - c.recull_job_begin) * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		}
 		if (c.recull_cluster_end > c.recull_cluster_begin) {
-			rd->buffer_clear(c.cluster_command_buffer, c.recull_cluster_begin * sizeof(uint32_t), (c.recull_cluster_end - c.recull_cluster_begin) * sizeof(uint32_t));
+			rd->buffer_clear(c.cluster_count_buffer, c.recull_cluster_begin * sizeof(uint32_t), (c.recull_cluster_end - c.recull_cluster_begin) * sizeof(uint32_t));
 			const MultiMeshCull::ClusterJob &last = c.cluster_jobs[c.recull_cluster_end - 1];
 			const uint32_t from = c.cluster_jobs[c.recull_cluster_begin].counters;
-			const uint32_t to = last.command_offset + last.cluster_count * 5;
-			rd->buffer_clear(c.cluster_command_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
+			const uint32_t to = last.counters + last.cluster_count;
+			rd->buffer_clear(c.cluster_count_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
 		}
 	}
 
@@ -3934,11 +3945,11 @@ void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_r
 	}
 	// The opaque cluster jobs' counts and commands start over (phase 1 has drawn from them).
 	if (c.recull_cluster_end > c.recull_cluster_begin) {
-		rd->buffer_clear(c.cluster_command_buffer, c.recull_cluster_begin * sizeof(uint32_t), (c.recull_cluster_end - c.recull_cluster_begin) * sizeof(uint32_t));
+		rd->buffer_clear(c.cluster_count_buffer, c.recull_cluster_begin * sizeof(uint32_t), (c.recull_cluster_end - c.recull_cluster_begin) * sizeof(uint32_t));
 		const MultiMeshCull::ClusterJob &last = c.cluster_jobs[c.recull_cluster_end - 1];
 		const uint32_t from = c.cluster_jobs[c.recull_cluster_begin].counters;
-		const uint32_t to = last.command_offset + last.cluster_count * 5;
-		rd->buffer_clear(c.cluster_command_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
+		const uint32_t to = last.counters + last.cluster_count;
+		rd->buffer_clear(c.cluster_count_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
 	}
 
 	MultiMeshCull::CullRun cull_run;
@@ -8402,7 +8413,7 @@ RenderForwardClustered::RenderForwardClustered() {
 
 RenderForwardClustered::~RenderForwardClustered() {
 	{
-		const RID buffers[12] = { mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer, mm_cull.cluster_job_buffer, mm_cull.cluster_command_buffer, mm_cull.dummy_buffer, mm_cull.mark_buffer, mm_cull.list_view_buffer, mm_cull.job_view_buffer, mm_cull.batch_buffer };
+		const RID buffers[13] = { mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer, mm_cull.cluster_job_buffer, mm_cull.cluster_command_buffer, mm_cull.cluster_count_buffer, mm_cull.dummy_buffer, mm_cull.mark_buffer, mm_cull.list_view_buffer, mm_cull.job_view_buffer, mm_cull.batch_buffer };
 		for (const RID &b : buffers) {
 			if (b.is_valid()) {
 				RD::get_singleton()->free_rid(b); // The frame set goes with them.

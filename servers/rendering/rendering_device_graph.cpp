@@ -1147,7 +1147,7 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT: {
 				const DrawListDrawIndexedIndirectCountInstruction *count_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectCountInstruction *>(instruction);
-				driver->command_render_draw_indexed_indirect_count(p_command_buffer, count_instruction->buffer, count_instruction->offset, count_instruction->buffer, count_instruction->count_offset, count_instruction->max_draw_count, count_instruction->stride);
+				driver->command_render_draw_indexed_indirect_count(p_command_buffer, count_instruction->buffer, count_instruction->offset, count_instruction->count_buffer, count_instruction->count_offset, count_instruction->max_draw_count, count_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
 			} break;
 			case DrawListInstruction::TYPE_EXECUTE_COMMANDS: {
@@ -2720,7 +2720,7 @@ void RenderingDeviceGraph::_print_draw_list(const uint8_t *p_instruction_data, u
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT: {
 				const DrawListDrawIndexedIndirectCountInstruction *count_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectCountInstruction *>(instruction);
-				print_line("\tDRAW INDEXED INDIRECT COUNT BUFFER ID", itos(count_instruction->buffer.id), "OFFSET", count_instruction->offset, "COUNT OFFSET", count_instruction->count_offset, "MAX DRAW COUNT", count_instruction->max_draw_count);
+				print_line("\tDRAW INDEXED INDIRECT COUNT BUFFER ID", itos(count_instruction->buffer.id), "OFFSET", count_instruction->offset, "COUNT BUFFER ID", itos(count_instruction->count_buffer.id), "COUNT OFFSET", count_instruction->count_offset, "MAX DRAW COUNT", count_instruction->max_draw_count);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
 			} break;
 			case DrawListInstruction::TYPE_EXECUTE_COMMANDS: {
@@ -3600,11 +3600,12 @@ void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect(RDD::BufferID p_b
 	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
 }
 
-void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride, RDD::BufferID p_count_buffer) {
 	DrawListDrawIndexedIndirectCountInstruction *instruction = reinterpret_cast<DrawListDrawIndexedIndirectCountInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndexedIndirectCountInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
+	instruction->count_buffer = p_count_buffer;
 	instruction->count_offset = p_count_offset;
 	instruction->max_draw_count = p_max_draw_count;
 	instruction->stride = p_stride;

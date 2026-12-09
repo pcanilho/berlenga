@@ -1253,6 +1253,7 @@ protected:
 		uint64_t job_view_spill = 0;
 		uint64_t cluster_job_spill = 0;
 		uint64_t cluster_command_spill = 0;
+		uint64_t cluster_count_spill = 0;
 		uint32_t jobs_dispatched = 0;
 		uint32_t commands_dispatched = 0;
 
@@ -1281,10 +1282,10 @@ protected:
 			uint32_t cluster_count;
 			uint32_t record_count;
 			uint32_t command_offset; // uints into cluster_command_buffer: a command per cluster (compacted)
-			uint32_t count_slot; // how many commands
+			uint32_t count_slot; // uint in cluster_count_buffer: how many commands
 			uint32_t flags; // 1: backface cones, 2: against the depth pyramid
 			uint32_t band; // the instance job's LOD band it reads
-			uint32_t counters; // uints into cluster_command_buffer: per cluster, the records it survived in
+			uint32_t counters; // uints into cluster_count_buffer: per cluster, the records it survived in
 			uint32_t cluster_list; // into the list buffer: per cluster, record_count entries (MultiMesh only)
 			float lod_threshold; // cluster LOD (step 5c): 0 draws the original geometry only
 			float lod_floor;
@@ -1299,14 +1300,20 @@ protected:
 		LocalVector<RID> cluster_job_multimesh; // null for a lone mesh
 		LocalVector<RID> cluster_job_table;
 		LocalVector<RID> cluster_job_index_array;
-		uint32_t cluster_commands_used = 0; // uints after the count slots
+		uint32_t cluster_commands_used = 0; // uints
+		uint32_t cluster_counts_used = 0; // uints after the count slots
 		uint32_t cluster_jobs_dispatched = 0;
 		uint32_t cluster_job_capacity = 0;
 		uint32_t cluster_command_capacity = 0; // uints
+		uint32_t cluster_count_capacity = 0; // uints after the count slots
 		uint32_t cluster_job_needed = 0;
 		uint32_t cluster_command_needed = 0;
+		uint32_t cluster_count_needed = 0;
 		RID cluster_job_buffer;
-		RID cluster_command_buffer; // cluster_job_capacity count slots, then the commands
+		// Two buffers, each under MM_CULL_MAX_BUFFER_BYTES: the compacted commands (5 uints per cluster), and the
+		// counts (cluster_job_capacity count slots, then per cluster the records it survived in).
+		RID cluster_command_buffer;
+		RID cluster_count_buffer;
 		RID dummy_buffer; // set 1 for a lone mesh
 		RID dummy_set;
 		bool view_shadow = false;
