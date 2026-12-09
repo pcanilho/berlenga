@@ -188,6 +188,7 @@ private:
 		STAGE_TYPE_CLOSEST_HIT,
 		STAGE_TYPE_MISS,
 		STAGE_TYPE_INTERSECTION,
+		STAGE_TYPE_CALLABLE,
 		STAGE_TYPE_MAX,
 	};
 
@@ -215,7 +216,7 @@ private:
 protected:
 	ShaderRD();
 	void setup(const char *p_vertex_code, const char *p_fragment_code, const char *p_compute_code, const char *p_name);
-	void setup_raytracing(const char *p_raygen_code, const char *p_any_hit_code, const char *p_closest_hit_code, const char *p_miss_code, const char *p_intersection_code, const char *p_name);
+	void setup_raytracing(const char *p_raygen_code, const char *p_any_hit_code, const char *p_closest_hit_code, const char *p_miss_code, const char *p_intersection_code, const char *p_name, const char *p_callable_code = nullptr);
 
 public:
 	// The fragment stage source as given to setup() (SkyRD makes its compute variant from it).
