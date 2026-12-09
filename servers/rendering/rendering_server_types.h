@@ -136,6 +136,8 @@ struct BlitToScreen {
 	RID render_target;
 	Rect2 src_rect = Rect2(0.0, 0.0, 1.0, 1.0);
 	Rect2i dst_rect;
+	// Berlenga: alpha blend over what earlier blits to the same screen drew (a transparent viewport over another).
+	bool blend = false;
 
 	struct {
 		bool use_layer = false;
