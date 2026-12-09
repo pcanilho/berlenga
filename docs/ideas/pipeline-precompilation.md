@@ -201,11 +201,13 @@ GPU compilers inline every call, and two finite-difference normals evaluated a l
 compiled four times over: `tm_rock_detail` (the 8 KB `tm_rd_height`) and `tm_cl_normal` (`tm_cl_disp`, beds, joints and
 noise, called twice, so eight copies).
 
-Both are now written as four-iteration loops (`TerrainMaterial3D::get_shader_code`, `TM_COMPACT_LOOPS`): the same
-arithmetic in the same order, so a compiler that unrolls them gets the old code back and one that keeps the loop
-compiles the helper once. They are applied as replacements on the generated code, so the straight-line source stays
-readable; if an edit stops a pattern matching, a warning says so and that part compiles as written. Setting
-`rendering/terrain/material/compact_shader_loops` (on) turns it off.
+Both are now written as four-iteration loops: the same arithmetic in the same order, so a compiler that unrolls them
+gets the old code back and one that keeps the loop compiles the helper once. They were first applied as replacements
+on the generated code (`TM_COMPACT_LOOPS`); the terrain virtual texture work then wrote them, and the cliff relief's
+second normal and ledge-shadow march, as single-call-site loops in the source itself, marked `[[dont_unroll]]` so
+GPU compilers keep them too (docs/ideas/terrain-virtual-texture.md, "The ground shader's size"). Setting
+`rendering/terrain/material/compact_shader_loops` (on) off drops the `[[dont_unroll]]` marks and leaves the loops to
+the compiler.
 
 Lavapipe, harness with flat soil and a 70 degree rock face, rock detail live: colour pipeline 48.7 s to 26.7 s, the
 two depth pipelines 10.5 and 10.8 s to 3.9 and 6.2 s, first frame 100 s to 71 s, image byte-identical. On the dumped
