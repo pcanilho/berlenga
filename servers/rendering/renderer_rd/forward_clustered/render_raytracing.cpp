@@ -5853,6 +5853,19 @@ RTMaterialData *RenderRaytracing::touch_material(uint32_t p_slot) {
 // (MEDIUM_CHANGE_FLAG), so without one the camera medium probe and the caustics find nothing and are skipped.
 // Errs towards true: a custom shader whose entry is not known yet counts, and freed materials drop out on the next
 // scan, which any material change or rebuild triggers.
+uint32_t RenderRaytracing::scene_elision_flags() {
+	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags();
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
+		return flags;
+	}
+	// The same test as the caustics pass's (RT_PARAM_CAUSTICS_STATE): with it false the raygen's photon splats and
+	// caustic lookups are dead code, a quarter of its instructions.
+	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media())) {
+		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_CAUSTICS;
+	}
+	return flags;
+}
+
 bool RenderRaytracing::_materials_bound_media() {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	const uint64_t version = material_storage->material_get_rt_version();

@@ -70,6 +70,9 @@ rt_caustics;
 // RT_PARAM_CAUSTICS_STATE: 0 off, else 1 + the slot written this frame + 4 when last frame's is valid
 // + 8 times (the cascades in use - 1).
 bool rt_caustics_enabled() {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_CAUSTICS)) {
+		return false;
+	}
 	return get_rt_param(RT_PARAM_CAUSTICS_STATE) > 0.5 && uint(rt_caustics.data.length()) >= RT_CAUSTICS_UINTS;
 }
 

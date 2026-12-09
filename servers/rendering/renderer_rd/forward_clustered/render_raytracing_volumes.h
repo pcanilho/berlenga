@@ -22,6 +22,7 @@
 #include "core/math/vector3.h"
 #include "core/math/vector3i.h"
 #include "core/os/mutex.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 
@@ -82,6 +83,7 @@ class RTVolumes {
 	static bool present;
 	static RTDenseVolumes dense;
 	static Mutex dense_mutex;
+	static SafeNumeric<uint64_t> last_seen_frame; // Engine frames drawn + 1 when a volume was last published; 0 never.
 
 public:
 	// Render thread. One volume per frame for now (the largest simulation in view).
@@ -92,4 +94,9 @@ public:
 	// with one traces that instead).
 	static void set_dense(const RTDenseVolumes &p_dense);
 	static bool get_dense(RTDenseVolumes &r_dense);
+	// Whether a volume (simulated or dense) was published in the last VOLUME_ELISION_FRAMES frames, for
+	// RT_FLAG_SCENE_NO_VOLUME. Does not consume the frame's volume. The window keeps a simulation that skips a
+	// frame from switching the traced variant back and forth.
+	static constexpr uint64_t VOLUME_ELISION_FRAMES = 240;
+	static bool seen_recently();
 };

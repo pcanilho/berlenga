@@ -30,6 +30,8 @@
 
 #include "scene_shader_raytracing.h"
 
+#include "render_raytracing_volumes.h"
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
@@ -1240,6 +1242,8 @@ static const struct {
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
+	{ "volume", SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME },
+	{ "caustics", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CAUSTICS },
 };
 
 String SceneShaderRaytracing::_scene_features_path() const {
@@ -1461,6 +1465,12 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
+	}
+	// No gas volume lately: the raygen leaves out delta tracking, the volume's lights and shimmer (60% of its
+	// instructions with caustics). The variant that leaves nothing out stands by, so a fire that starts traces with it
+	// from its second frame.
+	if (!RTVolumes::seen_recently()) {
+		flags |= RT_FLAG_SCENE_NO_VOLUME;
 	}
 	return flags;
 }

@@ -2679,6 +2679,9 @@ public:
 #endif
 
 	SceneShaderRaytracing *get_shader() const { return shader; }
+	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_CAUSTICS while caustics would not run
+	// (off, or no material bounds a medium): the traced variants' spec-constant elision bits.
+	uint32_t scene_elision_flags();
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }

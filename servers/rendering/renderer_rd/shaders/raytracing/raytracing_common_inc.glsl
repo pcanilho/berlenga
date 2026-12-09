@@ -70,6 +70,8 @@ rt_launch_band;
 // rendering/pathtracing/indirect_reuse_enhanced (rt_ir_enhanced()): the Enhanced rules and hybrids compiled in.
 #define RT_FLAG_IR_ENHANCED (1u << 24)
 #define RT_FLAG_SCENE_NO_SHADOW_FALLBACK (1u << 20) // No procedural or swept-sphere caster: no traced shadow fallback.
+#define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
+#define RT_FLAG_SCENE_NO_CAUSTICS (1u << 22) // Caustics off or no medium: rt_caustics_enabled() folds to false.
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera

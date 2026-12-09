@@ -113,9 +113,14 @@ public:
 		// The ray-traced GI tier's gather (docs/ideas/raster-selective-rt-tier.md): raygen traces one diffuse ray per
 		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
 		RT_FLAG_HYBRID_GI = (1 << 23),
+		// Not material features: no simulated or dense gas volume was published lately (RTVolumes::seen_recently()), and
+		// caustics are off or find no medium to refract into (RenderRaytracing::scene_elision_flags()). Their code is
+		// the raygen's two largest optional blocks (docs/ideas/pt-raygen-scene-elision.md).
+		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
+		RT_FLAG_SCENE_NO_CAUSTICS = (1 << 22),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
-				RT_FLAG_SCENE_NO_SHADOW_FALLBACK,
+				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_CAUSTICS,
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
