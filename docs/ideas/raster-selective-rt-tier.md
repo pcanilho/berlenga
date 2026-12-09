@@ -239,8 +239,8 @@ which holds last frame's denoised block until the gather writes it) traces with 
 `rendering/raytraced_gi/converged_ray_rate` (0.5; 1 = every block every frame) by a per-block hash; on a skipped frame
 the raw sample says so (alpha -1) and the temporal pass carries the reprojected history on, its length unchanged.
 Disocclusions and resets come back with short histories and trace every frame. Reflections always trace. No new
-bindings: binding 58 becomes read-write; the rate and the full length ride in the launch band's pad0/pad1 (439's
-padding, unused by the gather variant).
+bindings: binding 58 becomes read-write; the rate rides in the launch band's pad1 and the full length in pad2 (439's
+padding; word 5 stays 0 because ORCA, PR 461, reads it as its phase).
 - Lavapipe, rough room, still: PSNR against PT 30.62 (rate 1), 30.50 (0.5), 30.48 (0.25), repeat of rate 1 30.42:
   within noise. Panning (frame-locked camera), each rate against rate 1: 0.5 47.5 dB, 0.25 46.5 dB, a repeat of
   rate 1 45.4 dB: no visible lag. Gather (CPU stand-in, includes the reflection half's early-outs): 35.1 / 29.4 /
