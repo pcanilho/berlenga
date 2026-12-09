@@ -3617,10 +3617,11 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	if (ranges && count >= (1u << 24)) {
 		return none;
 	}
-	const uint32_t entries = count * bands * view_count;
+	// Summed in 64 bits: count x bands x views passes 2^32 on large fields (the plants owner's device loss was this wrap).
+	const uint64_t entries = uint64_t(count) * bands * view_count;
 	c.job_needed = MAX(c.job_needed, c.jobs.size() + 1);
-	c.list_needed = MAX(c.list_needed, c.list_used + entries);
-	if (c.jobs.size() + 1 > c.job_capacity || c.list_used + entries > c.list_capacity) {
+	c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), uint64_t(c.list_used) + entries), uint64_t(UINT32_MAX)));
+	if (c.jobs.size() + 1 > c.job_capacity || uint64_t(c.list_used) + entries > uint64_t(c.list_capacity)) {
 		return none;
 	}
 	MultiMeshCull::JobView job_views[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
@@ -3691,7 +3692,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	job.receiver_mask = 0xFFFFFFFF;
 	job.visible_base = 0xFFFFFFFF;
 	job.views = views;
-	c.list_used += entries;
+	c.list_used += uint32_t(entries);
 	const uint32_t job_index = c.jobs.size();
 	c.jobs.push_back(job);
 	c.job_multimesh.push_back(inst->data->base);
