@@ -224,13 +224,37 @@ void WeatherMap3D::_rain_update(double p_weather_dt) {
 		// The valley fog sea too (radiation fog, 0.05 to 0.3 g/m3; Gultepe et al. 2007): its extinction under its
 		// top, as its FogVolume draws it.
 		const float *vf = valley_fog && cell_valley_fog.size() == n * n ? cell_valley_fog.ptr() : nullptr;
+		FogSiteKey key;
+		key.terrain_serial = terrain_wind.serial;
+		key.shelter_serial = shelter.serial;
+		key.origin = origin_cell;
+		key.n = n;
+		key.cell_size = cs;
+		key.ground_height = ground_height;
+		key.terrain_valid = terrain_wind.valid;
+		key.shelter_valid = shelter.valid;
+		key.origin_valid = origin_valid;
+		if (!fog_site_built || !(key == fog_site_key) || (int)fog_site_y.size() != n * n) {
+			// The ground and canopy under each cell change only with a bake or a move (a dirty flag on their inputs).
+			fog_site_y.resize(n * n);
+			fog_site_above.resize(n * n);
+			for (int z = 0; z < n; z++) {
+				for (int x = 0; x < n; x++) {
+					const Vector3 p((origin_cell.x + x + 0.5f) * cs, 0.0f, (origin_cell.y + z + 0.5f) * cs);
+					const float g = get_terrain_ground_at(p);
+					const float hc = get_canopy_height_at(p);
+					const float above = MAX(0.7f * hc, 1.0f);
+					fog_site_above[z * n + x] = above;
+					fog_site_y[z * n + x] = (Math::is_finite(g) ? g : ground_height) + above;
+				}
+			}
+			fog_site_key = key;
+			fog_site_built = true;
+		}
 		for (int z = 0; z < n; z++) {
 			for (int x = 0; x < n; x++) {
-				Vector3 p((origin_cell.x + x + 0.5f) * cs, 0.0f, (origin_cell.y + z + 0.5f) * cs);
-				const float g = get_terrain_ground_at(p);
-				const float hc = get_canopy_height_at(p);
-				const float above = MAX(0.7f * hc, 1.0f);
-				p.y = (Math::is_finite(g) ? g : ground_height) + above;
+				const Vector3 p((origin_cell.x + x + 0.5f) * cs, fog_site_y[z * n + x], (origin_cell.y + z + 0.5f) * cs);
+				const float above = fog_site_above[z * n + x];
 				float beta = WeatherClouds::extinction_at(st, p);
 				if (vf && vf[z * n + x] > 0.5f) {
 					const float d = vf[z * n + x];
@@ -347,11 +371,15 @@ void WeatherMap3D::_rain_upload() {
 		w[i * 4 + 2] = Math::make_half_float(cell_drip[i]);
 		w[i * 4 + 3] = Math::make_half_float(cell_glaze.size() == n * n ? cell_glaze[i] : 0.0f); // glaze, mm
 	}
-	rain_image->set_data(n, n, false, Image::FORMAT_RGBAH, bytes);
-	if (rain_texture.is_null()) {
-		rain_texture = ImageTexture::create_from_image(rain_image);
-	} else {
-		rain_texture->update(rain_image);
+	// A dry map stays the same update after update: uploaded only when it changes (a dirty check).
+	if (rain_texture.is_null() || rain_bytes != bytes) {
+		rain_bytes = bytes;
+		rain_image->set_data(n, n, false, Image::FORMAT_RGBAH, bytes);
+		if (rain_texture.is_null()) {
+			rain_texture = ImageTexture::create_from_image(rain_image);
+		} else {
+			rain_texture->update(rain_image);
+		}
 	}
 	if (!publish_shader_globals || active != this) {
 		return;

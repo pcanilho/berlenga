@@ -119,6 +119,7 @@ void GroundDeformField::_trim_cache() {
 }
 
 void GroundDeformField::shift(Vector2i p_origin) {
+	writes++;
 	const int n = resolution;
 	const int nt = tiles();
 	const bool keep = valid && int(dent.size()) == n * n && (!track_fresh || int(fresh.size()) == n * n);
@@ -208,6 +209,7 @@ void GroundDeformField::shift(Vector2i p_origin) {
 }
 
 void GroundDeformField::clear() {
+	writes++;
 	for (float &d : dent) {
 		d = 0.0f;
 	}
@@ -365,6 +367,7 @@ float GroundDeformField::add_amount(const Columns &p_columns, Vector3 p_position
 	if (!valid || p_radius <= 0.0f || p_depth == 0.0f) {
 		return 0.0f;
 	}
+	writes++;
 	p_depth *= amount_scale(p_position, p_radius, amount_tent);
 	if (stamp_sink) {
 		stamp_sink->amount(p_columns, p_position, p_radius, p_depth, p_cell);
@@ -570,6 +573,7 @@ float GroundDeformField::press(const Columns &p_columns, Vector3 p_position, flo
 	if (!valid || p_radius <= 0.0f || (p_box && (p_half.x <= 0.0f || p_half.y <= 0.0f))) {
 		return 0.0f;
 	}
+	writes++;
 	if (stamp_sink) {
 		stamp_sink->stamp(p_columns, p_position, p_radius, p_half, p_yaw, p_box, p_bottom, p_sink, p_round, p_contact_tolerance, p_velocity);
 		return 0.0f;

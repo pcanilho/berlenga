@@ -1403,36 +1403,44 @@ void vertex() {
 		ring_s = smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank);
 	}
 
-	// Wind at two thirds of the blade, in the blade's frame.
-	// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
-	// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
-	float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-	vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
-	vec2 wl = wind_l.xz;
-	float ws = length(wl);
-	// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
-	// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
-	// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
-	// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
-	// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
-	// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
-	float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
-	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
-	// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
-	if (trample_rect.z > 0.0) {
-		vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
-		if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
-			vec2 b = textureLod(trample_map, tuv, 0.0).rg;
-			float bl = length(b);
-			if (bl > 1e-3) {
-				vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
-				off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+	vec2 snow_pk = snow_pack_at(base_w);
+	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the sward, which it lets through by the blade's colour
+	// and back light) needs the varyings, not the blade's shape: the hit is already where raster draws it. Only a
+	// blade under a snow surface needs its shape there (v_snow, by its height under the pack). The sea's minimal
+	// any-hit pass; NVIDIA's ray tracing best practices.
+	bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
+	vec2 off = vec2(0.0, rest_lean);
+	if (shape) {
+		// Wind at two thirds of the blade, in the blade's frame.
+		// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
+		// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
+		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
+		vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
+		vec2 wl = wind_l.xz;
+		float ws = length(wl);
+		// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
+		// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
+		// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
+		// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
+		// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
+		// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
+		float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
+		off += (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
+		// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
+		if (trample_rect.z > 0.0) {
+			vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
+			if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
+				vec2 b = textureLod(trample_map, tuv, 0.0).rg;
+				float bl = length(b);
+				if (bl > 1e-3) {
+					vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
+					off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+				}
 			}
 		}
 	}
 	// Snow (docs/ideas/world-links.md): a settled pack's weight presses the sward flat, each blade its own way (the
 	// snow press, Koerner 2003); it stands again as the pack melts.
-	vec2 snow_pk = snow_pack_at(base_w);
 	float snow_p = snow_press(snow_pk, 1.0);
 	if (snow_p > 0.0) {
 		float sa = fract(rnd * 61.7) * 6.2832;
@@ -1560,71 +1568,76 @@ void vertex() {
 	if (v_hay >= 0.0) {
 		off = hay_lay * (1.42 + 0.06 * fract(rnd * 9.7)); // Cut: lying, not standing.
 	}
-	// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
-	float ang = min(length(off), 1.45);
-	vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
-	vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
-	vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
-	vec3 p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
-	vec3 tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
-	// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
-	// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
-	// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
-	// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
-	// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
-	// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
-	if (blade_arch > 0.0 && v_hay < 0.0) {
-		float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
-		float b0 = ang * 0.3;
-		float b1 = min(ang + arch, 2.5);
-		float db = b1 - b0;
-		float bt = b0 + db * t;
-		vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
-		p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
-		tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+	vec3 p = vec3(0.0);
+	vec3 across = vec3(1.0, 0.0, 0.0);
+	vec3 tangent = vec3(0.0, 1.0, 0.0);
+	if (shape) {
+		// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
+		float ang = min(length(off), 1.45);
+		vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
+		vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
+		vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
+		p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
+		tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
+		// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
+		// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
+		// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
+		// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
+		// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
+		// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
+		if (blade_arch > 0.0 && v_hay < 0.0) {
+			float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
+			float b0 = ang * 0.3;
+			float b1 = min(ang + arch, 2.5);
+			float db = b1 - b0;
+			float bt = b0 + db * t;
+			vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
+			p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
+			tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+		}
+		across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
+		if (blade_arch > 0.0 && v_hay < 0.0) {
+			across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
+		}
+		// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
+		// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
+		float tl = t * crop;
+		float taper = 1.0 - 0.9 * tl * tl;
+		p += across * side * w * taper;
+		// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
+		// view-space thickening), so the field stays full from every side. Always towards the main
+		// camera: in a shadow pass the light's camera would widen every blade across the sun and the
+		// sward would cast about twice the shadow it has.
+		vec3 cam_l = to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w);
+		vec2 to_cam = cam_l.xz - p.xz;
+		float cam_d = length(to_cam);
+		if (cam_d > 1e-3) {
+			to_cam /= cam_d;
+			float edge = 1.0 - abs(to_cam.y);
+			p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+		}
+		// Rounded across its width, as a real blade.
+		vec3 n = normalize(cross(across, tangent));
+		// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
+		// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
+		// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
+		// where the last blade is gone, the width of the band.
+		if (ring_blade) {
+			p *= ring_s;
+		} else if (fade_band.w > 0.0) {
+			float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
+			float order = floor(INSTANCE_CUSTOM.w) / 256.0;
+			p *= smoothstep(order, order + 0.15, keep_b * 1.15);
+		}
+		p -= to_local * vec3(0.0, go.z, 0.0);
+		if (v_hay >= 0.0) {
+			p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
+		}
+		// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
+		p += to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
+		VERTEX = p;
+		NORMAL = normalize(n + across * side * 0.9);
 	}
-	vec3 across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
-	if (blade_arch > 0.0 && v_hay < 0.0) {
-		across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
-	}
-	// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
-	// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
-	float tl = t * crop;
-	float taper = 1.0 - 0.9 * tl * tl;
-	p += across * side * w * taper;
-	// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
-	// view-space thickening), so the field stays full from every side. Always towards the main
-	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
-	// sward would cast about twice the shadow it has.
-	vec3 cam_l = to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w);
-	vec2 to_cam = cam_l.xz - p.xz;
-	float cam_d = length(to_cam);
-	if (cam_d > 1e-3) {
-		to_cam /= cam_d;
-		float edge = 1.0 - abs(to_cam.y);
-		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
-	}
-	// Rounded across its width, as a real blade.
-	vec3 n = normalize(cross(across, tangent));
-	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
-	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
-	// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
-	// where the last blade is gone, the width of the band.
-	if (ring_blade) {
-		p *= ring_s;
-	} else if (fade_band.w > 0.0) {
-		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
-		float order = floor(INSTANCE_CUSTOM.w) / 256.0;
-		p *= smoothstep(order, order + 0.15, keep_b * 1.15);
-	}
-	p -= to_local * vec3(0.0, go.z, 0.0);
-	if (v_hay >= 0.0) {
-		p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
-	}
-	// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
-	p += to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
-	VERTEX = p;
-	NORMAL = normalize(n + across * side * 0.9);
 
 	v_t = t;
 	v_dry = rnd;
@@ -1647,7 +1660,7 @@ void vertex() {
 		// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
 		// over the far rings, where a blade is a pixel or less and its own facing only flickers.
 		vec3 ground_n = vec3(0.0, 1.0, 0.0);
-		if (ground_data_rect.z > 0.0) {
+		if (shape && ground_data_rect.z > 0.0) {
 			vec2 ts = vec2(textureSize(ground_data_map, 0));
 			vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
 			vec2 du = vec2(1.0 / ts.x, 0.0);
@@ -1668,9 +1681,11 @@ void vertex() {
 	// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
 	// across the blades, as on hair. Tangent across the blade, square to the normal, so raster and the path
 	// tracer (which squares it) agree.
-	vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
-	TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
-	BINORMAL = normalize(cross(NORMAL, TANGENT));
+	if (shape) {
+		vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
+		TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
+		BINORMAL = normalize(cross(NORMAL, TANGENT));
+	}
 	// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
 	// post-fire green flush), fading over a year and a half; the plants' shader does the same.
 	v_flush = 0.0;

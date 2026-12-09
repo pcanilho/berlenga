@@ -1384,6 +1384,9 @@ func _build_clouds() -> void:
 	if no_cell_prune:
 		sky_mat.set_shader_parameter("cloud_cell_prune", false)
 	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--set="): # --set=<setting path>:<value>, set after the renderer started (per-frame switches)
+			var kv := a.substr(6).split(":")
+			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B checks of the cloud lighting.
 		# A vec4 as a|b|c|d (parameters the weather map sets each frame are overwritten).
 		if a.begins_with("--sky-params="):

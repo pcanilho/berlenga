@@ -646,27 +646,34 @@ bool SceneTree::physics_process(double p_time) {
 		_quit = true;
 	}
 	physics_process_time = p_time;
+	_slow_tick_begin();
 
 	emit_signal(SNAME("physics_frame"));
 
 #if !defined(PHYSICS_2D_DISABLED) || !defined(PHYSICS_3D_DISABLED)
 	call_group(SNAME("_picking_viewports"), SNAME("_process_picking"));
 #endif // !defined(PHYSICS_2D_DISABLED) || !defined(PHYSICS_3D_DISABLED)
+	_slow_tick_phase(SLOW_TICK_SIGNAL);
 
 	_process(true);
+	_slow_tick_phase(SLOW_TICK_NODES);
 
 	_flush_ugc();
 	MessageQueue::get_singleton()->flush(); //small little hack
+	_slow_tick_phase(SLOW_TICK_QUEUE);
 
 	process_timers(p_time, true); //go through timers
 	process_tweens(p_time, true);
 
 	flush_transform_notifications();
+	_slow_tick_phase(SLOW_TICK_TIMERS);
 
 	// This should happen last because any processing that deletes something beforehand might expect the object to be removed in the same frame.
 	_flush_delete_queue();
 
 	_call_idle_callbacks();
+	_slow_tick_phase(SLOW_TICK_DELETE);
+	_slow_tick_end(true);
 
 	return _quit;
 }
@@ -703,6 +710,7 @@ bool SceneTree::process(double p_time) {
 	}
 
 	process_time = p_time;
+	_slow_tick_begin();
 
 	if (multiplayer_poll) {
 		multiplayer->poll();
@@ -712,12 +720,15 @@ bool SceneTree::process(double p_time) {
 	}
 
 	emit_signal(SNAME("process_frame"));
+	_slow_tick_phase(SLOW_TICK_SIGNAL);
 
 	MessageQueue::get_singleton()->flush(); //small little hack
 
 	flush_transform_notifications();
+	_slow_tick_phase(SLOW_TICK_QUEUE);
 
 	_process(false);
+	_slow_tick_phase(SLOW_TICK_NODES);
 
 	_flush_ugc();
 	MessageQueue::get_singleton()->flush(); //small little hack
@@ -726,11 +737,13 @@ bool SceneTree::process(double p_time) {
 	if (unlikely(pending_new_scene_id.is_valid())) {
 		_flush_scene_change();
 	}
+	_slow_tick_phase(SLOW_TICK_QUEUE);
 
 	process_timers(p_time, false); //go through timers
 	process_tweens(p_time, false);
 
 	flush_transform_notifications(); // Additional transforms after timers update.
+	_slow_tick_phase(SLOW_TICK_TIMERS);
 
 	// This should happen last because any processing that deletes something beforehand might expect the object to be removed in the same frame.
 	_flush_delete_queue();
@@ -738,6 +751,8 @@ bool SceneTree::process(double p_time) {
 	_flush_accessibility_changes();
 
 	_call_idle_callbacks();
+	_slow_tick_phase(SLOW_TICK_DELETE);
+	_slow_tick_end(false);
 
 #ifdef TOOLS_ENABLED
 #ifndef _3D_DISABLED
@@ -1204,6 +1219,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 	uint32_t node_count = nodes_copy.size();
 	Node **nodes_ptr = (Node **)nodes_copy.ptr(); // Force cast, pointer will not change.
 
+	const bool trace = unlikely(slow_tick.threshold_usec != 0) && Thread::is_main_thread();
+	uint64_t trace_from = trace ? OS::get_singleton()->get_ticks_usec() : 0;
+
 	for (uint32_t i = 0; i < node_count; i++) {
 		Node *n = nodes_ptr[i];
 		if (nodes_removed_on_group_call.has(n)) {
@@ -1231,9 +1249,101 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 				n->notification(Node::NOTIFICATION_PROCESS);
 			}
 		}
+		if (trace) {
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			_slow_tick_node(n, now - trace_from);
+			trace_from = now;
+		}
 	}
 
 	p_group->call_queue.flush(); // Flush messages also after processing (for potential deferred calls).
+}
+
+void SceneTree::_slow_tick_begin() {
+	if (likely(slow_tick.threshold_usec == 0)) {
+		return;
+	}
+	slow_tick.begin = OS::get_singleton()->get_ticks_usec();
+	slow_tick.mark = slow_tick.begin;
+	for (int i = 0; i < SLOW_TICK_MAX; i++) {
+		slow_tick.phase_usec[i] = 0;
+	}
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		slow_tick.top_usec[i] = 0;
+		slow_tick.top_id[i] = ObjectID();
+	}
+}
+
+void SceneTree::_slow_tick_phase(SlowTickPhase p_phase) {
+	if (likely(slow_tick.threshold_usec == 0)) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	slow_tick.phase_usec[p_phase] += now - slow_tick.mark;
+	slow_tick.mark = now;
+}
+
+void SceneTree::_slow_tick_node(Node *p_node, uint64_t p_usec) {
+	// Keep the slowest nodes of this step (a node called twice keeps its slower call).
+	int slot = -1;
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		if (slow_tick.top_id[i] == p_node->get_instance_id()) {
+			slot = slow_tick.top_usec[i] < p_usec ? i : -2;
+			break;
+		}
+	}
+	if (slot == -2) {
+		return;
+	}
+	if (slot == -1) {
+		slot = 0;
+		for (int i = 1; i < SLOW_TICK_TOP; i++) {
+			if (slow_tick.top_usec[i] < slow_tick.top_usec[slot]) {
+				slot = i;
+			}
+		}
+		if (slow_tick.top_usec[slot] >= p_usec) {
+			return;
+		}
+	}
+	slow_tick.top_usec[slot] = p_usec;
+	slow_tick.top_id[slot] = p_node->get_instance_id();
+}
+
+void SceneTree::_slow_tick_end(bool p_physics) {
+	if (likely(slow_tick.threshold_usec == 0)) {
+		return;
+	}
+	const uint64_t total = OS::get_singleton()->get_ticks_usec() - slow_tick.begin;
+	if (total < slow_tick.threshold_usec || slow_tick.reports >= 1000) {
+		return;
+	}
+	slow_tick.reports++;
+	static const char *phase_names[SLOW_TICK_MAX] = { "signals", "nodes", "queue", "timers", "delete" };
+	String line = vformat("SLOW TICK %s frame %d: %.1f ms (", p_physics ? "physics" : "process", (int64_t)Engine::get_singleton()->get_process_frames(), total / 1000.0);
+	for (int i = 0; i < SLOW_TICK_MAX; i++) {
+		line += vformat("%s%s %.1f", i > 0 ? ", " : "", phase_names[i], slow_tick.phase_usec[i] / 1000.0);
+	}
+	line += ")";
+	int order[SLOW_TICK_TOP];
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		order[i] = i;
+	}
+	for (int i = 1; i < SLOW_TICK_TOP; i++) {
+		for (int j = i; j > 0 && slow_tick.top_usec[order[j]] > slow_tick.top_usec[order[j - 1]]; j--) {
+			SWAP(order[j], order[j - 1]);
+		}
+	}
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		const int k = order[i];
+		if (slow_tick.top_usec[k] < 100) {
+			break;
+		}
+		Node *n = ObjectDB::get_instance<Node>(slow_tick.top_id[k]);
+		const String name = n != nullptr ? (n->is_inside_tree() ? String(n->get_path()) : String(n->get_name())) : String("(freed)");
+		line += vformat("%s%s %.1f", i == 0 ? ": " : ", ", name, slow_tick.top_usec[k] / 1000.0);
+	}
+	print_line(line);
 }
 
 void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
@@ -2082,6 +2192,9 @@ void SceneTree::set_disable_node_threading(bool p_disable) {
 }
 
 SceneTree::SceneTree() {
+	if (OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS")) {
+		slow_tick.threshold_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0);
+	}
 	if (singleton == nullptr) {
 		singleton = this;
 	}

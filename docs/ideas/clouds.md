@@ -1992,3 +1992,53 @@ the two passes are separate async groups that can already overlap; 1 and 2 wait 
 The per-pass serial costs and the one-wave reading stand, so 3 and 4 are the work.
 Cloud checks: pixel-identical frames for 1 and 2, the frame graph's RD_GRAPH_STATS for the barrier, and warpmodel.py on
 the cost maps for 3 and 4.
+
+### 8 Dec evening: segments on the 4090, workgroups, and a sample budget
+
+The PC's segments test (40c39c52) made the sky much slower: Sky Half Res (Reprojected) 12.5 ms at K=1, 68.9 at K=4,
+70.9 at K=4 without sharing, 120.7 at K=8; the octmap band 8.0, 15.4, 14.3, 25.4. The segments are the workgroup's z, so
+they run on the same SMs as K=1 while the split about doubles the work (lavapipe +96%). The octmap band shows the real
+bound: 1,024 rays in 8x8 groups is 16 workgroups, so about 16 of the 4090's 128 SMs get sky work at all. That fits the
+earlier 4090 numbers (4x the rays through 4x the groups cost 1.85x; 4x the octmap rows 1.5x) and the landscape's same
+pass at 36% SM against the meadow's 2-3%. So the lever is more workgroups for the same rays: RD_SKY_GROUP=8x4|4x4 (the
+compute passes' workgroup; default 8x8), frames identical on lavapipe (4x4 99 dB; 8x4 75.6 dB, the runs' own spread).
+Splitting a pass into row bands would not give short async dispatches (each band's rays still run to their end on few
+SMs); bounded dispatches need the march split in time with the ray's state kept between dispatches (wavefront path
+tracing: Laine, Karras and Aila, HPG 2013), the next design if the frame graph's async coupling needs it (NVIDIA,
+"Advanced API Performance: Async Compute and Overlap": don't use long async workloads unless they finish before the sync
+queue depends on them).
+A per-ray sample budget (past N in-cloud samples the fine steps take the long step) was tried and dropped: inside thick
+cloud the long steps still sample, so even a budget of 1 left the longest rays' samples (53) and reads (838) unchanged; a
+real cap needs growing steps, a visible change.
+4090 (build 38918589, meadow raster, settled; Sky Half Res (Reprojected) and Sky Octmap Half Res): 8x8 12.7 and 8.1 ms,
+8x4 12.3 and 7.6, 4x4 9.1 and 6.5. 4x4 is the default (compute_group 2): about 5 ms a frame, identical frames.
+
+## Sky shader size and compile time (8 Dec 2026; issue 435)
+
+On the 4090 each new sky variant held its first frame for about 150 s compiling (three variants, about 50 s each in
+the driver). Measured without a GPU on Mesa's RADV null device (navi31, RADV_DEBUG=shaderstats, the SPIR-V the engine
+hands the driver dumped on lavapipe with MESA_SPIRV_DUMP_PATH; the terrain and path tracing threads' method), the
+cloud-marching variants of the sky were 362k instructions, 1.9 MB of code and 81-91 s to compile; the GPU's instruction
+cache holds a small fraction of that (NVIDIA, "Improving GPU Performance by Reducing Instruction Cache Misses", 2024).
+The SPIR-V's call graph showed why: GLSL drivers inline every call, and the cloud density (cells, shape, erosion, a few
+thousand instructions) was called from 16 places in the march and 7 more in the air's cloud shadow, and some of those
+inside constant-count loops the driver may unroll (one copy per trip).
+
+Cut, frames identical (lavapipe 75.6 dB against the previous build, the runs' own spread):
+- The two sets of four sky-occlusion probes come from one loop; the two near light samples from one loop; the march
+  to the layer's top from one call site; the cloud lights' loop bounded by their count.
+- Loops reading the density take their count from kept(n) (WeatherClouds' GLSL: n plus a uniform that is always 0), a
+  count the driver cannot see as constant, so it keeps the loop rolled; [[dont_unroll]] replaces it where the shading
+  language has it. The storm and effector loops are bounded by their counts instead of 8 with a break.
+RADV: 362k -> 240k instructions, 1.9 -> 1.25 MB, compile 81-91 s -> 35 s for the cloud variants. Lavapipe, as a side
+effect: Sky Half Res (Reprojected) -17%, Sky Octmap Half Res -28%.
+9 Dec: [[dont_unroll]] (shading language, 223bf3f6) replaces kept(); the air's march takes its three stretches from one
+call site and both lights' cloud shadow from one. RADV: the quarter-resolution variants 140k -> 88k and 88k -> 53k
+instructions (compile 13 -> 4 s, 12 -> 3 s); cloud variants 240k, compile 35 -> 30 s. Frames identical (75.6 dB).
+9 Dec, later: every coarse lighting read of a cloud sample (the sun path's coarse steps, the light grid's next level,
+the march to the layer's top, the read 100 m above, the four sky probes) comes from one loop and one call site of the
+density: their points do not depend on what the others read, so the loop walks them as phases in their old order, each
+summed as before. The three sky-light marches over the clouds (ambient_top) from one site too. RADV: cloud variants
+240k -> 150k instructions (1.25 -> 0.78 MB), compile 30 -> 15-17 s; frames identical (99 dB); lavapipe sky passes
+unchanged (+1-2%, within its spread). What is left of the density in the cloud variant: the view sample, the two near
+samples (detailed) and the cloud lights' loop.

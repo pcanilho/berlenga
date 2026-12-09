@@ -397,7 +397,46 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	get_tree().quit(code)
 	return true
 
+# Launch timeline (scene cache, docs/ideas/scene-cache.md): GRASS_T <what> t=<s since the engine started> frame=<n>, at
+# the scene's setup, its first frames, every 10th frame until the shot, the path tracer's and the sky's readiness and
+# the first saved frame, so a launch's minutes split into engine start, scene build, first frames and settling.
+var _t_phase := 0 # 0 until the shot is ready, 1 until it is saved, 2 after
+func _t(what: String) -> void:
+	print("GRASS_T %s t=%.2f frame=%d" % [what, Time.get_ticks_msec() / 1000.0, n])
+
+func _t_cache(what: String) -> void:
+	if ClassDB.class_has_method("TerrainGenerator3D", "get_world_cache_stats"):
+		print("GRASS_WORLD_CACHE %s %s" % [what, JSON.stringify(TerrainGenerator3D.get_world_cache_stats())])
+
+# GRASS_HASH_SPECIES=1: an MD5 over every plant mesh of the cover's species (surface arrays, LOD index arrays, the
+# materials' textures), so a launch that loads them from the world cache can be checked against one that grew them.
+func _species_hash() -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_MD5)
+	var seen := {}
+	var meshes := []
+	if cover and cover.biome:
+		for sp in cover.biome.species:
+			meshes.append_array(sp.meshes)
+	for m in meshes:
+		if not (m is ArrayMesh) or seen.has(m):
+			continue
+		seen[m] = true
+		for si in m.get_surface_count():
+			ctx.update(var_to_bytes(m.surface_get_arrays(si)))
+			var mat: Material = m.surface_get_material(si)
+			if mat is ShaderMaterial:
+				for u in (mat as ShaderMaterial).shader.get_shader_uniform_list():
+					var v = (mat as ShaderMaterial).get_shader_parameter(u.name)
+					if v is Texture2D:
+						ctx.update((v as Texture2D).get_image().get_data())
+					elif not (v is Object):
+						ctx.update(var_to_bytes(v))
+	return "%d meshes %s" % [seen.size(), ctx.finish().hex_encode()]
+
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
+	_t("ready")
 	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_cmdline_user_args().has("--tet-cages"):
@@ -1328,6 +1367,10 @@ void fragment() {
 		cam.position = Vector3(eye.x, height(eye.x, eye.y) + 1.6, eye.y)
 		cam.look_at(Vector3(best.x - away.x * 0.3, height(best.x, best.y), best.y - away.y * 0.3))
 		print("GRASS_DEER_BED at ", best, " day ", day, " ", GrassField3D.get_deer_bed_at(Vector3(best.x, 0, best.y), day))
+	_t("ready_done")
+	_t_cache("after setup")
+	if OS.get_environment("GRASS_HASH_SPECIES") == "1":
+		print("GRASS_SPECIES_HASH ", _species_hash())
 
 # A closed wood (no tree patches) and, with the mask, an irregular clearing about 22 m across:
 # the trees read the mask's red channel, so they stay out where it is 0, and the meadow, the
@@ -3660,6 +3703,8 @@ func _region_mean() -> Color:
 
 func _process(dt: float) -> void:
 	n += 1
+	if _t_phase == 0 and (n <= 3 or n % 10 == 0):
+		_t("frame")
 	if OS.get_environment("GRASS_MEM_EVERY") != "" and n % int(OS.get_environment("GRASS_MEM_EVERY")) == 0:
 		# Memory and the path tracer's upkeep through the run (issue 430 hunts).
 		var vp0 := get_viewport()
@@ -4398,6 +4443,10 @@ func _process(dt: float) -> void:
 		return
 	if not raster and n > frames:
 		print("GRASS_PT_READY after %d frames" % n)
+	if _t_phase == 0:
+		_t("shot_ready")
+		_t_cache("at the shot")
+		_t_phase = 1
 	if not raster:
 		# The path tracer's upkeep in the last frame (issue 430): acceleration structures built and refit, vertices
 		# captured, dynamic surfaces updated or held by the budget.
@@ -4462,6 +4511,9 @@ func _process(dt: float) -> void:
 				await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
+		if _t_phase == 1:
+			_t("saved")
+			_t_phase = 2
 		if burn_age >= 0.0 and OS.get_environment("GRASS_NO_FLUSH") == "ab":
 			# The same frame again with the regrowth flush off: out_noflush.png.
 			(grass.get_material() as ShaderMaterial).set_shader_parameter("burn_flush_rect", Vector4())
@@ -4643,6 +4695,8 @@ func _pt_scaling() -> void:
 
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
+	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
+	_bench_time(100.0 * _shot_i)
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
 	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
@@ -4729,10 +4783,13 @@ func _time_realtime() -> void:
 			await RenderingServer.frame_post_draw
 			waited += 1
 			reasons = _shot_wm.get_sky_not_ready_reasons()
+		# The wait's length varies from launch to launch: the timed window's TIME starts at a fixed point after it.
+		_bench_time(100.0 * _shot_i + 50.0)
 		if waited > 0 or not _sky_settled:
 			for i in 64:
 				await RenderingServer.frame_post_draw
 		print("GRASS_SKY_READY waited=%d settle=%d not_ready=%s" % [waited, 64 if waited > 0 or not _sky_settled else 0, str(reasons)])
+		_t("sky_ready")
 		_sky_settled = true
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
@@ -4763,3 +4820,10 @@ static func _dlss_presets(user_args: PackedStringArray) -> void:
 			if a.begins_with(kv[0]):
 				sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), a.substr(kv[0].length()))
 				print("DLSS_PRESET %s%s" % [kv[0], a.substr(kv[0].length())])
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

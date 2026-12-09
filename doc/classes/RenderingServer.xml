@@ -3843,6 +3843,14 @@
 				Sets the default clear color which is used when a specific clear color has not been selected. See also [method get_default_clear_color].
 			</description>
 		</method>
+		<method name="set_shader_time">
+			<return type="void" />
+			<param index="0" name="seconds" type="float" />
+			<description>
+				Sets the shader [code]TIME[/code] the next drawn frame uses, in seconds; later frames advance from it by their frame step as usual. Benchmarks call it every frame with their own frame count divided by their fixed frame rate (see [code]--fixed-fps[/code]), so wind, water and other [code]TIME[/code]-driven animation match from launch to launch, however many frames loading took.
+				[b]Note:[/b] Only shader [code]TIME[/code] changes. Animation that scripts or physics advance on the CPU is not affected.
+			</description>
+		</method>
 		<method name="shader_create">
 			<return type="RID" />
 			<description>

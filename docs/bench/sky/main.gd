@@ -24,6 +24,7 @@ var smoke_map: Node = null
 
 
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	var args := OS.get_cmdline_user_args()
 	if args.has("--test"):
 		_test()
@@ -526,3 +527,10 @@ func _grade_stats(grade: ColorTransferGrade, src: Image, ref: Image) -> Array:
 	var dm: Vector3 = (m[0] - m[1]).abs()
 	var ds: Vector3 = (sd[0] - sd[1]).abs() / sd[1]
 	return [maxf(dm.x, maxf(dm.y, dm.z)), maxf(ds.x, maxf(ds.y, ds.z))]
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

@@ -32,6 +32,7 @@
 
 #include "../godot_physx_conversions.h"
 #include "../godot_physx_server_3d.h"
+#include "godot_physx_cook_cache.h"
 
 #include "core/error/error_macros.h"
 #include "core/math/math_funcs.h"
@@ -177,26 +178,10 @@ bool GodotPhysXShape3D::set_data(const Variant &p_data) {
 			PxPhysics *physics = GodotPhysXServer3D::get_singleton() ? GodotPhysXServer3D::get_singleton()->get_px_physics() : nullptr;
 			ERR_FAIL_NULL_V(physics, true);
 
-			LocalVector<PxVec3> px_points;
-			px_points.resize(points.size());
-			for (int i = 0; i < points.size(); i++) {
-				px_points[i] = to_px(points[i]);
-			}
-
-			PxConvexMeshDesc desc;
-			desc.points.count = px_points.size();
-			desc.points.stride = sizeof(PxVec3);
-			desc.points.data = px_points.ptr();
-			desc.flags = PxConvexFlag::eCOMPUTE_CONVEX | PxConvexFlag::eDISABLE_MESH_VALIDATION | PxConvexFlag::eFAST_INERTIA_COMPUTATION;
-
-			PxCookingParams params(physics->getTolerancesScale());
-#ifdef GODOT_PHYSX_GPU
-			params.buildGPUData = true; // required for GPU dynamics to collide against the mesh
-#endif
+			// Cooked once per distinct hull (shared, and kept on disk): GodotPhysXCookCache.
 			_release_meshes();
-			PxConvexMeshCookingResult::Enum cvx_result = PxConvexMeshCookingResult::eSUCCESS;
-			convex_mesh = PxCreateConvexMesh(params, desc, *PxGetStandaloneInsertionCallback(), &cvx_result);
-			ERR_FAIL_NULL_V_MSG(convex_mesh, true, vformat("PhysX: convex hull cooking failed (result %d).", (int)cvx_result));
+			convex_mesh = GodotPhysXCookCache::acquire_convex_mesh(physics, points);
+			ERR_FAIL_NULL_V(convex_mesh, true);
 			geom.type = PxGeometryType::eCONVEXMESH;
 			geom.convex = PxConvexMeshGeometry(convex_mesh);
 			geom_valid = true;
@@ -215,51 +200,16 @@ bool GodotPhysXShape3D::set_data(const Variant &p_data) {
 			PxPhysics *physics = GodotPhysXServer3D::get_singleton() ? GodotPhysXServer3D::get_singleton()->get_px_physics() : nullptr;
 			ERR_FAIL_NULL_V(physics, true);
 
-			const int tri_count = faces.size() / 3;
-			// Back faces on: a flipped copy of every triangle after the
-			// originals (see source_face_index()).
-			const int cooked_tri_count = backface_collision ? tri_count * 2 : tri_count;
-			LocalVector<PxVec3> verts;
-			LocalVector<PxU32> indices;
-			verts.resize(faces.size());
-			indices.resize(cooked_tri_count * 3);
-			for (int i = 0; i < faces.size(); i++) {
-				verts[i] = to_px(faces[i]);
-			}
-			// Godot winds triangles clockwise (front face); PhysX expects
-			// counter-clockwise, so swap the last two indices of each triangle.
-			for (int t = 0; t < tri_count; t++) {
-				indices[t * 3 + 0] = t * 3 + 0;
-				indices[t * 3 + 1] = t * 3 + 2;
-				indices[t * 3 + 2] = t * 3 + 1;
-			}
-			for (int t = tri_count; t < cooked_tri_count; t++) {
-				const int s = t - tri_count;
-				indices[t * 3 + 0] = s * 3 + 0;
-				indices[t * 3 + 1] = s * 3 + 1;
-				indices[t * 3 + 2] = s * 3 + 2;
-			}
-			source_triangle_count = tri_count;
-
-			PxTriangleMeshDesc desc;
-			desc.points.count = verts.size();
-			desc.points.stride = sizeof(PxVec3);
-			desc.points.data = verts.ptr();
-			desc.triangles.count = cooked_tri_count;
-			desc.triangles.stride = 3 * sizeof(PxU32);
-			desc.triangles.data = indices.ptr();
-
-			PxCookingParams params(physics->getTolerancesScale());
-			params.meshWeldTolerance = 0.001f;
-			params.meshPreprocessParams |= PxMeshPreprocessingFlag::eWELD_VERTICES;
-#ifdef GODOT_PHYSX_GPU
-			params.buildGPUData = true; // required for GPU dynamics to collide against the mesh
-#endif
+			// Back faces on: a flipped copy of every triangle after the originals (see source_face_index()). Cooked once
+			// per distinct mesh, shared, kept on disk, and cooked ahead on a loading thread: GodotPhysXCookCache.
+			source_triangle_count = faces.size() / 3;
 			_release_meshes();
-			PxTriangleMeshCookingResult::Enum tri_result = PxTriangleMeshCookingResult::eSUCCESS;
-			triangle_mesh = PxCreateTriangleMesh(params, desc, *PxGetStandaloneInsertionCallback(), &tri_result);
-			ERR_FAIL_NULL_V_MSG(triangle_mesh, true, vformat("PhysX: triangle mesh cooking failed (result %d, %d tris).", (int)tri_result, tri_count));
-			print_verbose(vformat("PhysX: cooked triangle mesh (%d tris, result %d).", tri_count, (int)tri_result));
+			bool cooked = false;
+			triangle_mesh = GodotPhysXCookCache::acquire_triangle_mesh(physics, faces, backface_collision, &cooked);
+			ERR_FAIL_NULL_V(triangle_mesh, true);
+			if (cooked) {
+				print_verbose(vformat("PhysX: cooked triangle mesh (%d tris).", source_triangle_count));
+			}
 			geom.type = PxGeometryType::eTRIANGLEMESH;
 			geom.trimesh = PxTriangleMeshGeometry(triangle_mesh);
 			geom_valid = true;

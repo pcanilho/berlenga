@@ -251,6 +251,32 @@ private:
 	void _call_group(const Variant **p_args, int p_argcount, Callable::CallError &r_error);
 
 	void _flush_delete_queue();
+
+	// Slow tick trace (environment BERLENGA_SLOW_TICK_MS): when one physics or process step of the tree takes longer
+	// than the threshold, print where it went (phases and the slowest nodes). Main thread only; off costs a branch.
+	enum SlowTickPhase {
+		SLOW_TICK_SIGNAL,
+		SLOW_TICK_NODES,
+		SLOW_TICK_QUEUE,
+		SLOW_TICK_TIMERS,
+		SLOW_TICK_DELETE,
+		SLOW_TICK_MAX,
+	};
+	static constexpr int SLOW_TICK_TOP = 8;
+	struct SlowTick {
+		uint64_t threshold_usec = 0;
+		uint64_t mark = 0;
+		uint64_t begin = 0;
+		uint64_t phase_usec[SLOW_TICK_MAX] = {};
+		ObjectID top_id[SLOW_TICK_TOP];
+		uint64_t top_usec[SLOW_TICK_TOP] = {};
+		uint32_t reports = 0;
+	} slow_tick;
+	void _slow_tick_begin();
+	void _slow_tick_phase(SlowTickPhase p_phase);
+	void _slow_tick_node(Node *p_node, uint64_t p_usec);
+	void _slow_tick_end(bool p_physics);
+
 	// Optimization.
 	friend class CanvasItem;
 	friend class Node3D;
