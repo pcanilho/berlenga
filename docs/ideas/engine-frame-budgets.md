@@ -96,3 +96,42 @@ while it runs (+24.5 ms a frame in the raster capture); the boot splash 3D view 
 - Hillaire EGSR 2020: https://diglib7.eg.org/bitstream/handle/10.1111/cgf14050/v39i4pp013-022.pdf
 - Chips and Cheese, Cyberpunk PT: https://chipsandcheese.com/2023/05/07/cyberpunk-2077s-path-tracing-update/ ; Tom's Hardware 16 fps: https://www.tomshardware.com/news/rtx-4090-16fps-cyberpunk-2077-overdrive
 - KCD2 voxel GI: https://wccftech.com/kingdom-come-deliverance-2-dev-60fps-on-consoles-is-not-out-of-reach-game-will-support-voxel-based-gi/
+
+## Item 1 design: raster first hit for the path tracer (prototype, switch, off by default)
+
+Written 9 Dec, before code; waits on Paulo's card and the bounce0 sizing line.
+
+**What shipped engines do.** Hybrid pipelines rasterise primary visibility and start rays from it (SEED PICA PICA,
+Ray Tracing Gems ch. 25, 2019, as background; Lumen and MegaLights trace from Nanite's G-buffer; AC Shadows and
+idTech 8 GI from their G-buffers, 2025). Godot's Forward+ has no full material G-buffer (it writes colour and
+normal-roughness), so the deferred form ("shade the G-buffer, trace from it") is not a drop-in here. Two forms fit:
+
+- **A. Depth-bounded primary rays (small, exact).** In PT mode, run the raster depth prepass (opaque and
+  discard-only materials, same LOD and wind as the RT captures), then in raygen bounce 0 trace with
+  `[t_min, t_max] = depth * (1 -+ eps)` instead of `[0, inf)`. Traversal of everything in front of and behind the
+  surface is pruned at the box tests; the closest hit, material and everything after it are unchanged, so the image
+  is identical where the bounded ray hits. A miss (raster and BVH disagree: LOD, sway, cut-outs) falls back to the
+  unbounded ray in the same thread. Transparent peels still trace as now. VK_EXT_ray_tracing_invocation_reorder
+  dropped NV's `hitObjectRecordHitNV` (record a hit without traversal), so a bounded ray is the portable way to get
+  near-zero primary traversal; SER reorder after it is unchanged.
+- **B. Raster material, traced light (large).** The RT GI tier (PR 453) already traces from the raster depth and
+  normal and feeds RB_TEX_AMBIENT / RB_TEX_REFLECTION, so the raster material applies its own albedo. Growing it to
+  full resolution, multi-bounce, traced sun and lamp shadows into a screen shadow mask, reflections at every
+  roughness and RR guide outputs from the raster pass gives a path-traced frame whose first hit is shaded by raster.
+  This removes primary material evaluation from the hit shaders entirely, but changes how surfaces look at the first
+  hit (raster BRDF instead of the PT one), so it needs the 100% crop parity check against today's PT before it can
+  count as "no visual loss".
+
+**Economics.** A pays when the primary traversal share of the trace (P, from meadow default vs GRASS_DIAG=bounce0
+minus the bounce-0 shading) is larger than the depth prepass cost in PT mode (R: raster meadow prepass is 5.7 ms
+with motion vectors today, lower without them and with PR 441). B pays when P plus primary shading is larger than
+R plus the raster opaque pass (5.1 ms today). Build A first; B only if A leaves the primary as the largest share.
+
+**Allocations needed for A:** one RT_FLAG bit (raygen variant) and one set-0 binding (raster depth), from the
+coordinator. Setting `rendering/pathtracing/raster_first_hit` (bool, off). Bench switch `--set raster_first_hit`.
+Proof: lavapipe frames identical where bounded rays hit (count fallbacks per frame), then the PC A/B on meadow 0.75.
+
+Sources for this section: SEED, Hybrid Rendering for Real-Time Ray Tracing, Ray Tracing Gems ch. 25 (2019)
+https://media.contentapi.ea.com/content/dam/ea/seed/presentations/2019-ray-tracing-gems-chapter-25-barre-brisebois-et-al.pdf ;
+Vulkan VK_EXT_ray_tracing_invocation_reorder proposal https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_ray_tracing_invocation_reorder.html ;
+HLSL SER spec (HitObject::FromRayQuery) https://microsoft.github.io/hlsl-specs/proposals/0027-shader-execution-reordering
