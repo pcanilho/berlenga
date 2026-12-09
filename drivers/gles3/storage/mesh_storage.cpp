@@ -2028,6 +2028,16 @@ Color MeshStorage::_multimesh_instance_get_custom_data(RID p_multimesh, int p_in
 	return c;
 }
 
+void MeshStorage::_multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) {
+	// The whole buffer again with the range replaced: no partial upload path here.
+	Vector<float> buffer = _multimesh_get_buffer(p_multimesh);
+	ERR_FAIL_COND(p_first_instance < 0 || buffer.is_empty() || buffer.size() % _multimesh_get_instance_count(p_multimesh) != 0);
+	const int stride = buffer.size() / _multimesh_get_instance_count(p_multimesh);
+	ERR_FAIL_COND(p_buffer.size() % stride != 0 || p_first_instance * stride + p_buffer.size() > buffer.size());
+	memcpy(buffer.ptrw() + p_first_instance * stride, p_buffer.ptr(), p_buffer.size() * sizeof(float));
+	_multimesh_set_buffer(p_multimesh, buffer);
+}
+
 void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_buffer) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);

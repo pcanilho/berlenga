@@ -56,6 +56,8 @@ public:
 		SHADER_GROUP_OIT_UNUSED, // OIT combos that are never requested; never enabled.
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
 		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
+		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
+		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -95,6 +97,16 @@ public:
 	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
 	// The color pass flags a mesh shading colour variant exists for.
 	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
+	// After the mesh versions: the normal-roughness prepass that also writes triangle IDs (docs/ideas/visibility-buffer.md), then its ubershader.
+	// A version, not a specialization: its fragment stage has a second output, which only the IDs' framebuffer takes.
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS = SHADER_VERSION_MESH_MAX;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER = SHADER_VERSION_MESH_MAX + 1;
+	// The prepass's moving surfaces writing their motion vectors too (docs/ideas/gpu-driven-plants.md, step 3h; UE's
+	// r.VelocityOutputPass 0): the depth versions with the color pass key's MOTION_VECTORS flag, then each ubershader.
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_MOTION = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER + 1;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 2;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 4;
+	static constexpr uint16_t SHADER_VERSION_LAST = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + 1;
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -108,6 +120,7 @@ public:
 		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW,
 		PIPELINE_VERSION_COLOR_PASS,
 		PIPELINE_VERSION_RT_CAPTURE,
+		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS,
 		PIPELINE_VERSION_MAX
 	};
 
@@ -161,6 +174,9 @@ public:
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
+				uint32_t reserved_shadow_views : 1; // Bit 16: shadow_views on the single-pass cascades branch.
+				uint32_t reserved_dither_fade : 1; // Bit 17: dither_fade on the impostors branch.
+				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
 			};
 		};
 
@@ -272,7 +288,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_MAX;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_LAST + 1;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -396,6 +412,7 @@ public:
 			bool valid = false;
 			RID version;
 			RID pipeline;
+			RID pipeline_batched; // INSTANCE_STATE_BATCHED: every MultiMesh of the material in one dispatch.
 			uint32_t per = 0; // STATE_n written: vec4s per record
 			bool cull = false; // writes CULL
 			uint32_t ubo_size = 0;
@@ -613,6 +630,8 @@ public:
 	void set_default_specialization(const ShaderSpecialization &p_specialization);
 	void enable_multiview_shader_group();
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
+	void enable_visibility_ids_shader_group();
+	void enable_prepass_motion_shader_group();
 	void enable_oit_shader_group(bool p_needs_multiview = false);
 	// rendering/oit/extinction_revealage (restart): the revealage target sums optical depth -ln(1 - alpha) with
 	// additive blending (R16F), resolved as exp(-sum), instead of multiplying (1 - alpha) into an R8 target.
