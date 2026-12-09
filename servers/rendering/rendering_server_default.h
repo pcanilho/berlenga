@@ -70,6 +70,10 @@ class RenderingServerDefault : public RenderingServer {
 	Vector<RenderingServerTypes::FrameProfileArea> frame_profile;
 
 	double frame_setup_time = 0;
+	// set_shader_time(): the TIME the next drawn frame starts at (applied in _draw()).
+	Mutex shader_time_mutex;
+	double shader_time_pending = 0.0;
+	bool shader_time_is_pending = false;
 
 	//for printing
 	bool print_gpu_profile = false;
@@ -1309,6 +1313,7 @@ public:
 	virtual void sdfgi_set_debug_probe_select(const Vector3 &p_position, const Vector3 &p_dir) override;
 
 	virtual void set_print_gpu_profile(bool p_enable) override;
+	virtual void set_shader_time(double p_seconds) override;
 
 	virtual Size2i get_maximum_viewport_size() const override;
 

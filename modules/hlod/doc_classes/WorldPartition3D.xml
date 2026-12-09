@@ -7,6 +7,7 @@
 		The node's children are its actors: houses, props, lamps, anything placed by hand or by a script. [method partition] bakes the HLOD stand-ins (see [HLOD3D]), then saves the actors into cell scenes under [member cell_path]; the stand-ins, hulls and occluders stay in the scene and are always loaded. Resources used by more than one cell are saved once under [code]cell_path/shared/[/code] and linked, so they are loaded once.
 		At run time each cell is loaded and instantiated on a worker thread while the camera, or a [StreamingSource3D] that drives [constant StreamingSource3D.SYSTEM_CELLS], is within its reach, and its actors are added to the tree a few at a time within [member frame_budget_usec] each frame. A cell's reach comes from what draws its actors: the switch distance of the stand-in they hang on, a mesh's own visibility range end, a light's or decal's distance fade, a sound's maximum distance; nodes that draw nothing take [member loading_range]. So an actor is in whenever it would be drawn, and streaming does not change a frame. While a needed cell is not yet fully in, the stand-ins its actors hang on are held visible at any distance, so a jump of the view never shows a hole.
 		An actor that draws at any distance with nothing standing in for it (a skinned mesh, particles, a light without distance fade) stays in the scene, always loaded, as does any actor with the meta [code]spatially_loaded[/code] set to [code]false[/code]. Actors are moved under an internal node while loaded, so paths from other nodes to them change. An unloaded cell comes back as saved.
+		With [member fast_geometry] (the default), an actor made only of plain [Node3D], [MeshInstance3D], [MultiMeshInstance3D], [StaticBody3D] and [CollisionShape3D] nodes, with no script, group, saved signal connection, skin or blend shapes, is saved as data ([WorldCell]) rather than nodes: its render instances and static bodies are made on a worker and the bodies join the physics world on the main thread a few at a time, with no node at run time. A hit on such a body reports this node as the collider; [method get_body_actor] names the actor. Set the meta [code]fast_geometry[/code] to [code]false[/code] on an actor to keep it as nodes.
 		Use [method restore] to bring every actor back for editing, then [method partition] again.
 	</description>
 	<tutorials>
@@ -16,6 +17,13 @@
 			<return type="void" />
 			<description>
 				Loads and adds every cell the views need now, blocking. For a start or a fast travel behind a loading screen.
+			</description>
+		</method>
+		<method name="get_body_actor" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="body" type="RID" />
+			<description>
+				The name of the actor a data body (see [member fast_geometry]) came from, or an empty string when [param body] is not one of this node's loaded data bodies.
 			</description>
 		</method>
 		<method name="get_cell_count" qualifiers="const">
@@ -73,7 +81,10 @@
 			The folder the cell scenes are saved in.
 		</member>
 		<member name="cells_data" type="Array" setter="set_cells_data" getter="get_cells_data" default="[]">
-			The partition's table (one dictionary per cell: file, rect, reach, grid, size, actors, hold), written by [method partition].
+			The partition's table (one dictionary per cell: file, rect, reach, grid, size, actors, hold, instances, bodies), written by [method partition].
+		</member>
+		<member name="fast_geometry" type="bool" setter="set_fast_geometry" getter="is_fast_geometry" default="true">
+			If [code]true[/code], [method partition] saves actors made only of static meshes and static bodies as data, not nodes (see the description). Read when partitioning; partition again after changing it.
 		</member>
 		<member name="frame_budget_usec" type="int" setter="set_frame_budget_usec" getter="get_frame_budget_usec" default="1500">
 			Main-thread time per frame for adding and removing actors, in microseconds. At least one actor moves each frame. [code]0[/code]: no limit.
@@ -87,14 +98,20 @@
 		<member name="max_loading_cells" type="int" setter="set_max_loading_cells" getter="get_max_loading_cells" default="4">
 			Cells loading on workers at once, nearest and highest priority first.
 		</member>
-		<member name="path_tracing_cells" type="bool" setter="set_path_tracing_cells" getter="is_path_tracing_cells" default="true">
-			If [code]true[/code], each streamed cell's geometry gets a top-level acceleration structure partition of its own in the path tracer, so loading or unloading a cell rebuilds only that partition, and the bottom-level acceleration structures of a loaded cell's meshes are built ahead, under the renderer's per-frame budget, while its stand-ins still show. Has no effect where the renderer lacks these calls.
+		<member name="occluder_distance" type="float" setter="set_occluder_distance" getter="get_occluder_distance" default="2048.0">
+			[method partition] saves the baked occluders in cells loaded only within this distance of a view. Godot's occlusion buffer casts about one ray per pixel of a small buffer ([code]rendering/occlusion_culling/occlusion_rays_per_thread[/code] times the worker threads, about 96 rows at 16:9 with 32 threads), so an occluder much farther than its size times about 73 covers no ray and culls nothing; leaving it out can only draw more, never less. [code]0[/code] keeps every occluder loaded. Read when partitioning.
 		</member>
 		<member name="partition_button" type="Callable" setter="" getter="_get_partition_button" default="Callable()">
 			Editor button: [method partition].
 		</member>
+		<member name="path_tracing_cells" type="bool" setter="set_path_tracing_cells" getter="is_path_tracing_cells" default="true">
+			If [code]true[/code], each streamed cell's geometry gets a top-level acceleration structure partition of its own in the path tracer, so loading or unloading a cell rebuilds only that partition, and the bottom-level acceleration structures of a loaded cell's meshes are built ahead, under the renderer's per-frame budget, while its stand-ins still show. Has no effect where the renderer lacks these calls.
+		</member>
 		<member name="restore_button" type="Callable" setter="" getter="_get_restore_button" default="Callable()">
 			Editor button: [method restore].
+		</member>
+		<member name="stream_stand_ins" type="bool" setter="set_stream_stand_ins" getter="is_stream_stand_ins" default="true">
+			If [code]true[/code], [method partition] also streams the stand-ins: every stand-in hung on a coarser one is drawn only inside that parent's switch distance, so its mesh is saved in a cell of the parent's grid and loaded only there (after Unreal's spatially loaded HLOD layers). Out, the node keeps an empty mesh with the same box, so switch distances and visibility parents are unchanged; while such a cell is needed but not in, its parent is held. Only the top level stays loaded. Read when partitioning.
 		</member>
 		<member name="streaming" type="bool" setter="set_streaming" getter="is_streaming" default="true">
 			Load cells round the views. Off: every cell is loaded.

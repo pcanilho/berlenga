@@ -146,7 +146,9 @@ private:
 		String compute_globals;
 		Vector<String> compute_defines;
 		int compute_group = -1; // The shape compiled (SkyRD::_compute_group()), -1 none.
-		void compile_compute(int p_group);
+		int compute_segments = 1; // The invocations per pixel compiled (SkyRD::_compute_segments()).
+		bool compute_uses_segments = false; // The shader reads REPROJECTION_SEGMENT.
+		void compile_compute(int p_group, int p_segments);
 		// The compute pipelines are made on a worker as soon as their shaders exist (UE's PSO precaching: compile
 		// ahead and skip the work until the PSO is ready, never wait for it): a pass stays raster until its bit is set
 		// (rendering/environment/sky/async_compute_pipelines). One variant took about 50 s in the 4090's driver.
@@ -231,6 +233,14 @@ public:
 		RID uniform_set;
 		LocalVector<RD::Uniform> uniforms; // uniform_set's, for the compute variants' own copy.
 		RID uniform_buffer;
+		// Two of each, a pair per setup_sky in turn (the four above are the current pair's), so a frame's sky passes
+		// still running beside the next frame's start (async-frame-overlap.md) never see that frame's uniforms written.
+		RID ring_directional_light_buffer[2];
+		RID ring_uniform_set[2];
+		LocalVector<RD::Uniform> ring_uniforms[2];
+		RID ring_uniform_buffer[2];
+		uint32_t ring_index = 0;
+		uint32_t directional_light_updates = 0; // Buffers of the ring still holding the lights before their last change.
 		RID fog_uniform_set;
 		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;
@@ -344,7 +354,7 @@ public:
 		bool main_queue = false; // RD_SKY_ASYNC=compute: the compute variants on the main queue (to prove the images).
 		bool segment_share = true; // Early termination across segments (march_segments_share, RD_SKY_SEGMENT_SHARE).
 		int group_env = -1; // RD_SKY_GROUP=8x8|8x4|4x4 at launch, over rendering/environment/sky/compute_group.
-		int segments = 1; // Invocations per pixel for shaders using REPROJECTION_SEGMENT (march_segments, RD_SKY_SEGMENTS).
+		int segments_env = 0; // RD_SKY_SEGMENTS at launch (1 to 8), over rendering/environment/sky/march_segments; 0 none.
 	} sky_compute;
 
 	// How the lower resolution passes run this frame: raster draws, the compute variant on the main queue, or the
@@ -358,6 +368,7 @@ public:
 	// The compute passes' workgroup shape this frame (0 8x8, 1 8x4, 2 4x4); a sky shader compiled for another is
 	// compiled again before it is used (an A/B switch per frame, issue 435).
 	int _compute_group() const;
+	int _compute_segments() const;
 	void _sync_compute_group(SkyShaderData *p_shader_data);
 	RD::AsyncComputeScope res_async_scope = RD::ASYNC_COMPUTE_SCOPE_SKY;
 	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;

@@ -361,16 +361,10 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 		compute_uniforms = gen_code.uniforms;
 		compute_globals = SkyComputeShaderRD::convert_code(gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 		// A shader that marches by REPROJECTION_SEGMENT gets several invocations per pixel in its compute passes,
-		// composited front to back (rendering/environment/sky/march_segments).
+		// composited front to back (rendering/environment/sky/march_segments, compiled in compile_compute()).
 		compute_defines = gen_code.defines;
-		const int segments = scene_singleton->sky.sky_compute.segments;
-		if (uses_segments && segments > 1) {
-			compute_defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", segments));
-			if (scene_singleton->sky.sky_compute.segment_share) {
-				compute_defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
-			}
-		}
-		compile_compute(scene_singleton->sky._compute_group());
+		compute_uses_segments = uses_segments;
+		compile_compute(scene_singleton->sky._compute_group(), scene_singleton->sky._compute_segments());
 	}
 
 	ubo_size = gen_code.uniform_total_size;
@@ -396,7 +390,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	valid = true;
 }
 
-void SkyRD::SkyShaderData::compile_compute(int p_group) {
+void SkyRD::SkyShaderData::compile_compute(int p_group, int p_segments) {
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 	SkyComputeShaderRD &compute_shader = scene_singleton->sky.sky_compute.shader;
 	wait_compute_pipelines(); // their shaders are about to be freed
@@ -405,6 +399,7 @@ void SkyRD::SkyShaderData::compile_compute(int p_group) {
 		compute_pipelines[i] = RID(); // Freed with their shader.
 	}
 	compute_group = p_group;
+	compute_segments = p_segments;
 	if (compute_code.is_empty()) {
 		return;
 	}
@@ -414,6 +409,12 @@ void SkyRD::SkyShaderData::compile_compute(int p_group) {
 	// The workgroup (rendering/environment/sky/compute_group): 8 x 8 by default; 8 x 4 or 4 x 4 make 2 or 4 times
 	// the workgroups of the same pixels, so a small pass (the radiance map's band) reaches more SMs.
 	Vector<String> defines = compute_defines;
+	if (compute_uses_segments && p_segments > 1) {
+		defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", p_segments));
+		if (scene_singleton->sky.sky_compute.segment_share) {
+			defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
+		}
+	}
 	if (p_group == 1) {
 		defines.push_back("\n#define SKY_GROUP_X 8\n#define SKY_GROUP_Y 4\n");
 	} else if (p_group == 2) {
@@ -475,13 +476,26 @@ int SkyRD::_compute_group() const {
 	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/compute_group"), 0, 2); // 4x4 by default: on the 4090, 3.6 ms off the reprojected pass and 1.6 ms off the radiance band (8 Dec)
 }
 
+int SkyRD::_compute_segments() const {
+	if (sky_compute.segments_env > 0) {
+		return sky_compute.segments_env;
+	}
+	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/march_segments"), 1, 8);
+}
+
 void SkyRD::_sync_compute_group(SkyShaderData *p_shader_data) {
 	if (p_shader_data && !p_shader_data->compute_code.is_empty()) {
 		const int group = _compute_group();
+		const int segments = p_shader_data->compute_uses_segments ? _compute_segments() : p_shader_data->compute_segments;
 		if (group != p_shader_data->compute_group) {
 			static const char *names[3] = { "8x8", "8x4", "4x4" };
 			print_line(vformat("Sky: the compute passes' workgroup is now %s (rendering/environment/sky/compute_group).", names[group]));
-			p_shader_data->compile_compute(group);
+		}
+		if (segments != p_shader_data->compute_segments) {
+			print_line(vformat("Sky: the compute passes now march each pixel with %d invocations (rendering/environment/sky/march_segments).", segments));
+		}
+		if (group != p_shader_data->compute_group || segments != p_shader_data->compute_segments) {
+			p_shader_data->compile_compute(group, segments);
 		}
 	}
 }
@@ -1103,7 +1117,9 @@ void SkyRD::init() {
 		sky_scene_state.directional_lights = memnew_arr(SkyDirectionalLightData, sky_scene_state.max_directional_lights);
 		sky_scene_state.last_frame_directional_lights = memnew_arr(SkyDirectionalLightData, sky_scene_state.max_directional_lights);
 		sky_scene_state.last_frame_directional_light_count = sky_scene_state.max_directional_lights + 1;
-		sky_scene_state.directional_light_buffer = RD::get_singleton()->uniform_buffer_create(directional_light_buffer_size);
+		for (uint32_t r = 0; r < 2; r++) {
+			sky_scene_state.ring_directional_light_buffer[r] = RD::get_singleton()->uniform_buffer_create(directional_light_buffer_size);
+		}
 
 		String defines = "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(sky_scene_state.max_directional_lights) + "\n";
 		defines += "\n#define SAMPLERS_BINDING_FIRST_INDEX " + itos(SAMPLERS_BINDING_FIRST_INDEX) + "\n";
@@ -1140,12 +1156,8 @@ void SkyRD::init() {
 				sky_compute.shader.initialize(compute_modes, defines);
 				sky_compute.supported = true;
 				sky_compute.main_queue = env == "compute";
-				sky_compute.segments = GLOBAL_GET("rendering/environment/sky/march_segments");
 				const String env_segments = OS::get_singleton()->get_environment("RD_SKY_SEGMENTS");
-				if (!env_segments.is_empty()) {
-					sky_compute.segments = env_segments.to_int();
-				}
-				sky_compute.segments = CLAMP(sky_compute.segments, 1, 8);
+				sky_compute.segments_env = env_segments.is_empty() ? 0 : CLAMP(env_segments.to_int(), 1, 8);
 				// RD_SKY_GROUP=8x8|8x4|4x4: the compute passes' workgroup for the whole run, over the per-frame
 				// rendering/environment/sky/compute_group (an A/B switch, issue 435).
 				const String env_group = OS::get_singleton()->get_environment("RD_SKY_GROUP");
@@ -1193,6 +1205,7 @@ void SkyRD::init() {
 		actions.renames["SCREEN_UV"] = "uv";
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
 		actions.renames["TIME"] = "params.time";
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: sky.glsl
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
 		actions.renames["E"] = String::num(Math::E);
@@ -1271,49 +1284,55 @@ void sky() {
 		SkyMaterialData *md = static_cast<SkyMaterialData *>(material_storage->material_get_data(sky_shader.default_material, RendererRD::MaterialStorage::SHADER_TYPE_SKY));
 		sky_shader.default_shader_rd = sky_shader.shader.version_get_shader(md->shader_data->version, SKY_VERSION_BACKGROUND);
 
-		sky_scene_state.uniform_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(SkySceneState::UBO));
+		for (uint32_t r = 0; r < 2; r++) {
+			sky_scene_state.ring_uniform_buffer[r] = RD::get_singleton()->uniform_buffer_create(sizeof(SkySceneState::UBO));
 
-		Vector<RD::Uniform> uniforms;
+			Vector<RD::Uniform> uniforms;
 
-		{
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-			u.binding = 0;
-			u.append_id(RendererSceneRenderRD::get_singleton()->volumetric_fog_noise_get_texture());
-			uniforms.push_back(u);
+			{
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+				u.binding = 0;
+				u.append_id(RendererSceneRenderRD::get_singleton()->volumetric_fog_noise_get_texture());
+				uniforms.push_back(u);
+			}
+
+			{
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+				u.binding = 1;
+				u.append_id(RendererRD::MaterialStorage::get_singleton()->global_shader_uniforms_get_storage_buffer());
+				uniforms.push_back(u);
+			}
+
+			{
+				RD::Uniform u;
+				u.binding = 2;
+				u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+				u.append_id(sky_scene_state.ring_uniform_buffer[r]);
+				uniforms.push_back(u);
+			}
+
+			{
+				RD::Uniform u;
+				u.binding = 3;
+				u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+				u.append_id(sky_scene_state.ring_directional_light_buffer[r]);
+				uniforms.push_back(u);
+			}
+
+			material_storage->samplers_rd_get_default().append_uniforms(uniforms, SAMPLERS_BINDING_FIRST_INDEX);
+
+			sky_scene_state.ring_uniform_set[r] = RD::get_singleton()->uniform_set_create(uniforms, sky_shader.default_shader_rd, SKY_SET_UNIFORMS);
+			sky_scene_state.ring_uniforms[r].clear();
+			for (const RD::Uniform &u : uniforms) {
+				sky_scene_state.ring_uniforms[r].push_back(u);
+			}
 		}
-
-		{
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-			u.binding = 1;
-			u.append_id(RendererRD::MaterialStorage::get_singleton()->global_shader_uniforms_get_storage_buffer());
-			uniforms.push_back(u);
-		}
-
-		{
-			RD::Uniform u;
-			u.binding = 2;
-			u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-			u.append_id(sky_scene_state.uniform_buffer);
-			uniforms.push_back(u);
-		}
-
-		{
-			RD::Uniform u;
-			u.binding = 3;
-			u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-			u.append_id(sky_scene_state.directional_light_buffer);
-			uniforms.push_back(u);
-		}
-
-		material_storage->samplers_rd_get_default().append_uniforms(uniforms, SAMPLERS_BINDING_FIRST_INDEX);
-
-		sky_scene_state.uniform_set = RD::get_singleton()->uniform_set_create(uniforms, sky_shader.default_shader_rd, SKY_SET_UNIFORMS);
-		sky_scene_state.uniforms.clear();
-		for (const RD::Uniform &u : uniforms) {
-			sky_scene_state.uniforms.push_back(u);
-		}
+		sky_scene_state.uniform_buffer = sky_scene_state.ring_uniform_buffer[0];
+		sky_scene_state.directional_light_buffer = sky_scene_state.ring_directional_light_buffer[0];
+		sky_scene_state.uniform_set = sky_scene_state.ring_uniform_set[0];
+		sky_scene_state.uniforms = sky_scene_state.ring_uniforms[0];
 	}
 
 	{
@@ -1392,8 +1411,14 @@ SkyRD::~SkyRD() {
 		// The pipeline goes with its shader.
 		sky_reproject.shader.version_free(sky_reproject.version);
 	}
-	RD::get_singleton()->free_rid(sky_scene_state.directional_light_buffer);
-	RD::get_singleton()->free_rid(sky_scene_state.uniform_buffer);
+	for (uint32_t r = 0; r < 2; r++) {
+		if (RD::get_singleton()->uniform_set_is_valid(sky_scene_state.ring_uniform_set[r])) {
+			RD::get_singleton()->free_rid(sky_scene_state.ring_uniform_set[r]);
+		}
+		RD::get_singleton()->free_rid(sky_scene_state.ring_directional_light_buffer[r]);
+		RD::get_singleton()->free_rid(sky_scene_state.ring_uniform_buffer[r]);
+	}
+	sky_scene_state.uniform_set = RID();
 	memdelete_arr(sky_scene_state.directional_lights);
 	memdelete_arr(sky_scene_state.last_frame_directional_lights);
 	material_storage->shader_free(sky_shader.default_shader);
@@ -1420,6 +1445,13 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 	ERR_FAIL_COND(p_render_data->environment.is_null());
 
 	ERR_FAIL_COND(p_render_data->render_buffers.is_null());
+
+	// The other pair of the ring: the previous setup's passes may still read theirs.
+	sky_scene_state.ring_index ^= 1;
+	sky_scene_state.uniform_buffer = sky_scene_state.ring_uniform_buffer[sky_scene_state.ring_index];
+	sky_scene_state.directional_light_buffer = sky_scene_state.ring_directional_light_buffer[sky_scene_state.ring_index];
+	sky_scene_state.uniform_set = sky_scene_state.ring_uniform_set[sky_scene_state.ring_index];
+	sky_scene_state.uniforms = sky_scene_state.ring_uniforms[sky_scene_state.ring_index];
 
 	// make sure we support our view count
 	ERR_FAIL_COND(p_render_data->scene_data->view_count == 0);
@@ -1595,8 +1627,14 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 			}
 		}
 
+		if (!light_data_dirty && sky_scene_state.directional_light_updates > 0) {
+			// The lights changed before the other buffer's last write: this one still holds the older lights.
+			sky_scene_state.directional_light_updates--;
+			RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.last_frame_directional_lights);
+		}
 		if (light_data_dirty) {
 			RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.directional_lights);
+			sky_scene_state.directional_light_updates = 1;
 
 			SkyDirectionalLightData *temp = sky_scene_state.last_frame_directional_lights;
 			sky_scene_state.last_frame_directional_lights = sky_scene_state.directional_lights;

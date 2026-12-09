@@ -350,7 +350,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		LocalVector<GeometryInstanceSurfaceDataCache *> &alpha = render_list[RENDER_LIST_ALPHA].elements;
 		uint32_t kept = 0;
 		for (uint32_t i = 0; i < alpha.size(); i++) {
-			if (alpha[i]->shader && alpha[i]->shader->uses_position) {
+			if (alpha[i]->shader && alpha[i]->shader->is_screen_overlay()) {
 				alpha[kept++] = alpha[i];
 			}
 		}
@@ -652,16 +652,35 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		static const String trace_end_name = "PT Trace End "; // followed by the samples traced
 		// Cost per sample (ns) measured on an earlier frame; 0 until one is.
 		static double ns_per_sample = 0.0;
+		// The cost is measured a few frames late, so it cannot see geometry that joins the trace now (a surface leaving
+		// its pending state, hair coming into a close-up): a cost per sample past the cap's 20x margin under the
+		// watchdog makes dispatches sized at the old cost run past 2 s. A sharp rise in
+		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made after it has
+		// been timed (timestamps come back up to the frames in flight late: 8 traces later is safe), as Cycles'
+		// scheduler restarts small after a scene change.
+		static uint64_t traces = 0;
+		static uint64_t content_change_trace = 0;
+		static uint64_t content_primitives = 0;
+		traces++;
+		{
+			const uint64_t primitives = raytracing->get_trace_primitives();
+			if (primitives > content_primitives + content_primitives / 4 + 1024) {
+				content_change_trace = traces;
+				ns_per_sample = 0.0;
+			}
+			content_primitives = primitives;
+		}
+		const bool measured_after_change = traces > content_change_trace + 8;
 		{
 			RD *rd = RD::get_singleton();
 			// The last finished frame's trace (its timestamps come back a few frames late), the latest cost rather
-			// than an average: a volume entering the view raises it at once.
+			// than an average: a volume entering the view raises it at once. Not while it may predate a content rise.
 			uint64_t begin_ns = 0;
 			const uint32_t count = rd->get_captured_timestamps_count();
 			for (uint32_t i = 0; i < count; i++) {
 				const String name = rd->get_captured_timestamp_name(i);
 				if (name == trace_begin_name) {
-					begin_ns = rd->get_captured_timestamp_gpu_time(i);
+					begin_ns = measured_after_change ? rd->get_captured_timestamp_gpu_time(i) : 0;
 				} else if (begin_ns > 0 && name.begins_with(trace_end_name)) {
 					const uint64_t end_ns = rd->get_captured_timestamp_gpu_time(i);
 					const int64_t traced = name.substr(trace_end_name.length()).to_int();
@@ -675,7 +694,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t spp = (uint64_t)MAX(p_render_data->environment.is_valid() ? RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_samples_per_pixel(p_render_data->environment) : 1, 1);
 		const uint64_t width = (uint64_t)MAX(rt_size.width, 1);
 		const uint64_t height = (uint64_t)MAX(rt_size.height, 1);
-		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : uint64_t(262144);
+		// Unmeasured: 16384 samples (8.5 rows of a 1080p frame at one sample a pixel; 262144 before 9 Dec, two rows at
+		// 64 samples a pixel), under the watchdog up to 120 us a sample; a few frames of many small dispatches until
+		// the cost is known.
+		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : uint64_t(16384);
 		cap = CLAMP(cap, (uint64_t)4096, max_samples);
 		// Runs of samples need the pixel's work around its samples to be its own (raygen): not with indirect light
 		// reuse's reservoir or a co-tenant's depth composite, which traces as bands of whole pixels.
@@ -683,6 +705,16 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
+		// BERLENGA_PT_DISPATCH_LOG=1: how each trace was cut into dispatches and the cost it was sized at, to tell a
+		// dispatch that ran past the GPU watchdog from a hang or fault inside a short one.
+		static const bool dispatch_log = OS::get_singleton()->get_environment("BERLENGA_PT_DISPATCH_LOG") == "1";
+		if (dispatch_log) {
+			const uint64_t runs = (spp + run_samples - 1) / run_samples;
+			const uint64_t bands = (height + band_rows - 1) / band_rows;
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d",
+					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives));
+		}
 
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		for (uint64_t s0 = 0; s0 < spp; s0 += run_samples) {

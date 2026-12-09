@@ -435,6 +435,7 @@ func _species_hash() -> String:
 	return "%d meshes %s" % [seen.size(), ctx.finish().hex_encode()]
 
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	_t("ready")
 	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
@@ -4694,6 +4695,8 @@ func _pt_scaling() -> void:
 
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
+	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
+	_bench_time(100.0 * _shot_i)
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
 	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
@@ -4780,6 +4783,8 @@ func _time_realtime() -> void:
 			await RenderingServer.frame_post_draw
 			waited += 1
 			reasons = _shot_wm.get_sky_not_ready_reasons()
+		# The wait's length varies from launch to launch: the timed window's TIME starts at a fixed point after it.
+		_bench_time(100.0 * _shot_i + 50.0)
 		if waited > 0 or not _sky_settled:
 			for i in 64:
 				await RenderingServer.frame_post_draw
@@ -4815,3 +4820,10 @@ static func _dlss_presets(user_args: PackedStringArray) -> void:
 			if a.begins_with(kv[0]):
 				sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), a.substr(kv[0].length()))
 				print("DLSS_PRESET %s%s" % [kv[0], a.substr(kv[0].length())])
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)
