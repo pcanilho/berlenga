@@ -54,3 +54,21 @@ and passes, not blade triangles.
 
 Grass geometry and its cull job: the plants owner (PR 441). Cascades, the multi-view job and the screen-space pass:
 the shadow caching thread.
+
+## Built: screen-space sun shadows (9 Dec)
+
+Paulo picked the grass shadow LOD (card, 9 Dec 13:34Z). Its first part, the screen-space shadows, is built:
+
+- `servers/rendering/renderer_rd/effects/screen_space_shadows.{h,cpp}` and `shaders/effects/screen_space_shadows.glsl`,
+  a GLSL port of Bend Studio's `bend_sss_gpu.h` with its `BuildDispatchList()` (thirdparty/bend_sss, Apache 2.0):
+  60 samples a pixel, 4 hard samples, 8 fading ones, thickness 0.005, contrast 4 (the original's starting values).
+- Runs after the light buffers are written, before the opaque pass, from the depth pre-pass towards directional
+  light 0 when it casts shadows; written to an R8 texture at the internal size. The scene shader multiplies it into
+  light 0's shadow (set 1 binding 47; a 1x1 white texture when not made this frame). Not with MSAA or multiview.
+- Settings `rendering/lights_and_shadows/directional_shadow/screen_space_shadows` (on) and `..._thickness` (0.005);
+  env `BERLENGA_SCREEN_SPACE_SHADOWS=0/1`.
+- Cloud check (shadow_cache bench, lavapipe, shot 120): against the same frame with a 16384 px 32-bit shadow map,
+  the whole frame goes from 39.06 to 39.18 dB, and the 586 pixels it darkens are nearer the reference (mean error
+  22.2 to 20.3). It only darkens; off is the frame without it.
+- Pitfalls: `texelFetch` on a texture needs `GL_EXT_samplerless_texture_functions`; reading the 1x1 stand-in at
+  `gl_FragCoord` is out of bounds (0, black), so the fetch is clamped to its size.

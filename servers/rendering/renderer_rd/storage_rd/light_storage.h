@@ -943,6 +943,15 @@ public:
 
 		return blend_splits;
 	}
+	// The direction towards directional light `p_index` (view space, as written this frame) and its shadow opacity.
+	bool get_directional_light_to_light(uint32_t p_index, Vector3 &r_to_light, float &r_shadow_opacity) const {
+		if (directional_lights == nullptr || p_index >= max_directional_lights) {
+			return false;
+		}
+		r_to_light = Vector3(directional_lights[p_index].direction[0], directional_lights[p_index].direction[1], directional_lights[p_index].direction[2]);
+		r_shadow_opacity = directional_lights[p_index].shadow_opacity;
+		return true;
+	}
 	bool has_directional_shadows(const uint32_t p_directional_light_count) {
 		for (uint32_t i = 0; i < p_directional_light_count; i++) {
 			if (directional_lights[i].shadow_opacity > 0.001) {

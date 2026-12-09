@@ -3220,6 +3220,12 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_from" type="int" setter="" getter="" default="2">
 			The first cascade (from 0) [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame] draws every other frame and [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps in two parts: [code]2[/code] keeps the third and fourth of four splits.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the first shadow-casting [DirectionalLight3D] also gets screen-space shadows in the Forward+ renderer: short rays marched towards the light through the depth pre-pass add the contact detail the shadow maps lose (grass, small stones, creases). Not used with MSAA or multiview. Override with the [code]BERLENGA_SCREEN_SPACE_SHADOWS[/code] environment variable ([code]0[/code] or [code]1[/code]).
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness" type="float" setter="" getter="" default="0.005">
+			The depth each pixel is assumed to have when it casts a screen-space shadow, as a fraction of the non-linear depth between it and the far plane. Larger values join shadows across thin gaps; smaller values keep them off surfaces just behind a caster.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/size" type="int" setter="" getter="" default="4096">
 			The directional shadow's size in pixels. Higher values will result in sharper shadows, at the cost of performance. The value is rounded up to the nearest power of 2.
 		</member>

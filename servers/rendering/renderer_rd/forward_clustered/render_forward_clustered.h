@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
@@ -137,6 +138,8 @@ public:
 		};
 
 		RID render_sdfgi_uniform_set;
+		// Screen-space sun shadows written this frame (RenderForwardClustered::_pre_opaque_render): the frame number, else 0.
+		uint64_t screen_space_shadows_frame = 0;
 
 		void ensure_specular();
 		bool has_specular() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR); }
@@ -912,6 +915,9 @@ protected:
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+	// Screen-space sun shadows (Bend Studio): made on first use; the frame they were last written for this viewport.
+	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	static bool _screen_space_shadows_enabled();
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;

@@ -1903,6 +1903,17 @@ static bool _lighting_on_async_compute(RD::AsyncComputeScope p_scope) {
 	return enabled && RD::get_singleton()->has_async_compute_for_images(p_scope);
 }
 
+bool RenderForwardClustered::_screen_space_shadows_enabled() {
+	static const bool enabled = []() {
+		const String env = OS::get_singleton()->get_environment("BERLENGA_SCREEN_SPACE_SHADOWS");
+		if (!env.is_empty()) {
+			return env != "0";
+		}
+		return bool(GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows"));
+	}();
+	return enabled;
+}
+
 void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_gi, const RID *p_normal_roughness_slices, RID p_voxel_gi_buffer) {
 	// Render shadows while GI is rendering, due to how barriers are handled, this should happen at the same time
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
@@ -2043,6 +2054,29 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	uint32_t directional_light_count = 0;
 	uint32_t positional_light_count = 0;
 	_setup_lights_cluster_decals(p_render_data, directional_light_count, positional_light_count);
+
+	// Screen-space sun shadows (Bend Studio, docs/ideas/grass-shadow-lod.md): from the depth pre-pass towards the
+	// first directional light, when it casts shadows; the opaque pass multiplies them into its shadow.
+	if (rb_data.is_valid() && directional_light_count > 0 && _screen_space_shadows_enabled() && rb->get_view_count() == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED) {
+		Vector3 to_light;
+		float shadow_opacity = 0.0;
+		if (RendererRD::LightStorage::get_singleton()->get_directional_light_to_light(0, to_light, shadow_opacity) && shadow_opacity > 0.001) {
+			static const StringName sss_name = "screen_space_shadows";
+			const Size2i size = rb->get_internal_size();
+			if (!rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name)) {
+				rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, size);
+			}
+			if (screen_space_shadows == nullptr) {
+				screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
+			}
+			RENDER_TIMESTAMP("Screen Space Shadows");
+			RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
+			static const float thickness = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness");
+			screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name), size, p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
+			RD::get_singleton()->draw_command_end_label();
+			rb_data->screen_space_shadows_frame = RSG::rasterizer->get_frame_number();
+		}
+	}
 
 	if (rb_data.is_valid()) {
 		RENDER_TIMESTAMP("Update Volumetric Fog");
@@ -4388,6 +4422,17 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 	}
 
 	{
+		// Screen-space sun shadows, white (none) unless written this frame.
+		static const StringName sss_name = "screen_space_shadows";
+		RD::Uniform u;
+		u.binding = 47;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		const bool sss = rb_data.is_valid() && rb_data->screen_space_shadows_frame == RSG::rasterizer->get_frame_number() && rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name);
+		u.append_id(sss ? rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name) : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
+		uniforms.push_back(u);
+	}
+
+	{
 		RD::Uniform u;
 		u.binding = 28;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
@@ -4717,6 +4762,13 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
 		u.binding = 27;
 		u.append_id(p_geom_facing_texture);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 47;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
 		uniforms.push_back(u);
 	}
 	{
@@ -6315,6 +6367,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (ss_effects != nullptr) {
 		memdelete(ss_effects);
 		ss_effects = nullptr;
+	}
+
+	if (screen_space_shadows != nullptr) {
+		memdelete(screen_space_shadows);
+		screen_space_shadows = nullptr;
 	}
 
 	if (taa != nullptr) {
