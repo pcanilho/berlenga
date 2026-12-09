@@ -477,7 +477,7 @@ the same arithmetic (summed with signs: a first version kept the taps in an arra
 memory on GPUs, and lavapipe's LLVM never finished compiling it). Cloud S1 (lavapipe, 960, 10 settled frames): Render
 Opaque Pass median 3,651 -> 3,104 ms (-15%; two launches of the old build differ by 0.6%), image 39.7 dB against the
 old build where two old launches give 41.5 dB, same TAA edge noise, no structure. Setting
-rendering/terrain/compact_loops (on) leaves the loops to the compiler when off, for a PC A/B in one build.
+rendering/terrain/material/compact_shader_loops (on; main's name for its compile-time loops, 8 Dec) leaves the loops to the compiler when off, for a PC A/B in one build.
 
 Step 2 (8 Dec night): the layers' layer-invariant terms hoisted. Each of the five layer functions (tm_rock, tm_scree,
 tm_soil, tm_alluvium, tm_sand) worked out the same 9 m and 2.2 m tone patches and, untextured, the same five-octave
@@ -485,3 +485,17 @@ clod bump (four value noises an octave) from the same point, normal and footprin
 code inlined again per layer. tm_layer_common works them out once a pixel (in the blend only) and passes them in;
 same arithmetic. RADV: 111.9k -> 99.0k instructions (-31% from the first measure). With scans (the PC) only the tone
 patches were per layer, so the cut there is smaller.
+
+Step 3 (9 Dec): the cliff relief's remaining duplicate call sites. Re-attributed by stubbing each function (RADV): the
+fragment shader drew the relief's normal twice (the full relief for the roughness's slope variance, then the drawn
+normal), each a four-tap loop with the whole relief inlined, and the ledge-shadow march twice (once in the blend per
+pixel, once after it for faces read from the pages), each with two inlined copies of the coarse relief. Now
+tm_cl_normals takes both normals' eight taps in one kept loop (the first four only when the variance is wanted), and the
+march runs once after the blend for both paths: the blend per pixel keeps the normal it tested (tm_cl_lit_n), and the
+shadow multiplies SUN_SHADOW, since the rock detail's stones may have shaded it before. Same arithmetic. RADV: 99.0k ->
+87.4k instructions, 508 -> 451 KB (-39% from the first measure). Cloud S1 960 against step 2: 60.5 dB, max 17/255 on
+0.001% of pixels; opaque 3,457 -> 3,277 ms median, but across builds that also merged main, so only the size is
+claimed. A first version folded the march's start into its loop (step -1, `continue`): lavapipe's LLVM spent 20
+minutes on one pipeline, so the start keeps its own call. main's TM_COMPACT_LOOPS replacements (compile time, PR 442)
+no longer matched these loops and warned; the table is gone and its setting,
+rendering/terrain/material/compact_shader_loops, now drops the [[dont_unroll]] marks.

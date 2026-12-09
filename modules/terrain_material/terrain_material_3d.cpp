@@ -1613,24 +1613,7 @@ float tm_cl_disp(vec3 p, vec3 k, float tn) {
 }
 // The relief's normal at the undisplaced point p (landscape space), differenced over e (the pixel's footprint, so
 // relief finer than a pixel fades instead of aliasing).
-vec3 tm_cl_normal(vec3 p, vec3 nb, vec3 k, float e) {
-	vec3 m = normalize(vec3(nb.x, 0.0, nb.z));
-	vec3 t1 = cross(nb, vec3(0.0, 1.0, 0.0));
-	t1 = dot(t1, t1) > 1e-8 ? normalize(t1) : vec3(1.0, 0.0, 0.0);
-	vec3 t2 = cross(t1, nb);
-	vec3 a = p + t1 * e, b = p - t1 * e, c = p + t2 * e, d = p - t2 * e;
-	float tn = length(nb.xz) / max(nb.y, 1e-3);
-	// One call site in a loop kept a loop: four calls were four inlined copies of the whole relief (beds, joints,
-	// noise), most of the ground shader's code, which outgrew the GPU's instruction cache (Nsight: "No Instructions"
-	// the top stall of the ground's draw; NVIDIA 2024, reducing instruction cache misses).
-	// Summed with signs, not stored in an array indexed by the loop (local memory on some GPUs).
-	vec3 du = vec3(0.0), dv = vec3(0.0);
-	[[dont_unroll]] for (int i = 0; i < 4; i++) {
-		vec3 q = i == 0 ? a : (i == 1 ? b : (i == 2 ? c : d));
-		vec3 tp = q + m * tm_cl_disp(q, k, tn);
-		du += i == 0 ? tp : (i == 1 ? -tp : vec3(0.0));
-		dv += i == 2 ? tp : (i == 3 ? -tp : vec3(0.0));
-	}
+vec3 tm_cl_frame_normal(vec3 du, vec3 dv, vec3 nb) {
 	vec3 nn = cross(dv, du); // faces along nb while the displaced frame keeps its orientation
 	float l2 = dot(nn, nn);
 	if (l2 <= 1e-12) {
@@ -1644,6 +1627,41 @@ vec3 tm_cl_normal(vec3 p, vec3 nb, vec3 k, float e) {
 	// itself (the frame turned over, nn against nb: the back of a fold, whose mirror image lit a dark streak).
 	float cn = dot(nn, nb);
 	return cn < 0.35 ? normalize(mix(nb, nn, smoothstep(0.0, 0.35, cn))) : nn;
+}
+// Two of the relief's normals at once from one call site: r_n0 at scale k0 over e0 (only if both), the result at
+// scale k over e. The fragment shader wants both (the full relief's slope variance for the roughness, and the drawn
+// normal); two calls were two inlined copies of the whole relief.
+vec3 tm_cl_normals(vec3 p, vec3 nb, vec3 k0, float e0, bool both, vec3 k, float e, out vec3 r_n0) {
+	vec3 m = normalize(vec3(nb.x, 0.0, nb.z));
+	vec3 t1 = cross(nb, vec3(0.0, 1.0, 0.0));
+	t1 = dot(t1, t1) > 1e-8 ? normalize(t1) : vec3(1.0, 0.0, 0.0);
+	vec3 t2 = cross(t1, nb);
+	float tn = length(nb.xz) / max(nb.y, 1e-3);
+	// One call site in a loop kept a loop: four calls were four inlined copies of the whole relief (beds, joints,
+	// noise), most of the ground shader's code, which outgrew the GPU's instruction cache (Nsight: "No Instructions"
+	// the top stall of the ground's draw; NVIDIA 2024, reducing instruction cache misses).
+	// Summed with signs, not stored in an array indexed by the loop (local memory on some GPUs).
+	vec3 du0 = vec3(0.0), dv0 = vec3(0.0), du = vec3(0.0), dv = vec3(0.0);
+	[[dont_unroll]] for (int i = both ? 0 : 4; i < 8; i++) {
+		int j = i & 3;
+		float ej = i < 4 ? e0 : e;
+		vec3 q = j == 0 ? p + t1 * ej : (j == 1 ? p - t1 * ej : (j == 2 ? p + t2 * ej : p - t2 * ej));
+		vec3 tp = q + m * tm_cl_disp(q, i < 4 ? k0 : k, tn);
+		vec3 a = j == 0 ? tp : (j == 1 ? -tp : vec3(0.0));
+		vec3 b = j == 2 ? tp : (j == 3 ? -tp : vec3(0.0));
+		du0 += i < 4 ? a : vec3(0.0);
+		dv0 += i < 4 ? b : vec3(0.0);
+		du += i < 4 ? vec3(0.0) : a;
+		dv += i < 4 ? vec3(0.0) : b;
+	}
+	r_n0 = both ? tm_cl_frame_normal(du0, dv0, nb) : nb;
+	return tm_cl_frame_normal(du, dv, nb);
+}
+// The relief's normal at the undisplaced point p (landscape space), differenced over e (the pixel's footprint, so
+// relief finer than a pixel fades instead of aliasing).
+vec3 tm_cl_normal(vec3 p, vec3 nb, vec3 k, float e) {
+	vec3 n0;
+	return tm_cl_normals(p, nb, k, e, false, k, e, n0);
 }
 )";
 	if (cliff_self_shadow) {
@@ -1673,11 +1691,11 @@ float tm_cl_shadow(vec3 p, vec3 nb, vec3 k, vec3 l, float e, float j) {
 		return 1.0; // the face itself turns from the sun: its lighting and the shadow map have it
 	}
 	float tn = length(nb.xz) / max(nb.y, 1e-3);
-	vec3 s0 = p + m * tm_cl_disp_coarse(p, k, tn);
 	// Long enough to clear the relief's whole range (about 4 k) at that rise.
 	float t_max = clamp(4.0 * (k.x + k.y + k.z) / rise, 1.0, 16.0);
 	float vis = 1.0;
 	const int STEPS = 12;
+	vec3 s0 = p + m * tm_cl_disp_coarse(p, k, tn);
 	[[dont_unroll]] for (int i = 0; i < STEPS; i++) {
 		float u = (float(i) + j) / float(STEPS);
 		float t = max(t_max * u * u, 2.0 * e);
@@ -2604,6 +2622,7 @@ void fragment() {
 	// ground opened by prints. The cliff and bank relief read pages (a depth check picks the right one of two
 	// surfaces at a point) and keep their ledges' sun shadow per pixel (below the blend).
 	bool tm_vt = false;
+	vec3 tm_cl_lit_n = vec3(0.0); // the cliff relief's shaded normal per pixel, for its ledge shadow after the blend
 	int tm_vt_side = -1;
 	float tm_vt_why = -1.0; // the debug view's: -1 not tried, 0 read, else tm_vt_sample's reason (r3.a)
 	bool tm_vt_relief = tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0;
@@ -2985,16 +3004,16 @@ void fragment() {
 		float cl_eta = 1.0 - smoothstep(0.3, 0.6, cl_fp);
 		vec3 cl_k0 = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj);
 		vec3 cl_kk = cl_k0 * cl_eta * (1.0 - smoothstep(0.6, 1.2, cl_fp));
+		vec3 cl_nb = normalize(tm_cl_n.xyz);
+		vec3 cl_nf;
+		vec3 cl_n = tm_cl_normals(tm_cl_p.xyz, cl_nb, cl_k0, 0.6, cl_eta < 1.0, cl_kk, max(0.15, cl_fp), cl_nf);
 		if (cl_eta < 1.0) {
 			// The full relief's slope over a quarter of the thinnest spacing: its variance at the scale it was drawn.
-			vec3 cl_nb = normalize(tm_cl_n.xyz);
-			vec3 cl_nf = tm_cl_normal(tm_cl_p.xyz, cl_nb, cl_k0, 0.6);
 			float cl_c = clamp(dot(cl_nf, cl_nb), 0.2, 1.0);
 			float cl_var = (1.0 / (cl_c * cl_c) - 1.0) * (1.0 - cl_eta * cl_eta);
 			float cl_a = rough * rough;
 			rough = sqrt(sqrt(cl_a * cl_a + 2.0 * cl_var));
 		}
-		vec3 cl_n = tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, max(0.15, cl_fp));
 		cl_n = normalize(mat3(MODEL_MATRIX) * cl_n);
 		sn = normalize(cl_n + dn);
 		tm_macro_n = cl_n;
@@ -3002,14 +3021,8 @@ void fragment() {
 	if (cliff_self_shadow) {
 		// Where the relief is still wider than a pixel and the pixel faces the sun. sun_direction() is zero under
 		// the path tracer, which traces the displaced faces' own shadows.
-		c += R"(		vec3 cl_l = sun_direction();
-		float cl_k = cl_kk.x + cl_kk.y + cl_kk.z;
-		if (dot(cl_l, cl_l) > 0.5 && dot(sn, cl_l) > 0.0 && cl_k > 0.5 * cl_fp) {
-			vec3 cl_ll = normalize(inverse(mat3(MODEL_MATRIX)) * cl_l);
-			float cl_j = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
-			float cl_v = tm_cl_shadow(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, cl_ll, cl_fp, cl_j);
-			SUN_SHADOW = mix(1.0, cl_v, smoothstep(0.5 * cl_fp, cl_fp, cl_k));
-		}
+		// The march itself runs once after the blend, for this path and the pages' (one inlined copy of it).
+		c += R"(		tm_cl_lit_n = sn;
 )";
 	}
 	c += R"(	}
@@ -3190,17 +3203,19 @@ void fragment() {
 		if (cliff_self_shadow) {
 			// Relief read from the pages (their normal and the faces' weathering hold the relief at the page's
 			// texel): the ledges' shadow on the treads still per pixel, as the blend draws it above.
-			c += R"(	if (tm_vt && (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0)) {
+			// The blend per pixel tested its own normal right after the relief's (tm_cl_lit_n); the pages test theirs.
+			// SUN_SHADOW multiplies: the rock detail's stones may have shaded it first.
+			c += R"(	if (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0) {
 		float cl_fp = max(length(tm_view_v) * tm_pix, tm_lod_fp);
 		float cl_eta = 1.0 - smoothstep(0.3, 0.6, cl_fp);
 		vec3 cl_kk = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj) * cl_eta * (1.0 - smoothstep(0.6, 1.2, cl_fp));
 		vec3 cl_l = sun_direction();
 		float cl_k = cl_kk.x + cl_kk.y + cl_kk.z;
-		if (dot(cl_l, cl_l) > 0.5 && dot(sn, cl_l) > 0.0 && cl_k > 0.5 * cl_fp) {
+		if (dot(cl_l, cl_l) > 0.5 && dot(tm_vt ? sn : tm_cl_lit_n, cl_l) > 0.0 && cl_k > 0.5 * cl_fp) {
 			vec3 cl_ll = normalize(inverse(mat3(MODEL_MATRIX)) * cl_l);
 			float cl_j = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
 			float cl_v = tm_cl_shadow(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, cl_ll, cl_fp, cl_j);
-			SUN_SHADOW = mix(1.0, cl_v, smoothstep(0.5 * cl_fp, cl_fp, cl_k));
+			SUN_SHADOW *= mix(1.0, cl_v, smoothstep(0.5 * cl_fp, cl_fp, cl_k));
 		}
 	}
 )";
@@ -3991,9 +4006,9 @@ void fragment() {
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && !TM_VT_ANY) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
-	// Setting rendering/terrain/compact_loops (shader build time, on): off, the loops written [[dont_unroll]] are left
+	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left
 	// to the compiler, which may unroll them (the size before, for A/B).
-	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/compact_loops", true))) {
+	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/compact_shader_loops", true))) {
 		c = c.replace("[[dont_unroll]] ", "");
 	}
 	return c;
@@ -4165,61 +4180,12 @@ void TerrainMaterial3D::_update_params() {
 	emit_changed();
 }
 
-// Compile time (docs/ideas/pipeline-precompilation.md, "Terrain material compile time"). GPU compilers inline every
-// call, so a helper evaluated four times for a finite-difference normal is compiled four times over: the rock detail's
-// stone heights (8 KB of code) and the cliff relief's displacement were most of the colour pass's pipeline build (on
-// lavapipe 66 s to 34 s with these as loops). The loops do the same arithmetic in the same order, so the image is the
-// same; a GPU compiler that unrolls them is back where it started. Applied to the generated code as replacements, so
-// the readable straight-line form stays in the source above; a pattern edited away there is reported once and left
-// as written. Off: rendering/terrain/material/compact_shader_loops.
-static const char *TM_COMPACT_LOOPS[][3] = {
-	{ // tm_rock_detail: the height and its three forward differences.
-			"vec3 tm_rock_detail(",
-			R"(	vec2 h0 = tm_rd_height(p, face, scree, blocks, dx, dy);
-	float hx = tm_rd_height(p + vec3(e, 0.0, 0.0), face, scree, blocks, dx, dy).x;
-	float hy = tm_rd_height(p + vec3(0.0, e, 0.0), face, scree, blocks, dx, dy).x;
-	float hz = tm_rd_height(p + vec3(0.0, 0.0, e), face, scree, blocks, dx, dy).x;
-	vec3 grad = vec3(hx - h0.x, hy - h0.x, hz - h0.x) / e;)",
-			R"(	vec2 hs[4];
-	for (int i = 0; i < 4; i++) {
-		vec3 q = p;
-		if (i > 0) {
-			q[i - 1] += e;
-		}
-		hs[i] = tm_rd_height(q, face, scree, blocks, dx, dy);
-	}
-	vec2 h0 = hs[0];
-	vec3 grad = vec3(hs[1].x - h0.x, hs[2].x - h0.x, hs[3].x - h0.x) / e;)" },
-	{ // tm_cl_normal: the displaced points either side along both tangents.
-			"vec3 tm_cl_normal(",
-			R"(	vec3 du = (a + m * tm_cl_disp(a, k, tn)) - (b + m * tm_cl_disp(b, k, tn));
-	vec3 dv = (c + m * tm_cl_disp(c, k, tn)) - (d + m * tm_cl_disp(d, k, tn));)",
-			R"(	vec3 q[4] = vec3[](a, b, c, d);
-	for (int i = 0; i < 4; i++) {
-		q[i] += m * tm_cl_disp(q[i], k, tn);
-	}
-	vec3 du = q[0] - q[1];
-	vec3 dv = q[2] - q[3];)" },
-};
-
+// Compile time and code size (docs/ideas/pipeline-precompilation.md, "Terrain material compile time";
+// docs/ideas/terrain-virtual-texture.md, "The ground shader's size"): the repeated height evaluations of the rock
+// detail and cliff relief normals are written as loops in the source above, one call site each, kept loops by
+// [[dont_unroll]]; rendering/terrain/material/compact_shader_loops off leaves them to the compiler.
 String TerrainMaterial3D::get_shader_code() const {
-	String c = _generate_shader_code();
-	if (!bool(GLOBAL_DEF("rendering/terrain/material/compact_shader_loops", true))) {
-		return c;
-	}
-	for (const auto &pair : TM_COMPACT_LOOPS) {
-		const String from = String::utf8(pair[1]);
-		const int at = c.find(from);
-		if (at < 0) {
-			// Only when the function that holds it is generated at all (rock detail, cliff relief).
-			if (c.contains(pair[0])) {
-				WARN_PRINT_ONCE("TerrainMaterial3D: a compact-loop pattern no longer matches the generated code; that part compiles unrolled (see TM_COMPACT_LOOPS).");
-			}
-			continue;
-		}
-		c = c.substr(0, at) + String::utf8(pair[2]) + c.substr(at + from.length());
-	}
-	return c;
+	return _generate_shader_code();
 }
 
 void TerrainMaterial3D::update_shader() {
