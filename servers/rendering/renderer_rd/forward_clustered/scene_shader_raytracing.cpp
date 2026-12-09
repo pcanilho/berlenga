@@ -440,6 +440,9 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	SafeFlag done;
 	WorkerThreadPool::TaskID worker_id = WorkerThreadPool::INVALID_TASK_ID;
 	uint64_t start_usec = 0;
+	uint64_t worker_start_usec = 0; // The worker's three steps, for the PT_PIPELINE rebuilt line.
+	uint64_t shaders_end_usec = 0;
+	uint64_t pipeline_end_usec = 0;
 	uint32_t compiled_count = 0; // Hit groups compiled by this build (the others were already built).
 };
 
@@ -570,6 +573,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 		}
 		slot_order_dirty = true;
 		ready_version++;
+		last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
 		for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 			_bundle_resize_for_slots(kv.value);
 			kv.value.per_hg_states[failed_index] = HGState::Failed;
@@ -598,6 +602,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	}
 	slot_order_dirty = true;
 	ready_version++;
+	last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
 
 	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 		PipelineBundle &bundle = kv.value;
@@ -1044,6 +1049,119 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 	}
 	MutexLock lock(compile_lane.mutex);
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
+// Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
+
+static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest);
+
+static const struct {
+	const char *name;
+	uint32_t flag;
+} RT_SCENE_FEATURE_NAMES[] = {
+	{ "snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
+	{ "glaze", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GLAZE },
+	{ "ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
+	{ "mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
+	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
+	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
+};
+
+String SceneShaderRaytracing::_scene_features_path() const {
+	const String &cache_dir = ShaderRD::get_shader_cache_user_dir();
+	return cache_dir.is_empty() ? String() : cache_dir.path_join("RaytracingSPIRV").path_join("scene_features.txt");
+}
+
+void SceneShaderRaytracing::_load_scene_features() {
+	predicted_present_features = 0;
+	const String path = _scene_features_path();
+	if (path.is_empty() || !FileAccess::exists(path)) {
+		return;
+	}
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	if (f.is_null() || f->get_line() != "berlenga-rt-scene-features 1") {
+		return;
+	}
+	while (!f->eof_reached()) {
+		const String name = f->get_line().strip_edges();
+		for (const auto &feature : RT_SCENE_FEATURE_NAMES) {
+			if (name == feature.name) {
+				predicted_present_features |= feature.flag;
+			}
+		}
+	}
+	saved_present_features = predicted_present_features;
+}
+
+void SceneShaderRaytracing::_save_scene_features() {
+	saved_present_features = seen_present_features;
+	const String path = _scene_features_path();
+	if (path.is_empty()) {
+		return;
+	}
+	String text = "berlenga-rt-scene-features 1\n";
+	for (const auto &feature : RT_SCENE_FEATURE_NAMES) {
+		if (seen_present_features & feature.flag) {
+			text += String(feature.name) + "\n";
+		}
+	}
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
+	const String tmp_path = path + ".tmp";
+	Ref<FileAccess> f = FileAccess::open(tmp_path, FileAccess::WRITE);
+	if (f.is_null()) {
+		return;
+	}
+	f->store_string(text);
+	f.unref();
+	Ref<DirAccess> da = DirAccess::create_for_path(path);
+	if (da.is_null() || da->rename(tmp_path, path) != OK) {
+		DirAccess::remove_absolute(tmp_path);
+	}
+}
+
+uint32_t SceneShaderRaytracing::predict_loading_variant(uint32_t p_rt_flags) {
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/precompile/predict_scene_features")) {
+		return p_rt_flags;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (prediction_start_usec == 0) {
+		prediction_start_usec = now;
+	}
+	// A feature counts as used once a frame has held it (its elision bit clear while elision is on).
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
+		seen_present_features |= RT_FLAG_SCENE_ELISION_MASK & ~p_rt_flags;
+	}
+	// Frames since a material last arrived: with builds on the render thread a frame can take seconds, so the
+	// quiet period counts frames as well as time.
+	if (last_slot_fill_usec != frames_quiet_since_fill) {
+		frames_quiet_since_fill = last_slot_fill_usec;
+		frames_since_slot_fill = 0;
+	}
+	frames_since_slot_fill++;
+	const uint32_t predicted = p_rt_flags & ~predicted_present_features;
+	if (!scene_features_settled && predicted != p_rt_flags) {
+		// A predicted feature has not arrived: settled once the materials the last launch held have all arrived
+		// (no slot held for one is left), none came for a few seconds and the predicted variant holds them all.
+		bool held_slot_left = false;
+		for (uint32_t i = 1; i < hit_group_slots.size() && !held_slot_left; i++) {
+			held_slot_left = hit_group_slots[i].reserved;
+		}
+		const bool quiet = !held_slot_left && now - MAX(last_slot_fill_usec, prediction_start_usec) >= SCENE_FEATURES_SETTLE_USEC && frames_since_slot_fill >= SCENE_FEATURES_SETTLE_FRAMES && is_pipeline_bundle_complete(predicted);
+		if (quiet || now - prediction_start_usec >= SCENE_FEATURES_GIVE_UP_USEC) {
+			scene_features_settled = true;
+			_pt_pipeline_log("settled", p_rt_flags, vformat("predicted 0x%x", predicted));
+		}
+	} else if (!scene_features_settled && (seen_present_features & predicted_present_features) == predicted_present_features) {
+		// Every predicted feature has arrived: the prediction is the scene.
+		scene_features_settled = true;
+	}
+	// Written once the scene has loaded, and again when a feature arrives later (snow streamed in): the next launch
+	// keeps compiled in what this one ended up using.
+	if (scene_features_settled && seen_present_features != saved_present_features) {
+		_save_scene_features();
+	}
+	return scene_features_settled ? p_rt_flags : predicted;
 }
 
 void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
@@ -2165,6 +2283,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		p_task->done.set();
 	};
 
+	p_task->worker_start_usec = OS::get_singleton()->get_ticks_usec();
 	uint32_t n = (uint32_t)p_task->slots.size();
 	p_task->new_per_hg_shaders.resize(n);
 	p_task->new_ready_mask.resize(n);
@@ -2293,6 +2412,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		p_task->new_ready_mask[i] = true;
 	};
 	rt_parallel_for(n, parallel ? rt_parallel_build_threads() : 1, build_slot);
+	p_task->shaders_end_usec = OS::get_singleton()->get_ticks_usec();
 	for (uint32_t i = 1; i < n; i++) {
 		if (p_task->slots[i].existing_per_hg_shader.is_null() && p_task->new_per_hg_shaders[i].is_valid()) {
 			p_task->compiled_count++;
@@ -2341,6 +2461,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
 			RT_MAX_RECURSION_DEPTH);
+	p_task->pipeline_end_usec = OS::get_singleton()->get_ticks_usec();
 	if (new_pipeline.is_null()) {
 		cleanup_created();
 		p_task->failed = true;
@@ -2443,7 +2564,9 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		ready += p_task->new_ready_mask[i] ? 1 : 0;
 		failed += (p_task->slots[i].needs_compile && !p_task->new_ready_mask[i]) ? 1 : 0;
 	}
-	_pt_pipeline_log("rebuilt", p_task->rt_flags, vformat("%.1f ms", seconds * 1000.0));
+	// Where the time went: waiting for the lane, the hit groups' SPIR-V and shader objects, then the driver (the
+	// hit group libraries not built yet, the raygen/miss library, the link).
+	_pt_pipeline_log("rebuilt", p_task->rt_flags, vformat("%.1f ms groups %d compiled %d queued %.1f ms shaders %.1f ms pipeline %.1f ms", seconds * 1000.0, ready, p_task->compiled_count, p_task->worker_start_usec > p_task->start_usec ? (p_task->worker_start_usec - p_task->start_usec) / 1000.0 : 0.0, p_task->shaders_end_usec > p_task->worker_start_usec ? (p_task->shaders_end_usec - p_task->worker_start_usec) / 1000.0 : 0.0, p_task->pipeline_end_usec > p_task->shaders_end_usec ? (p_task->pipeline_end_usec - p_task->shaders_end_usec) / 1000.0 : 0.0));
 	const String line = vformat("Path tracing: pipeline variant 0x%x rebuilt with %d material hit groups (%d compiled, %d failed) in %.1f s.", p_task->rt_flags, ready, p_task->compiled_count, failed, seconds);
 	if (seconds >= 2.0) {
 		print_line(line);
@@ -2631,6 +2754,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	}
 	_load_slot_order();
 	_load_recorded_variants();
+	_load_scene_features();
 
 	// Now create a version to access the embedded raytracing shader
 	raygen_shader_version = raygen_shader.version_create();
@@ -2669,14 +2793,22 @@ void SceneShaderRaytracing::init(const String p_defines) {
 				_start_variant_task(predicted | RT_FLAG_IR_PASSES | RT_FLAG_DLSS_RR_ENABLED, true);
 			}
 		} else if (!async_compilation_enabled) {
-			const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);
+			// Built here, on the render thread, before the first frame. The variant the last launch traced most when
+			// there is one (it is the one the frames will ask for, on the 4090 an 18 s build each way); else a guess.
+			const bool recorded = !recorded_variants.is_empty() && GLOBAL_GET("rendering/pathtracing/precompile/recorded_variants");
+			uint32_t startup_flags = recorded ? recorded_variants[0].rt_flags : uint32_t(RT_FLAG_NONE);
+			if (recorded && GLOBAL_GET("rendering/pathtracing/precompile/predict_scene_features")) {
+				// As predict_loading_variant() will ask for it: the features the scene ended up using stay in.
+				startup_flags &= ~predicted_present_features;
+			}
+			const PipelineBundle &b = ensure_pipeline_bundle(startup_flags);
 			if (!b.pipeline.is_valid()) {
 				WARN_PRINT("Failed to create default raytracing pipeline bundle");
 			}
 			// A start-up guess, not a use: frames usually trace another variant (their sample
 			// count and bounces are part of the flags), so this one must not be kept rebuilding.
-			HashMap<uint32_t, PipelineBundle>::Iterator guess = pipeline_bundles.find(RT_FLAG_NONE);
-			if (guess != pipeline_bundles.end()) {
+			HashMap<uint32_t, PipelineBundle>::Iterator guess = pipeline_bundles.find(startup_flags);
+			if (!recorded && guess != pipeline_bundles.end()) {
 				guess->value.last_used_tick = 0;
 				guess->value.last_used_usec = 0;
 			}
