@@ -168,7 +168,7 @@ raster levers (GPU-driven plants, terrain VT, shadow caching) in.
 
 ## Status
 
-**Step 1 done (8 Dec, cloud, lavapipe).** Code: raygen `rt_hybrid_gi_main()` (RT_FLAG bit 19 `RT_FLAG_HYBRID_GI`,
+**Step 1 done (8 Dec, cloud, lavapipe).** Code: raygen `rt_hybrid_gi_main()` (RT_FLAG bit 23 `RT_FLAG_HYBRID_GI`, moved from 19 on 9 Dec: ReSTIR's IR passes had it first;
 compile key bit 28, raygen set bindings 57 normal-roughness, 58/59 raw sample), `shaders/effects/rt_gi_denoise.glsl`
 (modes 0 temporal, 3 anti-firefly, 1 spatial, 2 resolve), `RenderForwardClusteredPT::_render_rt_gi()` before the
 opaque pass, the culler's `rt_gather` (RT instance lists without turning raster shadows off).
