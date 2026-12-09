@@ -74,6 +74,11 @@ void Streamline::register_singleton() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_frame_limit_us", PROPERTY_HINT_RANGE, "0,1000000,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,G,H,I,J,K,L,M,N,O"), "?");
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E,F,G,H,I,J,K,L,M,N,O"), "?");
+	// DLSS Frame Generation: off is upstream behaviour. Defined here, before the device exists, because Streamline
+	// reads both right after device creation (defined with the rendering server's settings they read as missing,
+	// and frame_generation_ui as false).
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/frame_generation", PROPERTY_HINT_ENUM, "Off,2x,3x,4x,Max"), 0);
+	GLOBAL_DEF("rendering/streamline/frame_generation_ui", true);
 }
 
 Streamline *Streamline::get_singleton() {
