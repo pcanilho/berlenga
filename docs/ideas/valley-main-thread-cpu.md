@@ -126,4 +126,21 @@ read worked out the surface height twice (once inside sample_depth, once for the
 answers. No gain shows here (the second read was on wet points only); a coast view with most points wet pays half.
 Nothing more to take from the sea's reads on this view; the "2 us a point" above was heights_at over all producers.
 
-Next on the main thread: the ripples and the ground's per-tick water grid (world streaming thread).
+Round 9 (9 Dec, ripples and the ground's water grid: tried and dropped). On the round 7 build the ground's sand ripples were about 10% of the main thread
+(the ripple automaton, up to 4 steps a tick over a 320 x 320 window, and the per-tick scan of the field for changed
+texels) and the ground's water grid about 3% (one river read per point every half second). Tried, each checked
+bit-identical against the old code over a 13 min run (4,500 ripple steps, a million water points):
+- Ripple creep and avalanche passes sliced over the worker pool (each slice its own rows, or columns, in the serial
+  order), wraps as compares instead of modulos: median 9.5 -> 17.5 ms.
+- The ground's water grid as one batch (a new WorldWater::heights_except_at, the river's reads on workers as
+  heights_at does): with the ripples back on the main thread still median 20 ms, p90 125 ms.
+- Neither batch, compares kept: 10.1 ms against 9.5 ms (no gain).
+The main thread waits for each group task, and on the cloud's 4 cores the workers are often inside long low-priority
+jobs (cover tiles, streaming), so a short fan-out costs a long wait. All reverted. Worth an A/B for the same reason: the
+batched reads that are already in (WaterCurrentBend via heights_at, round 5).
+
+Next on the main thread, ripples: the established route is the automaton on the GPU (a compute pass over the
+window, as the deformation field already has GroundDeformGPU), or stepping it a frame behind on a worker
+(double-buffered); both change when a step lands, so they need a visual check first. The field's change scan could
+skip when nothing wrote the field since the last scan, once every writer (CPU, GPU readback, rut store, shift)
+bumps one serial.
