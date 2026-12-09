@@ -38,8 +38,9 @@ while it runs (+24.5 ms a frame in the raster capture); the boot splash 3D view 
    puts a full barrier at every dependency level; async overlap measured flat because little is queued to overlap.
 4. **Sky.** Unreal: sky-view LUT 200x100 and a 32^3 aerial perspective volume (0.17 ms of LUTs on a GTX 1080),
    clouds traced at quarter resolution or 1 pixel in 16 a frame with reconstruction, sky light capture
-   time-sliced. Ours marches the clouds in the screen sky shader plus a reflection octmap; dispatches are one wave,
-   so the longest ray sets the time (clouds thread finding, 8 Dec).
+   time-sliced. We already have the air tables (0b2bd1d3, 0.45 ms) and a 16-slice octmap (df895d91); the 13 ms is the
+   cloud march (half res 9.7 + octmap band 3.3), whose dispatches are one wave, so the longest ray sets the time.
+   In progress: split lighting (Smolder, SIGGRAPH 2026), then reflection-grade octmap rays.
 5. **Raster.** Fortnite Chapter 4 took grass out of the shadow maps (contact shadows) and used 60k-triangle tree
    shadow proxies instead of 300k. Nanite and Nanite Foliage (voxels far away, assemblies, skinned wind) make the
    rest a few GPU-driven passes.
@@ -70,7 +71,7 @@ while it runs (+24.5 ms a frame in the raster capture); the boot splash 3D view 
 1. Raster G-buffer first hit for the path tracer, as a switch (decision card to Paulo, 9 Dec). The RT GI tier's
    raygen already starts from the raster G-buffer and reuses our closest hit. Pays only with item 5.
    Sizing: meadow 0.75 default vs GRASS_DIAG=bounce0 on the PC.
-2. Sky to 2 ms (clouds thread: Nubis stages plus Unreal's LUT split and time-sliced capture).
+2. Sky to 2 ms (clouds thread: the cloud march; split lighting, reflection-grade octmap rays, Nubis stages).
 3. GPU fed: label and batch the S1 ping-pong; barriers per frame as a tracked metric (frame graph thread).
 4. Per-path cost: PR 462 live state, PR 454 bounce hit groups, OMM 2-state default, ray proxies default, mesh/cluster
    LOD, then a per-frame ray budget (VRRT).
