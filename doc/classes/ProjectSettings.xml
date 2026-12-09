@@ -3513,7 +3513,7 @@
 		<member name="rendering/pathtracing/transmission" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces light through surfaces with [member BaseMaterial3D.transmission_enabled] as thin glass: rays and shadows pass straight through, tinted by the albedo, less the light the surface reflects, and blurred by roughness. Surfaces with [member BaseMaterial3D.refraction_enabled] pass [code]1 - alpha[/code] of the light the same way, without the refraction offset. [member BaseMaterial3D.transmission_texture] scales the transmission by its red channel. Shaders write [code]TRANSMISSION[/code] for the same effect; the rasterizer ignores it, so a shader that wants it in raster reads the screen behind itself, as BaseMaterial3D's Transmission does. When disabled, these surfaces are traced opaque.
 		</member>
-		<member name="rendering/pathtracing/ray_proxies" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/ray_proxies" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], diffuse bounce rays trace the stand-in meshes set with [method RenderingServer.mesh_set_ray_proxy_mesh] instead of the meshes themselves (opaque cards in place of alpha-tested leaves, as Assassin's Creed Shadows traces its forests' diffuse GI). Camera, shadow and specular rays stay exact. The proxies take one bit of the eight-bit ray mask, leaving five shadow-caster groups instead of six. Takes effect on restart.
 		</member>
 		<member name="rendering/pathtracing/ray_proxy_camera_pixels" type="float" setter="" getter="" default="0.0">
