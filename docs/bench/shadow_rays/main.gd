@@ -18,6 +18,16 @@ extends Node3D
 #     --frames=N                    frames rendered before the still and timing (8)
 #     --time=N                      then time N frames and print SHADOW_RAYS_BENCH (0: none)
 #     --out=FILE                    still (shadow_rays.png)
+#     --pt-wait-max=S               longest wait for the path tracer to be ready, seconds (600)
+#
+# Repeatable: the bench first waits until no pipeline or hit group compiles and no surface is pending (two traced
+# frames, then RenderingServer.get_rendering_not_ready_reasons()), then traces the still and the timing in a fresh
+# SubViewport over the same world. A fresh viewport starts its path tracer's frame index (the samples' random
+# seeds) and its temporal history at zero, so two launches give the same image whatever the wait took; frames traced
+# while hit groups were still building never reach the still.
+# The engine must also trace each frame repeatably: the radiance cache's resolve and the light visibility memory's
+# fold run in their own dispatch before the trace (docs/ideas/pt-repeatable-frames.md). Without them two launches
+# differ by a few hundred pixels with --haze.
 #
 # Casters, left to right, back row then front row:
 #   alpha scissor (checker alpha), alpha scissor triplanar, alpha scissor nearest filter, instance fade (opaque at
@@ -48,8 +58,7 @@ void fragment() {
 var args := {}
 var frames := 8
 var time_frames := 0
-var n := 0
-var t0 := 0
+var cam: Camera3D
 var out := "shadow_rays.png"
 
 
@@ -122,7 +131,7 @@ func _ready() -> void:
 	floor_mi.material_override = floor_mat
 	add_child(floor_mi)
 
-	var cam := Camera3D.new()
+	cam = Camera3D.new()
 	cam.position = Vector3(0, 5.0, 6.5)
 	add_child(cam)
 	cam.look_at(Vector3(0, 0.3, 0.0))
@@ -131,6 +140,7 @@ func _ready() -> void:
 		_forest()
 	else:
 		_casters()
+	_run.call_deferred()
 
 
 func _checker(p_alpha: bool, p_size := 32, p_cells := 8) -> ImageTexture:
@@ -340,19 +350,67 @@ func _forest() -> void:
 	add_child(mmi)
 
 
-func _process(_delta: float) -> void:
-	n += 1
-	if n == frames:
+func _run() -> void:
+	await _wait_for_path_tracer()
+	# The still and the timing in a fresh viewport over the same world: frame index and history from zero.
+	var sv := SubViewport.new()
+	sv.size = get_viewport().get_visible_rect().size
+	sv.world_3d = get_viewport().world_3d
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var sv_cam := Camera3D.new()
+	sv_cam.transform = cam.global_transform
+	sv_cam.fov = cam.fov
+	sv.add_child(sv_cam)
+	add_child(sv)
+	sv_cam.current = true
+	get_viewport().disable_3d = true
+	RenderingServer.viewport_set_measure_render_time(sv.get_viewport_rid(), true)
+	for i in frames:
 		await RenderingServer.frame_post_draw
-		get_viewport().get_texture().get_image().save_png(out)
-		_log("saved %s" % out)
-		if time_frames <= 0:
-			get_tree().quit()
-			return
-		t0 = Time.get_ticks_usec()
-	elif time_frames > 0 and n == frames + time_frames:
-		var ms := (Time.get_ticks_usec() - t0) / 1000.0 / time_frames
-		var gpu := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
-		print("SHADOW_RAYS_BENCH mode=%s scene=%s frame_ms=%.3f gpu_ms=%.3f" % [args.get("shadow-rays", "inline"), args.get("scene", "casters"), ms, gpu])
-		print("RESULT frame_ms=%.3f gpu_ms=%.3f" % [ms, gpu]) # tools/perf_gate.py
+	if not _pt_ready():
+		push_warning("path tracer not ready at the still (%s): it may differ between launches" % _not_ready_reasons())
+	sv.get_texture().get_image().save_png(out)
+	_log("saved %s" % out)
+	if time_frames <= 0:
 		get_tree().quit()
+		return
+	var t0 := Time.get_ticks_usec()
+	for i in time_frames:
+		await RenderingServer.frame_post_draw
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0 / time_frames
+	var gpu := RenderingServer.viewport_get_measured_render_time_gpu(sv.get_viewport_rid())
+	print("SHADOW_RAYS_BENCH mode=%s scene=%s frame_ms=%.3f gpu_ms=%.3f" % [args.get("shadow-rays", "inline"), args.get("scene", "casters"), ms, gpu])
+	print("RESULT frame_ms=%.3f gpu_ms=%.3f" % [ms, gpu]) # tools/perf_gate.py
+	get_tree().quit()
+
+
+# Ready: no surface pending, no pipeline or hit group compiling.
+func _pt_ready() -> bool:
+	var mask := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+	return (int(RenderingServer.get_rendering_not_ready_reasons()) & mask) == 0
+
+
+# Two traced frames first (nothing is pending before the first one has looked at the scene), then until ready.
+func _wait_for_path_tracer() -> void:
+	var start := Time.get_ticks_msec()
+	var limit := float(args.get("pt-wait-max", "600")) * 1000.0
+	var waited := 0
+	while waited < 2 or (not _pt_ready() and Time.get_ticks_msec() - start < limit):
+		await RenderingServer.frame_post_draw
+		waited += 1
+	if _pt_ready():
+		_log("path tracer ready after %d frames, %.1f s" % [waited, (Time.get_ticks_msec() - start) / 1000.0])
+	else:
+		push_warning("path tracer still not ready after %.0f s (%s): tracing anyway" % [limit / 1000.0, _not_ready_reasons()])
+
+
+func _not_ready_reasons() -> String:
+	var r := RenderingServer.get_rendering_not_ready_reasons()
+	var names := PackedStringArray()
+	if r & RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION:
+		names.append("pipelines compiling")
+	if r & RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION:
+		names.append("hit groups compiling")
+	if r & RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES:
+		names.append("surfaces pending")
+	return ", ".join(names) if not names.is_empty() else "ready"
