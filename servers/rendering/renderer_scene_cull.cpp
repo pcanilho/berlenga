@@ -2834,8 +2834,10 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			cull.shadows[p_shadow_index].cascades[i].bias_scale = bias_range;
 			cull.shadows[p_shadow_index].cascades[i].range_begin = z_max;
 			cull.shadows[p_shadow_index].cascades[i].uv_scale = uv_scale;
-			// What samples this cascade: the view depths it covers, with the split before it, which blends into it.
-			cull.shadows[p_shadow_index].cascades[i].receiver_near = i > 0 ? distances[i - 1] : 0.0;
+			// What samples this cascade: the view depths it covers, and those of the cascade before it that blend into
+			// it. The soft shadows (a light with a size) blend over the whole cascade before (smoothstep from its near
+			// split); the hard filter (and the mobile renderer) over its last tenth; without blend_splits none.
+			cull.shadows[p_shadow_index].cascades[i].receiver_near = i == 0 ? 0.0 : (!overlap ? distances[i] : (RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SIZE) > 0.0f ? distances[i - 1] : distances[i] * real_t(0.9)));
 			cull.shadows[p_shadow_index].cascades[i].receiver_far = distances[i + 1];
 			cull.shadows[p_shadow_index].cascades[i].soft_expand = soft_shadow_expand;
 		}
@@ -2888,6 +2890,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// A cascade kept for the next frame serves receivers that frame's camera may not see: only what is drawn
 		// for this frame alone is culled to its receivers (a cached cascade's moving casters, not its still layer).
 		cascade.masked = cull.receiver_mask && !(every_other && i >= from);
+		cascade.gpu_masked = cull.receiver_mask_gpu && !(every_other && i >= from);
 		// PR 443's masked already covers a cached cascade's moving casters (its candidates); no separate pass.
 		cascade.moving_masked = false;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
@@ -4674,9 +4677,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	}
 
 	// The directional casters whose shadows fall only where the camera sees nothing are left out
-	// (_cull_hidden_shadow_casters): not for the volumetric fog, which reads the shadows along the view rays.
-	cull.receiver_mask = !cull.rt_enabled && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters") &&
-			!(scene_render->is_environment(p_environment) && scene_render->environment_get_volumetric_fog_enabled(p_environment));
+	// (_cull_hidden_shadow_casters). Volumetric fog reads the shadows along the view rays, in front of the depth: the
+	// instance boxes can't tell that air, so the CPU's mask is off with it; the GPU's (per MultiMesh record) marks the
+	// froxels the screen reads as receivers too (docs/ideas/shadow-receiver-cull-fog.md), unless cull_hidden_casters_in_fog is off.
+	const bool fog = scene_render->is_environment(p_environment) && scene_render->environment_get_volumetric_fog_enabled(p_environment);
+	const bool hidden_casters = !cull.rt_enabled && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters");
+	cull.receiver_mask = hidden_casters && !fog;
+	cull.receiver_mask_gpu = hidden_casters && (!fog || GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog"));
 
 	Vector<RID> directional_lights;
 	// directional lights
@@ -4819,7 +4826,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				RendererSceneRender::RenderShadowData &rsd = render_shadow_data[max_shadows_used];
 				rsd.light = cull.shadows[i].light_instance;
 				rsd.pass = j;
-				rsd.receiver_masked = c.masked || c.moving_masked;
+				rsd.receiver_masked = c.gpu_masked || c.moving_masked;
 				rsd.receiver_near = c.receiver_near;
 				rsd.receiver_far = c.receiver_far;
 				rsd.soft_expand = c.soft_expand;

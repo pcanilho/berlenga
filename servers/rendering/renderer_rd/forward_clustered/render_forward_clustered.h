@@ -1316,6 +1316,9 @@ protected:
 		RID receiver_shader_version;
 		RID pipeline_receiver_depth;
 		RID pipeline_receiver_boxes;
+		RID pipeline_receiver_fog;
+		RID receiver_column_buffer; // the fog's columns: farthest depth seen through each (receiver_column_capacity uints)
+		uint32_t receiver_column_capacity = 0;
 		RID receiver_mask_buffer; // RECEIVER_MASK_MAX x 80 bytes
 		RID receiver_grid_buffer; // RECEIVER_MASK_MAX x grid x grid uints
 		RID receiver_camera_buffer; // UBO

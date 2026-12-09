@@ -1,0 +1,57 @@
+# Hidden shadow casters under volumetric fog
+
+The hidden-caster cull (`directional_shadow/cull_hidden_casters`, `gpu_driven/shadow_receiver_mask`) leaves out
+the casters whose shadows land only where the camera sees nothing (Bittner, Mattausch, Silvennoinen and Wimmer,
+"Shadow Caster Culling for Efficient Shadow Mapping", I3D 2011). Until now it was switched off whenever the
+volumetric fog was on, because the fog reads the cascades in the air in front of the depth, not only on surfaces.
+The meadow has fog on, so every cascade drew everything in its box: the census (fork/shadow/meadow-shadow-census-9dec.md)
+found the small Cover herbs, visible only to 7 m, drawn into all four cascades (49/45/37/6.5 M triangles after the GPU cull).
+
+## What reads a cascade
+
+- Surfaces, by view depth. Godot's two filters blend differently:
+  - Hard filter (and the mobile renderer): a surface in cascade i also reads i+1 over the last tenth of i
+    (`smoothstep(0.9 split, split)`).
+  - Soft shadows (a light with a size): a surface in cascade i also reads i+1 with `smoothstep(split_{i-1}, split_i)`,
+    so over the whole of cascade i.
+  - So cascade i's receivers start at `0.9 * split_{i-1}` (hard), `split_{i-2}` (soft), `split_{i-1}` (no blend).
+    The old bound was always `split_{i-2}`, loose for the hard filter.
+- Volumetric fog (`volumetric_fog_process.glsl`): each froxel samples the cascade its own view depth picks (no blend),
+  at a point anywhere in the froxel (the temporal jitter), with a linear filter.
+- The screen reads the fog texture at each pixel's depth: bicubic or jittered (2 columns either way, a slice deeper),
+  after the fog's own blur across (7 taps, 3 either way, when `volumetric_fog/use_filter` is on).
+  The integration makes a pixel read every froxel in front of it too.
+
+## Design
+
+Unreal's virtual shadow maps do the same for fog: the froxels mark the coarse pages they sample
+(`r.Shadow.Virtual.MarkCoarsePagesDirectional`, used by volumetric fog), so pages only fog sees still exist.
+Here the froxels mark the receiver grids the same way:
+
+1. The depth pass (MODE_DEPTH) also finds, per fog column, the farthest depth seen through it.
+   The pixel's ray goes into the fog's own frustum, so the sky counts too. One shared reduction per 8x8 group.
+2. A froxel pass (MODE_FOG, one thread per froxel) keeps the froxels up to the farthest depth in the columns
+   around it (2 columns, or 5 with the fog's blur) and 2 slices past.
+   Each kept froxel marks every mask whose view depths it overlaps, as a box: its 8 corners in world space.
+3. The CPU's instance mask stays off with fog: an instance box can't tell visible air from hidden air.
+   With fog, only the GPU masks (per MultiMesh record) cull. Herbs and grass are MultiMesh.
+4. `receiver_near` follows the blend the shaders really use (above).
+
+Switch: `directional_shadow/cull_hidden_casters_in_fog` (default on; off = the old behaviour, nothing culled to
+receivers with fog). Orthographic cameras get no masks with fog.
+
+## Limits
+
+- Temporal reprojection: a froxel blends history from where it was last frame. A froxel hidden last frame and
+  seen now (a disocclusion) carries history from a frame that did not count it as a receiver. The column margin
+  covers small moves. The proof is a moving clip, on against off, through the tile test, not only stills.
+- PhysX Flow smoke (a CompositorEffect) also reads the directional cascades inside its volume, and it is neither
+  an instance box nor in the depth. That is an existing gap of the cull, with or without fog. Its bounds should
+  mark the masks as the transparent boxes do. Separate fix.
+
+## Proof
+
+- Meadow (grass bench `--bamboo-shot --weather`, fog on), mask on vs off: stills against the 16384 px reference
+  and on against off (byte-identical expected), then a moving clip through perf_gate's tile test.
+- Census: triangles per cascade before and after.
+- 4090: meadow raster A/B, shadow pass ms.

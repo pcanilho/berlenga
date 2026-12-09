@@ -4398,6 +4398,23 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 	if (pyramid.texture.is_null() || pyramid.frame != RSG::rasterizer->get_frame_number()) {
 		return;
 	}
+	// Volumetric fog reads the cascades in the air in front of the depth: the froxels the screen reads mark the masks
+	// too (MODE_FOG). Only for a perspective camera; otherwise no masks with fog.
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	const bool fog = is_environment(p_render_data->environment) && environment_get_volumetric_fog_enabled(p_render_data->environment);
+	if (fog && sd->cam_projection.is_orthogonal()) {
+		return;
+	}
+	Vector3i fog_size;
+	if (fog) {
+		// As _update_volumetric_fog() sizes the fog's volume.
+		const Size2i rb_size = rb->get_internal_size();
+		const float ratio = float(rb_size.x) / float((rb_size.x + rb_size.y) / 2);
+		fog_size = Vector3i(int32_t(float(get_volumetric_fog_size()) * ratio), int32_t(float(get_volumetric_fog_size()) / ratio), get_volumetric_fog_depth());
+		if (fog_size.x <= 0 || fog_size.y <= 0 || fog_size.z <= 0) {
+			return;
+		}
+	}
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	float masks[MultiMeshCull::RECEIVER_MASK_MAX][20] = {};
 	for (int i = 0; i < p_render_data->render_shadow_count && c.receiver_mask_owner.size() < MultiMeshCull::RECEIVER_MASK_MAX; i++) {
@@ -4464,8 +4481,16 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 		rd->buffer_update(c.receiver_box_buffer, 0, boxes.size() * sizeof(float), boxes.ptr());
 	}
 	const Size2i size = rb->get_internal_size();
-	const RenderSceneDataRD *sd = p_render_data->scene_data;
-	float camera[28] = {};
+	const uint32_t column_count = fog ? uint32_t(fog_size.x * fog_size.y) : 1;
+	if (column_count > c.receiver_column_capacity) {
+		rd->free_rid(c.receiver_column_buffer);
+		c.receiver_column_capacity = column_count;
+		c.receiver_column_buffer = rd->storage_buffer_create(column_count * sizeof(uint32_t));
+	}
+	if (fog) {
+		rd->buffer_clear(c.receiver_column_buffer, 0, column_count * sizeof(uint32_t));
+	}
+	float camera[48] = {};
 	RendererRD::MaterialStorage::store_camera(pyramid.view_projection.inverse(), camera);
 	const Vector3 forward = -sd->cam_transform.basis.get_column(2).normalized();
 	camera[16] = sd->cam_transform.origin.x;
@@ -4476,27 +4501,67 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 	camera[22] = forward.z;
 	const int32_t ints[4] = { size.x, size.y, int32_t(count), int32_t(box_count) };
 	memcpy(camera + 24, ints, sizeof(ints));
+	if (fog) {
+		const Vector3 right = sd->cam_transform.basis.get_column(0).normalized();
+		const Vector3 up = sd->cam_transform.basis.get_column(1).normalized();
+		camera[28] = right.x;
+		camera[29] = right.y;
+		camera[30] = right.z;
+		camera[32] = up.x;
+		camera[33] = up.y;
+		camera[34] = up.z;
+		// The fog's frustum, as RendererRD::Fog::volumetric_fog_update() makes it.
+		const Projection &projection = sd->cam_projection;
+		const float fog_length = environment_get_volumetric_fog_length(p_render_data->environment);
+		const Vector2 near_size = projection.get_viewport_half_extents();
+		const Vector2 far_size = projection.get_far_plane_half_extents();
+		const float z_near = projection.get_z_near();
+		const float z_far = projection.get_z_far();
+		const Vector2 fog_far_size = near_size.lerp(far_size, (fog_length - z_near) / (z_far - z_near));
+		const Vector2 fog_near_size = near_size.maxf(0.001);
+		camera[36] = fog_near_size.x;
+		camera[37] = fog_near_size.y;
+		camera[38] = fog_far_size.x;
+		camera[39] = fog_far_size.y;
+		camera[40] = fog_length;
+		camera[41] = environment_get_volumetric_fog_detail_spread(p_render_data->environment);
+		// Columns either way the screen reads: the bicubic or jittered sampling (2), the fog's blur across (3 more).
+		camera[42] = 2.0f + (get_volumetric_fog_filter_active() ? 3.0f : 0.0f);
+		camera[43] = 2.0f; // slices past the depth: the linear filter and the jitter in depth
+		const int32_t fog_ints[4] = { fog_size.x, fog_size.y, fog_size.z, 0 };
+		memcpy(camera + 44, fog_ints, sizeof(fog_ints));
+	}
 	rd->buffer_update(c.receiver_camera_buffer, 0, sizeof(camera), camera);
 
 	RENDER_TIMESTAMP("Shadow Receiver Masks");
 	rd->draw_command_begin_label("Shadow Receiver Masks");
 	RD::ComputeListID list = rd->compute_list_begin();
-	for (int mode = 0; mode < 2; mode++) {
-		if (mode == 1 && box_count == 0) {
-			break;
+	for (int mode = 0; mode < 3; mode++) {
+		if ((mode == 1 && box_count == 0) || (mode == 2 && !fog)) {
+			continue;
 		}
 		LocalVector<RD::Uniform> uniforms;
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.receiver_mask_buffer));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, c.receiver_grid_buffer));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, c.receiver_camera_buffer));
-		uniforms.push_back(mode == 0 ? RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 3, rb->get_depth_texture()) : RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, c.receiver_box_buffer));
+		if (mode == 0) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 3, rb->get_depth_texture()));
+		} else if (mode == 1) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, c.receiver_box_buffer));
+		}
+		if (mode != 1) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, c.receiver_column_buffer));
+		}
 		const RID shader = c.receiver_shader.version_get_shader(c.receiver_shader_version, mode);
-		rd->compute_list_bind_compute_pipeline(list, mode == 0 ? c.pipeline_receiver_depth : c.pipeline_receiver_boxes);
+		rd->compute_list_bind_compute_pipeline(list, mode == 0 ? c.pipeline_receiver_depth : (mode == 1 ? c.pipeline_receiver_boxes : c.pipeline_receiver_fog));
 		rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
 		if (mode == 0) {
 			rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
-		} else {
+		} else if (mode == 1) {
 			rd->compute_list_dispatch_threads(list, MultiMeshCull::RECEIVER_GRID, MultiMeshCull::RECEIVER_GRID, box_count * count);
+		} else {
+			rd->compute_list_add_barrier(list); // the columns, from the depth pass
+			rd->compute_list_dispatch_threads(list, fog_size.x, fog_size.y, fog_size.z);
 		}
 	}
 	rd->compute_list_end();
@@ -9292,13 +9357,17 @@ RenderForwardClustered::RenderForwardClustered() {
 		Vector<String> receiver_modes;
 		receiver_modes.push_back("\n#define MODE_DEPTH\n");
 		receiver_modes.push_back("\n#define MODE_BOXES\n");
+		receiver_modes.push_back("\n#define MODE_FOG\n");
 		mm_cull.receiver_shader.initialize(receiver_modes);
 		mm_cull.receiver_shader_version = mm_cull.receiver_shader.version_create();
 		mm_cull.pipeline_receiver_depth = RD::get_singleton()->compute_pipeline_create(mm_cull.receiver_shader.version_get_shader(mm_cull.receiver_shader_version, 0));
 		mm_cull.pipeline_receiver_boxes = RD::get_singleton()->compute_pipeline_create(mm_cull.receiver_shader.version_get_shader(mm_cull.receiver_shader_version, 1));
+		mm_cull.pipeline_receiver_fog = RD::get_singleton()->compute_pipeline_create(mm_cull.receiver_shader.version_get_shader(mm_cull.receiver_shader_version, 2));
+		mm_cull.receiver_column_capacity = 64 * 64;
+		mm_cull.receiver_column_buffer = RD::get_singleton()->storage_buffer_create(mm_cull.receiver_column_capacity * sizeof(uint32_t));
 		mm_cull.receiver_mask_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_MASK_MAX * 80);
 		mm_cull.receiver_grid_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_MASK_MAX * MultiMeshCull::RECEIVER_GRID * MultiMeshCull::RECEIVER_GRID * sizeof(uint32_t));
-		mm_cull.receiver_camera_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 28);
+		mm_cull.receiver_camera_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 48);
 		mm_cull.receiver_box_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_BOX_MAX * 2 * 4 * sizeof(float));
 	}
 
@@ -9441,6 +9510,7 @@ RenderForwardClustered::~RenderForwardClustered() {
 		RD::get_singleton()->free_rid(mm_cull.receiver_grid_buffer);
 		RD::get_singleton()->free_rid(mm_cull.receiver_camera_buffer);
 		RD::get_singleton()->free_rid(mm_cull.receiver_box_buffer);
+		RD::get_singleton()->free_rid(mm_cull.receiver_column_buffer);
 		if (mm_cull.counter_snapshot_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(mm_cull.counter_snapshot_buffer);
 		}
