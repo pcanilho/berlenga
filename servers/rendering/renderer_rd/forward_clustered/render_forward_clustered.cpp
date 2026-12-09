@@ -4425,7 +4425,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		// Screen-space sun shadows, white (none) unless written this frame.
 		static const StringName sss_name = "screen_space_shadows";
 		RD::Uniform u;
-		u.binding = 47;
+		u.binding = 50; // 47 terrain VT page feedback, 48-49 single-pass cascades
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		const bool sss = rb_data.is_valid() && rb_data->screen_space_shadows_frame == RSG::rasterizer->get_frame_number() && rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name);
 		u.append_id(sss ? rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name) : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
@@ -4766,7 +4766,7 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 	}
 	{
 		RD::Uniform u;
-		u.binding = 47;
+		u.binding = 50; // 47 terrain VT page feedback, 48-49 single-pass cascades
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
 		uniforms.push_back(u);

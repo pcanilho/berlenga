@@ -514,7 +514,7 @@ struct VoxelGIData {
 };
 
 // Screen-space sun shadows for directional light 0 (Bend Studio; white when not made this frame).
-layout(set = 1, binding = 47) uniform texture2D screen_space_shadow;
+layout(set = 1, binding = 50) uniform texture2D screen_space_shadow;
 
 layout(set = 1, binding = 32, std140) uniform VoxelGIs {
 	VoxelGIData data[MAX_VOXEL_GI_INSTANCES];
