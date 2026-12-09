@@ -1,0 +1,188 @@
+name: Precheck
+# The compile gate (tools/precheck.sh, docs/ideas/precheck.md): every shader variant the engine can build, the ray
+# tracing stages included, compiled offline on lavapipe and validated; the changed C++ in single and double
+# precision; and a Windows MSVC build. Runs on pull requests, on the integration branch that is frozen for PC GPU
+# batches, and on demand for any ref.
+
+on:
+  pull_request:
+    paths:
+      - "core/**"
+      - "servers/**"
+      - "drivers/**"
+      - "scene/**"
+      - "modules/**"
+      - "editor/**"
+      - "main/**"
+      - "platform/**"
+      - "SConstruct"
+      - "methods.py"
+      - "*_builders.py"
+      - "tools/precheck*"
+      - "tools/check_*.py"
+      - ".github/workflows/precheck.yml"
+  push:
+    branches:
+      - main
+      # The PC integration branch (pc-jobs/refresh_integration.sh): its pushed head must pass before it is frozen.
+      - claude/project-thread-5rqhmq
+    paths:
+      - "core/**"
+      - "servers/**"
+      - "drivers/**"
+      - "scene/**"
+      - "modules/**"
+      - "editor/**"
+      - "main/**"
+      - "platform/**"
+      - "SConstruct"
+      - "methods.py"
+      - "*_builders.py"
+      - "tools/precheck*"
+      - "tools/check_*.py"
+      - ".github/workflows/precheck.yml"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, branch or tag to check
+        required: true
+        default: main
+      windows:
+        description: Also build on Windows with MSVC
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: precheck-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Shader preprocessor, flag and rt_params allocations, SBT offsets and record layouts, ray tracing stage built-ins, MSVC built-ins
+        run: |
+          python3 tools/check_shader_preprocessor.py .
+          python3 tools/check_shader_allocations.py .
+          python3 tools/check_gpu_records.py .
+          python3 tools/check_rt_stage_builtins.py .
+          python3 tools/check_msvc_builtins.py .
+
+  shaders:
+    name: every shader variant + clang (linux, lavapipe)
+    needs: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-linux-editor|${{ github.sha }}
+          restore-keys: |
+            precheck-linux-editor|
+            release-linux-x86_64-editor-single|
+
+      - name: Install build dependencies, lavapipe, SPIR-V tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin clang mesa-vulkan-drivers xvfb spirv-tools
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: PhysX, Blast and Flow SDKs
+        uses: ./.github/actions/physx-sdk
+
+      - name: Build the editor (and compile_commands.json)
+        run: scons platform=linuxbsd target=editor optimize=speed lto=none debug_symbols=no accesskit=no compiledb=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-linux-editor|${{ github.sha }}
+        continue-on-error: true
+
+      - name: Pinned SPIR-V validator cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/berlenga-spirv-tools
+          key: spirv-tools|${{ hashFiles('thirdparty/README.md') }}
+
+      - name: tools/precheck.sh
+        run: |
+          base=${{ github.event.pull_request.base.sha || '' }}
+          [ -n "$base" ] || base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1)
+          tools/precheck.sh --base "$base" --out "$RUNNER_TEMP/precheck"
+
+      - name: Upload logs and failed shader sources
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: precheck-logs
+          path: |
+            ${{ runner.temp }}/precheck/*.log
+            ${{ runner.temp }}/precheck/clang/
+            ${{ runner.temp }}/precheck/spv/*/failed/
+            ${{ runner.temp }}/precheck/spv/*/*.val
+          retention-days: 7
+
+  windows:
+    name: windows MSVC build
+    needs: static
+    if: github.event_name != 'workflow_dispatch' || inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-windows-editor|${{ github.sha }}
+          restore-keys: |
+            precheck-windows-editor|
+            release-windows-editor-single|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: PhysX, Blast and Flow SDKs
+        uses: ./.github/actions/physx-sdk
+
+      - name: Build with MSVC
+        shell: bash
+        run: scons platform=windows target=editor optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-windows-editor|${{ github.sha }}
+        continue-on-error: true

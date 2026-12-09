@@ -164,6 +164,11 @@ private:
 	static inline ShaderVersionPairSet shader_versions_embedded_set;
 	static inline Mutex shader_versions_embedded_set_mutex;
 
+	bool checked_by_provider = false;
+	// Every live ShaderRD, for the offline variant check (check_all_variants()).
+	static inline LocalVector<ShaderRD *> all_shaders;
+	static inline Mutex all_shaders_mutex;
+
 	static String shader_cache_user_dir;
 	static String shader_cache_res_dir;
 	static bool shader_cache_cleanup_on_start;
@@ -192,7 +197,7 @@ private:
 	const char *setup_stage_sources[STAGE_TYPE_MAX] = {};
 
 	void _build_variant_code(StringBuilder &p_builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template);
-	Vector<String> _build_variant_stage_sources(uint32_t p_variant, CompileData p_data);
+	Vector<String> _build_variant_stage_sources(uint32_t p_variant, CompileData p_data, bool p_even_if_disabled = false);
 
 	void _add_stage(const char *p_code, StageType p_stage_type);
 
@@ -285,6 +290,25 @@ public:
 	static void set_shader_cache_save_compressed_zstd(bool p_enable);
 	static void set_shader_cache_save_debug(bool p_enable);
 	static void set_share_identical_compiles(bool p_enable);
+
+	// Offline variant check (BERLENGA_SHADER_CHECK, tools/precheck.sh). Compiles every variant of every live version,
+	// groups and variants the device left disabled included (mesh shading on a device without it, for example), plus
+	// the jobs the registered providers add (the path tracer's variant contexts and hit groups), to SPIR-V and on to
+	// the driver's binary container (reflection). Nothing is created on the device. Prints one SHADER_CHECK line per
+	// failure and returns the failure count. p_dump_dir: when set, each distinct stage's SPIR-V is written there
+	// (<hash>.<stage>.spv, index.tsv) for spirv-val, and the sources of failed builds under failed/.
+	struct CheckJob {
+		String label; // Shader, variant and defines, for the report.
+		Vector<String> sources; // Indexed by RD::ShaderStage; empty strings for absent stages.
+		Vector<uint64_t> dynamic_buffers;
+		bool container = true; // Also build the driver container (all stages of one pipeline together).
+	};
+	typedef void (*CheckJobProvider)(LocalVector<CheckJob> &r_jobs);
+	static void add_check_job_provider(CheckJobProvider p_provider);
+	// A shader whose stage sources are only templates until its owner fills them in (the path tracer's raygen
+	// shader): the check leaves its raw variants to the owner's provider.
+	void set_checked_by_provider(bool p_enable) { checked_by_provider = p_enable; }
+	static int check_all_variants(const String &p_dump_dir = String());
 
 	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers);
 	static PackedByteArray save_shader_cache_bytes(const LocalVector<int> &p_variants, const Vector<Vector<uint8_t>> &p_variant_data);

@@ -83,6 +83,8 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/renderer_rd/shader_rd.h"
+#include "core/object/callable_mp.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -4975,6 +4977,12 @@ static uint64_t navigation_process_max = 0;
 // Return false means iterating further, returning true means `OS::run`
 // will terminate the program. In case of failure, the OS exit code needs
 // to be set explicitly here (defaults to EXIT_SUCCESS).
+// BERLENGA_SHADER_CHECK (see Main::iteration()).
+static int shader_check_failures = 1;
+static void _shader_check_run(const String &p_dump_dir) {
+	shader_check_failures = ShaderRD::check_all_variants(p_dump_dir);
+}
+
 bool Main::iteration() {
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
@@ -5220,6 +5228,30 @@ bool Main::iteration() {
 	if (movie_writer) {
 		GodotProfileZoneGrouped(_profile_zone, "movie_writer->add_frame");
 		movie_writer->add_frame();
+	}
+
+	// BERLENGA_SHADER_CHECK=N (tools/precheck.sh): once N frames are drawn, or when the project quits sooner, compile
+	// every variant of every live shader version, the ones this device would never build included, then quit with exit
+	// code 1 on any failure.
+	// BERLENGA_SHADER_CHECK_DUMP=DIR also writes the SPIR-V (for spirv-val) and the sources of failed variants.
+	static int shader_check_at = -2;
+	if (shader_check_at == -2) {
+		shader_check_at = OS::get_singleton()->has_environment("BERLENGA_SHADER_CHECK") ? OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").to_int() : -1;
+	}
+	if (shader_check_at >= 0 && (exit || int64_t(Engine::get_singleton()->get_frames_drawn()) >= shader_check_at)) {
+		shader_check_at = -1;
+		int failures = 1;
+		if (RD::get_singleton()) {
+			// On the render thread, where the renderers build their shader sources.
+			RenderingServer::get_singleton()->sync();
+			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&_shader_check_run).bind(OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK_DUMP")));
+			RenderingServer::get_singleton()->sync();
+			failures = shader_check_failures;
+		} else {
+			ERR_PRINT("SHADER_CHECK: no RenderingDevice (run with --rendering-driver vulkan, not --headless).");
+		}
+		OS::get_singleton()->set_exit_code(failures ? EXIT_FAILURE : EXIT_SUCCESS);
+		exit = true;
 	}
 
 #ifdef TOOLS_ENABLED
