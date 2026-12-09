@@ -1113,15 +1113,15 @@ float3 hairEval(MaterialProperties material, float3 L, float3 V) {
 	mat3 frame = hair_frame(material.hairTangent, material.hairPlaneNormal);
 	mat3 to_local = transpose(frame);
 	float3 wo = to_local * V;
-	if (material.hairCards) {
-		return hair_f(fibre, wo, to_local * L);
+	float3 mirrored = L;
+	if (!material.hairCards) {
+		float c = dot(L, material.hairPlaneNormal);
+		if (c <= 0.0f) {
+			return float3(0.0f, 0.0f, 0.0f);
+		}
+		mirrored = L - 2.0f * c * material.hairPlaneNormal;
 	}
-	float c = dot(L, material.hairPlaneNormal);
-	if (c <= 0.0f) {
-		return float3(0.0f, 0.0f, 0.0f);
-	}
-	float3 mirrored = L - 2.0f * c * material.hairPlaneNormal;
-	return hair_f(fibre, wo, to_local * L) + hair_f(fibre, wo, to_local * mirrored);
+	return hair_f(fibre, wo, to_local * L, to_local * mirrored, !material.hairCards);
 }
 
 // Density with which sampleHair() draws L.
@@ -1130,15 +1130,15 @@ float hairPdf(MaterialProperties material, float3 L, float3 V) {
 	mat3 frame = hair_frame(material.hairTangent, material.hairPlaneNormal);
 	mat3 to_local = transpose(frame);
 	float3 wo = to_local * V;
-	if (material.hairCards) {
-		return hair_pdf(fibre, wo, to_local * L);
+	float3 mirrored = L;
+	if (!material.hairCards) {
+		float c = dot(L, material.hairPlaneNormal);
+		if (c <= 0.0f) {
+			return 0.0f;
+		}
+		mirrored = L - 2.0f * c * material.hairPlaneNormal;
 	}
-	float c = dot(L, material.hairPlaneNormal);
-	if (c <= 0.0f) {
-		return 0.0f;
-	}
-	float3 mirrored = L - 2.0f * c * material.hairPlaneNormal;
-	return hair_pdf(fibre, wo, to_local * L) + hair_pdf(fibre, wo, to_local * mirrored);
+	return hair_pdf(fibre, wo, to_local * L, to_local * mirrored, !material.hairCards);
 }
 
 // A direction off the fibres by their importance sampling (folded for shells) and its weight
@@ -1499,15 +1499,13 @@ void evalCombinedBRDFSeparate(float3 N, float3 L, float3 V, MaterialProperties m
 	float baseScale = 1.0f - coatFresnel;
 	float diffuseScale = baseScale * (1.0f - material.subsurface);
 	outDiffuse = data.diffuseReflectance * (float3(diffuseNdotL, diffuseNdotL, diffuseNdotL) * diffuseScale + backlit);
-	float3 baseSpecular;
+	// A specular on its own normal (a snow grain's facet): its microfacet lobe on that normal, the diffuse staying
+	// on N. One call of the specular lobe either way (drivers inline every call site).
+	BrdfData specularData = data;
 	if (dot(material.specularNormal, material.specularNormal) > 0.5f) {
-		// A specular on its own normal (a snow grain's facet): its microfacet lobe on that normal, the
-		// diffuse staying on N.
-		const BrdfData specularData = prepareBRDFData(material.specularNormal, L, V, material);
-		baseSpecular = godotSpecularNdotL(specularData, material.specularMode, material.energyCompensation);
-	} else {
-		baseSpecular = godotSpecularNdotL(data, material.specularMode, material.energyCompensation);
+		specularData = prepareBRDFData(material.specularNormal, L, V, material);
 	}
+	float3 baseSpecular = godotSpecularNdotL(specularData, material.specularMode, material.energyCompensation);
 	outSpecular = baseSpecular * baseScale + float3(coat, coat, coat);
 	if (material.hair > 0.0f) {
 		// Hair takes its share of the surface; its fibres scatter into both lobes' place.
