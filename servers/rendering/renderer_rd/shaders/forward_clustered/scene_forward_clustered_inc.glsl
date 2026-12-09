@@ -175,7 +175,7 @@ bool sc_visibility_ids() {
 // and record crossfade already decided which pixels hold its depth, so the colour pass skips them (UE 5.8's "masked
 // materials only in early Z" default). docs/ideas/gpu-driven-plants.md, step 5l.
 bool sc_color_after_prepass() {
-	return ((sc_packed_1() >> 16) & 1U) != 0;
+	return ((sc_packed_1() >> 18) & 1U) != 0; // 16, 17: reserved (shadow_views, dither_fade on their branches)
 }
 
 float sc_luminance_multiplier() {
