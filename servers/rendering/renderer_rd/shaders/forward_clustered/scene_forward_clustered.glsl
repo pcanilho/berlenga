@@ -999,13 +999,13 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 }
 #endif
 
-void main() {
-#ifdef MODE_VISIBILITY_IDS
-	uint visibility_key = 0u;
 #ifdef MESH_SHADING_MESH
 void vertex_main() {
 #else
 void main() {
+#endif
+#ifdef MODE_VISIBILITY_IDS
+	uint visibility_key = 0u;
 #endif
 	{
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
