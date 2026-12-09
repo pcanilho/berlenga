@@ -1603,6 +1603,7 @@ void PhysXHair3D::_build() {
 	}
 	solver->build(rest, strands, _follow_data(pts, counts, groom_strands), slot_points, render_points);
 	cloth_cache = ClothCache(); // the new solver is given the cloth on its first step
+	binding_cache = BindingCache(); // and the skinning binding
 	pos_texture.instantiate();
 	pos_texture->set_texture_rd_rid(solver->get_position_texture_rd_rid());
 	prev_pos_texture.instantiate();
@@ -1887,6 +1888,7 @@ void PhysXHair3D::_step(double p_delta) {
 		s.spheres.push_back(Vector4(c.x, c.y, c.z, sp.w * scale));
 	}
 	_body_triangles(s.body_triangles);
+	_binding_positions(s.bind_positions);
 	_cloth_settings(s);
 	s.body_cell_size = collision_cell_size;
 	s.volume_enabled = volume_enabled;
@@ -2716,6 +2718,227 @@ void PhysXHair3D::_body_triangles(PackedVector3Array &r_tris) {
 	}
 }
 
+// The skinning binding (Unreal's groom binding, "Skinning"; docs/ideas/hair.md stage 4): the groom's
+// root triangles (HairGroom.root_triangles, indices into binding_surface's triangles, as grow_on_mesh
+// writes them) and barycentrics, the triangles' vertices gathered into slots. The solver builds each
+// root's triangle frame at rest from the slots' rest positions (the groom is in the mesh's space) and
+// each frame from _binding_positions(). Strands without a triangle (hair cards, a groom without
+// roots) follow the node.
+void PhysXHair3D::_binding_setup() {
+	BindingCache &c = binding_cache;
+	c = BindingCache();
+	MeshInstance3D *mi = binding_mesh.is_empty() || !is_inside_tree() ? nullptr : Object::cast_to<MeshInstance3D>(get_node_or_null(binding_mesh));
+	Ref<Mesh> mesh = mi ? mi->get_mesh() : Ref<Mesh>();
+	if (solver == nullptr) {
+		return;
+	}
+	c.mesh_instance = mi ? mi->get_instance_id() : ObjectID();
+	c.mesh = mesh.is_valid() ? mesh->get_rid() : RID();
+	c.surface = binding_surface;
+	const int strands = groom.is_valid() ? groom->get_strand_count() : 0;
+	const int total = strands + (card_first > 0 && card_bake.is_valid() ? card_bake->card_count : 0);
+	c.strands = total;
+	const PackedInt32Array root_tris = groom.is_valid() ? groom->get_root_triangles() : PackedInt32Array();
+	const PackedVector3Array root_bary = groom.is_valid() ? groom->get_root_barycentrics() : PackedVector3Array();
+	if (mi == nullptr || mesh.is_null() || binding_surface >= mesh->get_surface_count() || mesh->surface_get_primitive_type(binding_surface) != Mesh::PRIMITIVE_TRIANGLES || root_tris.size() != strands || root_bary.size() != strands || strands == 0) {
+		if (mi != nullptr && strands > 0 && (root_tris.size() != strands || root_bary.size() != strands)) {
+			WARN_PRINT_ONCE("PhysXHair3D: binding_mesh is set but the groom has no root triangles for every strand; the roots follow the node.");
+		}
+		solver->set_binding(PackedInt32Array(), PackedFloat32Array(), PackedFloat32Array());
+		return;
+	}
+	const Array arrays = mesh->surface_get_arrays(binding_surface);
+	const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+	PackedInt32Array idx = arrays[Mesh::ARRAY_INDEX];
+	if (idx.is_empty()) {
+		idx.resize(verts.size() - verts.size() % 3);
+		for (int i = 0; i < idx.size(); i++) {
+			idx.write[i] = i;
+		}
+	}
+	const PackedInt32Array bones = arrays[Mesh::ARRAY_BONES];
+	const PackedFloat32Array weights = arrays[Mesh::ARRAY_WEIGHTS];
+	const int per = verts.is_empty() ? 0 : bones.size() / verts.size();
+	const bool has_skin = per > 0 && bones.size() == verts.size() * per && weights.size() == bones.size();
+
+	PackedInt32Array slots;
+	PackedFloat32Array bary;
+	slots.resize(total * 4);
+	bary.resize(total * 4);
+	memset(slots.ptrw(), 0, slots.size() * sizeof(int32_t));
+	memset(bary.ptrw(), 0, bary.size() * sizeof(float));
+	HashMap<int, int> slot_of;
+	LocalVector<int> slot_vertex;
+	int bound = 0;
+	for (int s = 0; s < strands; s++) {
+		const int t = root_tris[s];
+		if (t < 0 || t * 3 + 2 >= idx.size()) {
+			continue;
+		}
+		int sl[3];
+		bool ok = true;
+		for (int k = 0; k < 3; k++) {
+			const int v = idx[t * 3 + k];
+			if (v < 0 || v >= verts.size()) {
+				ok = false;
+				break;
+			}
+			HashMap<int, int>::Iterator it = slot_of.find(v);
+			if (!it) {
+				it = slot_of.insert(v, (int)slot_vertex.size());
+				slot_vertex.push_back(v);
+			}
+			sl[k] = it->value;
+		}
+		if (!ok) {
+			continue;
+		}
+		int32_t *w = slots.ptrw() + s * 4;
+		w[0] = sl[0];
+		w[1] = sl[1];
+		w[2] = sl[2];
+		w[3] = 1;
+		float *b = bary.ptrw() + s * 4;
+		b[0] = root_bary[s].x;
+		b[1] = root_bary[s].y;
+		b[2] = root_bary[s].z;
+		bound++;
+	}
+	const int n = slot_vertex.size();
+	if (n == 0) {
+		solver->set_binding(PackedInt32Array(), PackedFloat32Array(), PackedFloat32Array());
+		return;
+	}
+	PackedFloat32Array rest;
+	rest.resize(n * 4);
+	c.base.resize(n);
+	for (int i = 0; i < n; i++) {
+		const Vector3 v = verts[slot_vertex[i]];
+		c.base[i] = v;
+		rest.write[i * 4 + 0] = v.x;
+		rest.write[i * 4 + 1] = v.y;
+		rest.write[i * 4 + 2] = v.z;
+		rest.write[i * 4 + 3] = 1.0f;
+	}
+	if (has_skin) {
+		c.per_vertex = per;
+		c.bones.resize(n * per);
+		c.weights.resize(n * per);
+		for (int i = 0; i < n; i++) {
+			for (int k = 0; k < per; k++) {
+				c.bones[i * per + k] = bones[slot_vertex[i] * per + k];
+				c.weights[i * per + k] = weights[slot_vertex[i] * per + k];
+			}
+		}
+	}
+	// Blend shapes as the renderer applies them (skeleton.glsl): relative shapes hold offsets added
+	// at their weights; normalized shapes hold positions, the base taking what weight is left.
+	const int shape_count = mesh->get_blend_shape_count();
+	if (shape_count > 0) {
+		const TypedArray<Array> shape_arrays = mesh->surface_get_blend_shape_arrays(binding_surface);
+		if (shape_arrays.size() == shape_count) {
+			Ref<ArrayMesh> am = mesh;
+			c.normalized = am.is_valid() && am->get_blend_shape_mode() == Mesh::BLEND_SHAPE_MODE_NORMALIZED;
+			c.shape_count = shape_count;
+			c.shapes.resize(shape_count * n * 3);
+			for (int b = 0; b < shape_count; b++) {
+				const Array sa = shape_arrays[b];
+				const PackedVector3Array sv = sa.size() > Mesh::ARRAY_VERTEX ? PackedVector3Array(sa[Mesh::ARRAY_VERTEX]) : PackedVector3Array();
+				for (int i = 0; i < n; i++) {
+					const Vector3 d = sv.size() == verts.size() ? sv[slot_vertex[i]] : (c.normalized ? c.base[i] : Vector3());
+					c.shapes[(b * n + i) * 3 + 0] = d.x;
+					c.shapes[(b * n + i) * 3 + 1] = d.y;
+					c.shapes[(b * n + i) * 3 + 2] = d.z;
+				}
+			}
+		}
+	}
+	c.valid = true;
+	print_verbose(vformat("PhysXHair3D: %d of %d strands bound to %d vertices of %s (surface %d, %d blend shapes, %s).", bound, strands, n, mi->get_name(), binding_surface, c.shape_count, has_skin ? "skinned" : "rigid"));
+	solver->set_binding(slots, bary, rest);
+}
+
+// The binding's vertices this frame, world: the mesh's blend shapes at the instance's weights, then
+// its skin (skeleton * bone pose * bind pose, weighted, as the GPU skins), else its transform.
+void PhysXHair3D::_binding_positions(PackedVector3Array &r_world) {
+	r_world.clear();
+	MeshInstance3D *mi = binding_mesh.is_empty() || !is_inside_tree() ? nullptr : Object::cast_to<MeshInstance3D>(get_node_or_null(binding_mesh));
+	Ref<Mesh> mesh = mi ? mi->get_mesh() : Ref<Mesh>();
+	const ObjectID id = mi ? mi->get_instance_id() : ObjectID();
+	const RID rid = mesh.is_valid() ? mesh->get_rid() : RID();
+	BindingCache &c = binding_cache;
+	if (c.surface < 0 || c.mesh_instance != id || c.mesh != rid || c.surface != binding_surface) {
+		if (binding_mesh.is_empty() && c.surface < 0) {
+			return; // no binding, none set up
+		}
+		_binding_setup();
+	}
+	if (!c.valid || mi == nullptr) {
+		return;
+	}
+	const int n = c.base.size();
+	r_world.resize(n);
+	Vector3 *out = r_world.ptrw();
+	for (int i = 0; i < n; i++) {
+		out[i] = c.base[i];
+	}
+	if (c.shape_count > 0) {
+		float total = 0.0f;
+		LocalVector<Vector3> acc;
+		acc.resize(n);
+		for (int i = 0; i < n; i++) {
+			acc[i] = Vector3();
+		}
+		for (int b = 0; b < c.shape_count; b++) {
+			const float w = mi->get_blend_shape_value(b);
+			if (Math::abs(w) <= 0.0001f) {
+				continue; // as the renderer skips it
+			}
+			total += w;
+			const float *d = c.shapes.ptr() + (size_t)b * n * 3;
+			for (int i = 0; i < n; i++) {
+				acc[i] += Vector3(d[i * 3], d[i * 3 + 1], d[i * 3 + 2]) * w;
+			}
+		}
+		for (int i = 0; i < n; i++) {
+			out[i] = (c.normalized ? out[i] * (1.0f - total) : out[i]) + acc[i];
+		}
+	}
+	Skeleton3D *skeleton = Object::cast_to<Skeleton3D>(mi->get_node_or_null(mi->get_skeleton_path()));
+	Ref<Skin> skin = mi->get_skin();
+	if (skeleton != nullptr && skin.is_valid() && c.per_vertex > 0) {
+		const Transform3D sk = skeleton->get_global_transform();
+		LocalVector<Transform3D> bind;
+		bind.resize(skin->get_bind_count());
+		for (int j = 0; j < skin->get_bind_count(); j++) {
+			int bone = skin->get_bind_bone(j);
+			if (bone < 0) {
+				bone = skeleton->find_bone(skin->get_bind_name(j));
+			}
+			bind[j] = bone < 0 ? sk : sk * skeleton->get_bone_global_pose(bone) * skin->get_bind_pose(j);
+		}
+		const int per = c.per_vertex;
+		for (int i = 0; i < n; i++) {
+			Vector3 p;
+			float wsum = 0.0f;
+			for (int k = 0; k < per; k++) {
+				const float w = c.weights[i * per + k];
+				const int j = c.bones[i * per + k];
+				if (w > 0.0f && j >= 0 && j < (int)bind.size()) {
+					p += bind[j].xform(out[i]) * w;
+					wsum += w;
+				}
+			}
+			out[i] = wsum > 0.0f ? p / wsum : sk.xform(out[i]);
+		}
+	} else {
+		const Transform3D x = mi->get_global_transform();
+		for (int i = 0; i < n; i++) {
+			out[i] = x.xform(out[i]);
+		}
+	}
+}
+
 // The cloth the hair rests on (TressFX's SDF collision, fed the cloth's simulated triangles): its
 // render copy's triangles as particle triples, given to the solver once per cloth build, which reads
 // their positions from the cloth's position texture each frame on the GPU (no readback).
@@ -2819,6 +3042,24 @@ void PhysXHair3D::set_collision_body(const NodePath &p_path) {
 
 NodePath PhysXHair3D::get_collision_body() const {
 	return collision_body;
+}
+
+void PhysXHair3D::set_binding_mesh(const NodePath &p_path) {
+	binding_mesh = p_path;
+	binding_cache = BindingCache(); // set up again on the next step
+}
+
+NodePath PhysXHair3D::get_binding_mesh() const {
+	return binding_mesh;
+}
+
+void PhysXHair3D::set_binding_surface(int p_surface) {
+	binding_surface = MAX(p_surface, 0);
+	binding_cache = BindingCache();
+}
+
+int PhysXHair3D::get_binding_surface() const {
+	return binding_surface;
 }
 
 void PhysXHair3D::set_collision_cell_size(float p_size) {
@@ -3092,6 +3333,10 @@ void PhysXHair3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_turbulence_size"), &PhysXHair3D::get_turbulence_size);
 	ClassDB::bind_method(D_METHOD("set_collision_body", "path"), &PhysXHair3D::set_collision_body);
 	ClassDB::bind_method(D_METHOD("get_collision_body"), &PhysXHair3D::get_collision_body);
+	ClassDB::bind_method(D_METHOD("set_binding_mesh", "path"), &PhysXHair3D::set_binding_mesh);
+	ClassDB::bind_method(D_METHOD("get_binding_mesh"), &PhysXHair3D::get_binding_mesh);
+	ClassDB::bind_method(D_METHOD("set_binding_surface", "surface"), &PhysXHair3D::set_binding_surface);
+	ClassDB::bind_method(D_METHOD("get_binding_surface"), &PhysXHair3D::get_binding_surface);
 	ClassDB::bind_method(D_METHOD("set_collision_cloth", "path"), &PhysXHair3D::set_collision_cloth);
 	ClassDB::bind_method(D_METHOD("get_collision_cloth"), &PhysXHair3D::get_collision_cloth);
 	ClassDB::bind_method(D_METHOD("set_cloth_thickness", "thickness"), &PhysXHair3D::set_cloth_thickness);
@@ -3185,6 +3430,8 @@ void PhysXHair3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "turbulence", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_turbulence", "get_turbulence");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "turbulence_size", PROPERTY_HINT_RANGE, "0.01,1,0.01,or_greater,suffix:m"), "set_turbulence_size", "get_turbulence_size");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR4_ARRAY, "collision_spheres"), "set_collision_spheres", "get_collision_spheres");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "binding_mesh", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "MeshInstance3D"), "set_binding_mesh", "get_binding_mesh");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "binding_surface", PROPERTY_HINT_RANGE, "0,255,1"), "set_binding_surface", "get_binding_surface");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "collision_body", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "MeshInstance3D"), "set_collision_body", "get_collision_body");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "collision_cloth", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXSkinnedCloth3D"), "set_collision_cloth", "get_collision_cloth");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloth_thickness", PROPERTY_HINT_RANGE, "0,0.05,0.001,or_greater,suffix:m"), "set_cloth_thickness", "get_cloth_thickness");
