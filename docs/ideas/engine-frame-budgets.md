@@ -1,0 +1,97 @@
+# Engine frame budgets: why the 4090 runs our scenes at 17-27 fps
+
+Research note, 9 Dec 2026, written before any code. It compares our 4090 frames pass by pass with Unreal Engine
+5.7-5.8 and with shipped path traced and ray traced games, newest sources first, then ranks the structural changes.
+Reader page: https://claude.ai/artifact/7ABSvz9rPEubpqFpvWxBpj
+
+## Our frame (4090, 2560x1440 output)
+
+From fork/pc-results/9dec/judge_1a71b98d.md, the A3pt_a8a59ab5 logs, and the 9 Dec Nsight GPU traces
+(nsight10_meadow_pt_033, meadow_raster, s1_pt, sea_pt; --gpu-markers, frame 249 and later).
+
+| Pass | Ours | Shipped reference | Multiple |
+|---|---|---|---|
+| Path trace, meadow | 33 ms at 0.75 (2.07 MP) = 16 ms/MP; 9.8 ms at 0.333 | Indiana Jones TraceMain 3.1 ms at 1080p, RTX 5080 (1.5 ms/MP); Cyberpunk whole frame, native 4K on a 4090, about 7.5 ms/MP | ~10x |
+| Path trace, S1 valley | 124 ms trace (gpu trace); frame 136 ms with VT bounce pages, 272 ms without | AC Shadows traces coarse BVH LODs with no moving vegetation | 20x+ |
+| Sky and clouds | 13 ms at 0.75 (half-res reprojected 9.6 + octmap 3.3); 10.5 ms at 0.333 (async queue); 10.7 ms raster | Hillaire sky + aerial perspective 0.31 ms (GTX 1080, 720p); Horizon clouds ~2 ms on PS4 | 5-10x |
+| Raster sun shadows | 14.5 ms | Fortnite: grass casts no shadow-map shadows, tree shadow proxies, WPO culled by distance | ~5x |
+| Raster depth + opaque | 10.8 ms, 15,633 draws | Nanite visibility buffer; Witcher 4 demo dense foliage 60 fps on a base PS5 (whole frame) | ~3x (estimate) |
+| DLSS RR | 0.9 ms at 0.333, 2.3 ms at 0.75 | same SDK | 1x |
+
+GPU utilisation in every capture: SM throughput 8-18% of peak; SMs idle 23% (meadow PT) and 33% (meadow raster)
+of the frame; 161 (meadow PT) to 562 (S1) wait-for-idle commands a frame. S1 has 607 command graph levels,
+7,689 dispatches and 30 ms of unlabelled work in alternating copy/compute levels (about 300 pairs from L357).
+
+Outliers: sea PT trace 145 ms; the grass far colour bake renders the full cloud sky in its own viewport every frame
+while it runs (+24.5 ms a frame in the raster capture); the boot splash 3D view was still drawn at frame 249.
+
+## The structural differences
+
+1. **Primary visibility.** Cyberpunk 2077 Overdrive, Indiana Jones, Doom: The Dark Ages and the Unreal titles
+   (Lumen, MegaLights, Black Myth's path tracing) start rays from a rasterised G-buffer. RTX Remix is the exception
+   because it has no usable game G-buffer. We trace primaries through up to four transparency peels and evaluate the
+   full Godot material in the closest hit. Raster gets that first hit cheaper and with at least the same detail.
+2. **Hit shader size.** Indiana Jones reached 3.1 ms by cutting live state to 68-84 bytes a thread, with 68% active
+   threads under SER (38% without). Our closest hit carries every material feature; SER measured flat
+   (98.3 vs 98.2 ms), so the divergence is inside the shader.
+3. **Scheduling.** Unreal's RDG merges barriers and runs Lumen, shadows and clouds on async compute. RenderingDevice
+   puts a full barrier at every dependency level; async overlap measured flat because little is queued to overlap.
+4. **Sky.** Unreal: sky-view LUT 200x100 and a 32^3 aerial perspective volume (0.17 ms of LUTs on a GTX 1080),
+   clouds traced at quarter resolution or 1 pixel in 16 a frame with reconstruction, sky light capture
+   time-sliced. Ours marches the clouds in the screen sky shader plus a reflection octmap; dispatches are one wave,
+   so the longest ray sets the time (clouds thread finding, 8 Dec).
+5. **Raster.** Fortnite Chapter 4 took grass out of the shadow maps (contact shadows) and used 60k-triangle tree
+   shadow proxies instead of 300k. Nanite and Nanite Foliage (voxels far away, assemblies, skinned wind) make the
+   rest a few GPU-driven passes.
+6. **CPU.** Valley physics takes one 100-380 ms step a second on the main thread. Unreal's Chaos can tick physics
+   async on its own thread; World Partition streams off-thread.
+
+## What others ship, newest first
+
+- **Unreal 5.8 (Jun 2026):** MegaLights production-ready; Lumen Lite (irradiance probes with occlusion) for
+  cheaper GI. **5.7 (Nov 2025):** Nanite Foliage (voxels, assemblies, skinning), MegaLights adds directional lights.
+  Lumen budget: 4 ms at 1080p for 60 fps on consoles (GI, reflections, fog), each scalability step half the cost;
+  fewer than 100k RT instances after culling; reflection rays only below roughness 0.4.
+- **SIGGRAPH 2026 Advances:** ORCA online radiance cache (EA SEED; our PR 461); variable rate ray tracing in Call of
+  Duty MW4 (fixed ray count a frame, under 1 spp where stable, stable cost).
+- **NVIDIA GDC 2026:** Mega Geometry foliage LOD (The Witcher 4, Control Resonant), ReSTIR PT in RTX Kit.
+- **AC Shadows (SIGGRAPH 2025):** raster G-buffer and shadows; 1 diffuse ray at quarter res, specular at half res;
+  RTX 4070 1440p: diffuse 1.9 ms, specular 3.2 ms, probes 1 ms; opaque scaled triangles for alpha (60% of the
+  alpha-test cost).
+- **Doom: The Dark Ages (2025):** OMM for alpha, SER the biggest single win, refit never rebuild.
+- **Indiana Jones (2025):** OMM took TraceMain from 7.9 to 3.6 ms; 2-state OMM on indirect rays.
+- **Avatar: Frontiers of Pandora (Snowdrop, GDC 2024):** per-pixel RT GI and reflections over raster, custom BVH on
+  consoles, averaged material representation for rays.
+- **Alan Wake 2:** Mega Geometry clusters, about 1 GB less and 13% faster at 4K on a 4090.
+- **Kingdom Come: Deliverance 2 (CryEngine, 2025):** no hardware RT; voxel GI and raster forests at 60 fps on consoles.
+
+## Ranked plan
+
+1. Raster G-buffer first hit for the path tracer, as a switch (decision card to Paulo, 9 Dec). The RT GI tier's
+   raygen already starts from the raster G-buffer and reuses our closest hit. Pays only with item 5.
+   Sizing: meadow 0.75 default vs GRASS_DIAG=bounce0 on the PC.
+2. Sky to 2 ms (clouds thread: Nubis stages plus Unreal's LUT split and time-sliced capture).
+3. GPU fed: label and batch the S1 ping-pong; barriers per frame as a tracked metric (frame graph thread).
+4. Per-path cost: PR 462 live state, PR 454 bounce hit groups, OMM 2-state default, ray proxies default, mesh/cluster
+   LOD, then a per-frame ray budget (VRRT).
+5. Raster cheap enough to be the base: PR 441, grass out of shadow maps, tree shadow proxies, PR 443.
+6. Valley physics off the main thread.
+7. Outliers: sea, S1 terrain per bounce, far colour bake sky, boot splash view.
+8. Frame generation once the base frame is near 60 (PR 450).
+
+## Sources
+
+- Epic, Lumen Performance Guide: https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine
+- UE 5.8 coverage: https://gamefromscratch.com/unreal-engine-5-8-released/ ; UE 5.7 preview: https://80.lv/articles/unreal-engine-5-7-preview-released
+- Witcher 4 demo (PC Gamer): https://tech.yahoo.com/gaming/articles/witcher-4s-leafy-glory-down-163807441.html
+- NVIDIA GDC 2026: https://www.nvidia.com/en-gb/geforce/news/gdc-2026-nvidia-geforce-rtx-announcements/
+- SIGGRAPH 2026 Advances: https://advances.realtimerendering.com/s2026/index.html
+- AC Shadows, SIGGRAPH 2025 Advances: https://www.realtimerendering.com/advances/s2025/content/Advances%202025%20-%20Raytracing%20the%20world%20of%20Assassin's%20Creed%20Shadows.pdf
+- Doom TDA: https://developer.nvidia.com/blog/how-id-software-used-neural-rendering-and-path-tracing-in-doom-the-dark-ages
+- Indiana Jones OMM: https://developer.nvidia.com/blog/path-tracing-optimizations-in-indiana-jones-opacity-micromaps-and-compaction-of-dynamic-blass ;
+  SER and live state: https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/
+- Snowdrop GDC 2024: https://gdcvault.com/play/1034404/Ray-Tracing-in-Snowdrop-Scene ; Massive: https://massive.se/article/snowdrops-ray-tracing-shines-a-light-on-pandora
+- Fortnite VSM: https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4
+- Hillaire EGSR 2020: https://diglib7.eg.org/bitstream/handle/10.1111/cgf14050/v39i4pp013-022.pdf
+- Chips and Cheese, Cyberpunk PT: https://chipsandcheese.com/2023/05/07/cyberpunk-2077s-path-tracing-update/ ; Tom's Hardware 16 fps: https://www.tomshardware.com/news/rtx-4090-16fps-cyberpunk-2077-overdrive
+- KCD2 voxel GI: https://wccftech.com/kingdom-come-deliverance-2-dev-60fps-on-consoles-is-not-out-of-reach-game-will-support-voxel-based-gi/
