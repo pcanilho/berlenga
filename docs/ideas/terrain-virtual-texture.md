@@ -459,6 +459,15 @@ Checked on the cloud through a temporary raster build where every pixel read the
 before the fix the right half of the frame was 1.5 to 4.8 levels darker and 8.9% of pixels off by more than 8; after
 it the frame matches the normal one within one level in every tile (mean 71.8 vs 71.7).
 
+That fix was real but not the cause: the 4090 rerun (d5117884) was still 4.1% darker, the shade 11%, 35.38 dB. The
+raster check read pages at screen footprints, not a bounce's. RAY_PATH_FOOTPRINT after a diffuse scatter is the hit's
+distance, so a bounce hit 5 m away wants a 5 m texel, past the coarsest level (the valley's: about 2 m, the smallest
+level whose pages cover the world 8 x 8). tm_vt_sample found no level there and returned nothing; the blend runs then,
+but pages-only bounces have none, so most terrain bounce hits shaded black ground. The ratio of the two PC stills
+matches: grey on sunlit faces, darkest in the gorge, lit only by bounces. Bounces now clamp to the coarsest level
+(always resident, read through its second mip); primary pixels keep the blend past it. A steep face that falls to the
+pages from above also keeps its own normal, not the up normal of the ground those pages see.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
