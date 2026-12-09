@@ -25,6 +25,7 @@ extends Node3D
 #     --node-cells      fast_geometry off: static actors stay nodes
 #     --resident-stand-ins  stream_stand_ins off: every stand-in level stays loaded
 #     --no-occluders    HLOD3D.occluders off (no baked occluder cells)
+#     --occluder-distance=M  WorldPartition3D.occluder_distance (2048); 0 keeps every occluder loaded
 
 var args := {}
 var wp: WorldPartition3D
@@ -161,6 +162,8 @@ func _build_town() -> void:
 		wp.stream_stand_ins = false
 	if args.has("no-occluders"):
 		wp.occluders = false
+	if args.has("occluder-distance"):
+		wp.occluder_distance = float(args["occluder-distance"])
 	if args.has("no-pt-cells"):
 		wp.path_tracing_cells = false
 	add_child(wp)

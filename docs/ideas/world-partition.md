@@ -262,6 +262,21 @@ shares the 4 cores and wall-clock phase times there include preemption):
 - Before the second renderer fix, a build without stand-in streaming differed by up to 14 of 57,600 pixels at the
   horizon: those were stand-ins drawn past their own switch distance, now gone.
 
+Occluders by distance (same round). The baked occluder cells (HLOD3D.occluders) were all loaded too: at 44 km with
+30,000 houses, 10.6 M occluder triangles in 26,500 nodes cost 607 MB of static memory (1,322 vs 715 MB without) and
+culled nothing on the town path (same object count with and without). Godot's occlusion buffer (raycast module,
+renderer_viewport.cpp) casts occlusion_rays_per_thread (512) x worker threads rays, one per buffer pixel: about 96
+rows at 16:9 with 32 threads, so with a 75 degree view one row is about 0.0136 rad and an occluder farther than ~73
+times its size covers no ray. `WorldPartition3D.occluder_distance` (2,048 m: a 28 m building) puts the occluders in
+1 km cells loaded within that distance; leaving an occluder out can only draw more, never less.
+- 44 km, 30,000 houses: static memory after the path 1,322 -> 786 MB; shots byte-identical to every occluder loaded.
+- 4 km town, 4,000 unique houses (where occluders do cull): shots byte-identical to every occluder loaded.
+
+Cloud timing caveat: on this sandbox even thread CPU time jumps by up to 1.9 ms in a plain arithmetic loop (measured
+9 Dec: 20 M clock reads, minimum step 173 ns, maximum 1.87 ms), so per-frame maxima and p99 of sub-millisecond
+phases are not trustworthy there; the bench now also sums thread CPU time per phase (`phase_cpu_total`), whose means
+are. PC jobs judge the worst frames.
+
 ## Sources
 
 - World Partition, https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine
