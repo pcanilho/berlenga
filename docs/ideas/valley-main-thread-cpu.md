@@ -81,5 +81,26 @@ Round 6 (8 Dec, late morning):
    not taken again every frame.
 Result 8.8 -> 8.3 ms median (the strandline spike falls outside the median; p90 11.2 -> 11.1).
 
+Round 7 (9 Dec, rain cells and the river locate memo). Profiled on a build with the PhysX SDK (the rivers, falls and
+sea live in that module): the weather cell update was about a fifth of the main thread, its rain step 11% (hill-fog
+ground and canopy reads 4%), the river locate memo's hash lookups 3% (the ground's water grid asks every tick).
+17. Rain, fog at the canopy: each cell's ground (the terrain wind's) and canopy height (the shelter's) were read again
+   on every cell update, 16k reads each. Both change only when the terrain wind is derived or takes a new square, the
+   shelter is baked, or the map moves, so the height each cell is read at is kept until one of those serials moves
+   (a dirty flag on the inputs, Nystrom, Game Programming Patterns, "Dirty Flag"). Checked against the old reads over
+   a 12 min run: 306 million cells, none different.
+18. Surface water sources: each source walks only the cells over its rectangle (plus one each side; the exact test
+   stays), not the whole map.
+19. Foehn: the crest's reach over a cell (the descent's smoothstep and the distance fade, an exp) is taken with the
+   crests (cached since round 4 while the terrain and wind direction hold), not every update; same product order.
+20. Rain and valley fog maps: uploaded only when the packed bytes differ from what the texture holds. A dry day or a
+   fogless one makes the same map update after update.
+21. River locate memo: the shards hold an AHashMap (keys and hits in one array, open addressing) instead of a HashMap
+   (one allocated node per entry, kept in insertion order): a lookup is one probe into a flat array instead of a chase
+   to a node (flat tables, Kulukundis, "Designing a Fast, Efficient, Cache-friendly Hash Table", CppCon 2017).
+Result, headless S1 over about 7 minutes each after warm-up (1 s averages, cloud): mean 14.4 -> 13.2 ms, median 11.9 ->
+9.6 ms, p90 21.3 -> 15.4 ms. Same values throughout (no result depends on the order of a cache).
+
 Next on the main thread: the spray transport sweep (a steady-state solve redone every frame), the spray sources'
-depth reads, the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo.
+depth reads (WorldWater::heights_at into PhysXWaterSurface3D::sample_depth, its _origin_y reads the global transform
+per point), the ripples, and the ground's per-tick water grid (it could ask the water in one batch).
