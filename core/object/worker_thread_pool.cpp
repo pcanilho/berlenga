@@ -37,6 +37,14 @@
 #include "core/os/safe_binary_mutex.h"
 #include "core/os/thread_safe.h"
 
+// The caller's address for the slow task trace (BERLENGA_SLOW_POOL_MS): MSVC has no __builtin_return_address.
+#ifdef _MSC_VER
+#include <intrin.h>
+#define WTP_CALLER_ADDRESS() _ReturnAddress()
+#else
+#define WTP_CALLER_ADDRESS() __builtin_return_address(0)
+#endif
+
 WorkerThreadPool::Task *const WorkerThreadPool::ThreadData::YIELDING = (Task *)1;
 
 HashMap<StringName, WorkerThreadPool *> WorkerThreadPool::named_pools;
@@ -409,7 +417,7 @@ WorkerThreadPool::TaskID WorkerThreadPool::_add_task(const Callable &p_callable,
 	task->description = p_description;
 	task->template_userdata = p_template_userdata;
 	task->is_pump_task = p_pump_task;
-	task->origin = slow_task_usec != 0 ? __builtin_return_address(0) : nullptr;
+	task->origin = slow_task_usec != 0 ? WTP_CALLER_ADDRESS() : nullptr;
 	tasks.insert(id, task);
 
 #ifdef THREADS_ENABLED
@@ -740,7 +748,7 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 			task->group = group;
 			task->callable = p_callable;
 			task->template_userdata = p_template_userdata;
-			task->origin = slow_task_usec != 0 ? __builtin_return_address(0) : nullptr;
+			task->origin = slow_task_usec != 0 ? WTP_CALLER_ADDRESS() : nullptr;
 			tasks_posted[i] = task;
 			// No task ID is used.
 		}
