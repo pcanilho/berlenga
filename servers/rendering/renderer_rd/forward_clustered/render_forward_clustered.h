@@ -139,6 +139,10 @@ public:
 			DEPTH_FB_ROUGHNESS,
 			DEPTH_FB_ROUGHNESS_VOXELGI,
 			DEPTH_FB_ROUGHNESS_VISIBILITY, // + triangle IDs (docs/ideas/visibility-buffer.md)
+			// The same with the velocity buffer last (step 3h: moving surfaces' prepass draws write motion vectors).
+			DEPTH_FB_MOTION,
+			DEPTH_FB_ROUGHNESS_MOTION,
+			DEPTH_FB_ROUGHNESS_VISIBILITY_MOTION,
 		};
 
 		RID render_sdfgi_uniform_set;
@@ -291,6 +295,8 @@ protected:
 		int8_t particles_filter = -1;
 		// -1 draws every element; 0 only those that don't multiply (blend_mul), 1 only those.
 		int8_t multiply_filter = -1;
+		// -1 draws every element; 0 only those not drawn with motion vectors in the prepass, 1 only those (step 3h).
+		int8_t prepass_motion_filter = -1;
 		// Only surfaces whose material reads the screen (the two-layer refraction's peel passes, where every other
 		// surface discards each fragment).
 		bool screen_readers_only = false;
@@ -353,6 +359,12 @@ protected:
 	};
 
 	struct SceneState {
+		// Opaque and motion colour passes after a depth prepass with rendering/gpu_driven/color_pass_skip_cutout: the
+		// prepass cut their alpha-tested and crossfading pixels already (ShaderSpecialization::color_after_prepass).
+		bool color_after_prepass = false;
+		// Motion vectors written by the prepass (rendering/gpu_driven/prepass_motion_vectors, step 3h): moving surfaces
+		// draw in the opaque colour pass, and there is no motion pass.
+		bool prepass_motion = false;
 		// This struct is loaded into Set 1 - Binding 1, populated at start of rendering a frame, must match with shader code
 		struct UBO {
 			uint32_t cluster_shift;
@@ -645,6 +657,7 @@ protected:
 		uint32_t rt_pass_flags = 0;
 		uint32_t surface_index = 0;
 		uint32_t color_pass_inclusion_mask = 0;
+		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
 
 		void *surface = nullptr;
 		RID material_uniform_set;

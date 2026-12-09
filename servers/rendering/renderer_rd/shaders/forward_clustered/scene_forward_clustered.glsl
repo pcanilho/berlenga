@@ -1539,8 +1539,12 @@ layout(location = 0) out vec4 frag_color;
 #endif // RENDER DEPTH
 
 #ifdef MOTION_VECTORS
-// w: the alpha that alpha_motion_vectors surfaces blend their motion by (ignored by opaque ones).
-layout(location = 2) out vec4 motion_vector;
+#ifndef MOTION_VECTOR_LOCATION
+#define MOTION_VECTOR_LOCATION 2
+#endif
+// w: the alpha that alpha_motion_vectors surfaces blend their motion by (ignored by opaque ones). In the prepass versions
+// with motion vectors (step 3h) the velocity attachment follows the version's own outputs (MOTION_VECTOR_LOCATION).
+layout(location = MOTION_VECTOR_LOCATION) out vec4 motion_vector;
 #endif
 
 #include "../scene_forward_aa_inc.glsl"
@@ -1864,6 +1868,16 @@ vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_amb
 	return p_ambient;
 }
 
+// The prepass already cut this surface's pixels (sc_color_after_prepass()): colour passes only, and not where the
+// alpha also feeds alpha-to-coverage edges.
+bool prepass_cut_done() {
+#if defined(MODE_RENDER_DEPTH) || defined(ALPHA_ANTIALIASING_EDGE_USED)
+	return false;
+#else
+	return sc_color_after_prepass();
+#endif
+}
+
 void fragment_shader(in SceneData scene_data) {
 	uint instance_index = instance_index_interp & 0xFFFFFFu;
 	{
@@ -1871,7 +1885,7 @@ void fragment_shader(in SceneData scene_data) {
 		// form keeps the pixels under the share, the other the rest, by the same per-pixel threshold, so each pixel
 		// shows exactly one form, opaque, through the depth prepass (UE and Unity's dithered LOD crossfade).
 		uint record_fade = instance_index_interp >> 24u;
-		if (record_fade != 0u) {
+		if (record_fade != 0u && !prepass_cut_done()) {
 			float share = float(record_fade & 0x7Fu) / 127.0;
 			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
 			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
@@ -2079,7 +2093,7 @@ void fragment_shader(in SceneData scene_data) {
 		alpha = 1.0;
 	}
 #else
-	if (alpha < alpha_scissor_threshold) {
+	if (alpha < alpha_scissor_threshold && !prepass_cut_done()) {
 		discard;
 	}
 #endif // MODE_RENDER_MATERIAL
@@ -2140,7 +2154,7 @@ void fragment_shader(in SceneData scene_data) {
 		alpha = 1.0;
 	}
 #else
-	if (alpha < compute_alpha_hash_threshold(object_pos, alpha_hash_scale)) {
+	if (!prepass_cut_done() && alpha < compute_alpha_hash_threshold(object_pos, alpha_hash_scale)) {
 		discard;
 	}
 #endif // MODE_RENDER_MATERIAL

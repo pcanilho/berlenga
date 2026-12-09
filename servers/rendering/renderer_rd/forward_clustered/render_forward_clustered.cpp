@@ -318,6 +318,23 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(Depth
 			RID normal_roughness_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS);
 			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, name));
 		} break;
+		case DEPTH_FB_MOTION:
+		case DEPTH_FB_ROUGHNESS_MOTION:
+		case DEPTH_FB_ROUGHNESS_VISIBILITY_MOTION: {
+			// Step 3h, no MSAA: the plain prepass framebuffer's attachments, then the velocity buffer.
+			ERR_FAIL_COND_V(use_msaa, RID());
+			RID velocity = render_buffers->get_texture(RB_SCOPE_BUFFERS, RB_TEX_VELOCITY);
+			if (p_type == DEPTH_FB_MOTION) {
+				return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, velocity);
+			}
+			ensure_normal_roughness_texture();
+			RID normal_roughness_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS);
+			if (p_type == DEPTH_FB_ROUGHNESS_MOTION) {
+				return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, velocity);
+			}
+			get_depth_fb(DEPTH_FB_ROUGHNESS_VISIBILITY); // creates the IDs' texture
+			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("visibility_ids")), velocity);
+		} break;
 		default: {
 			ERR_FAIL_V(RID());
 		} break;
@@ -437,6 +454,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			continue;
 		}
 		if (p_params->screen_readers_only && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
+			continue;
+		}
+		if (p_params->prepass_motion_filter >= 0 && surf->prepass_motion != bool(p_params->prepass_motion_filter)) {
 			continue;
 		}
 
@@ -596,11 +616,20 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENCY_LAYER;
 				}
 
+				if constexpr ((p_color_pass_flags & (COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_OIT)) == 0) {
+					// Every opaque surface is in the depth prepass (FLAG_PASS_DEPTH) with the same cut-outs.
+					pipeline_specialization.color_after_prepass = scene_state.color_after_prepass;
+				}
+
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
 			} break;
 			case PASS_MODE_SHADOW:
 			case PASS_MODE_DEPTH: {
 				pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+				if (p_pass_mode == PASS_MODE_DEPTH && p_params->prepass_motion_filter == 1) {
+					// Step 3h: the moving surfaces' prepass draw writes their motion vectors (single view only).
+					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+				}
 			} break;
 			case PASS_MODE_SHADOW_DP: {
 				ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for shadow DP pass");
@@ -611,6 +640,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				if (p_params->base_specialization.visibility_ids && p_params->view_count == 1) {
 					// Triangle IDs: the version with the second output, for the framebuffer with their attachment.
 					pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS;
+				}
+				if (p_params->prepass_motion_filter == 1) {
+					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS; // step 3h
 				}
 			} break;
 			case PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI: {
@@ -1553,6 +1585,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					rl->add_element(surf);
 				}
 
+				if (!p_alpha_only) {
+					surf->prepass_motion = false;
+				}
 				if (force_alpha || (pass_flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
 					if (!force_alpha && !p_alpha_only && scene_state.oit_pass_available && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_OIT)) {
 						// Weighted-blended OIT: unsorted MRT sub-pass instead of the sorted alpha pass.
@@ -1566,8 +1601,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 						surf->sort.uses_forward_gi = 1;
 					}
 				} else if (p_using_motion_pass && (uses_motion || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_MOTION_VECTOR))) {
-					surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_MOTION_VECTORS;
-					render_list[RENDER_LIST_MOTION].add_element(surf);
+					if (scene_state.prepass_motion && !p_alpha_only) {
+						// Step 3h: its prepass draw writes the motion vectors; its colour in the opaque pass.
+						surf->color_pass_inclusion_mask = 0;
+						surf->prepass_motion = true;
+					} else {
+						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_MOTION_VECTORS;
+						render_list[RENDER_LIST_MOTION].add_element(surf);
+					}
 				} else {
 					surf->color_pass_inclusion_mask = 0;
 				}
@@ -4084,6 +4125,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED &&
 			p_render_data->scene_data->view_count == 1;
 
+	// Step 3h (docs/ideas/gpu-driven-plants.md; UE's r.VelocityOutputPass 0, HDRP and Bevy likewise): the prepass writes
+	// the moving surfaces' motion vectors in a second phase after the still ones, so they shade in the opaque colour pass
+	// and there is no motion pass. Single view, no MSAA, no VoxelGI prepass, not MetalFX (its own velocity store).
+	scene_state.prepass_motion = using_motion_pass && !is_reflection_probe && scene_shader.depth_prepass_enabled && rb.is_valid() &&
+			rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_render_data->scene_data->view_count == 1 && !using_voxelgi &&
+			scale_type != SCALE_3D_MFX && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_motion_vectors");
+	if (scene_state.prepass_motion) {
+		scene_shader.enable_prepass_motion_shader_group();
+	}
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass);
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();
@@ -4379,7 +4429,29 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		SceneShaderForwardClustered::ShaderSpecialization prepass_specialization = base_specialization;
 		prepass_specialization.visibility_ids = visibility_ids;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
+		// Step 3h: still surfaces first, then the moving ones writing their motion vectors (clearing the velocity buffer).
+		const bool prepass_motion = scene_state.prepass_motion;
+		RID motion_framebuffer;
+		Vector<Color> motion_clear = depth_pass_clear;
+		BitField<RD::DrawFlags> motion_flags = RD::DRAW_DEFAULT_ALL;
+		RenderListParameters motion_params = render_list_params;
+		if (prepass_motion) {
+			render_list_params.prepass_motion_filter = 0;
+			motion_params.prepass_motion_filter = 1;
+			RenderBufferDataForwardClustered::DepthFrameBufferType motion_type = RenderBufferDataForwardClustered::DEPTH_FB_MOTION;
+			if (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
+				motion_type = visibility_ids ? RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_VISIBILITY_MOTION : RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_MOTION;
+			}
+			motion_framebuffer = rb_data->get_depth_fb(motion_type);
+			motion_clear.push_back(Color(-1, -1, 0, 0)); // No motion of its own: the camera's (as the velocity clear below)
+			motion_flags = RD::DrawFlags(RD::DRAW_CLEAR_COLOR_0 << (motion_clear.size() - 1));
+		}
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
+		if (prepass_motion) {
+			RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Motion Vectors)");
+			_render_list_with_draw_list(&motion_params, motion_framebuffer, motion_flags, motion_clear, 0.0f, 0u, p_render_data->render_region);
+			RD::get_singleton()->draw_command_end_label();
+		}
 
 		if (mm_cull.two_phase_ran) {
 			// Two-phase prepass occlusion (step 5e), phase 2: what phase 1 hid behind last frame's pyramid and shows
@@ -4391,6 +4463,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				mm_cull.prepass_phase = 2;
 				RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Phase 2)");
 				_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DRAW_DEFAULT_ALL, depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
+				if (prepass_motion) {
+					_render_list_with_draw_list(&motion_params, motion_framebuffer, RD::DRAW_DEFAULT_ALL, motion_clear, 0.0f, 0u, p_render_data->render_region);
+				}
 				RD::get_singleton()->draw_command_end_label();
 				mm_cull.prepass_phase = 0;
 			}
@@ -4467,6 +4542,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
+	// Colour after the prepass: opaque pipelines test depth EQUAL there (scene_shader.depth_prepass_enabled), so a pixel
+	// the prepass cut out fails the test without the alpha test or crossfade dither running again (UE 5.8 "masked
+	// materials only in early Z"; docs/ideas/gpu-driven-plants.md, step 5l).
+	scene_state.color_after_prepass = depth_pre_pass && scene_shader.depth_prepass_enabled && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_skip_cutout");
+
 	{
 		bool render_motion_pass = !render_list[RENDER_LIST_MOTION].elements.is_empty();
 
@@ -4493,7 +4573,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RD::get_singleton()->draw_command_end_label();
 
-		if (using_motion_pass) {
+		if (using_motion_pass && !scene_state.prepass_motion) { // Step 3h: the prepass cleared and wrote it.
 			if (scale_type == SCALE_3D_MFX) {
 				motion_vectors_store->process(rb,
 						p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform,
@@ -4519,6 +4599,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RD::get_singleton()->draw_command_end_label();
 		}
 	}
+	scene_state.color_after_prepass = false;
 
 	{
 		if (ce_post_opaque_resolved_color) {

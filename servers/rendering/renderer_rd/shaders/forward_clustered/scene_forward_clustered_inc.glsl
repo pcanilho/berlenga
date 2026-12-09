@@ -171,6 +171,13 @@ bool sc_visibility_ids() {
 	return ((sc_packed_1() >> 15) & 1U) != 0;
 }
 
+// Colour pass (depth EQUAL, no depth writes) of a surface the depth prepass drew with the same cut-outs: its alpha test
+// and record crossfade already decided which pixels hold its depth, so the colour pass skips them (UE 5.8's "masked
+// materials only in early Z" default). docs/ideas/gpu-driven-plants.md, step 5l.
+bool sc_color_after_prepass() {
+	return ((sc_packed_1() >> 16) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
