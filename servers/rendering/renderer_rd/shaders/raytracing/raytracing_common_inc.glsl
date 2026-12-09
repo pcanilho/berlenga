@@ -38,6 +38,8 @@ rt_launch_band;
 // One comparison, not || of two: lavapipe fails to link a pipeline whose specialization constant expression joins
 // two tests with a logical operator (9 Dec).
 #define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID)) != RT_FLAG_IR_PASSES)
+// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
+#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
 #define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
