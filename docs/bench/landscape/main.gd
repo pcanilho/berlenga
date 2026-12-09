@@ -28,7 +28,8 @@ extends Node3D
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
-#                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg adds DLSS frame generation
+#                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
+#                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
@@ -3910,6 +3911,8 @@ func _build_weather() -> void:
 	if args.has("realtime"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
+		var fg_multiplier := int(args.get("fg", "2"))
+		_frame_gen_params(2 if fg_multiplier == 1 else fg_multiplier, int(args.get("reflex", "-1")))
 		get_viewport().frame_generation = args.has("fg")
 		_dlss_presets(OS.get_cmdline_user_args())
 	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
@@ -11483,6 +11486,7 @@ func _time_realtime() -> void:
 	var vp := get_viewport()
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+	_log(_frame_gen_report(args.has("fg"), mean))
 
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
@@ -11509,6 +11513,42 @@ func _mat_sweep() -> void:
 		_log("MAT_SWEEP set=%s gpu_ms=%.2f cpu_ms=%.2f" % [set_s, gpu / nf, cpu / nf])
 		for k in old:
 			mat.set(k, old[k])
+
+# --fg[=N]: DLSS frame generation at N x (2, 3 or 4 frames shown per rendered frame; 0 = the most the GPU allows; plain
+# --fg is 2x). --reflex=M sets Reflex (0 off, 1 low latency, 2 low latency + boost) so a frame generation off run has
+# the same latency baseline: frame generation turns Reflex on by itself.
+static func _frame_gen_params(multiplier: int, reflex: int) -> void:
+	if not Engine.has_singleton("Streamline"):
+		return
+	var sl = Engine.get_singleton("Streamline")
+	if ClassDB.class_has_integer_constant("Streamline", "STREAMLINE_PARAM_DLSSG_MULTIPLIER"):
+		sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", "STREAMLINE_PARAM_DLSSG_MULTIPLIER"), multiplier)
+	if reflex >= 0:
+		sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", "STREAMLINE_PARAM_REFLEX_MODE"), float(reflex))
+
+# FG_REPORT, after the timed frames: rendered fps from the wall times, frames shown per rendered frame from DLSS-G
+# (numFramesActuallyPresented), and Reflex's latency report (mean of its last 64 frames: simulation start to the GPU
+# finishing the frame, and to the present returning). PC latency to the display needs FrameView on top.
+static func _frame_gen_report(frame_gen: bool, mean_ms: float) -> String:
+	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
+	var multiplier := 1
+	var presented := 1
+	var status := -1
+	var ui_tagged := false
+	var lat := {}
+	if Engine.has_singleton("Streamline"):
+		var sl = Engine.get_singleton("Streamline")
+		var st: Dictionary = sl.get_frame_generation_state()
+		if st.get("active", false):
+			multiplier = int(st.get("multiplier", 2))
+			presented = maxi(1, int(st.get("presented", 1)))
+			status = int(st.get("status", -1))
+			ui_tagged = bool(st.get("ui_tagged", false))
+		if sl.has_method("get_latency_report"):
+			lat = sl.get_latency_report()
+	return "FG_REPORT fg=%s multiplier=%d presented=%d status=%d ui_tagged=%s rendered_fps=%.1f shown_fps=%.1f latency_valid=%s sim_to_render_end_ms=%.2f sim_to_present_end_ms=%.2f reflex_gpu_frame_ms=%.2f" % [
+			frame_gen, multiplier, presented, status, ui_tagged, rendered_fps, rendered_fps * presented, lat.get("valid", false),
+			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0]
 
 # --sr-preset=X / --rr-preset=X: the DLSS Super Resolution / Ray Reconstruction model preset ('?' = the driver's
 # default, today transformer K for SR and D for RR); per-frame options, so set any time before the timed frames.
