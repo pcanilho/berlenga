@@ -140,6 +140,10 @@ public:
 			DEPTH_FB_ROUGHNESS,
 			DEPTH_FB_ROUGHNESS_VOXELGI,
 			DEPTH_FB_ROUGHNESS_VISIBILITY, // + triangle IDs (docs/ideas/visibility-buffer.md)
+			// The same with the velocity buffer last (step 3h: moving surfaces' prepass draws write motion vectors).
+			DEPTH_FB_MOTION,
+			DEPTH_FB_ROUGHNESS_MOTION,
+			DEPTH_FB_ROUGHNESS_VISIBILITY_MOTION,
 		};
 
 		RID render_sdfgi_uniform_set;
@@ -324,6 +328,8 @@ protected:
 		int8_t particles_filter = -1;
 		// -1 draws every element; 0 only those that don't multiply (blend_mul), 1 only those.
 		int8_t multiply_filter = -1;
+		// -1 draws every element; 0 only those not drawn with motion vectors in the prepass, 1 only those (step 3h).
+		int8_t prepass_motion_filter = -1;
 		// Only surfaces whose material reads the screen (the two-layer refraction's peel passes, where every other
 		// surface discards each fragment).
 		bool screen_readers_only = false;
@@ -386,6 +392,12 @@ protected:
 	};
 
 	struct SceneState {
+		// Opaque and motion colour passes after a depth prepass with rendering/gpu_driven/color_pass_skip_cutout: the
+		// prepass cut their alpha-tested and crossfading pixels already (ShaderSpecialization::color_after_prepass).
+		bool color_after_prepass = false;
+		// Motion vectors written by the prepass (rendering/gpu_driven/prepass_motion_vectors, step 3h): moving surfaces
+		// draw in the opaque colour pass, and there is no motion pass.
+		bool prepass_motion = false;
 		// This struct is loaded into Set 1 - Binding 1, populated at start of rendering a frame, must match with shader code
 		struct UBO {
 			uint32_t cluster_shift;
@@ -710,6 +722,7 @@ protected:
 		uint32_t rt_pass_flags = 0;
 		uint32_t surface_index = 0;
 		uint32_t color_pass_inclusion_mask = 0;
+		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
 
 		void *surface = nullptr;
 		RID material_uniform_set;
@@ -1062,11 +1075,34 @@ protected:
 
 	// Instance state pass (docs/ideas/gpu-driven-plants.md): every MultiMesh this frame's passes draw whose material has
 	// an instance_state() gets it run once, before the first pass. Called at the top of each view's render.
+	// DispatchParams in instance_state.glsl.
+	struct InstanceStateParams {
+		float model[12];
+		float prev_model[12];
+		uint32_t count;
+		uint32_t stride;
+		uint32_t color_offset;
+		uint32_t custom_offset;
+		uint32_t current_base;
+		uint32_t previous_base;
+		uint32_t per;
+		uint32_t format_2d;
+		uint32_t records_address[2]; // Batched only (rendering/gpu_driven/instance_state_batched).
+		uint32_t states_address[2];
+		uint32_t first_group; // The job's first workgroup in its batch.
+		uint32_t pad[3];
+	};
+	static_assert(sizeof(InstanceStateParams) == 160);
 	struct InstanceStateDispatch {
 		RID multimesh;
 		RID material;
 		RID pipeline;
+		RID records;
+		RID states;
 		uint32_t count = 0;
+		uint32_t order = 0; // Gather order: ties in the batched sort.
+		bool batched = false;
+		InstanceStateParams params;
 	};
 	LocalVector<InstanceStateDispatch> instance_state_dispatches;
 	LocalVector<uint8_t> instance_state_params;
@@ -1106,6 +1142,7 @@ protected:
 		RID shader_version;
 		RID pipeline_cull;
 		RID pipeline_fill;
+		RID pipeline_mark; // step 5j: marks from the prepass's triangle IDs
 
 		struct Job {
 			float node[12];
@@ -1132,9 +1169,60 @@ protected:
 			// Two-phase prepass occlusion (flag 8): the list of records phase 1 hid (a count, then the records).
 			uint32_t reject_offset;
 			uint32_t receiver_mask; // step 5f: the masked directional cascade it culls against, 0xFFFFFFFF: none
-			uint32_t pad_j[2];
+			// Step 5j: list offset of the camera's prepass job whose marks filter this job after the prepass,
+			// 0xFFFFFFFF: none.
+			uint32_t visible_base;
+			// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own
+			// view; else bits 0-23 the first JobView (job_views, _mm_cull_job_views_add()), bits 24-27 how many (2-4).
+			// Its lists then hold lod_bands x count x views entries, band b at list_offset + b * count * views, each
+			// entry's view beside it in list_views at the same index; each band's counter is the total over views.
+			uint32_t views;
 		};
 		static_assert(sizeof(Job) == 304);
+		// A view of a multi-view job: its planes, LOD band edges (lod_edge[7]: its shadow LOD floor) and receiver mask,
+		// in place of the job's own.
+		struct JobView {
+			float planes[6][4];
+			float lod_edge[8];
+			uint32_t plane_count;
+			uint32_t receiver_mask; // 0xFFFFFFFF: none
+			uint32_t pad0; // the first LOD band this view may take (its own job's LOD range), clamped to on the GPU
+			uint32_t pad1; // the last
+		};
+		static_assert(sizeof(JobView) == 144);
+		LocalVector<JobView> job_views;
+		uint32_t job_view_capacity = 0;
+		uint32_t job_view_needed = 0;
+		uint32_t job_views_uploaded = 0;
+		RID job_view_buffer;
+		RID list_view_buffer; // a uint per list entry: the view of a multi-view job's entry (cull binding 11, scene 48)
+		// Batched cull (gpu_driven/multimesh_cull_batched): one dispatch per run over a table of the run's jobs, each
+		// with its first workgroup and its MultiMesh's records and states by device address (cull binding 13).
+		struct BatchEntry {
+			uint32_t job;
+			uint32_t first_group;
+			uint32_t records_address[2];
+			uint32_t states_address[2];
+			uint32_t records_size; // vec4s: reads past them are skipped (device addresses have no robust access)
+			uint32_t states_size;
+		};
+		static_assert(sizeof(BatchEntry) == 32);
+		RID pipeline_cull_batched; // invalid without buffer device addresses
+		RID batch_buffer;
+		uint32_t batch_capacity = 0;
+		uint32_t batch_needed = 0;
+		uint32_t batch_used = 0;
+		LocalVector<BatchEntry> batch_entries;
+		uint32_t stat_cull_jobs = 0; // BERLENGA_MM_CULL_STATS=1: MM_CULL_DISPATCH line
+		uint32_t stat_cull_dispatches = 0;
+		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
+		struct CullRun {
+			uint32_t first_entry = 0;
+			uint32_t entry_count = 0;
+			uint32_t groups = 0;
+			LocalVector<uint32_t> singles;
+			LocalVector<RID> buffers; // reached by address: declared to the frame graph (records and states)
+		};
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
 		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
@@ -1204,6 +1292,17 @@ protected:
 		LocalVector<Job> jobs;
 		LocalVector<RID> job_multimesh;
 		HashMap<uint64_t, uint32_t> job_of; // (instance, view) -> job
+		// Step 5j, the visible-record filter (docs/ideas/gpu-driven-plants.md): after the camera's prepass, a culled
+		// record no prepass pixel kept is left out of the colour and motion passes. Per job: whether it may be filtered
+		// (every element drawing from it is in the prepass and draws it whole), and the prepass job its marks come from.
+		bool visible_filter_view = false; // the camera's lists of this frame are being filled with the filter on
+		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
+		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
+		LocalVector<uint8_t> job_visible_ok;
+		LocalVector<uint32_t> job_visible_source; // 0xFFFFFFFF: none yet, 0xFFFFFFFE: conflicting
+		HashMap<const void *, uint32_t> prepass_job_of_surface; // camera's opaque list: surface -> its job
+		RID mark_buffer; // a bit per list entry
+		uint32_t mark_capacity = 0; // uints
 		LocalVector<uint32_t> commands; // 5 uints each
 		LocalVector<uint32_t> command_counters;
 		// BERLENGA_MM_CULL_STATS=1 per view: each command's view (index into stat_views x 2, + 1 for the motion list),
@@ -1290,7 +1389,8 @@ protected:
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
-	void _mm_cull_dispatch();
+	// p_shadows: the shadow views' jobs (their own --gpu-profile label, "MultiMesh Cull (Shadows)").
+	void _mm_cull_dispatch(bool p_shadows = false);
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
 	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
 	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
@@ -1302,6 +1402,11 @@ protected:
 	void _mm_receiver_masks_build(const RenderDataRD *p_render_data);
 	// Two-phase prepass (step 5e): after phase 1's draws, the pyramid of its depth and phase 2's cull and commands.
 	void _mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers);
+	// The MODE_CULL dispatches of one run: _mm_cull_run_prepare() (before the compute list) splits p_jobs into the
+	// batched ones, their table uploaded, and those dispatched alone; _mm_cull_run_dispatch() records them in p_list
+	// (sets 0 and 2 bound again after the pipeline switch), with push run and visible_filter.
+	void _mm_cull_run_prepare(const LocalVector<uint32_t> &p_jobs, MultiMeshCull::CullRun &r_run);
+	void _mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set);
 
 	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
 	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
@@ -1315,8 +1420,14 @@ protected:
 	} visibility_stats;
 	static bool _visibility_stats_enabled();
 	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers);
+	// Step 5j: notes an element's job for the visible-record filter, and the marks pass after the prepass.
+	void _mm_visible_note(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_job, uint32_t p_cluster_job);
+	void _mm_visible_marks(Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_stats_print();
 	RID _mm_cull_list_buffer() const;
+	RID _mm_cull_list_view_buffer() const;
+	// Multi-view jobs (single-pass shadow cascades): their views, 2 to 4; returns the Job.views value, 0 if out of room.
+	uint32_t _mm_cull_job_views_add(const MultiMeshCull::JobView *p_views, uint32_t p_count);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
