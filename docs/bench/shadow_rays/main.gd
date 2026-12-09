@@ -28,6 +28,11 @@ extends Node3D
 # The engine must also trace each frame repeatably: the radiance cache's resolve and the light visibility memory's
 # fold run in their own dispatch before the trace (docs/ideas/pt-repeatable-frames.md). Without them two launches
 # differ by a few hundred pixels with --haze.
+#     --seq=K                       also save the K frames after the still as FILE_000.png ... (for frame means)
+#     --pan=M                       the camera moves M metres sideways every frame
+#     --mover=M                     a sphere moves M metres a frame across the lamp's light, its shadow sweeping the floor
+#     --power-cull[=T]              rendering/pathtracing/light_power_culling on, threshold T (0.002)
+#   rendering/pathtracing/shadow_penumbra_reuse is read at startup: put it in override.cfg.
 #
 # Casters, left to right, back row then front row:
 #   alpha scissor (checker alpha), alpha scissor triplanar, alpha scissor nearest filter, instance fade (opaque at
@@ -60,6 +65,10 @@ var frames := 8
 var time_frames := 0
 var cam: Camera3D
 var out := "shadow_rays.png"
+var seq := 0
+var pan := 0.0
+var mover_speed := 0.0
+var mover: MeshInstance3D
 
 
 func _log(s: String) -> void:
@@ -76,6 +85,13 @@ func _ready() -> void:
 	frames = int(args.get("frames", "8"))
 	time_frames = int(args.get("time", "0"))
 	out = args.get("out", out)
+	seq = int(args.get("seq", "0"))
+	pan = float(args.get("pan", "0"))
+	mover_speed = float(args.get("mover", "0"))
+	if args.has("power-cull"):
+		ProjectSettings.set_setting("rendering/pathtracing/light_power_culling", true)
+		if args["power-cull"] != "":
+			ProjectSettings.set_setting("rendering/pathtracing/light_power_cull_threshold", float(args["power-cull"]))
 	_log("shadow rays %s" % mode)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 
@@ -135,6 +151,14 @@ func _ready() -> void:
 	cam.position = Vector3(0, 5.0, 6.5)
 	add_child(cam)
 	cam.look_at(Vector3(0, 0.3, 0.0))
+	if mover_speed != 0.0:
+		mover = MeshInstance3D.new()
+		var ball := SphereMesh.new()
+		ball.radius = 0.35
+		ball.height = 0.7
+		mover.mesh = ball
+		mover.position = Vector3(-4.0, 1.2, 1.5)
+		add_child(mover)
 
 	if args.get("scene", "casters") == "forest":
 		_forest()
@@ -350,6 +374,14 @@ func _forest() -> void:
 	add_child(mmi)
 
 
+# One frame's motion: the camera pans (--pan) and the sphere crosses the lamp's light (--mover).
+func _step(c: Camera3D) -> void:
+	if pan != 0.0:
+		c.position.x += pan
+	if mover:
+		mover.position.x += mover_speed
+
+
 func _run() -> void:
 	await _wait_for_path_tracer()
 	# The still and the timing in a fresh viewport over the same world: frame index and history from zero.
@@ -366,11 +398,17 @@ func _run() -> void:
 	get_viewport().disable_3d = true
 	RenderingServer.viewport_set_measure_render_time(sv.get_viewport_rid(), true)
 	for i in frames:
+		_step(sv_cam)
 		await RenderingServer.frame_post_draw
 	if not _pt_ready():
 		push_warning("path tracer not ready at the still (%s): it may differ between launches" % _not_ready_reasons())
 	sv.get_texture().get_image().save_png(out)
 	_log("saved %s" % out)
+	# The frames after the still, for frame means (--seq), still panning and moving.
+	for k in seq:
+		_step(sv_cam)
+		await RenderingServer.frame_post_draw
+		sv.get_texture().get_image().save_png(out.get_basename() + "_%03d.png" % k)
 	if time_frames <= 0:
 		get_tree().quit()
 		return
