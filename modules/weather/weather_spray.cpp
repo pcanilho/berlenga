@@ -66,6 +66,10 @@ void WeatherMap3D::_spray_follow(Vector3 p_center) {
 		spray.ground.fill(Math::NaN);
 		spray.ground_retry.resize(n * n);
 		spray.ground_retry.fill(0);
+		spray.sweep_rows = 0.0f;
+		spray.solved = false;
+		spray.solve_now = true;
+		spray.cell_spray_dirty = true;
 		spray.image.unref();
 		spray.texture.unref();
 		spray.global_added = false;
@@ -96,88 +100,135 @@ void WeatherMap3D::_spray_follow(Vector3 p_center) {
 			}
 		}
 	}
+	const bool moved = spray.valid;
 	spray.origin = o;
 	spray.valid = true;
-	spray.sources_valid = false;
-	spray.source_row = 0;
+	if (moved) {
+		// Only the cells new to the square need reading (their ground is NaN); the rest keep their sources, and the
+		// sweep goes on where it was. The transport is solved again for the square's new place.
+		spray.fresh_pending = true;
+	} else {
+		spray.sources_valid = false;
+		spray.source_row = 0;
+	}
+	spray.solve_now = true;
+}
+
+// Reads the sources of these cells: the ground where it is not known yet (or p_reread_ground), on this thread, then
+// every cell's water in one batch (producers that allow it read on workers), then the breaking on the wet cells.
+void WeatherMap3D::_spray_read_cells(const LocalVector<int> &p_cells, bool p_reread_ground) {
+	if (p_cells.is_empty()) {
+		return;
+	}
+	const int n = spray.n;
+	const WorldWater *ww = WorldContracts::water();
+	const WorldGround *wg = WorldContracts::ground();
+	const bool ground_known = wg->has_provider() || wg->get_script_instance();
+	float *b = spray.breaking.ptrw();
+	float *g = spray.ground.ptrw();
+	uint8_t *retry = spray.ground_retry.ptrw();
+	LocalVector<Vector3> points;
+	LocalVector<float> wh;
+	points.resize(p_cells.size());
+	wh.resize(p_cells.size());
+	bool changed = false;
+	for (uint32_t k = 0; k < p_cells.size(); k++) {
+		const int i = p_cells[k];
+		const float wx = (spray.origin.x + i % n + 0.5f) * spray.cell;
+		const float wz = (spray.origin.y + i / n + 0.5f) * spray.cell;
+		float gh = g[i];
+		if (p_reread_ground || Math::is_nan(gh) || retry[i]) {
+			gh = ground_known ? wg->height_at(Vector3(wx, ground_height + 5000.0f, wz)) : -Math::INF;
+			// No ground there yet: a stand-in, and this cell (not the whole square) is read again on the next sweep.
+			retry[i] = !Math::is_finite(gh);
+			if (retry[i]) {
+				gh = ground_height;
+			}
+			changed = changed || gh != g[i];
+			g[i] = gh;
+		}
+		points[k] = Vector3(wx, gh + 0.01f, wz);
+	}
+	ww->heights_at(points.ptr(), int(points.size()), wh.ptr());
+	for (uint32_t k = 0; k < p_cells.size(); k++) {
+		const int i = p_cells[k];
+		float br = -1.0f; // land
+		if (Math::is_finite(wh[k]) && wh[k] > g[i] + 0.02f) {
+			br = MAX(ww->breaking_at(Vector3(points[k].x, wh[k], points[k].z)), 0.0f);
+		}
+		changed = changed || br != b[i];
+		b[i] = br;
+	}
+	spray.sources_changed = spray.sources_changed || changed;
 }
 
 void WeatherMap3D::_spray_sources(int p_rows) {
 	const int n = spray.n;
 	const WorldWater *ww = WorldContracts::water();
-	const WorldGround *wg = WorldContracts::ground();
-	const bool water = ww->has_provider();
-	if (!water) {
+	if (!ww->has_provider()) {
 		// No water anywhere: nothing breaks, and the ground need not be read.
+		if (spray.any_breaking) {
+			spray.solve_now = true;
+		}
 		spray.any_breaking = false;
 		spray.sources_valid = false;
 		spray.source_row = 0;
+		spray.fresh_pending = false;
 		return;
 	}
-	const bool ground_known = wg->has_provider() || wg->get_script_instance();
-	float *b = spray.breaking.ptrw();
-	float *g = spray.ground.ptrw();
-	uint8_t *retry = spray.ground_retry.ptrw();
-	// The rows in scan order (the band wraps past the last row to the first): ground first, on this thread, then
-	// every cell's water in one batch (producers that allow it read on workers), then the breaking on the wet cells.
-	const int rows = MIN(p_rows, n);
-	const int first_row = spray.source_row;
-	// The ground under a cell barely moves (snow, ruts): read once when the cell comes into the square, then again in
-	// the first full sweep after GROUND_REREAD_S of weather time (Spray::ground_age). The water is read on every sweep
-	// (the tide, a rising river).
-	const bool reread_ground = spray.ground_rereading;
-	LocalVector<Vector3> points;
-	LocalVector<float> wh;
-	points.resize(rows * n);
-	wh.resize(rows * n);
-	for (int r = 0; r < rows; r++) {
-		const int z = (first_row + r) % n;
-		for (int x = 0; x < n; x++) {
-			const int i = z * n + x;
-			const float wx = (spray.origin.x + x + 0.5f) * spray.cell;
-			const float wz = (spray.origin.y + z + 0.5f) * spray.cell;
-			float gh = g[i];
-			if (reread_ground || Math::is_nan(gh) || retry[i]) {
-				gh = ground_known ? wg->height_at(Vector3(wx, ground_height + 5000.0f, wz)) : -Math::INF;
-				// No ground there yet: a stand-in, and this cell (not the whole square) is read again on the next sweep.
-				retry[i] = !Math::is_finite(gh);
-				if (retry[i]) {
-					gh = ground_height;
+	bool read_any = false;
+	LocalVector<int> cells;
+	if (spray.fresh_pending && spray.sources_valid) {
+		// The cells the square just took in (ground NaN), all at once so the shore ahead of a moving view has its spray.
+		const float *g = spray.ground.ptr();
+		for (int i = 0; i < n * n; i++) {
+			if (Math::is_nan(g[i])) {
+				cells.push_back(i);
+			}
+		}
+		_spray_read_cells(cells, false);
+		read_any = !cells.is_empty();
+		spray.solve_now = spray.solve_now || read_any;
+		cells.clear();
+	}
+	spray.fresh_pending = false;
+	// The rows in scan order (the band wraps past the last row to the first). The ground under a cell barely moves
+	// (snow, ruts): read once when the cell comes into the square, then again in the first full sweep after
+	// GROUND_REREAD_S of weather time (Spray::ground_age). The water is read on every sweep (the tide, a rising river).
+	const int rows = spray.sources_valid ? MIN(p_rows, n) : n;
+	if (rows > 0) {
+		cells.resize(rows * n);
+		for (int r = 0; r < rows; r++) {
+			const int z = (spray.source_row + r) % n;
+			for (int x = 0; x < n; x++) {
+				cells[r * n + x] = z * n + x;
+			}
+		}
+		_spray_read_cells(cells, spray.ground_rereading);
+		read_any = true;
+		for (int r = 0; r < rows; r++) {
+			spray.source_row++;
+			if (spray.source_row >= n) {
+				spray.source_row = 0;
+				spray.sources_valid = true;
+				// A finished sweep hands what changed in it to the transport.
+				spray.solve_now = spray.solve_now || spray.sources_changed;
+				// The next sweep reads the ground again once it is GROUND_REREAD_S old.
+				spray.ground_rereading = spray.ground_age >= Spray::GROUND_REREAD_S;
+				if (spray.ground_rereading) {
+					spray.ground_age = 0.0f;
 				}
-				g[i] = gh;
-			}
-			points[r * n + x] = Vector3(wx, gh + 0.01f, wz);
-		}
-	}
-	ww->heights_at(points.ptr(), int(points.size()), wh.ptr());
-	for (int r = 0; r < rows; r++) {
-		const int z = (first_row + r) % n;
-		for (int x = 0; x < n; x++) {
-			const int i = z * n + x;
-			const int k = r * n + x;
-			const float gh = g[i];
-			float br = -1.0f; // land
-			if (Math::is_finite(wh[k]) && wh[k] > gh + 0.02f) {
-				br = MAX(ww->breaking_at(Vector3(points[k].x, wh[k], points[k].z)), 0.0f);
-			}
-			b[i] = br;
-		}
-		spray.source_row++;
-		if (spray.source_row >= n) {
-			spray.source_row = 0;
-			spray.sources_valid = true;
-			// The next sweep reads the ground again once it is GROUND_REREAD_S old.
-			spray.ground_rereading = spray.ground_age >= Spray::GROUND_REREAD_S;
-			if (spray.ground_rereading) {
-				spray.ground_age = 0.0f;
 			}
 		}
 	}
-	bool any = false;
-	for (int i = 0; i < n * n && !any; i++) {
-		any = b[i] > 0.0f;
+	if (read_any) {
+		const float *b = spray.breaking.ptr();
+		bool any = false;
+		for (int i = 0; i < n * n && !any; i++) {
+			any = b[i] > 0.0f;
+		}
+		spray.any_breaking = any;
 	}
-	spray.any_breaking = any;
 }
 
 void WeatherMap3D::_spray_step(double p_weather_dt) {
@@ -187,17 +238,120 @@ void WeatherMap3D::_spray_step(double p_weather_dt) {
 	_spray_follow(_follow_position());
 	const int n = spray.n;
 	spray.ground_age += float(p_weather_dt);
-	// Sources: all at once the first time, then a band of rows per update so the water's changes come through.
-	_spray_sources(spray.sources_valid ? MAX(n / 16, 1) : n);
+	// Sources: all at once the first time, then a full sweep per SOURCE_SWEEP_S of weather time (Spray), a band of
+	// rows a step; the cells a move brings into the square are read at once.
+	int rows = 0;
+	if (spray.sources_valid) {
+		// At most n / 16 rows a step (weather run fast, as while a scene settles, sweeps slower in weather time).
+		spray.sweep_rows = MIN(spray.sweep_rows + float(n) * float(MAX(p_weather_dt, 0.0)) / Spray::SOURCE_SWEEP_S, float(n));
+		rows = MIN(int(spray.sweep_rows), MAX(n / 16, 1));
+		spray.sweep_rows -= rows;
+	}
+	_spray_sources(rows);
 	const float dt = float(p_weather_dt);
 	const float dt_h = dt / 3600.0f;
-	float *rate = spray.rate.ptrw();
-	float *srate = spray.salt_rate.ptrw();
+	{
+		const Vector2 dir = cur_wind_direction.length() > 1e-4f ? cur_wind_direction.normalized() : Vector2(1, 0);
+		const bool wind_moved = !spray.solved || Math::abs(cur_wind_speed - spray.solved_u10) > Spray::SOLVE_WIND_SPEED * MAX(spray.solved_u10, 1.0f) || Math::abs(spray.solved_dir.angle_to(dir)) > Spray::SOLVE_WIND_TURN;
+		if (spray.solve_now || wind_moved) {
+			_spray_solve();
+			spray.solved = true;
+			spray.solved_u10 = cur_wind_speed;
+			spray.solved_dir = dir;
+			spray.solve_now = false;
+			spray.sources_changed = false;
+			spray.cell_spray_dirty = true;
+		}
+	}
+	const float *rate = spray.rate.ptr();
+	const float *srate = spray.salt_rate.ptr();
+	// The map's own film takes the spray too (its cells' mean), so wetness readers far from the square's detail and
+	// the path tracer's state map see the wet shore.
+	const float mcs = _cell_size();
+	const Vector2i map_origin = origin_valid ? origin_cell : Vector2i(INT32_MIN, INT32_MIN);
+	if (spray.cell_spray_dirty || cell_spray.size() != resolution * resolution || spray.cell_spray_origin != map_origin || spray.cell_spray_cs != mcs) {
+		spray.cell_spray_dirty = false;
+		spray.cell_spray_origin = map_origin;
+		spray.cell_spray_cs = mcs;
+		const int mn = resolution;
+		if (cell_spray.size() != mn * mn) {
+			cell_spray.resize(mn * mn);
+		}
+		cell_spray.fill(0.0f);
+		if (origin_valid && spray.any_breaking) {
+			Vector<int> count;
+			count.resize(mn * mn);
+			count.fill(0);
+			float *cs = cell_spray.ptrw();
+			int *cnt = count.ptrw();
+			for (int z = 0; z < n; z++) {
+				for (int x = 0; x < n; x++) {
+					const int mx = int(Math::floor((spray.origin.x + x + 0.5f) * spray.cell / mcs)) - origin_cell.x;
+					const int mz = int(Math::floor((spray.origin.y + z + 0.5f) * spray.cell / mcs)) - origin_cell.y;
+					if (mx >= 0 && mz >= 0 && mx < mn && mz < mn) {
+						cs[mz * mn + mx] += rate[z * n + x];
+						cnt[mz * mn + mx]++;
+					}
+				}
+			}
+			for (int i = 0; i < mn * mn; i++) {
+				cs[i] = cnt[i] > 0 ? cs[i] / cnt[i] : 0.0f;
+			}
+		}
+	}
+	// What settles: the film (dries at the shade's Penman rate) and the salt (rain washes it off).
+	if (dt <= 0.0f) {
+		return;
+	}
+	const float z0 = MAX(cur_roughness, 1e-5f);
+	const float u2 = cur_wind_speed * Math::log(2.0f / z0) / Math::log(10.0f / z0);
+	const float evap = MAX(penman_evaporation(0.0f, u2, cur_air_temperature, MIN(cur_air_humidity, 0.98f), cur_roughness), 0.0f); // mm/h
+	const float keep = Math::exp(-dt / SALT_LIFETIME);
+	float *film = spray.film.ptrw();
+	float *salt = spray.salt.ptrw();
+	const bool raining = cell_rain.size() == resolution * resolution;
+	for (int z = 0; z < n; z++) {
+		float rain_row = 0.0f;
+		for (int x = 0; x < n; x++) {
+			const int i = z * n + x;
+			if (raining && (x & 7) == 0) {
+				rain_row = get_rainfall_at(Vector3((spray.origin.x + x + 0.5f) * spray.cell, 0.0f, (spray.origin.y + z + 0.5f) * spray.cell));
+			}
+			film[i] = CLAMP(film[i] + (rate[i] - evap) * dt_h, 0.0f, MAX(surface_storage, 1e-3f));
+			float sl = salt[i] * keep + srate[i] * dt_h;
+			if (rain_row > 0.0f) {
+				sl *= Math::exp(-rain_row * dt_h / SALT_RAIN_WASH);
+			}
+			salt[i] = sl;
+		}
+	}
+	// Shaders that read where water has been see the spray's wetness near the camera too.
+	bool wet_any = false;
+	for (int i = 0; i < n * n && !wet_any; i++) {
+		wet_any = film[i] > 1e-4f;
+	}
+	if (contact_wetness_enabled && wet_any) {
+		Vector<float> wet;
+		wet.resize(n * n);
+		const float storage = MAX(surface_storage, 1e-3f);
+		for (int i = 0; i < n * n; i++) {
+			wet.write[i] = MIN(film[i] / storage, 1.0f);
+		}
+		add_contact_wetness_cells(wet.ptr(), n, n, get_sea_spray_rect());
+	}
+	_spray_upload();
+}
+
+// The steady transport along the wind (dA/ds = P - A / L), from the sources and the ground into the settling rates.
+void WeatherMap3D::_spray_solve() {
+	const int n = spray.n;
 	const float *b = spray.breaking.ptr();
 	const float *g = spray.ground.ptr();
 	const float u10 = cur_wind_speed;
 	const float wf = spray_wind_factor(u10);
 	const Vector2 dir = cur_wind_direction.length() > 1e-4f ? cur_wind_direction.normalized() : Vector2(1, 0);
+	float *rate = spray.rate.ptrw();
+	float *srate = spray.salt_rate.ptrw();
 	if (!spray.any_breaking || wf <= 0.0f) {
 		memset(rate, 0, sizeof(float) * n * n);
 		memset(srate, 0, sizeof(float) * n * n);
@@ -265,77 +419,6 @@ void WeatherMap3D::_spray_step(double p_weather_dt) {
 			SWAP(prev_f, cur_f);
 		}
 	}
-	// The map's own film takes the spray too (its cells' mean), so wetness readers far from the square's detail and
-	// the path tracer's state map see the wet shore.
-	{
-		const int mn = resolution;
-		if (cell_spray.size() != mn * mn) {
-			cell_spray.resize(mn * mn);
-		}
-		cell_spray.fill(0.0f);
-		if (origin_valid && spray.any_breaking) {
-			const float mcs = _cell_size();
-			Vector<int> count;
-			count.resize(mn * mn);
-			count.fill(0);
-			float *cs = cell_spray.ptrw();
-			int *cnt = count.ptrw();
-			for (int z = 0; z < n; z++) {
-				for (int x = 0; x < n; x++) {
-					const int mx = int(Math::floor((spray.origin.x + x + 0.5f) * spray.cell / mcs)) - origin_cell.x;
-					const int mz = int(Math::floor((spray.origin.y + z + 0.5f) * spray.cell / mcs)) - origin_cell.y;
-					if (mx >= 0 && mz >= 0 && mx < mn && mz < mn) {
-						cs[mz * mn + mx] += rate[z * n + x];
-						cnt[mz * mn + mx]++;
-					}
-				}
-			}
-			for (int i = 0; i < mn * mn; i++) {
-				cs[i] = cnt[i] > 0 ? cs[i] / cnt[i] : 0.0f;
-			}
-		}
-	}
-	// What settles: the film (dries at the shade's Penman rate) and the salt (rain washes it off).
-	if (dt <= 0.0f) {
-		return;
-	}
-	const float z0 = MAX(cur_roughness, 1e-5f);
-	const float u2 = cur_wind_speed * Math::log(2.0f / z0) / Math::log(10.0f / z0);
-	const float evap = MAX(penman_evaporation(0.0f, u2, cur_air_temperature, MIN(cur_air_humidity, 0.98f), cur_roughness), 0.0f); // mm/h
-	const float keep = Math::exp(-dt / SALT_LIFETIME);
-	float *film = spray.film.ptrw();
-	float *salt = spray.salt.ptrw();
-	const bool raining = cell_rain.size() == resolution * resolution;
-	for (int z = 0; z < n; z++) {
-		float rain_row = 0.0f;
-		for (int x = 0; x < n; x++) {
-			const int i = z * n + x;
-			if (raining && (x & 7) == 0) {
-				rain_row = get_rainfall_at(Vector3((spray.origin.x + x + 0.5f) * spray.cell, 0.0f, (spray.origin.y + z + 0.5f) * spray.cell));
-			}
-			film[i] = CLAMP(film[i] + (rate[i] - evap) * dt_h, 0.0f, MAX(surface_storage, 1e-3f));
-			float sl = salt[i] * keep + srate[i] * dt_h;
-			if (rain_row > 0.0f) {
-				sl *= Math::exp(-rain_row * dt_h / SALT_RAIN_WASH);
-			}
-			salt[i] = sl;
-		}
-	}
-	// Shaders that read where water has been see the spray's wetness near the camera too.
-	bool wet_any = false;
-	for (int i = 0; i < n * n && !wet_any; i++) {
-		wet_any = film[i] > 1e-4f;
-	}
-	if (contact_wetness_enabled && wet_any) {
-		Vector<float> wet;
-		wet.resize(n * n);
-		const float storage = MAX(surface_storage, 1e-3f);
-		for (int i = 0; i < n * n; i++) {
-			wet.write[i] = MIN(film[i] / storage, 1.0f);
-		}
-		add_contact_wetness_cells(wet.ptr(), n, n, get_sea_spray_rect());
-	}
-	_spray_upload();
 }
 
 void WeatherMap3D::_spray_upload() {
@@ -410,6 +493,8 @@ float WeatherMap3D::get_salt_deposition_at(Vector3 p_position) const {
 
 void WeatherMap3D::set_sea_spray(bool p_enabled) {
 	sea_spray = p_enabled;
+	spray.solve_now = true; // what it read may have moved while it was off
+	spray.cell_spray_dirty = true;
 }
 
 void WeatherMap3D::set_sea_spray_extent(float p_extent) {

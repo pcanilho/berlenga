@@ -4107,6 +4107,53 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			}
 			level_starts.push_back(command_count);
 
+			if (stats_logging) {
+				// Barrier load: levels, full barriers and copy/compute ping-pongs of this frame.
+				uint32_t full_barriers = 0;
+				uint32_t ping_pongs = 0;
+				int previous_kind = 0; // 1 copies only, 2 dispatches only, 0 anything else.
+				for (uint32_t l = 0; l + 1 < level_starts.size(); l++) {
+					bool copies = false;
+					bool dispatches = false;
+					bool other = false;
+					for (uint32_t i = level_starts[l]; i < level_starts[l + 1]; i++) {
+						const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[commands_sorted[i].index]]);
+						switch (command->type) {
+							case RecordedCommand::TYPE_BUFFER_CLEAR:
+							case RecordedCommand::TYPE_BUFFER_COPY:
+							case RecordedCommand::TYPE_BUFFER_UPDATE:
+							case RecordedCommand::TYPE_TEXTURE_CLEAR_COLOR:
+							case RecordedCommand::TYPE_TEXTURE_COPY:
+							case RecordedCommand::TYPE_TEXTURE_UPDATE:
+								copies = true;
+								break;
+							case RecordedCommand::TYPE_COMPUTE_LIST:
+								dispatches = true;
+								break;
+							case RecordedCommand::TYPE_FULL_BARRIER:
+								full_barriers++;
+								other = true;
+								break;
+							case RecordedCommand::TYPE_CAPTURE_TIMESTAMP:
+								break;
+							default:
+								other = true;
+								break;
+						}
+					}
+					const int kind = other || (copies && dispatches) ? 0 : (copies ? 1 : (dispatches ? 2 : 0));
+					ping_pongs += (kind != 0 && previous_kind != 0 && kind != previous_kind) ? 1 : 0;
+					previous_kind = kind;
+				}
+				const uint32_t levels = level_starts.size() - 1;
+				stats_graph_levels += levels;
+				stats_full_barriers += full_barriers;
+				stats_ping_pongs += ping_pongs;
+				stats_graph_levels_max = MAX(stats_graph_levels_max, levels);
+				stats_full_barriers_max = MAX(stats_full_barriers_max, full_barriers);
+				stats_ping_pongs_max = MAX(stats_ping_pongs_max, ping_pongs);
+			}
+
 			if (census_period > 0 && ++census_frames >= census_period) {
 				_census_print();
 			}
@@ -4115,6 +4162,14 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames, stats_async_scope_frames,
 						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels, stats_early_groups, stats_hoisted_commands,
 						stats_planned_frames ? stats_recorded_bytes / stats_planned_frames / 1024 : 0, double(stats_record_usec) / 120000.0, double(stats_segment_usec.get()) / 120000.0));
+				print_line(vformat("Render graph barriers: %.1f levels per frame (max %d), %.1f full barriers (max %d), %.1f copy/compute ping-pongs (max %d), over 120 frames.",
+						double(stats_graph_levels) / 120.0, stats_graph_levels_max, double(stats_full_barriers) / 120.0, stats_full_barriers_max, double(stats_ping_pongs) / 120.0, stats_ping_pongs_max));
+				stats_graph_levels = 0;
+				stats_full_barriers = 0;
+				stats_ping_pongs = 0;
+				stats_graph_levels_max = 0;
+				stats_full_barriers_max = 0;
+				stats_ping_pongs_max = 0;
 				stats_record_usec = 0;
 				stats_segment_usec.set(0);
 			}

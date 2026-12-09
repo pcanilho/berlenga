@@ -55,6 +55,10 @@ public:
 	RID buf_coll_cells, buf_coll_delta, buf_point_strand; // strand-strand collision: spatial hash, corrections, each point's strand
 	RID tex_cloth; // a cloth's simulated positions (not owned), or tex_cloth_dummy
 	RID tex_cloth_dummy, buf_cloth_tris; // the cloth's triangles (three particles each)
+	// The skinning binding: per strand its root triangle's slots and barycentrics, per slot its
+	// vertex at rest (groom space) and its pose last frame and this frame (world). Stand-ins: none.
+	RID buf_bind_slots, buf_bind_bary, buf_bind_rest, buf_bind_pose;
+	int bind_slot_count = 0;
 	int cloth_tri_count = 0;
 	int coll_buckets = 0;
 	int vol_cells = 0; // a side, 0: no volume grid
@@ -71,12 +75,13 @@ public:
 
 	void rt_compile(Ref<HairStrandSolverGPU> p_self);
 	void rt_build(Ref<HairStrandSolverGPU> p_self, PackedFloat32Array p_rest, PackedInt32Array p_strands, PackedFloat32Array p_follow, int p_slot_points, PackedInt32Array p_render_points, PackedFloat32Array p_vol_rest, int p_vol_cells);
-	void rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArray p_params, int p_substeps, PackedFloat32Array p_tris);
+	void rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArray p_params, int p_substeps, PackedFloat32Array p_tris, PackedFloat32Array p_bind_pose);
 	void rt_make_uniform_set();
 	void rt_reset(Ref<HairStrandSolverGPU> p_self);
 	void rt_hold(Ref<HairStrandSolverGPU> p_self);
 	void rt_drop_history(Ref<HairStrandSolverGPU> p_self);
 	void rt_set_cloth(Ref<HairStrandSolverGPU> p_self, RID p_texture, PackedInt32Array p_tris);
+	void rt_set_binding(Ref<HairStrandSolverGPU> p_self, PackedInt32Array p_slots, PackedFloat32Array p_bary, PackedFloat32Array p_rest);
 	void rt_free_buffers();
 	void rt_free(Ref<HairStrandSolverGPU> p_self);
 
@@ -89,6 +94,8 @@ class HairStrandSolver {
 	Transform3D last_xform;
 	bool has_last = false;
 	int cloth_tris = 0;
+	int bind_slots = 0; // the skinning binding's vertices (0: none)
+	PackedVector3Array bind_last; // their world positions last frame
 	double time = 0.0;
 	// The hair volume grid, groom space: its corner, cell and the groom's mean density.
 	Vector3 vol_origin;
@@ -148,6 +155,9 @@ public:
 		LocalVector<DeepShadowLight> dom_lights;
 		float root_width = 0.0004f; // m, the strands' width, for their coverage
 		float tip_width = 0.0001f;
+		// The skinning binding's vertices this frame (world, morphed and skinned), in set_binding's
+		// slot order; any other size: the roots follow the node's transform this frame.
+		PackedVector3Array bind_positions;
 	};
 
 	bool is_available() const { return gpu.is_valid() && gpu->rd != nullptr; }
@@ -174,6 +184,12 @@ public:
 	// body's distance field each frame); an invalid texture or no triangles: none.
 	void set_cloth(RID p_texture, const PackedInt32Array &p_tris);
 	int get_cloth_triangle_count() const { return cloth_tris; }
+	// A skinning binding (Unreal's groom binding, "Skinning"): p_slots 4 ints per strand (the root
+	// triangle's three vertices as slots, then 1 when the strand is bound, 0 when it follows the
+	// node), p_bary 4 floats per strand (the root's barycentric coordinates), p_rest 4 floats per
+	// slot (the vertex at rest, groom space). Each step's Settings::bind_positions then moves the
+	// slots. Empty arrays: none.
+	void set_binding(const PackedInt32Array &p_slots, const PackedFloat32Array &p_bary, const PackedFloat32Array &p_rest);
 
 	RID get_position_texture_rd_rid() const;
 	RID get_previous_position_texture_rd_rid() const;

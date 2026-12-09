@@ -2109,9 +2109,26 @@ Error RenderingDevice::buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t 
 		draw_graph.add_synchronization();
 	}
 
+	const bool labelled = _unlabelled_copy_label_begin(dst_buffer, p_dst_buffer, "copy");
 	draw_graph.add_buffer_copy(src_buffer->driver_id, src_buffer->draw_tracker, dst_buffer->driver_id, dst_buffer->draw_tracker, region);
+	if (labelled) {
+		draw_graph.end_label();
+	}
 
 	return OK;
+}
+
+// Copies recorded outside any label are named after their buffer when it has a name, so GPU markers and the pass census
+// show whose uploads they are (frame-graph.md).
+bool RenderingDevice::_unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind) {
+	if (!draw_graph.wants_list_names()) {
+		return false;
+	}
+	// Unnamed buffers share one name (one label per buffer would flood the census); the dispatch next to them is named.
+	const String name = p_buffer->debug_name.is_empty() ? vformat("Unlabelled %s", p_kind) : vformat("Unlabelled %s (%s)", p_kind, p_buffer->debug_name);
+	const CharString chars = name.utf8();
+	draw_graph.begin_label(chars.span(), Color(0.5, 0.5, 0.5, 1.0));
+	return true;
 }
 
 Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data) {
@@ -2153,7 +2170,11 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 				draw_graph.add_synchronization();
 			}
 
+			const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
 			draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+			if (labelled) {
+				draw_graph.end_label();
+			}
 			command_buffer_copies_vector.clear();
 		}
 
@@ -2185,7 +2206,11 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 			draw_graph.add_synchronization();
 		}
 
+		const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
 		draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+		if (labelled) {
+			draw_graph.end_label();
+		}
 	}
 
 	gpu_copy_count++;
@@ -2313,7 +2338,11 @@ Error RenderingDevice::buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_
 		draw_graph.add_synchronization();
 	}
 
+	const bool labelled = _unlabelled_copy_label_begin(buffer, p_buffer, "clear");
 	draw_graph.add_buffer_clear(buffer->driver_id, buffer->draw_tracker, p_offset, p_size);
+	if (labelled) {
+		draw_graph.end_label();
+	}
 
 	return OK;
 }
@@ -8894,6 +8923,11 @@ void RenderingDevice::_free_internal(RID p_id) {
 		micromap_owner.free(p_id);
 	} else if (raytracing_pipeline_owner.owns(p_id)) {
 		RaytracingPipeline *pipeline = raytracing_pipeline_owner.get_or_null(p_id);
+		// The shader binding table is filled by a transfer worker (_buffer_initialize) when the pipeline is made. A
+		// pipeline freed before any trace bound it (a variant built on a worker and dropped, or made as the app quits)
+		// would have its buffer disposed of while that copy is still unsubmitted; the copy then wrote freed memory
+		// once the transfer workers were flushed. Make the frame wait for the copy, as every other buffer's free does.
+		_check_transfer_worker_buffer(&pipeline->sbt_buffer);
 		frames[frame].raytracing_pipelines_to_dispose_of.push_back(*pipeline);
 		raytracing_pipeline_owner.free(p_id);
 	} else if (hit_sbt_owner.owns(p_id)) {
@@ -10362,6 +10396,8 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
 		async_quiet_settings_follow = quiet_env.is_empty();
 		// Async groups beside the previous frame's tail (async-frame-overlap.md): RD_FRAME_OVERLAP=0/1 overrides the setting.
+		// GPU markers on: name what is recorded outside every label (unlabelled compute and copies).
+		draw_graph.set_list_names(context->is_debug_utils_enabled());
 		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
 		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
 		frame_overlap_settings_follow = overlap_env.is_empty();
@@ -10506,72 +10542,83 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 }
 
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
-	_THREAD_SAFE_METHOD_
-
-	{
-		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
-		if (still_saving) {
-			if (p_closing) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
-				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
-			} else {
-				// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
-				return;
-			}
+	// Not under _thread_safe_: reading the driver's cache waits for any pipeline another thread is compiling against
+	// it, and holding the device lock meanwhile stalled every thread that touched the device, the render thread with
+	// them. The size check and the save run on a worker task, at most one at a time.
+	if (p_closing) {
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		{
+			MutexLock lock(pipeline_cache_mutex);
+			task = pipeline_cache_save_task;
+			pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 		}
-	}
-
-	if (pipeline_cache_full) {
+		if (task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+		}
+		_update_pipeline_cache_now(true);
 		return;
 	}
 
+	MutexLock lock(pipeline_cache_mutex);
+	if (pipeline_cache_full) {
+		return;
+	}
+	if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
+			// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
+			return;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
+		pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	// Pipelines come in bursts while a scene loads: one check per half second covers them.
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now - pipeline_cache_check_usec < 500000) {
+		return;
+	}
+	pipeline_cache_check_usec = now;
+	pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
+}
+
+void RenderingDevice::_save_pipeline_cache(void *p_data) {
+	static_cast<RenderingDevice *>(p_data)->_update_pipeline_cache_now(false);
+}
+
+void RenderingDevice::_update_pipeline_cache_now(bool p_closing) {
+	const size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
+	ERR_FAIL_COND(!new_pipelines_cache_size);
 	{
-		size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
-		ERR_FAIL_COND(!new_pipelines_cache_size);
+		MutexLock lock(pipeline_cache_mutex);
+		if (pipeline_cache_full) {
+			return;
+		}
 		if (new_pipelines_cache_size > pipeline_cache_max_size) {
 			// The driver cache is never pruned; serializing past 2 GiB overflows the cache format.
 			pipeline_cache_full = true;
 			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", new_pipelines_cache_size / (1024.0f * 1024.0f)));
 			return;
 		}
-		size_t difference = new_pipelines_cache_size - pipeline_cache_size;
-
+		const size_t difference = new_pipelines_cache_size > pipeline_cache_size ? new_pipelines_cache_size - pipeline_cache_size : 0;
 		bool must_save = false;
-
 		if (p_closing) {
 			must_save = difference > 0;
 		} else {
 			float save_interval = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
 			must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
 		}
-
-		if (must_save) {
-			pipeline_cache_size = new_pipelines_cache_size;
-		} else {
+		if (!must_save) {
 			return;
 		}
+		pipeline_cache_size = new_pipelines_cache_size;
 	}
 
-	if (p_closing) {
-		_save_pipeline_cache(this);
-	} else {
-		pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
-	}
-}
-
-void RenderingDevice::_save_pipeline_cache(void *p_data) {
-	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
-
-	self->_thread_safe_.lock();
-	Vector<uint8_t> cache_blob = self->driver->pipeline_cache_serialize();
-	self->_thread_safe_.unlock();
-
+	Vector<uint8_t> cache_blob = driver->pipeline_cache_serialize();
 	if (cache_blob.is_empty()) {
 		return;
 	}
 	print_verbose(vformat("Updated PSO cache (%.1f MiB)", cache_blob.size() / (1024.0f * 1024.0f)));
 
-	Ref<FileAccess> f = FileAccess::open(self->pipeline_cache_file_path, FileAccess::WRITE, nullptr);
+	Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::WRITE, nullptr);
 	if (f.is_valid()) {
 		f->store_buffer(cache_blob);
 	}

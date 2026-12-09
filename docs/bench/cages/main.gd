@@ -33,6 +33,7 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	var sh := Shader.new()
 	sh.code = """shader_type spatial;
 render_mode rt_vertex_far_rest;
@@ -109,3 +110,10 @@ func _process(_delta: float) -> void:
 		if not out.is_empty():
 			get_viewport().get_texture().get_image().save_png(out)
 		get_tree().quit()
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

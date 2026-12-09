@@ -369,6 +369,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("sss_mode_skin") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("hair_cards") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("hair_strands") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_position_raster_only") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("cull"), "back", "front", "disabled" });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("unshaded") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("wireframe") });

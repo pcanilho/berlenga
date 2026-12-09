@@ -18,6 +18,10 @@
 
 #include "grass_field_3d.h"
 
+#ifdef __linux__
+#include <time.h>
+#endif
+
 #include "core/templates/hash_set.h"
 #include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
@@ -5061,6 +5065,18 @@ Vector3 GrassField3D::get_snowmelt_at(const Vector3 &p_position, int p_day) cons
 // same water before (several fields, four ground reads a cell), now the first field to step in a process frame moves
 // the shared map on and the rest show its texture (the flyweight pattern: shared state held once, Gamma et al. 1994).
 namespace {
+// The calling thread's CPU time (Linux; 0 elsewhere): a slow step whose CPU time is far below its wall time waited
+// (a lock, or the thread was not scheduled) rather than worked.
+uint64_t thread_cpu_usec() {
+#ifdef __linux__
+	timespec t;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+	return uint64_t(t.tv_sec) * 1000000 + uint64_t(t.tv_nsec) / 1000;
+#else
+	return 0;
+#endif
+}
+
 struct FloodShared {
 	int users = 0;
 	uint64_t frame = UINT64_MAX; // the process frame the map last moved on
@@ -5072,6 +5088,7 @@ struct FloodShared {
 	// The map in the making.
 	LocalVector<Color> cells;
 	int row = -1; // -1: none in the making
+	int col = 0; // the next cell of that row
 	bool pending_any = false;
 	Vector2i pending_origin;
 	float pending_y = 0.0f;
@@ -5138,25 +5155,51 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			fs.cells.resize(FLOOD_N * FLOOD_N);
 			fs.pending_any = false;
 			fs.row = 0;
+			fs.col = 0;
 		}
 		if (fs.row >= 0) {
-			// A forced map is made whole at once; the rest a few rows a frame.
-			const int rows_end = p_force ? FLOOD_N : MIN(fs.row + FLOOD_ROWS_PER_FRAME, FLOOD_N);
-			for (int y = fs.row; y < rows_end; y++) {
-				for (int x = 0; x < FLOOD_N; x++) {
-					const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
-					const Vector4 hw = water->high_water_at(pos);
-					Color &c = fs.cells[y * FLOOD_N + x];
-					if (hw.x > -1e20f && hw.y >= 0.0f) {
-						const Vector2 d(hw.z, hw.w);
-						c = Color(hw.x, hw.y, d.length_squared() > 1e-6f ? Math::atan2(d.y, d.x) : 100.0f, 1.0f);
-						fs.pending_any = true;
-					} else {
-						c = Color(0.0f, -1.0f, 100.0f, 0.0f);
+			// A forced map is made whole at once; the rest within a time budget a frame (a cell can cost some 80 us
+			// where the sea reads the ground four times for the beach's slope: four rows a frame were 20 ms frames).
+			const uint64_t budget_end = OS::get_singleton()->get_ticks_usec() + FLOOD_BUDGET_USEC;
+			int done = 0;
+			// BERLENGA_SLOW_TICK_MS: the slowest single water read of a step over a fifth of it is printed with its cell.
+			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+			uint64_t slow_us = 0;
+			uint64_t slow_cpu_us = 0;
+			Vector3 slow_pos;
+			const uint64_t cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			while (fs.row < FLOOD_N) {
+				const int x = fs.col;
+				const int y = fs.row;
+				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
+				const uint64_t read_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+				const uint64_t read_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+				const Vector4 hw = water->high_water_at(pos);
+				if (slow_ms > 0.0f) {
+					const uint64_t read_us = OS::get_singleton()->get_ticks_usec() - read_t;
+					if (read_us > slow_us) {
+						slow_us = read_us;
+						slow_cpu_us = thread_cpu_usec() - read_cpu_t;
+						slow_pos = pos;
 					}
 				}
+				Color &c = fs.cells[y * FLOOD_N + x];
+				if (hw.x > -1e20f && hw.y >= 0.0f) {
+					const Vector2 d(hw.z, hw.w);
+					c = Color(hw.x, hw.y, d.length_squared() > 1e-6f ? Math::atan2(d.y, d.x) : 100.0f, 1.0f);
+					fs.pending_any = true;
+				} else {
+					c = Color(0.0f, -1.0f, 100.0f, 0.0f);
+				}
+				if (++fs.col >= FLOOD_N) {
+					fs.col = 0;
+					fs.row++;
+				}
+				if (!p_force && (++done % FLOOD_MIN_CELLS) == 0 && OS::get_singleton()->get_ticks_usec() >= budget_end) {
+					break;
+				}
 			}
-			fs.row = rows_end;
+			const uint64_t finish_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
 			if (fs.row >= FLOOD_N) {
 				fs.row = -1;
 				fs.origin = fs.pending_origin;
@@ -5164,6 +5207,12 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 				fs.serial++;
 				if (fs.any) {
 					_flood_finish(fs.cells, fs.texture);
+				}
+			}
+			if (slow_ms > 0.0f) {
+				const uint64_t end_t = OS::get_singleton()->get_ticks_usec();
+				if (float(end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f > 0.2f * slow_ms) {
+					print_line(vformat("GRASS_FLOOD_SLOW frame %d: %.1f ms (cpu %.1f), %d cells, slowest read %.1f ms (cpu %.1f) at %s, finish %.1f ms", int64_t(frame), (end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f, (thread_cpu_usec() - cpu_t) * 0.001f, done, slow_us * 0.001f, slow_cpu_us * 0.001f, slow_pos, (end_t - finish_t) * 0.001f));
 				}
 			}
 		}
@@ -5703,6 +5752,7 @@ void GrassField3D::_far_bake_free() {
 	far_bake_blades = nullptr;
 	far_bake_ground_mat.unref();
 	far_bake_state = -1;
+	far_bake_serial++; // A readback under way is of this bake: dropped when it lands.
 }
 
 void GrassField3D::_far_bake_start() {
@@ -5809,19 +5859,31 @@ void GrassField3D::_far_bake_start() {
 	Ref<Material> sky_mat;
 	if (scene_env.is_valid() && scene_env->get_sky().is_valid()) {
 		sky_mat = scene_env->get_sky()->get_material();
-		sky->set_radiance_size(scene_env->get_sky()->get_radiance_size());
 	}
 	if (sky_mat.is_null()) {
 		sky_mat = Ref<Material>(memnew(ProceduralSkyMaterial));
 	}
 	sky->set_material(sky_mat);
 	sky->set_process_mode(Sky::PROCESS_MODE_QUALITY);
-	env->set_background(Environment::BG_SKY);
+	// Only the sky's light reaches the bake: the ground fills the view (the patch every view ray crosses), so no sky
+	// is drawn behind it, and the blades and ground are rough (roughness 0.55 and up, the ground 0.95), so they read
+	// only the radiance's blurred levels. A sky with TIME (the weather's clouds) redraws its radiance and background
+	// every frame the bake renders, at the scene's radiance size: 24.5 ms a bake frame on a 4090 under the cloud sky.
+	// The smallest radiance holds the same blurred light; a sky light capture's resolution follows what reads it
+	// (Unreal's SkyLight cubemap resolution, 128 by default).
+	sky->set_radiance_size(Sky::RADIANCE_SIZE_32);
+	env->set_background(Environment::BG_COLOR);
+	env->set_bg_color(Color(0, 0, 0));
 	env->set_sky(sky);
 	env->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
+	env->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
 	if (scene_env.is_valid()) {
 		env->set_sky_rotation(scene_env->get_sky_rotation());
-		env->set_ambient_source(scene_env->get_ambient_source());
+		// The scene's light from its background is its sky's here (the bake draws no background).
+		const bool scene_sky = scene_env->get_background() == Environment::BG_SKY;
+		const Environment::AmbientSource ambient_source = scene_env->get_ambient_source();
+		env->set_ambient_source(scene_sky && ambient_source == Environment::AMBIENT_SOURCE_BG ? Environment::AMBIENT_SOURCE_SKY : ambient_source);
+		env->set_reflection_source(scene_sky ? Environment::REFLECTION_SOURCE_SKY : Environment::REFLECTION_SOURCE_BG);
 		env->set_ambient_light_color(scene_env->get_ambient_light_color());
 		env->set_ambient_light_energy(scene_env->get_ambient_light_energy());
 		env->set_ambient_light_sky_contribution(scene_env->get_ambient_light_sky_contribution());
@@ -5877,6 +5939,7 @@ void GrassField3D::_far_bake_start() {
 	far_bake_blades = mmi;
 	far_bake_state = 0;
 	far_bake_wait = 0;
+	far_bake_landed = 0;
 	_far_bake_step(); // Sets up the first view.
 }
 
@@ -5890,8 +5953,10 @@ void GrassField3D::_far_bake_start() {
 void GrassField3D::_far_bake_step() {
 	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
 	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
-	constexpr int VIEWS = PER_ELEVATION * FAR_ELEVATIONS;
 	static_assert(sizeof(FAR_BAKE_ELEVATIONS_DEG) / sizeof(float) == FAR_ELEVATIONS);
+	if (far_bake_state >= PER_ELEVATION * FAR_ELEVATIONS) {
+		return; // Every view drawn: waiting for the last readbacks (_far_bake_take()).
+	}
 	if (far_bake_wait == 0) {
 		const int sub = far_bake_state % PER_ELEVATION;
 		const float elev = FAR_BAKE_ELEVATIONS_DEG[far_bake_state / PER_ELEVATION];
@@ -5907,8 +5972,63 @@ void GrassField3D::_far_bake_step() {
 	if (++far_bake_wait <= FAR_BAKE_FRAMES + (far_bake_state == 0 ? 2 : 0)) {
 		return;
 	}
-	far_bake_wait = 0;
-	Ref<Image> img = far_bake_vp->get_texture()->get_image();
+	// Read back without waiting: a synchronous get_image() stalls the main thread until the GPU has drawn the frame
+	// (a hitch of a frame's GPU time, or far more on a software device). The copy is issued on the render thread and
+	// lands a frame or two later (RenderingDevice::texture_get_data_async, the deferred readback every engine uses for
+	// GPU-to-CPU data: Unreal's FRHIGPUTextureReadback, Unity's AsyncGPUReadback). The copy is queued on the render
+	// thread ahead of the next view's changes and the next draw, so it holds the frame get_image() read, and the next
+	// view starts on the same frame as before: the bake is unchanged, frame for frame.
+	RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &GrassField3D::_far_bake_issue).bind(far_bake_vp->get_texture()->get_rid(), far_bake_serial, far_bake_state));
+	far_bake_state++;
+	far_bake_wait = 0; // The next process frame sets up the next view.
+}
+
+// On the render thread: copy the bake's frame as it stands and hand it back later.
+void GrassField3D::_far_bake_issue(RID p_viewport_texture, uint32_t p_serial, int p_view) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingDevice *rd = rs->get_rendering_device();
+	const RID tex = rd ? rs->texture_get_rd_texture(p_viewport_texture) : RID();
+	if (!tex.is_valid() || !rd->texture_is_valid(tex)) {
+		callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(Ref<Image>(), p_serial, p_view);
+		return;
+	}
+	const RD::TextureFormat tf = rd->texture_get_format(tex);
+	const Error err = rd->texture_get_data_async(tex, 0, callable_mp(this, &GrassField3D::_far_bake_on_data).bind(int(tf.width), int(tf.height), int(tf.format), p_serial, p_view));
+	if (err != OK) {
+		callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(Ref<Image>(), p_serial, p_view);
+	}
+}
+
+// When the copy lands: the image get_image() made of it (the same formats), for the main thread.
+void GrassField3D::_far_bake_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format, uint32_t p_serial, int p_view) {
+	Image::Format format = Image::FORMAT_MAX;
+	switch (p_format) {
+		case RD::DATA_FORMAT_R16G16B16A16_SFLOAT:
+			format = Image::FORMAT_RGBAH; // HDR 2D: linear.
+			break;
+		case RD::DATA_FORMAT_R8G8B8A8_UNORM:
+		case RD::DATA_FORMAT_R8G8B8A8_SRGB:
+			format = Image::FORMAT_RGBA8;
+			break;
+		default:
+			break;
+	}
+	Ref<Image> img;
+	if (format != Image::FORMAT_MAX && p_width > 0 && p_height > 0 && p_data.size() == Image::get_image_data_size(p_width, p_height, format, false)) {
+		img = Image::create_from_data(p_width, p_height, false, format, p_data);
+	}
+	callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(img, p_serial, p_view);
+}
+
+// On the main thread: the view's mean, then the next view, or the bake's result after the last.
+void GrassField3D::_far_bake_take(const Ref<Image> &p_img, uint32_t p_serial, int p_view) {
+	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
+	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
+	constexpr int VIEWS = PER_ELEVATION * FAR_ELEVATIONS;
+	if (p_serial != far_bake_serial || !far_bake_vp || p_view < 0 || p_view >= VIEWS) {
+		return; // A bake since freed or started again.
+	}
+	Ref<Image> img = p_img;
 	if (img.is_null() || img->is_empty()) {
 		_far_bake_free();
 		return;
@@ -5922,9 +6042,9 @@ void GrassField3D::_far_bake_step() {
 			sum += img->get_pixel(x, y);
 		}
 	}
-	far_bake_view[far_bake_state] = sum / float(img->get_width() * img->get_height());
-	if (++far_bake_state < VIEWS) {
-		return;
+	far_bake_view[p_view] = sum / float(img->get_width() * img->get_height());
+	if (++far_bake_landed < VIEWS) {
+		return; // More views to draw or land.
 	}
 	_far_bake_free();
 	// Per elevation: the albedo each azimuth needs. The white's diffuse light does not turn with the
@@ -7977,20 +8097,37 @@ void GrassField3D::_notification(int p_what) {
 				_season_step();
 				break;
 			}
+			// BERLENGA_SLOW_TICK_MS=N (the tree's slow step trace): a step of this field longer than N ms prints its
+			// phases, so a rare long step names its part.
+			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+			uint64_t phase_us[8] = {};
+			uint64_t phase_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+			const uint64_t step_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			auto phase = [&](int p_i) {
+				if (slow_ms > 0.0f) {
+					const uint64_t now = OS::get_singleton()->get_ticks_usec();
+					phase_us[p_i] += now - phase_t;
+					phase_t = now;
+				}
+			};
 			Viewport *vp = get_viewport();
 			Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
 			if (cam) {
 				update_at(cam->get_global_position());
+				phase(0);
 				if (fade_owner == this) {
 					_publish_sun_view(cam->get_global_position());
+					phase(1);
 					_far_view_step(cam);
 				} else if (_is_crop_view()) {
 					_far_view_step(cam);
 				}
+				phase(2);
 			}
 			if (trample_enabled && !trample.is_empty() && !still_frozen) {
 				_trample_step(get_process_delta_time());
 			}
+			phase(3);
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
 				if (wm->has_provider()) {
@@ -7999,14 +8136,28 @@ void GrassField3D::_notification(int p_what) {
 					_lodge_rows(LODGE_ROWS_PER_FRAME, cam->get_global_position());
 				}
 			}
+			phase(4);
 			if (flood_wash && cam) {
 				_flood_step(cam->get_global_position(), false);
 			}
+			phase(5);
 			_season_step();
+			phase(6);
 			if (far_bake_vp) {
 				_far_bake_step();
 			} else if (far_bake_queued && far_bake) {
 				_far_bake_start();
+			}
+			phase(7);
+			if (slow_ms > 0.0f) {
+				uint64_t total = 0;
+				for (int i = 0; i < 8; i++) {
+					total += phase_us[i];
+				}
+				if (total * 0.001f > slow_ms) {
+					print_line(vformat("GRASS_SLOW %s frame %d: %.1f ms, cpu %.1f (update_at %.1f, sun %.1f, far_view %.1f, trample %.1f, lodge %.1f, flood %.1f, season %.1f, far_bake %.1f)", get_name(), int64_t(Engine::get_singleton()->get_process_frames()), total * 0.001f, (thread_cpu_usec() - step_cpu_t) * 0.001f,
+							phase_us[0] * 0.001f, phase_us[1] * 0.001f, phase_us[2] * 0.001f, phase_us[3] * 0.001f, phase_us[4] * 0.001f, phase_us[5] * 0.001f, phase_us[6] * 0.001f, phase_us[7] * 0.001f));
+				}
 			}
 		} break;
 	}

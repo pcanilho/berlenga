@@ -1176,6 +1176,7 @@ struct RTMergedMMEntry {
 	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
 	uint64_t cached_mm_last_change = 0;
+	uint64_t source_id = 0; // Full RID id of the MultiMesh or particles it was built from: freed with them (prepare_frame).
 	bool blas_built_once = false;
 	bool indexed = false; // selects MODE_INDEXED vs MODE_NON_INDEXED variant
 	RTSurfaceData surface; // Traced geometry over the merged buffers, without motion vectors or BLAS.
@@ -1859,6 +1860,15 @@ class RenderRaytracing {
 	void _free_merged_mm_entry(RID p_handle);
 	void _print_mem_stats(uint32_t p_frame);
 	uint32_t mem_stats_pending_surfaces = 0; // Summed over the frame's views for RT_MEM_STATS.
+	uint64_t trace_primitives = 0; // Primitives in this frame's TLAS (largest view), for the trace's dispatch sizing.
+
+public:
+	// Primitives the last TLAS build put in the trace: the path tracer's dispatch sizing treats a sharp rise (hair or a
+	// dense mesh joining the trace) as a new, unmeasured cost.
+	uint64_t get_trace_primitives() const { return trace_primitives; }
+	void note_trace_primitives(uint64_t p_count) { trace_primitives = p_count; }
+
+private:
 	RID &_shared_merged_mm_handle(const RTInstanceSource &p_source, uint32_t p_surface_key);
 
 	// Dynamic BLAS scheduling (particles, camera-dependent MultiMesh, vertex captures). Budgets are shared by all viewports of a frame.

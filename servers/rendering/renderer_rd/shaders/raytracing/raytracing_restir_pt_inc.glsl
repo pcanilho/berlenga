@@ -170,7 +170,7 @@ void rt_pt_guide_weight(vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, 
 // hit, x2, shades its own light with the path's stream as the trace did (shade_local_surface()), without the radiance
 // cache, caustics, guides or any record or memory write, and rt_pt_x2_eval() reports its BSDF towards x3.
 bool rt_pt_replaying() {
-	return (RT_FLAGS & (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID)) == (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID);
+	return (RT_FLAGS & (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED)) == (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED);
 }
 
 // Whether x2 (the bounce's hit off a reused camera hit, p_flags its path's flags on arrival) may start a hybrid shift:

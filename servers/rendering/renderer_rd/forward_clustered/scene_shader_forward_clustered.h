@@ -288,6 +288,9 @@ public:
 		bool rt_force_opaque = false;
 		bool rt_force_transparent = false;
 		bool hair_strands = false; // render_mode hair_strands: the path tracer may trace it as swept spheres.
+		// render_mode rt_position_raster_only: the shader writes POSITION only when !IN_PATH_TRACER (strands expanded
+		// to camera-facing ribbons in clip space), so its geometry is world geometry the path tracer traces.
+		bool rt_position_raster_only = false;
 		bool uses_discard = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
@@ -312,6 +315,9 @@ public:
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;
 		bool uses_vertex = false;
 		bool uses_position = false;
+		// A screen-space overlay: POSITION placed in clip space and not world geometry, so the path tracer leaves it
+		// out of the TLAS and draws it over the traced frame.
+		bool is_screen_overlay() const { return uses_position && !rt_position_raster_only; }
 		bool uses_sss = false;
 		bool uses_transmittance = false;
 		bool uses_screen_texture = false;

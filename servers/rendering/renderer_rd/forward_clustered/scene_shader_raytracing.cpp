@@ -49,6 +49,8 @@
 #include "servers/rendering/shader_types.h"
 #include "servers/rendering/storage/environment_storage.h"
 
+#include <cstring>
+
 using namespace RendererSceneRenderImplementation;
 
 static void _dump_failed_shader(const String &p_source, const String &p_label, const String &p_error = String()) {
@@ -393,13 +395,9 @@ void SceneShaderRaytracing::invalidate_pipeline_bundles() {
 			RD::get_singleton()->free_rid(b.pipeline);
 		}
 		for (const RID &rid : b.per_hg_shaders) {
-			if (rid.is_valid()) {
-				RD::get_singleton()->free_rid(rid);
-			}
+			_shader_release(rid);
 		}
-		if (b.base_shader.is_valid()) {
-			RD::get_singleton()->free_rid(b.base_shader);
-		}
+		_shader_release(b.base_shader);
 	}
 	pipeline_bundles.clear();
 	variant_compile_contexts.clear();
@@ -1042,11 +1040,8 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 }
 
 uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
-	uint32_t flags = (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
-	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") && !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding")) {
-		flags |= RT_IR_PASS_HYBRID;
-	}
-	return flags;
+	// The passes read no sample count; hybrids follow RT_FLAG_IR_ENHANCED, which p_rt_flags already carries.
+	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
 }
 
 void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
@@ -1405,6 +1400,98 @@ uint32_t SceneShaderRaytracing::_compile_context_key(uint32_t p_rt_flags) {
 	return key;
 }
 
+// Shared hit group and base shaders (see shared_shaders in the header).
+uint64_t SceneShaderRaytracing::_shader_key(const Vector<RD::ShaderStageSPIRVData> &p_stages) {
+	uint32_t a = 0x9e3779b9u;
+	uint32_t b = 0x85ebca6bu;
+	uint64_t size = 0;
+	for (const RD::ShaderStageSPIRVData &stage : p_stages) {
+		a = hash_murmur3_one_32(uint32_t(stage.shader_stage), a);
+		b = hash_murmur3_one_32(uint32_t(stage.shader_stage), b);
+		a = hash_murmur3_buffer(stage.spirv.ptr(), stage.spirv.size(), a);
+		b = hash_murmur3_buffer(stage.spirv.ptr(), stage.spirv.size(), b);
+		size += stage.spirv.size();
+	}
+	return ((uint64_t(a) << 32) | b) ^ (size * 0x9e3779b97f4a7c15ull);
+}
+
+uint64_t SceneShaderRaytracing::_shader_key(const Vector<uint8_t> &p_binary) {
+	const uint32_t a = hash_murmur3_buffer(p_binary.ptr(), p_binary.size(), 0x27d4eb2fu);
+	const uint32_t b = hash_murmur3_buffer(p_binary.ptr(), p_binary.size(), 0x165667b1u);
+	// The top bit tells binaries from stage sets.
+	return (((uint64_t(a) << 32) | b) ^ (uint64_t(p_binary.size()) * 0x9e3779b97f4a7c15ull)) | (1ull << 63);
+}
+
+RID SceneShaderRaytracing::_shader_acquire(uint64_t p_key) {
+	MutexLock lock(shared_shaders_mutex);
+	SharedShader *shared = shared_shaders.getptr(p_key);
+	if (!shared) {
+		return RID();
+	}
+	shared->refs++;
+	return shared->rid;
+}
+
+// Registers a shader just made from p_key's code. Another thread may have made the same one meanwhile: then that one
+// is used and this one freed.
+RID SceneShaderRaytracing::_shader_share(uint64_t p_key, RID p_new) {
+	MutexLock lock(shared_shaders_mutex);
+	SharedShader *shared = shared_shaders.getptr(p_key);
+	if (shared) {
+		shared->refs++;
+		RD::get_singleton()->free_rid(p_new);
+		return shared->rid;
+	}
+	SharedShader entry;
+	entry.rid = p_new;
+	entry.refs = 1;
+	shared_shaders.insert(p_key, entry);
+	shared_shader_keys.insert(p_new, p_key);
+	return p_new;
+}
+
+RID SceneShaderRaytracing::_shader_from_bytecode_shared(const Vector<uint8_t> &p_binary) {
+	const uint64_t key = _shader_key(p_binary);
+	RID rid = _shader_acquire(key);
+	if (rid.is_valid()) {
+		return rid;
+	}
+	rid = RD::get_singleton()->shader_create_from_bytecode(p_binary);
+	if (rid.is_null()) {
+		return RID();
+	}
+	return _shader_share(key, rid);
+}
+
+void SceneShaderRaytracing::_shader_release(RID p_shader) {
+	if (p_shader.is_null()) {
+		return;
+	}
+	{
+		MutexLock lock(shared_shaders_mutex);
+		HashMap<RID, uint64_t>::Iterator kit = shared_shader_keys.find(p_shader);
+		if (kit != shared_shader_keys.end()) {
+			SharedShader *shared = shared_shaders.getptr(kit->value);
+			if (shared && --shared->refs > 0) {
+				return;
+			}
+			shared_shaders.erase(kit->value);
+			shared_shader_keys.remove(kit);
+		}
+	}
+	RD::get_singleton()->free_rid(p_shader);
+}
+
+Vector<RD::PipelineSpecializationConstant> SceneShaderRaytracing::_hit_stage_spec_constants(uint32_t p_rt_flags) {
+	Vector<RD::PipelineSpecializationConstant> spec_constants;
+	RD::PipelineSpecializationConstant sc;
+	sc.constant_id = 0;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+	sc.int_value = (int)(p_rt_flags & RT_HIT_STAGE_FLAGS_MASK);
+	spec_constants.push_back(sc);
+	return spec_constants;
+}
+
 Vector<uint8_t> SceneShaderRaytracing::_compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error, bool p_serialize) {
 	// Keyed like ShaderRD's cache: the engine build, the graphics API and device (the SPIR-V target follows its
 	// API version) and debug info all change the SPIR-V.
@@ -1496,7 +1583,7 @@ bool SceneShaderRaytracing::_ensure_variant_compile_context(uint32_t p_rt_flags)
 	if (bit != pipeline_bundles.end() && bit->value.base_shader.is_valid()) {
 		return true;
 	}
-	RID base_shader_rd = RD::get_singleton()->shader_create_from_bytecode(shared.base_binary);
+	RID base_shader_rd = _shader_from_bytecode_shared(shared.base_binary);
 	ERR_FAIL_COND_V(!base_shader_rd.is_valid(), false);
 	RD::get_singleton()->set_resource_name(base_shader_rd, vformat("RT base shader [flags=0x%x]", p_rt_flags));
 
@@ -1644,7 +1731,7 @@ void SceneShaderRaytracing::_variant_build_worker(VariantBuildTask *p_task) {
 		p_task->ok = true;
 		return;
 	}
-	p_task->base_shader = RD::get_singleton()->shader_create_from_bytecode(p_task->base_binary);
+	p_task->base_shader = _shader_from_bytecode_shared(p_task->base_binary);
 	if (p_task->base_shader.is_null()) {
 		return;
 	}
@@ -1706,9 +1793,7 @@ void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
 			HashMap<uint32_t, PipelineBundle>::Iterator it = pipeline_bundles.find(task->rt_flags);
 			if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built) {
 				PipelineBundle &bundle = pipeline_bundles[task->rt_flags];
-				if (bundle.base_shader.is_valid()) {
-					RD::get_singleton()->free_rid(bundle.base_shader);
-				}
+				_shader_release(bundle.base_shader);
 				bundle.base_shader = task->base_shader;
 				_bundle_resize_for_slots(bundle);
 				if (!bundle.per_hg_states.is_empty()) {
@@ -1739,9 +1824,7 @@ void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
 			if (task->pipeline.is_valid()) {
 				RD::get_singleton()->free_rid(task->pipeline);
 			}
-			if (task->base_shader.is_valid()) {
-				RD::get_singleton()->free_rid(task->base_shader);
-			}
+			_shader_release(task->base_shader);
 		}
 		memdelete(task);
 	}
@@ -1858,13 +1941,9 @@ void SceneShaderRaytracing::_evict_unused_bundles() {
 			RD::get_singleton()->free_rid(b.pipeline);
 		}
 		for (const RID &rid : b.per_hg_shaders) {
-			if (rid.is_valid()) {
-				RD::get_singleton()->free_rid(rid);
-			}
+			_shader_release(rid);
 		}
-		if (b.base_shader.is_valid()) {
-			RD::get_singleton()->free_rid(b.base_shader);
-		}
+		_shader_release(b.base_shader);
 		print_verbose(vformat("Path tracing: freed pipeline variant 0x%x, unused for %d traced frames.", flags, int(bundle_tick - b.last_used_tick)));
 		pipeline_bundles.erase(flags);
 		ready_version++;
@@ -1896,9 +1975,10 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	}
 
 	RD::PipelineShader base_ps = { p_base_shader, spec_constants };
+	const RD::PipelineShader base_hit_ps = { p_base_shader, _hit_stage_spec_constants(p_rt_flags) };
 	RD::HitGroup hg0_default;
-	hg0_default.closest_hit_shader = base_ps;
-	hg0_default.any_hit_shader = base_ps;
+	hg0_default.closest_hit_shader = base_hit_ps;
+	hg0_default.any_hit_shader = base_hit_ps;
 	const RD::HitGroup empty_hg;
 
 	// HG[0]=default, HG[1]=empty until rebuild maps custom slots.
@@ -2104,6 +2184,139 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	return task;
 }
 
+// BERLENGA_SHADER_CHECK (tools/precheck.sh): the path tracer builds its pipelines lazily, per variant the scene
+// traces, so most of its GLSL is only compiled where a scene happens to need it. This adds the base stages of every
+// combination of the rt_flags bits that change the GLSL (found by asking _compile_context_key(), so a new bit is
+// covered without touching this: the raygen variants, debug view, timing, decals, the GI tier's gather, ...), the
+// same with the defines only some devices get (RT_LSS: linear swept spheres, on the 4090 but not on lavapipe), and
+// every live hit group (material) against the plain and the all-on contexts, assembled by
+// _make_pipeline_build_task() exactly as a real build assembles them.
+namespace {
+// A slot's own shadow callable, where the build task has one (inline shadow callables).
+template <typename T>
+auto rt_check_call_src(const T &p_slot, int) -> decltype(p_slot.call_src, String()) {
+	return p_slot.call_src;
+}
+template <typename T>
+String rt_check_call_src(const T &, long) {
+	return String();
+}
+// The callable stage's index, on trees that have one (looked up by name, so this compiles without it).
+int rt_check_callable_stage() {
+	for (int i = 0; i < RD::SHADER_STAGE_MAX; i++) {
+		if (strcmp(RD::SHADER_STAGE_NAMES[i], "Callable") == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+} // namespace
+
+void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_jobs) {
+	SceneShaderRaytracing *self = singleton;
+	if (self == nullptr || !self->raygen_shader_version.is_valid()) {
+		return;
+	}
+	auto inject = [](String &r_source, const String &p_defines) {
+		if (p_defines.is_empty() || r_source.is_empty() || r_source.contains(p_defines)) {
+			return;
+		}
+		const int ver = r_source.find("#version");
+		const int nl = ver >= 0 ? r_source.find("\n", ver) : -1;
+		if (nl >= 0) {
+			r_source = r_source.insert(nl + 1, p_defines);
+		}
+	};
+
+	LocalVector<uint32_t> code_bits;
+	uint32_t all = 0;
+	for (uint32_t b = 0; b < 32; b++) {
+		if (self->_compile_context_key(1u << b) != self->_compile_context_key(0)) {
+			code_bits.push_back(1u << b);
+			all |= 1u << b;
+		}
+	}
+	struct Context {
+		uint32_t flags;
+		String defines;
+		bool hit_groups;
+	};
+	LocalVector<Context> contexts;
+	if (code_bits.size() <= 7) {
+		for (uint32_t combo = 0; combo < (1u << code_bits.size()); combo++) {
+			uint32_t flags = 0;
+			for (uint32_t i = 0; i < code_bits.size(); i++) {
+				if (combo & (1u << i)) {
+					flags |= code_bits[i];
+				}
+			}
+			contexts.push_back({ flags, String(), flags == 0 || flags == all });
+		}
+	} else {
+		// Too many for every combination: none, each alone, all.
+		contexts.push_back({ 0, String(), true });
+		for (uint32_t bit : code_bits) {
+			contexts.push_back({ bit, String(), false });
+		}
+		contexts.push_back({ all, String(), true });
+	}
+	contexts.push_back({ 0, "#define RT_LSS\n", false });
+	contexts.push_back({ all, "#define RT_LSS\n", true });
+
+	for (const Context &c : contexts) {
+		const String context = vformat("PT context 0x%x%s", c.flags, c.defines.is_empty() ? String() : " +" + c.defines.strip_edges().replace("#define ", ""));
+		VariantCompileContext ctx;
+		Vector<String> sources;
+		ShaderRD::CheckJob base;
+		base.label = context + " base stages";
+		if (!self->_prepare_variant_sources(c.flags, ctx, sources)) {
+			// Reported as a failed compile, so the check counts it.
+			base.sources.resize(RD::SHADER_STAGE_MAX);
+			base.sources.write[RD::SHADER_STAGE_RAYGEN] = "#version 460\n#error the variant's sources could not be built (_prepare_variant_sources)\nvoid main() {}\n";
+			base.container = false;
+			r_jobs.push_back(base);
+			continue;
+		}
+		for (int s = 0; s < sources.size(); s++) {
+			inject(sources.write[s], c.defines);
+		}
+		base.sources = sources;
+		r_jobs.push_back(base);
+		if (!c.hit_groups || self->hit_group_slots.size() <= 1) {
+			continue;
+		}
+		PipelineBundle scratch;
+		PipelineBuildTask *task = self->_make_pipeline_build_task(c.flags, scratch);
+		if (task == nullptr) {
+			continue; // The base stages failed: reported above.
+		}
+		for (uint32_t i = 1; i < task->slots.size(); i++) {
+			const PipelineBuildTask::SlotInput &si = task->slots[i];
+			if (!si.needs_compile) {
+				continue;
+			}
+			ShaderRD::CheckJob hg;
+			hg.label = vformat("%s hit group %d%s%s", context, i, si.is_procedural ? " (procedural)" : "", si.has_custom_any_hit ? " (own any-hit)" : "");
+			hg.sources.resize(RD::SHADER_STAGE_MAX);
+			hg.sources.write[RD::SHADER_STAGE_RAYGEN] = sources[RD::SHADER_STAGE_RAYGEN];
+			hg.sources.write[RD::SHADER_STAGE_MISS] = sources[RD::SHADER_STAGE_MISS];
+			hg.sources.write[RD::SHADER_STAGE_CLOSEST_HIT] = si.ch_src;
+			hg.sources.write[RD::SHADER_STAGE_ANY_HIT] = si.has_custom_any_hit ? si.ah_src : sources[RD::SHADER_STAGE_ANY_HIT];
+			const int callable = rt_check_callable_stage();
+			if (callable >= 0 && callable < sources.size()) {
+				const String call_src = rt_check_call_src(si, 0);
+				hg.sources.write[callable] = call_src.is_empty() ? sources[callable] : call_src;
+			}
+			hg.sources.write[RD::SHADER_STAGE_INTERSECTION] = si.is_src;
+			for (int s = 0; s < hg.sources.size(); s++) {
+				inject(hg.sources.write[s], c.defines);
+			}
+			r_jobs.push_back(hg);
+		}
+		memdelete(task);
+	}
+}
+
 namespace {
 
 // Runs p_fn(0..p_count-1) on the calling thread and up to p_threads - 1 threads of its own, each taking the next
@@ -2178,9 +2391,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	LocalVector<RID> created_here;
 	auto cleanup_created = [&]() {
 		for (const RID &r : created_here) {
-			if (r.is_valid()) {
-				RD::get_singleton()->free_rid(r);
-			}
+			_shader_release(r);
 		}
 		created_here.clear();
 		for (uint32_t i = 0; i < n; i++) {
@@ -2273,6 +2484,18 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 			custom_stages.push_back(sd);
 		}
 
+		// The same SPIR-V as a hit group another variant holds (variants that differ only in specialization
+		// constants): share its shader, so the driver reuses that hit group's library.
+		const uint64_t shared_key = _shader_key(custom_stages);
+		{
+			const RID shared_rid = _shader_acquire(shared_key);
+			if (shared_rid.is_valid()) {
+				p_task->new_per_hg_shaders[i] = shared_rid;
+				p_task->new_ready_mask[i] = true;
+				return;
+			}
+		}
+
 		Vector<uint8_t> binary;
 		if (serialize) {
 			MutexLock lock(spirv_compile_mutex);
@@ -2295,7 +2518,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 			return;
 		}
 		RD::get_singleton()->set_resource_name(rid, vformat("RT hit group shader [hg=%d, flags=0x%x]", i, p_task->rt_flags));
-		p_task->new_per_hg_shaders[i] = rid;
+		p_task->new_per_hg_shaders[i] = _shader_share(shared_key, rid);
 		p_task->new_ready_mask[i] = true;
 	};
 	rt_parallel_for(n, parallel ? rt_parallel_build_threads() : 1, build_slot);
@@ -2316,9 +2539,12 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	// raytracing_pipeline_create() internally caches per-hit-group library pipelines by content
 	// (shader identity), so an unchanged hit group here is a cheap cache hit, not a recompile.
 	RD::PipelineShader base_ps = { p_task->base_shader, p_task->spec_constants };
+	// Hit stages leave out the bits they don't read (RT_HIT_STAGE_FLAGS_MASK): variants that differ only there share
+	// their hit group libraries.
+	const RD::PipelineShader base_hit_ps = { p_task->base_shader, _hit_stage_spec_constants(p_task->rt_flags) };
 	RD::HitGroup hg0_default;
-	hg0_default.closest_hit_shader = base_ps;
-	hg0_default.any_hit_shader = base_ps;
+	hg0_default.closest_hit_shader = base_hit_ps;
+	hg0_default.any_hit_shader = base_hit_ps;
 
 	// No-op HG: failed / pending slots + trailing SBT sentinel (never default material).
 	const RD::HitGroup empty_hg;
@@ -2332,10 +2558,10 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 			hit_groups[i] = empty_hg;
 			continue;
 		}
-		RD::PipelineShader custom_ps = { p_task->new_per_hg_shaders[i], p_task->spec_constants };
+		RD::PipelineShader custom_ps = { p_task->new_per_hg_shaders[i], base_hit_ps.specialization_constants };
 		RD::HitGroup hg;
 		hg.closest_hit_shader = custom_ps;
-		hg.any_hit_shader = p_task->slots[i].has_custom_any_hit ? custom_ps : base_ps;
+		hg.any_hit_shader = p_task->slots[i].has_custom_any_hit ? custom_ps : base_hit_ps;
 		if (p_task->slots[i].is_procedural) {
 			hg.intersection_shader = custom_ps;
 		}
@@ -2365,7 +2591,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 			if (p_task->slots[i].existing_per_hg_shader.is_null() &&
 					i < p_task->new_per_hg_shaders.size() &&
 					p_task->new_per_hg_shaders[i].is_valid()) {
-				RD::get_singleton()->free_rid(p_task->new_per_hg_shaders[i]);
+				_shader_release(p_task->new_per_hg_shaders[i]);
 			}
 		}
 		if (p_task->new_pipeline.is_valid()) {
@@ -2612,6 +2838,17 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// At most this many scattering events in water a path (-1: no limit); past them the water attenuates by similarity.
+	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an
+	// override.cfg being read (9 Dec: a batch runner's launch traced the setting's default).
+	int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
+	if (OS::get_singleton()->has_environment("BERLENGA_MEDIUM_MAX_SCATTER")) {
+		medium_max_scatter = OS::get_singleton()->get_environment("BERLENGA_MEDIUM_MAX_SCATTER").to_int();
+	}
+	print_line(vformat("Path tracing: at most %d scattering events in a medium a path (-1: no limit).", medium_max_scatter));
+	if (medium_max_scatter >= 0) {
+		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
@@ -2629,6 +2866,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 	// Now create a version to access the embedded raytracing shader
 	raygen_shader_version = raygen_shader.version_create();
+	raygen_shader.set_checked_by_provider(true);
+	ShaderRD::add_check_job_provider(&SceneShaderRaytracing::_add_check_jobs);
 	if (raygen_shader_version.is_valid()) {
 		if (async_compilation_enabled) {
 			_precompile_recorded_variants();

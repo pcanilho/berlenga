@@ -21,6 +21,14 @@ extends Node3D
 #     --cell-path=DIR   (user://wp_cells)
 #     --keep=N          HLOD3D.keep_instanced (16); 0 hangs shared kinds on level 0 too
 #     --pt              path traced at 1 sample: logs the BLAS builds and triangles built per frame (the switch cost)
+#     --levels=N        HLOD3D.levels (2)
+#     --node-cells      fast_geometry off: static actors stay nodes
+#     --resident-stand-ins  stream_stand_ins off: every stand-in level stays loaded
+#     --no-occluders    HLOD3D.occluders off (no baked occluder cells)
+#     --trimesh         houses collide with their own mesh (ConcavePolygonShape3D) instead of a box
+#     --distinct        with --trimesh: every house's collision faces different content (nothing shared, every one cooked)
+#   Physics engine: the project's default; to run on PhysX put [physics] 3d/physics_engine="PhysX" in override.cfg
+#     --occluder-distance=M  WorldPartition3D.occluder_distance (2048); 0 keeps every occluder loaded
 
 var args := {}
 var wp: WorldPartition3D
@@ -149,13 +157,23 @@ func _build_town() -> void:
 	wp.max_loading_cells = int(args.get("max-loading", "4"))
 	wp.streaming = not args.has("resident")
 	wp.keep_instanced = int(args.get("keep", "16"))
+	if args.has("levels"):
+		wp.levels = int(args["levels"])
 	if args.has("node-cells"):
 		wp.fast_geometry = false
+	if args.has("resident-stand-ins"):
+		wp.stream_stand_ins = false
+	if args.has("no-occluders"):
+		wp.occluders = false
+	if args.has("occluder-distance"):
+		wp.occluder_distance = float(args["occluder-distance"])
 	if args.has("no-pt-cells"):
 		wp.path_tracing_cells = false
 	add_child(wp)
 	var box := BoxShape3D.new()
 	box.size = Vector3(10, 8, 10)
+	var trimesh := args.has("trimesh") # mesh collision (ConcavePolygonShape3D) from each house's own mesh
+	var kind_shapes := {}
 	for i in n:
 		var house := Node3D.new()
 		house.name = "House%d" % i
@@ -167,8 +185,25 @@ func _build_town() -> void:
 		house.add_child(m)
 		var body := StaticBody3D.new()
 		var shape := CollisionShape3D.new()
-		shape.shape = box
-		shape.position.y = 4.0
+		if trimesh:
+			if args.has("distinct"):
+				# Every house's collision different content (a 0.01% scale step each), so nothing is shared by content
+				var faces := m.mesh.get_faces()
+				var f := 1.0 + 0.0001 * i
+				for j in faces.size():
+					faces[j] *= f
+				var cs := ConcavePolygonShape3D.new()
+				cs.set_faces(faces)
+				shape.shape = cs
+			elif args.has("unique"):
+				shape.shape = m.mesh.create_trimesh_shape()
+			else:
+				if not kind_shapes.has(k):
+					kind_shapes[k] = kinds[k].create_trimesh_shape()
+				shape.shape = kind_shapes[k]
+		else:
+			shape.shape = box
+			shape.position.y = 4.0
 		body.add_child(shape)
 		house.add_child(body)
 		wp.add_child(house)
@@ -238,8 +273,12 @@ func _place(t: float) -> void:
 
 func _stats_line(tag: String) -> String:
 	var st := wp.get_streaming_stats() if not args.has("plain") else {}
-	return "%s nodes %d static %.1f MB %s" % [tag, Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
-		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, st]
+	return "%s nodes %d static %.1f MB video %.1f MB objects %d draws %d prims %d %s" % [tag, Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
+		Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+		Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME), st]
 
 
 func _run() -> void:
@@ -273,7 +312,9 @@ func _run() -> void:
 		wp.reset_streaming_stats()
 	var mode := "plain" if args.has("plain") else ("resident" if args.has("resident") else "streamed")
 	var usec: PackedInt64Array = []
+	var cpu_usec: PackedInt64Array = []
 	var proc: PackedFloat64Array = []
+	var phys: PackedFloat64Array = []
 	var unsettled_shots := 0
 	var frame_ms: PackedFloat64Array = []
 	var blas_builds: PackedInt64Array = []
@@ -292,8 +333,11 @@ func _run() -> void:
 			frame_ms.append((now - last) / 1000.0)
 		last = now
 		if not args.has("plain"):
-			usec.append(int(wp.get_streaming_stats()["last_usec"]))
+			var stt := wp.get_streaming_stats()
+			usec.append(int(stt["last_usec"]))
+			cpu_usec.append(int(stt.get("last_cpu_usec", 0)))
 		proc.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
+		phys.append(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 		if f % every == 0:
 			await RenderingServer.frame_post_draw
 			var out := "%s_%s_%05d.png" % [args.get("out", "wp"), mode, f]
@@ -310,9 +354,20 @@ func _run() -> void:
 		for u in s:
 			total += u
 		_log("update usec: mean %.0f, p50 %d, p99 %d, max %d over %d frames; shots with a held stand-in inside its switch distance %d" % [float(total) / s.size(), s[s.size() / 2], s[int(s.size() * 0.99)], s[s.size() - 1], s.size(), unsettled_shots])
+		var cs := cpu_usec.duplicate()
+		cs.sort()
+		var ctotal := 0
+		for u in cs:
+			ctotal += u
+		_log("update cpu usec (thread time, no preemption): mean %.0f, p50 %d, p99 %d, max %d" % [float(ctotal) / cs.size(), cs[cs.size() / 2], cs[int(cs.size() * 0.99)], cs[cs.size() - 1]])
 	var p := proc.duplicate()
 	p.sort()
 	_log("process ms: p50 %.2f, p99 %.2f, max %.2f" % [p[p.size() / 2], p[int(p.size() * 0.99)], p[p.size() - 1]])
+	var ph := phys.duplicate()
+	ph.sort()
+	_log("physics ms: p50 %.2f, p99 %.2f, max %.2f (%s)" % [ph[ph.size() / 2], ph[int(ph.size() * 0.99)], ph[ph.size() - 1], ProjectSettings.get_setting("physics/3d/physics_engine")])
+	if ClassDB.class_exists("PhysX") and ClassDB.class_has_method("PhysX", "get_cooking_stats"):
+		_log("physx cooking: %s" % [ClassDB.class_call_static("PhysX", "get_cooking_stats")])
 	if blas_builds.size() > 0:
 		var tb := tris_built.duplicate()
 		tb.sort()
@@ -345,6 +400,8 @@ func _run() -> void:
 			await get_tree().process_frame
 			n += 1
 		_log("teleport 1.5 km: settled after %d frames (%.2f s at 30 fps); %s" % [n, n / 30.0, wp.get_streaming_stats()])
+		if ClassDB.class_exists("PhysX") and ClassDB.class_has_method("PhysX", "get_cooking_stats"):
+			_log("physx cooking after teleport: %s" % [ClassDB.class_call_static("PhysX", "get_cooking_stats")])
 		if args.has("drain"):
 			while wp.get_streaming_stats()["removing"] > 0 and n < 6000:
 				await get_tree().process_frame

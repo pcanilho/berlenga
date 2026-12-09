@@ -113,7 +113,7 @@ Checks (lavapipe, 480x270): reuse off byte-identical; with reuse, night 28.12 dB
 
 The reuse passes' variant compiled the hybrid shift's replay (hit shaders that shade x2 again from the segment
 stream) whether or not anything could use it. Hybrids only exist with Enhanced reuse on and path guiding off
-(default off), so the pass variant now takes a second flag, bit 27 (RT_IR_PASS_HYBRID, a sample-mode bit the pass
+(default off), so the pass variant now takes a second flag, bit 27 (RT_IR_PASS_HYBRID; since the 9 Dec main merge replaced by RT_FLAG_IR_ENHANCED, because hit stages are specialized without the sample-mode bits; a sample-mode bit the pass
 variant never reads), set by SceneShaderRaytracing::ir_pass_flags() only then. Without it rt_pt_replaying() and the
 hybrid branches of the shift fold out.
 

@@ -555,17 +555,65 @@ Vector2 base_range(const State &p_state, Vector2 p_xz, float p_base, float p_rea
 	return r;
 }
 
+// A channel of one cover map at uv (0..1), filtered as the sky's linear sampler.
+static float cover_map_texel(const float *p_data, int p_n, Vector2 p_uv, int p_channel) {
+	const float x = p_uv.x * p_n - 0.5f;
+	const float y = p_uv.y * p_n - 0.5f;
+	const int x0 = CLAMP(int(Math::floor(x)), 0, p_n - 1);
+	const int y0 = CLAMP(int(Math::floor(y)), 0, p_n - 1);
+	const int x1 = MIN(x0 + 1, p_n - 1);
+	const int y1 = MIN(y0 + 1, p_n - 1);
+	const float fx = CLAMP(x - Math::floor(x), 0.0f, 1.0f);
+	const float fy = CLAMP(y - Math::floor(y), 0.0f, 1.0f);
+	const float a = Math::lerp(p_data[(y0 * p_n + x0) * 2 + p_channel], p_data[(y0 * p_n + x1) * 2 + p_channel], fx);
+	const float b = Math::lerp(p_data[(y1 * p_n + x0) * 2 + p_channel], p_data[(y1 * p_n + x1) * 2 + p_channel], fx);
+	return Math::lerp(a, b, fy);
+}
+
+// The two cover noises from the cover map (wc_cover_map in the shader): false outside either bake or with none.
+static bool cover_map_read(const State &p_state, Vector2 p_xz, Vector2 &r_n) {
+	const int n = p_state.cover_map_n;
+	if (n < 2 || p_state.cover_map_size <= 0.0f || p_state.cover_map_a.size() != n * n * 2 || p_state.cover_map_b.size() != n * n * 2) {
+		return false;
+	}
+	const Vector2 qv = wind_stretch(p_state, p_xz) - p_state.drift;
+	const Vector2 qu = p_xz - p_state.drift;
+	const float inv = 1.0f / p_state.cover_map_size;
+	const Vector4 &ra = p_state.cover_map_a_rect;
+	const Vector4 &rb = p_state.cover_map_b_rect;
+	const Vector2 av = Vector2(qv.x - ra.x, qv.y - ra.y) * inv;
+	const Vector2 au = Vector2(qu.x - ra.z, qu.y - ra.w) * inv;
+	const Vector2 bv = Vector2(qv.x - rb.x, qv.y - rb.y) * inv;
+	const Vector2 bu = Vector2(qu.x - rb.z, qu.y - rb.w) * inv;
+	const float m = 0.5f / n; // half a texel in from the edges, where the filter would clamp
+	const float lo = MIN(MIN(MIN(av.x, av.y), MIN(au.x, au.y)), MIN(MIN(bv.x, bv.y), MIN(bu.x, bu.y)));
+	const float hi = MAX(MAX(MAX(av.x, av.y), MAX(au.x, au.y)), MAX(MAX(bv.x, bv.y), MAX(bu.x, bu.y)));
+	if (lo < m || hi > 1.0f - m) {
+		return false;
+	}
+	const float *a = p_state.cover_map_a.ptr();
+	const float *b = p_state.cover_map_b.ptr();
+	const float w = p_state.cover_map_blend;
+	r_n.x = Math::lerp(cover_map_texel(a, n, av, 0), cover_map_texel(b, n, bv, 0), w);
+	r_n.y = Math::lerp(cover_map_texel(a, n, au, 1), cover_map_texel(b, n, bu, 1), w);
+	return true;
+}
+
 Vector2 cover_type_at(const State &p_state, Vector2 p_xz) {
 	float cover = p_state.cover;
 	float t = p_state.type;
+	// The noises from the cover map where the sky reads it: the CPU's clouds (the cloud shadows, the light grid, the
+	// density queries) then match the sky's, at two filtered reads where the noises were most of the bakes' time.
+	Vector2 nm;
+	const bool mapped = cover_map_read(p_state, p_xz, nm);
 	if (p_state.variation > 0.0f) {
 		// The patches vary with the cover, not by a fixed amount: a 0.1 sky with 0.35 of variation had
 		// stretches at 0.45 that filled half a clear sky.
-		cover = CLAMP(cover + (cover_noise(wind_stretch(p_state, p_xz), p_state.drift, p_state.cover_scale, p_state.evolve) - 0.5f) * 2.0f * p_state.variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
+		cover = CLAMP(cover + ((mapped ? float(nm.x) : cover_noise(wind_stretch(p_state, p_xz), p_state.drift, p_state.cover_scale, p_state.evolve)) - 0.5f) * 2.0f * p_state.variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
 	}
 	// Clusters (wc_cover_type in the shader): the threshold wanders by cloud-sized patches, so neighbouring clouds
 	// come out large and merged or small and few, not a field of puffs all one size. Overcast decks keep theirs.
-	cover = CLAMP(cover * Math::lerp(CLAMP(1.0f + 4.0f * (cover_noise(p_xz + Vector2(5311.0f, 2719.0f), p_state.drift, p_state.shape_scale * 1.3f, p_state.evolve) - 0.5f), 0.15f, 1.9f), 1.0f, smoothstep(0.5f, 0.85f, cover)), 0.0f, 1.0f);
+	cover = CLAMP(cover * Math::lerp(CLAMP(1.0f + 4.0f * ((mapped ? float(nm.y) : cover_noise(p_xz + Vector2(5311.0f, 2719.0f), p_state.drift, p_state.shape_scale * 1.3f, p_state.evolve)) - 0.5f), 0.15f, 1.9f), 1.0f, smoothstep(0.5f, 0.85f, cover)), 0.0f, 1.0f);
 	for (int i = 0; i < p_state.storm_count; i++) {
 		const float *s = p_state.storms[i];
 		const float dx = p_xz.x - s[0];
@@ -1575,6 +1623,9 @@ void free_textures() {
 
 // The functions above in the sky's shading language. Keep them in step.
 const char *GLSL = R"(
+// Loops that read the clouds' density are [[dont_unroll]]: unrolled, each trip is a copy of the density (a few thousand
+// instructions); the sky's shader had grown to ~360k instructions and ~1.9 MB of code (a minute and more to compile per
+// variant, and past the GPU's instruction cache); docs/ideas/clouds.md, compile time (8 Dec).
 uniform sampler3D cloud_shape : filter_linear_mipmap, repeat_enable;
 uniform sampler3D cloud_detail : filter_linear_mipmap, repeat_enable;
 uniform float cloud_base_height = 1500.0;
@@ -1886,10 +1937,7 @@ float wc_storm_body(vec3 p, float b, float n, float p_step, out float r_near, ou
 	r_thin = 1.0;
 	r_shell = 0.0;
 	vec2 dir = cloud_high_dir;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		vec4 s = cloud_storms[i];
 		s.w *= cloud_storm_deep[i]; // deep convection only (storm_body_at() on the CPU)
 		if (s.w <= 0.01) {
@@ -2033,10 +2081,7 @@ vec2 wc_cover_type(vec2 xz) {
 	// clouds come out large and merged or small and few. One threshold over the whole sky cut the shape noise
 	// into a field of puffs all one size. Overcast decks keep theirs.
 	cover = clamp(cover * mix(clamp(1.0 + 4.0 * ((mapped ? nm.y : wc_cover_noise_at(xz + vec2(5311.0, 2719.0), cloud_shape_scale * 1.3)) - 0.5), 0.15, 1.9), 1.0, smoothstep(0.5, 0.85, cover)), 0.0, 1.0);
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		vec4 s = cloud_storms[i];
 		vec2 d = xz - s.xy;
 		float x2 = dot(d, d) / (s.z * s.z);
@@ -2057,10 +2102,7 @@ vec2 wc_cover_type(vec2 xz) {
 // How high a storm's column reaches over xz, as a cloud type (storm_column_type() on the CPU).
 float wc_storm_column(vec2 xz) {
 	float t = 0.0;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		vec4 s = cloud_storms[i];
 		s.w *= cloud_storm_deep[i];
 		float r = max(s.z, 0.3 * wc_top_height(1.0) * s.w * mix(0.45, 1.0, smoothstep(-10.0, 20.0, cloud_air.x))); // as wc_storm_body()
@@ -2073,10 +2115,7 @@ float wc_storm_column(vec2 xz) {
 // The cloud base over xz (base_at() on the CPU): cloud_base_height, blended to each storm's own base.
 float wc_base_at(vec2 xz) {
 	float b = cloud_base_height;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		if (cloud_storm_base[i] <= 0.0) {
 			continue;
 		}
@@ -2084,10 +2123,7 @@ float wc_base_at(vec2 xz) {
 		vec2 d = xz - s.xy;
 		b = mix(b, cloud_storm_base[i], smoothstep(0.005, 0.1, exp(-dot(d, d) / (s.z * s.z) / (1.6 * 1.6))));
 	}
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		b -= wc_shelf_drop(i, xz);
 	}
 	return b;
@@ -2166,10 +2202,7 @@ float wc_sc_cells(vec2 xz) {
 // Density effectors (effector_at() on the CPU, which explains them).
 float wc_effector(vec3 p) {
 	float e = 0.0;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_effector_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_effector_count, 8); i++) {
 		vec4 f = cloud_effectors[i];
 		float d = distance(f.xyz, p);
 		if (d < f.w) {
@@ -2360,10 +2393,7 @@ float wc_wave_extinction(vec3 p, float p_jitter, out float r_lift) {
 // How much of the cover over xz a cumulus-type storm raises (cumulus_storm_share() on the CPU).
 float wc_cumulus_storm_share(vec2 xz) {
 	float c = 0.0;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		if (cloud_storm_type[i] >= 0.85) {
 			continue;
 		}
@@ -2377,10 +2407,7 @@ float wc_cumulus_storm_share(vec2 xz) {
 // The lowest and highest base the cells within p_reach of xz sit on (base_range() on the CPU).
 vec2 wc_base_range(vec2 xz, float p_base, float p_reach) {
 	vec2 r = vec2(min(p_base, cloud_base_height), max(p_base, cloud_base_height));
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		if (cloud_storm_base[i] <= 0.0) {
 			continue;
 		}
@@ -2395,10 +2422,7 @@ vec2 wc_base_range(vec2 xz, float p_base, float p_reach) {
 // The cloud type over xz as wc_cover_type() raises it, each storm's falloff moved p_reach out (type_at() on the CPU).
 float wc_type_at(vec2 xz, float p_reach) {
 	float t = cloud_type;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		vec4 s = cloud_storms[i];
 		float d = max(length(xz - s.xy) - p_reach, 0.0);
 		t = max(t, cloud_storm_type[i] * exp(-(d * d) / (s.z * s.z) / (1.6 * 1.6)) * s.w);
@@ -2485,8 +2509,8 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	if (reach == 0) {
 		return 0.0;
 	}
-	for (int j = -1; j <= 1; j++) {
-		for (int i = -1; i <= 1; i++) {
+	[[dont_unroll]] for (int j = -1; j <= 1; j++) {
+		[[dont_unroll]] for (int i = -1; i <= 1; i++) {
 			if ((reach & (1 << ((j + 1) * 3 + i + 1))) == 0) {
 				continue;
 			}
@@ -2697,10 +2721,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	float shelf = 0.0;
 	float shelf_top = 0.0;
 	float shelf_arc = 0.0;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		float dr = wc_shelf_drop(i, p_unsheared.xz);
 		if (dr > shelf_top) {
 			shelf_top = dr;

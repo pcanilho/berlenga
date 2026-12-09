@@ -23,6 +23,7 @@
 #include "ground_deform_gpu.h"
 #include "ground_height_query.h"
 #include "ground_ripples.h"
+#include "ground_ripples_gpu.h"
 #include "ground_water_impacts.h"
 #include "ground_rut_store.h"
 #include "ground_terramechanics.h"
@@ -608,6 +609,11 @@ private:
 	void _ripples_far_tile();
 	LocalVector<float> ripple_seen; // the field's surface change at each of its texels over the window
 	Vector2i ripple_seen_origin;
+	// The field as the last scan saw it (its write count, size and texels): unchanged, the scan finds no change.
+	uint64_t ripple_seen_writes = 0;
+	float ripple_seen_extent = 0.0f;
+	int ripple_seen_resolution = 0;
+	bool ripple_seen_valid = false;
 	LocalVector<float> ripple_change; // its change this update (scratch)
 	Ref<Image> ripple_image;
 	Ref<ImageTexture> ripple_texture;
@@ -617,6 +623,27 @@ private:
 	Vector2 ripple_grow_wind;
 	int ripple_steps = 0;
 	static void _ripple_grow_task(void *p_self);
+	// ground/ripples/step_mode: 0 the steps on the main thread (default), 1 on a worker over a copy, 2 on the GPU
+	// (GroundRipplesGPU). In 1 and 2 a step lands a tick or more after it is owed; plane-offs made meanwhile are
+	// carried into the result (ripple_job_factor), and a window that moves meanwhile drops it.
+	int ripple_step_mode = 0;
+	bool ripple_job_live = false;
+	bool ripple_job_stale = false;
+	Vector2i ripple_job_origin;
+	int ripple_job_n = 0;
+	Vector2 ripple_job_wind;
+	LocalVector<float> ripple_job_h;
+	LocalVector<float> ripple_job_mask;
+	LocalVector<float> ripple_job_tmp;
+	LocalVector<float> ripple_job_q;
+	LocalVector<float> ripple_job_factor;
+	WorkerThreadPool::TaskID ripple_step_task = WorkerThreadPool::INVALID_TASK_ID;
+	Ref<GroundRipplesGPU> ripple_gpu;
+	uint64_t ripple_job_ticket = 0;
+	static void _ripple_step_task(void *p_self);
+	void _ripple_job_collect(bool p_wait);
+	void _ripple_job_launch(const LocalVector<float> &p_q, Vector2 p_wind);
+	void _ripple_job_drop();
 	void _ripples_update(double p_delta);
 	void _ripples_publish();
 	Vector2 _wind_10m() const;

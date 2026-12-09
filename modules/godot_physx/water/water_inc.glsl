@@ -53,17 +53,28 @@ layout(set = 0, binding = 5, std430) restrict buffer Impulses {
 // per configure(). Read with texelFetch only.
 layout(set = 0, binding = 6) uniform sampler2D cell_depth_tex;
 
+// What changes within a call: the tick's dt and bodies, and the pass. Push constants, so the caller records every
+// tick's two passes back to back without rewriting the params buffer between dispatches (domain_dt.w and
+// res_count.yzw are no longer read).
+layout(push_constant, std430) uniform RipplePush {
+	float dt;
+	int num_spheres;
+	int num_impulses;
+	int pass;
+}
+ripple_push;
+
 #define DOMAIN (domain_dt.xy)
 #define DEPTH (domain_dt.z)
-#define DT (domain_dt.w)
+#define DT (ripple_push.dt)
 #define ALPHA (ripple.x)
 #define GRAV (ripple.y)
 #define CELL (ripple.z)
 #define WATER_LEVEL (ripple.w)
 #define RIPPLE_AMPLITUDE (ripple_control.x)
 #define GRID_N (res_count.x)
-#define NUM_SPHERES (res_count.y)
-#define NUM_IMPULSES (res_count.z)
+#define NUM_SPHERES (ripple_push.num_spheres)
+#define NUM_IMPULSES (ripple_push.num_impulses)
 
 int grid_index(ivec2 c) {
 	return c.y * GRID_N + c.x;

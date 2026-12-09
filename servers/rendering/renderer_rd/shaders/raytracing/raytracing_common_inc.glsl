@@ -31,13 +31,11 @@ rt_launch_band;
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
-// In the passes' variant the sample mode field (no use there) holds instead whether a hybrid shift can arise (bit 27:
-// ReSTIR PT Enhanced without guiding; SceneShaderRaytracing::ir_pass_flags()); without it the path replay compiles
-// out of the passes and their hit shaders. The trace's variant keeps the hybrid path (decided per frame there).
-#define RT_IR_PASS_HYBRID (1u << 27)
+// A hybrid shift can only arise with ReSTIR PT Enhanced (RT_FLAG_IR_ENHANCED): without it the path replay compiles out
+// of the passes and their hit shaders. (Not a sample mode bit: hit stages are specialized with those cleared.)
 // One comparison, not || of two: lavapipe fails to link a pipeline whose specialization constant expression joins
 // two tests with a logical operator (9 Dec).
-#define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID)) != RT_FLAG_IR_PASSES)
+#define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED)) != RT_FLAG_IR_PASSES)
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
 #define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
@@ -77,6 +75,8 @@ rt_launch_band;
 #define RT_BOUNCE_MASK (RT_VIS_MASK | RT_SHADOW_GROUPS_MASK)
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
+// Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
+// scene_shader_raytracing.h), so a sample count change keeps every hit group. Read them in raygen alone.
 #define RT_SAMPLE_MODE_SHIFT 26u
 #define RT_SAMPLE_MODE_MASK 0x3u
 #define RT_SAMPLE_MODE_DYNAMIC 3u

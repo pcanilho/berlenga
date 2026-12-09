@@ -1185,8 +1185,13 @@ void WeatherMap3D::_gather_water_sources() {
 			continue;
 		}
 		const float *r = src.rates.ptr();
-		for (int z = 0; z < n; z++) {
-			for (int x = 0; x < n; x++) {
+		// Only the cells over the source's rectangle (a cell wider each side; the test below stays exact).
+		const int x_lo = CLAMP(int(Math::floor(src.rect.position.x / cs)) - origin_cell.x - 1, 0, n);
+		const int x_hi = CLAMP(int(Math::ceil((src.rect.position.x + src.rect.size.x) / cs)) - origin_cell.x + 1, 0, n);
+		const int z_lo = CLAMP(int(Math::floor(src.rect.position.y / cs)) - origin_cell.y - 1, 0, n);
+		const int z_hi = CLAMP(int(Math::ceil((src.rect.position.y + src.rect.size.y) / cs)) - origin_cell.y + 1, 0, n);
+		for (int z = z_lo; z < z_hi; z++) {
+			for (int x = x_lo; x < x_hi; x++) {
 				const Vector2 p((origin_cell.x + x + 0.5f) * cs, (origin_cell.y + z + 0.5f) * cs);
 				const Vector2 uv = (p - src.rect.position) / src.rect.size;
 				if (uv.x < 0.0f || uv.y < 0.0f || uv.x >= 1.0f || uv.y >= 1.0f) {
@@ -3077,18 +3082,26 @@ void WeatherMap3D::_update_foehn(float p_dt_h) {
 			foehn_crest_heights = cell_height;
 			foehn_crest_march = march;
 			foehn_crest_cell = cs;
+			// The crest's reach over the cell depends on the crest alone: taken once with it, not every update.
+			foehn_reach.resize(2 * n * n);
+			for (int i = 0; i < n * n; i++) {
+				const float descent = foehn_crest[i * 3 + 0] - h[i];
+				foehn_reach[i * 2 + 0] = Math::smoothstep(150.0f, 500.0f, descent);
+				foehn_reach[i * 2 + 1] = Math::exp(-foehn_crest[i * 3 + 1] / 30000.0f);
+			}
 		}
 	}
 	const float *fc = foehn_crest.ptr();
+	const float *fr = foehn_reach.ptr();
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
 			float dT = 0.0f, dTd = 0.0f, gap = 0.0f;
 			const float g = h[i];
 			if (wind_w > 0.0f && Math::is_finite(g)) {
-				const float crest = fc[i * 3 + 0], crest_d = fc[i * 3 + 1], foot = fc[i * 3 + 2];
+				const float crest = fc[i * 3 + 0], foot = fc[i * 3 + 2];
 				const float descent = crest - g;
-				const float w = wind_w * Math::smoothstep(150.0f, 500.0f, descent) * Math::exp(-crest_d / 30000.0f);
+				const float w = wind_w * fr[i * 2 + 0] * fr[i * 2 + 1];
 				if (w > 0.0f) {
 					// Dry drawdown: the crest level's free air brought down at the dry rate.
 					const float dry = (0.0098f - 0.0065f) * descent;
@@ -4671,8 +4684,42 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		const float share = get_rain_share_at(Vector3(s.position.x, ground_height, s.position.y));
 		st.storm_snow[st.storm_count - 1] = Math::is_finite(share) ? CLAMP(1.0f - share, 0.0f, 1.0f) : 0.0f;
 	}
+	_cloud_state_cover_map(st);
 	st.update_top_max();
 	return st;
+}
+
+// The CPU's clouds read the sky's cover map (the pair and blend _apply_cover_map gives the sky), so the cloud
+// shadows, the light grid and every density query match the sky's clouds, and the two cover noises, most of those
+// bakes' time, become two filtered reads. Env BERLENGA_CLOUD_CPU_COVER_MAP=0 computes the noises (A/B).
+void WeatherMap3D::_cloud_state_cover_map(WeatherClouds::State &r_st) const {
+	static const bool enabled = OS::get_singleton()->get_environment("BERLENGA_CLOUD_CPU_COVER_MAP") != "0";
+	if (!enabled || !cloud_cover_map) {
+		return;
+	}
+	const float e = r_st.evolve;
+	const Vector2 scales(cloud_scale, cloud_shape_scale);
+	const CoverMap &a = cover_maps[0];
+	const CoverMap &b = cover_maps[1];
+	const int n = kCoverMapResolution;
+	if (!a.valid || !b.valid || a.scales != scales || b.scales != scales || a.data.size() != n * n * 2 || b.data.size() != n * n * 2) {
+		return;
+	}
+	float blend;
+	if (a.evolve == e && b.evolve == e) {
+		blend = 1.0f;
+	} else if (e >= a.evolve && e <= b.evolve && b.evolve > a.evolve) {
+		blend = (e - a.evolve) / (b.evolve - a.evolve);
+	} else {
+		return;
+	}
+	r_st.cover_map_a = a.data;
+	r_st.cover_map_b = b.data;
+	r_st.cover_map_a_rect = Vector4(a.corner_v.x, a.corner_v.y, a.corner_u.x, a.corner_u.y);
+	r_st.cover_map_b_rect = Vector4(b.corner_v.x, b.corner_v.y, b.corner_u.x, b.corner_u.y);
+	r_st.cover_map_size = n * kCoverMapTexel;
+	r_st.cover_map_blend = blend;
+	r_st.cover_map_n = n;
 }
 
 float WeatherMap3D::get_cloud_top_at(Vector3 p_position) const {
@@ -5535,6 +5582,7 @@ void WeatherMap3D::_finish_cover_map_bake(bool p_discard) {
 	bytes.resize(n * n * 2 * sizeof(float));
 	memcpy(bytes.ptrw(), cover_map_bake->data.ptr(), bytes.size());
 	cover_map_baking.texture = ImageTexture::create_from_image(Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes));
+	cover_map_baking.data = cover_map_bake->data; // shared; the next bake's ptrw() takes a copy of its own
 	cover_map_baking.valid = true;
 	cover_map_pending = cover_map_baking;
 }

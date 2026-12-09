@@ -359,16 +359,10 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 		compute_uniforms = gen_code.uniforms;
 		compute_globals = SkyComputeShaderRD::convert_code(gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 		// A shader that marches by REPROJECTION_SEGMENT gets several invocations per pixel in its compute passes,
-		// composited front to back (rendering/environment/sky/march_segments).
+		// composited front to back (rendering/environment/sky/march_segments, compiled in compile_compute()).
 		compute_defines = gen_code.defines;
-		const int segments = scene_singleton->sky.sky_compute.segments;
-		if (uses_segments && segments > 1) {
-			compute_defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", segments));
-			if (scene_singleton->sky.sky_compute.segment_share) {
-				compute_defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
-			}
-		}
-		compile_compute(scene_singleton->sky._compute_group());
+		compute_uses_segments = uses_segments;
+		compile_compute(scene_singleton->sky._compute_group(), scene_singleton->sky._compute_segments());
 	}
 
 	ubo_size = gen_code.uniform_total_size;
@@ -394,7 +388,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	valid = true;
 }
 
-void SkyRD::SkyShaderData::compile_compute(int p_group) {
+void SkyRD::SkyShaderData::compile_compute(int p_group, int p_segments) {
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 	SkyComputeShaderRD &compute_shader = scene_singleton->sky.sky_compute.shader;
 	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
@@ -402,6 +396,7 @@ void SkyRD::SkyShaderData::compile_compute(int p_group) {
 		compute_pipelines[i] = RID(); // Freed with their shader.
 	}
 	compute_group = p_group;
+	compute_segments = p_segments;
 	if (compute_code.is_empty()) {
 		return;
 	}
@@ -411,6 +406,12 @@ void SkyRD::SkyShaderData::compile_compute(int p_group) {
 	// The workgroup (rendering/environment/sky/compute_group): 8 x 8 by default; 8 x 4 or 4 x 4 make 2 or 4 times
 	// the workgroups of the same pixels, so a small pass (the radiance map's band) reaches more SMs.
 	Vector<String> defines = compute_defines;
+	if (compute_uses_segments && p_segments > 1) {
+		defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", p_segments));
+		if (scene_singleton->sky.sky_compute.segment_share) {
+			defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
+		}
+	}
 	if (p_group == 1) {
 		defines.push_back("\n#define SKY_GROUP_X 8\n#define SKY_GROUP_Y 4\n");
 	} else if (p_group == 2) {
@@ -434,13 +435,26 @@ int SkyRD::_compute_group() const {
 	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/compute_group"), 0, 2); // 4x4 by default: on the 4090, 3.6 ms off the reprojected pass and 1.6 ms off the radiance band (8 Dec)
 }
 
+int SkyRD::_compute_segments() const {
+	if (sky_compute.segments_env > 0) {
+		return sky_compute.segments_env;
+	}
+	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/march_segments"), 1, 8);
+}
+
 void SkyRD::_sync_compute_group(SkyShaderData *p_shader_data) {
 	if (p_shader_data && !p_shader_data->compute_code.is_empty()) {
 		const int group = _compute_group();
+		const int segments = p_shader_data->compute_uses_segments ? _compute_segments() : p_shader_data->compute_segments;
 		if (group != p_shader_data->compute_group) {
 			static const char *names[3] = { "8x8", "8x4", "4x4" };
 			print_line(vformat("Sky: the compute passes' workgroup is now %s (rendering/environment/sky/compute_group).", names[group]));
-			p_shader_data->compile_compute(group);
+		}
+		if (segments != p_shader_data->compute_segments) {
+			print_line(vformat("Sky: the compute passes now march each pixel with %d invocations (rendering/environment/sky/march_segments).", segments));
+		}
+		if (group != p_shader_data->compute_group || segments != p_shader_data->compute_segments) {
+			p_shader_data->compile_compute(group, segments);
 		}
 	}
 }
@@ -1100,12 +1114,8 @@ void SkyRD::init() {
 				sky_compute.shader.initialize(compute_modes, defines);
 				sky_compute.supported = true;
 				sky_compute.main_queue = env == "compute";
-				sky_compute.segments = GLOBAL_GET("rendering/environment/sky/march_segments");
 				const String env_segments = OS::get_singleton()->get_environment("RD_SKY_SEGMENTS");
-				if (!env_segments.is_empty()) {
-					sky_compute.segments = env_segments.to_int();
-				}
-				sky_compute.segments = CLAMP(sky_compute.segments, 1, 8);
+				sky_compute.segments_env = env_segments.is_empty() ? 0 : CLAMP(env_segments.to_int(), 1, 8);
 				// RD_SKY_GROUP=8x8|8x4|4x4: the compute passes' workgroup for the whole run, over the per-frame
 				// rendering/environment/sky/compute_group (an A/B switch, issue 435).
 				const String env_group = OS::get_singleton()->get_environment("RD_SKY_GROUP");
@@ -1153,6 +1163,7 @@ void SkyRD::init() {
 		actions.renames["SCREEN_UV"] = "uv";
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
 		actions.renames["TIME"] = "params.time";
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: sky.glsl
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
 		actions.renames["E"] = String::num(Math::E);

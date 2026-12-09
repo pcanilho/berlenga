@@ -83,6 +83,8 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/renderer_rd/shader_rd.h"
+#include "core/object/callable_mp.h"
 #include "servers/text/text_server.h"
 #include "servers/text/text_server_dummy.h"
 
@@ -204,6 +206,8 @@ static XRServer *xr_server = nullptr;
 #endif // XR_DISABLED
 static Streamline *streamline = nullptr;
 static Aftermath *aftermath = nullptr;
+// Whether Main::setup() reached initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE) (its error path undoes it).
+static bool core_modules_initialized = false;
 // We error out if setup2() doesn't turn this true
 static bool _start_success = false;
 
@@ -2308,6 +2312,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	register_early_core_singletons();
 	initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+	core_modules_initialized = true;
 	register_core_extensions(); // core extensions must be registered after globals setup and before display
 
 	if (!editor) {
@@ -3028,6 +3033,12 @@ error:
 
 	unregister_core_driver_types();
 	unregister_core_extensions();
+	// As Main::cleanup() does: core-level modules may hold objects (singletons) that must go before the engine and
+	// the object database, or a setup that fails after they were initialized (no main scene, a bad argument) leaks them.
+	if (core_modules_initialized) {
+		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+		core_modules_initialized = false;
+	}
 
 	if (engine) {
 		memdelete(engine);
@@ -4975,6 +4986,12 @@ static uint64_t navigation_process_max = 0;
 // Return false means iterating further, returning true means `OS::run`
 // will terminate the program. In case of failure, the OS exit code needs
 // to be set explicitly here (defaults to EXIT_SUCCESS).
+// BERLENGA_SHADER_CHECK (see Main::iteration()).
+static int shader_check_failures = 1;
+static void _shader_check_run(const String &p_dump_dir) {
+	shader_check_failures = ShaderRD::check_all_variants(p_dump_dir);
+}
+
 bool Main::iteration() {
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
@@ -5041,6 +5058,9 @@ bool Main::iteration() {
 		Engine::get_singleton()->_physics_frames++;
 
 		uint64_t physics_begin = OS::get_singleton()->get_ticks_usec();
+		// Slow tick trace (BERLENGA_SLOW_TICK_MS, see SceneTree): the server side of a long physics step.
+		static const uint64_t slow_tick_usec = OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS") ? (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0) : 0;
+		uint64_t slow_marks[4] = {};
 
 		// Prepare the fixed timestep interpolated nodes BEFORE they are updated
 		// by the physics server, otherwise the current and previous transforms
@@ -5060,6 +5080,7 @@ bool Main::iteration() {
 		PhysicsServer2D::get_singleton()->flush_queries();
 #endif // PHYSICS_2D_DISABLED
 
+		slow_marks[0] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 		GodotProfileZoneGrouped(_physics_zone, "physics_process");
 		if (OS::get_singleton()->get_main_loop()->physics_process(physics_step * time_scale)) {
 #ifndef PHYSICS_3D_DISABLED
@@ -5092,11 +5113,13 @@ bool Main::iteration() {
 		message_queue->flush();
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 
+		slow_marks[1] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 #ifndef PHYSICS_3D_DISABLED
 		GodotProfileZoneGrouped(_profile_zone, "3D physics");
 		PhysicsServer3D::get_singleton()->end_sync();
 		PhysicsServer3D::get_singleton()->step(physics_step * time_scale);
 #endif // PHYSICS_3D_DISABLED
+		slow_marks[2] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 
 #ifndef PHYSICS_2D_DISABLED
 		GodotProfileZoneGrouped(_profile_zone, "2D physics");
@@ -5108,6 +5131,14 @@ bool Main::iteration() {
 
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
+		if (unlikely(slow_tick_usec != 0)) {
+			slow_marks[3] = OS::get_singleton()->get_ticks_usec();
+			if (slow_marks[3] - physics_begin >= slow_tick_usec) {
+				print_line(vformat("SLOW TICK physics step %d of %d: %.1f ms (server sync %.1f, tree + navigation %.1f, server step %.1f, end %.1f)", iters + 1, advance.physics_steps,
+						(slow_marks[3] - physics_begin) / 1000.0, (slow_marks[0] - physics_begin) / 1000.0, (slow_marks[1] - slow_marks[0]) / 1000.0,
+						(slow_marks[2] - slow_marks[1]) / 1000.0, (slow_marks[3] - slow_marks[2]) / 1000.0));
+			}
+		}
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
 		main_work_usec += OS::get_singleton()->get_ticks_usec() - physics_begin;
@@ -5220,6 +5251,46 @@ bool Main::iteration() {
 	if (movie_writer) {
 		GodotProfileZoneGrouped(_profile_zone, "movie_writer->add_frame");
 		movie_writer->add_frame();
+	}
+
+	// BERLENGA_SHADER_CHECK=N (tools/precheck.sh): once N frames are drawn, or when the project quits sooner, compile
+	// every variant of every live shader version, the ones this device would never build included, then quit with exit
+	// code 1 on any failure.
+	// BERLENGA_SHADER_CHECK_DUMP=DIR also writes the SPIR-V (for spirv-val) and the sources of failed variants.
+	static int shader_check_at = -2;
+	if (shader_check_at == -2) {
+		shader_check_at = OS::get_singleton()->has_environment("BERLENGA_SHADER_CHECK") ? OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").to_int() : -1;
+	}
+	static uint64_t shader_check_wait_from = 0;
+	bool shader_check_due = shader_check_at >= 0 && (exit || int64_t(Engine::get_singleton()->get_frames_drawn()) >= shader_check_at);
+	if (shader_check_due && RenderingServer::get_singleton()) {
+		// Pipeline builds already running on worker threads use the same shader sources and compiler state: let them
+		// finish first (up to 10 minutes), else the check races them and the process can abort.
+		const uint32_t busy = RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION | RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION | RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE;
+		if (shader_check_wait_from == 0) {
+			shader_check_wait_from = ticks;
+		}
+		if ((uint32_t(RenderingServer::get_singleton()->get_rendering_not_ready_reasons()) & busy) && ticks - shader_check_wait_from < 600000000ULL) {
+			shader_check_due = false;
+			exit = false;
+		}
+	}
+	if (shader_check_due) {
+		shader_check_at = -1;
+		int failures = 1;
+		if (RD::get_singleton()) {
+			// On the render thread, where the renderers build their shader sources.
+			RenderingServer::get_singleton()->sync();
+			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&_shader_check_run).bind(OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK_DUMP")));
+			RenderingServer::get_singleton()->sync();
+			failures = shader_check_failures;
+		} else {
+			ERR_PRINT("SHADER_CHECK: no RenderingDevice (run with --rendering-driver vulkan, not --headless).");
+		}
+		if (failures) {
+			OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+		} // Else keep the project's own exit code (a bench that quit with an error still fails).
+		exit = true;
 	}
 
 #ifdef TOOLS_ENABLED

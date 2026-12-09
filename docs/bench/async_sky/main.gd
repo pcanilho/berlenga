@@ -24,6 +24,7 @@ var _weather_sky: Material # --weather-sky
 
 
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	for a in OS.get_cmdline_user_args():
 		var p: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		kv[p[0]] = p[1] if p.size() > 1 else "1"
@@ -151,3 +152,10 @@ func _pose(f: int) -> void:
 		_weather_sky.set_shader_parameter("cloud_cover", 0.6 + 0.0001 * sin(f * 0.1))
 	# A slow turn and a tilt: the reprojection's history moves, and the horizon (grazing rays) stays in frame.
 	cam.rotation_degrees = Vector3(12.0 + 4.0 * sin(f * 0.05), -f * 0.4, 0.0)
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

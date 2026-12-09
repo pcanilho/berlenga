@@ -7,6 +7,7 @@ extends Node3D
 var out := ""
 var frames := 60
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
@@ -39,3 +40,10 @@ func _run() -> void:
 	if out != "":
 		get_viewport().get_texture().get_image().save_png(out)
 	get_tree().quit()
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

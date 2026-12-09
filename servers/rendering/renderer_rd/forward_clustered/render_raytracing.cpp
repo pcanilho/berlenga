@@ -208,6 +208,13 @@ static bool _rt_ensure_prev_pos_buffer(RTMergedMMEntry &r_entry, uint32_t p_byte
 	return true;
 }
 
+// Whether the MultiMesh, mesh or particles an entry was built from (its full RID id) still exists.
+static bool _rt_source_alive(uint64_t p_id) {
+	const RID source = RID::from_uint64(p_id);
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	return mesh_storage->owns_multimesh(source) || mesh_storage->owns_mesh(source) || RendererRD::ParticlesStorage::get_singleton()->owns_particles(source);
+}
+
 // prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
 static bool _rt_merged_mm_entry_expired(const RTMergedMMEntry &p_entry, uint32_t p_frame) {
 	static const uint32_t MM_BLAS_CACHE_TTL = (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_blas_cache_ttl_frames");
@@ -1637,8 +1644,11 @@ void RenderRaytracing::prepare_frame() {
 
 	_print_mem_stats(current_frame);
 
+	// An entry whose source was freed goes at once, not after the cache's TTL (multimesh_blas_cache_ttl_frames, 3600):
+	// streamed MultiMeshes (grass tiles behind a moving camera, a dozen a frame) left their merged buffers and BLASes
+	// alive by the gigabyte. The handle maps drop the freed handles below (_rt_prune_handle_map).
 	_rt_sweep_pool(merged_mm_sweep, merged_mm_pool, [&](RID p_handle, RTMergedMMEntry &p_entry) {
-		if (_rt_merged_mm_entry_expired(p_entry, current_frame)) {
+		if (_rt_merged_mm_entry_expired(p_entry, current_frame) || (p_entry.source_id != 0 && !_rt_source_alive(p_entry.source_id))) {
 			_free_merged_mm_entry(p_handle);
 		}
 	});
@@ -3893,9 +3903,13 @@ RID RenderRaytracing::_resolve_capture_entry(RTViewportState *p_state, const RTM
 	const bool memo_alive = merged ? merged_mm_pool.owns(r_capture.entry) : deformed_pool.owns(r_capture.entry);
 	RID &handle = memo_alive ? r_capture.entry : entries[p_key];
 	// Resets an expired entry in place, like a handle map access.
-	const bool accessed = merged ? _access_captured_mm_entry(handle) != nullptr : _access_capture_entry(handle) != nullptr;
+	RTMergedMMEntry *merged_entry = merged ? _access_captured_mm_entry(handle) : nullptr;
+	const bool accessed = merged ? merged_entry != nullptr : _access_capture_entry(handle) != nullptr;
 	if (!accessed) {
 		return RID();
+	}
+	if (merged_entry) {
+		merged_entry->source_id = p_key.multimesh_id;
 	}
 	if (memo_alive) {
 		RT_VALIDATE(_rtv_check_capture_memo(entries.getptr(p_key), handle));
@@ -7208,6 +7222,7 @@ void RTTlasBuilder::finish() {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
 	rt.mem_stats_pending_surfaces += pending_surface_count;
+	rt.note_trace_primitives(tlas_primitive_count);
 }
 
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).
@@ -7852,6 +7867,9 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 		const bool camera_dependent = pending.bake.billboard_index != UINT32_MAX;
 		RID &handle = camera_dependent ? state->billboard_mm_entries[pending.billboard_key] : rt._shared_merged_mm_handle(pending.source, pending.surface_key);
 		job.entry = rt._access_merged_mm_slot(handle);
+		if (job.entry) {
+			job.entry->source_id = pending.source.base.get_id();
+		}
 		if (!pending.source.particles && !camera_dependent) {
 			continue;
 		}
