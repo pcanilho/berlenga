@@ -9,7 +9,7 @@ extends Node3D
 #   --hat             load <name>_hat.hair in place of <name>.hair where there is one (same roots); <name>_hat
 #                     files are never loaded as grooms of their own
 #   --only=a,b        load only these grooms
-#   --check           numbers, no image: roots and second points read back at rest, talk, blink and a
+#   --check           numbers, no image (each pose held 1.5 s, --settle=S): roots and second points read back at rest, talk, blink and a
 #                     turned head bone, against the deformed triangles computed on the CPU; prints BIND lines
 #   --shape           no gravity, volume or strand collision: second points show the binding alone
 #   --nobind          the control: the hair follows its node only
@@ -368,8 +368,7 @@ func _check() -> void:
 		_pose(pw)
 		if label == "turned" and turn_bone >= 0:
 			skel.set_bone_pose_rotation(turn_bone, skel.get_bone_pose_rotation(turn_bone) * Quaternion(Vector3(0, 1, 0), deg_to_rad(20.0)))
-		for i in 12:
-			await get_tree().process_frame
+		await _settle()
 		var w := rest_w.duplicate()
 		for k in pw:
 			var bi := head.find_blend_shape_by_name(k)
@@ -379,6 +378,19 @@ func _check() -> void:
 			_report(label, gi, w, rest_frames[gi])
 	print("BIND check took %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
 	get_tree().quit()
+
+
+# After a pose change: at least 12 frames and 1.5 s of simulated time (--settle=S), so the strands' unpinned
+# points have come to rest. Twelve frames alone is 0.1 s on a fast GPU: the jaw's jump was still ringing in the
+# guides, which carry their followers' second points.
+func _settle() -> void:
+	var secs := float(args.get("settle", "1.5"))
+	var t := 0.0
+	var f := 0
+	while f < 12 or t < secs:
+		await get_tree().process_frame
+		t += get_process_delta_time()
+		f += 1
 
 
 func _tri_frame(p_tri: int, p_bary: Vector3, p_w: PackedFloat32Array, p_cache: Dictionary) -> Transform3D:
