@@ -258,6 +258,7 @@ void WaterSolverGPU::_rt_build_buffers() {
 	a_is_current = true;
 
 	buf_params = rd->uniform_buffer_create(PARAMS_BYTES);
+	buf_params_uploaded.clear(); // a new buffer holds nothing yet
 	// Zero-filled: storage_buffer_create() without data leaves the memory
 	// uninitialized, and the wave equation reads its previous state -- any
 	// NaN left in recycled GPU memory spreads across the whole surface.
@@ -1131,7 +1132,48 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 		int impulse_at = 0;
 		const float *prev_spheres = nullptr;
 		int prev_sphere_count = -1;
-		Vector<uint8_t> params_bytes;
+		// The params that hold for the whole call, uploaded only when they change; each tick's dt, body counts and
+		// pass go in push constants. All the ticks' passes are recorded in one compute list with a barrier between
+		// passes, ended only where a tick's bodies must be uploaded (a buffer update can't sit inside a list): no
+		// copy and compute ping-pong per pass (it was two params uploads a tick).
+		{
+			Vector<uint8_t> b;
+			b.resize(PARAMS_BYTES);
+			uint8_t *w = b.ptrw();
+			memset(w, 0, PARAMS_BYTES);
+			auto put_f = [&](int off, float v) { memcpy(w + off, &v, sizeof(float)); };
+			auto put_i = [&](int off, int32_t v) { memcpy(w + off, &v, sizeof(int32_t)); };
+			put_f(0, domain_size.x * 0.5f);
+			put_f(4, domain_size.y * 0.5f);
+			put_f(8, p_depth);
+			put_f(16, p_damping);
+			put_f(20, p_gravity);
+			put_f(24, domain_size.x / (float)n);
+			put_f(28, p_water_level);
+			put_i(32, n);
+			put_f(48, p_ripple_amplitude);
+			put_f(52, wall_friction);
+			put_f(56, flow_foam);
+			put_f(60, flow_foam_persistence);
+			put_f(64, flow_foam_impact ? 1.0f : 0.0f);
+			if (b != buf_params_uploaded) {
+				rd->buffer_update(buf_params, 0, PARAMS_BYTES, b.ptr());
+				buf_params_uploaded = b;
+			}
+		}
+		struct RipplePush {
+			float dt;
+			int32_t num_spheres;
+			int32_t num_impulses;
+			int32_t pass;
+		};
+		RD::ComputeListID cl = RD::INVALID_ID;
+		auto end_list = [&]() {
+			if (cl != RD::INVALID_ID) {
+				rd->compute_list_end();
+				cl = RD::INVALID_ID;
+			}
+		};
 		for (int t = 0; t < ticks; t++) {
 			const float dt = (float)p_deltas[t];
 			const int sphere_count = t < p_sphere_counts.size() ? p_sphere_counts[t] : 0;
@@ -1140,37 +1182,9 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 			const float *impulses = p_impulses.ptr() + impulse_at * 4;
 			sphere_at += sphere_count;
 			impulse_at += impulse_count;
-			{
-				Vector<uint8_t> b;
-				b.resize(PARAMS_BYTES);
-				uint8_t *w = b.ptrw();
-				auto put_f = [&](int off, float v) { memcpy(w + off, &v, sizeof(float)); };
-				auto put_i = [&](int off, int32_t v) { memcpy(w + off, &v, sizeof(int32_t)); };
-				put_f(0, domain_size.x * 0.5f);
-				put_f(4, domain_size.y * 0.5f);
-				put_f(8, p_depth);
-				put_f(12, dt);
-				put_f(16, p_damping);
-				put_f(20, p_gravity);
-				put_f(24, domain_size.x / (float)n);
-				put_f(28, p_water_level);
-				put_i(32, n);
-				put_i(36, sphere_count);
-				put_i(40, impulse_count);
-				put_i(44, 0); // pass (water_ripple.glsl): 0 height, then 1 velocity below
-				put_f(48, p_ripple_amplitude);
-				put_f(52, wall_friction);
-				put_f(56, flow_foam);
-				put_f(60, flow_foam_persistence);
-				put_f(64, flow_foam_impact ? 1.0f : 0.0f);
-				put_f(68, 0.0f);
-				put_f(72, 0.0f);
-				put_f(76, 0.0f);
-				rd->buffer_update(buf_params, 0, PARAMS_BYTES, b.ptr());
-				params_bytes = b;
-			}
 			const bool same_spheres = sphere_count > 0 && prev_sphere_count == sphere_count && memcmp(prev_spheres, spheres, sphere_count * SPHERE_FLOATS * sizeof(float)) == 0;
 			if (sphere_count > 0 && !same_spheres) {
+				end_list();
 				Vector<uint8_t> sb;
 				sb.resize(MAX_SPHERES * SPHERE_FLOATS * sizeof(float));
 				memset(sb.ptrw(), 0, sb.size());
@@ -1180,6 +1194,7 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 			prev_spheres = spheres;
 			prev_sphere_count = sphere_count;
 			if (impulse_count > 0) { // (the shader reads only NUM_IMPULSES entries)
+				end_list();
 				Vector<uint8_t> ib;
 				ib.resize(MAX_IMPULSES * 4 * sizeof(float));
 				memset(ib.ptrw(), 0, ib.size());
@@ -1188,19 +1203,20 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 			}
 			// Shallow-water step: heights (current -> other buffer), then face velocities from the new heights (back).
 			for (int pass = 0; pass < 2; pass++) {
-				if (pass == 1) {
-					const int32_t one = 1;
-					memcpy(params_bytes.ptrw() + 44, &one, sizeof(int32_t));
-					rd->buffer_update(buf_params, 0, PARAMS_BYTES, params_bytes.ptr());
+				if (cl == RD::INVALID_ID) {
+					cl = rd->compute_list_begin();
+					rd->compute_list_bind_compute_pipeline(cl, pipeline_ripple);
+				} else {
+					rd->compute_list_add_barrier(cl);
 				}
-				RD::ComputeListID cl = rd->compute_list_begin();
-				rd->compute_list_bind_compute_pipeline(cl, pipeline_ripple);
+				const RipplePush push = { dt, sphere_count, impulse_count, pass };
 				rd->compute_list_bind_uniform_set(cl, a_is_current ? uset_atob : uset_btoa, 0);
+				rd->compute_list_set_push_constant(cl, &push, sizeof(push));
 				rd->compute_list_dispatch(cl, groups_for(n), groups_for(n), 1);
-				rd->compute_list_end();
 				a_is_current = !a_is_current;
 			}
 		}
+		end_list();
 	}
 	for (int t = 0; t < ticks; t++) {
 		step_delta += p_deltas[t];
