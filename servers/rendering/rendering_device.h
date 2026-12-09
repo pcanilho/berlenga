@@ -234,6 +234,7 @@ private:
 	};
 
 	Error _buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data);
+	bool _unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind);
 
 public:
 	Error buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t p_src_offset, uint32_t p_dst_offset, uint32_t p_size);

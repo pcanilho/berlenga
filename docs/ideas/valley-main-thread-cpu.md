@@ -178,3 +178,17 @@ Headless S1 with it at 20 ms (12 min): steps over 20 ms about one in 60, mostly 
 Weather 5-10, Prints up to 12, Sea 2-3 in physics; RainFall3D 19 ms and GrassField3D 20 ms in process every few
 seconds); the worst were Weather 122 ms once, Prints 52 ms once. Nothing near 184 ms, so the PC's long step is work
 that only runs with a RenderingDevice: the PC run with the trace names it.
+
+Round 11 (9 Dec, steps the trace showed on the cloud).
+28. RainFall3D's stop-height grid (64 x 64 snow and water reads, about 19 ms) was made every 2 s with no rain. Only the
+   drops read it, so it now lives like the shelter heightfield: kept while drops fall and 10 s after, dropped when
+   idle and made again on the first frame with drops, before they are drawn. Same grid whenever a drop reads it.
+29. GrassField3D's flood map (64 x 64 high-water reads, refreshed every 30 s) was made four rows a frame: 16 frames of
+   about 20 ms, because a cell in the sea's reach reads the deformed ground four times for the beach's slope (about
+   80 us a cell). It is now made within a 2 ms budget a frame (checked every 16 cells), the usual time-sliced update
+   (as WorldPartition3D's frame_budget_usec); same cells, the shown map stays until the new one is whole, about 2.7 s
+   later at 60 fps; a map forced for a still is still made whole at once.
+Headless S1 with the trace at 15 ms (12 min): neither shows any more; the worst steps are 28-35 ms (Prints, Weather,
+FallVeil, Snow together). Median 7.6 ms.
+Left: FallVeil (PhysXWaterMist3D of the waterfalls) 6-12 ms in a quarter of the over-15 ms steps; Prints up to 20 ms;
+WeatherMap3D's cell update (about 20% of the main thread, rain_update, valley fog, drainage, foehn) at update_rate.
