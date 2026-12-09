@@ -658,17 +658,27 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made after it has
 		// been timed (timestamps come back up to the frames in flight late: 8 traces later is safe), as Cycles'
 		// scheduler restarts small after a scene change.
+		// A new pipeline counts the same: a variant swap (flags) or a background rebuild that brings custom hit
+		// groups in (water, terrain: several times the standard group's cost a hit) changes the cost a sample at
+		// once, and a cap sized on the standard group ran a valley trace past the watchdog the frame the custom
+		// variant landed. Cycles' RenderScheduler::reset() drops its measured path trace time on every session
+		// reset (scene or shader change) the same way.
 		static uint64_t traces = 0;
 		static uint64_t content_change_trace = 0;
 		static uint64_t content_primitives = 0;
+		static RID content_pipeline;
+		static uint32_t content_flags = 0;
 		traces++;
 		{
 			const uint64_t primitives = raytracing->get_trace_primitives();
-			if (primitives > content_primitives + content_primitives / 4 + 1024) {
+			const bool pipeline_changed = rt_pipeline != content_pipeline || rt_flags != content_flags;
+			if (pipeline_changed || primitives > content_primitives + content_primitives / 4 + 1024) {
 				content_change_trace = traces;
 				ns_per_sample = 0.0;
 			}
 			content_primitives = primitives;
+			content_pipeline = rt_pipeline;
+			content_flags = rt_flags;
 		}
 		const bool measured_after_change = traces > content_change_trace + 8;
 		{
@@ -711,9 +721,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (dispatch_log) {
 			const uint64_t runs = (spp + run_samples - 1) / run_samples;
 			const uint64_t bands = (height + band_rows - 1) / band_rows;
-			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d",
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
 					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
-					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives));
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
 		}
 
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
