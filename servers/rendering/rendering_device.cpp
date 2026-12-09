@@ -2109,9 +2109,26 @@ Error RenderingDevice::buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t 
 		draw_graph.add_synchronization();
 	}
 
+	const bool labelled = _unlabelled_copy_label_begin(dst_buffer, p_dst_buffer, "copy");
 	draw_graph.add_buffer_copy(src_buffer->driver_id, src_buffer->draw_tracker, dst_buffer->driver_id, dst_buffer->draw_tracker, region);
+	if (labelled) {
+		draw_graph.end_label();
+	}
 
 	return OK;
+}
+
+// Copies recorded outside any label are named after their buffer when it has a name, so GPU markers and the pass census
+// show whose uploads they are (frame-graph.md).
+bool RenderingDevice::_unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind) {
+	if (!draw_graph.wants_list_names()) {
+		return false;
+	}
+	// Unnamed buffers share one name (one label per buffer would flood the census); the dispatch next to them is named.
+	const String name = p_buffer->debug_name.is_empty() ? vformat("Unlabelled %s", p_kind) : vformat("Unlabelled %s (%s)", p_kind, p_buffer->debug_name);
+	const CharString chars = name.utf8();
+	draw_graph.begin_label(chars.span(), Color(0.5, 0.5, 0.5, 1.0));
+	return true;
 }
 
 Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data) {
@@ -2153,7 +2170,11 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 				draw_graph.add_synchronization();
 			}
 
+			const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
 			draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+			if (labelled) {
+				draw_graph.end_label();
+			}
 			command_buffer_copies_vector.clear();
 		}
 
@@ -2185,7 +2206,11 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 			draw_graph.add_synchronization();
 		}
 
+		const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
 		draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+		if (labelled) {
+			draw_graph.end_label();
+		}
 	}
 
 	gpu_copy_count++;
@@ -2313,7 +2338,11 @@ Error RenderingDevice::buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_
 		draw_graph.add_synchronization();
 	}
 
+	const bool labelled = _unlabelled_copy_label_begin(buffer, p_buffer, "clear");
 	draw_graph.add_buffer_clear(buffer->driver_id, buffer->draw_tracker, p_offset, p_size);
+	if (labelled) {
+		draw_graph.end_label();
+	}
 
 	return OK;
 }
@@ -10362,6 +10391,8 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
 		async_quiet_settings_follow = quiet_env.is_empty();
 		// Async groups beside the previous frame's tail (async-frame-overlap.md): RD_FRAME_OVERLAP=0/1 overrides the setting.
+		// GPU markers on: name what is recorded outside every label (unlabelled compute and copies).
+		draw_graph.set_list_names(context->is_debug_utils_enabled());
 		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
 		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
 		frame_overlap_settings_follow = overlap_env.is_empty();

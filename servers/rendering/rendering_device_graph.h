@@ -978,6 +978,15 @@ private:
 	uint8_t group_lanes[ASYNC_GROUP_MAX] = {}; // The hardware queue each group runs on (set_async_group_lanes).
 	uint64_t stats_early_groups = 0;
 	uint64_t stats_hoisted_commands = 0;
+	// Barrier load (RD_GRAPH_STATS): graph levels (each one waits for the one before), full barriers, and copy/compute
+	// ping-pongs (a copy-only level next to a compute-only one: small per-dispatch uploads), summed and per-frame max.
+	uint64_t stats_graph_levels = 0;
+	uint64_t stats_full_barriers = 0;
+	uint64_t stats_ping_pongs = 0;
+	uint32_t stats_graph_levels_max = 0;
+	uint32_t stats_full_barriers_max = 0;
+	uint32_t stats_ping_pongs_max = 0;
+	bool list_names = false; // GPU markers on: name commands recorded outside any label after their shader or buffer.
 	// Per command of this frame: it touches what the previous frame's tail or late groups used (frame overlap prefix).
 	LocalVector<uint8_t> command_tail_conflict;
 	struct AsyncScopeCommand {
@@ -1234,7 +1243,8 @@ public:
 	void add_capture_timestamp(RDD::QueryPoolID p_query_pool, uint32_t p_index, RDD::QueryPoolID p_statistics_pool = RDD::QueryPoolID());
 	void add_synchronization();
 	// Labels in use this frame (GPU markers) or the pass census on: unlabelled compute lists then get their shader's name.
-	bool wants_list_names() const { return command_label_index < 0 && (command_label_count > 0 || census_period > 0); }
+	bool wants_list_names() const { return command_label_index < 0 && (list_names || command_label_count > 0 || census_period > 0); }
+	void set_list_names(bool p_enabled) { list_names = p_enabled; }
 	void name_compute_list(const String &p_shader_name);
 	void begin_label(const Span<char> &p_label_name, const Color &p_color);
 	void end_label();
