@@ -479,6 +479,7 @@ private:
 		Vector2 corner_u;
 		float evolve = 0.0f;
 		Vector2 scales; // the cover and cluster noises' scales it was baked at
+		Vector<float> data; // the bake's RG texels, for the CPU's clouds (WeatherClouds::State::cover_map_a/b)
 		bool valid = false;
 	};
 	static constexpr int kCoverMapResolution = 1024; // texels across
@@ -777,6 +778,7 @@ private:
 	float _storm_weight(const Storm &p_storm) const;
 	void _update_fire_clouds(double p_weather_dt);
 	WeatherClouds::State _cloud_state() const;
+	void _cloud_state_cover_map(WeatherClouds::State &r_st) const;
 	void _start_shadow_bake();
 	void _finish_shadow_bake(bool p_wait);
 	void _apply_shadow();

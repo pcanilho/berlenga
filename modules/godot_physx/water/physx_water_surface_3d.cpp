@@ -4297,13 +4297,6 @@ void PhysXWaterSurface3D::_hide_breakers() {
 	breaker_stat_spray_rate = 0.0f;
 }
 
-// Runs a lambda over a WorkerThreadPool group (the pool calls a member function).
-template <typename F>
-struct _LipJob {
-	F *fn = nullptr;
-	void run(uint32_t p_index, void *p_unused) { (*fn)(p_index); }
-};
-
 // Appends into a slice of a mesh array that a lip piece owns.
 template <typename T>
 struct _LipSlice {
@@ -4348,9 +4341,8 @@ void PhysXWaterSurface3D::_update_breakers() {
 		return _bilinear_sample(p_grid, n, dom, p_rel.x, p_rel.y);
 	};
 
-	// Each piece of crest builds its own rings on a worker thread (they only read the surface), straight into its
-	// own slice of the mesh arrays; the spray is joined in order after, so the mesh and the spray are the same as
-	// one thread building them all.
+	// Each piece of crest builds its own rings straight into its own slice of the mesh arrays; the spray is joined
+	// in order after.
 	struct LipOut {
 		_LipSlice<Vector3> verts;
 		_LipSlice<Vector3> normals;
@@ -4805,16 +4797,10 @@ void PhysXWaterSurface3D::_update_breakers() {
 				}
 			}
 		};
-		if (segments.size() > 8) {
-			_LipJob<decltype(build_segment)> job;
-			job.fn = &build_segment;
-			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-			const WorkerThreadPool::GroupID gid = pool->add_template_group_task(&job, &_LipJob<decltype(build_segment)>::run, (void *)nullptr, (int)segments.size(), -1, true, SNAME("BreakerLips"));
-			pool->wait_for_group_task_completion(gid);
-		} else {
-			for (uint32_t i = 0; i < segments.size(); i++) {
-				build_segment(i);
-			}
+		// On this thread: the pieces take 2-4 ms in all on a busy valley (cloud, 15-26 pieces), but a worker group
+		// waited for here queued behind the pool's long jobs and the tick stalled 95-160 ms every few seconds.
+		for (uint32_t i = 0; i < segments.size(); i++) {
+			build_segment(i);
 		}
 	}
 	// The spray, joined in order.

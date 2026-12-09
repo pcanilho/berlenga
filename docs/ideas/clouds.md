@@ -2071,3 +2071,31 @@ run K times), which a one-wave pass has room for. Distance segments (cloud_segme
 Lavapipe (480x270, cover 0.6, 4x4 groups, RD_SKY_ASYNC=compute): K=2 and K=4 against K=1 55.2 and 55.1 dB (worst tile
 53 dB; with one sample in K instead of runs of four, K=4 fell to 44 dB through the reuse spacing). Lavapipe measures the
 sum, so it pays the extra work: half-res pass +66% (K=2), +139% (K=4). The 4090 line is pc-jobs/next-batch-sky-split.md.
+
+## The CPU cloud bakes read the sky's cover map (9 Dec 2026)
+
+The valley's slow-pool trace showed the CPU cloud bakes (the ground's cloud shadow, the sky's 40 km cloud shadow
+and the light grid) taking 0.4 to 3.4 s each, every few seconds. Sampling the bake threads (gdb on a symbol build of
+the weather bench) put about 65% of their time in `cover_type_at`: the two cover noises (the wind-stretched cover
+noise and the cluster noise, each a rotated multi-octave value noise) computed at every density sample and again
+at every cell centre `cells_at` looks at.
+
+How shipped engines do it: Unreal's volumetric clouds render their sun shadow as a "Beer shadow map" on the GPU
+from the same material the clouds march (Hillaire, Physically Based and Unified Volumetric Rendering in Frostbite,
+SIGGRAPH 2015; Hillaire, SIGGRAPH 2020 Physically Based Shading course, Unreal's sky and clouds); Frostbite bakes its
+cloud shadow texture on the GPU from the clouds' own 2D weather data (Hillaire 2016, Physically Based Sky,
+Atmosphere and Cloud Rendering in Frostbite); Guerrilla's Nubis Cubed (2023) reads its 2D cloud map, baked once, in
+every later pass and time-slices the rest. The common thread: the 2D cloud-type field is baked once and every
+consumer reads it, it is never recomputed per sample.
+
+Done: `WeatherClouds::cover_type_at` reads the cover map the sky already reads (the two bakes that bracket the
+evolve, blended as `wc_cover_map` blends them, filtered as the sky's linear sampler), where it covers the point;
+elsewhere, and with `cloud_cover_map` off, it computes the noises as before. The CPU's clouds now match the sky's
+exactly where the sky uses the map. Env BERLENGA_CLOUD_CPU_COVER_MAP=0 restores the noises (A/B).
+
+Cloud box, weather bench headless, `update_cloud_shadow()` (all three bakes, synchronous; low priority pool):
+10.2 to 12.3 s before, 5.6 to 7.4 s after (-46%). The ground cloud shadow is byte-identical (8-bit); 12,288 density
+queries over 24 km differ by at most 0.003 /m (where the map's 60 m texels smooth the noise), sums within 0.03%.
+
+Still open: the rest of the bakes' time (shape noise reads, cells, wave clouds) is next; a GPU bake of the sky's
+40 km shadow (no CPU reader needs it) and skipping bakes while clouds and sun stand still are the larger steps.

@@ -592,7 +592,9 @@ private:
 	MultiMeshInstance3D *far_bake_blades = nullptr;
 	Ref<StandardMaterial3D> far_bake_ground_mat;
 	int far_bake_state = -1;
-	int far_bake_wait = 0;
+	int far_bake_wait = 0; // Frames the view has drawn.
+	int far_bake_landed = 0; // Views whose readback has landed.
+	uint32_t far_bake_serial = 0; // Bumped when a bake is freed, so a readback of it landing late is dropped.
 	float far_bake_sun_energy = 1.0f; // The scene sun's energy the far colour was baked under.
 	bool far_bake_queued = false;
 	bool far_baked = false;
@@ -657,6 +659,9 @@ private:
 	void _far_view_step(class Camera3D *p_cam);
 	void _far_view_start(int p_wait);
 	void _far_view_issue(RID p_viewport_texture);
+	void _far_bake_issue(RID p_viewport_texture, uint32_t p_serial, int p_view);
+	void _far_bake_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format, uint32_t p_serial, int p_view);
+	void _far_bake_take(const Ref<Image> &p_img, uint32_t p_serial, int p_view);
 	void _far_view_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format);
 	void _far_view_apply(const Color &p_ratio, int p_pairs);
 	Color _far_color_hand() const;

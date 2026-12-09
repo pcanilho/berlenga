@@ -4684,8 +4684,42 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		const float share = get_rain_share_at(Vector3(s.position.x, ground_height, s.position.y));
 		st.storm_snow[st.storm_count - 1] = Math::is_finite(share) ? CLAMP(1.0f - share, 0.0f, 1.0f) : 0.0f;
 	}
+	_cloud_state_cover_map(st);
 	st.update_top_max();
 	return st;
+}
+
+// The CPU's clouds read the sky's cover map (the pair and blend _apply_cover_map gives the sky), so the cloud
+// shadows, the light grid and every density query match the sky's clouds, and the two cover noises, most of those
+// bakes' time, become two filtered reads. Env BERLENGA_CLOUD_CPU_COVER_MAP=0 computes the noises (A/B).
+void WeatherMap3D::_cloud_state_cover_map(WeatherClouds::State &r_st) const {
+	static const bool enabled = OS::get_singleton()->get_environment("BERLENGA_CLOUD_CPU_COVER_MAP") != "0";
+	if (!enabled || !cloud_cover_map) {
+		return;
+	}
+	const float e = r_st.evolve;
+	const Vector2 scales(cloud_scale, cloud_shape_scale);
+	const CoverMap &a = cover_maps[0];
+	const CoverMap &b = cover_maps[1];
+	const int n = kCoverMapResolution;
+	if (!a.valid || !b.valid || a.scales != scales || b.scales != scales || a.data.size() != n * n * 2 || b.data.size() != n * n * 2) {
+		return;
+	}
+	float blend;
+	if (a.evolve == e && b.evolve == e) {
+		blend = 1.0f;
+	} else if (e >= a.evolve && e <= b.evolve && b.evolve > a.evolve) {
+		blend = (e - a.evolve) / (b.evolve - a.evolve);
+	} else {
+		return;
+	}
+	r_st.cover_map_a = a.data;
+	r_st.cover_map_b = b.data;
+	r_st.cover_map_a_rect = Vector4(a.corner_v.x, a.corner_v.y, a.corner_u.x, a.corner_u.y);
+	r_st.cover_map_b_rect = Vector4(b.corner_v.x, b.corner_v.y, b.corner_u.x, b.corner_u.y);
+	r_st.cover_map_size = n * kCoverMapTexel;
+	r_st.cover_map_blend = blend;
+	r_st.cover_map_n = n;
 }
 
 float WeatherMap3D::get_cloud_top_at(Vector3 p_position) const {
@@ -5548,6 +5582,7 @@ void WeatherMap3D::_finish_cover_map_bake(bool p_discard) {
 	bytes.resize(n * n * 2 * sizeof(float));
 	memcpy(bytes.ptrw(), cover_map_bake->data.ptr(), bytes.size());
 	cover_map_baking.texture = ImageTexture::create_from_image(Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes));
+	cover_map_baking.data = cover_map_bake->data; // shared; the next bake's ptrw() takes a copy of its own
 	cover_map_baking.valid = true;
 	cover_map_pending = cover_map_baking;
 }
