@@ -265,6 +265,7 @@ void StreamlineContext::dlssg_disable() {
 		slDLSSGSetOptions(dlssg_viewport, dlssGOptions);
 
 		dlssg_viewport = sl::ViewportHandle(-1);
+		dlssg_frames_active = 0;
 	}
 }
 
@@ -332,6 +333,10 @@ void StreamlineContext::dlssg_report_status(const sl::ViewportHandle &p_viewport
 	if (slDLSSGGetState(p_viewport, state, nullptr) != sl::Result::eOk) {
 		return;
 	}
+	// numFramesActuallyPresented counts presents since the previous call (2.10 headers), and this runs once a
+	// rendered frame: the running totals give shown frames per rendered frame over any span.
+	dlssg_presented_total += state.numFramesActuallyPresented;
+	dlssg_polled_total++;
 
 	uint32_t status = (uint32_t)state.status;
 	if (status == dlssg_last_status) {
