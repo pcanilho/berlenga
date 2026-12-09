@@ -3166,6 +3166,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.stat_cluster_view.clear();
 	c.stat_clustered_jobs.clear();
 	c.list_used = 0;
+	c.job_spill = c.list_spill = c.command_spill = c.job_view_spill = c.cluster_job_spill = c.cluster_command_spill = 0;
 	c.jobs_dispatched = 0;
 	c.commands_dispatched = 0;
 	c.view_occlusion = false;
@@ -3401,9 +3402,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
 		const bool rejects = c.two_phase && c.view_recull && !occlusion;
 		const uint64_t entries = uint64_t(count) * bands + (rejects ? count + 1 : 0);
-		c.job_needed = MAX(c.job_needed, c.jobs.size() + 1);
-		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + entries), uint64_t(UINT32_MAX)));
+		c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), c.jobs.size() + c.job_spill + 1), uint64_t(UINT32_MAX)));
+		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
 		if (c.jobs.size() + 1 > c.job_capacity || c.list_used + entries > c.list_capacity) {
+			c.job_spill++;
+			c.list_spill += entries;
 			return 0;
 		}
 		MultiMeshCull::Job job = {};
@@ -3475,8 +3478,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	const MultiMeshCull::Job &job = c.jobs[job_index];
 	bands = job.lod_bands;
 	const uint32_t command = c.commands.size() / 5;
-	c.command_needed = MAX(c.command_needed, command + bands);
+	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), command + c.command_spill + bands), uint64_t(UINT32_MAX)));
 	if (command + bands > c.command_capacity) {
+		c.command_spill += bands;
 		return 0;
 	}
 	for (uint32_t b = 0; b < bands; b++) {
@@ -3588,10 +3592,13 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		list_entries += bit_uints;
 		const uint32_t job_index = c.cluster_jobs.size();
 		const uint32_t command_uints = cluster_count * 6;
-		c.cluster_job_needed = MAX(c.cluster_job_needed, job_index + 1);
-		c.cluster_command_needed = MAX(c.cluster_command_needed, c.cluster_commands_used + command_uints);
-		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + list_entries), uint64_t(UINT32_MAX)));
+		c.cluster_job_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_job_needed), job_index + c.cluster_job_spill + 1), uint64_t(UINT32_MAX)));
+		c.cluster_command_needed = uint32_t(MIN(MAX(uint64_t(c.cluster_command_needed), c.cluster_commands_used + c.cluster_command_spill + command_uints), uint64_t(UINT32_MAX)));
+		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + list_entries), uint64_t(UINT32_MAX)));
 		if (job_index + 1 > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.list_used + list_entries > c.list_capacity) {
+			c.cluster_job_spill++;
+			c.cluster_command_spill += command_uints;
+			c.list_spill += list_entries;
 			break; // Grown for the next frame.
 		}
 		job.cluster_count = cluster_count;
@@ -4295,8 +4302,9 @@ uint32_t RenderForwardClustered::_mm_cull_job_views_add(const MultiMeshCull::Job
 	MultiMeshCull &c = mm_cull;
 	ERR_FAIL_COND_V(p_count < 2 || p_count > 4, 0);
 	const uint32_t first = c.job_views.size();
-	c.job_view_needed = MAX(c.job_view_needed, first + p_count);
+	c.job_view_needed = uint32_t(MIN(MAX(uint64_t(c.job_view_needed), first + c.job_view_spill + p_count), uint64_t(UINT32_MAX)));
 	if (first + p_count > c.job_view_capacity || c.job_view_buffer.is_null()) {
+		c.job_view_spill += p_count;
 		return 0;
 	}
 	for (uint32_t i = 0; i < p_count; i++) {
