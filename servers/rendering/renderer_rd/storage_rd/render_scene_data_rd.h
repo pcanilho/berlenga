@@ -84,6 +84,7 @@ public:
 	float emissive_exposure_normalization = 0.0;
 	bool shadow_pass = false;
 	bool bake_pass = false; // render_material()'s bake pass (IN_BAKE_PASS)
+	bool stochastic_filtering = false; // SCENE_DATA_FLAGS_STOCHASTIC_FILTERING: the view is resolved temporally and the setting is on
 	uint32_t peel_flags = 0; // SCENE_DATA_FLAGS_PEEL_* for the next uniform buffer setup
 	static constexpr uint32_t PEEL_FRONT = 1 << 11; // SCENE_DATA_FLAGS_PEEL_FRONT
 	static constexpr uint32_t PEEL_BEHIND = 1 << 12; // SCENE_DATA_FLAGS_PEEL_BEHIND
@@ -144,6 +145,7 @@ private:
 		// One-call motion vectors (docs/ideas/gpu-driven-plants.md, step 3g): materials writing PREVIOUS_VERTEX skip
 		// the previous-frame vertex() call (rendering/gpu_driven/motion_previous_vertex, read every frame).
 		SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX = 1 << 17, // 15: terrain VT bake pass, 16: STF (coordinator allocation)
+		SCENE_DATA_FLAGS_STOCHASTIC_FILTERING = 1 << 16, // STOCHASTIC_FILTERING (docs/ideas/stochastic-texture-filtering.md)
 		SCENE_DATA_FLAGS_MAX
 	};
 
