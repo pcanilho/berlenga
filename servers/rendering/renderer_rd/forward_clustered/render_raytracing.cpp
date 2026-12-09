@@ -4057,6 +4057,15 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 				run_chunk(&job, c);
 			}
 		}
+		static const bool persistent_stats = OS::get_singleton()->get_environment("BERLENGA_PERSISTENT_STATS").to_int() > 0;
+		if (persistent && persistent_stats) {
+			for (uint32_t i = 0; i < count; i++) {
+				const GeometryInstance *inst = static_cast<const GeometryInstance *>(instances[i]);
+				if (inst) {
+					persistent->keep_misses[persistent->keep_miss(inst->rt_index, inst->rt_generation)]++;
+				}
+			}
+		}
 		if (persistent) {
 			// Serially and in list order, so an instance listed twice keeps its slot through its first copy only.
 			for (uint32_t i = 0; i < count; i++) {
@@ -8182,6 +8191,11 @@ void RTTlasBuilder::finish() {
 		static const int persistent_stats = OS::get_singleton()->get_environment("BERLENGA_PERSISTENT_STATS").to_int();
 		if (persistent_stats > 0) {
 			static uint64_t sums[4] = {};
+			static uint64_t misses[RTPersistentInstances::MISS_COUNT] = {};
+			for (int m = 0; m < RTPersistentInstances::MISS_COUNT; m++) {
+				misses[m] += persistent->keep_misses[m];
+				persistent->keep_misses[m] = 0;
+			}
 			static int frames = 0;
 			sums[0] += persistent->enabled_instances;
 			sums[1] += persistent->written_instances;
@@ -8189,6 +8203,14 @@ void RTTlasBuilder::finish() {
 			sums[3] += persistent->written_primitives;
 			if (++frames >= persistent_stats) {
 				print_line(vformat("RT_PERSISTENT frames=%d enabled_instances=%d written_instances=%d enabled_primitives=%d written_primitives=%d", frames, int64_t(sums[0] / frames), int64_t(sums[1] / frames), int64_t(sums[2] / frames), int64_t(sums[3] / frames)));
+				// Per frame, the instances the slots were checked for, by why they were or weren't kept.
+				print_line(vformat("RT_PERSISTENT_MISS frames=%d kept=%d no_slot=%d generation=%d rewrite=%d lod=%d material=%d", frames,
+						int64_t(misses[RTPersistentInstances::MISS_KEPT] / frames), int64_t(misses[RTPersistentInstances::MISS_NO_SLOT] / frames),
+						int64_t(misses[RTPersistentInstances::MISS_GENERATION] / frames), int64_t(misses[RTPersistentInstances::MISS_REWRITE] / frames),
+						int64_t(misses[RTPersistentInstances::MISS_LOD] / frames), int64_t(misses[RTPersistentInstances::MISS_MATERIAL] / frames)));
+				for (int m = 0; m < RTPersistentInstances::MISS_COUNT; m++) {
+					misses[m] = 0;
+				}
 				sums[0] = sums[1] = sums[2] = sums[3] = 0;
 				frames = 0;
 			}
