@@ -652,6 +652,11 @@ private:
 	static int caching_instance_count;
 	PipelineCache pipelines_cache;
 	String pipeline_cache_id;
+	// BERLENGA_RT_PIPELINE_CACHE=own|none: ray tracing pipelines compile against their own cache (not saved) or none,
+	// a diagnostic for a render thread stalled behind a long ray tracing pipeline compile on the shared cache.
+	VkPipelineCache rt_own_pipeline_cache = VK_NULL_HANDLE;
+	Mutex rt_own_pipeline_cache_mutex;
+	VkPipelineCache _rt_pipeline_cache();
 	HashMap<uint64_t, bool> has_comp_alpha;
 
 public:
