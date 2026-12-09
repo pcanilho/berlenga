@@ -460,8 +460,23 @@ bool ShaderRD::_is_mesh_variant(uint32_t p_variant) const {
 String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
 	Vector<String> lines = p_vertex_source.split("\n");
 	LocalVector<int> locations;
+	bool clip_distances = false;
 	for (int i = 0; i < lines.size(); i++) {
-		const String l = lines[i].strip_edges();
+		String l = lines[i].strip_edges();
+		// A trailing comment ("... out flat uint shadow_view_interp; // ...") would hide the declaration.
+		const int comment = l.find("//");
+		if (comment >= 0) {
+			l = l.substr(0, comment).strip_edges();
+		}
+		// Clip distances (single-pass cascades' depth variants) are a per-vertex built-in of the mesh stage too: the
+		// vertex code writes a global, the mesh stage copies it to gl_MeshVerticesEXT[v].gl_ClipDistance (declared in
+		// the mesh template's gl_MeshPerVertexEXT under the same condition as the vertex stage's redeclaration).
+		if (l.begins_with("out float gl_ClipDistance[") && l.ends_with("];")) {
+			const String count = l.substr(26, l.length() - 28);
+			lines.write[i] = "float mesh_gl_clip_distance[" + count + "];\n#define MESH_STORE_CLIP_DISTANCES(v) for (int mesh_cd = 0; mesh_cd < " + count + "; mesh_cd++) { gl_MeshVerticesEXT[v].gl_ClipDistance[mesh_cd] = mesh_gl_clip_distance[mesh_cd]; }";
+			clip_distances = true;
+			continue;
+		}
 		if (!l.begins_with("layout(location") || !l.ends_with(";")) {
 			continue;
 		}
@@ -517,6 +532,7 @@ String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
 		{ "gl_PointSize", "mesh_gl_point_size" },
 		{ "gl_VertexIndex", "int(mesh_vertex_index)" },
 		{ "gl_InstanceIndex", "int(mesh_instance_offset)" },
+		{ "gl_ClipDistance", "mesh_gl_clip_distance" },
 	};
 	for (int i = 0; i < lines.size(); i++) {
 		String l = lines[i];
@@ -545,6 +561,9 @@ String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
 	String store = "\nvoid mesh_store_varyings(uint v) {\n";
 	for (int location : locations) {
 		store += "#ifdef MESH_STORE_VARYING_" + itos(location) + "\n\tMESH_STORE_VARYING_" + itos(location) + "(v);\n#endif\n";
+	}
+	if (clip_distances) {
+		store += "#ifdef MESH_STORE_CLIP_DISTANCES\n\tMESH_STORE_CLIP_DISTANCES(v);\n#endif\n";
 	}
 	store += "}\n";
 	return String("\n").join(lines) + store;
