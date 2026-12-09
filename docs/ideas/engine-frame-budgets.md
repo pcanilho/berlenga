@@ -125,7 +125,12 @@ normal-roughness), so the deferred form ("shade the G-buffer, trace from it") is
 **Economics.** A pays when the primary traversal share of the trace (P, from meadow default vs GRASS_DIAG=bounce0
 minus the bounce-0 shading) is larger than the depth prepass cost in PT mode (R: raster meadow prepass is 5.7 ms
 with motion vectors today, lower without them and with PR 441). B pays when P plus primary shading is larger than
-R plus the raster opaque pass (5.1 ms today). Build A first; B only if A leaves the primary as the largest share.
+R plus the raster opaque pass (5.1 ms today). Caveat found while reading the raygen: closest-hit traversal already shortens t_max at the first hit, and the
+meadow's plants are solid geometry with no discard, so A's saving there is bounded by the traversal in front of the
+surface (cut-outs, peels); bounding t_min also needs a transparents-only ray over [0, depth) so glass and water in
+front are kept. The bulk of a primary's cost is likely the material and light sampling at the hit, which only B
+removes. So the order is: the bounce0 line plus a per-stage split from the same Nsight capture (raygen traversal vs
+closest hit) first, then build A if traversal dominates, B if shading does.
 
 **Allocations needed for A:** one RT_FLAG bit (raygen variant) and one set-0 binding (raster depth), from the
 coordinator. Setting `rendering/pathtracing/raster_first_hit` (bool, off). Bench switch `--set raster_first_hit`.
