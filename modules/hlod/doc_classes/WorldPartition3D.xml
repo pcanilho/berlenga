@@ -107,6 +107,9 @@
 		<member name="restore_button" type="Callable" setter="" getter="_get_restore_button" default="Callable()">
 			Editor button: [method restore].
 		</member>
+		<member name="stream_stand_ins" type="bool" setter="set_stream_stand_ins" getter="is_stream_stand_ins" default="true">
+			If [code]true[/code], [method partition] also streams the stand-ins: every stand-in hung on a coarser one is drawn only inside that parent's switch distance, so its mesh is saved in a cell of the parent's grid and loaded only there (after Unreal's spatially loaded HLOD layers). Out, the node keeps an empty mesh with the same box, so switch distances and visibility parents are unchanged; while such a cell is needed but not in, its parent is held. Only the top level stays loaded. Read when partitioning.
+		</member>
 		<member name="streaming" type="bool" setter="set_streaming" getter="is_streaming" default="true">
 			Load cells round the views. Off: every cell is loaded.
 		</member>

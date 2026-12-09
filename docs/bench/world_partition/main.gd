@@ -21,6 +21,10 @@ extends Node3D
 #     --cell-path=DIR   (user://wp_cells)
 #     --keep=N          HLOD3D.keep_instanced (16); 0 hangs shared kinds on level 0 too
 #     --pt              path traced at 1 sample: logs the BLAS builds and triangles built per frame (the switch cost)
+#     --levels=N        HLOD3D.levels (2)
+#     --node-cells      fast_geometry off: static actors stay nodes
+#     --resident-stand-ins  stream_stand_ins off: every stand-in level stays loaded
+#     --no-occluders    HLOD3D.occluders off (no baked occluder cells)
 
 var args := {}
 var wp: WorldPartition3D
@@ -149,8 +153,14 @@ func _build_town() -> void:
 	wp.max_loading_cells = int(args.get("max-loading", "4"))
 	wp.streaming = not args.has("resident")
 	wp.keep_instanced = int(args.get("keep", "16"))
+	if args.has("levels"):
+		wp.levels = int(args["levels"])
 	if args.has("node-cells"):
 		wp.fast_geometry = false
+	if args.has("resident-stand-ins"):
+		wp.stream_stand_ins = false
+	if args.has("no-occluders"):
+		wp.occluders = false
 	if args.has("no-pt-cells"):
 		wp.path_tracing_cells = false
 	add_child(wp)
@@ -238,8 +248,12 @@ func _place(t: float) -> void:
 
 func _stats_line(tag: String) -> String:
 	var st := wp.get_streaming_stats() if not args.has("plain") else {}
-	return "%s nodes %d static %.1f MB %s" % [tag, Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
-		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, st]
+	return "%s nodes %d static %.1f MB video %.1f MB objects %d draws %d prims %d %s" % [tag, Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
+		Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+		Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME), st]
 
 
 func _run() -> void:
@@ -273,6 +287,7 @@ func _run() -> void:
 		wp.reset_streaming_stats()
 	var mode := "plain" if args.has("plain") else ("resident" if args.has("resident") else "streamed")
 	var usec: PackedInt64Array = []
+	var cpu_usec: PackedInt64Array = []
 	var proc: PackedFloat64Array = []
 	var unsettled_shots := 0
 	var frame_ms: PackedFloat64Array = []
@@ -292,7 +307,9 @@ func _run() -> void:
 			frame_ms.append((now - last) / 1000.0)
 		last = now
 		if not args.has("plain"):
-			usec.append(int(wp.get_streaming_stats()["last_usec"]))
+			var stt := wp.get_streaming_stats()
+			usec.append(int(stt["last_usec"]))
+			cpu_usec.append(int(stt.get("last_cpu_usec", 0)))
 		proc.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
 		if f % every == 0:
 			await RenderingServer.frame_post_draw
@@ -310,6 +327,12 @@ func _run() -> void:
 		for u in s:
 			total += u
 		_log("update usec: mean %.0f, p50 %d, p99 %d, max %d over %d frames; shots with a held stand-in inside its switch distance %d" % [float(total) / s.size(), s[s.size() / 2], s[int(s.size() * 0.99)], s[s.size() - 1], s.size(), unsettled_shots])
+		var cs := cpu_usec.duplicate()
+		cs.sort()
+		var ctotal := 0
+		for u in cs:
+			ctotal += u
+		_log("update cpu usec (thread time, no preemption): mean %.0f, p50 %d, p99 %d, max %d" % [float(ctotal) / cs.size(), cs[cs.size() / 2], cs[int(cs.size() * 0.99)], cs[cs.size() - 1]])
 	var p := proc.duplicate()
 	p.sort()
 	_log("process ms: p50 %.2f, p99 %.2f, max %.2f" % [p[p.size() / 2], p[int(p.size() * 0.99)], p[p.size() - 1]])
