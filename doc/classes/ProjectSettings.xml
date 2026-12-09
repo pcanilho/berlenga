@@ -4190,6 +4190,10 @@
 		<member name="rendering/textures/lossless_compression/force_png" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the texture importer will import lossless textures using the PNG format. Otherwise, it will default to using WebP.
 		</member>
+		<member name="rendering/textures/stochastic_filtering" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], spatial shaders see [code]STOCHASTIC_FILTERING[/code] as [code]true[/code] wherever the frame is averaged afterwards: in the Forward+ renderer when TAA or a temporal upscaler (FSR 2, MetalFX temporal, DLSS) is active, and in the path tracer. A shader can then replace a weighted sum of texture reads (blended layers, projections, tiles) with one read chosen with probability equal to its weight, using [code]STOCHASTIC_RANDOM[/code] (stochastic texture filtering, Pharr et al. 2024). The average over frames is the same as the full sum; the cost is one read instead of several. Shadow passes, reflection probes, the Mobile and Compatibility renderers and views without a temporal resolve always see [code]false[/code].
+			[b]Note:[/b] The path tracer reads this setting when its shaders are built, so changing it there takes a restart.
+		</member>
 		<member name="rendering/textures/streaming/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], enables texture streaming. This system dynamically loads and unloads texture mipmaps based on visibility, reducing VRAM usage. Useful for projects with many large textures.
 		</member>
