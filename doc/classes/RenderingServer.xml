@@ -2144,12 +2144,37 @@
 				[b]Note:[/b] [method instance_set_rt_procedural] must be called with [code]procedural = true[/code] before this method has any effect.
 			</description>
 		</method>
+		<method name="instance_set_ray_proxy_instance">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="proxy_instance" type="RID" />
+			<param index="2" name="size" type="float" />
+			<description>
+				Gives [param instance] a path tracing stand-in: [param proxy_instance], another instance (usually a single static mesh) that is never drawn by raster and that the path tracer traces in its place, as [method mesh_set_ray_proxy_mesh] does per mesh. Use it when the stand-in belongs to the whole instance rather than to each copy, such as a sward shell over a MultiMesh tile of grass blades. A proxy instance is a volume over the instance, not its own surfaces, so diffuse bounces keep tracing the instance's exact surfaces until the proxy takes the camera's rays: a bounce ray starting inside the volume would otherwise leave through its top or meet its sunlit sides where the real interior is shaded. Past the distance where a camera pixel is [param size] meters wide, the proxy also casts the instance's shadows, and with [member ProjectSettings.rendering/pathtracing/ray_proxy_camera_pixels] it takes the camera's rays too while the instance's own surfaces leave the path tracer (not traced, not captured). Several instances may share one proxy instance (such as the layers of a meadow under one shell): each target decides on its own bounds, and the proxy takes the camera's rays as soon as any of its targets does. A proxy instance cannot have a proxy of its own. Keep the instances' visibility in step. An empty [param proxy_instance] removes the link. Only acts with [member ProjectSettings.rendering/pathtracing/ray_proxies] on; the proxy instance is never drawn either way.
+			</description>
+		</method>
+		<method name="instance_set_rt_prewarm">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="prewarm" type="bool" />
+			<description>
+				If [param prewarm] is [code]true[/code], the path tracer builds the bottom-level acceleration structures of the instance's meshes while the instance is still hidden (for example by its visibility parent), so they are ready when it shows. A streaming system sets it while a loaded cell's stand-in is still visible and clears it when the cell unloads. Hidden instances near their visibility switch are prewarmed without it (see [member ProjectSettings.rendering/pathtracing/blas_prewarm_margin]).
+			</description>
+		</method>
 		<method name="instance_set_scenario">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
 			<param index="1" name="scenario" type="RID" />
 			<description>
 				Sets the scenario that the instance is in. The scenario is the 3D world that the objects will be displayed in.
+			</description>
+		</method>
+		<method name="instance_set_streaming_cell">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="cell_id" type="int" />
+			<description>
+				Puts the instance in a streaming cell: where the device has partitioned top-level acceleration structures, every cell gets a partition of its own, so loading, unloading or changing one cell rebuilds only that partition. [param cell_id] must be unique within the scenario; [code]-1[/code] (the default) places the instance by the ground cell under it. A cell's partition goes away with its last instance.
 			</description>
 		</method>
 		<method name="instance_set_surface_override_material">
@@ -2689,6 +2714,22 @@
 			<param index="1" name="aabb" type="AABB" />
 			<description>
 				Sets a mesh's custom aabb.
+			</description>
+		</method>
+		<method name="mesh_set_ray_proxy_mesh">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="ray_proxy_mesh" type="RID" />
+			<description>
+				Sets an optional stand-in mesh that the path tracer traces in place of [param mesh] for diffuse bounce rays, such as opaque cards scaled to a plant's average leaf coverage in place of its alpha-tested leaves. Camera, shadow and specular rays keep tracing [param mesh]. The stand-in is traced in its rest pose (its materials' [code]vertex()[/code] code is not run) with its own surfaces' materials; opaque ones trace fastest. Pass an empty [RID] to remove it. Only used when [member ProjectSettings.rendering/pathtracing/ray_proxies] is on; other renderers ignore it.
+			</description>
+		</method>
+		<method name="mesh_set_ray_proxy_size">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="size" type="float" />
+			<description>
+				Sets the size in metres of the largest element of the mesh's ray proxy (see [method mesh_set_ray_proxy_mesh]), such as its longest card. Where it is smaller than a pixel at an instance, the path tracer may use the stand-in for that instance's shadow rays too. [code]0[/code] (the default) keeps shadows exact.
 			</description>
 		</method>
 		<method name="mesh_set_shadow_mesh">

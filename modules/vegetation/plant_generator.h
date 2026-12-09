@@ -26,6 +26,7 @@
 #include "scene/resources/mesh.h"
 
 class PlantSpecies;
+class ImporterMesh;
 
 // Small plants for ground cover (docs/ideas/plant-generator.md), after Prusinkiewicz et al.,
 // "The use of positional information in the modeling of plants" (2001): organs placed along
@@ -273,6 +274,7 @@ private:
 		int last_card_indices = 0;
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
+	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
 		enum Surface {
 		SURFACE_LEAF,
 		SURFACE_STEM,
@@ -285,6 +287,7 @@ private:
 	int seed = 0;
 	float size = 1.0f;
 	bool lods = true;
+	bool ray_proxies = true;
 	Color leaf_color = Color(0.12f, 0.3f, 0.07f);
 	Color petal_color = Color(1.0f, 0.78f, 0.05f);
 	Color centre_color = Color(0.95f, 0.65f, 0.05f);
@@ -606,6 +609,8 @@ public:
 	Color get_stem_color() const { return stem_color; }
 
 	void set_lods(bool p_lods) { lods = p_lods; }
+	void set_ray_proxies(bool p_enabled) { ray_proxies = p_enabled; }
+	bool get_ray_proxies() const { return ray_proxies; }
 	bool get_lods() const { return lods; }
 	void set_textures(bool p_textures) { textures = p_textures; }
 	bool get_textures() const { return textures; }
