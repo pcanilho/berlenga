@@ -3325,7 +3325,8 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	c.view_dag_multiplier = dag_lod ? p_scene_data->lod_distance_multiplier : 1.0f;
 	c.view_dag_floor = dag_lod ? p_scene_data->shadow_lod_floor : 0.0f;
 	c.view_shadow = p_shadow;
-	c.view_shadow_texel = 0.0f;
+	// Shadow thinning (Job.shadow_thin.z): the cascade's texel, as SHADOW_TEXEL gives the blade material.
+	c.view_shadow_texel = (p_shadow && p_scene_data) ? p_scene_data->shadow_texel : 0.0f;
 	// A cached shadow layer (multiplier 0): the LOD bands and the cluster LOD above already fall to the cascade's
 	// texel floor alone (distance x 0), as the CPU's shadow_texel_lod; the visibility ranges, which have no such
 	// floor, are left out there (_mm_cull_element()).
@@ -3527,6 +3528,7 @@ void RenderForwardClustered::_mm_cull_view_snapshot(MultiMeshViewCull &r_view) c
 	r_view.lod_floor = c.view_lod ? c.view_lod_floor : 0.0f;
 	r_view.camera_free = c.view_camera_free;
 	r_view.receiver_mask = c.view_receiver_mask;
+	r_view.shadow_texel = c.view_shadow_texel;
 }
 
 // Single-pass cascades (docs/ideas/shadow-caching.md): one cull job for a MultiMesh surface in several cascades of a
@@ -3651,6 +3653,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 		jv.receiver_mask = view.receiver_mask;
 		jv.pad0 = p_lods[v] - first_lod; // the view's bands, first and last
 		jv.pad1 = last_lod[v] - first_lod;
+		jv.texel[0] = view.shadow_texel; // shadow thinning per cascade (0: none in this view)
 	}
 	const uint32_t views = _mm_cull_job_views_add(job_views, view_count);
 	if (views == 0) {
@@ -3692,6 +3695,10 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	job.receiver_mask = 0xFFFFFFFF;
 	job.visible_base = 0xFFFFFFFF;
 	job.views = views;
+	if (layout.shadow_thin_width > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning")) {
+		job.shadow_thin[0] = layout.shadow_thin_width; // z per view, from the JobView's texel
+		job.shadow_thin[1] = layout.shadow_thin_keep_min;
+	}
 	c.list_used += uint32_t(entries);
 	const uint32_t job_index = c.jobs.size();
 	c.jobs.push_back(job);

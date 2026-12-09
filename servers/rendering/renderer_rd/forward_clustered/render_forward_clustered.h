@@ -1457,6 +1457,7 @@ protected:
 		float lod_floor = 0.0f;
 		bool camera_free = false;
 		uint32_t receiver_mask = 0xFFFFFFFF;
+		float shadow_texel = 0.0f; // MultiMeshCull::view_shadow_texel (JobView.texel.x)
 	};
 	void _mm_cull_view_snapshot(MultiMeshViewCull &r_view) const;
 	// One job for a MultiMesh surface in the cascades of p_mask (at their p_lods), 0xFFFFFFFF when it can't be one.
