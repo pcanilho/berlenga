@@ -33,6 +33,7 @@
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
+#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -8347,6 +8348,7 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::_renew_rt_surface
 RTProceduralState *RenderForwardClustered::GeometryInstanceForwardClustered::_ensure_procedural_state() {
 	if (!rt_procedural) {
 		rt_procedural = memnew(RTProceduralState);
+		SceneShaderRaytracing::procedural_instance_count.increment();
 		_renew_rt_surfaces_version();
 	}
 	return rt_procedural;
@@ -8387,6 +8389,7 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::_free_procedural_
 	}
 	memdelete(rt_procedural);
 	rt_procedural = nullptr;
+	SceneShaderRaytracing::procedural_instance_count.decrement();
 	_renew_rt_surfaces_version();
 }
 
