@@ -34,6 +34,9 @@ extends Node3D
 #                    after the material (A/B of docs/ideas/pt-bounce-cost.md, step 1)
 #   --rc-every-bounce  rendering/pathtracing/radiance_cache_every_bounce on: SHaRC's rules, the cache read at every
 #                    bounce and trained deeper (default since 7 Dec; docs/ideas/pt-bounce-cost.md, step 3)
+#   --rc-off         rendering/pathtracing/radiance_cache off (the no-cache arm of an A/B)
+#   --rc-per-frame   rendering/pathtracing/radiance_cache_per_frame on: ORCA, the cache rebuilt every frame from a
+#                    sparse pass (docs/ideas/orca-radiance-cache.md)
 #   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
 #   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
 #                    every frame (realtime timings are only valid with every plant moving)
@@ -499,6 +502,10 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
 	if OS.get_cmdline_user_args().has("--rc-every-bounce"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_every_bounce", true)
+	if OS.get_cmdline_user_args().has("--rc-off"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false)
+	if OS.get_cmdline_user_args().has("--rc-per-frame"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_per_frame", true)
 	if OS.get_cmdline_user_args().has("--rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
