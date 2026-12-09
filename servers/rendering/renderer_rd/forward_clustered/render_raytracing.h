@@ -1957,6 +1957,7 @@ class RenderRaytracing {
 	uint32_t mm_record_job_capacity = 0;
 	RID mm_record_view_buffer;
 	bool mm_gpu_records = false; // The pass is ready and the driver's records have a layout it writes.
+	bool mm_gpu_records_all = false; // rendering/pathtracing/gpu_tlas_records: every eligible copy, not only ray proxies.
 	struct MMRecordsShader {
 		MultimeshTlasRecordsShaderRD shader;
 		RID version;
@@ -2491,7 +2492,8 @@ public:
 	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
-	bool has_mm_gpu_records() const { return mm_gpu_records; }
+	// Whether a still MultiMesh copy is written on the GPU: every eligible one with gpu_tlas_records, ray proxy copies always.
+	bool has_mm_gpu_records(bool p_ray_proxy = false) const { return mm_gpu_records && (mm_gpu_records_all || p_ray_proxy); }
 	// Queues the GPU-written records of p_count instanced MultiMesh copies (multimesh_tlas_records.glsl); returns the
 	// first record's index in the cage block.
 	uint32_t add_mm_record_job(const MMRecordJob &p_job, RID p_mm_buffer);

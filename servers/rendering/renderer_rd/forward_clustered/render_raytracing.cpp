@@ -3490,7 +3490,8 @@ void RenderRaytracing::_update_cage_table() {
 	cage_gpu_records = cage_shader.pipeline.is_valid() &&
 			((record_size == 64 && (rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12")) ||
 					(record_size == 104 && rd->acceleration_structure_is_partitioned() && rd->get_device_api_name() == "Vulkan"));
-	mm_gpu_records = mm_records_shader.pipeline.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/gpu_tlas_records") &&
+	mm_gpu_records_all = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/gpu_tlas_records");
+	mm_gpu_records = mm_records_shader.pipeline.is_valid() &&
 			((record_size == 64 && (rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12")) ||
 					(record_size == 104 && rd->acceleration_structure_is_partitioned() && rd->get_device_api_name() == "Vulkan"));
 	const uint64_t relocation = rd->acceleration_structure_get_relocation_serial();
@@ -8906,7 +8907,11 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 	const RTViewFrustum frustum(render_data);
 	for (uint32_t i = 0; i < pending_mm_surfaces.size(); i++) {
 		const PendingMMSurface &pending = pending_mm_surfaces[i];
-		const uint64_t triangles = pending.source.gpu_buffer.is_valid() ? _rt_merged_triangle_count(pending.source, pending.mesh_surface, pending.bake.captured) : 0;
+		// Ray proxy surfaces are never merged: every copy is a TLAS instance over the proxy mesh's one BLAS, shared by all
+		// its MultiMeshes (Assassin's Creed Shadows, SIGGRAPH 2025 Advances: ~2,000 BLASes under 30,000+ instances). A
+		// merged proxy BLAS per MultiMesh stored every copy's stand-in again: on the 4090 meadow, 4k of them took
+		// 2.2-2.4 GB of acceleration structures and 1 GB of baked vertices.
+		const uint64_t triangles = pending.source.gpu_buffer.is_valid() && !pending.mm_surf->rt_ray_proxy ? _rt_merged_triangle_count(pending.source, pending.mesh_surface, pending.bake.captured) : 0;
 		if (triangles == 0) {
 			continue;
 		}
@@ -9126,7 +9131,9 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	// RTXPT 1.9's GPU instance write: copies that don't move this frame are written by multimesh_tlas_records.glsl
 	// from the record buffer, levels and culling included; the CPU adds one job. Moving copies need their own motion
 	// entries, transparent ones the transparent TLAS, emissive ones their NEE candidates: those stay here.
-	if (rt.has_mm_gpu_records() && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.transparent && !p_pending.transform_moved &&
+	// Ray proxy copies always go this way when the pass can run: proxies are never merged, and a MultiMesh whose exact
+	// surfaces merge keeps no slot, so the CPU would write every copy every frame.
+	if (rt.has_mm_gpu_records(p_pending.mm_surf->rt_ray_proxy) && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.transparent && !p_pending.transform_moved &&
 			source.prev_offset == source.current_offset && source.gpu_buffer.is_valid() && source.stride >= 12 && !_rt_entry_emits(p_pending.mat_data, p_pending.material_flags)) {
 		if (_add_gpu_mm_records(p_pending, p_instance_data, surf_data, lod_switch, lod_levels, lod_cache_key, lod_mesh_version, cull ? cull_tan : 0.0f, surf_center, surf_radius)) {
 			expanded_on_gpu = true;
