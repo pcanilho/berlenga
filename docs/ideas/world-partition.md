@@ -219,6 +219,49 @@ Results (cloud, lavapipe):
   more work after a teleport; on the cloud lavapipe renders on the same 4 cores, so single-frame phase times there are
   noisy. PC job 4 in next-batch-world-partition.md times it on real hardware.
 
+### Round 4 (9 Dec): stand-ins streamed by their parent's grid, after Unreal's HLOD runtime partitions
+
+What stayed: every stand-in level was in memory for the whole world, all the time. At 44 km with 6,000 unique houses
+that is 5,866 level-0 cells and 5,423 level-1 cells, 1.9 M stand-in triangles, the larger part of the video memory.
+Deeper levels alone do not fix it (4 levels instead of 2: draws 2,977 -> 2,616, memory up).
+
+Newest source: Unreal 5.7 to 5.9 (World Partition HLOD page, read 9 Dec) puts the actors of each HLOD layer in a
+runtime grid of their own ("Is Spatially Loaded", Cell Size, Loading Range; on Runtime Hash Set worlds each HLOD setup
+doubles the cell size and loading range of the one below), chains layers with "Parent Layer", and keeps the top
+layer loaded or adds it to the ray tracing far field ("Force Ray Tracing Far Field"). 5.7 also added Custom HLOD
+actors injected into the HLOD partition. No newer engine source on HLOD streaming was found.
+
+Here: `WorldPartition3D.stream_stand_ins` (on). partition() groups every stand-in hung on a coarser one by that
+parent and saves its meshes in a stand-in cell (a WorldCell with `stand_in_nodes` and `stand_in_meshes`) on the
+parent's level grid. A child is drawn only while a view is inside its parent's switch distance, so the cell's reach
+is that distance plus the parent's distance to the cell (and, for actor holds, the child's own switch distance plus
+its distance to the cell). Out, the node keeps a shared empty mesh with the same custom box: switch distances,
+visibility parents, hold indices and data-cell parents are all unchanged. A needed stand-in cell not in yet holds its
+parent (the same hold as actor cells), so a missing level always shows the next coarser one. The top level stays in.
+Stand-in cells load four times as many at once as actor cells (they hold a few meshes each); far grids are walked
+again only after a view moves half the hysteresis of their nearest cell (they were found with that padding).
+
+Two renderer fixes it needed (servers/rendering/renderer_scene_cull.cpp), both stock Godot behaviour:
+- Freeing an instance left it in its visibility parent's dependency set (a dangling pointer), read by the next base
+  change of that parent. free() now unhangs it both ways.
+- A parent whose last dependency left kept its stale "check inline" flag at depth 0, so its own distance check was
+  skipped and it drew at every distance (seen as 7,475 objects instead of 2,977). Hanging and unhanging now refresh
+  the parent's flags.
+- And the "dependency not indexed" error on a parent's base change is now a plain skip (hidden or pending
+  dependencies are linked when they are indexed).
+
+Results (cloud, lavapipe, `--fixed-fps 30`; update times are now also measured as thread CPU time, since lavapipe
+shares the 4 cores and wall-clock phase times there include preemption):
+- 44 km, 6,000 unique houses, 2 levels: shots byte-identical to the build before; video memory 224 -> 128 MB, static
+  540 -> 473 MB, peak RSS 1.91 -> 1.86 GB; update CPU p50 59 -> 76 us, p99 399 -> 289 us; teleport 1.5 km settles in
+  7 frames (6 before).
+- 8 km town, 3,000 unique houses, 3 levels (1,220 stand-in cells, 8,178 stand-in nodes): 16 shots byte-identical
+  across streamed stand-ins, everything loaded, and stand-ins kept loaded; video memory 180 -> 155 MB (most stand-ins
+  are inside reach in a town this size); teleport settles in 23 frames either way. Cost: update CPU mean 64 -> 215 us,
+  p99 0.43 -> 1.45 ms at 120 m/s (stand-in swaps run inside the 1.5 ms activation budget).
+- Before the second renderer fix, a build without stand-in streaming differed by up to 14 of 57,600 pixels at the
+  horizon: those were stand-ins drawn past their own switch distance, now gone.
+
 ## Sources
 
 - World Partition, https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine
@@ -229,3 +272,5 @@ Results (cloud, lavapipe):
 - Unreal Engine 5.6 release, https://www.unrealengine.com/news/unreal-engine-5-6-is-now-available ; Fast Geometry Streaming guide, https://dev.epicgames.com/community/learning/knowledge-base/zqzP/unreal-engine-fast-geometry-streaming-guide ; its setup quoted in https://forums.unrealengine.com/t/how-to-properly-enable-asyncinitbody-to-be-able-to-use-fast-geo-streaming-ue-5-6/2613667
 - Guerrilla, Streaming the World of Horizon Zero Dawn, https://www.guerrilla-games.com/read/Streaming-the-World-of-Horizon-Zero-Dawn
 - Godot, Thread-safe APIs, https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html
+- World Partition HLOD (5.7 to 5.9), HLOD layer settings, https://dev.epicgames.com/documentation/unreal-engine/world-partition---hierarchical-level-of-detail-in-unreal-engine?application_version=5.7
+- Unreal Engine 5.7 release notes (Custom HLOD actors, FastGeo PSO precaching, PCG FastGeometry), https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-7-release-notes

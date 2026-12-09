@@ -761,7 +761,9 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 
 				for (Instance *E : instance->visibility_dependencies) {
 					Instance *dep_instance = E;
-					ERR_CONTINUE(dep_instance->array_index == -1);
+					if (dep_instance->array_index == -1) {
+						continue; // not indexed (hidden, out of a world, or its own update pending): linked when it is
+					}
 					ERR_CONTINUE(dep_instance->scenario->instance_data[dep_instance->array_index].parent_array_index != -1);
 					dep_instance->scenario->instance_data[dep_instance->array_index].parent_array_index = instance->array_index;
 				}
@@ -1475,6 +1477,8 @@ void RendererSceneCull::instance_set_visibility_parent(RID p_instance, RID p_par
 		old_parent->visibility_dependencies.erase(instance);
 		instance->visibility_parent = nullptr;
 		_update_instance_visibility_depth(old_parent);
+		// Its last dependency gone, the parent is checked inline again (depth 0): refresh its flags too.
+		_update_instance_visibility_dependencies(old_parent);
 	}
 
 	Instance *parent = instance_owner.get_or_null(p_parent_instance);
@@ -1489,7 +1493,9 @@ void RendererSceneCull::instance_set_visibility_parent(RID p_instance, RID p_par
 			ERR_PRINT("Cycle detected in the visibility dependencies tree. The latest change to visibility_parent will have no effect.");
 			parent->visibility_dependencies.erase(instance);
 			instance->visibility_parent = nullptr;
+			_update_instance_visibility_depth(parent);
 		}
+		_update_instance_visibility_dependencies(parent); // its depth may have changed from 0
 	}
 
 	_update_instance_visibility_dependencies(instance);
@@ -4939,6 +4945,15 @@ bool RendererSceneCull::free(RID p_rid) {
 		update_dirty_instances();
 
 		Instance *instance = instance_owner.get_or_null(p_rid);
+
+		// Out of the visibility tree both ways: a parent keeps raw pointers to its dependencies, so an instance freed
+		// while hung on one (or with instances hung on it) would leave a dangling pointer the next base change reads.
+		if (instance->visibility_parent) {
+			instance_set_visibility_parent(p_rid, RID());
+		}
+		while (!instance->visibility_dependencies.is_empty()) {
+			instance_set_visibility_parent((*instance->visibility_dependencies.begin())->self, RID());
+		}
 
 		instance_geometry_set_lightmap(p_rid, RID(), Rect2(), 0);
 		instance_set_scenario(p_rid, RID());

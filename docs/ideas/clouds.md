@@ -2012,3 +2012,24 @@ cloud the long steps still sample, so even a budget of 1 left the longest rays' 
 real cap needs growing steps, a visible change.
 4090 (build 38918589, meadow raster, settled; Sky Half Res (Reprojected) and Sky Octmap Half Res): 8x8 12.7 and 8.1 ms,
 8x4 12.3 and 7.6, 4x4 9.1 and 6.5. 4x4 is the default (compute_group 2): about 5 ms a frame, identical frames.
+
+## Sky shader size and compile time (8 Dec 2026; issue 435)
+
+On the 4090 each new sky variant held its first frame for about 150 s compiling (three variants, about 50 s each in
+the driver). Measured without a GPU on Mesa's RADV null device (navi31, RADV_DEBUG=shaderstats, the SPIR-V the engine
+hands the driver dumped on lavapipe with MESA_SPIRV_DUMP_PATH; the terrain and path tracing threads' method), the
+cloud-marching variants of the sky were 362k instructions, 1.9 MB of code and 81-91 s to compile; the GPU's instruction
+cache holds a small fraction of that (NVIDIA, "Improving GPU Performance by Reducing Instruction Cache Misses", 2024).
+The SPIR-V's call graph showed why: GLSL drivers inline every call, and the cloud density (cells, shape, erosion, a few
+thousand instructions) was called from 16 places in the march and 7 more in the air's cloud shadow, and some of those
+inside constant-count loops the driver may unroll (one copy per trip).
+
+Cut, frames identical (lavapipe 75.6 dB against the previous build, the runs' own spread):
+- The two sets of four sky-occlusion probes come from one loop; the two near light samples from one loop; the march
+  to the layer's top from one call site; the cloud lights' loop bounded by their count.
+- Loops reading the density take their count from kept(n) (WeatherClouds' GLSL: n plus a uniform that is always 0), a
+  count the driver cannot see as constant, so it keeps the loop rolled; [[dont_unroll]] replaces it where the shading
+  language has it. The storm and effector loops are bounded by their counts instead of 8 with a break.
+RADV: 362k -> 240k instructions, 1.9 -> 1.25 MB, compile 81-91 s -> 35 s for the cloud variants. Lavapipe, as a side
+effect: Sky Half Res (Reprojected) -17%, Sky Octmap Half Res -28%.
+Next: the air's cloud shadow (atmo_cloud_transmittance, still 7 copies where the shadow map is off).
