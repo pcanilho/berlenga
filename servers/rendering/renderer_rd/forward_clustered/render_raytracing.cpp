@@ -6292,6 +6292,9 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	key = hash_murmur3_one_64(cage_version, key);
 	// The merge cap (read every frame) decides which MultiMeshes expand into per-record entries kept in slots.
 	key = hash_murmur3_one_64(uint64_t(GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/multimesh_merged_blas_max_triangles")), key);
+	// So does the GPU record pass (rendering/pathtracing/gpu_tlas_records), which takes the still copies out of the
+	// slots: a flip starts every slot clean instead of leaving theirs behind.
+	key = hash_murmur3_one_64(uint64_t(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/gpu_tlas_records")), key);
 	// Expanded records' own levels: kept while the camera stays inside each slot's lod_keep sphere, made with these.
 	if (lod) {
 		key = hash_murmur3_one_64(uint64_t(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_per_record")), key);
@@ -9268,9 +9271,9 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 	const uint32_t address_word = record_size / 4 - 2;
 	const bool partitioned = rd->acceleration_structure_is_partitioned();
 	uint32_t words[32] = {};
-	RD::AccelerationStructureInstance instance;
-	instance.mask = p_pending.key.tlas_mask;
-	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_pending.key.sbt_offset));
+	// Encoded through _rt_rd_instance(), as the CPU's records are, so the hit group words always match theirs (the
+	// slot to SBT record mapping lives there).
+	RD::AccelerationStructureInstance instance = _rt_rd_instance(Transform3D(), Vector3(), RID(), 0, 0, p_pending.key.tlas_mask, p_pending.key.sbt_offset);
 	for (uint32_t l = 0; l < levels; l++) {
 		instance.blas = level_surfaces[l]->blas;
 		words[address_word] = words[address_word + 1] = 0;

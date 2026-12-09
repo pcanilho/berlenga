@@ -13,6 +13,8 @@
 #   --move=M           the camera moves M metres forward over frames 10..40, then holds (default 0)
 #   --bounces=N        path tracing bounces (default 1)
 #   --frames=N         frames before the still (default 60); the last half are timed
+#   --flip=A,B         at frame A turn persistent_instances off, at frame B turn it back on with gpu_tlas_records on
+#                      (the in-launch shot order of the PC batch; the still must match a --gpu-records=1 launch)
 #   --out=PATH         still path (default user://record_lod.png)
 # Run with --fixed-fps 30 --resolution 320x180. Checks on lavapipe:
 #   --per-record=0 vs 1: fewer TLAS primitives; the still differs only where far rocks change level.
@@ -121,7 +123,13 @@ func _ready() -> void:
 	var cpu := 0.0
 	var gpu := 0.0
 	var timed := 0
+	var flip: PackedStringArray = _arg("flip", "").split(",", false)
 	for f in frames:
+		if flip.size() == 2 and f == int(flip[0]):
+			ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", false)
+		if flip.size() == 2 and f == int(flip[1]):
+			ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", true)
+			ProjectSettings.set_setting("rendering/pathtracing/gpu_tlas_records", true)
 		if move != 0.0:
 			cam.position.z = 6.0 - move * clampf((f - 10) / 30.0, 0.0, 1.0)
 		await get_tree().process_frame

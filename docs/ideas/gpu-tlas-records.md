@@ -52,6 +52,17 @@ pointed at the wrong rows; both passes now add it.
 - Camera moving 30 m: 13 px (63.2 dB) vs the CPU path.
 - CPU TLAS fill while moving 0.20 -> 0.15 ms on this 320-copy scene; GPU timings on lavapipe are not meaningful.
 
+## 9 Dec: device loss on the 4090 (integration 1a71b98d), fixed
+
+Meadow PT lost the device three frames after `gpu_tlas_records` was turned on (READ_INVALID in the trace plus two
+instruction pointer faults). The integration tree carries PR 454 (bounce hit groups: two SBT records per hit group
+slot, `RT_SBT_RAY_TYPES`), which multiplies the slot in `_rt_rd_instance()` and the cage job. The GPU record job
+built its hit group word by hand from the bare slot, so every custom hit group copy (the plants) pointed at the wrong
+SBT record. The job now encodes through `_rt_rd_instance()` like every CPU record, so the slot-to-record mapping lives
+in one place. The persistent slots' global key also hashes the switch, so a runtime flip resets every slot.
+Lavapipe (no PR 454, no partitioned TLAS): GPU vs CPU records 0 px moving; `record_lod --flip=8,12` (slots off, then
+GPU records on, the PC shot order) 0 px vs a launch with GPU records from the start.
+
 ## PC
 
 Meadow and valley PT with `multimesh_merged_blas_max_triangles=256`: `gpu_tlas_records` on vs off with
