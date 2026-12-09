@@ -268,7 +268,8 @@ vec3 plight_positional(RTLightData p_light, vec3 p_x, out vec3 r_to_light, out f
 		float spot_rim = max(1e-4, (1.0 - scos) / max(p_light.one_minus_cos_spot, 1e-4));
 		atten *= 1.0 - pow(spot_rim, p_light.inv_spot_attenuation);
 	}
-	return p_light.emission * atten;
+	// Light power culling as for surfaces (lights_power_cull()).
+	return p_light.emission * atten * lights_power_cull(p_light, r_dist);
 }
 
 // The view-space point at screen uv and view distance p_z (along -Z).
@@ -583,7 +584,7 @@ vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_wat
 			RTLightData sel = lights_get(li_sel);
 			vec3 e_bent;
 			if (p_water && rt_volume_bent(sel, x, p_dir, g, e_bent, rng)) {
-				sum += e_bent * (w_sum / w_sel);
+				sum += e_bent * lights_power_cull(sel, d_sel) * (w_sum / w_sel); // as e_sel
 			} else {
 				sum += e_sel * (w_sum / w_sel) * lights_shadow_transmittance(sel, x, l_sel, max(d_sel - 0.01, 0.002), 0xFFu, rng);
 			}
@@ -2968,6 +2969,7 @@ void main() {
 
 #pragma shader_stage(closest_hit)
 #extension GL_EXT_ray_tracing : enable
+#extension GL_EXT_control_flow_attributes : enable
 #extension GL_EXT_ray_query : enable
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference2 : require
