@@ -3869,6 +3869,33 @@
 		<member name="rendering/quality/remember_choice" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
 		</member>
+		<member name="rendering/raytraced_gi/converged_ray_rate" type="float" setter="" getter="" default="0.5">
+			Share of the diffuse gather's blocks that trace a ray in a frame once their history is full ([member rendering/raytraced_gi/temporal_max_frames]); the rest keep their history for that frame. [code]1[/code] traces every block every frame.
+		</member>
+		<member name="rendering/raytraced_gi/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], raster frames (path tracing off) take their diffuse ambient light from a ray-traced gather instead of the environment's ambient light, SDFGI or VoxelGI: one ray per block of pixels from the depth and normal prepass, whose hit is lit as the path tracer lights it and ended in its radiance cache ([member rendering/pathtracing/radiance_cache]), then denoised over time and space and resolved per pixel with the full-resolution normal. Direct light, shadows and textures stay the raster frame's; see [member rendering/raytraced_gi/reflections] and [member rendering/raytraced_gi/specular_occlusion] for the specular light. Needs a device with ray tracing pipelines; otherwise ignored.
+		</member>
+		<member name="rendering/raytraced_gi/max_bounces" type="int" setter="" getter="" default="2">
+			Longest path a gather ray follows when the radiance cache does not end it at its first hit.
+		</member>
+		<member name="rendering/raytraced_gi/reflection_roughness_cutoff" type="float" setter="" getter="" default="0.4">
+			Roughness from which no reflection ray is cast: rougher surfaces take their specular light from the diffuse gather (see [member rendering/raytraced_gi/specular_occlusion]), handed over across the 0.1 of roughness below the cutoff.
+		</member>
+		<member name="rendering/raytraced_gi/reflections" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], surfaces smoother than [member rendering/raytraced_gi/reflection_roughness_cutoff] trace one reflection ray per block, lit as the path tracer lights it, denoised and resolved into the raster frame's reflections. Screen-space reflections, where on, still draw over them.
+		</member>
+		<member name="rendering/raytraced_gi/resolution" type="int" setter="" getter="" default="1">
+			One gather ray per pixel ([code]0[/code]), per 2x2 block ([code]1[/code], a quarter of the rays) or per 4x4 block ([code]2[/code]). Each frame a block gathers from a different one of its pixels.
+		</member>
+		<member name="rendering/raytraced_gi/spatial_passes" type="int" setter="" getter="" default="1">
+			Bilateral blur passes (each a horizontal and a vertical pass, weighted by depth and normal) after the temporal accumulation. [code]0[/code] leaves the temporal result as it is.
+		</member>
+		<member name="rendering/raytraced_gi/specular_occlusion" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], surfaces that trace no reflection ray take their specular light from the diffuse gather along the reflected direction instead of the sky or reflection probes, so a floor indoors no longer reflects the open sky.
+		</member>
+		<member name="rendering/raytraced_gi/temporal_max_frames" type="int" setter="" getter="" default="32">
+			Most frames the temporal accumulation averages. Fewer follow changing light faster with more noise.
+		</member>
 		<member name="rendering/reflections/reflection_atlas/reflection_count" type="int" setter="" getter="" default="64">
 			Number of cubemaps to store in the reflection atlas. The number of [ReflectionProbe]s in a scene will be limited by this amount. A higher number requires more VRAM.
 		</member>
