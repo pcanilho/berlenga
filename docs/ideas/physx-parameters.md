@@ -469,3 +469,45 @@ Retest on the showcase (828c886a, 2 Dec evening) still cut off, twice:
 - Memory outside the engine's counters: Flow's pool and buffers are RenderingDevice allocations, inside the video
   counters (textures rose 1035 -> 1848 MB at the fall). The resident growth before the fall follows the PIPE lines
   (software Vulkan compiling the scene's material pipelines, 6.7 -> 9.1 GB); not measured further here.
+
+## Mesh cooking off the main thread (9 Dec)
+
+Gap from world streaming: a cell's ConcavePolygonShape3D and ConvexPolygonShape3D are made on the loading thread, but
+PhysicsServer3DWrapMT queues shape_set_data to the server thread (the main thread unless physics runs on its own),
+and set_data cooked every mesh there (PxCreateTriangleMesh / PxCreateConvexMesh).
+
+Current practice:
+- PhysX 5 docs (Geometry, "Triangle Meshes"; PxCreateTriangleMesh): cook offline and load the stream with
+  PxPhysics::createTriangleMesh(PxInputStream&); "use this method if you are unable to cook offline". Best Practices:
+  the insertion callback (no stream) is the fast path for runtime cooking. Cooking with the standalone insertion
+  callback keeps no shared state (immediateCooking), and mesh creation locks GuMeshFactory (mTrackingMutex), so any
+  thread may cook.
+- Unity: Physics.BakeMesh is thread-safe and meant for job threads; the MeshCollider then reuses the baked data on the
+  main thread.
+- Unreal: collision is cooked in the editor into the derived data cache and only loaded at runtime; runtime cooks
+  (dynamic meshes) run asynchronously.
+
+Built (GodotPhysXCookCache, shapes/godot_physx_cook_cache.cpp):
+- PhysicsServer3D::shape_prepare_data(data): a no-op hook; WrapMT calls it on the calling thread before queuing
+  shape_set_data. PhysX cooks there, so the queued set_data on the main thread finds the mesh ready.
+- Meshes shared by content (64-bit hash of the points, kind, backface and format): duplicate shapes cook once. Unused
+  meshes go after 60 s.
+- Disk tier (the offline cook's equivalent): user data dir physx_cooked/<hash>.bin, PhysX's own cooked stream with a
+  header (format, PX_PHYSICS_VERSION, kind); a stale or foreign file is cooked again and overwritten.
+- Same cooking parameters as before (weld 0.001, GPU data when built with it; convex eCOMPUTE_CONVEX etc.).
+- Settings physics/physx_3d/cooking/cook_on_loading_threads (on) and disk_cache (on). PhysX.get_cooking_stats().
+- Left on the main thread: hashing the points to find the cooked mesh (about 1 ms per 3.6 MB of faces).
+
+Cloud measure (threaded load of 1000 bodies, each a distinct 2400-triangle trimesh + a convex, headless, PhysX):
+
+| cook on loading threads | disk cache | worst main-thread frame | load done | main-thread cooks |
+|---|---|---|---|---|
+| off | off (old path) | 1600-1826 ms | 1.6-1.8 s | 2000 (1.5-1.7 s) |
+| on | off | 10-18 ms | 1.8-1.9 s | 0 |
+| on | cold (writes) | 9 ms | 2.6 s | 0 |
+| on | warm | 15 ms | 0.29 s | 0 (2000 disk loads, 138 ms) |
+| off | warm | 235 ms | 0.25 s | 2000 disk loads (134 ms) |
+
+Every run: a ray hits the bodies. The world_partition bench (--trimesh --distinct) builds its town in the process, so
+its cells reuse the shapes in memory and cook nothing while streaming; the bench now logs the cooking stats and
+--distinct gives every house its own collision content. The PC measures the streamed cost by job 7.

@@ -26,6 +26,7 @@ extends Node3D
 #     --resident-stand-ins  stream_stand_ins off: every stand-in level stays loaded
 #     --no-occluders    HLOD3D.occluders off (no baked occluder cells)
 #     --trimesh         houses collide with their own mesh (ConcavePolygonShape3D) instead of a box
+#     --distinct        with --trimesh: every house's collision faces different content (nothing shared, every one cooked)
 #   Physics engine: the project's default; to run on PhysX put [physics] 3d/physics_engine="PhysX" in override.cfg
 #     --occluder-distance=M  WorldPartition3D.occluder_distance (2048); 0 keeps every occluder loaded
 
@@ -185,7 +186,16 @@ func _build_town() -> void:
 		var body := StaticBody3D.new()
 		var shape := CollisionShape3D.new()
 		if trimesh:
-			if args.has("unique"):
+			if args.has("distinct"):
+				# Every house's collision different content (a 0.01% scale step each), so nothing is shared by content
+				var faces := m.mesh.get_faces()
+				var f := 1.0 + 0.0001 * i
+				for j in faces.size():
+					faces[j] *= f
+				var cs := ConcavePolygonShape3D.new()
+				cs.set_faces(faces)
+				shape.shape = cs
+			elif args.has("unique"):
 				shape.shape = m.mesh.create_trimesh_shape()
 			else:
 				if not kind_shapes.has(k):
@@ -356,6 +366,8 @@ func _run() -> void:
 	var ph := phys.duplicate()
 	ph.sort()
 	_log("physics ms: p50 %.2f, p99 %.2f, max %.2f (%s)" % [ph[ph.size() / 2], ph[int(ph.size() * 0.99)], ph[ph.size() - 1], ProjectSettings.get_setting("physics/3d/physics_engine")])
+	if ClassDB.class_exists("PhysX") and ClassDB.class_has_method("PhysX", "get_cooking_stats"):
+		_log("physx cooking: %s" % [ClassDB.class_call_static("PhysX", "get_cooking_stats")])
 	if blas_builds.size() > 0:
 		var tb := tris_built.duplicate()
 		tb.sort()
@@ -388,6 +400,8 @@ func _run() -> void:
 			await get_tree().process_frame
 			n += 1
 		_log("teleport 1.5 km: settled after %d frames (%.2f s at 30 fps); %s" % [n, n / 30.0, wp.get_streaming_stats()])
+		if ClassDB.class_exists("PhysX") and ClassDB.class_has_method("PhysX", "get_cooking_stats"):
+			_log("physx cooking after teleport: %s" % [ClassDB.class_call_static("PhysX", "get_cooking_stats")])
 		if args.has("drain"):
 			while wp.get_streaming_stats()["removing"] > 0 and n < 6000:
 				await get_tree().process_frame
