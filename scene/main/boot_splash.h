@@ -86,6 +86,7 @@ private:
 	double phase_time = 0.0; // Since the label last changed, for its fade-in.
 
 	uint64_t start_usec = 0;
+	uint64_t last_step_usec = 0;
 	uint64_t minimum_usec = 0;
 	double fade = 1.0;
 

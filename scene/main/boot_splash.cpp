@@ -646,7 +646,12 @@ void BootSplash::_notification(int p_what) {
 			_free_rids();
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
-			_step(get_process_delta_time());
+			// Wall-clock time, not the process delta: a scene may set Engine.time_scale to 0 (benches freeze time), and
+			// the splash, its intro and its fade must still run out.
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			const double delta = last_step_usec ? (now - last_step_usec) / 1000000.0 : 0.0;
+			last_step_usec = now;
+			_step(delta);
 			if (is_inside_tree()) {
 				_redraw();
 			}
