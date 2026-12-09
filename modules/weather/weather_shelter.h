@@ -66,6 +66,7 @@ public:
 	Vector2i origin; // cell index of cell (0, 0)
 	bool valid = false;
 	bool dirty = true;
+	uint64_t serial = 0; // bumped by every bake (what sample() answers may change)
 	Vector2 baked_direction;
 	Vector<float> cells; // 4 per cell
 	Vector<float> heights; // per cell: the tallest obstacle's top over its ground, m (0: none)

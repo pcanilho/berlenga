@@ -703,6 +703,51 @@ Dictionary WorldPartition3D::partition() {
 			stand_in_nodes += sc.nodes.size();
 		}
 	}
+	// Occluder cells: the baked occluders loaded only within occluder_distance of a view. Godot's occlusion buffer
+	// has about one ray per pixel of a small buffer (occlusion_rays_per_thread x threads), so an occluder much
+	// farther than its size times the buffer's rows per radian covers no ray and culls nothing; leaving it out
+	// can only draw more, never less.
+	int occluder_cells = 0;
+	if (occluder_distance > 0.0 && hroot) {
+		const real_t size = MAX(get_cell_size() * 8.0, occluder_distance * 0.5);
+		HashMap<Vector2i, Ref<WorldCell>> ocells;
+		for (int k = 0; k < hroot->get_child_count(); k++) {
+			OccluderInstance3D *oi = Object::cast_to<OccluderInstance3D>(hroot->get_child(k));
+			if (!oi || oi->get_occluder().is_null()) {
+				continue;
+			}
+			const Vector2 c = _xz(to_local.xform(oi->get_global_position()));
+			const Vector2i key(int(Math::floor(c.x / size)), int(Math::floor(c.y / size)));
+			if (!ocells.has(key)) {
+				Ref<WorldCell> wc;
+				wc.instantiate();
+				ocells.insert(key, wc);
+			}
+			ocells[key]->stand_in_nodes.push_back(k);
+			ocells[key]->stand_in_meshes.push_back(oi->get_occluder());
+		}
+		for (const KeyValue<Vector2i, Ref<WorldCell>> &kv : ocells) {
+			const String name = vformat("occluders_%d_%d", kv.key.x, kv.key.y).replace("-", "m");
+			Dictionary e;
+			e["file"] = cell_path.path_join(name + ".res");
+			e["rect"] = Rect2(Vector2(kv.key) * size, Vector2(size, size));
+			e["reach"] = occluder_distance;
+			e["grid"] = "occluders";
+			e["size"] = size;
+			e["actors"] = 0;
+			e["stand_ins"] = kv.value->stand_in_nodes.size();
+			e["hold"] = PackedInt32Array();
+			if (ResourceSaver::save(kv.value, e["file"], ResourceSaver::FLAG_COMPRESS) != OK) {
+				ERR_PRINT(vformat("WorldPartition3D: could not save occluder cell %s.", e["file"]));
+				continue; // its occluders stay in
+			}
+			for (int k : kv.value->stand_in_nodes) {
+				Object::cast_to<OccluderInstance3D>(hroot->get_child(k))->set_occluder(Ref<Occluder3D>());
+			}
+			entries.push_back(e);
+			occluder_cells++;
+		}
+	}
 	(void)scene_owner;
 	cells_data = entries;
 	_build_runtime();
@@ -721,6 +766,7 @@ Dictionary WorldPartition3D::partition() {
 	st["kept_as_nodes"] = kept_as_nodes;
 	st["stand_in_cells"] = stand_in_cells;
 	st["stand_in_nodes"] = stand_in_nodes;
+	st["occluder_cells"] = occluder_cells;
 	st["grids"] = (int)grids.size();
 	st["msec"] = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	return st;
@@ -800,9 +846,11 @@ Dictionary WorldPartition3D::restore() {
 			// A stand-in cell: its meshes back on their nodes, which stay in the scene again.
 			Node *hroot = _get_cells_root();
 			for (int k = 0; hroot && k < wc->stand_in_nodes.size(); k++) {
-				MeshInstance3D *mi = wc->stand_in_nodes[k] < hroot->get_child_count() ? Object::cast_to<MeshInstance3D>(hroot->get_child(wc->stand_in_nodes[k])) : nullptr;
-				if (mi) {
+				Node *n = wc->stand_in_nodes[k] < hroot->get_child_count() ? hroot->get_child(wc->stand_in_nodes[k]) : nullptr;
+				if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(n)) {
 					mi->set_mesh(wc->stand_in_meshes[k]);
+				} else if (OccluderInstance3D *oi = Object::cast_to<OccluderInstance3D>(n)) {
+					oi->set_occluder(wc->stand_in_meshes[k]);
 				}
 			}
 		} else if (Ref<PackedScene>(res).is_valid()) {
@@ -1146,20 +1194,21 @@ void WorldPartition3D::_swap_stand_ins(Cell &r_cell, uint32_t p_to) {
 	if (stand_in_out.is_null()) {
 		stand_in_out.instantiate();
 	}
-	while (r_cell.stand_ins_in < p_to) {
-		const uint32_t i = r_cell.stand_ins_in++;
-		MeshInstance3D *mi = nodes[i] < hroot->get_child_count() ? Object::cast_to<MeshInstance3D>(hroot->get_child(nodes[i])) : nullptr;
-		if (mi) {
-			mi->set_mesh(r_cell.geo->stand_in_meshes[i]);
+	// A stand-in mesh, or an occluder (occluder cells): out, a mesh node draws nothing and an occluder node has none.
+	auto put = [&](uint32_t i, bool p_in) {
+		Node *n = nodes[i] < hroot->get_child_count() ? hroot->get_child(nodes[i]) : nullptr;
+		if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(n)) {
+			mi->set_mesh(p_in ? Ref<Mesh>(r_cell.geo->stand_in_meshes[i]) : Ref<Mesh>(stand_in_out));
+		} else if (OccluderInstance3D *oi = Object::cast_to<OccluderInstance3D>(n)) {
+			oi->set_occluder(p_in ? Ref<Occluder3D>(r_cell.geo->stand_in_meshes[i]) : Ref<Occluder3D>());
 		}
+	};
+	while (r_cell.stand_ins_in < p_to) {
+		put(r_cell.stand_ins_in++, true);
 		stand_ins_resident++;
 	}
 	while (r_cell.stand_ins_in > p_to) {
-		const uint32_t i = --r_cell.stand_ins_in;
-		MeshInstance3D *mi = nodes[i] < hroot->get_child_count() ? Object::cast_to<MeshInstance3D>(hroot->get_child(nodes[i])) : nullptr;
-		if (mi) {
-			mi->set_mesh(stand_in_out);
-		}
+		put(--r_cell.stand_ins_in, false);
 		stand_ins_resident--;
 	}
 }
@@ -1364,10 +1413,17 @@ void WorldPartition3D::_update() {
 	frame++;
 	Dictionary phases;
 	uint64_t t_phase = t0;
+	uint64_t c_phase = cpu0;
 	auto phase = [&](const char *p_name) {
 		const uint64_t t = OS::get_singleton()->get_ticks_usec();
+		const uint64_t c = _thread_cpu_usec();
 		phases[p_name] = int64_t(t - t_phase);
+		phase_cpu_total[p_name] = int64_t(phase_cpu_total.get(p_name, 0)) + int64_t(c - c_phase); // summed CPU time per phase
+		if (int64_t(c - c_phase) > int64_t(phase_cpu_max.get(p_name, 0))) {
+			phase_cpu_max[p_name] = int64_t(c - c_phase);
+		}
 		t_phase = t;
+		c_phase = c;
 	};
 
 	// Loads finished on the workers.
@@ -1420,6 +1476,7 @@ void WorldPartition3D::_update() {
 	}
 
 	// Cells some view reaches, found through each grid's keys round the view (never a pass over every cell).
+	phase("views_read");
 	LocalVector<uint32_t> wanted;
 	auto want = [&](uint32_t ci, real_t order) {
 		Cell &c = cells[ci];
@@ -1798,6 +1855,8 @@ Dictionary WorldPartition3D::get_streaming_stats() const {
 	d["last_cpu_usec"] = (int64_t)last_cpu_usec;
 	d["max_usec"] = (int64_t)max_usec;
 	d["max_phases"] = max_phases;
+	d["phase_cpu_total"] = phase_cpu_total;
+	d["phase_cpu_max"] = phase_cpu_max;
 	d["loads"] = (int64_t)loads;
 	d["unloads"] = (int64_t)unloads;
 	d["held_frames"] = (int64_t)held_frames;
@@ -1809,6 +1868,8 @@ Dictionary WorldPartition3D::get_streaming_stats() const {
 void WorldPartition3D::reset_streaming_stats() {
 	max_usec = 0;
 	max_phases = Dictionary();
+	phase_cpu_total = Dictionary();
+	phase_cpu_max = Dictionary();
 	loads = 0;
 	unloads = 0;
 	held_frames = 0;
@@ -1914,6 +1975,8 @@ void WorldPartition3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_fast_geometry"), &WorldPartition3D::is_fast_geometry);
 	ClassDB::bind_method(D_METHOD("set_stream_stand_ins", "enable"), &WorldPartition3D::set_stream_stand_ins);
 	ClassDB::bind_method(D_METHOD("is_stream_stand_ins"), &WorldPartition3D::is_stream_stand_ins);
+	ClassDB::bind_method(D_METHOD("set_occluder_distance", "distance"), &WorldPartition3D::set_occluder_distance);
+	ClassDB::bind_method(D_METHOD("get_occluder_distance"), &WorldPartition3D::get_occluder_distance);
 	ClassDB::bind_method(D_METHOD("get_body_actor", "body"), &WorldPartition3D::get_body_actor);
 	ClassDB::bind_method(D_METHOD("set_path_tracing_cells", "enable"), &WorldPartition3D::set_path_tracing_cells);
 	ClassDB::bind_method(D_METHOD("is_path_tracing_cells"), &WorldPartition3D::is_path_tracing_cells);
@@ -1942,6 +2005,7 @@ void WorldPartition3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "path_tracing_cells"), "set_path_tracing_cells", "is_path_tracing_cells");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fast_geometry"), "set_fast_geometry", "is_fast_geometry");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "stream_stand_ins"), "set_stream_stand_ins", "is_stream_stand_ins");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "occluder_distance", PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m"), "set_occluder_distance", "get_occluder_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "partition_button", PROPERTY_HINT_TOOL_BUTTON, "Partition,MeshLibrary", PROPERTY_USAGE_EDITOR), "", "_get_partition_button");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "restore_button", PROPERTY_HINT_TOOL_BUTTON, "Restore Actors,Reload", PROPERTY_USAGE_EDITOR), "", "_get_restore_button");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "cells_data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_cells_data", "get_cells_data");

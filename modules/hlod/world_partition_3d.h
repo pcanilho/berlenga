@@ -64,6 +64,7 @@ private:
 	bool path_tracing_cells = true; // streamed actors get a TLAS partition per cell and BLAS prewarm
 	bool fast_geometry = true; // partition keeps static meshes and bodies as data, not nodes
 	bool stream_stand_ins = true; // partition streams every stand-in level but the top by its parent's grid
+	real_t occluder_distance = 2048.0; // partition streams baked occluders within this; 0 keeps them all loaded
 	Ref<ArrayMesh> stand_in_out; // what an unloaded stand-in draws: nothing (its node keeps its box)
 	Array cells_data; // the partition's table, saved with the scene
 
@@ -141,6 +142,8 @@ private:
 	uint64_t last_cpu_usec = 0; // this thread's CPU time in the last update (no preemption)
 	uint64_t max_usec = 0;
 	Dictionary max_phases;
+	Dictionary phase_cpu_total; // per phase: summed thread CPU time since the stats were reset
+	Dictionary phase_cpu_max; // per phase: its largest thread CPU time in one update
 	uint64_t loads = 0;
 	uint64_t unloads = 0;
 	uint64_t held_frames = 0;
@@ -214,6 +217,8 @@ public:
 	bool is_fast_geometry() const { return fast_geometry; }
 	void set_stream_stand_ins(bool p_enable) { stream_stand_ins = p_enable; }
 	bool is_stream_stand_ins() const { return stream_stand_ins; }
+	void set_occluder_distance(real_t p_distance) { occluder_distance = MAX(p_distance, (real_t)0.0); }
+	real_t get_occluder_distance() const { return occluder_distance; }
 	// The actor a data body came from (a hit on fast geometry reports this node as the collider).
 	String get_body_actor(RID p_body) const;
 	void set_cells_data(const Array &p_cells);

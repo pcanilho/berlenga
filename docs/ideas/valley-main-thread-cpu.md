@@ -81,5 +81,66 @@ Round 6 (8 Dec, late morning):
    not taken again every frame.
 Result 8.8 -> 8.3 ms median (the strandline spike falls outside the median; p90 11.2 -> 11.1).
 
-Next on the main thread: the spray transport sweep (a steady-state solve redone every frame), the spray sources'
-depth reads, the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo.
+Round 7 (9 Dec, rain cells and the river locate memo). Profiled on a build with the PhysX SDK (the rivers, falls and
+sea live in that module): the weather cell update was about a fifth of the main thread, its rain step 11% (hill-fog
+ground and canopy reads 4%), the river locate memo's hash lookups 3% (the ground's water grid asks every tick).
+17. Rain, fog at the canopy: each cell's ground (the terrain wind's) and canopy height (the shelter's) were read again
+   on every cell update, 16k reads each. Both change only when the terrain wind is derived or takes a new square, the
+   shelter is baked, or the map moves, so the height each cell is read at is kept until one of those serials moves
+   (a dirty flag on the inputs, Nystrom, Game Programming Patterns, "Dirty Flag"). Checked against the old reads over
+   a 12 min run: 306 million cells, none different.
+18. Surface water sources: each source walks only the cells over its rectangle (plus one each side; the exact test
+   stays), not the whole map.
+19. Foehn: the crest's reach over a cell (the descent's smoothstep and the distance fade, an exp) is taken with the
+   crests (cached since round 4 while the terrain and wind direction hold), not every update; same product order.
+20. Rain and valley fog maps: uploaded only when the packed bytes differ from what the texture holds. A dry day or a
+   fogless one makes the same map update after update.
+21. River locate memo: the shards hold an AHashMap (keys and hits in one array, open addressing) instead of a HashMap
+   (one allocated node per entry, kept in insertion order): a lookup is one probe into a flat array instead of a chase
+   to a node (flat tables, Kulukundis, "Designing a Fast, Efficient, Cache-friendly Hash Table", CppCon 2017).
+Result, headless S1 over about 7 minutes each after warm-up (1 s averages, cloud): mean 14.4 -> 13.2 ms, median 11.9 ->
+9.6 ms, p90 21.3 -> 15.4 ms. Same values throughout (no result depends on the order of a cache).
+
+Round 8 (9 Dec, the sea spray). The sea spray ran every physics tick (60 a second here) and, with the bench's weather time
+standing still (dt 0 in the measured window), worked out the same answer each time: 1024 water reads for a band of
+source rows (2.2 ms) and the whole steady transport solve (0.45 ms), about 2.8 ms a tick.
+22. Spray sources swept by weather time: one full sweep per SOURCE_SWEEP_S (4 s) of weather time, the band owed
+   carried between steps and capped at the old n / 16 rows (weather run fast while a scene settles sweeps slower, as
+   before). What the sources read (tide, sea state, a river's level) moves with weather time, so nothing is read while
+   it stands still. The transport's steady state (dA/ds = P - A / L) only holds over the air's transit time across
+   the square, 512 m at 4 m/s about 2 min, far longer than a sweep.
+23. The steady transport solved again only when what it reads changes (dirty flag, Nystrom, Game Programming
+   Patterns): a finished sweep that changed a source or the ground, cells newly read as the square moves, the wind
+   past 1% in speed or 0.01 rad in direction since the last solve. The map cells' mean of the spray likewise.
+24. A move of the square read every source again at once (16384 water reads, a spike each time the view crossed a 4 m
+   cell); now only the cells the move brings in are read, the rest keep theirs and the sweep goes on.
+Check: a fresh solve against the held one, every 5 s through the run: max difference 0 once a sweep is in (mid-sweep
+it differs by the sweep's new sources until the sweep ends, by design). Spray step 2.8 ms -> 1.6 us a tick in the
+measured window. Headless S1 frame (A/B pairs, same session): old 13.9 / 22.2 ms median (p90 25.6 / 83.3; an earlier
+old run 9.7), new 10.2 / 10.4 ms (p90 14.5 / 14.9). The cloud's frame times swing run to run; the step cost is the
+firm number.
+
+The sea's depth reads (PhysXWaterSurface3D::contract_water_height_at), timed in the measured window: about 44,000 a
+second at 0.10 us each, 4.6 ms a second, about 0.05 ms a frame (most points are dry and leave at the wet test). Each
+read worked out the surface height twice (once inside sample_depth, once for the answer); it now reads it once, same
+answers. No gain shows here (the second read was on wet points only); a coast view with most points wet pays half.
+Nothing more to take from the sea's reads on this view; the "2 us a point" above was heights_at over all producers.
+
+Round 9 (9 Dec, ripples and the ground's water grid: tried and dropped). On the round 7 build the ground's sand ripples were about 10% of the main thread
+(the ripple automaton, up to 4 steps a tick over a 320 x 320 window, and the per-tick scan of the field for changed
+texels) and the ground's water grid about 3% (one river read per point every half second). Tried, each checked
+bit-identical against the old code over a 13 min run (4,500 ripple steps, a million water points):
+- Ripple creep and avalanche passes sliced over the worker pool (each slice its own rows, or columns, in the serial
+  order), wraps as compares instead of modulos: median 9.5 -> 17.5 ms.
+- The ground's water grid as one batch (a new WorldWater::heights_except_at, the river's reads on workers as
+  heights_at does): with the ripples back on the main thread still median 20 ms, p90 125 ms.
+- Neither batch, compares kept: 10.1 ms against 9.5 ms (no gain).
+The main thread waits for each group task, and on the cloud's 4 cores the workers are often inside long low-priority
+jobs (cover tiles, streaming), so a short fan-out costs a long wait. All reverted. Worth an A/B for the same reason: the
+batched reads that are already in (WaterCurrentBend via heights_at, round 5).
+
+Next on the main thread, ripples: the established route is the automaton on the GPU (a compute pass over the
+window, as the deformation field already has GroundDeformGPU), or stepping it a frame behind on a worker
+(double-buffered); both change when a step lands, so they need a visual check first. The field's change scan could
+skip when nothing wrote the field since the last scan, once every writer (CPU, GPU readback, rut store, shift)
+bumps one serial.

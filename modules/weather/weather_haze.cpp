@@ -836,6 +836,11 @@ void WeatherMap3D::_update_valley_fog(float p_dt_h) {
 	}
 	valley_fog_max = deepest;
 	valley_fog_span = span;
+	// Most updates make the same map (no fog, the same floors): uploaded only when it changes (a dirty check).
+	if (valley_fog_texture.is_valid() && valley_fog_bytes == bytes) {
+		return;
+	}
+	valley_fog_bytes = bytes;
 	valley_fog_image->set_data(n, n, false, Image::FORMAT_RGH, bytes);
 	if (valley_fog_texture.is_null()) {
 		valley_fog_texture = ImageTexture::create_from_image(valley_fog_image);

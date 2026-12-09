@@ -1230,6 +1230,41 @@ thick strands. The clump data is three texels a point (two axes with half widths
 at rest with the strand count). The strip's v is now its share along the clump, so sun bleaching
 on far hair follows the strand's length (it read the atlas's v before).
 
+## Stage 4: roots bound to a deforming face (9 Dec)
+
+Facial hair (brows, a moustache, stubble) sits on a face that moves with morphs (a MetaHuman face's
+jawOpen moves the chin about 3 cm, the brows about 8 mm), which the node's rigid transform could not
+follow; HairGroom kept root triangles and barycentrics that nothing read.
+
+Current practice:
+- Unreal (groom binding docs, UE 5.x): a groom is attached "Rigid" (follows a bone or socket) or
+  "Skinning" (follows the skin surface of the skeletal mesh); the binding asset holds each root's
+  triangle and barycentrics on the target mesh (a source mesh with the same UVs can carry a groom
+  authored elsewhere). RBF global interpolation (about 100 samples or fewer, "good enough") corrects
+  the groom between the roots from samples on the skinned mesh, for long hair over large motion.
+- Epic's forum, July 2026 ("Groom binding algorithm improvement"): per-root triangle frames make
+  triangle-shaped clumps; a user's Houdini-style smoothed per-vertex rotations fixed it but took the
+  interpolation pass from 2.7 to 3.2-4.0 ms on Epic's test map, so Epic did not take it ("we are
+  likely going to change how binding works overall").
+
+Built (PhysXHair3D.binding_mesh, binding_surface):
+- Each strand's root triangle's three vertices are gathered into slots once. Each frame only those
+  vertices are deformed on the CPU as the renderer does (skeleton.glsl: relative blend shapes add
+  offsets at their weights, normalized ones take what weight is left; then skeleton * bone pose *
+  bind pose, weighted) and sent to the solver with last frame's.
+- On the GPU each strand's groom space -> world is its triangle's frame now (blended through the
+  substeps) times the inverse of its frame at rest (origin the root, x the first edge, z the
+  normal): the pinned points, the global shape target, the local shape and the follow strands
+  (their guides' own frames) all use it, so a strand keeps its angle to the skin.
+- Not built: RBF global interpolation (for long hair on a large rig; facial hair is short and every
+  root is bound) and per-vertex smoothed frames (Epic's cost above; only if clumps show).
+
+Check (cloud, lavapipe; docs/bench/hair_binding): a skinned 10 cm patch with a 3 cm blend shape, a
+25 degree bone turn and the skeleton turned, 400 strands read back from the solver against the
+deformed triangles computed in the script: roots 0.000 mm off (mean and worst), second points 0.00
+degrees off their groomed angle to the skin. Without the binding (the node's transform) the same
+frame is 9.2 mm off on average, 39.6 mm at worst, and 59 degrees.
+
 ## Options for scope
 
 - **A. Stage 1 only, now.** Hair BCSDF on mesh and card hair, PT and raster, one setting.
