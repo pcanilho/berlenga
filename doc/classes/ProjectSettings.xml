@@ -3306,6 +3306,10 @@
 		<member name="rendering/mesh_lod/lod_change/quality_scale" type="float" setter="" getter="" default="1.0">
 			Scales every viewport's [member Viewport.mesh_lod_threshold]. [code]0.0[/code] draws every mesh at full detail at any distance. [RenderingQuality] sets it per geometry level; the path tracer follows it when [member rendering/pathtracing/mesh_lod] is on.
 		</member>
+		<member name="rendering/mesh_lod/lod_change/shadow_only_meshes" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a mesh whose [member ArrayMesh.shadow_mesh] has a surface in the same vertex format as its own surface draws that surface in shadow passes (not in the camera's depth prepass), with the surface's own material and the shadow mesh's own LODs. Lets a mesh carry cheaper shadow-only levels, such as [PlantGenerator]'s leaves merged to the shadow texel with their covered area kept. The importer's position-only shadow meshes are not affected. Forward+ only.
+			[b]Note:[/b] This property is only read when the project starts.
+		</member>
 		<member name="rendering/mesh_lod/lod_change/shadow_texel_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
 			[b]Note:[/b] This property is only read when the project starts.

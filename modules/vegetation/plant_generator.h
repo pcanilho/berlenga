@@ -25,6 +25,8 @@
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 
+class ImporterMesh;
+
 class PlantSpecies;
 
 // Small plants for ground cover (docs/ideas/plant-generator.md), after Prusinkiewicz et al.,
@@ -273,6 +275,8 @@ private:
 		int last_card_indices = 0;
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
+	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
+	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
 		SURFACE_LEAF,
 		SURFACE_STEM,
