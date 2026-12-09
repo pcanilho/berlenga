@@ -510,4 +510,5 @@ Cloud measure (threaded load of 1000 bodies, each a distinct 2400-triangle trime
 
 Every run: a ray hits the bodies. The world_partition bench (--trimesh --distinct) builds its town in the process, so
 its cells reuse the shapes in memory and cook nothing while streaming; the bench now logs the cooking stats and
---distinct gives every house its own collision content. The PC measures the streamed cost by job 7.
+--distinct gives every house its own collision content. docs/bench/physx_cooking is the table above; the PC
+measures both by job 7.
