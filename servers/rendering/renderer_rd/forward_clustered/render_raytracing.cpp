@@ -7082,6 +7082,7 @@ void RTTlasBuilder::finish() {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
 	rt.mem_stats_pending_surfaces += pending_surface_count;
+	rt.note_trace_primitives(tlas_primitive_count);
 }
 
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).
