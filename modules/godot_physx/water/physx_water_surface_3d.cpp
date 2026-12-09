@@ -961,6 +961,7 @@ float fade_r(vec2 world_xz, vec2 cuv_r) {
 // origin): the still-water depth over it, so the waterline follows the real shore and not the solver's coarse cells
 // (a 16 m cell whose centre stood on a bar drew a whole shallow bay as dry sand).
 uniform bool shore_ground_on = false;
+uniform bool rt_full_anyhit = false; // the path tracer's any-hit runs the whole shoreline test everywhere (timing only)
 uniform sampler2D shore_ground_tex : filter_linear, repeat_disable;
 uniform vec4 shore_ground_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
@@ -2065,11 +2066,12 @@ void fragment() {
 		float ah_shore = 1.0;
 		if (v_lip <= 0.5) {
 #if !defined(WATER_RT_FULL_ANYHIT)
+			// (rt_full_anyhit: the whole test everywhere, for timing the early out against it in one run.)
 			// Water deeper than the edge can ever be pulled back (shore_signal()'s lowest value is the depth less
 			// the swash's whole reach and edge jitter; its run-up only adds water) is whole here, exactly: the
 			// open sea, which is nearly every candidate a ray meets, skips the waves, the noise and the swash.
 			// The cut-out is the any-hit's only job, so the result is the same to the bit.
-			if (ah_depth >= shore_wave_activity * (swash_reach + swash_edge_breakup) + max(shore_edge_softness, 1e-3)) {
+			if (!rt_full_anyhit && ah_depth >= shore_wave_activity * (swash_reach + swash_edge_breakup) + max(shore_edge_softness, 1e-3)) {
 				ah_shore = 1.0e3;
 			} else
 #endif
