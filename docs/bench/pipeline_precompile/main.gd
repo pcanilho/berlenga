@@ -8,7 +8,13 @@
 #   --precompile=0|1  rendering/pathtracing/precompile/recorded_variants (default: the project setting, on)
 #   --parallel=0|1    rendering/pathtracing/precompile/parallel_hit_groups (default on)
 #   --cpu=0|1         rendering/pathtracing/precompile/on_cpu_device (lavapipe; default off)
+#   --general-library=0|1  rendering/pathtracing/precompile/general_shader_library (default on)
+#   --predict=0|1     rendering/pathtracing/precompile/predict_scene_features (default on)
 #   --materials=N     distinct shader materials (default 12)
+#   --stagger=N       add the shader-material spheres one every N traced frames, as a scene streaming in does
+#                     (default 0: all at start); the readiness wait starts once the last one is in
+#   --snow            also bring in a snowy BaseMaterial3D box as the last arrival (a feature the scene elides
+#                     until then: the variant prediction keeps it compiled in on the next launch)
 #   --spp=N           samples per pixel (default 1)
 #   --frames=N        frames drawn after every surface is traced, before the saved one (default 30)
 #   --max-frames=N    give up waiting after this many frames (default 3000)
@@ -31,6 +37,9 @@ var frames := 30
 var max_frames := 3000
 var material_count := 12
 var load_frames := 0
+var stagger := 0
+var snow := false
+var pending_nodes: Array = [] # Nodes, or "snow": its material is made on arrival (a material counts once it exists).
 var raster := false
 var env: Environment
 
@@ -49,8 +58,16 @@ func _ready() -> void:
 			ProjectSettings.set_setting("rendering/pathtracing/precompile/parallel_hit_groups", a.substr(11) == "1")
 		elif a.begins_with("--cpu="):
 			ProjectSettings.set_setting("rendering/pathtracing/precompile/on_cpu_device", a.substr(6) == "1")
+		elif a.begins_with("--general-library="):
+			ProjectSettings.set_setting("rendering/pathtracing/precompile/general_shader_library", a.substr(18) == "1")
+		elif a.begins_with("--predict="):
+			ProjectSettings.set_setting("rendering/pathtracing/precompile/predict_scene_features", a.substr(10) == "1")
 		elif a.begins_with("--materials="):
 			material_count = int(a.substr(12))
+		elif a.begins_with("--stagger="):
+			stagger = int(a.substr(10))
+		elif a == "--snow":
+			snow = true
 		elif a.begins_with("--spp="):
 			spp = int(a.substr(6))
 		elif a.begins_with("--frames="):
@@ -96,6 +113,17 @@ void fragment() {
 	return m
 
 
+func _snow_box() -> MeshInstance3D:
+	var sm := StandardMaterial3D.new()
+	sm.albedo_color = Color(0.3, 0.5, 0.2)
+	sm.snow_enabled = true
+	var sb := MeshInstance3D.new()
+	sb.mesh = BoxMesh.new()
+	sb.material_override = sm
+	sb.position = Vector3(2.0, 0.5, 1.4)
+	return sb
+
+
 func _build() -> void:
 	var sphere := SphereMesh.new()
 	var cols := 6
@@ -104,7 +132,15 @@ func _build() -> void:
 		mi.mesh = sphere
 		mi.material_override = _shader_material(i)
 		mi.position = Vector3((i % cols - (cols - 1) * 0.5) * 1.2, 0.5, -int(i / cols) * 1.3)
-		add_child(mi)
+		if stagger > 0:
+			pending_nodes.append(mi)
+		else:
+			add_child(mi)
+	if snow:
+		if stagger > 0:
+			pending_nodes.append("snow")
+		else:
+			add_child(_snow_box())
 	# BaseMaterial3D features the elision bits follow: clearcoat on one, a plain one beside it.
 	var coat := StandardMaterial3D.new()
 	coat.albedo_color = Color(0.7, 0.1, 0.1)
@@ -278,6 +314,10 @@ func _run() -> void:
 	var waiting := RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES | RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
 	for i in max_frames:
 		await RenderingServer.frame_post_draw
+		if not pending_nodes.is_empty() and i % stagger == 0:
+			var next = pending_nodes.pop_front()
+			add_child(_snow_box() if next is String else next)
+			print("PRECOMPILE_ARRIVAL frame=%d left=%d" % [i, pending_nodes.size()])
 		var now := Time.get_ticks_usec()
 		var frame_ms := (now - last) / 1000.0
 		last = now
@@ -286,7 +326,7 @@ func _run() -> void:
 			last_precompile = i
 		print("PRECOMPILE_FRAME %d t=%.1f ms=%.1f reasons=%d" % [i, (now - t0) / 1000.0, frame_ms, r])
 		# Frame 0 can report nothing before the first traced frame has gathered its surfaces: wait two frames.
-		if i >= 2 and (r & waiting) == 0:
+		if i >= 2 and (r & waiting) == 0 and pending_nodes.is_empty():
 			ready_frame = i
 			ready_ms = (now - t0) / 1000.0
 			break
