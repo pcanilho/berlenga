@@ -5,7 +5,9 @@ extends Node3D
 # godot --path docs/bench/hair_binding -- --head=HEAD.glb --groom=DIR [options]
 #   --mesh=NAME       the head's MeshInstance3D (default: the first whose name contains "head")
 #   --surface=N       its surface the roots index (default 0)
-#   --sim=a,b         grooms that simulate (default scalp); the rest ride the skin with no wind
+#   --sim=a,b         grooms that simulate (default scalp,forelock); the rest ride the skin in their groomed shape
+#   --hat             load <name>_hat.hair in place of <name>.hair where there is one (same roots); <name>_hat
+#                     files are never loaded as grooms of their own
 #   --only=a,b        load only these grooms
 #   --check           numbers, no image: roots and second points read back at rest, talk, blink and a
 #                     turned head bone, against the deformed triangles computed on the CPU; prints BIND lines
@@ -117,8 +119,9 @@ func _ready() -> void:
 	var front := Vector3(0, 0, 1) # glTF heads face +Z
 	var face := Vector3(c.x, c.y + box.size.y * 0.05, box.end.z)
 	# Close-ups aim at the grooms themselves (the mesh's box takes in the neck and shoulders).
-	var mouth := _groom_center("moustache", face + Vector3(0, -0.07, 0))
 	var brows := _groom_center("brows", face + Vector3(0, 0.03, 0))
+	# The mouth: the moustache where there is one, else about 7 cm under the brows (brow to lip line).
+	var mouth := _groom_center("moustache", brows + Vector3(0, -0.075, 0.005))
 	match args.get("view", "face"):
 		"mouth":
 			cam.fov = 25
@@ -198,7 +201,7 @@ func _read_roots(p_path: String) -> Array:
 
 func _attach() -> void:
 	var dir: String = args["groom"]
-	var sim: PackedStringArray = args.get("sim", "scalp").split(",")
+	var sim: PackedStringArray = args.get("sim", "scalp,forelock").split(",")
 	var only: PackedStringArray = args.get("only", "").split(",", false)
 	var files := DirAccess.get_files_at(dir)
 	files.sort()
@@ -206,10 +209,15 @@ func _attach() -> void:
 		if not file.ends_with(".hair"):
 			continue
 		var nm := file.get_basename()
+		if nm.ends_with("_hat"): # a hat-on variant: loaded in place of its groom with --hat
+			continue
 		if not only.is_empty() and not only.has(nm):
 			continue
+		var hair_file := file
+		if args.has("hat") and FileAccess.file_exists(dir.path_join(nm + "_hat.hair")):
+			hair_file = nm + "_hat.hair" # same strands and roots, shaped under a hat
 		var g := HairGroom.new()
-		if g.load_hair_file(dir.path_join(file), 1.0, false) != OK:
+		if g.load_hair_file(dir.path_join(hair_file), 1.0, false) != OK:
 			push_error("cannot load " + file)
 			continue
 		var roots := _read_roots(dir.path_join(nm + ".roots"))
@@ -252,7 +260,7 @@ func _attach() -> void:
 		hairs.append(h)
 		grooms.append(g)
 		names.append(nm)
-		print("GROOM %s: %d strands, %d points%s" % [nm, g.get_strand_count(), g.points.size(), ", simulated" if simulated else ""])
+		print("GROOM %s: %d strands, %d points%s" % [hair_file.get_basename(), g.get_strand_count(), g.points.size(), ", simulated" if simulated else ""])
 
 
 func _pose(p_weights: Dictionary) -> void:
