@@ -59,7 +59,7 @@ namespace {
 constexpr int PARAMS_BYTES = 80; // 5 * vec4, std140 -- see water_inc.glsl's Params
 constexpr int OCEAN_INIT_PARAMS_BYTES = 80; // 5 * vec4 -- see water_spectrum_init.glsl's Params
 constexpr int OCEAN_EVOLVE_PARAMS_BYTES = 32; // 2 * vec4 -- see water_spectrum_evolve.glsl's Params
-constexpr int FFT_PARAMS_BYTES = 16; // 1 * ivec4 -- see water_fft.glsl's Params
+constexpr int FFT_PARAMS_BYTES = 16; // 1 * ivec4 -- see water_fft_rows.glsl's Params
 constexpr int FFT_ROWS_MAX_N = 1024; // water_fft_rows.glsl's MAX_N (shared memory); larger grids take the per-stage passes
 constexpr int BLIT_PARAMS_BYTES = 16; // 1 * ivec4 -- see water_blit_*.glsl's Params
 constexpr int FOAM_PARAMS_BYTES = 32; // vec4 + ivec4 -- see water_foam.glsl's Params
@@ -107,20 +107,21 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 		const char *src;
 		RID *shader;
 		RID *pipeline;
+		const char *name;
 	};
 	Entry entries[] = {
-		{ water_ripple_shader_glsl, &shader_ripple, &pipeline_ripple },
-		{ water_spectrum_init_shader_glsl, &shader_spectrum_init, &pipeline_spectrum_init },
-		{ water_spectrum_evolve_shader_glsl, &shader_spectrum_evolve, &pipeline_spectrum_evolve },
-		{ water_fft_shader_glsl, &shader_fft, &pipeline_fft },
-		{ water_fft_rows_shader_glsl, &shader_fft_rows, &pipeline_fft_rows },
-		{ water_blit_ripple_shader_glsl, &shader_blit_ripple, &pipeline_blit_ripple },
-		{ water_blit_ocean_shader_glsl, &shader_blit_ocean, &pipeline_blit_ocean },
-		{ water_foam_shader_glsl, &shader_foam, &pipeline_foam },
-		{ water_shore_foam_shader_glsl, &shader_shore_foam, &pipeline_shore_foam },
-		{ water_swash_shader_glsl, &shader_swash, &pipeline_swash },
-		{ water_flow_offset_shader_glsl, &shader_flow_offset, &pipeline_flow_offset },
-		{ water_surface_waves_shader_glsl, &shader_surface_waves, &pipeline_surface_waves },
+		{ water_ripple_shader_glsl, &shader_ripple, &pipeline_ripple, "WaterSolver ripple" },
+		{ water_spectrum_init_shader_glsl, &shader_spectrum_init, &pipeline_spectrum_init, "WaterSolver spectrum_init" },
+		{ water_spectrum_evolve_shader_glsl, &shader_spectrum_evolve, &pipeline_spectrum_evolve, "WaterSolver spectrum_evolve" },
+		{ water_fft_shader_glsl, &shader_fft, &pipeline_fft, "WaterSolver fft" },
+		{ water_fft_rows_shader_glsl, &shader_fft_rows, &pipeline_fft_rows, "WaterSolver fft_rows" },
+		{ water_blit_ripple_shader_glsl, &shader_blit_ripple, &pipeline_blit_ripple, "WaterSolver blit_ripple" },
+		{ water_blit_ocean_shader_glsl, &shader_blit_ocean, &pipeline_blit_ocean, "WaterSolver blit_ocean" },
+		{ water_foam_shader_glsl, &shader_foam, &pipeline_foam, "WaterSolver foam" },
+		{ water_shore_foam_shader_glsl, &shader_shore_foam, &pipeline_shore_foam, "WaterSolver shore_foam" },
+		{ water_swash_shader_glsl, &shader_swash, &pipeline_swash, "WaterSolver swash" },
+		{ water_flow_offset_shader_glsl, &shader_flow_offset, &pipeline_flow_offset, "WaterSolver flow_offset" },
+		{ water_surface_waves_shader_glsl, &shader_surface_waves, &pipeline_surface_waves, "WaterSolver surface_waves" },
 	};
 	for (Entry &e : entries) {
 		Ref<RDShaderFile> sf;
@@ -131,8 +132,11 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 		}
 		*e.shader = rd->shader_create_from_spirv(sf->get_spirv_stages());
 		ERR_FAIL_COND(e.shader->is_null());
+		// Named, so captures and RD_GRAPH_STATS tell the water's passes apart.
+		rd->set_resource_name(*e.shader, e.name);
 		*e.pipeline = rd->compute_pipeline_create(*e.shader);
 		ERR_FAIL_COND(e.pipeline->is_null());
+		rd->set_resource_name(*e.pipeline, e.name);
 	}
 
 	// Light-space caustic map: a real RD graphics (vertex+fragment) pipeline,
@@ -149,6 +153,7 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 		}
 		shader_caustics = rd->shader_create_from_spirv(sf->get_spirv_stages());
 		ERR_FAIL_COND(shader_caustics.is_null());
+		rd->set_resource_name(shader_caustics, "WaterSolver caustics");
 
 		Vector<RD::VertexAttribute> attrs;
 		RD::VertexAttribute attr;
@@ -229,7 +234,7 @@ void WaterSolverGPU::_rt_free_buffers() {
 		}
 	}
 	RID *bufs[] = { &buf_params, &buf_state_a, &buf_state_b, &buf_height, &buf_spheres, &buf_impulses,
-		&buf_ocean_init_params, &buf_ocean_evolve_params, &buf_fft_params, &buf_fft_rows_params, &buf_fft_cols_params, &buf_h0, &buf_ocean_spec, &buf_fft_a, &buf_fft_b,
+		&buf_ocean_init_params, &buf_ocean_evolve_params, &buf_fft_rows_params, &buf_fft_cols_params, &buf_h0, &buf_ocean_spec, &buf_fft_a, &buf_fft_b,
 		&buf_ocean_spec_dz, &buf_fft_c, &buf_fft_d, &buf_ocean_spec_c, &buf_fft_e, &buf_fft_f, &buf_ocean_spec_d, &buf_fft_g, &buf_fft_h,
 		&buf_blit_ripple_params, &buf_blit_ocean_params, &buf_caustics_params, &buf_foam_params, &buf_foam_cover, &buf_shore_foam_params, &buf_shore_foam_copy_params, &buf_swash_params, &buf_swash_copy_params, &buf_flow_offset_params, &buf_flow_offset_copy_params };
 	for (RID *b : bufs) {
@@ -363,7 +368,6 @@ void WaterSolverGPU::_rt_build_buffers() {
 	// FFT ocean layer.
 	buf_ocean_init_params = rd->uniform_buffer_create(OCEAN_INIT_PARAMS_BYTES);
 	buf_ocean_evolve_params = rd->uniform_buffer_create(OCEAN_EVOLVE_PARAMS_BYTES);
-	buf_fft_params = rd->uniform_buffer_create(FFT_PARAMS_BYTES);
 	buf_h0 = rd->storage_buffer_create(ocells * 4 * sizeof(float));
 	buf_ocean_spec = rd->storage_buffer_create(ocells * 2 * sizeof(float));
 	buf_fft_a = rd->storage_buffer_create(ocells * 2 * sizeof(float));
@@ -414,18 +418,31 @@ void WaterSolverGPU::_rt_build_buffers() {
 		}
 		uset_spectrum_evolve = rd->uniform_set_create(uniforms, shader_spectrum_evolve, 0);
 	}
-	uset_fft_spec_to_a = make_uset3(shader_fft, buf_fft_params, buf_ocean_spec, buf_fft_a);
-	uset_fft_atob = make_uset3(shader_fft, buf_fft_params, buf_fft_a, buf_fft_b);
-	uset_fft_btoa = make_uset3(shader_fft, buf_fft_params, buf_fft_b, buf_fft_a);
-	uset_fft_dz_to_c = make_uset3(shader_fft, buf_fft_params, buf_ocean_spec_dz, buf_fft_c);
-	uset_fft_ctod = make_uset3(shader_fft, buf_fft_params, buf_fft_c, buf_fft_d);
-	uset_fft_dtoc = make_uset3(shader_fft, buf_fft_params, buf_fft_d, buf_fft_c);
-	uset_fft_c_to_e = make_uset3(shader_fft, buf_fft_params, buf_ocean_spec_c, buf_fft_e);
-	uset_fft_etof = make_uset3(shader_fft, buf_fft_params, buf_fft_e, buf_fft_f);
-	uset_fft_ftoe = make_uset3(shader_fft, buf_fft_params, buf_fft_f, buf_fft_e);
-	uset_fft_d_to_g = make_uset3(shader_fft, buf_fft_params, buf_ocean_spec_d, buf_fft_g);
-	uset_fft_gtoh = make_uset3(shader_fft, buf_fft_params, buf_fft_g, buf_fft_h);
-	uset_fft_htog = make_uset3(shader_fft, buf_fft_params, buf_fft_h, buf_fft_g);
+	// The per-stage FFT takes its pass on a push constant (water_fft.glsl): its sets hold only the two buffers.
+	auto make_fft_uset = [&](RID p_in, RID p_out) {
+		Vector<RD::Uniform> uniforms;
+		const RID by_binding[2] = { p_in, p_out };
+		for (int bnd = 0; bnd < 2; bnd++) {
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			u.binding = bnd + 1;
+			u.append_id(by_binding[bnd]);
+			uniforms.push_back(u);
+		}
+		return rd->uniform_set_create(uniforms, shader_fft, 0);
+	};
+	uset_fft_spec_to_a = make_fft_uset(buf_ocean_spec, buf_fft_a);
+	uset_fft_atob = make_fft_uset(buf_fft_a, buf_fft_b);
+	uset_fft_btoa = make_fft_uset(buf_fft_b, buf_fft_a);
+	uset_fft_dz_to_c = make_fft_uset(buf_ocean_spec_dz, buf_fft_c);
+	uset_fft_ctod = make_fft_uset(buf_fft_c, buf_fft_d);
+	uset_fft_dtoc = make_fft_uset(buf_fft_d, buf_fft_c);
+	uset_fft_c_to_e = make_fft_uset(buf_ocean_spec_c, buf_fft_e);
+	uset_fft_etof = make_fft_uset(buf_fft_e, buf_fft_f);
+	uset_fft_ftoe = make_fft_uset(buf_fft_f, buf_fft_e);
+	uset_fft_d_to_g = make_fft_uset(buf_ocean_spec_d, buf_fft_g);
+	uset_fft_gtoh = make_fft_uset(buf_fft_g, buf_fft_h);
+	uset_fft_htog = make_fft_uset(buf_fft_h, buf_fft_g);
 	// The shared-memory FFT (water_fft_rows.glsl): all four transforms of a step in two dispatches, rows from the
 	// spectra into a/c/e/g, then columns into b/d/f/h -- where the per-stage chain also lands.
 	if (on <= FFT_ROWS_MAX_N && bool(GLOBAL_GET("physics/physx_3d/water/shared_memory_fft"))) {
@@ -1325,60 +1342,57 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 		put_i(28, 0);
 		rd->buffer_update(buf_ocean_evolve_params, 0, OCEAN_EVOLVE_PARAMS_BYTES, eb.ptr());
 	}
+	// The spectrum's evolution and every FFT pass in one compute list, barriers between them: the per-stage
+	// passes take their stage on a push constant, so no buffer copy splits the list.
 	{
 		RD::ComputeListID cl = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(cl, pipeline_spectrum_evolve);
 		rd->compute_list_bind_uniform_set(cl, uset_spectrum_evolve, 0);
 		rd->compute_list_dispatch(cl, groups_for(on), groups_for(on), 1);
-		rd->compute_list_end();
-	}
-
-	if (uset_fft_rows.is_valid()) {
-		RD::ComputeListID cl = rd->compute_list_begin();
-		rd->compute_list_bind_compute_pipeline(cl, pipeline_fft_rows);
-		rd->compute_list_bind_uniform_set(cl, uset_fft_rows, 0);
-		rd->compute_list_dispatch(cl, 1, on, 4);
 		rd->compute_list_add_barrier(cl);
-		rd->compute_list_bind_uniform_set(cl, uset_fft_cols, 0);
-		rd->compute_list_dispatch(cl, 1, on, 4);
-		rd->compute_list_end();
-	}
-	bool first = true;
-	bool cur_is_a = false;
-	for (int dir = 0; dir < 2 && !uset_fft_rows.is_valid(); dir++) {
-		for (int p = 0; p < ocean_log2n; p++) {
-			const int ns = 1 << (p + 1);
-			Vector<uint8_t> fb;
-			fb.resize(FFT_PARAMS_BYTES);
-			int32_t vals[4] = { on, ns, dir == 0 ? 1 : 0, 0 };
-			memcpy(fb.ptrw(), vals, sizeof(vals));
-			rd->buffer_update(buf_fft_params, 0, FFT_PARAMS_BYTES, fb.ptr());
-
-			// Both chains (height + x displacement, z displacement) share each
-			// pass's params and ping-pong in lockstep.
-			RID usets_pass[4];
-			if (first) {
-				usets_pass[0] = uset_fft_spec_to_a;
-				usets_pass[1] = uset_fft_dz_to_c;
-				usets_pass[2] = uset_fft_c_to_e;
-				usets_pass[3] = uset_fft_d_to_g;
-				first = false;
-				cur_is_a = true;
-			} else {
-				usets_pass[0] = cur_is_a ? uset_fft_atob : uset_fft_btoa;
-				usets_pass[1] = cur_is_a ? uset_fft_ctod : uset_fft_dtoc;
-				usets_pass[2] = cur_is_a ? uset_fft_etof : uset_fft_ftoe;
-				usets_pass[3] = cur_is_a ? uset_fft_gtoh : uset_fft_htog;
-				cur_is_a = !cur_is_a;
-			}
-			RD::ComputeListID cl = rd->compute_list_begin();
+		if (uset_fft_rows.is_valid()) {
+			rd->compute_list_bind_compute_pipeline(cl, pipeline_fft_rows);
+			rd->compute_list_bind_uniform_set(cl, uset_fft_rows, 0);
+			rd->compute_list_dispatch(cl, 1, on, 4);
+			rd->compute_list_add_barrier(cl);
+			rd->compute_list_bind_uniform_set(cl, uset_fft_cols, 0);
+			rd->compute_list_dispatch(cl, 1, on, 4);
+		} else {
 			rd->compute_list_bind_compute_pipeline(cl, pipeline_fft);
-			for (const RID &pass_uset : usets_pass) {
-				rd->compute_list_bind_uniform_set(cl, pass_uset, 0);
-				rd->compute_list_dispatch(cl, groups_for(on), groups_for(on), 1);
+			bool first = true;
+			bool cur_is_a = false;
+			for (int dir = 0; dir < 2; dir++) {
+				for (int p = 0; p < ocean_log2n; p++) {
+					const int32_t push[4] = { on, 1 << (p + 1), dir == 0 ? 1 : 0, 0 };
+					// Both chains (height + x displacement, z displacement) share each
+					// pass's params and ping-pong in lockstep.
+					RID usets_pass[4];
+					if (first) {
+						usets_pass[0] = uset_fft_spec_to_a;
+						usets_pass[1] = uset_fft_dz_to_c;
+						usets_pass[2] = uset_fft_c_to_e;
+						usets_pass[3] = uset_fft_d_to_g;
+						first = false;
+						cur_is_a = true;
+					} else {
+						usets_pass[0] = cur_is_a ? uset_fft_atob : uset_fft_btoa;
+						usets_pass[1] = cur_is_a ? uset_fft_ctod : uset_fft_dtoc;
+						usets_pass[2] = cur_is_a ? uset_fft_etof : uset_fft_ftoe;
+						usets_pass[3] = cur_is_a ? uset_fft_gtoh : uset_fft_htog;
+						cur_is_a = !cur_is_a;
+					}
+					if (dir > 0 || p > 0) {
+						rd->compute_list_add_barrier(cl);
+					}
+					for (const RID &pass_uset : usets_pass) {
+						rd->compute_list_bind_uniform_set(cl, pass_uset, 0);
+						rd->compute_list_set_push_constant(cl, push, sizeof(push));
+						rd->compute_list_dispatch(cl, groups_for(on), groups_for(on), 1);
+					}
+				}
 			}
-			rd->compute_list_end();
 		}
+		rd->compute_list_end();
 	}
 	// Always lands in fft_b (and fft_d, fft_f, fft_h) -- 2*log2(N) passes is
 	// always even (see the header's note).
