@@ -42,7 +42,8 @@ more (mesh shading, other ray tracing stages, other feature variants), and Windo
 
 1. **Static** (seconds, also the pre-commit hooks): `check_shader_preprocessor.py` (`#if`/`#endif` pairing per stage
    section), `check_shader_allocations.py` (an `RT_FLAG_*` bit or `rt_params` slot taken by two names, or different in
-   C++ and GLSL), `check_gpu_records.py` (hit group offsets built without `RT_SBT_RAY_TYPES`; C++ structs whose
+   C++ and GLSL; a flag in the sample mode bits hit stages are specialized without, `RT_HIT_STAGE_FLAGS_MASK`, or hit stage
+   code reading them), `check_gpu_records.py` (hit group offsets built without `RT_SBT_RAY_TYPES`; C++ structs whose
    `static_assert` size differs from the GLSL struct's std430 size), `check_rt_stage_builtins.py` (hit-only built-ins reachable from callables and the raygen's inline
    shadows), `check_msvc_builtins.py` (GCC/Clang-only `__builtin_` outside a GCC/Clang guard).
 2. **clang syntax** on the C++ changed since the base, in single precision and with `-DREAL_T_IS_DOUBLE`
