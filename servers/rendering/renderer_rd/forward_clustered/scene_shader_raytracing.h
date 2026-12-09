@@ -123,6 +123,10 @@ public:
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
 	static_assert(uint32_t(RT_FLAG_SCENE_NO_HAIR) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
+	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
+	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
+	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT);
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
@@ -835,6 +839,24 @@ private:
 	bool async_compilation_enabled = true;
 	bool parallel_builds = false; // rendering/pathtracing/precompile/parallel_hit_groups on a device that allows it.
 	Mutex spirv_compile_mutex; // Serialize glslang calls (RD::shader_compile_spirv_from_source).
+	// Hit group and base shaders shared by the variants that compile them from the same SPIR-V (variants that differ
+	// only in what the stages read as specialization constants), so the driver's per hit group libraries, keyed on
+	// the shader and its specialization constants, are reused instead of compiled again for every variant. Counted:
+	// a bundle releases its shaders with _shader_release(). Any thread.
+	struct SharedShader {
+		RID rid;
+		uint32_t refs = 0;
+	};
+	HashMap<uint64_t, SharedShader> shared_shaders;
+	HashMap<RID, uint64_t> shared_shader_keys;
+	Mutex shared_shaders_mutex;
+	static uint64_t _shader_key(const Vector<RD::ShaderStageSPIRVData> &p_stages);
+	static uint64_t _shader_key(const Vector<uint8_t> &p_binary);
+	RID _shader_acquire(uint64_t p_key);
+	RID _shader_share(uint64_t p_key, RID p_new);
+	RID _shader_from_bytecode_shared(const Vector<uint8_t> &p_binary);
+	void _shader_release(RID p_shader);
+	static Vector<RD::PipelineSpecializationConstant> _hit_stage_spec_constants(uint32_t p_rt_flags);
 	CompileLane compile_lane;
 	uint32_t ready_version = 0;
 
