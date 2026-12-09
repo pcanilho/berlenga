@@ -169,6 +169,11 @@ var raster := false
 var spp := 16
 var pt_debug := 0
 var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the frames timed (see the header).
+# --pt-scale=S: path traced stills (not --realtime) through DLSS from S of the output instead of DLAA (1.0), so a
+# reuse A/B sees the input Ray Reconstruction gets at a realtime scale. A shot key too. With --fixed-fps every launch
+# reaches its first shot's still at the same moment (the clock stops there, see _process), so a launch per setting and
+# a 64 spp still after it (frozen, --pt-scale=1) give same-moment stills against a reference.
+var pt_scale := 1.0
 var time_frames := 240
 var frame_gen := false
 var wind := Vector2(3, 1)
@@ -284,7 +289,7 @@ var t_frames := 0
 # --time-frames=N, --sr-preset=X / --rr-preset=X (back to the launch's, or the driver's default '?'),
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "pt-scale"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
@@ -608,6 +613,7 @@ func _ready() -> void:
 		elif a.begins_with("--pt-debug="): pt_debug = int(a.substr(11))
 		elif a == "--realtime": realtime = 0.5
 		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
+		elif a.begins_with("--pt-scale="): pt_scale = float(a.substr(11))
 		elif a.begins_with("--time-frames="): time_frames = int(a.substr(14))
 		elif a == "--fg": frame_gen = true
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
@@ -4635,7 +4641,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "pt-scale": pt_scale}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4687,7 +4693,7 @@ func _pt_scaling() -> void:
 		return # --realtime: DLSS at its scale in both modes, set with the environment.
 	if not raster and not OS.get_environment("GRASS_DIAG").contains("nodlss"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
-		get_viewport().scaling_3d_scale = 1.0
+		get_viewport().scaling_3d_scale = pt_scale
 	else:
 		get_viewport().scaling_3d_mode = _raster_scaling
 		get_viewport().scaling_3d_scale = _raster_scale
@@ -4713,6 +4719,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
 	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
+	pt_scale = float(p_shot.get("pt-scale", _shot_cmd["pt-scale"]))
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
 	_pt_scaling()
