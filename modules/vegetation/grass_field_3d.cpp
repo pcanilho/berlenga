@@ -49,6 +49,7 @@
 #include "scene/resources/3d/sky_material.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/sky.h"
+#include "servers/rendering/shader_types.h"
 #include "scene/resources/material.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "plant_generator.h"
@@ -1314,6 +1315,9 @@ void fragment() {
 		if (blade_pose_state) {
 			code += "#define GRASS_BLADE_POSE\n"; // Step 3f: the blade's whole pose per blade (else 3d: its wind only).
 		}
+		if (_shadow_thin_supported()) {
+			code += "#define GRASS_SHADOW_THIN\n"; // The cull thins the blades per cascade; the kept ones widen here.
+		}
 		code += R"(
 varying float v_t;
 varying float v_dry;
@@ -1341,6 +1345,11 @@ uniform float color_variation;
 uniform float fibre_shading = 0.8;
 uniform float blade_arch = 0.0;
 uniform bool blade_state = true; // GrassField3D.blade_state: the wind from instance_state() (off: per vertex, A/B).
+#ifdef GRASS_SHADOW_THIN
+// Coverage-preserving shadow thinning (GrassField3D.shadow_thinning; docs/ideas/grass-shadow-lod.md): the blade width
+// and least keep fraction the tiles' MultiMeshes cull by (multimesh_set_shadow_thinning()); x 0: off.
+uniform vec2 shadow_thin;
+#endif
 )";
 		code += GRASS_COLOR_CODE;
 		code += VegetationLight::SHADER_CODE;
@@ -1909,7 +1918,16 @@ void vertex() {
 	vec3 across = vec3(1.0, 0.0, 0.0);
 	vec3 tangent = vec3(0.0, 1.0, 0.0);
 	if (shape) {
-		p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
+		float side_w = side;
+#ifdef GRASS_SHADOW_THIN
+		// In a cascade whose texel is wider than a blade the cull keeps a share p of the blades (by a hash of each one's
+		// position): each kept blade casts 1 / p as wide, so the shadow's coverage stays (Cook et al. 2007, stochastic
+		// simplification). The same p as the cull's: clamp(width / texel, keep_min, 1).
+		if (SHADOW_TEXEL > 0.0 && shadow_thin.x > 0.0) {
+			side_w = side / clamp(shadow_thin.x / SHADOW_TEXEL, shadow_thin.y, 1.0);
+		}
+#endif
+		p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
 		// Rounded across its width, as a real blade.
 		vec3 n = normalize(cross(across, tangent));
 		// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
@@ -2221,6 +2239,7 @@ void fragment() {
 	_publish_graze();
 	_publish_mow();
 	material->set_shader_parameter("view_facing", view_facing);
+	material->set_shader_parameter("shadow_thin", _shadow_thin_params());
 	material->set_shader_parameter("fibre_shading", fibre_shading);
 	material->set_shader_parameter("blade_arch", blade_arch);
 	material->set_shader_parameter("blade_state", blade_state);
@@ -3856,6 +3875,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 		tile.mmi->set_multimesh(mm);
 		tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 		tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+		_shadow_thin_apply(tile.mmi);
 		add_child(tile.mmi, false, INTERNAL_MODE_BACK);
 		_attach_ray_shell(tile.mmi, p_map);
 		blade_count += xforms.size();
@@ -4081,6 +4101,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 	tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+	_shadow_thin_apply(tile.mmi);
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ray_shell(tile.mmi, p_map);
 	blade_count += count;
@@ -4530,6 +4551,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	// Shadows from the nearer rings only: past a hundred metres or so a blade's shadow is under a pixel (the near
 	// tiles' self shade in their light term carries the sward's darkening).
 	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
+	_shadow_thin_apply(r_tile.mmi);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << level), p_map);
@@ -4649,6 +4671,7 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	r_tile.mmi = memnew(MultiMeshInstance3D);
 	r_tile.mmi->set_multimesh(mm);
 	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
+	_shadow_thin_apply(r_tile.mmi);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
@@ -8105,6 +8128,52 @@ void GrassField3D::set_blade_state(bool p_enabled) {
 	}
 }
 
+// Coverage-preserving grass shadow LOD (docs/ideas/grass-shadow-lod.md; Cook, Halstead, Planck and Ryu 2007,
+// "Stochastic Simplification of Aggregate Detail"): in a cascade whose texel (SHADOW_TEXEL) is wider than a blade, the
+// GPU cull keeps a share p = clamp(blade_width / texel, keep_min, 1) of the blades and the material widens each kept
+// one by 1 / p. Needs the engine's SHADOW_TEXEL; without it the blades stay whole in every cascade.
+bool GrassField3D::_shadow_thin_supported() {
+	static const bool supported = ShaderTypes::get_singleton() && ShaderTypes::get_singleton()->get_functions(RSE::SHADER_SPATIAL).has("global") && ShaderTypes::get_singleton()->get_functions(RSE::SHADER_SPATIAL)["global"].built_ins.has("SHADOW_TEXEL");
+	return supported;
+}
+
+Vector2 GrassField3D::_shadow_thin_params() const {
+	return shadow_thinning && _shadow_thin_supported() ? Vector2(blade_width, shadow_thin_keep_min) : Vector2();
+}
+
+void GrassField3D::_shadow_thin_apply(MultiMeshInstance3D *p_mmi) const {
+	if (p_mmi && p_mmi->get_multimesh().is_valid()) {
+		const Vector2 t = _shadow_thin_params();
+		RenderingServer::get_singleton()->multimesh_set_shadow_thinning(p_mmi->get_multimesh()->get_rid(), t.x, t.y);
+	}
+}
+
+void GrassField3D::_shadow_thin_update() {
+	if (material.is_valid()) {
+		material->set_shader_parameter("shadow_thin", _shadow_thin_params());
+	}
+	for (KeyValue<Vector2i, Tile> &E : tiles) {
+		if (E.value.mmi) {
+			_shadow_thin_apply(E.value.mmi);
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &E : ring_tiles) {
+		if (E.value.mmi) {
+			_shadow_thin_apply(E.value.mmi);
+		}
+	}
+}
+
+void GrassField3D::set_shadow_thinning(bool p_enabled) {
+	shadow_thinning = p_enabled;
+	_shadow_thin_update();
+}
+
+void GrassField3D::set_shadow_thin_keep_min(float p_keep) {
+	shadow_thin_keep_min = CLAMP(p_keep, 0.01f, 1.0f);
+	_shadow_thin_update();
+}
+
 void GrassField3D::set_blade_pose_state(bool p_enabled) {
 	if (blade_pose_state == p_enabled) {
 		return;
@@ -9243,6 +9312,8 @@ void GrassField3D::_bind_methods() {
 	GRASS_BIND(set_shadow_lods, is_shadow_lods, "enabled")
 	GRASS_BIND(set_blade_state, is_blade_state, "enabled")
 	GRASS_BIND(set_blade_pose_state, is_blade_pose_state, "enabled")
+	GRASS_BIND(set_shadow_thinning, is_shadow_thinning, "enabled")
+	GRASS_BIND(set_shadow_thin_keep_min, get_shadow_thin_keep_min, "keep")
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &GrassField3D::set_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_shot"), &GrassField3D::is_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_frozen"), &GrassField3D::is_still_frozen);
@@ -9356,6 +9427,8 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_lods"), "set_shadow_lods", "is_shadow_lods");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_state"), "set_blade_state", "is_blade_state");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_pose_state"), "set_blade_pose_state", "is_blade_pose_state");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_thinning"), "set_shadow_thinning", "is_shadow_thinning");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shadow_thin_keep_min", PROPERTY_HINT_RANGE, "0.01,1,0.01"), "set_shadow_thin_keep_min", "get_shadow_thin_keep_min");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lean", PROPERTY_HINT_RANGE, "0,1.4,0.01,radians_as_degrees"), "set_lean", "get_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "base_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_base_color", "get_base_color");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "tip_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_tip_color", "get_tip_color");

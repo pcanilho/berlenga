@@ -562,6 +562,12 @@ private:
 	bool blade_mesh_plain = false; // blade_mesh is the plain strip (not a crop's), with shadow LODs.
 	bool shadow_lods = true;
 	bool blade_state = true; // The blade's wind worked out once per blade per frame in compute (instance_state()).
+	bool shadow_thinning = true; // Coverage-preserving blade thinning per shadow cascade (needs SHADOW_TEXEL)
+	float shadow_thin_keep_min = 0.25f; // The least share of blades a cascade keeps (each then 4x as wide)
+	static bool _shadow_thin_supported();
+	Vector2 _shadow_thin_params() const;
+	void _shadow_thin_apply(MultiMeshInstance3D *p_mmi) const;
+	void _shadow_thin_update();
 	bool blade_pose_state = true; // With blade_state: the blade's whole pose per blade (3 vec4), not only its wind (1).
 	Ref<ShaderMaterial> material;
 	int blade_count = 0;
@@ -778,6 +784,10 @@ public:
 	bool is_blade_state() const { return blade_state; }
 	void set_blade_pose_state(bool p_enabled);
 	bool is_blade_pose_state() const { return blade_pose_state; }
+	void set_shadow_thinning(bool p_enabled);
+	bool is_shadow_thinning() const { return shadow_thinning; }
+	void set_shadow_thin_keep_min(float p_keep);
+	float get_shadow_thin_keep_min() const { return shadow_thin_keep_min; }
 	void set_ground_tint(const Color &p_color);
 	Color get_ground_tint() const { return ground_tint; }
 	void set_ground_tint_enabled(bool p_enabled);
