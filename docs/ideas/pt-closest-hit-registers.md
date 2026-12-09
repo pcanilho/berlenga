@@ -1,0 +1,68 @@
+# Path tracer closest hit: registers and spills
+
+The base closest hit (every opaque material's hit group) is the path tracer's largest program. An audit
+counted 216k instructions and 15k spilled registers. Occupancy limits trace throughput on large GPUs, so the
+goal here is fewer live registers and spills with the same image.
+
+## Sources
+
+- NVIDIA, "Path Tracing Optimizations in Indiana Jones: Shader Execution Reordering and Live State Reductions"
+  (L. Bavoil, May 2025). It removed spilled live state at the trace call by turning a loop into branches, demoting
+  values to fp16, using 16-bit counters and packing. Spilled bytes fell from 222 to 84 and TraceMain from 3.63 to
+  3.08 ms. Their tool is Nsight Graphics' per-call-site live state view.
+- Laine, Karras, Aila, "Megakernels Considered Harmful: Wavefront Path Tracing on GPUs" (HPG 2013). A
+  megakernel's register use is set by its largest inlined path, which drags occupancy for every path.
+- The earlier note in `optimisation.md`, "Path tracer pipeline build memory: one call site". Drivers inline every
+  call, so code size is the sum over call sites of each callee's size. The remedy is one call site per heavy
+  function. That note cut the integrator's copies; this one applies the same rule inside the material evaluation.
+
+## How it is measured
+
+`tools/rt_shader_stats` (added with the inline shadow rays work) compiles the pipeline's stages on RADV's null device (navi31) and reads the compiler
+statistics: instructions, spilled VGPRs and SGPRs, scratch and pre-scheduling VGPRs (the real register demand;
+RADV caps ray tracing stages at 132 VGPRs, so anything above spills).
+
+The figure depends on the specialization constants. With every constant at its default (all scene features
+compiled in, the per-group light path) the base closest hit is about 205k instructions; that is the audit's
+figure. A real scene elides the features it does not use (`RT_FLAGS` bits 11 to 17), so a forest scene with no
+hair, snow, ground, mud or wet surfaces (flags `0x1003f900`) compiles to about 71k. Both are tracked below.
+
+Image check: the lavapipe materials bench (hair, hair cards, hair back light, coat, back light, transmission;
+320x180, 4 spp, 24 frames, cache and reordering off). Two runs of one build are bit-identical on all six, so any
+pixel that moves is a real change.
+
+## Cut 1: one call per lobe density and per hair evaluation
+
+Each heavy function was called more than once from the same caller, so the compiled code held several copies:
+
+- Hair shells evaluate the fibre twice (the light direction and its mirror). `hair_f()` and `hair_pdf()` now take
+  both directions and share the outgoing-side terms (azimuthal offsets, attenuation per lobe, tilt), adding the two
+  sums at the end in the same order as before.
+- `evalCombinedBRDFSeparate()` called the specular term in two branches (with and without a separate specular
+  normal). One call now takes the prepared data from either branch.
+- `surface_continuation_pdf()` and its helpers called the same inner density in several branches. Each is now
+  called once and the result reused.
+
+| Base closest hit, RADV navi31 | Instructions | Spilled VGPRs | Pre-sched VGPRs |
+|---|---|---|---|
+| Forest flags `0x1003f900`, main | 70594 | 3499 | 202 |
+| Forest flags, cut 1 | 66927 (-5%) | 3499 | 202 |
+| All features `0x30000904`, main | 197722 | 11140 | 239 |
+| All features, cut 1 | 167844 (-15%) | 10448 (-6%) | 239 |
+| Hair scenes `0x3001f904`, main | 138371 | 5899 | 231 |
+| Hair scenes, cut 1 | 109524 (-21%) | 5438 (-8%) | 219 |
+
+Image: bit-identical to main on all six materials bench scenes.
+
+Tried and dropped: evaluating the two hair directions in a loop (more spills), and folding the ground relief's
+four taps into a loop (-0.6%).
+
+## What is left
+
+Stubbing parts out (3 bounces, all features elided, 66.8k / 3680 spills) shows where the rest is:
+
+- The BSDF evaluation for light samples is about 44% of the spills: `evalCombinedBRDFSeparate()` still has three
+  copies (sun sample, lamp sample, emissive sample). The sun and lamp samples are mutually exclusive per hit, so
+  one call site serves both (cut 2, stacked on the inline shadow rays work because it edits the same functions).
+- The emissive triangle sample alone: without it 47k instructions and 1.9k spills.
+- Ground and mud blocks: about 30k instructions each when the scene has them.
