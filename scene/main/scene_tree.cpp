@@ -45,6 +45,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "scene/animation/tween.h"
 #include "scene/debugger/scene_debugger.h"
 #include "scene/gui/control.h"
+#include "scene/main/boot_splash.h"
 #include "scene/main/multiplayer_api.h"
 #include "scene/main/node.h"
 #include "scene/main/viewport.h"
@@ -1875,6 +1876,35 @@ void SceneTree::add_current_scene(Node *p_current) {
 	root->add_child(p_current);
 }
 
+void SceneTree::set_boot_splash(Node *p_splash) {
+	boot_splash = p_splash ? p_splash->get_instance_id() : ObjectID();
+}
+
+void SceneTree::_boot_splash_finished(Node *p_splash) {
+	if (p_splash && boot_splash == p_splash->get_instance_id()) {
+		boot_splash = ObjectID();
+		emit_signal(SNAME("boot_splash_finished"));
+	}
+}
+
+void SceneTree::release_boot_splash(bool p_fade) {
+	BootSplash *splash = ObjectDB::get_instance<BootSplash>(boot_splash);
+	if (splash) {
+		splash->release(p_fade);
+	}
+}
+
+void SceneTree::set_boot_splash_progress(double p_fraction, const String &p_text) {
+	BootSplash *splash = ObjectDB::get_instance<BootSplash>(boot_splash);
+	if (splash) {
+		splash->set_game_progress(p_fraction, p_text);
+	}
+}
+
+bool SceneTree::is_boot_splash_visible() const {
+	return ObjectDB::get_instance<BootSplash>(boot_splash) != nullptr;
+}
+
 RequiredResult<SceneTreeTimer> SceneTree::create_timer(double p_delay_sec, bool p_process_always, bool p_process_in_physics, bool p_ignore_time_scale) {
 	_THREAD_SAFE_METHOD_
 	Ref<SceneTreeTimer> stt;
@@ -2062,6 +2092,9 @@ void SceneTree::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_current_scene", "child_node"), &SceneTree::set_current_scene);
 	ClassDB::bind_method(D_METHOD("get_current_scene"), &SceneTree::get_current_scene);
+	ClassDB::bind_method(D_METHOD("release_boot_splash", "fade"), &SceneTree::release_boot_splash, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("set_boot_splash_progress", "fraction", "text"), &SceneTree::set_boot_splash_progress, DEFVAL(String()));
+	ClassDB::bind_method(D_METHOD("is_boot_splash_visible"), &SceneTree::is_boot_splash_visible);
 
 	ClassDB::bind_method(D_METHOD("change_scene_to_file", "path"), &SceneTree::change_scene_to_file);
 	ClassDB::bind_method(D_METHOD("change_scene_to_packed", "packed_scene"), &SceneTree::change_scene_to_packed);
@@ -2096,6 +2129,7 @@ void SceneTree::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("node_configuration_warning_changed", PropertyInfo(Variant::OBJECT, "node", PROPERTY_HINT_RESOURCE_TYPE, Node::get_class_static())));
 
 	ADD_SIGNAL(MethodInfo("process_frame"));
+	ADD_SIGNAL(MethodInfo("boot_splash_finished"));
 	ADD_SIGNAL(MethodInfo("physics_frame"));
 
 	BIND_ENUM_CONSTANT(GROUP_CALL_DEFAULT);
