@@ -21,14 +21,16 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// ORCA per-frame radiance cache (rendering/pathtracing/radiance_cache_per_frame): 0 off, 1 the sparse pass (one
 	// pixel per 4x4 tile traces full paths and fills the cache), 2 the reconstruction pass (the other pixels read it).
 	uint orca_phase;
-	uint orca_width; // the frame's columns (the sparse pass launches one thread a tile)
-	uint orca_seed; // the frame's draw of each tile's sparse pixel
+	// ORCA: the frame's columns (the sparse pass launches one thread a tile) in the low 16 bits, the frame's draw of
+	// each tile's sparse pixel in the high 16.
+	uint orca_width_seed;
+	uint pad_reserved; // the RT GI tier's variable-rate length (integration trees)
 }
 rt_launch_band;
 
 // ORCA: the tile's sparse pixel, drawn per frame (stratified, as SHaRC's 5x5 block; ORCA uses blue or FAST noise).
 uint rt_orca_tile_slot(uvec2 p_tile) {
-	uint h = (p_tile.x * 0x8da6b343u) ^ (p_tile.y * 0xd8163841u) ^ (rt_launch_band.orca_seed * 0xcb1ab31fu);
+	uint h = (p_tile.x * 0x8da6b343u) ^ (p_tile.y * 0xd8163841u) ^ ((rt_launch_band.orca_width_seed >> 16u) * 0xcb1ab31fu);
 	h ^= h >> 16u;
 	h *= 0x7feb352du;
 	h ^= h >> 15u;
@@ -47,7 +49,7 @@ uvec2 rt_launch_pixel() {
 	return id * 4u + uvec2(slot & 3u, slot >> 2u);
 }
 #define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
-#define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? rt_launch_band.orca_width : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+#define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
 #define SHADER_IS_SRGB false
 

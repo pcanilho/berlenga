@@ -726,7 +726,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				const uint32_t sample_begin = whole ? 0u : uint32_t(s0);
 				const uint32_t sample_end = whole ? 0u : (s0 + run_samples >= spp ? UINT32_MAX : uint32_t(s0 + run_samples));
 				for (uint32_t y = 0; y < launch_h; y += band_rows) {
-					const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, phase, (uint32_t)width, orca_seed };
+					const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, phase, ((uint32_t)width & 0xffffu) | (orca_seed << 16), 0u };
 					RD::get_singleton()->raytracing_list_set_push_constant(raytracing_list, band, sizeof(band));
 					RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, hit_sbt, launch_w, MIN(band_rows, launch_h - y), 1);
 				}
