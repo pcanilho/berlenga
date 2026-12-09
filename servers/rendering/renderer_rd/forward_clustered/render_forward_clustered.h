@@ -814,6 +814,7 @@ protected:
 		bool in_camera_cutout = true;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
 		RID instance_state_material;
+		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
 		RID lightmap_instance;

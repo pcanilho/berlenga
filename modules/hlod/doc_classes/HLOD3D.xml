@@ -35,6 +35,12 @@
 				The stats of the last [method bake].
 			</description>
 		</method>
+		<method name="is_impostors_traced" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while the impostor nodes draw the meshes themselves because the viewport path traces.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="bake_path" type="String" setter="set_bake_path" getter="get_bake_path" default="&quot;&quot;">
@@ -51,6 +57,21 @@
 		</member>
 		<member name="hull_shadows" type="bool" setter="set_hull_shadows" getter="is_hull_shadows" default="true">
 			From [member shadow_hull_distance] the stand-ins cast shadows through the convex hulls of their meshes instead of their own triangles. Alpha-tested, transparent and shader-material meshes keep their own.
+		</member>
+		<member name="impostor_fade" type="bool" setter="set_impostor_fade" getter="is_impostor_fade" default="true">
+			The originals fade out over their impostor node across [member margin] each side of the switch ([constant GeometryInstance3D.VISIBILITY_RANGE_FADE_DEPENDENCIES]), drawn dithered in the opaque passes where [member ProjectSettings.rendering/visibility_range/dithered_fade] is on, so the switch does not pop. If [code]false[/code], the margin is only hysteresis.
+		</member>
+		<member name="impostor_frames" type="int" setter="set_impostor_frames" getter="get_impostor_frames" default="8">
+			Views a side of an impostor kind's hemi-octahedral atlas ([code]impostor_frames[/code] squared views). The size of each view follows the pixel rule: its texel is at most [method error_at] at the kind's switch distance less [member margin], where the impostor first shows, 32 to 256 texels.
+		</member>
+		<member name="impostor_max_size" type="float" setter="set_impostor_max_size" getter="get_impostor_max_size" default="64.0">
+			The largest extent, in metres, a placed mesh may have (at its largest instance) to be drawn far away as an impostor rather than merged.
+		</member>
+		<member name="impostor_min_triangles" type="int" setter="set_impostor_min_triangles" getter="get_impostor_min_triangles" default="1000">
+			The fewest triangles a placed mesh must have to be drawn far away as an impostor; lighter meshes are merged.
+		</member>
+		<member name="impostors" type="bool" setter="set_impostors" getter="is_impostors" default="true">
+			If [code]true[/code], compact, heavy meshes (trees, dense rocks) are drawn at level 0 as octahedral impostors, one [MultiMeshInstance3D] per cell and mesh, instead of being merged; they join no coarser level. Raster only: while the viewport path traces, those nodes draw the meshes themselves at the same places and switch, so path tracing loses no detail. A mesh opts out with the meta [code]hlod_impostor[/code] set to [code]false[/code]. See [code]docs/ideas/impostors-hlod.md[/code].
 		</member>
 		<member name="keep_instanced" type="int" setter="set_keep_instanced" getter="get_keep_instanced" default="16">
 			A mesh placed by at least this many [MeshInstance3D] nodes is left out of the first level, since the renderer already draws its copies together; it joins from the second level. 0 merges everything from the first level.

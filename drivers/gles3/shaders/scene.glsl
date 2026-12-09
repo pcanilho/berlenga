@@ -2344,6 +2344,7 @@ void main() {
 	vec3 light_vertex = vertex;
 #endif //LIGHT_VERTEX_USED
 	float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET (Forward+ only)
+	vec2 streaming_uv = vec2(0.0); // STREAMING_UV (texture streaming, Forward+ and Mobile only)
 	float positional_shadow_offset = 0.0; // POSITIONAL_SHADOW_OFFSET (Forward+ and Mobile only)
 	float sun_shadow = 1.0; // SUN_SHADOW (Forward+ and Mobile only)
 

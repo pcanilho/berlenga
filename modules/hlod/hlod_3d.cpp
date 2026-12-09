@@ -31,7 +31,19 @@
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/3d/occluder_instance_3d.h"
 #include "scene/main/scene_tree.h"
+#include "scene/main/viewport.h"
+#include "scene/resources/3d/world_3d.h"
+#include "scene/resources/environment.h"
+#include "scene/resources/image_texture.h"
+#include "scene/resources/streamed_texture.h"
 #include "scene/resources/surface_tool.h"
+#include "scene/3d/camera_3d.h"
+
+#include "modules/modules_enabled.gen.h" // For vegetation.
+
+#ifdef MODULE_VEGETATION_ENABLED
+#include "modules/vegetation/plant_generator.h"
+#endif
 
 static const char *HLOD_ROOT = "HLODCells";
 static const char *HLOD_META = "_hlod_parented";
@@ -561,6 +573,8 @@ void HLOD3D::clear() {
 			}
 		}
 	}
+	impostor_nodes.clear();
+	impostors_traced = false;
 	if (root) {
 		root->queue_free();
 		remove_child(root);
@@ -572,6 +586,381 @@ void HLOD3D::clear() {
 		old->queue_free();
 	}
 	stats = Dictionary();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Impostor kinds (docs/ideas/impostors-hlod.md).
+
+static const char *IMPOSTOR_META = "_hlod_impostor"; // on an impostor node: its impostor mesh
+static const char *TRACED_META = "_hlod_traced"; // on an impostor node: the original, drawn while path traced
+
+int HLOD3D::_triangle_count(const Ref<Mesh> &p_mesh) {
+	int n = 0;
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const int idx = p_mesh->surface_get_array_index_len(i);
+		n += (idx > 0 ? idx : p_mesh->surface_get_array_len(i)) / 3;
+	}
+	return n;
+}
+
+bool HLOD3D::_impostor_candidate(const Source &p_source) const {
+#ifdef MODULE_VEGETATION_ENABLED
+	if (!p_source.original || p_source.mesh.is_null() || p_source.xforms.is_empty()) {
+		return false;
+	}
+	if (p_source.mesh->has_meta(SNAME("hlod_impostor")) && !bool(p_source.mesh->get_meta(SNAME("hlod_impostor")))) {
+		return false; // the mesh opts out
+	}
+	if (p_source.node->get_material_override().is_valid()) {
+		return false; // the impostor bakes the mesh's own materials
+	}
+	MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_source.node);
+	if (mi) {
+		for (int i = 0; i < mi->get_surface_override_material_count(); i++) {
+			if (mi->get_surface_override_material(i).is_valid()) {
+				return false;
+			}
+		}
+	}
+	if (_triangle_count(p_source.mesh) < impostor_min_triangles) {
+		return false; // cheap enough to merge
+	}
+	if (!PlantGenerator::can_make_impostor(p_source.mesh)) {
+		return false; // a custom shader (a rock's): its look is not the baker's to rebuild, so it merges
+	}
+	// Compact: no bigger than impostor_max_size at its largest instance (a tree or a boulder, not a street).
+	const real_t extent = p_source.mesh->get_aabb().get_longest_axis_size();
+	for (const Transform3D &x : p_source.xforms) {
+		const Vector3 sc = x.basis.get_scale_abs();
+		if (extent * MAX(sc.x, MAX(sc.y, sc.z)) > impostor_max_size) {
+			return false;
+		}
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
+uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
+	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
+	h = hash_murmur3_one_32(uint32_t(p_size), h);
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 16 : 15, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		const Array a = p_mesh->surface_get_arrays(s);
+		const PackedVector3Array v = a[Mesh::ARRAY_VERTEX];
+		const PackedVector3Array n = a[Mesh::ARRAY_NORMAL];
+		const PackedVector2Array uv = a[Mesh::ARRAY_TEX_UV];
+		const PackedColorArray c = a[Mesh::ARRAY_COLOR];
+		const PackedInt32Array idx = a[Mesh::ARRAY_INDEX];
+		h = hash_murmur3_buffer(v.ptr(), v.size() * sizeof(Vector3), h);
+		h = hash_murmur3_buffer(n.ptr(), n.size() * sizeof(Vector3), h);
+		h = hash_murmur3_buffer(uv.ptr(), uv.size() * sizeof(Vector2), h);
+		h = hash_murmur3_buffer(c.ptr(), c.size() * sizeof(Color), h);
+		h = hash_murmur3_buffer(idx.ptr(), idx.size() * sizeof(int32_t), h);
+		// CUSTOM0 (a tree's crown occlusion, which the bake keeps), as stored.
+		const Variant c0 = a[Mesh::ARRAY_CUSTOM0];
+		if (c0.get_type() == Variant::PACKED_BYTE_ARRAY) {
+			const PackedByteArray b = c0;
+			h = hash_murmur3_buffer(b.ptr(), b.size(), h);
+		} else if (c0.get_type() == Variant::PACKED_FLOAT32_ARRAY) {
+			const PackedFloat32Array f = c0;
+			h = hash_murmur3_buffer(f.ptr(), f.size() * sizeof(float), h);
+		}
+		// The material as stored: its values, and its textures by path and size (what the bake reads of them).
+		const Ref<Material> m = p_mesh->surface_get_material(s);
+		if (m.is_null()) {
+			continue;
+		}
+		const Ref<ShaderMaterial> sm = m;
+		if (sm.is_valid() && sm->get_shader().is_valid()) {
+			h = hash_murmur3_one_32(sm->get_shader()->get_code().hash(), h);
+		}
+		List<PropertyInfo> props;
+		m->get_property_list(&props);
+		for (const PropertyInfo &pi : props) {
+			if (!(pi.usage & PROPERTY_USAGE_STORAGE)) {
+				continue;
+			}
+			const Variant val = m->get(pi.name);
+			h = hash_murmur3_one_32(pi.name.hash(), h);
+			if (val.get_type() == Variant::OBJECT) {
+				const Ref<Texture2D> tex = val;
+				if (tex.is_valid()) {
+					h = hash_murmur3_one_32(tex->get_path().hash(), h);
+					h = hash_murmur3_one_32(uint32_t(tex->get_width()), h);
+					h = hash_murmur3_one_32(uint32_t(tex->get_height()), h);
+				}
+			} else {
+				h = hash_murmur3_one_32(val.hash(), h);
+			}
+		}
+	}
+	return (uint64_t(h) << 32) | uint64_t(hash_murmur3_one_32(h, 0x85EBCA6Bu));
+}
+
+Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cached) {
+#ifdef MODULE_VEGETATION_ENABLED
+	const uint64_t h = bake_path.is_empty() ? 0 : _mesh_hash(p_mesh, impostor_frames, p_size);
+	const String file = vformat("impostor_%016x", h);
+	if (!bake_path.is_empty()) {
+		const Ref<Mesh> m = _load(file, h);
+		if (m.is_valid()) {
+			r_cached++;
+			return m;
+		}
+	}
+	Ref<ArrayMesh> m = PlantGenerator::make_impostor_filtered(p_mesh, impostor_frames, p_size, true);
+	if (m.is_null()) {
+		return m;
+	}
+	// A mesh with no wind response of its own (a rock, a standard material) stands still.
+	bool sways = false;
+	for (int i = 0; i < p_mesh->get_surface_count() && !sways; i++) {
+		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(i);
+		sways = sm.is_valid() && sm->get_shader_parameter(SNAME("stiffness")).get_type() == Variant::FLOAT;
+	}
+	const Ref<ShaderMaterial> im = m->surface_get_material(0);
+	if (!sways && im.is_valid()) {
+		im->set_shader_parameter(SNAME("stiffness"), 1.0e6);
+	}
+	// Block compression where this build has an encoder (editor builds: BC7 by cvtt): a quarter of RGBA8's memory.
+	// The atlases already carry their mips (the albedo's keep their coverage), which compress() keeps.
+	if (im.is_valid() && Image::_image_compress_bptc_func) {
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade" };
+		for (const char *name : atlases) {
+			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
+			Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
+			if (img.is_null() || img->is_compressed()) {
+				continue;
+			}
+			img = img->duplicate();
+			const bool albedo = String(name) == "impostor_albedo";
+			if (img->compress(Image::COMPRESS_BPTC, albedo ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK) {
+				im->set_shader_parameter(StringName(name), ImageTexture::create_from_image(img));
+			}
+		}
+	}
+	// Baked atlases stream (texture streaming, GPU mip feedback through the shader's STREAMING_UV): far or unseen
+	// kinds keep only the mips they draw, so many species cost what the screen shows, not 16 MB each.
+	// The .stex holds the same mips and blocks, so a settled frame matches the resident one.
+	if (im.is_valid() && !bake_path.is_empty() && bool(GLOBAL_GET("rendering/textures/streaming/enabled"))) {
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade" };
+		DirAccess::make_dir_recursive_absolute(ProjectSettings::get_singleton()->globalize_path(bake_path));
+		for (const char *name : atlases) {
+			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
+			const Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
+			if (img.is_null()) {
+				continue;
+			}
+			const String tex_path = bake_path.path_join(file + "_" + String(name).trim_prefix("impostor_") + ".stex");
+			if (StreamedTexture2D::save_image_to_file(tex_path, img) != OK) {
+				continue;
+			}
+			const Ref<Texture2D> streamed = ResourceLoader::load(tex_path, "", ResourceFormatLoader::CACHE_MODE_REPLACE);
+			if (streamed.is_valid()) {
+				im->set_shader_parameter(StringName(name), streamed);
+			}
+		}
+	}
+	// The original rides on the node (TRACED_META), not in the saved impostor.
+	m->remove_meta(SNAME("impostor_of"));
+	_save(m, file, h);
+	return m;
+#else
+	return Ref<Mesh>();
+#endif
+}
+
+bool HLOD3D::_path_traced() const {
+	Viewport *vp = get_viewport();
+	if (!vp || !vp->is_using_pathtracing()) {
+		return false;
+	}
+	// The environment the view renders with (WeatherSkyMaterial::find_environment's order).
+	Ref<Environment> env;
+	Camera3D *cam = vp->get_camera_3d();
+	if (cam && cam->get_environment().is_valid()) {
+		env = cam->get_environment();
+	}
+	const Ref<World3D> world = vp->find_world_3d();
+	if (env.is_null() && world.is_valid()) {
+		env = world->get_environment().is_valid() ? world->get_environment() : world->get_fallback_environment();
+	}
+	return env.is_valid() && env->is_pathtracing_enabled();
+}
+
+void HLOD3D::_find_impostor_nodes() {
+	impostor_nodes.clear();
+	impostors_found = true;
+	Node *r = root ? root : get_node_or_null(NodePath(HLOD_ROOT));
+	if (!r) {
+		return;
+	}
+	for (int i = 0; i < r->get_child_count(); i++) {
+		MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(r->get_child(i));
+		if (mmi && mmi->has_meta(IMPOSTOR_META)) {
+			impostor_nodes.push_back(mmi->get_instance_id());
+		}
+	}
+}
+
+// Raster draws the impostors; the path tracer gets the meshes themselves, at the same places and switch, so it
+// traces what it would without HLOD (VegetationField3D's impostor cells do the same).
+void HLOD3D::_show_impostors(bool p_traced) {
+	impostors_traced = p_traced;
+	for (const ObjectID &id : impostor_nodes) {
+		MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(ObjectDB::get_instance(id));
+		if (!mmi || mmi->get_multimesh().is_null()) {
+			continue;
+		}
+		const Ref<Mesh> m = mmi->get_meta(p_traced ? TRACED_META : IMPOSTOR_META, Ref<Mesh>());
+		if (m.is_valid() && mmi->get_multimesh()->get_mesh() != m) {
+			mmi->get_multimesh()->set_mesh(m);
+		}
+	}
+}
+
+void HLOD3D::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_READY: {
+			// A saved scene's cells: find their impostor nodes and draw what the view needs.
+			_find_impostor_nodes();
+			if (!impostor_nodes.is_empty()) {
+				_show_impostors(_path_traced());
+				set_process_internal(true);
+			}
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (impostor_nodes.is_empty()) {
+				break;
+			}
+			impostor_check += get_process_delta_time();
+			if (impostor_check >= 0.25) {
+				impostor_check = 0.0;
+				const bool traced = _path_traced();
+				if (traced != impostors_traced) {
+					_show_impostors(traced);
+				}
+			}
+		} break;
+		case NOTIFICATION_EDITOR_PRE_SAVE: {
+			// The scene keeps the impostors; the meshes come back after the save.
+			if (impostors_traced) {
+				_show_impostors(false);
+				impostors_traced = true;
+			}
+		} break;
+		case NOTIFICATION_EDITOR_POST_SAVE: {
+			if (impostors_traced) {
+				_show_impostors(true);
+			}
+		} break;
+	}
+}
+
+// One MultiMesh of impostors per cell and kind (bake()); the originals hang on it.
+Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVector<ImpostorKind> &r_kinds, HashMap<Vector3i, ImpostorCell> &r_cells) {
+	Dictionary st;
+	if (r_cells.is_empty()) {
+		return st;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const bool traced = is_inside_tree() && _path_traced();
+	int cached = 0;
+	int made_kinds = 0;
+	int64_t texels = 0;
+	Array per_kind;
+	for (uint32_t k = 0; k < r_kinds.size(); k++) {
+		ImpostorKind &kind = r_kinds[k];
+		bool used = false;
+		for (const KeyValue<Vector3i, ImpostorCell> &kv : r_cells) {
+			used = used || kv.value.kind == int(k);
+		}
+		if (!used) {
+			continue;
+		}
+		kind.impostor = _impostor_for(kind.mesh, kind.frame_size, cached);
+		if (kind.impostor.is_null()) {
+			continue;
+		}
+		made_kinds++;
+		const int atlas = kind.frame_size * impostor_frames;
+		texels += int64_t(atlas) * atlas * 3; // three RGBA8 atlases (albedo, normal, shade)
+		Dictionary d;
+		d["triangles"] = _triangle_count(kind.mesh);
+		d["radius"] = kind.radius * kind.scale_max;
+		d["frame_size"] = kind.frame_size;
+		d["begin"] = kind.begin;
+		per_kind.push_back(d);
+	}
+	int nodes = 0;
+	int instances = 0;
+	int unhung = 0;
+	for (KeyValue<Vector3i, ImpostorCell> &kv : r_cells) {
+		ImpostorCell &ic = kv.value;
+		const ImpostorKind &kind = r_kinds[ic.kind];
+		if (kind.impostor.is_null()) {
+			unhung += ic.children.size(); // no impostor: the originals stay as they are
+			continue;
+		}
+		Ref<MultiMesh> mm;
+		mm.instantiate();
+		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
+		mm->set_mesh(traced ? kind.mesh : kind.impostor);
+		mm->set_instance_count(ic.xforms.size());
+		const Transform3D to_cell(Basis(), -ic.origin);
+		// The node's box: every instance's bounding sphere's box, so it does not change when the mesh is swapped.
+		const AABB unit(kind.mesh->get_aabb().get_center() - Vector3(kind.radius, kind.radius, kind.radius), Vector3(kind.radius, kind.radius, kind.radius) * 2.0);
+		AABB box;
+		for (uint32_t i = 0; i < ic.xforms.size(); i++) {
+			const Transform3D x = to_cell * ic.xforms[i];
+			mm->set_instance_transform(i, x);
+			box = i == 0 ? x.xform(unit) : box.merge(x.xform(unit));
+		}
+		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
+		mmi->set_name(vformat("L0_%d_%d_imp%d", kv.key.x, kv.key.y, kv.key.z));
+		mmi->set_multimesh(mm);
+		p_root->add_child(mmi);
+		if (p_owner) {
+			mmi->set_owner(p_owner);
+		}
+		mmi->set_global_transform(Transform3D(Basis(), ic.origin));
+		mmi->set_custom_aabb(box);
+		mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
+		// Godot measures the switch to the box's centre: every instance is past the kind's begin when it switches.
+		const real_t begin = kind.begin + box.size.length() * 0.5;
+		mmi->set_visibility_range_begin(begin);
+		mmi->set_visibility_range_begin_margin(begin * margin);
+		mmi->set_visibility_range_end(kind.end + box.size.length() * 0.5);
+		// The originals fade out over the impostor (dithered in the opaque passes where the project's
+		// rendering/visibility_range/dithered_fade is on): no pop at the switch.
+		mmi->set_visibility_range_fade_mode(impostor_fade ? GeometryInstance3D::VISIBILITY_RANGE_FADE_DEPENDENCIES : GeometryInstance3D::VISIBILITY_RANGE_FADE_DISABLED);
+		mmi->set_meta(IMPOSTOR_META, kind.impostor);
+		mmi->set_meta(TRACED_META, kind.mesh);
+		for (GeometryInstance3D *child : ic.children) {
+			child->set_visibility_parent(child->get_path_to(mmi));
+			child->set_meta(HLOD_META, true);
+		}
+		impostor_nodes.push_back(mmi->get_instance_id());
+		nodes++;
+		instances += ic.xforms.size();
+	}
+	impostors_traced = traced;
+	impostors_found = true;
+	if (!impostor_nodes.is_empty()) {
+		set_process_internal(true);
+	}
+	st["kinds"] = made_kinds;
+	st["kinds_loaded"] = cached;
+	st["nodes"] = nodes;
+	st["instances"] = instances;
+	st["unhung"] = unhung;
+	st["texture_mb"] = double(texels) * (Image::_image_compress_bptc_func ? 1.0 : 4.0) * 4.0 / 3.0 / (1024.0 * 1024.0); // with mips
+	st["per_kind"] = per_kind;
+	st["bake_msec"] = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	return st;
 }
 
 static MeshInstance3D *_cell_node(Node3D *p_root, Node *p_owner, const String &p_name, const Ref<Mesh> &p_mesh, const Vector3 &p_origin, const AABB &p_aabb, real_t p_begin, real_t p_margin, GeometryInstance3D::ShadowCastingSetting p_shadow) {
@@ -599,6 +988,48 @@ Dictionary HLOD3D::bake() {
 	LocalVector<Source> sources;
 	int skipped = 0;
 	_collect(this, sources, skipped);
+	// Impostor kinds: compact, heavy meshes (trees, dense rocks) are drawn at level 0 as octahedral impostors per cell
+	// (Unreal's Instancing HLOD with an impostor mesh; Simplygon: never merge or remesh foliage), not merged.
+	LocalVector<ImpostorKind> kinds;
+	if (impostors) {
+		HashMap<Mesh *, int> kind_of;
+		for (Source &s : sources) {
+			if (!_impostor_candidate(s)) {
+				continue;
+			}
+			if (!kind_of.has(s.mesh.ptr())) {
+				ImpostorKind k;
+				k.mesh = s.mesh;
+				k.radius = MAX(s.mesh->get_aabb().size.length() * 0.5, (real_t)0.01);
+				k.scale_min = 1e30;
+				k.scale_max = 0.0;
+				kind_of.insert(s.mesh.ptr(), kinds.size());
+				kinds.push_back(k);
+			}
+			s.kind = kind_of[s.mesh.ptr()];
+			ImpostorKind &k = kinds[s.kind];
+			for (const Transform3D &x : s.xforms) {
+				const Vector3 sc = x.basis.get_scale_abs();
+				k.scale_min = MIN(k.scale_min, MIN(sc.x, MIN(sc.y, sc.z)));
+				k.scale_max = MAX(k.scale_max, MAX(sc.x, MAX(sc.y, sc.z)));
+			}
+		}
+		// The pixel rule: a frame texel (the view's 2 r over frame_size texels) at most the error at the switch, so the
+		// impostor is never blurrier than a pixel where it starts. Past 256 texels a view, it starts later instead.
+		const real_t px1 = 2.0 * Math::tan(Math::deg_to_rad(30.0)) / 2160.0; // a pixel per metre of distance
+		for (ImpostorKind &k : kinds) {
+			const real_t width = 2.0 * k.radius * k.scale_max;
+			k.begin = MAX(distance, (real_t)1.0);
+			// Where it starts: the switch less its margin (the impostor shows from there, fading the originals out
+			// over the margin each side of the switch, or as hysteresis when approaching).
+			const real_t err = MAX(error_at(k.begin * (1.0 - margin)), (real_t)1e-6);
+			k.frame_size = CLAMP((int)Math::next_power_of_2((uint32_t)Math::ceil(width / err)), 32, 256);
+			if (width / k.frame_size > err) {
+				k.begin *= (width / k.frame_size) / err;
+			}
+			k.end = 2.0 * k.radius * k.scale_min / (0.5 * px1); // under half a pixel
+		}
+	}
 	// A mesh placed many times already draws as one instanced call per material; merging it per cell would trade
 	// that one call for one per cell. It joins from level 1, where its cells hold far more than they cost.
 	int kept = 0;
@@ -610,7 +1041,7 @@ Dictionary HLOD3D::bake() {
 			}
 		}
 		for (Source &s : sources) {
-			s.shared = Object::cast_to<MeshInstance3D>(s.node) && uses[s.mesh.ptr()] >= keep_instanced;
+			s.shared = s.kind < 0 && Object::cast_to<MeshInstance3D>(s.node) && uses[s.mesh.ptr()] >= keep_instanced;
 			kept += s.shared ? 1 : 0;
 		}
 	}
@@ -634,6 +1065,7 @@ Dictionary HLOD3D::bake() {
 	// from the previous), its cells twice as wide.
 	LocalVector<Source> level_sources(sources);
 	HashMap<Mesh *, Geometry3D::MeshData> hulls;
+	HashMap<Vector3i, ImpostorCell> impostor_cells; // (cell x, cell z, kind)
 	for (int level = 0; level < levels; level++) {
 		const real_t size = cell_size * Math::pow(2.0, (double)level);
 		const real_t begin = distance * Math::pow((double)level_scale, (double)level);
@@ -642,12 +1074,28 @@ Dictionary HLOD3D::bake() {
 		HashMap<Vector2i, Cell> cells;
 		LocalVector<Source> next_sources;
 		for (const Source &s : level_sources) {
+			const Vector3 c = s.aabb.get_center();
+			const Vector2i key(int(Math::floor(c.x / size)), int(Math::floor(c.z / size)));
+			if (level == 0 && s.kind >= 0) {
+				// Its kind's impostors in this cell: the whole source hangs on one node, as a merged source on its cell.
+				const Vector3i ik(key.x, key.y, s.kind);
+				if (!impostor_cells.has(ik)) {
+					ImpostorCell ic;
+					ic.kind = s.kind;
+					ic.origin = Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size);
+					impostor_cells.insert(ik, ic);
+				}
+				ImpostorCell &ic = impostor_cells[ik];
+				for (const Transform3D &x : s.xforms) {
+					ic.xforms.push_back(x);
+				}
+				ic.children.push_back(s.node);
+				continue; // impostors are two triangles: they join no coarser level
+			}
 			if (level == 0 && s.shared) {
 				next_sources.push_back(s); // joins at level 1
 				continue;
 			}
-			const Vector3 c = s.aabb.get_center();
-			const Vector2i key(int(Math::floor(c.x / size)), int(Math::floor(c.z / size)));
 			if (!cells.has(key)) {
 				Cell cell;
 				cell.origin = Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size);
@@ -761,11 +1209,15 @@ Dictionary HLOD3D::bake() {
 		d["hull_triangles"] = hull_tris;
 		d["cells_loaded"] = cached;
 		per_level.push_back(d);
+		if (level == 0 && !impostor_cells.is_empty()) {
+			d["impostor_cells"] = (int)impostor_cells.size();
+		}
 		level_sources = next_sources;
 		if (level_sources.is_empty()) {
 			break;
 		}
 	}
+	const Dictionary impostor_stats = _make_impostor_nodes(r, owner, kinds, impostor_cells);
 	const int occluder_triangles = occluders ? _bake_occluders(sources, owner) : 0;
 	stats = Dictionary();
 	stats["occluder_triangles"] = occluder_triangles;
@@ -773,6 +1225,7 @@ Dictionary HLOD3D::bake() {
 	stats["skipped"] = skipped;
 	stats["kept_instanced"] = kept;
 	stats["levels"] = per_level;
+	stats["impostors"] = impostor_stats;
 	stats["bake_msec"] = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	return stats;
 }
@@ -840,6 +1293,17 @@ void HLOD3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bake_path"), &HLOD3D::get_bake_path);
 	ClassDB::bind_method(D_METHOD("set_keep_instanced", "count"), &HLOD3D::set_keep_instanced);
 	ClassDB::bind_method(D_METHOD("get_keep_instanced"), &HLOD3D::get_keep_instanced);
+	ClassDB::bind_method(D_METHOD("set_impostors", "enable"), &HLOD3D::set_impostors);
+	ClassDB::bind_method(D_METHOD("is_impostors"), &HLOD3D::is_impostors);
+	ClassDB::bind_method(D_METHOD("set_impostor_max_size", "size"), &HLOD3D::set_impostor_max_size);
+	ClassDB::bind_method(D_METHOD("get_impostor_max_size"), &HLOD3D::get_impostor_max_size);
+	ClassDB::bind_method(D_METHOD("set_impostor_min_triangles", "count"), &HLOD3D::set_impostor_min_triangles);
+	ClassDB::bind_method(D_METHOD("get_impostor_min_triangles"), &HLOD3D::get_impostor_min_triangles);
+	ClassDB::bind_method(D_METHOD("set_impostor_frames", "frames"), &HLOD3D::set_impostor_frames);
+	ClassDB::bind_method(D_METHOD("set_impostor_fade", "enable"), &HLOD3D::set_impostor_fade);
+	ClassDB::bind_method(D_METHOD("is_impostor_fade"), &HLOD3D::is_impostor_fade);
+	ClassDB::bind_method(D_METHOD("get_impostor_frames"), &HLOD3D::get_impostor_frames);
+	ClassDB::bind_method(D_METHOD("is_impostors_traced"), &HLOD3D::is_impostors_traced);
 	ClassDB::bind_method(D_METHOD("error_at", "distance"), &HLOD3D::error_at);
 	ClassDB::bind_method(D_METHOD("bake"), &HLOD3D::bake);
 	ClassDB::bind_method(D_METHOD("clear"), &HLOD3D::clear);
@@ -858,4 +1322,10 @@ void HLOD3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "bake_path", PROPERTY_HINT_DIR), "set_bake_path", "get_bake_path");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "keep_instanced", PROPERTY_HINT_RANGE, "0,1024,1,or_greater"), "set_keep_instanced", "get_keep_instanced");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "margin", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_margin", "get_margin");
+	ADD_GROUP("Impostors", "");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "impostors"), "set_impostors", "is_impostors");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_max_size", PROPERTY_HINT_RANGE, "0,256,0.1,or_greater,suffix:m"), "set_impostor_max_size", "get_impostor_max_size");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "impostor_min_triangles", PROPERTY_HINT_RANGE, "0,100000,1,or_greater"), "set_impostor_min_triangles", "get_impostor_min_triangles");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "impostor_frames", PROPERTY_HINT_RANGE, "2,32,1"), "set_impostor_frames", "get_impostor_frames");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "impostor_fade"), "set_impostor_fade", "is_impostor_fade");
 }
