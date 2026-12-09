@@ -961,6 +961,7 @@ float fade_r(vec2 world_xz, vec2 cuv_r) {
 // origin): the still-water depth over it, so the waterline follows the real shore and not the solver's coarse cells
 // (a 16 m cell whose centre stood on a bar drew a whole shallow bay as dry sand).
 uniform bool shore_ground_on = false;
+uniform bool rt_full_anyhit = false; // the path tracer's any-hit runs the whole shoreline test everywhere (timing only)
 uniform sampler2D shore_ground_tex : filter_linear, repeat_disable;
 uniform vec4 shore_ground_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
@@ -2059,10 +2060,26 @@ void fragment() {
 #if defined(UNDERWATER_SURFACE)
 		ALPHA = 0.0; // the path tracer has the real surface
 		ALPHA_SCISSOR_THRESHOLD = 0.5;
-#elif !defined(BREAKER_LIP)
-		float ah_shore = v_lip > 0.5 ? 1.0 : shore_signal(v_rest_xz, water_time);
+#elif !defined(BREAKER_LIP) && !defined(WATER_RT_OPAQUE)
 		vec2 ah_cuv = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-		float ah_soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, depth_r(v_rest_xz, ah_cuv)));
+		float ah_depth = depth_r(v_rest_xz, ah_cuv);
+		float ah_shore = 1.0;
+		if (v_lip <= 0.5) {
+#if !defined(WATER_RT_FULL_ANYHIT)
+			// (rt_full_anyhit: the whole test everywhere, for timing the early out against it in one run.)
+			// Water deeper than the edge can ever be pulled back (shore_signal()'s lowest value is the depth less
+			// the swash's whole reach and edge jitter; its run-up only adds water) is whole here, exactly: the
+			// open sea, which is nearly every candidate a ray meets, skips the waves, the noise and the swash.
+			// The cut-out is the any-hit's only job, so the result is the same to the bit.
+			if (!rt_full_anyhit && ah_depth >= shore_wave_activity * (swash_reach + swash_edge_breakup) + max(shore_edge_softness, 1e-3)) {
+				ah_shore = 1.0e3;
+			} else
+#endif
+			{
+				ah_shore = shore_signal(v_rest_xz, water_time);
+			}
+		}
+		float ah_soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, ah_depth));
 		ALPHA = clipped ? 0.0 : smoothstep(0.0, ah_soft, ah_shore);
 		ALPHA_SCISSOR_THRESHOLD = 0.5;
 #endif
@@ -2534,7 +2551,7 @@ void fragment() {
 	ABSORPTION = (pathtraced_absorption + sediment_absorption);
 	SCATTERING = water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy) + vec3(bubble_scattering * bubbles * bubble_strength);
 	SCATTERING_ANISOTROPY = water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
-#if !defined(BREAKER_LIP)
+#if !defined(BREAKER_LIP) && !defined(WATER_RT_OPAQUE)
 	// A lip is water wherever it is (the shore cut-out belongs to the swash film). It writes no alpha at
 	// all: an alpha-tested material is also cut by the any-hit pass, which does not see the lip's varyings.
 	ALPHA = clipped ? 0.0 : smoothstep(0.0, soft, shore);
@@ -4280,13 +4297,6 @@ void PhysXWaterSurface3D::_hide_breakers() {
 	breaker_stat_spray_rate = 0.0f;
 }
 
-// Runs a lambda over a WorkerThreadPool group (the pool calls a member function).
-template <typename F>
-struct _LipJob {
-	F *fn = nullptr;
-	void run(uint32_t p_index, void *p_unused) { (*fn)(p_index); }
-};
-
 // Appends into a slice of a mesh array that a lip piece owns.
 template <typename T>
 struct _LipSlice {
@@ -4331,9 +4341,8 @@ void PhysXWaterSurface3D::_update_breakers() {
 		return _bilinear_sample(p_grid, n, dom, p_rel.x, p_rel.y);
 	};
 
-	// Each piece of crest builds its own rings on a worker thread (they only read the surface), straight into its
-	// own slice of the mesh arrays; the spray is joined in order after, so the mesh and the spray are the same as
-	// one thread building them all.
+	// Each piece of crest builds its own rings straight into its own slice of the mesh arrays; the spray is joined
+	// in order after.
 	struct LipOut {
 		_LipSlice<Vector3> verts;
 		_LipSlice<Vector3> normals;
@@ -4788,16 +4797,10 @@ void PhysXWaterSurface3D::_update_breakers() {
 				}
 			}
 		};
-		if (segments.size() > 8) {
-			_LipJob<decltype(build_segment)> job;
-			job.fn = &build_segment;
-			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-			const WorkerThreadPool::GroupID gid = pool->add_template_group_task(&job, &_LipJob<decltype(build_segment)>::run, (void *)nullptr, (int)segments.size(), -1, true, SNAME("BreakerLips"));
-			pool->wait_for_group_task_completion(gid);
-		} else {
-			for (uint32_t i = 0; i < segments.size(); i++) {
-				build_segment(i);
-			}
+		// On this thread: the pieces take 2-4 ms in all on a busy valley (cloud, 15-26 pieces), but a worker group
+		// waited for here queued behind the pool's long jobs and the tick stalled 95-160 ms every few seconds.
+		for (uint32_t i = 0; i < segments.size(); i++) {
+			build_segment(i);
 		}
 	}
 	// The spray, joined in order.
@@ -9738,8 +9741,25 @@ bool PhysXWaterSurface3D::submit_wave(Vector3 p_world_pos, Vector3 p_direction, 
 	return solver.submit_wave(p_world_pos, Vector2(p_direction.x, p_direction.z), MIN(p_height, 0.78f * h), wavelength, c, MAX(p_width, 2.0f * cell));
 }
 
+// Measurement switches for the path tracer's cost of the sea (docs/ideas/water.md "The sea's trace cost"), read
+// once: WATER_RT_ANYHIT=full runs the whole shoreline test on every candidate (as before the deep-water early out),
+// =opaque traces the surface with no any-hit at all (the shoreline cut-out is lost: for timing only).
+static String _water_rt_debug_defines() {
+	static const String defines = []() {
+		const String mode = OS::get_singleton()->get_environment("WATER_RT_ANYHIT");
+		if (mode == "full") {
+			return String("#define WATER_RT_FULL_ANYHIT\n");
+		}
+		if (mode == "opaque") {
+			return String("#define WATER_RT_OPAQUE\n");
+		}
+		return String();
+	}();
+	return defines;
+}
+
 String PhysXWaterSurface3D::_water_src() const {
-	return water_variant_defines(shader_features) + water_shader_src();
+	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
 }
 
 // A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It

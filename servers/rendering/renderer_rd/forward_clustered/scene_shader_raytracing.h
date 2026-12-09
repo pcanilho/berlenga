@@ -803,6 +803,8 @@ private:
 	void _drain_lane_inline_main_thread();
 	void _join_lane_for_shutdown();
 	PipelineBuildTask *_make_pipeline_build_task(uint32_t p_rt_flags, PipelineBundle &p_bundle);
+	// BERLENGA_SHADER_CHECK provider (ShaderRD::check_all_variants()): the variant contexts and live hit groups.
+	static void _add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_jobs);
 
 	// Eager/late stage assembly bits cached per variant for compile workers.
 	struct VariantCompileContext {

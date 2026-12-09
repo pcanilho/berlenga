@@ -1369,6 +1369,10 @@ void main() {
 		// cloud (snow powder, steam) keeps most of its light through tens of scatters, and cutting the path after the
 		// surface budget (3 by default) darkened its inside to grey. Russian roulette still ends the paths.
 		uint volume_scatters = 0u;
+#ifdef RT_MEDIUM_MAX_SCATTER
+		// Scattering events in water so far (rendering/pathtracing/medium_max_scatter_events).
+		uint medium_scatters = 0u;
+#endif
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
@@ -1406,7 +1410,11 @@ void main() {
 				vec3 pre_albedo;
 				float pre_g;
 				rt_medium_set(medium_code, medium_scatter_word, pre_in, pre_sigma_t, pre_albedo, pre_g);
-				if (max(pre_albedo.r, max(pre_albedo.g, pre_albedo.b)) > 0.0) {
+				bool pre_scatters = max(pre_albedo.r, max(pre_albedo.g, pre_albedo.b)) > 0.0;
+#ifdef RT_MEDIUM_MAX_SCATTER
+				pre_scatters = pre_scatters && medium_scatters < uint(RT_MEDIUM_MAX_SCATTER);
+#endif
+				if (pre_scatters) {
 					pre_t_coll = 1e30;
 					float u_channel = rand(ps.rng_state);
 					float sigma_c = u_channel < 1.0 / 3.0 ? pre_sigma_t.r : (u_channel < 2.0 / 3.0 ? pre_sigma_t.g : pre_sigma_t.b);
@@ -1580,6 +1588,17 @@ void main() {
 			if (in_medium) {
 				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
 				bool scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
+				// Past rendering/pathtracing/medium_max_scatter_events the water no longer scatters: its strongly
+				// forward scattering (g ~ 0.9) is folded into the extinction by similarity (van de Hulst 1980; Wyman,
+				// Patterson and Bigio 1989): sigma_a + sigma_s (1 - g), the light that keeps going forward counted as
+				// unscattered, the rest lost. An approximation, behind a switch: compared against the full walk.
+				vec3 att_sigma = medium_sigma_t;
+#ifdef RT_MEDIUM_MAX_SCATTER
+				if (scatters && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER)) {
+					scatters = false;
+					att_sigma = medium_sigma_t * (vec3(1.0) - medium_albedo * medium_g);
+				}
+#endif
 				float t_coll = 1e30;
 #ifdef RT_MEDIUM_FREE_FLIGHT_FIRST
 				if (scatters && pre_t_coll >= 0.0) {
@@ -1597,6 +1616,9 @@ void main() {
 					vec3 tr = exp(-medium_sigma_t * t_coll);
 					float pdf = dot(medium_sigma_t * tr, vec3(1.0 / 3.0));
 					vec3 x = ray_origin + ray_dir * t_coll;
+#ifdef RT_MEDIUM_MAX_SCATTER
+					medium_scatters++;
+#endif
 					ps.radiance = radiance_pre;
 					sky_weight = sky_weight_pre;
 					ps.throughput = throughput_entry * medium_albedo * medium_sigma_t * tr / max(pdf, 1e-30);
@@ -1617,7 +1639,7 @@ void main() {
 				}
 				// A miss in the water is absorbed over the whole far distance too (black in clear water).
 				{
-					medium_transmittance = exp(-medium_sigma_t * seg_len);
+					medium_transmittance = exp(-att_sigma * seg_len);
 					// Probability of no collision over the segment, averaged over the channels it was drawn on.
 					float p_pass = scatters ? dot(medium_transmittance, vec3(1.0 / 3.0)) : 1.0;
 					medium_transmittance /= max(p_pass, 1e-30);

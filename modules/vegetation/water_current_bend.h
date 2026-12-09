@@ -85,8 +85,8 @@ public:
 			}
 			return;
 		}
-		// The surface heights in one batch (WorldWater::heights_at gives height_at's answer and spreads the
-		// thread-safe producers over workers); the flow only where there is water over the ground.
+		// The surface heights in one batch (WorldWater::heights_at gives height_at's answer, each producer's reads in
+		// one run); the flow only where there is water over the ground.
 		points.resize(n * n);
 		surfaces.resize(n * n);
 		for (int z = 0; z < n; z++) {
@@ -96,7 +96,9 @@ public:
 				points[z * n + x] = p;
 			}
 		}
-		water->heights_at(points.ptr(), n * n, surfaces.ptr());
+		// On this thread, not the pool's: a main-thread wait for a worker group queues behind any long job on the pool
+		// (the valley's grass steps sat idle up to 100 ms for 1 ms of reads); the reads themselves cost about 3 ms.
+		water->heights_at(points.ptr(), n * n, surfaces.ptr(), false);
 		for (int i = 0; i < n * n; i++) {
 			const Vector3 &p = points[i];
 			const float surface = surfaces[i];

@@ -49,6 +49,8 @@
 #include "servers/rendering/shader_types.h"
 #include "servers/rendering/storage/environment_storage.h"
 
+#include <cstring>
+
 using namespace RendererSceneRenderImplementation;
 
 static void _dump_failed_shader(const String &p_source, const String &p_label, const String &p_error = String()) {
@@ -2204,6 +2206,139 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	return task;
 }
 
+// BERLENGA_SHADER_CHECK (tools/precheck.sh): the path tracer builds its pipelines lazily, per variant the scene
+// traces, so most of its GLSL is only compiled where a scene happens to need it. This adds the base stages of every
+// combination of the rt_flags bits that change the GLSL (found by asking _compile_context_key(), so a new bit is
+// covered without touching this: the raygen variants, debug view, timing, decals, the GI tier's gather, ...), the
+// same with the defines only some devices get (RT_LSS: linear swept spheres, on the 4090 but not on lavapipe), and
+// every live hit group (material) against the plain and the all-on contexts, assembled by
+// _make_pipeline_build_task() exactly as a real build assembles them.
+namespace {
+// A slot's own shadow callable, where the build task has one (inline shadow callables).
+template <typename T>
+auto rt_check_call_src(const T &p_slot, int) -> decltype(p_slot.call_src, String()) {
+	return p_slot.call_src;
+}
+template <typename T>
+String rt_check_call_src(const T &, long) {
+	return String();
+}
+// The callable stage's index, on trees that have one (looked up by name, so this compiles without it).
+int rt_check_callable_stage() {
+	for (int i = 0; i < RD::SHADER_STAGE_MAX; i++) {
+		if (strcmp(RD::SHADER_STAGE_NAMES[i], "Callable") == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+} // namespace
+
+void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_jobs) {
+	SceneShaderRaytracing *self = singleton;
+	if (self == nullptr || !self->raygen_shader_version.is_valid()) {
+		return;
+	}
+	auto inject = [](String &r_source, const String &p_defines) {
+		if (p_defines.is_empty() || r_source.is_empty() || r_source.contains(p_defines)) {
+			return;
+		}
+		const int ver = r_source.find("#version");
+		const int nl = ver >= 0 ? r_source.find("\n", ver) : -1;
+		if (nl >= 0) {
+			r_source = r_source.insert(nl + 1, p_defines);
+		}
+	};
+
+	LocalVector<uint32_t> code_bits;
+	uint32_t all = 0;
+	for (uint32_t b = 0; b < 32; b++) {
+		if (self->_compile_context_key(1u << b) != self->_compile_context_key(0)) {
+			code_bits.push_back(1u << b);
+			all |= 1u << b;
+		}
+	}
+	struct Context {
+		uint32_t flags;
+		String defines;
+		bool hit_groups;
+	};
+	LocalVector<Context> contexts;
+	if (code_bits.size() <= 7) {
+		for (uint32_t combo = 0; combo < (1u << code_bits.size()); combo++) {
+			uint32_t flags = 0;
+			for (uint32_t i = 0; i < code_bits.size(); i++) {
+				if (combo & (1u << i)) {
+					flags |= code_bits[i];
+				}
+			}
+			contexts.push_back({ flags, String(), flags == 0 || flags == all });
+		}
+	} else {
+		// Too many for every combination: none, each alone, all.
+		contexts.push_back({ 0, String(), true });
+		for (uint32_t bit : code_bits) {
+			contexts.push_back({ bit, String(), false });
+		}
+		contexts.push_back({ all, String(), true });
+	}
+	contexts.push_back({ 0, "#define RT_LSS\n", false });
+	contexts.push_back({ all, "#define RT_LSS\n", true });
+
+	for (const Context &c : contexts) {
+		const String context = vformat("PT context 0x%x%s", c.flags, c.defines.is_empty() ? String() : " +" + c.defines.strip_edges().replace("#define ", ""));
+		VariantCompileContext ctx;
+		Vector<String> sources;
+		ShaderRD::CheckJob base;
+		base.label = context + " base stages";
+		if (!self->_prepare_variant_sources(c.flags, ctx, sources)) {
+			// Reported as a failed compile, so the check counts it.
+			base.sources.resize(RD::SHADER_STAGE_MAX);
+			base.sources.write[RD::SHADER_STAGE_RAYGEN] = "#version 460\n#error the variant's sources could not be built (_prepare_variant_sources)\nvoid main() {}\n";
+			base.container = false;
+			r_jobs.push_back(base);
+			continue;
+		}
+		for (int s = 0; s < sources.size(); s++) {
+			inject(sources.write[s], c.defines);
+		}
+		base.sources = sources;
+		r_jobs.push_back(base);
+		if (!c.hit_groups || self->hit_group_slots.size() <= 1) {
+			continue;
+		}
+		PipelineBundle scratch;
+		PipelineBuildTask *task = self->_make_pipeline_build_task(c.flags, scratch);
+		if (task == nullptr) {
+			continue; // The base stages failed: reported above.
+		}
+		for (uint32_t i = 1; i < task->slots.size(); i++) {
+			const PipelineBuildTask::SlotInput &si = task->slots[i];
+			if (!si.needs_compile) {
+				continue;
+			}
+			ShaderRD::CheckJob hg;
+			hg.label = vformat("%s hit group %d%s%s", context, i, si.is_procedural ? " (procedural)" : "", si.has_custom_any_hit ? " (own any-hit)" : "");
+			hg.sources.resize(RD::SHADER_STAGE_MAX);
+			hg.sources.write[RD::SHADER_STAGE_RAYGEN] = sources[RD::SHADER_STAGE_RAYGEN];
+			hg.sources.write[RD::SHADER_STAGE_MISS] = sources[RD::SHADER_STAGE_MISS];
+			hg.sources.write[RD::SHADER_STAGE_CLOSEST_HIT] = si.ch_src;
+			hg.sources.write[RD::SHADER_STAGE_ANY_HIT] = si.has_custom_any_hit ? si.ah_src : sources[RD::SHADER_STAGE_ANY_HIT];
+			const int callable = rt_check_callable_stage();
+			if (callable >= 0 && callable < sources.size()) {
+				const String call_src = rt_check_call_src(si, 0);
+				hg.sources.write[callable] = call_src.is_empty() ? sources[callable] : call_src;
+			}
+			hg.sources.write[RD::SHADER_STAGE_INTERSECTION] = si.is_src;
+			for (int s = 0; s < hg.sources.size(); s++) {
+				inject(hg.sources.write[s], c.defines);
+			}
+			r_jobs.push_back(hg);
+		}
+		memdelete(task);
+	}
+}
+
 namespace {
 
 // Runs p_fn(0..p_count-1) on the calling thread and up to p_threads - 1 threads of its own, each taking the next
@@ -2717,6 +2852,17 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// At most this many scattering events in water a path (-1: no limit); past them the water attenuates by similarity.
+	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an
+	// override.cfg being read (9 Dec: a batch runner's launch traced the setting's default).
+	int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
+	if (OS::get_singleton()->has_environment("BERLENGA_MEDIUM_MAX_SCATTER")) {
+		medium_max_scatter = OS::get_singleton()->get_environment("BERLENGA_MEDIUM_MAX_SCATTER").to_int();
+	}
+	print_line(vformat("Path tracing: at most %d scattering events in a medium a path (-1: no limit).", medium_max_scatter));
+	if (medium_max_scatter >= 0) {
+		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
@@ -2735,6 +2881,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 	// Now create a version to access the embedded raytracing shader
 	raygen_shader_version = raygen_shader.version_create();
+	raygen_shader.set_checked_by_provider(true);
+	ShaderRD::add_check_job_provider(&SceneShaderRaytracing::_add_check_jobs);
 	if (raygen_shader_version.is_valid()) {
 		if (async_compilation_enabled) {
 			_precompile_recorded_variants();
