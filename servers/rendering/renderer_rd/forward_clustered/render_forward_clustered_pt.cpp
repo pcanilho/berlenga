@@ -94,6 +94,7 @@
 #include "render_forward_clustered_pt.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -698,6 +699,16 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
+		// BERLENGA_PT_DISPATCH_LOG=1: how each trace was cut into dispatches and the cost it was sized at, to tell a
+		// dispatch that ran past the GPU watchdog from a hang or fault inside a short one.
+		static const bool dispatch_log = OS::get_singleton()->get_environment("BERLENGA_PT_DISPATCH_LOG") == "1";
+		if (dispatch_log) {
+			const uint64_t runs = (spp + run_samples - 1) / run_samples;
+			const uint64_t bands = (height + band_rows - 1) / band_rows;
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d",
+					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives));
+		}
 
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		for (uint64_t s0 = 0; s0 < spp; s0 += run_samples) {
