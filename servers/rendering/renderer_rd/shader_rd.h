@@ -294,7 +294,8 @@ public:
 	// Offline variant check (BERLENGA_SHADER_CHECK, tools/precheck.sh). Compiles every variant of every live version,
 	// groups and variants the device left disabled included (mesh shading on a device without it, for example), plus
 	// the jobs the registered providers add (the path tracer's variant contexts and hit groups), to SPIR-V and on to
-	// the driver's binary container (reflection). Nothing is created on the device. Prints one SHADER_CHECK line per
+	// the driver's binary container (reflection). Nothing is drawn (the path tracer's
+	// provider may build and keep its base RT shaders). Prints one SHADER_CHECK line per
 	// failure and returns the failure count. p_dump_dir: when set, each distinct stage's SPIR-V is written there
 	// (<hash>.<stage>.spv, index.tsv) for spirv-val, and the sources of failed builds under failed/.
 	struct CheckJob {

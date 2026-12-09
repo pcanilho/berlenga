@@ -8,8 +8,7 @@
 #   static   (seconds)  shader #if/#endif pairing per stage section, RT_FLAG bits and rt_params slots taken twice
 #                       or different in C++ and GLSL, hit group offsets built without RT_SBT_RAY_TYPES, C++ structs
 #                       whose asserted size differs from the GLSL struct's std430 size, hit-only built-ins reachable
-#                       from callables and
-#                       the raygen's inline shadows, GCC/Clang-only __builtin_ calls outside a GCC/Clang guard (MSVC)
+#                       from callables and the raygen inline shadows, GCC/Clang-only __builtin_ calls MSVC would compile
 #   clang    (minutes)  clang -fsyntax-only on the C++ files changed since --base (default: merge base with
 #                       origin/main), once in single and once with -DREAL_T_IS_DOUBLE (double-precision builds)
 #   shaders  (minutes)  needs a built editor (--godot, default bin/godot.linuxbsd.editor.x86_64): for each project,
@@ -22,11 +21,13 @@
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
 #   --projects "DIR|ARGS ..."  bench projects for the shader pass (ARGS after the project's "--", | for spaces)
 #   --quick  static + clang only (the pre-commit hook)
+#   --keep-spv  keep every SPIR-V module in --out (default: only the invalid ones and failed sources, ~200 MB less)
+#   Bench projects are put back as they were after each launch (project.godot rewrites, new .uid files).
 #
 # Exit status 1 when any check fails; the summary at the end names each one.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-QUICK=0; SMOKE=1; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
+QUICK=0; SMOKE=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
 PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass docs/bench/cloth_pt"
 FRAMES=${PRECHECK_FRAMES:-3}
@@ -34,6 +35,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 		--quick) QUICK=1 ;;
 		--no-smoke) SMOKE=0 ;;
+		--keep-spv) KEEP_SPV=1 ;;
 		--base) BASE=$2; shift ;;
 		--godot) GODOT=$2; shift ;;
 		--projects) PROJECTS=$2; shift ;;
@@ -46,6 +48,15 @@ done
 mkdir -p "$OUT"
 declare -a RESULTS=(); FAILED=0
 result() { RESULTS+=("$(printf '%-6s %s' "$1" "$2")"); [ "$1" = PASS ] || [ "$1" = SKIP ] || FAILED=1; }
+
+# Launching a bench (import, first run) rewrites its project.godot and adds .uid files: put the tree back as it was,
+# so a refresh checkout after the gate is never blocked. Only files the launch changed are touched.
+bench_snapshot() { git status --porcelain --untracked-files=all -- "$1" | sort > "$OUT/.bench_before"; }
+bench_restore() {
+	git status --porcelain --untracked-files=all -- "$1" | sort | comm -13 "$OUT/.bench_before" - | while read -r st f; do
+		if [ "$st" = "??" ]; then rm -f -- "$f"; else git checkout -q -- "$f" 2>/dev/null; fi
+	done
+}
 
 echo "== static checks"
 for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py; do
@@ -97,10 +108,12 @@ if [ $QUICK = 0 ]; then
 			if [ ! -f "$p/project.godot" ]; then result SKIP "shader variants $name (no $p on this tree)"; continue; fi
 			dump="$OUT/spv/$name"; rm -rf "$dump"; mkdir -p "$dump"
 			# The project's own import pass first, so the check sees its materials (no-op when already imported).
+			bench_snapshot "$p"
 			[ -d "$p/.godot/imported" ] || VK_ICD_FILENAMES=$ICD timeout 900 xvfb-run -a "$GODOT" --path "$p" --import >"$OUT/$name.import.log" 2>&1
 			VK_ICD_FILENAMES=$ICD BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" \
 				timeout 1800 xvfb-run -a "$GODOT" --path "$p" --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- $args >"$OUT/$name.log" 2>&1
 			rc=$?
+			bench_restore "$p"
 			grep -E '^SHADER_CHECK' "$OUT/$name.log" | head -60
 			if ! grep -q '^SHADER_CHECK: .* failure' "$OUT/$name.log"; then
 				result FAIL "shader variants $name (no SHADER_CHECK summary, rc=$rc; see $OUT/$name.log)"
@@ -111,12 +124,22 @@ if [ $QUICK = 0 ]; then
 			fi
 			if [ -n "$SPIRV_VAL" ] && [ -f "$dump/index.tsv" ]; then
 				n=$(ls "$dump"/*.spv 2>/dev/null | wc -l)
-				ls "$dump"/*.spv 2>/dev/null | xargs -P "$(nproc)" -I{} sh -c '"$0" --target-env vulkan1.1spv1.4 --scalar-block-layout "$1" >/dev/null 2>"$1.val" || echo "$1"' "$SPIRV_VAL" {} > "$dump/val_failed.txt"
+				ls "$dump"/*.spv 2>/dev/null | xargs -P "$(nproc)" -I{} sh -c '"$0" --target-env vulkan1.1spv1.4 "$1" >/dev/null 2>"$1.val" || echo "$1"' "$SPIRV_VAL" {} > "$dump/val_failed.txt"
 				bad=$(wc -l < "$dump/val_failed.txt")
 				if [ "$bad" -eq 0 ]; then result PASS "spirv-val $name ($n modules)"; else
 					while read -r f; do echo "spirv-val: $(grep -m1 "$(basename "$f")" "$dump/index.tsv" | cut -f2)"; head -3 "$f.val"; done < "$dump/val_failed.txt" | head -40
 					result FAIL "spirv-val $name ($bad of $n modules invalid)"
 				fi
+			fi
+			# Keep only what explains a failure (the SPIR-V of a full run is ~200 MB): invalid modules, their .val
+			# and the failed sources. --keep-spv keeps everything.
+			if [ $KEEP_SPV = 0 ]; then
+				if [ -f "$dump/val_failed.txt" ]; then
+					find "$dump" -maxdepth 1 -name '*.spv' -print | grep -vxF -f "$dump/val_failed.txt" | xargs -r rm -f
+				else
+					rm -f "$dump"/*.spv
+				fi
+				find "$dump" -maxdepth 1 -name '*.spv.val' -empty -delete
 			fi
 		done
 	fi
@@ -128,10 +151,12 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 	echo "== smoke: rt_gi tier + path traced shot with ReSTIR reuse on (lavapipe)"
 	# A crash, a script error, a pipeline or shader that failed, a uniform set the pipeline does not accept.
 	BAD='SCRIPT ERROR|Error compiling|PT_PIPELINE failed|SHADER_CHECK FAIL|Unable to retrieve SPIR-V|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform|binding)'
+	bench_snapshot docs/bench/rt_gi
 	VK_ICD_FILENAMES=$ICD timeout 2400 xvfb-run -a "$GODOT" --path docs/bench/rt_gi --rendering-driver vulkan --fixed-fps 30 -- \
 		--res=320x180 --frames=6 --pt-spp=1 --pt-frames=2 --wait-max=1500 --out="$OUT/smoke_rtgi.png" \
 		--shots="tier,pt:pathtracing/indirect_reuse=true;pathtracing/light_reuse=true" >"$OUT/smoke_rtgi.log" 2>&1
 	rc=$?
+	bench_restore docs/bench/rt_gi
 	hits=$(grep -E "$BAD" "$OUT/smoke_rtgi.log" | grep -v 'OpTypeForwardPointer' | sort | uniq -c | sort -rn | head -12)
 	if [ $rc -ne 0 ] || [ -n "$hits" ]; then
 		echo "$hits"; result FAIL "smoke rt_gi tier + ReSTIR pt (rc=$rc; see $OUT/smoke_rtgi.log)"

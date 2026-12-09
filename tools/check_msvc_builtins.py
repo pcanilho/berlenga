@@ -1,56 +1,86 @@
 #!/usr/bin/env python3
 """Flag GCC/Clang-only __builtin_* calls that MSVC would not compile.
 
-A call is fine inside a preprocessor branch that only GCC/Clang see (#if defined(__GNUC__) / __clang__ /
-!defined(_MSC_VER), or the #else of #ifdef _MSC_VER). Usage: check_msvc_builtins.py [REPO] [--rev REV]
+A call is fine inside a preprocessor branch MSVC is known to skip (conditions evaluated with _MSC_VER and _WIN32
+defined, __GNUC__ and __clang__ undefined, other macros unknown). Usage: check_msvc_builtins.py [REPO] [--rev REV]
 (REV: scan the tree at that commit via git; default the work tree). Exit 1 when anything is flagged.
 """
-import re, subprocess, sys
+
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pp_cond import Branches  # noqa: E402
 
 repo = "."
 rev = None
 args = sys.argv[1:]
 if "--rev" in args:
-    i = args.index("--rev"); rev = args[i + 1]; del args[i:i + 2]
+    i = args.index("--rev")
+    rev = args[i + 1]
+    del args[i : i + 2]
 if args:
     repo = args[0]
 DIRS = ("core", "servers", "drivers", "scene", "modules", "editor", "main", "platform")
 # Never built by MSVC: Apple/Linux/web/Android drivers and platforms.
-SKIP = re.compile(r"(^|/)(thirdparty|tests)/|^drivers/(metal|apple|apple_embedded|coreaudio|coremidi|alsa|pulseaudio)/|^platform/(macos|ios|visionos|android|linuxbsd|web)/")
-GNU = re.compile(r"__GNUC__|__clang__|!\s*defined\s*\(\s*_MSC_VER\s*\)|ifndef\s+_MSC_VER")
-MSVC = re.compile(r"defined\s*\(\s*_MSC_VER\s*\)(?!\s*\|\|)|ifdef\s+_MSC_VER")
-OK_BUILTINS = {"__builtin_expect", "__builtin_unreachable", "__builtin_trap", "__builtin_offsetof"}  # wrapped or MSVC-safe via macros
+SKIP = re.compile(
+    r"(^|/)(thirdparty|tests)/|^drivers/(metal|apple|apple_embedded|coreaudio|coremidi|alsa|pulseaudio)/|^platform/(macos|ios|visionos|android|linuxbsd|web)/"
+)
+# Conditions are evaluated as MSVC sees them (tools/pp_cond.py); other macros stay unknown, so only a branch MSVC is
+# known to skip counts as guarded.
+MSVC_SEES = {"_MSC_VER": True, "_WIN32": True, "__GNUC__": False, "__clang__": False}
+OK_BUILTINS = {
+    "__builtin_expect",
+    "__builtin_unreachable",
+    "__builtin_trap",
+    "__builtin_offsetof",
+}  # wrapped or MSVC-safe via macros
+
 
 def git(*a):
     return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, check=True).stdout
 
+
 if rev:
-    files = [f for f in git("ls-tree", "-r", "--name-only", rev, "--", *DIRS).split("\n")
-             if f.endswith((".cpp", ".h", ".hpp", ".inc")) and not SKIP.search(f)]
-    hits = git("grep", "-l", "__builtin_", rev, "--", *files).split("\n") if files else []
+    files = [
+        f
+        for f in git("ls-tree", "-r", "--name-only", rev, "--", *DIRS).split("\n")
+        if f.endswith((".cpp", ".h", ".hpp", ".inc")) and not SKIP.search(f)
+    ]
+    hits = (
+        subprocess.run(
+            ["git", "-C", repo, "grep", "-l", "__builtin_", rev, "--", *files], capture_output=True, text=True
+        ).stdout.split("\n")
+        if files
+        else []
+    )
     hits = [h.split(":", 1)[1] for h in hits if h]
-    read = lambda f: git("show", f"{rev}:{f}")
+
+    def read(f):
+        return git("show", f"{rev}:{f}")
+
 else:
-    out = subprocess.run(["git", "-C", repo, "grep", "-l", "__builtin_", "--", *DIRS], capture_output=True, text=True).stdout
+    out = subprocess.run(
+        ["git", "-C", repo, "grep", "-l", "__builtin_", "--", *DIRS], capture_output=True, text=True
+    ).stdout
     hits = [f for f in out.split("\n") if f and f.endswith((".cpp", ".h", ".hpp", ".inc")) and not SKIP.search(f)]
-    read = lambda f: open(f"{repo}/{f}", encoding="utf-8", errors="replace").read()
+
+    def read(f):
+        return open(f"{repo}/{f}", encoding="utf-8", errors="replace").read()
+
 
 bad = []
 for f in hits:
-    stack = []  # per #if level: "gnu", "msvc" or ""
+    branches = Branches(MSVC_SEES)
     for n, line in enumerate(read(f).split("\n"), 1):
         s = line.strip()
-        if re.match(r"#\s*if", s):
-            stack.append("gnu" if GNU.search(s) else "msvc" if MSVC.search(s) else "")
-        elif re.match(r"#\s*elif", s) and stack:
-            stack[-1] = "gnu" if GNU.search(s) else ""
-        elif re.match(r"#\s*else", s) and stack:
-            stack[-1] = "gnu" if stack[-1] == "msvc" else ""
-        elif re.match(r"#\s*endif", s) and stack:
-            stack.pop()
-        elif "__builtin_" in line and not s.startswith(("//", "*", "#define")):
+        if branches.directive(s):
+            continue
+        if "__builtin_" in line and not s.startswith(("//", "*", "#define")):
             names = set(re.findall(r"__builtin_\w+", line)) - OK_BUILTINS
-            if names and "gnu" not in stack:
+            if names and not branches.skipped():
                 bad.append(f"{f}:{n}: {' '.join(sorted(names))}: {s[:120]}")
 for b in bad:
     print("MSVC: unguarded " + b)

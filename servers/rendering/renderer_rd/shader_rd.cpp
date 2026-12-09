@@ -1272,7 +1272,8 @@ void ShaderRD::set_shader_cache_save_compressed_zstd(bool p_enable) {
 // the scene does not trace, ...) used to fail first on the PC. This builds the stage sources of every variant of every
 // live version exactly as _compile_variant() does, adds the providers' jobs, compiles each distinct stage source once
 // with glslang, then each distinct pipeline through the driver's container (SPIR-V reflection: set and binding
-// layout, push constants, stage interfaces). Nothing is created on the device.
+// layout, push constants, stage interfaces). Nothing is drawn; the path tracer's provider may
+// build (and keep) the base ray tracing shaders of the contexts it checks.
 static LocalVector<ShaderRD::CheckJobProvider> check_job_providers;
 
 void ShaderRD::add_check_job_provider(CheckJobProvider p_provider) {

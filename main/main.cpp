@@ -5264,7 +5264,9 @@ bool Main::iteration() {
 		} else {
 			ERR_PRINT("SHADER_CHECK: no RenderingDevice (run with --rendering-driver vulkan, not --headless).");
 		}
-		OS::get_singleton()->set_exit_code(failures ? EXIT_FAILURE : EXIT_SUCCESS);
+		if (failures) {
+			OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+		} // Else keep the project's own exit code (a bench that quit with an error still fails).
 		exit = true;
 	}
 

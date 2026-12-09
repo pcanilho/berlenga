@@ -20,6 +20,9 @@ on:
       - "*_builders.py"
       - "tools/precheck*"
       - "tools/check_*.py"
+      - "tools/pp_cond.py"
+      - "thirdparty/**"
+      - "docs/bench/**"
       - ".github/workflows/precheck.yml"
   push:
     branches:
@@ -40,6 +43,9 @@ on:
       - "*_builders.py"
       - "tools/precheck*"
       - "tools/check_*.py"
+      - "tools/pp_cond.py"
+      - "thirdparty/**"
+      - "docs/bench/**"
       - ".github/workflows/precheck.yml"
   workflow_dispatch:
     inputs:
