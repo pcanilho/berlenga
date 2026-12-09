@@ -5238,7 +5238,21 @@ bool Main::iteration() {
 	if (shader_check_at == -2) {
 		shader_check_at = OS::get_singleton()->has_environment("BERLENGA_SHADER_CHECK") ? OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").to_int() : -1;
 	}
-	if (shader_check_at >= 0 && (exit || int64_t(Engine::get_singleton()->get_frames_drawn()) >= shader_check_at)) {
+	static uint64_t shader_check_wait_from = 0;
+	bool shader_check_due = shader_check_at >= 0 && (exit || int64_t(Engine::get_singleton()->get_frames_drawn()) >= shader_check_at);
+	if (shader_check_due && RenderingServer::get_singleton()) {
+		// Pipeline builds already running on worker threads use the same shader sources and compiler state: let them
+		// finish first (up to 10 minutes), else the check races them and the process can abort.
+		const uint32_t busy = RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION | RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION | RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE;
+		if (shader_check_wait_from == 0) {
+			shader_check_wait_from = ticks;
+		}
+		if ((uint32_t(RenderingServer::get_singleton()->get_rendering_not_ready_reasons()) & busy) && ticks - shader_check_wait_from < 600000000ULL) {
+			shader_check_due = false;
+			exit = false;
+		}
+	}
+	if (shader_check_due) {
 		shader_check_at = -1;
 		int failures = 1;
 		if (RD::get_singleton()) {

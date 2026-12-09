@@ -28,7 +28,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 QUICK=0; SMOKE=1; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
-PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass"
+PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass docs/bench/cloth_pt"
 FRAMES=${PRECHECK_FRAMES:-3}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -93,6 +93,8 @@ if [ $QUICK = 0 ]; then
 		for entry in $PROJECTS; do
 			p=${entry%%|*}; args=""; [ "$p" = "$entry" ] || args=${entry#*|}; args=${args//|/ }
 			name=$(basename "$p")$(echo "$args" | tr -c 'a-zA-Z0-9\n' '_' | sed 's/^_*/_/;s/_*$//;s/^_$//')
+			# Benches that live on a feature branch until it merges (rt_gi, mesh_shading, shadow_rays) are skipped here.
+			if [ ! -f "$p/project.godot" ]; then result SKIP "shader variants $name (no $p on this tree)"; continue; fi
 			dump="$OUT/spv/$name"; rm -rf "$dump"; mkdir -p "$dump"
 			# The project's own import pass first, so the check sees its materials (no-op when already imported).
 			[ -d "$p/.godot/imported" ] || VK_ICD_FILENAMES=$ICD timeout 900 xvfb-run -a "$GODOT" --path "$p" --import >"$OUT/$name.import.log" 2>&1
@@ -120,7 +122,9 @@ if [ $QUICK = 0 ]; then
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ ! -f docs/bench/rt_gi/project.godot ]; then
+	result SKIP "smoke rt_gi tier + ReSTIR pt (no docs/bench/rt_gi on this tree)"
+elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; then
 	echo "== smoke: rt_gi tier + path traced shot with ReSTIR reuse on (lavapipe)"
 	# A crash, a script error, a pipeline or shader that failed, a uniform set the pipeline does not accept.
 	BAD='SCRIPT ERROR|Error compiling|PT_PIPELINE failed|SHADER_CHECK FAIL|Unable to retrieve SPIR-V|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform|binding)'

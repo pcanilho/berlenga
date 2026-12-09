@@ -67,3 +67,8 @@ branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it befo
 - Driver-side pipeline failures (NVIDIA register limits, ray tracing pipeline linking) need the driver; the PC
   smoke launch of BATCH-RULES.md stays.
 - Push-constant size mismatches between C++ and GLSL show only at bind time; the lavapipe smoke still covers them.
+- The check waits for pipeline builds already running (`get_rendering_not_ready_reasons()` pipeline/RT shader
+  compile bits, up to 10 minutes) before it starts: run alongside a worker-thread path tracer build it aborted the
+  process (cloth_pt on lavapipe, 9 Dec).
+- Benches that live on a feature branch (rt_gi, mesh_shading, shadow_rays) show as SKIP on trees without them;
+  the integration tree has them all.
