@@ -64,7 +64,7 @@ Paulo picked the grass shadow LOD (card, 9 Dec 13:34Z). Its first part, the scre
   60 samples a pixel, 4 hard samples, 8 fading ones, thickness 0.005, contrast 4 (the original's starting values).
 - Runs after the light buffers are written, before the opaque pass, from the depth pre-pass towards directional
   light 0 when it casts shadows; written to an R8 texture at the internal size. The scene shader multiplies it into
-  light 0's shadow (set 1 binding 47; a 1x1 white texture when not made this frame). Not with MSAA or multiview.
+  light 0's shadow (set 1 binding 50; a 1x1 white texture when not made this frame). Not with MSAA or multiview.
 - Settings `rendering/lights_and_shadows/directional_shadow/screen_space_shadows` (on) and `..._thickness` (0.005);
   env `BERLENGA_SCREEN_SPACE_SHADOWS=0/1`.
 - Cloud check (shadow_cache bench, lavapipe, shot 120): against the same frame with a 16384 px 32-bit shadow map,
