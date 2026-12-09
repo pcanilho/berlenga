@@ -174,6 +174,7 @@ var time_frames := 240
 var frame_gen := false
 var frame_gen_multiplier := 2
 var reflex_mode := -1
+var _shot_reflex_touched := false
 var wind := Vector2(3, 1)
 var weather := false
 var storm_hours := 0.0
@@ -4670,7 +4671,15 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		# --fg[=N] / --reflex=M per shot: frame generation and Reflex switch per frame, so off/on is one launch.
 		frame_gen = p_shot.has("fg") or bool(_shot_cmd["fg"])
 		var fg_mult := int(p_shot.get("fg", _shot_cmd["fg-mult"]))
-		_frame_gen_params(2 if fg_mult == 1 else fg_mult, int(p_shot.get("reflex", _shot_cmd["reflex"])))
+		# A shot without --reflex runs with the launch's Reflex: once a shot set Reflex (or turned frame generation on,
+		# which turns Reflex on by itself), later shots put it back (off when the launch set none), or a defaults shot
+		# after them would run with Reflex's empty render queue and every CPU hitch would show in its frame times.
+		var reflex := int(p_shot.get("reflex", _shot_cmd["reflex"]))
+		if reflex >= 0 or frame_gen:
+			_shot_reflex_touched = true
+		elif _shot_reflex_touched:
+			reflex = 0
+		_frame_gen_params(2 if fg_mult == 1 else fg_mult, reflex)
 		get_viewport().frame_generation = frame_gen
 	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
 	if _shot_i > 0:
