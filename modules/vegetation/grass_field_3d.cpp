@@ -5072,6 +5072,7 @@ struct FloodShared {
 	// The map in the making.
 	LocalVector<Color> cells;
 	int row = -1; // -1: none in the making
+	int col = 0; // the next cell of that row
 	bool pending_any = false;
 	Vector2i pending_origin;
 	float pending_y = 0.0f;
@@ -5138,25 +5139,34 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			fs.cells.resize(FLOOD_N * FLOOD_N);
 			fs.pending_any = false;
 			fs.row = 0;
+			fs.col = 0;
 		}
 		if (fs.row >= 0) {
-			// A forced map is made whole at once; the rest a few rows a frame.
-			const int rows_end = p_force ? FLOOD_N : MIN(fs.row + FLOOD_ROWS_PER_FRAME, FLOOD_N);
-			for (int y = fs.row; y < rows_end; y++) {
-				for (int x = 0; x < FLOOD_N; x++) {
-					const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
-					const Vector4 hw = water->high_water_at(pos);
-					Color &c = fs.cells[y * FLOOD_N + x];
-					if (hw.x > -1e20f && hw.y >= 0.0f) {
-						const Vector2 d(hw.z, hw.w);
-						c = Color(hw.x, hw.y, d.length_squared() > 1e-6f ? Math::atan2(d.y, d.x) : 100.0f, 1.0f);
-						fs.pending_any = true;
-					} else {
-						c = Color(0.0f, -1.0f, 100.0f, 0.0f);
-					}
+			// A forced map is made whole at once; the rest within a time budget a frame (a cell can cost some 80 us
+			// where the sea reads the ground four times for the beach's slope: four rows a frame were 20 ms frames).
+			const uint64_t budget_end = OS::get_singleton()->get_ticks_usec() + FLOOD_BUDGET_USEC;
+			int done = 0;
+			while (fs.row < FLOOD_N) {
+				const int x = fs.col;
+				const int y = fs.row;
+				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
+				const Vector4 hw = water->high_water_at(pos);
+				Color &c = fs.cells[y * FLOOD_N + x];
+				if (hw.x > -1e20f && hw.y >= 0.0f) {
+					const Vector2 d(hw.z, hw.w);
+					c = Color(hw.x, hw.y, d.length_squared() > 1e-6f ? Math::atan2(d.y, d.x) : 100.0f, 1.0f);
+					fs.pending_any = true;
+				} else {
+					c = Color(0.0f, -1.0f, 100.0f, 0.0f);
+				}
+				if (++fs.col >= FLOOD_N) {
+					fs.col = 0;
+					fs.row++;
+				}
+				if (!p_force && (++done % FLOOD_MIN_CELLS) == 0 && OS::get_singleton()->get_ticks_usec() >= budget_end) {
+					break;
 				}
 			}
-			fs.row = rows_end;
 			if (fs.row >= FLOOD_N) {
 				fs.row = -1;
 				fs.origin = fs.pending_origin;
