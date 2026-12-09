@@ -2116,8 +2116,10 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 
 	if (multimesh->instances) {
 		uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
+		// Device addresses: ray tracing reads records through them, and the batched Instance State pass
+		// (render_forward_clustered.cpp, _update_instance_states()) reaches every MultiMesh in one dispatch.
 		BitField<RD::BufferCreationBits> mm_flags = 0;
-		if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 			mm_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		}
 		// Cleared on the GPU: a zeroed CPU copy sent through the staging buffer cost more than the rest
@@ -2157,7 +2159,11 @@ void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, 
 		// Header, both halves, then CULL: one float per record.
 		const uint32_t instances = uint32_t(multimesh->instances);
 		const uint32_t size = (1 + 2 * instances * p_per + (instances + 3) / 4) * sizeof(float) * 4;
-		multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size);
+		BitField<RD::BufferCreationBits> state_flags = 0;
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			state_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The batched Instance State pass writes it by address.
+		}
+		multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size, {}, 0, state_flags);
 		// A zero header reads as no state until the first write.
 		RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, size);
 	}
@@ -2280,7 +2286,7 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 	uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
 	uint32_t new_buffer_size = buffer_size * 2;
 	BitField<RD::BufferCreationBits> mm_mv_flags = 0;
-	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 		mm_mv_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 	}
 	RID new_buffer = RD::get_singleton()->storage_buffer_create(new_buffer_size, {}, 0, mm_mv_flags);

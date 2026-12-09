@@ -3157,11 +3157,23 @@
 		<member name="rendering/gpu_driven/color_pass_occlusion" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/occlusion_culling] on), the camera's opaque [MultiMesh] instances and mesh clusters (see [member rendering/gpu_driven/cluster_culling]), drawn in full by the depth pre-pass, are tested again against the pre-pass's depth pyramid before the opaque colour pass, which then skips those hidden behind what the pre-pass drew. Hidden instances would fail the depth test anyway, so the picture does not change. Not used with MSAA or in reflection probes. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/color_pass_skip_cutout" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the opaque colour pass after a depth prepass skips alpha scissor, alpha hash and [MultiMesh] crossfade discards (Forward+ only): the prepass already cut those pixels, and the colour pass tests depth for equality. Not used where alpha antialiasing is on. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/instance_state" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], shaders with an [code]instance_state()[/code] function have it run once per [MultiMesh] instance per frame in compute (Forward+ only), and their [code]vertex()[/code] reads the result through [code]INSTANCE_STATE_0[/code] to [code]INSTANCE_STATE_3[/code] instead of working out per-instance values (such as wind) in every vertex of every pass. When [code]false[/code], [code]INSTANCE_STATE_VALID[/code] is [code]false[/code] and [code]vertex()[/code] uses its own fallback. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/instance_state_batched" type="bool" setter="" getter="" default="true">
+			Where buffer device addresses are supported, runs the instance state pass as one compute dispatch per material over a job table, reaching each [MultiMesh]'s records and states by address, instead of one dispatch per [MultiMesh]. The results are identical. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/motion_previous_vertex" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the motion vector pass runs [code]vertex()[/code] once, not twice, for materials that write [code]PREVIOUS_VERTEX[/code] (Forward+ only): their last frame's position comes from the same call. When [code]false[/code], [code]PREVIOUS_VERTEX_WANTED[/code] is [code]false[/code] and [code]vertex()[/code] runs a second time for last frame. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/prepass_motion_vectors" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], when motion vectors are drawn (upscaling or TAA) the depth prepass writes the motion vectors of moving surfaces in a second phase after the still ones, and those surfaces shade in the opaque colour pass instead of a separate motion pass (Forward+ only; one view, no MSAA, not with VoxelGI or MetalFX). Read every frame.
 		</member>
 		<member name="rendering/gpu_driven/multimesh_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a culled MultiMesh draw (see [member rendering/gpu_driven/multimesh_culling]) picks each instance's mesh LOD from that instance's own distance and scale, with the same test a lone mesh instance uses, and draws each LOD in its own indirect draw. If [code]false[/code], every instance of the MultiMesh draws at the LOD of the point of its bounds nearest the camera. Read every frame.
@@ -3177,6 +3189,9 @@
 		</member>
 		<member name="rendering/gpu_driven/shadow_receiver_mask" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] and [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters] on), the GPU-culled [MultiMesh] instances and mesh clusters drawn into a directional shadow cascade are also culled to that cascade's receivers: the camera's depth pre-pass and the transparent surfaces' bounds, projected into a grid seen from the light. An instance whose shadow can only fall where the camera sees nothing is not drawn. In a cascade kept from earlier frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_cached]), only what moves is culled this way. The shadows the camera sees are the same as when everything is drawn. Not used with volumetric fog, MSAA, in reflection probes or with several views. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/visible_record_filter" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] on), the camera's depth pre-pass also writes triangle IDs, and the opaque and motion vector color passes draw only the GPU-culled [MultiMesh] instances that kept at least one pixel of the pre-pass. The others would fail the depth test in every pixel, so the picture does not change. Used only when the pre-pass already writes normals and roughness (SSAO, SSIL, SSR, SDFGI or a shader reading the normal buffer), and not with MSAA, VoxelGI, in reflection probes or with several views. Read every frame.
 		</member>
 		<member name="rendering/lightmapping/bake_performance/max_rays_per_pass" type="int" setter="" getter="" default="4">
 			The maximum number of rays that can be thrown per pass when baking lightmaps with [LightmapGI]. Depending on the scene, adjusting this value may result in higher GPU utilization when baking lightmaps, leading to faster bake times.

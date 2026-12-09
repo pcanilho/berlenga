@@ -618,7 +618,17 @@ vec3 oct_decode(vec2 e) {
 	return normalize(n);
 }
 
+// Once per plant per frame, in compute (docs/ideas/gpu-driven-plants.md, step 1): the wind in the plant's frame and the
+// far scale, as the plant shader's instance_state(). vertex() works them out itself where nothing wrote a state.
+void instance_state() {
+	vec3 root = MODEL_MATRIX[3].xyz;
+	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height * 0.66, 0.05));
+	float far_scale = INSTANCE_CUSTOM.y > 0.0 ? vegetation_far_scale(INSTANCE_CUSTOM, length(root - MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) : 1.0;
+	STATE_0 = vec4(lw, far_scale);
+}
+
 void vertex() {
+	bool st = INSTANCE_STATE_VALID;
 	mat3 to_local = inverse(mat3(MODEL_MATRIX));
 	// Towards the viewer, in the plant's space: the camera, or the light's direction in an
 	// orthographic shadow pass, so the shadow comes from the matching view.
@@ -658,7 +668,7 @@ void vertex() {
 	v_d2 = d2;
 
 	// The plant's mean lean in the wind, as its mesh leans (stiffer plants less).
-	vec3 wind = to_local * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
+	vec3 wind = st ? INSTANCE_STATE_0.xyz : to_local * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
 	float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
 	float ws = length(wind.xz);
 	if (ws > 1e-4) {
@@ -669,7 +679,7 @@ void vertex() {
 	v_scale = 1.0;
 	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
 	if (INSTANCE_CUSTOM.y > 0.0) {
-		v_scale = vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
+		v_scale = st ? INSTANCE_STATE_0.w : vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
 		p *= v_scale;
 	}
 	VERTEX = p;
