@@ -235,6 +235,9 @@ layout(triangles, max_vertices = MESH_MAX_VERTICES, max_primitives = MESH_MAX_TR
 // whichever path drew each.
 out gl_MeshPerVertexEXT {
 	invariant vec4 gl_Position;
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+	float gl_ClipDistance[4]; // Single-pass cascades (as the vertex stage's redeclaration; ShaderRD copies them).
+#endif
 }
 gl_MeshVerticesEXT[];
 
