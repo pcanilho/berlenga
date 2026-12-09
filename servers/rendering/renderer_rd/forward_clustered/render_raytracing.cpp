@@ -6543,6 +6543,9 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// (RaytracingParams::rt_cage_records). Partitioned records hold their instance index, so the block is written
 	// once the CPU's keys are known.
 	RENDER_TIMESTAMP("RT Cage Transforms");
+	stats_cage_jobs = cage_jobs.size();
+	stats_mm_record_jobs = mm_record_jobs.size();
+	stats_cage_records = cage_record_count;
 	const bool partitioned = RD::get_singleton()->acceleration_structure_is_partitioned();
 	if (!_write_cage_transforms(p_state, partitioned ? tlas_builds[0].instances.size() : 0)) {
 		// Their entries index records that won't be there.
@@ -6569,6 +6572,8 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// Async compute: the builds run on the compute queue beside the work _render_scene() records between the full
 	// barriers around them (sky setup, lights, clusters), which by the phase contract touches nothing they use.
 	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
+	// Its own bucket: GPU profile buckets last until the next timestamp, so without it the builds counted as cage work.
+	RENDER_TIMESTAMP("RT BLAS + TLAS Builds");
 	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
 	if (persistent) {
 		persistent->changed_tlas.clear();
@@ -9714,6 +9719,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		return nullptr;
 	}
 #endif
+	RENDER_TIMESTAMP("RT Geometry and Material Tables");
 	finalize_buffers(state);
 	if (cpu_stats_interval > 0) {
 		cpu_t[6] = OS::get_singleton()->get_ticks_usec();
@@ -9721,6 +9727,13 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		// conversion, keyed upload, BLAS/TLAS recording), finalize (geometry rows, materials).
 		static uint64_t sums[6] = {};
 		static uint64_t instances_sum = 0, frame_sum = 0, kept_sum = 0, written_sum = 0, rows_sum = 0;
+		// What the GPU did with them: cage and MultiMesh record jobs and their records, BLAS builds and refits.
+		static uint64_t job_sums[5] = {};
+		job_sums[0] += stats_cage_jobs;
+		job_sums[1] += stats_mm_record_jobs;
+		job_sums[2] += stats_cage_records;
+		job_sums[3] += builder.dirty_blas_list.size();
+		job_sums[4] += builder.dirty_blas_update_list.size();
 		static int frames = 0;
 		for (int i = 0; i < 6; i++) {
 			sums[i] += cpu_t[i + 1] - cpu_t[i];
@@ -9738,6 +9751,11 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(written_sum / frames), int(rows_sum / frames)));
 			// finish_ms split, slots on: dropping entries of freed BLASes, disabling slots not stamped this frame,
 			// the emissive candidates (count after the sweep).
+			print_line(vformat("RT_TLAS_GPU_WORK cage_jobs=%d mm_record_jobs=%d cage_records=%d blas_builds=%d blas_refits=%d",
+					int64_t(job_sums[0] / frames), int64_t(job_sums[1] / frames), int64_t(job_sums[2] / frames), int64_t(job_sums[3] / frames), int64_t(job_sums[4] / frames)));
+			for (int i = 0; i < 5; i++) {
+				job_sums[i] = 0;
+			}
 			print_line(vformat("RT_PERSISTENT_FINISH drop_lost_ms=%.3f sweep_ms=%.3f emissive_ms=%.3f slots=%d emissive_candidates=%d",
 					double(persistent_finish_us[0]) / 1000.0 / n, double(persistent_finish_us[1]) / 1000.0 / n, double(persistent_finish_us[2]) / 1000.0 / n,
 					int(persistent_finish_slots / frames), int(persistent_finish_emissive / frames)));
