@@ -18,6 +18,7 @@
 
 #include "boot_splash.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/input/input_event.h"
 #include "core/io/resource_loader.h"
@@ -374,6 +375,8 @@ void BootSplash::_step(double p_delta) {
 				fade = 0.0;
 				set_process_internal(false);
 				SceneTree *tree = get_tree();
+				// Batch runners tell from this line whether a timed window overlapped the splash.
+				print_line(vformat("BOOT_SPLASH finished frame %d after %.1f s", (int64_t)Engine::get_singleton()->get_frames_drawn(), (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000.0));
 				tree->_boot_splash_finished(this);
 				queue_free();
 				return;
