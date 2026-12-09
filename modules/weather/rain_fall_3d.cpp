@@ -915,11 +915,6 @@ void RainFall3D::_update(double p_delta) {
 		scanned = true;
 		_scan_scene();
 	}
-	ground_accum += p_delta;
-	if (!ground_valid || ground_accum > 2.0 || Vector2(center.x - ground_center.x, center.z - ground_center.z).length() > 4.0f) {
-		ground_accum = 0.0;
-		_update_ground(center);
-	}
 	WeatherMap3D *weather = _weather();
 	// The rain at the camera: the liquid share of the weather's precipitation at this height.
 	if (rainfall_rate_override >= 0.0f) {
@@ -984,6 +979,15 @@ void RainFall3D::_update(double p_delta) {
 	}
 	if (shelter && shelter_live > 0.0) {
 		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+	}
+	// The stop height grid (snow and water, 64 x 64 reads) is read by the drops only, so like the shelter it is kept
+	// while drops fall and a few seconds after; idle, it is dropped and made again on the first frame that has drops.
+	ground_accum += p_delta;
+	if (shelter_live <= 0.0) {
+		ground_valid = false;
+	} else if (!ground_valid || ground_accum > 2.0 || Vector2(center.x - ground_center.x, center.z - ground_center.z).length() > 4.0f) {
+		ground_accum = 0.0;
+		_update_ground(center);
 	}
 }
 

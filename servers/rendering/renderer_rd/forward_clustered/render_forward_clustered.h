@@ -790,6 +790,8 @@ protected:
 		bool uses_transparent = false;
 		bool uses_depth = false;
 		bool can_use_lightmap = false;
+		bool uses_oit = false; // blend_oit: drawn in the weighted blended OIT pass.
+		bool uses_screen_texture = false; // Drawn depth-only with its own material by the refraction second layer.
 	};
 
 	struct GlobalPipelineData {
@@ -810,6 +812,9 @@ protected:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
+				uint32_t use_extra_passes : 1; // rendering/shader_compiler/precompile_extra_passes
+				uint32_t use_refraction_second_layer : 1;
+				uint32_t use_transparency_layer : 1; // path tracing with DLSS Ray Reconstruction
 			};
 		};
 	};
@@ -935,6 +940,7 @@ protected:
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
 	void _render_shadow_process();
 	void _render_shadow_end();
+	static bool shadow_copies_grouped(); // rendering/lights_and_shadows/group_shadow_cache_copies, env RD_SHADOW_COPIES_GROUPED.
 
 	/* Render Scene */
 	void _process_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections);

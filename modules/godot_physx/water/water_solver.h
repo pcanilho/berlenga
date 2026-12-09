@@ -90,6 +90,7 @@ public:
 	RID shader_surface_waves, pipeline_surface_waves;
 
 	RID buf_params;
+	Vector<uint8_t> buf_params_uploaded; // what buf_params holds: rewritten only when a call's params differ
 	RID buf_state_a, buf_state_b; // ping-pong ripple state (h, h_prev, foam, _)
 	RID buf_height; // composed ripple height, full grid resolution
 	RID buf_spheres, buf_impulses;

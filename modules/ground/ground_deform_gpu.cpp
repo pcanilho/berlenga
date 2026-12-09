@@ -726,6 +726,7 @@ bool GroundDeformGPUHost::take_texture() {
 }
 
 bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, float *r_owed) {
+	r_field.writes++;
 	PackedByteArray packed;
 	Vector2i origin;
 	if (gpu.is_null() || !gpu->take_field(packed, origin) || origin != r_field.origin || !r_field.valid) {

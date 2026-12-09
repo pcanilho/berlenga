@@ -405,6 +405,37 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 	const auto scope_group_of = [&](int32_t p_index) -> int32_t {
 		return uint32_t(p_index) < command_scope_group.size() ? int32_t(command_scope_group[p_index]) - 1 : -1;
 	};
+	if (frame_overlap) {
+		// Frame overlap: what the frame's tail uses (every command recorded after the mark) and what each async group
+		// uses, for the next frame's check (async-frame-overlap.md).
+		const int32_t scope_group = scope_group_of(p_command_index);
+		const bool async_batch = r_command->type == RecordedCommand::TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH && reinterpret_cast<const RecordedAccelerationStructureBuildBatchCommand *>(r_command)->async_compute;
+		const int32_t tracker_group = scope_group >= 0 ? scope_group : (async_batch ? int32_t(ASYNC_GROUP_AS_BATCH) : -1);
+		const bool in_tail = frame_tail_command_index >= 0 && p_command_index >= frame_tail_command_index;
+		if (previous_tail_valid) {
+			// Whether a copy here could move into the next frame's prefix, beside the previous frame's tail.
+			const uint32_t previous = tracker_set_current ^ 1;
+			bool conflict = false;
+			for (uint32_t i = 0; i < p_resource_count && !conflict; i++) {
+				conflict = tail_trackers[previous].has(p_resource_trackers[i]);
+				for (uint32_t h = 0; h < ASYNC_GROUP_MAX && !conflict; h++) {
+					conflict = (previous_late_groups & (1u << h)) && group_trackers[previous][h].has(p_resource_trackers[i]);
+				}
+			}
+			if (command_tail_conflict.size() <= uint32_t(p_command_index)) {
+				command_tail_conflict.resize(p_command_index + 1);
+			}
+			command_tail_conflict[p_command_index] = conflict ? 1 : 0;
+		}
+		for (uint32_t i = 0; i < p_resource_count; i++) {
+			if (tracker_group >= 0) {
+				group_trackers[tracker_set_current][tracker_group].insert(p_resource_trackers[i]);
+			}
+			if (in_tail) {
+				tail_trackers[tracker_set_current].insert(p_resource_trackers[i]);
+			}
+		}
+	}
 	// Recorded outside every scope, a timestamp or full barrier leaves the sky scope's commands out of what it waits for.
 	const bool skip_sky_scoped = (sky_scope_detached || sky_band_detached) && async_scope < 0 && !command_scope_group.is_empty();
 	// Both sky groups: the screen passes and the radiance map's time-sliced band (async-sky.md), which writes a
@@ -1628,6 +1659,15 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 	const VectorView<RDD::AccelerationStructureBarrier> acceleration_structure_barriers = !are_acceleration_structure_barriers_empty ? r_barrier_group.acceleration_structure_barriers : VectorView<RDD::AccelerationStructureBarrier>();
 
 	driver->command_pipeline_barrier(p_command_buffer, r_barrier_group.src_stages, r_barrier_group.dst_stages, memory_barriers, buffer_barriers, texture_barriers, acceleration_structure_barriers);
+	if (census_period > 0 && p_sorted_commands_count > 0) {
+		// Attributed to the level's first command (its label).
+		const RecordedCommand *first = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_sorted_commands[0].index]]);
+		const String label = _census_label(first->label_index) + (first->type == RecordedCommand::TYPE_COMPUTE_LIST ? " [compute]" : (first->type == RecordedCommand::TYPE_DRAW_LIST ? " [draw]" : " [other]"));
+		MutexLock lock(census_mutex);
+		CensusRow &row = census_rows[label];
+		row.barrier_calls += 1;
+		row.full_barrier_calls += p_full_memory_barrier ? 1 : 0;
+	}
 
 	bool separate_texture_barriers = !r_barrier_group.normalization_barriers.is_empty() && !r_barrier_group.transition_barriers.is_empty();
 	if (separate_texture_barriers) {
@@ -1646,6 +1686,8 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	r_command_buffer_pool.parallel_buffers_used = 0;
 	r_command_buffer_pool.submit_buffers.clear();
 	r_command_buffer_pool.submissions.clear();
+	r_command_buffer_pool.early_groups = 0;
+	r_command_buffer_pool.prefix_group = -1;
 	if (!parallel_recording && !async_compute) {
 		return false;
 	}
@@ -1791,7 +1833,12 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				leads_to_group[index] = leads;
 				new_levels[index] = command_levels[index];
 				const bool pinned = command->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP || command->type == RecordedCommand::TYPE_DRIVER_CALLBACK || command->type == RecordedCommand::TYPE_FULL_BARRIER;
-				if (!leads && !pinned && has_reader && command_levels[index] < latest_fork) {
+				// Quiet windows (frame-graph.md): only draws move beside the groups. A copy or a dispatch there makes the main
+				// queue wait for idle while the async queue runs compute, and on NVIDIA that waits for the async dispatch
+				// in flight to drain ("WFIs during simultaneous compute on both queues can result in synchronization across
+				// the workloads", NVIDIA Advanced API Performance: Async Compute and Overlap).
+				const bool movable = !async_quiet || command->type == RecordedCommand::TYPE_DRAW_LIST;
+				if (!leads && !pinned && movable && has_reader && command_levels[index] < latest_fork) {
 					new_levels[index] = latest_fork;
 					fill_moved++;
 				}
@@ -1827,6 +1874,145 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			}
 		}
 	}
+	// Frame overlap (async-frame-overlap.md): a group no main queue command of this frame feeds can start at the
+	// previous frame's tail (its upscale, Ray Reconstruction and post) instead of after it, as RTXPT 1.9's async prefix
+	// does, when it touches nothing that tail used, nor anything a group of that frame still running after the tail
+	// began on another queue used (a group on its own queue runs after that frame's same group anyway).
+	// A group fed only by the frame's leading buffer copies (the sky's uniforms, at level 0: nothing before them) starts
+	// early too: those copies move into a prefix on the group's queue, after the previous frame's tail began, and the
+	// first main queue submission waits for the prefix (a few copies). All such groups share one queue.
+	uint8_t early_mask = 0;
+	thread_local LocalVector<uint8_t> hoisted;
+	thread_local LocalVector<uint32_t> producers;
+	hoisted.clear();
+	int8_t prefix_group = -1;
+	char early_reason[ASYNC_GROUP_MAX] = {}; // For the RD_GRAPH_STATS=2 print: why a group did not start early.
+	if (any_group && frame_overlap && previous_tail_valid) {
+		const uint32_t previous = tracker_set_current ^ 1;
+		// Full barriers order untracked memory (acceleration structure inputs, scratch); the sky's passes and the
+		// buffers they read are all tracked, so their edges from a full barrier don't hold them back (a detached sky
+		// is already left out of what a barrier waits for). A copy is a leading one when only full barriers come
+		// before it.
+		thread_local LocalVector<uint8_t> tracked_predecessor;
+		tracked_predecessor.resize(command_count);
+		memset(tracked_predecessor.ptr(), 0, command_count);
+		for (uint32_t i = 0; i < command_count; i++) {
+			const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+			if (command->type == RecordedCommand::TYPE_FULL_BARRIER) {
+				continue;
+			}
+			for (int32_t a = command->adjacent_command_list_index; a >= 0; a = command_list_nodes[a].next_list_index) {
+				tracked_predecessor[command_list_nodes[a].command_index] = 1;
+			}
+		}
+		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+			if (!group_used[g]) {
+				continue;
+			}
+			producers.clear();
+			const bool sky_group = g == ASYNC_GROUP_SCOPE_SKY_SCREEN || g == ASYNC_GROUP_SCOPE;
+			if (group_fork[g] != 0) {
+				if (prefix_group >= 0 && group_lanes[prefix_group] != group_lanes[g]) {
+					continue;
+				}
+				bool hoistable = true;
+				for (uint32_t i = 0; i < command_count && hoistable; i++) {
+					if (command_groups[i] >= 0) {
+						continue;
+					}
+					const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+					for (int32_t a = command->adjacent_command_list_index; a >= 0; a = command_list_nodes[a].next_list_index) {
+						if (command_groups[command_list_nodes[a].command_index] == int8_t(g)) {
+							if (sky_group && command->type == RecordedCommand::TYPE_FULL_BARRIER) {
+								break;
+							}
+							const bool copy = command->type == RecordedCommand::TYPE_BUFFER_UPDATE || command->type == RecordedCommand::TYPE_BUFFER_CLEAR || command->type == RecordedCommand::TYPE_BUFFER_COPY;
+							const bool leading = !tracked_predecessor[i] && (sky_group || command_levels[i] == 0);
+							hoistable = copy && leading && i < command_tail_conflict.size() && !command_tail_conflict[i];
+							early_reason[g] = !copy ? 'p' : (!leading ? 'l' : (hoistable ? 0 : 'c'));
+							producers.push_back(i);
+							break;
+						}
+					}
+				}
+				if (!hoistable) {
+					continue;
+				}
+			}
+			bool conflict = false;
+			for (ResourceTracker *tracker : group_trackers[tracker_set_current][g]) {
+				if (tail_trackers[previous].has(tracker)) {
+					conflict = true;
+					early_reason[g] = 't';
+					break;
+				}
+				for (uint32_t h = 0; h < ASYNC_GROUP_MAX && !conflict; h++) {
+					if ((previous_late_groups & (1u << h)) && group_lanes[h] != group_lanes[g] && group_trackers[previous][h].has(tracker)) {
+						conflict = true;
+						early_reason[g] = char('0' + h);
+					}
+				}
+				if (conflict) {
+					break;
+				}
+			}
+			if (!conflict) {
+				early_mask |= 1u << g;
+				if (!producers.is_empty()) {
+					if (hoisted.is_empty()) {
+						hoisted.resize(command_count);
+						memset(hoisted.ptr(), 0, command_count);
+					}
+					for (uint32_t i : producers) {
+						hoisted[i] = 1;
+					}
+					prefix_group = prefix_group >= 0 ? prefix_group : int8_t(g);
+				}
+			}
+		}
+	}
+
+	// Quiet windows: a group forks only after the run of main queue levels right after its fork that hold no draw
+	// (frame setup copies, instance state dispatches), so those run before the async work instead of syncing with it.
+	// Group commands never read main queue commands at or after their fork, so a later fork keeps every edge.
+	if (any_group && async_quiet) {
+		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+			if (!group_used[g] || (early_mask & (1u << g))) {
+				continue;
+			}
+			uint32_t fork = group_fork[g];
+			// The level ordinal holding level value fork (values can skip after the fill).
+			uint32_t l = 0;
+			while (l + 1 < r_level_starts.size() && r_sorted_commands[r_level_starts[l]].level < fork) {
+				l++;
+			}
+			while (l + 1 < r_level_starts.size() && r_sorted_commands[r_level_starts[l]].level == fork && fork < group_join[g]) {
+				bool any_main = false;
+				bool any_draw = false;
+				for (uint32_t i = r_level_starts[l]; i < r_level_starts[l + 1]; i++) {
+					const int32_t index = r_sorted_commands[i].index;
+					if (command_groups[index] >= 0) {
+						continue;
+					}
+					const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[index]]);
+					any_main = true;
+					const bool quiet_type = command->type == RecordedCommand::TYPE_COMPUTE_LIST || command->type == RecordedCommand::TYPE_BUFFER_CLEAR || command->type == RecordedCommand::TYPE_BUFFER_COPY || command->type == RecordedCommand::TYPE_BUFFER_UPDATE || command->type == RecordedCommand::TYPE_TEXTURE_CLEAR_COLOR || command->type == RecordedCommand::TYPE_TEXTURE_CLEAR_DEPTH_STENCIL || command->type == RecordedCommand::TYPE_TEXTURE_COPY || command->type == RecordedCommand::TYPE_TEXTURE_UPDATE;
+					any_draw = any_draw || !quiet_type;
+				}
+				if (!any_main || any_draw) {
+					break;
+				}
+				l++;
+				fork = l + 1 < r_level_starts.size() ? r_sorted_commands[r_level_starts[l]].level : fork + 1;
+			}
+			fork = MIN(fork, group_join[g]);
+			if (fork != group_fork[g]) {
+				stats_quiet_levels += fork - group_fork[g];
+				group_fork[g] = fork;
+			}
+		}
+	}
+
 	if (stats_logging) {
 		stats_fill_moved += fill_moved;
 		bool scope_used = false;
@@ -1851,6 +2037,12 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		r_command_buffer_pool.parallel_pools.push_back(pool);
 		r_command_buffer_pool.parallel_buffers.push_back(buffer);
 	}
+	if (frame_overlap && !r_command_buffer_pool.tail_semaphores[0]) {
+		for (uint32_t g = 0; g <= ASYNC_GROUP_MAX; g++) {
+			r_command_buffer_pool.tail_semaphores[g] = driver->semaphore_create();
+			ERR_FAIL_COND_V(!r_command_buffer_pool.tail_semaphores[g], false);
+		}
+	}
 	if (any_group && !r_command_buffer_pool.async_pool) {
 		r_command_buffer_pool.async_pool = driver->command_pool_create(async_compute_queue_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
 		ERR_FAIL_COND_V(!r_command_buffer_pool.async_pool, false);
@@ -1861,6 +2053,11 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			ERR_FAIL_COND_V(!r_command_buffer_pool.async_buffers[g] || !r_command_buffer_pool.async_fork_semaphores[g] || !r_command_buffer_pool.async_join_semaphores[g], false);
 		}
 	}
+	if (prefix_group >= 0 && !r_command_buffer_pool.prefix_buffer) {
+		r_command_buffer_pool.prefix_buffer = driver->command_buffer_create(r_command_buffer_pool.async_pool);
+		r_command_buffer_pool.prefix_semaphore = driver->semaphore_create();
+		ERR_FAIL_COND_V(!r_command_buffer_pool.prefix_buffer || !r_command_buffer_pool.prefix_semaphore, false);
+	}
 
 	// Take the async commands out of the levels (keeping their order for their own command buffers), then find the
 	// level indices of the forks and joins among the levels left. The main queue is cut there: each stretch between
@@ -1869,6 +2066,8 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
 		group_commands[g].clear();
 	}
+	thread_local LocalVector<RecordedCommandSort> prefix_commands;
+	prefix_commands.clear();
 	uint32_t level_count = r_level_starts.size() - 1;
 	thread_local LocalVector<uint32_t> cuts;
 	cuts.clear();
@@ -1880,6 +2079,8 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			const int8_t group = command_groups[r_sorted_commands[i].index];
 			if (group >= 0) {
 				group_commands[group].push_back(r_sorted_commands[i]);
+			} else if (!hoisted.is_empty() && hoisted[r_sorted_commands[i].index]) {
+				prefix_commands.push_back(r_sorted_commands[i]);
 			} else {
 				r_sorted_commands[kept++] = r_sorted_commands[i];
 			}
@@ -1909,7 +2110,8 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			fork_index[g] = level_index_at(group_fork[g]);
 			join_index[g] = group_join[g] == UINT32_MAX ? level_count : level_index_at(group_join[g]);
 			DEV_ASSERT(fork_index[g] <= join_index[g]);
-			if (!cuts.has(fork_index[g])) {
+			// An early group waits on the previous frame's tail, not on a fork.
+			if (!(early_mask & (1u << g)) && !cuts.has(fork_index[g])) {
 				cuts.push_back(fork_index[g]);
 			}
 			if (!cuts.has(join_index[g])) {
@@ -1919,11 +2121,48 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		cuts.sort();
 		// The async queue runs the groups in the order of their forks.
 		r_command_buffer_pool.async_order_count = 0;
+		uint8_t ordered = 0;
 		for (uint32_t c = 0; c < cuts.size(); c++) {
 			for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
-				if (group_used[g] && fork_index[g] == cuts[c]) {
+				if (group_used[g] && fork_index[g] == cuts[c] && !(ordered & (1u << g))) {
 					r_command_buffer_pool.async_order[r_command_buffer_pool.async_order_count++] = g;
+					ordered |= 1u << g;
 				}
+			}
+		}
+		// Early groups have no fork cut; listed first, for the fallback that forks them from the first submission.
+		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+			if (group_used[g] && !(ordered & (1u << g))) {
+				for (uint32_t k = r_command_buffer_pool.async_order_count; k > 0; k--) {
+					r_command_buffer_pool.async_order[k] = r_command_buffer_pool.async_order[k - 1];
+				}
+				r_command_buffer_pool.async_order[0] = g;
+				r_command_buffer_pool.async_order_count++;
+				ordered |= 1u << g;
+			}
+		}
+	}
+	// Frame overlap: the tail begins after the last main queue level holding a command recorded before the mark. A
+	// submission ends there and signals the next frame's early groups.
+	uint32_t tail_cut = UINT32_MAX;
+	uint8_t late_groups = 0;
+	if (frame_overlap && frame_tail_command_index >= 0) {
+		tail_cut = 0;
+		for (uint32_t l = 0; l < level_count; l++) {
+			for (uint32_t i = r_level_starts[l]; i < r_level_starts[l + 1]; i++) {
+				if (r_sorted_commands[i].index < frame_tail_command_index) {
+					tail_cut = l + 1;
+					break;
+				}
+			}
+		}
+		if (!cuts.has(tail_cut)) {
+			cuts.push_back(tail_cut);
+			cuts.sort();
+		}
+		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+			if (group_used[g] && join_index[g] > tail_cut) {
+				late_groups |= 1u << g;
 			}
 		}
 	}
@@ -2099,6 +2338,20 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			_run_label_command_change(async_buffer, -1, -1, false, false, nullptr, 0, current_label_index, current_label_level);
 			driver->command_buffer_end(async_buffer);
 		}
+		if (!prefix_commands.is_empty()) {
+			// The prefix: the leading copies the early groups read, on their queue before them.
+			RDD::CommandBufferID prefix_buffer = r_command_buffer_pool.prefix_buffer;
+			driver->command_buffer_begin(prefix_buffer);
+			int32_t current_label_index = -1;
+			int32_t current_label_level = -1;
+			_run_label_command_change(prefix_buffer, -1, -1, true, true, nullptr, 0, current_label_index, current_label_level);
+			for (const RecordedCommandSort &command_sort : prefix_commands) {
+				_group_barriers_for_render_commands(prefix_buffer, &command_sort, 1, p_full_barriers, async_barrier_group, true);
+				_run_render_commands(command_sort.level, &command_sort, 1, prefix_buffer, unused_command_buffer_pool, current_label_index, current_label_level);
+			}
+			_run_label_command_change(prefix_buffer, -1, -1, false, false, nullptr, 0, current_label_index, current_label_level);
+			driver->command_buffer_end(prefix_buffer);
+		}
 	}
 
 	if (group != WorkerThreadPool::INVALID_TASK_ID) {
@@ -2112,6 +2365,13 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		stats_async_frames += any_group ? 1 : 0;
 		stats_async_scope_frames += group_used[ASYNC_GROUP_SCOPE] ? 1 : 0;
 		stats_lighting_frames += group_used[ASYNC_GROUP_SCOPE_FOG] || group_used[ASYNC_GROUP_SCOPE_SCREEN] ? 1 : 0;
+		if (stats_overlap_details && (stats_frames + 1) % 120 == 0 && frame_overlap) {
+			String forks;
+			for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+				forks += group_used[g] ? vformat(" %d:%d%s", g, group_fork[g], (early_mask & (1u << g)) ? String("e") : (early_reason[g] ? String::chr(early_reason[g]) : String())) : String();
+			}
+			print_line(vformat("Render graph frame overlap: tail mark %d, tail cut %d of %d levels, previous tail %s, late groups %x, group forks (e = early, else why not: p/l producer not a leading copy, c producer or t group touches the previous tail, digit: that previous late group)%s", frame_tail_command_index, tail_cut == UINT32_MAX ? -1 : int64_t(tail_cut), level_count, previous_tail_valid ? "valid" : "none", late_groups, forks));
+		}
 		if (stats_overlap_details && (stats_frames + 1) % 120 == 0) {
 			// The labels of the async scope's commands, and of the main queue commands its fork and join enclose.
 			const auto label_of = [&](uint32_t p_command_index) -> String {
@@ -2140,6 +2400,27 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				const uint32_t last = join_index[g] < level_count ? r_level_starts[join_index[g]] : r_sorted_commands.size();
 				print_line(vformat("Render graph async scope %s: %s", group_names[g], summarize(group_commands[g].ptr(), group_commands[g].size())));
 				print_line(vformat("Render graph beside it (levels %d to %d of %d, %d moved there): %s", fork_index[g], join_index[g], level_count, fill_moved, summarize(r_sorted_commands.ptr() + first, last - first)));
+				{
+					// The main queue commands that feed the group directly.
+					HashMap<String, uint32_t> counts;
+					for (uint32_t i = 0; i < command_count; i++) {
+						if (command_groups[i] >= 0) {
+							continue;
+						}
+						const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+						for (int32_t a = command->adjacent_command_list_index; a >= 0; a = command_list_nodes[a].next_list_index) {
+							if (command_groups[command_list_nodes[a].command_index] == int8_t(g)) {
+								counts[vformat("%s (level %d)", label_of(i), command_levels[i])] += 1;
+								break;
+							}
+						}
+					}
+					String text;
+					for (const KeyValue<String, uint32_t> &E : counts) {
+						text += vformat("%s%s x%d", text.is_empty() ? "" : ", ", E.key, E.value);
+					}
+					print_line(vformat("Render graph its main queue producers: %s", text));
+				}
 				if (fork_index[g] > 0) {
 					const uint32_t fork_first = r_level_starts[fork_index[g] - 1];
 					print_line(vformat("Render graph level before the fork: %s", summarize(r_sorted_commands.ptr() + fork_first, first - fork_first)));
@@ -2222,17 +2503,30 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				if (!group_used[g]) {
 					continue;
 				}
-				if (part < cuts.size() && fork_index[g] == cuts[part]) {
+				if (part < cuts.size() && fork_index[g] == cuts[part] && !(early_mask & (1u << g))) {
 					submission.signal_async_forks |= 1u << g;
 				}
 				if (part > 0 && join_index[g] == cuts[part - 1]) {
 					submission.wait_async_joins |= 1u << g;
 				}
 			}
+			submission.signal_tail = tail_cut != UINT32_MAX && part < cuts.size() && cuts[part] == tail_cut;
 			r_command_buffer_pool.submissions.push_back(submission);
 		}
 		r_command_buffer_pool.submit_buffers.push_back(segments[i].command_buffer);
 		r_command_buffer_pool.submissions[r_command_buffer_pool.submissions.size() - 1].buffer_count++;
+	}
+	r_command_buffer_pool.early_groups = early_mask;
+	r_command_buffer_pool.prefix_group = prefix_commands.is_empty() ? int8_t(-1) : prefix_group;
+	if (tail_cut != UINT32_MAX) {
+		current_tail_valid = true;
+		current_late_groups = late_groups;
+	}
+	if (stats_logging) {
+		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+			stats_early_groups += (early_mask >> g) & 1u;
+		}
+		stats_hoisted_commands += prefix_commands.size();
 	}
 
 	return true;
@@ -2601,6 +2895,17 @@ void RenderingDeviceGraph::finalize() {
 }
 
 void RenderingDeviceGraph::begin() {
+	// Frame overlap: this frame's sets become the previous frame's.
+	frame_tail_command_index = -1;
+	previous_tail_valid = current_tail_valid;
+	previous_late_groups = current_late_groups;
+	current_tail_valid = false;
+	current_late_groups = 0;
+	tracker_set_current ^= 1;
+	tail_trackers[tracker_set_current].clear();
+	for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+		group_trackers[tracker_set_current][g].clear();
+	}
 	command_data.clear();
 	command_data_offsets.clear();
 	command_normalization_barriers.clear();
@@ -2981,11 +3286,19 @@ void RenderingDeviceGraph::add_compute_list_begin(RDD::BreadcrumbMarker p_phase,
 	compute_instruction_list.breadcrumb = p_breadcrumb_data | (p_phase & ((1 << 16) - 1));
 #endif
 	compute_instruction_list.index++;
+	unlabelled_list_name = String();
+}
+
+void RenderingDeviceGraph::name_compute_list(const String &p_shader_name) {
+	if (unlabelled_list_name.is_empty()) {
+		unlabelled_list_name = p_shader_name.is_empty() ? String("Unlabelled compute") : p_shader_name;
+	}
 }
 
 void RenderingDeviceGraph::add_compute_list_bind_pipeline(RDD::PipelineID p_pipeline) {
 	ComputeListBindPipelineInstruction *instruction = reinterpret_cast<ComputeListBindPipelineInstruction *>(_allocate_compute_list_instruction(sizeof(ComputeListBindPipelineInstruction)));
 	instruction->type = ComputeListInstruction::TYPE_BIND_PIPELINE;
+	census_list.pipeline_binds++;
 	instruction->pipeline = p_pipeline;
 	compute_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 }
@@ -3014,6 +3327,7 @@ void RenderingDeviceGraph::add_compute_list_bind_uniform_sets(RDD::ShaderID p_sh
 void RenderingDeviceGraph::add_compute_list_dispatch(uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
 	ComputeListDispatchInstruction *instruction = reinterpret_cast<ComputeListDispatchInstruction *>(_allocate_compute_list_instruction(sizeof(ComputeListDispatchInstruction)));
 	instruction->type = ComputeListInstruction::TYPE_DISPATCH;
+	census_list.dispatches++;
 	instruction->x_groups = p_x_groups;
 	instruction->y_groups = p_y_groups;
 	instruction->z_groups = p_z_groups;
@@ -3022,6 +3336,7 @@ void RenderingDeviceGraph::add_compute_list_dispatch(uint32_t p_x_groups, uint32
 void RenderingDeviceGraph::add_compute_list_dispatch_indirect(RDD::BufferID p_buffer, uint32_t p_offset) {
 	ComputeListDispatchIndirectInstruction *instruction = reinterpret_cast<ComputeListDispatchIndirectInstruction *>(_allocate_compute_list_instruction(sizeof(ComputeListDispatchIndirectInstruction)));
 	instruction->type = ComputeListInstruction::TYPE_DISPATCH_INDIRECT;
+	census_list.dispatches++;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	compute_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
@@ -3070,7 +3385,69 @@ void RenderingDeviceGraph::add_compute_list_usages(VectorView<ResourceTracker *>
 	}
 }
 
+String RenderingDeviceGraph::_census_label(int32_t p_label_index) const {
+	return p_label_index >= 0 ? String::utf8(&command_label_chars[command_label_offsets[p_label_index]]) : String("(no label: run with --gpu-markers)");
+}
+
+void RenderingDeviceGraph::_census_add_list(bool p_compute) {
+	if (census_period == 0) {
+		return;
+	}
+	const String label = _census_label(command_label_index) + (p_compute ? " [compute]" : " [draw]");
+	MutexLock lock(census_mutex);
+	CensusRow &row = census_rows[label];
+	row.lists += 1;
+	row.draws += census_list.draws;
+	row.indirect_calls += census_list.indirect_calls;
+	row.indirect_draws += census_list.indirect_draws;
+	row.dispatches += census_list.dispatches;
+	row.pipeline_binds += census_list.pipeline_binds;
+	census_list = CensusRow();
+}
+
+void RenderingDeviceGraph::_census_print() {
+	MutexLock lock(census_mutex);
+	struct Entry {
+		String label;
+		CensusRow row;
+		bool operator<(const Entry &p_other) const {
+			return row.draws + row.indirect_calls + row.dispatches + row.barrier_calls > p_other.row.draws + p_other.row.indirect_calls + p_other.row.dispatches + p_other.row.barrier_calls;
+		}
+	};
+	LocalVector<Entry> entries;
+	CensusRow total;
+	for (const KeyValue<String, CensusRow> &E : census_rows) {
+		entries.push_back({ E.key, E.value });
+		total.lists += E.value.lists;
+		total.draws += E.value.draws;
+		total.indirect_calls += E.value.indirect_calls;
+		total.indirect_draws += E.value.indirect_draws;
+		total.dispatches += E.value.dispatches;
+		total.pipeline_binds += E.value.pipeline_binds;
+		total.barrier_calls += E.value.barrier_calls;
+		total.full_barrier_calls += E.value.full_barrier_calls;
+	}
+	entries.sort();
+	const double n = double(MAX(census_frames, 1u));
+	print_line(vformat("PASS CENSUS (per frame, mean of %d frames): lists %.1f, draws %.1f, indirect calls %.1f (%.1f draws), dispatches %.1f, pipeline binds %.1f, barrier calls %.1f (%.1f full)",
+			census_frames, total.lists / n, total.draws / n, total.indirect_calls / n, total.indirect_draws / n, total.dispatches / n, total.pipeline_binds / n, total.barrier_calls / n, total.full_barrier_calls / n));
+	for (uint32_t i = 0; i < entries.size() && i < 40; i++) {
+		const CensusRow &r = entries[i].row;
+		print_line(vformat("\t%s: lists %.1f, draws %.1f, indirect %.1f (%.1f draws), dispatches %.1f, binds %.1f, barriers %.1f (%.1f full)",
+				entries[i].label, r.lists / n, r.draws / n, r.indirect_calls / n, r.indirect_draws / n, r.dispatches / n, r.pipeline_binds / n, r.barrier_calls / n, r.full_barrier_calls / n));
+	}
+	census_rows.clear();
+	census_frames = 0;
+}
+
 void RenderingDeviceGraph::add_compute_list_end() {
+	// A list recorded outside any label is named after its first shader, so GPU markers and the census show its owner.
+	const bool shader_label = command_label_index < 0 && !unlabelled_list_name.is_empty() && wants_list_names();
+	if (shader_label) {
+		const CharString name = unlabelled_list_name.utf8();
+		begin_label(Span<char>(const_cast<char *>(name.get_data()), name.length()), Color(0.5, 0.5, 0.5, 1.0));
+	}
+	_census_add_list(true);
 	int32_t command_index;
 	uint32_t instruction_data_size = compute_instruction_list.data.size();
 	uint32_t command_size = sizeof(RecordedComputeListCommand) + instruction_data_size;
@@ -3080,6 +3457,9 @@ void RenderingDeviceGraph::add_compute_list_end() {
 	command->instruction_data_size = instruction_data_size;
 	memcpy(command->instruction_data(), compute_instruction_list.data.ptr(), instruction_data_size);
 	_add_command_to_graph(compute_instruction_list.command_trackers.ptr(), compute_instruction_list.command_tracker_usages.ptr(), compute_instruction_list.command_trackers.size(), command_index, command);
+	if (shader_label) {
+		end_label();
+	}
 }
 
 void RenderingDeviceGraph::add_draw_list_begin(FramebufferCache *p_framebuffer_cache, Rect2i p_region, VectorView<AttachmentOperation> p_attachment_operations, VectorView<RDD::RenderPassClearValue> p_attachment_clear_values, BitField<RDD::PipelineStageBits> p_stages, uint32_t p_breadcrumb, bool p_split_cmd_buffer) {
@@ -3105,6 +3485,7 @@ void RenderingDeviceGraph::add_draw_list_bind_index_buffer(RDD::BufferID p_buffe
 void RenderingDeviceGraph::add_draw_list_bind_pipeline(RDD::PipelineID p_pipeline, BitField<RDD::PipelineStageBits> p_pipeline_stage_bits) {
 	DrawListBindPipelineInstruction *instruction = reinterpret_cast<DrawListBindPipelineInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListBindPipelineInstruction)));
 	instruction->type = DrawListInstruction::TYPE_BIND_PIPELINE;
+	census_list.pipeline_binds++;
 	instruction->pipeline = p_pipeline;
 	draw_instruction_list.stages = draw_instruction_list.stages | p_pipeline_stage_bits;
 }
@@ -3171,6 +3552,7 @@ void RenderingDeviceGraph::add_draw_list_clear_attachments(VectorView<RDD::Attac
 void RenderingDeviceGraph::add_draw_list_draw(uint32_t p_vertex_count, uint32_t p_instance_count) {
 	DrawListDrawInstruction *instruction = reinterpret_cast<DrawListDrawInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW;
+	census_list.draws++;
 	instruction->vertex_count = p_vertex_count;
 	instruction->instance_count = p_instance_count;
 }
@@ -3178,6 +3560,7 @@ void RenderingDeviceGraph::add_draw_list_draw(uint32_t p_vertex_count, uint32_t 
 void RenderingDeviceGraph::add_draw_list_draw_indexed(uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index) {
 	DrawListDrawIndexedInstruction *instruction = reinterpret_cast<DrawListDrawIndexedInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndexedInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDEXED;
+	census_list.draws++;
 	instruction->index_count = p_index_count;
 	instruction->instance_count = p_instance_count;
 	instruction->first_index = p_first_index;
@@ -3186,6 +3569,8 @@ void RenderingDeviceGraph::add_draw_list_draw_indexed(uint32_t p_index_count, ui
 void RenderingDeviceGraph::add_draw_list_draw_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	DrawListDrawIndirectInstruction *instruction = reinterpret_cast<DrawListDrawIndirectInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndirectInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDIRECT;
+	census_list.indirect_calls++;
+	census_list.indirect_draws += p_draw_count;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	instruction->draw_count = p_draw_count;
@@ -3196,6 +3581,8 @@ void RenderingDeviceGraph::add_draw_list_draw_indirect(RDD::BufferID p_buffer, u
 void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	DrawListDrawIndexedIndirectInstruction *instruction = reinterpret_cast<DrawListDrawIndexedIndirectInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndexedIndirectInstruction)));
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT;
+	census_list.indirect_calls++;
+	census_list.indirect_draws += p_draw_count;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	instruction->draw_count = p_draw_count;
@@ -3281,6 +3668,7 @@ void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_
 }
 
 void RenderingDeviceGraph::add_draw_list_end() {
+	_census_add_list(false);
 	FramebufferCache *framebuffer_cache = draw_instruction_list.framebuffer_cache;
 	int32_t command_index;
 	uint32_t clear_values_size = sizeof(RDD::RenderPassClearValue) * draw_instruction_list.attachment_clear_values.size();
@@ -3719,11 +4107,69 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			}
 			level_starts.push_back(command_count);
 
+			if (stats_logging) {
+				// Barrier load: levels, full barriers and copy/compute ping-pongs of this frame.
+				uint32_t full_barriers = 0;
+				uint32_t ping_pongs = 0;
+				int previous_kind = 0; // 1 copies only, 2 dispatches only, 0 anything else.
+				for (uint32_t l = 0; l + 1 < level_starts.size(); l++) {
+					bool copies = false;
+					bool dispatches = false;
+					bool other = false;
+					for (uint32_t i = level_starts[l]; i < level_starts[l + 1]; i++) {
+						const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[commands_sorted[i].index]]);
+						switch (command->type) {
+							case RecordedCommand::TYPE_BUFFER_CLEAR:
+							case RecordedCommand::TYPE_BUFFER_COPY:
+							case RecordedCommand::TYPE_BUFFER_UPDATE:
+							case RecordedCommand::TYPE_TEXTURE_CLEAR_COLOR:
+							case RecordedCommand::TYPE_TEXTURE_COPY:
+							case RecordedCommand::TYPE_TEXTURE_UPDATE:
+								copies = true;
+								break;
+							case RecordedCommand::TYPE_COMPUTE_LIST:
+								dispatches = true;
+								break;
+							case RecordedCommand::TYPE_FULL_BARRIER:
+								full_barriers++;
+								other = true;
+								break;
+							case RecordedCommand::TYPE_CAPTURE_TIMESTAMP:
+								break;
+							default:
+								other = true;
+								break;
+						}
+					}
+					const int kind = other || (copies && dispatches) ? 0 : (copies ? 1 : (dispatches ? 2 : 0));
+					ping_pongs += (kind != 0 && previous_kind != 0 && kind != previous_kind) ? 1 : 0;
+					previous_kind = kind;
+				}
+				const uint32_t levels = level_starts.size() - 1;
+				stats_graph_levels += levels;
+				stats_full_barriers += full_barriers;
+				stats_ping_pongs += ping_pongs;
+				stats_graph_levels_max = MAX(stats_graph_levels_max, levels);
+				stats_full_barriers_max = MAX(stats_full_barriers_max, full_barriers);
+				stats_ping_pongs_max = MAX(stats_ping_pongs_max, ping_pongs);
+			}
+
+			if (census_period > 0 && ++census_frames >= census_period) {
+				_census_print();
+			}
 			if (stats_logging && ++stats_frames % 120 == 0) {
-				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
+				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels, %d groups started beside the previous frame's tail, %d leading copies moved before them), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
 						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames, stats_async_scope_frames,
-						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved,
+						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels, stats_early_groups, stats_hoisted_commands,
 						stats_planned_frames ? stats_recorded_bytes / stats_planned_frames / 1024 : 0, double(stats_record_usec) / 120000.0, double(stats_segment_usec.get()) / 120000.0));
+				print_line(vformat("Render graph barriers: %.1f levels per frame (max %d), %.1f full barriers (max %d), %.1f copy/compute ping-pongs (max %d), over 120 frames.",
+						double(stats_graph_levels) / 120.0, stats_graph_levels_max, double(stats_full_barriers) / 120.0, stats_full_barriers_max, double(stats_ping_pongs) / 120.0, stats_ping_pongs_max));
+				stats_graph_levels = 0;
+				stats_full_barriers = 0;
+				stats_ping_pongs = 0;
+				stats_graph_levels_max = 0;
+				stats_full_barriers_max = 0;
+				stats_ping_pongs_max = 0;
 				stats_record_usec = 0;
 				stats_segment_usec.set(0);
 			}

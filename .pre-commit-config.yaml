@@ -223,3 +223,39 @@ repos:
 #     - id: new-local-hook
 # To add external repo hooks, bring the indentation back to:
 # - repo: my-remote-hook
+
+      # Berlenga compile gate, static part (tools/precheck.sh --quick adds clang in single and double precision).
+      - id: berlenga-shader-preprocessor
+        name: shader #if/#endif pairing per stage section
+        language: python
+        entry: python tools/check_shader_preprocessor.py
+        pass_filenames: false
+        files: \.glsl$
+
+      - id: berlenga-shader-allocations
+        name: RT_FLAG bits and rt_params slots unique and equal in C++ and GLSL
+        language: python
+        entry: python tools/check_shader_allocations.py
+        pass_filenames: false
+        files: \.(glsl|h)$
+
+      - id: berlenga-gpu-records
+        name: hit group offsets through RT_SBT_RAY_TYPES, C++/GLSL record sizes equal
+        language: python
+        entry: python tools/check_gpu_records.py
+        pass_filenames: false
+        files: \.(glsl|h|cpp)$
+
+      - id: berlenga-rt-stage-builtins
+        name: no hit-only built-ins in callable or raygen code
+        language: python
+        entry: python tools/check_rt_stage_builtins.py
+        pass_filenames: false
+        files: ^servers/rendering/renderer_rd/shaders/raytracing/.*\.glsl$
+
+      - id: berlenga-msvc-builtins
+        name: no unguarded GCC/Clang __builtin_ calls (MSVC)
+        language: python
+        entry: python tools/check_msvc_builtins.py
+        pass_filenames: false
+        files: \.(cpp|h|hpp|inc)$

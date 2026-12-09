@@ -36,7 +36,12 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
+#include "core/templates/safe_refcount.h"
+
+#include <atomic>
+#include <memory>
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
@@ -3390,7 +3395,32 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
 	if (fence_status == VK_NOT_READY) {
-		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		// A queue that waits on a signal that never comes is not running work, so the system's watchdog (TDR) never
+		// resets the device and the wait would be silent forever. Past BERLENGA_GPU_WAIT_REPORT_S seconds (default 10,
+		// 0 waits without reports) the wait says so, with the GPU's breadcrumbs, then once a minute; it keeps waiting.
+		static const uint64_t report_s = []() {
+			const String v = OS::get_singleton()->get_environment("BERLENGA_GPU_WAIT_REPORT_S");
+			return v.is_empty() ? uint64_t(10) : uint64_t(MAX(v.to_int(), (int64_t)0));
+		}();
+		VkResult err = VK_TIMEOUT;
+		if (report_s == 0) {
+			err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		} else {
+			const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+			uint64_t next_report_s = report_s;
+			while (true) {
+				err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, 1000000000ull);
+				if (err != VK_TIMEOUT) {
+					break;
+				}
+				const uint64_t waited_s = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000u;
+				if (waited_s >= next_report_s) {
+					_err_print_error_asap(vformat("GPU wait: the GPU has not finished a submission after %d s, and the device was not lost (a queue waiting on a signal that never comes, or work the system does not reset). Still waiting.", waited_s));
+					_print_breadcrumbs();
+					next_report_s = waited_s + 60u;
+				}
+			}
+		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
 	}
 
@@ -7589,6 +7619,53 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	return lib;
 }
 
+bool RenderingDeviceDriverVulkan::_rt_parallel_library_builds() const {
+	// Off on a CPU device (lavapipe) unless asked: it keeps each library's code in system memory, gigabytes at a time.
+	static const bool enabled = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/parallel_hit_groups", true)) &&
+			(physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/on_cpu_device", false)));
+	return enabled;
+}
+
+template <typename F>
+void RenderingDeviceDriverVulkan::_rt_parallel_for(uint32_t p_count, F &p_fn) {
+	// The caller works through the indices too, beside threads of its own up to half the hardware threads, at most 8
+	// (Unreal's precompile pool takes three quarters while loading; these builds also run during play); plain
+	// threads, since the caller is often a worker pool task already.
+	const uint32_t threads = MIN((uint32_t)CLAMP(OS::get_singleton()->get_processor_count() / 2, 1, 8), p_count);
+	const uint32_t helpers = threads > 1 ? threads - 1 : 0;
+	if (helpers == 0) {
+		for (uint32_t i = 0; i < p_count; i++) {
+			p_fn(i);
+		}
+		return;
+	}
+	struct Shared {
+		SafeNumeric<uint32_t> next;
+		uint32_t count = 0;
+		F *fn = nullptr;
+		static void run(void *p_userdata) {
+			Shared *shared = static_cast<Shared *>(p_userdata);
+			for (uint32_t i = shared->next.postincrement(); i < shared->count; i = shared->next.postincrement()) {
+				(*shared->fn)(i);
+			}
+		}
+	} shared;
+	shared.count = p_count;
+	shared.fn = &p_fn;
+	Thread *helper_threads = memnew_arr(Thread, helpers);
+	// Low priority: the game's own threads come first, so a build in the background cannot slow a frame.
+	Thread::Settings low_priority;
+	low_priority.priority = Thread::PRIORITY_LOW;
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].start(&Shared::run, &shared, low_priority);
+	}
+	Shared::run(&shared);
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].wait_to_finish();
+	}
+	memdelete_arr(helper_threads);
+}
+
 RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
@@ -7619,10 +7696,51 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 
 	LocalVector<RaytracingPipelineID> libraries;
 	libraries.resize(p_hit_groups.size());
-	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
-		libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
-		if (!libraries[i]) {
-			return RaytracingPipelineID();
+	if (_rt_parallel_library_builds()) {
+		// Each distinct hit group's library compiles on its own thread, then one link (DXR collections /
+		// VK_KHR_pipeline_library; docs/ideas/pipeline-precompilation.md). Hit groups naming the same shaders build
+		// once: the empty and pending groups repeat many times.
+		LocalVector<uint32_t> unique_of;
+		unique_of.resize(p_hit_groups.size());
+		LocalVector<uint32_t> uniques;
+		HashMap<uint64_t, LocalVector<uint32_t>> by_hash;
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			const HitGroup &hg = p_hit_groups[i];
+			const uint64_t h = hash_murmur3_one_32(hg.intersection_shader_index, hash_murmur3_one_32(hg.any_hit_shader_index, hash_murmur3_one_32(hg.closest_hit_shader_index)));
+			LocalVector<uint32_t> &same_hash = by_hash[h];
+			uint32_t found = UINT32_MAX;
+			for (uint32_t u : same_hash) {
+				const HitGroup &other = p_hit_groups[uniques[u]];
+				if (other.closest_hit_shader_index == hg.closest_hit_shader_index && other.any_hit_shader_index == hg.any_hit_shader_index && other.intersection_shader_index == hg.intersection_shader_index) {
+					found = u;
+					break;
+				}
+			}
+			if (found == UINT32_MAX) {
+				found = uniques.size();
+				uniques.push_back(i);
+				same_hash.push_back(found);
+			}
+			unique_of[i] = found;
+		}
+		LocalVector<RaytracingPipelineID> unique_libraries;
+		unique_libraries.resize(uniques.size());
+		auto build = [&](uint32_t u) {
+			unique_libraries[u] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[uniques[u]], p_max_trace_recursion_depth, p_layout_defining_shader);
+		};
+		_rt_parallel_for(uniques.size(), build);
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			libraries[i] = unique_libraries[unique_of[i]];
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
+		}
+	} else {
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
 		}
 	}
 
@@ -8346,7 +8464,17 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 }
 
 void RenderingDeviceDriverVulkan::print_lost_device_info() {
+	_print_breadcrumbs();
+	on_device_lost();
+}
+
+// The GPU's progress as its breadcrumbs show it: after a device loss, and while a wait for the GPU outlasts
+// BERLENGA_GPU_WAIT_REPORT_S (fence_wait), when the device is still alive and the GPU may still be writing them.
+void RenderingDeviceDriverVulkan::_print_breadcrumbs() {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	if (breadcrumb_buffer == BufferID()) {
+		return;
+	}
 	{
 		String error_msg = "Printing last known breadcrumbs in reverse order (last executed first).";
 		if (!Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
@@ -8467,7 +8595,6 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 		_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "Couldn't map breadcrumb buffer. VkResult = " + itos(map_result));
 	}
 #endif
-	on_device_lost();
 }
 
 inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
@@ -8623,6 +8750,26 @@ uint64_t RenderingDeviceDriverVulkan::get_total_memory_used() {
 	}
 
 	return total_memory_used;
+}
+
+void RenderingDeviceDriverVulkan::get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) {
+	r_allocation_bytes = 0;
+	r_allocation_count = 0;
+	r_block_bytes = 0;
+	r_block_count = 0;
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaBudget *budgets = ALLOCA_ARRAY(VmaBudget, memory_properties->memoryHeapCount);
+	vmaGetHeapBudgets(allocator, budgets);
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		if (!(memory_properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+			continue;
+		}
+		r_allocation_bytes += budgets[i].statistics.allocationBytes;
+		r_allocation_count += budgets[i].statistics.allocationCount;
+		r_block_bytes += budgets[i].statistics.blockBytes;
+		r_block_count += budgets[i].statistics.blockCount;
+	}
 }
 
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {

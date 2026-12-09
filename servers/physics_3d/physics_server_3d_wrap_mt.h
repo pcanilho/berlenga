@@ -92,7 +92,20 @@ public:
 	FUNCRID(heightmap_shape)
 	FUNCRID(custom_shape)
 
-	FUNC2(shape_set_data, RID, const Variant &);
+	// Queued from a loading thread, the shape's slow preparation (a PhysX mesh cook) runs on that thread first, not
+	// on the thread that flushes the queue.
+	virtual void shape_set_data(RID p_shape, const Variant &p_data) override {
+		if (ASYNC_COND_PUSH) {
+			physics_server_3d->shape_prepare_data(p_data);
+			command_queue.push(physics_server_3d, &PhysicsServer3D::shape_set_data, p_shape, p_data);
+		} else {
+			command_queue.flush_if_pending();
+			physics_server_3d->shape_set_data(p_shape, p_data);
+		}
+	}
+	virtual void shape_prepare_data(const Variant &p_data) override {
+		physics_server_3d->shape_prepare_data(p_data);
+	}
 	FUNC2(shape_set_custom_solver_bias, RID, real_t);
 
 	FUNC2(shape_set_margin, RID, real_t)
