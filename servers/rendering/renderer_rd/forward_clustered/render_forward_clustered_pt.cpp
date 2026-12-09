@@ -1499,12 +1499,13 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 			memcpy(&cutoff_bits, &trace_cutoff, sizeof(cutoff_bits));
 		}
 		// The raygen's RTLaunchBand, 8 words as PR 439 (ReSTIR) laid it out: pass 0 is the trace.
-		// Variable rate: pad0 the full history length (0 = off), pad1 the ray rate of a block whose history was full.
+		// Variable rate: pad2 the full history length (0 = off), pad1 the ray rate of a block whose history was full
+		// (word 5 is ORCA's phase, PR 461: 0, so the gather's hits never take the per-frame cache).
 		const float converged_rate = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/raytraced_gi/converged_ray_rate"), 0.0f, 1.0f);
 		const uint32_t max_frames = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/temporal_max_frames"), 1, 255);
 		uint32_t rate_bits = 0u;
 		memcpy(&rate_bits, &converged_rate, sizeof(rate_bits));
-		const uint32_t band[8] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u, 0u, converged_rate < 1.0f ? max_frames : 0u, rate_bits, 0u };
+		const uint32_t band[8] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u, 0u, 0u, rate_bits, converged_rate < 1.0f ? max_frames : 0u }; // word 5: ORCA's phase, off
 		rd->raytracing_list_set_push_constant(list, band, sizeof(band));
 		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, (uint32_t)extent.y, 1);
 		rd->raytracing_list_end();
