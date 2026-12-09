@@ -6049,7 +6049,10 @@
 		<constant name="VIEWPORT_VRS_XR" value="2" enum="ViewportVRSMode">
 			Variable rate shading texture is supplied by the primary [XRInterface]. Note that this may override the update mode.
 		</constant>
-		<constant name="VIEWPORT_VRS_MAX" value="3" enum="ViewportVRSMode">
+		<constant name="VIEWPORT_VRS_ADAPTIVE" value="3" enum="ViewportVRSMode">
+			Content-adaptive shading rates computed every frame from the previous frame's image (see [constant Viewport.VRS_ADAPTIVE]).
+		</constant>
+		<constant name="VIEWPORT_VRS_MAX" value="4" enum="ViewportVRSMode">
 			Represents the size of the [enum ViewportVRSMode] enum.
 		</constant>
 		<constant name="VIEWPORT_VRS_UPDATE_DISABLED" value="0" enum="ViewportVRSUpdateMode">
