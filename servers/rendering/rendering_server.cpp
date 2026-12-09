@@ -3064,6 +3064,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_DISABLED);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_TEXTURE);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_XR);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_ADAPTIVE);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_VRS_UPDATE_DISABLED);
@@ -3885,6 +3886,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/smaa_edge_detection_threshold", PROPERTY_HINT_RANGE, "0.01,0.2,0.01"), 0.05);
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
+	// Berlenga: adaptive VRS's just-noticeable difference (docs/ideas/adaptive-vrs.md), read every frame.
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_sensitivity", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.04);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_environment_luminance", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.05);
 	GLOBAL_DEF("rendering/transparency/refraction_second_layer", true);
 
 	{
