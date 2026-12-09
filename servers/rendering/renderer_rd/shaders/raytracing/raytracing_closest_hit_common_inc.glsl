@@ -940,12 +940,15 @@ float reflection_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties mat
 	return pdf;
 }
 
+// The continuation densities below call each lobe's density once, whichever branch needs it: drivers inline every
+// call site, and these nest, so two sites per level were eight copies of the reflection density per caller.
 float opaque_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material) {
 	float p_back = backlight_lobe_probability(material);
+	float reflection = reflection_continuation_pdf(N, V, L, material);
 	if (p_back > 0.0) {
-		return (1.0 - p_back) * reflection_continuation_pdf(N, V, L, material) + p_back * max(-dot(N, L), 0.0) / PI;
+		return (1.0 - p_back) * reflection + p_back * max(-dot(N, L), 0.0) / PI;
 	}
-	return reflection_continuation_pdf(N, V, L, material);
+	return reflection;
 }
 
 // Probability of a bounce ray passing through a transmissive surface: the transmitted share of its
@@ -988,20 +991,25 @@ float base_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material)
 // The same with the coat lobe, taken with probability clearcoatLobeProbability().
 float surface_continuation_pdf_unhaired(vec3 N, vec3 V, vec3 L, MaterialProperties material) {
 	float p_coat = clearcoatLobeProbability(material, V);
+	float base = base_continuation_pdf(N, V, L, material);
 	if (p_coat <= 0.0) {
-		return base_continuation_pdf(N, V, L, material);
+		return base;
 	}
-	return (1.0 - p_coat) * base_continuation_pdf(N, V, L, material) + p_coat * clearcoatPdf(material, V, L);
+	return (1.0 - p_coat) * base + p_coat * clearcoatPdf(material, V, L);
 }
 
 // And the hair fibres, taken with the probability of the hair mask (sample_surface_continuation()).
 float surface_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material) {
+	float unhaired = 0.0;
+	if (material.hair < 1.0) {
+		unhaired = surface_continuation_pdf_unhaired(N, V, L, material);
+	}
 	if (material.hair <= 0.0) {
-		return surface_continuation_pdf_unhaired(N, V, L, material);
+		return unhaired;
 	}
 	float pdf = material.hair * hairPdf(material, L, V);
 	if (material.hair < 1.0) {
-		pdf += (1.0 - material.hair) * surface_continuation_pdf_unhaired(N, V, L, material);
+		pdf += (1.0 - material.hair) * unhaired;
 	}
 	return pdf;
 }
