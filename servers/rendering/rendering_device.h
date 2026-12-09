@@ -90,6 +90,19 @@ private:
 	bool local_device_processing = false;
 	bool is_main_instance = false;
 
+	// Stall reporter (main instance): a thread that, when no frame has been drawn for BERLENGA_STALL_REPORT_S seconds
+	// (default 20, 0 off), says whether the render thread is waiting on the GPU or stuck on the CPU, and the last pass
+	// it recorded. A GPU queue waiting on a signal that never comes, or a CPU-side stall, is otherwise silent.
+	SafeNumeric<uint64_t> stall_frames;
+	SafeNumeric<uint64_t> stall_gpu_wait_since_usec;
+	Mutex stall_label_mutex;
+	String stall_last_label;
+	Thread stall_thread;
+	SafeFlag stall_thread_exit;
+	bool stall_thread_started = false;
+	static void _stall_reporter_thread(void *p_self);
+	void _stall_note_label(const String &p_label);
+
 protected:
 	static void _bind_methods();
 
@@ -190,6 +203,7 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 	};
 
 	Buffer *_get_buffer_from_owner(RID p_buffer);
@@ -220,6 +234,7 @@ private:
 	};
 
 	Error _buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data);
+	bool _unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind);
 
 public:
 	Error buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t p_src_offset, uint32_t p_dst_offset, uint32_t p_size);
@@ -386,6 +401,7 @@ public:
 		BitField<RDD::TextureAspectBits> barrier_aspect_flags = {};
 		bool bound = false; // Bound to framebuffer.
 		RID owner;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		HashMap<Rect2i, RDG::ResourceTracker *> *slice_trackers = nullptr;
@@ -972,7 +988,7 @@ private:
 
 #ifndef DISABLE_DEPRECATED
 public:
-	enum BarrierMask {
+	enum BarrierMask{
 		BARRIER_MASK_VERTEX = 1,
 		BARRIER_MASK_FRAGMENT = 8,
 		BARRIER_MASK_COMPUTE = 2,
@@ -983,7 +999,7 @@ public:
 		BARRIER_MASK_NO_BARRIER = 0x8000,
 	};
 
-	enum InitialAction {
+	enum InitialAction{
 		INITIAL_ACTION_LOAD,
 		INITIAL_ACTION_CLEAR,
 		INITIAL_ACTION_DISCARD,
@@ -995,7 +1011,7 @@ public:
 		INITIAL_ACTION_CONTINUE = INITIAL_ACTION_LOAD,
 	};
 
-	enum FinalAction {
+	enum FinalAction{
 		FINAL_ACTION_STORE,
 		FINAL_ACTION_DISCARD,
 		FINAL_ACTION_MAX,
@@ -1358,6 +1374,10 @@ private:
 		HashSet<RID> acceleration_structure_dependencies;
 		bool invalidated = true;
 		uint64_t build_serial = 0; // The acceleration_structure_build_serial of the last build or refit.
+		// The build_serial of the last full build: refits keep the tree's shape, so a compacted size asked after the
+		// build still holds after them (a refit of a compacted structure needs no more than its compacted size).
+		uint64_t topology_serial = 0;
+		uint64_t compacted_frame = UINT64_MAX; // frames_drawn when it moved into compacted storage.
 
 		// Scratch buffer used by tracked builds, owned by the AS. Batched builds use acceleration_structure_scratch.
 		RDD::BufferID scratch_buffer;
@@ -1369,6 +1389,8 @@ private:
 		// TLAS: acceleration_structure_compaction.relocation_serial when its instances last all pointed at current
 		// BLAS storage. Old storage stays alive until every TLAS has caught up with it.
 		uint64_t relocation_serial = 0;
+
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 
 #ifdef DEV_ENABLED
 		// TLAS last built by acceleration_structure_build_batch(): the BLASes its instances reference.
@@ -1432,6 +1454,40 @@ public:
 		uint32_t retired = 0; // Old storage not freed yet.
 	};
 	AccelerationStructureCompactionStats acceleration_structure_get_compaction_stats() const;
+	// True when BLASes built with ALLOW_UPDATE are compacted too. Their periodic rebuilds would undo it each time, so
+	// the path tracer refits them instead until their bounds grow (see RTSchedulerBudgets::refit_area_ratio).
+	bool acceleration_structure_is_dynamic_compaction_enabled() const { return acceleration_structure_compaction.enabled && acceleration_structure_compaction.dynamic_enabled; }
+
+	// Async scopes: the sky's passes (async-sky.md), the froxel fog update and the screen-space effects (async-lighting.md).
+	// Each scope forms its own async group, with its own fork and join; the fog and screen-space scopes run on async
+	// queues of their own, so they never wait behind the sky's long march.
+	enum AsyncComputeScope {
+		ASYNC_COMPUTE_SCOPE_SKY,
+		ASYNC_COMPUTE_SCOPE_FOG,
+		ASYNC_COMPUTE_SCOPE_SCREEN,
+		// The sky's half and quarter resolution passes when the path tracer draws the screen sky after its trace
+		// (pt-sky-after-trace.md): a group and a queue of their own, so the octmap passes the trace reads don't
+		// queue behind them.
+		ASYNC_COMPUTE_SCOPE_SKY_SCREEN,
+		ASYNC_COMPUTE_SCOPE_MAX,
+	};
+	// Async compute for passes that use images: there is an async queue for the scope and images may be used on it.
+	// The fog and screen-space scopes need a second hardware queue in the compute family (or RD_ASYNC_COMPUTE=force).
+	bool has_async_compute_for_images(AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY) const { return async_compute_queue && async_compute_images_shared && (p_scope == ASYNC_COMPUTE_SCOPE_SKY || (p_scope == ASYNC_COMPUTE_SCOPE_SKY_SCREEN ? async_compute_sky_screen_lane : async_compute_lighting_lanes)); }
+	// Compute lists, copies, buffer updates and clears recorded while the scope is on may run on an async compute queue
+	// (RenderingDeviceGraph: they form one async group with its own fork and join, or stay on the main queue when the
+	// frame's graph does not allow it). Not nested.
+	void set_async_compute_scope(bool p_enable, AsyncComputeScope p_scope = ASYNC_COMPUTE_SCOPE_SKY);
+	// From now until the frame ends (or it is turned off), timestamps and untracked barriers recorded outside any scope
+	// don't wait for the sky scope's commands, so work between them (the path tracer's trace) can run beside the sky's
+	// passes; readers of the sky's textures still wait for them (pt-sky-after-trace.md). Per-pass profiling leaves it
+	// off, so each sky pass keeps its own interval, unless the profile is async-aware.
+	// p_band: the same for the sky group (ASYNC_GROUP_SCOPE), where the radiance map's time-sliced band runs; only the
+	// map's composition, on the cycle's last frame, reads what it draws (async-sky.md).
+	void set_async_sky_detached(bool p_detached, bool p_band = false);
+	// RD_PROFILE_ASYNC=1: timestamps in an async scope run on its queue, named "[lane] pass"; main queue timestamps
+	// don't wait for scope commands, so profiles keep the async overlap (frame-graph.md).
+	bool is_profiling_async() const { return draw_graph.is_profile_async(); }
 
 private:
 	// BLAS compaction (NVIDIA's recipe): a static BLAS is built with ALLOW_COMPACTION, its compacted size is queried
@@ -1456,6 +1512,10 @@ private:
 		static constexpr uint32_t COPIES_PER_BATCH = 1024;
 
 		bool enabled = false;
+		// rendering/rendering_device/acceleration_structure/dynamic_compaction: BLASes built with ALLOW_UPDATE
+		// (deformed meshes, vegetation in wind) are compacted too, and their refits run in the compacted storage
+		// (NVIDIA, Indiana Jones and the Great Circle, 2025). RD_BLAS_DYNAMIC_COMPACTION=0/1 overrides it.
+		bool dynamic_enabled = false;
 		// RD_BLAS_COMPACTION_MOVE_ALL=1: also move BLASes whose compacted size is no smaller, so the copies run on
 		// drivers that don't compact (lavapipe) and tests can check the frames stay the same.
 		bool move_all = false;
@@ -1940,6 +2000,12 @@ private:
 
 public:
 	ComputeListID compute_list_begin();
+	// Names the list in GPU markers and the pass census when it is recorded outside any label (C++ only; the default
+	// is its first shader's name). Free when neither markers nor the census are on.
+	void compute_list_set_debug_name(ComputeListID p_list, const String &p_name);
+	// The frame's tail begins here (upscaling, Ray Reconstruction, post): the next frame's async work that needs nothing
+	// the tail uses may start beside it (rendering/rendering_device/async_compute_frame_overlap). C++ only.
+	void mark_frame_tail();
 	void compute_list_bind_compute_pipeline(ComputeListID p_list, RID p_compute_pipeline);
 	void compute_list_bind_uniform_set(ComputeListID p_list, RID p_uniform_set, uint32_t p_index);
 	void compute_list_set_push_constant(ComputeListID p_list, const void *p_data, uint32_t p_data_size);
@@ -2039,6 +2105,14 @@ private:
 	// Async compute (docs/ideas/frame-graph.md): a compute-only queue family, used for the passes that opt in.
 	RDD::CommandQueueFamilyID async_compute_queue_family;
 	RDD::CommandQueueID async_compute_queue;
+	// The queue each async group of a planned frame runs on: the AS batch and the sky on async_compute_queue, the fog
+	// and screen-space groups on further hardware queues of the family where it has them (async-lighting.md).
+	RDD::CommandQueueID async_compute_group_queues[RDG::ASYNC_GROUP_MAX];
+	LocalVector<RDD::CommandQueueID> async_compute_extra_queues;
+	bool async_compute_lighting_lanes = false; // The fog and screen-space scopes may go async.
+	bool async_compute_sky_screen_lane = false; // The screen sky's scope has a queue of its own (or RD_ASYNC_COMPUTE=force).
+	bool async_scope_timestamped = false; // A timestamp went on the current async scope's lane (RD_PROFILE_ASYNC).
+	bool async_compute_images_shared = false; // Images may be used on the async queue (one family, or CONCURRENT).
 
 	/**************************/
 	/**** FRAME MANAGEMENT ****/
@@ -2128,8 +2202,22 @@ private:
 		TightLocalVector<uint64_t> timestamp_cpu_result_values;
 		TightLocalVector<uint64_t> timestamp_result_values;
 		uint32_t timestamp_result_count = 0;
+		// RD_PIPELINE_STATS: one pipeline statistics query per timestamp, counting the work up to the next one.
+		RDD::QueryPoolID pipeline_statistics_pool;
+		TightLocalVector<uint64_t> pipeline_statistics_values;
 		uint64_t index = 0;
 	};
+
+	// RD_PIPELINE_STATS=1: shader invocation and primitive counts per timestamp interval, printed about once a second
+	// as averages per frame, named like the GPU profile's passes (docs/ideas/frame-graph.md).
+	bool pipeline_statistics = false;
+	struct PipelineStatisticsSums {
+		uint64_t values[RDD::PIPELINE_STATISTIC_MAX] = {};
+	};
+	HashMap<String, PipelineStatisticsSums> pipeline_statistics_sums;
+	uint32_t pipeline_statistics_frames = 0;
+	uint64_t pipeline_statistics_print_usec = 0;
+	void _accumulate_pipeline_statistics();
 
 	uint32_t max_timestamp_query_elements = 0;
 
@@ -2220,6 +2308,24 @@ public:
 	};
 
 	uint64_t get_memory_usage(MemoryType p_type) const;
+
+private:
+	// RD_MEMORY_REPORT=N logs every N frames which textures hold video memory, split into per-viewport render buffers
+	// (the candidates for transient aliasing) and everything else. Decides whether aliasing is worth building.
+	uint32_t memory_report_interval = 0;
+	// Parallel recording and async compute follow their project settings at run time unless an environment
+	// variable overrides them (RD_PARALLEL_RECORDING, RD_ASYNC_COMPUTE).
+	bool recording_settings_follow = false;
+	bool async_settings_follow = false;
+	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
+	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
+	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.
+	SafeFlag recording_settings_dirty;
+	void _on_project_settings_changed();
+	void _update_recording_settings();
+	void _log_memory_report();
+
+public:
 	uint64_t get_video_memory_budget() const;
 	uint64_t get_video_memory_usage() const;
 

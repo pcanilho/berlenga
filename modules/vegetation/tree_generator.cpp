@@ -35,6 +35,7 @@
 #include "scene/resources/surface_tool.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
+#include "servers/rendering/shader_types.h"
 
 #include "modules/weather/weather_map_3d.h"
 #include "modules/world/world_contracts.h"
@@ -24107,6 +24108,18 @@ PackedByteArray TreeGenerator::_crown_occlusion(const Builder &p_b) const {
 	return out;
 }
 
+static bool _engine_has_rt_opacity_albedo() {
+	static const bool has = [] {
+		for (const ShaderLanguage::ModeInfo &mode : ShaderTypes::get_singleton()->get_modes(RSE::SHADER_SPATIAL)) {
+			if (mode.name == StringName("rt_opacity_albedo")) {
+				return true;
+			}
+		}
+		return false;
+	}();
+	return has;
+}
+
 Ref<Material> TreeGenerator::_flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const {
 	if (leaf_flutter <= 0.0f || p_base.is_null() || RenderingServer::get_singleton() == nullptr) {
 		return p_base;
@@ -24427,6 +24440,13 @@ float tree_wind_speed(vec4 s, float h) {
 	const int rm = code.find("render_mode ");
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
+		// An alpha-cut leaf's cut-out is BaseMaterial3D's own (the albedo texture's alpha times the albedo's, at the UV1
+		// transform, against alpha_scissor_threshold): the path tracer may bake it into an opacity micromap, so rays
+		// skip the cut parts and accept the solid ones without the any-hit (cluster-opacity-micromaps.md). Only where
+		// the engine knows the mode.
+		if (code.contains("uniform float alpha_scissor_threshold") && _engine_has_rt_opacity_albedo()) {
+			code = code.insert(rm + String("render_mode ").length(), "rt_opacity_albedo, ");
+		}
 	}
 	const Ref<Shader> sh = _fire_shader(code);
 	Ref<ShaderMaterial> m;

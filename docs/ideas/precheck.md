@@ -1,0 +1,74 @@
+# Compile gate before the PC (tools/precheck.sh)
+
+GPU time on the PC is the scarcest resource we have. Three slots in two days were lost to compile failures the cloud
+never saw:
+
+| Date | Tree | Failure | Why the cloud missed it |
+| --- | --- | --- | --- |
+| 8 Dec | 90df980a | Every shadow callable failed at pipeline build: shared hit code used `gl_HitTEXT`, which callables do not have | Lavapipe compiles pipelines on first draw; the scenes it drew never built the callables |
+| 8 Dec | 5d1efa12 | Windows build failed: unguarded `__builtin_clz`/`__builtin_ctz` (single-pass cascades) | Linux builds with GCC/Clang, which have them; no MSVC build before the freeze |
+| 9 Dec | 68052089 | Meadow crash on the 4090: every mesh-shaded depth variant failed to compile (`out gl_ClipDistance` copied into the mesh stage) | Lavapipe has no mesh shaders, so the mesh group is never enabled or compiled |
+| 8 Dec | (integration) | A clean merge moved a `#if` above another branch's `#endif`; every raster vertex shader failed | Found by hand; now a check |
+| 8 Dec | d90f3908 (found 9 Dec by this gate) | `RT_FLAG_IR_PASSES` (ReSTIR) and `RT_FLAG_HYBRID_GI` (RT GI tier) both bit 19: the reuse passes' variant compiled and bound the GI tier's gather | Both branches compile alone; the merge is clean; only a run with both paths shows it |
+| 9 Dec | integration (PC device loss) | A clean merge kept a bare hit group slot in the GPU TLAS record job after the bounce hit groups (PR 454) made every slot `RT_SBT_RAY_TYPES` records | Lavapipe ran it without faulting; the 4090 lost the device |
+| 8 Dec | f94fa851, d90f3908 | Clean merges calling functions another head renamed or made static | Found by building; clang syntax pass on changed files now |
+
+The common cause: the cloud only compiles what the scene on screen draws, with the device's features. The PC compiles
+more (mesh shading, other ray tracing stages, other feature variants), and Windows compiles with MSVC.
+
+## What the established engines do
+
+- **Godot 4.5+ shader baker** (2025, in this fork as `editor/export/shader_baker_export_plugin.cpp`): at export,
+  walks every live `ShaderRD` version (`shaders_embedded_set`) plus the project's materials and compiles every
+  *enabled* variant offline, with no draw. We reuse its walk, but compile every group and variant, enabled or not.
+  [Godot docs: reducing stutter from shader compilations](https://docs.godotengine.org/en/stable/tutorials/performance/pipeline_compilations.html)
+- **Unreal Engine 5** automated testing compiles shaders up front with the `CompileShadersTestBed` commandlet
+  (global shaders plus chosen materials, `-TargetPlatform=...`) and then blocks on `FinishAllCompilation()` before
+  rendering tests, so a compile error fails the test run, not a later frame.
+  [Epic forum, "Reliable shader compilation for automated testing", 2025](https://forums.unrealengine.com/t/reliable-shader-compilation-for-automated-testing/2587612),
+  [Debugging the shader compile process](https://dev.epicgames.com/documentation/unreal-engine/debugging-the-shader-compile-process-in-unreal-engine)
+- **SPIR-V validation** (LunarG, Vulkanised 2026, "How to not be scared of SPIR-V"): three levels, standalone
+  `spirv-val`, the validation layers at runtime, and GPU-AV. For offline checks run `spirv-val` with the right
+  `--target-env`; the wrong environment is the most common mistake. Godot targets Vulkan 1.1 with SPIR-V 1.4
+  (`RenderingShaderContainerFormatVulkan`), so `--target-env vulkan1.1spv1.4`.
+  [slides](https://vulkan.org/user/pages/09.events/vulkanised-2026/1445-Spencer-Fricke-LunarG.pdf)
+- **MSVC from Linux**: `clang-cl` accepts GCC built-ins like `__builtin_clz`, so it would not have caught 5d1efa12;
+  only real MSVC does (msvc-wine runs it under Wine; a GitHub Windows runner is simpler and free for this public
+  repo). [mstorsjo/msvc-wine](https://www.github.com/mstorsjo/msvc-wine)
+
+## What the gate does
+
+`tools/precheck.sh` (about a minute without `--godot`, ~10 min with the shader pass):
+
+1. **Static** (seconds, also the pre-commit hooks): `check_shader_preprocessor.py` (`#if`/`#endif` pairing per stage
+   section), `check_shader_allocations.py` (an `RT_FLAG_*` bit or `rt_params` slot taken by two names, or different in
+   C++ and GLSL), `check_gpu_records.py` (hit group offsets built without `RT_SBT_RAY_TYPES`; C++ structs whose
+   `static_assert` size differs from the GLSL struct's std430 size), `check_rt_stage_builtins.py` (hit-only built-ins reachable from callables and the raygen's inline
+   shadows), `check_msvc_builtins.py` (GCC/Clang-only `__builtin_` outside a GCC/Clang guard).
+2. **clang syntax** on the C++ changed since the base, in single precision and with `-DREAL_T_IS_DOUBLE`
+   (`precheck_clang.py`, flags from `compile_commands.json`).
+3. **Every shader variant** (`BERLENGA_SHADER_CHECK=N`, engine side in `ShaderRD::check_all_variants()`): after N
+   drawn frames of a bench project on lavapipe, every variant of every live `ShaderRD` version, including disabled
+   groups (mesh shading) and every ray tracing stage, is built exactly as `_compile_variant()` builds it, compiled
+   with glslang and passed through the driver's container (SPIR-V reflection: sets, bindings, push constants). No
+   device objects are created. Identical sources compile once. Failures print `SHADER_CHECK FAIL <shader> variant
+   <n> group <g> [defines]` with the glslang error, and the sources go to `<out>/spv/<project>/failed/`.
+4. **spirv-val** on every distinct SPIR-V module from step 3.
+
+CI (`.github/workflows/precheck.yml`) runs all of it on pull requests, on pushes to main and to the PC integration
+branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it before a tree is frozen.
+
+## Known gaps
+
+- Variant *text* that depends on device features the cloud lacks (SER, linear swept spheres, compute derivatives on
+  the sky) is generated with the cloud's answers, so code under those `#define`s is only compiled on the PC. Next
+  step: a device profile (`BERLENGA_SHADER_CHECK_PROFILE=rtx4090`) that answers `has_feature()` as the 4090 does
+  during a check-only launch that never draws.
+- Driver-side pipeline failures (NVIDIA register limits, ray tracing pipeline linking) need the driver; the PC
+  smoke launch of BATCH-RULES.md stays.
+- Push-constant size mismatches between C++ and GLSL show only at bind time; the lavapipe smoke still covers them.
+- The check waits for pipeline builds already running (`get_rendering_not_ready_reasons()` pipeline/RT shader
+  compile bits, up to 10 minutes) before it starts: run alongside a worker-thread path tracer build it aborted the
+  process (cloth_pt on lavapipe, 9 Dec).
+- Benches that live on a feature branch (rt_gi, mesh_shading, shadow_rays) show as SKIP on trees without them;
+  the integration tree has them all.

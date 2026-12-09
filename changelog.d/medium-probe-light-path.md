@@ -1,0 +1,2 @@
+### Changed
+- Path tracing: inside scattering water a path draws where it scatters before tracing, so surfaces beyond that point are no longer shaded and dropped (rendering/pathtracing/medium_free_flight_first), and light reaching points in the water finds the surface above with the water material's light any-hit path, its way out to the sky a visibility ray (rendering/pathtracing/medium_probe_light_path).

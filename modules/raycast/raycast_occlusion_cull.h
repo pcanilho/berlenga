@@ -139,7 +139,7 @@ private:
 		LocalVector<RID> removed_instances;
 
 		void _update_dirty_instance_thread(int p_idx, RID *p_instances);
-		void _update_dirty_instance(int p_idx, RID *p_instances);
+		void _update_dirty_instance(int p_idx, RID *p_instances, bool p_from_pool = false);
 		void _transform_vertices_thread(uint32_t p_thread, TransformThreadData *p_data);
 		void _transform_vertices_range(const Vector3 *p_read, float *p_write, const Transform3D &p_xform, int p_from, int p_to);
 		static void _commit_scene(void *p_ud);
@@ -156,7 +156,7 @@ private:
 	static const int TILE_RAYS = TILE_SIZE * TILE_SIZE;
 
 	RTCDevice ebr_device = nullptr;
-	RID_PtrOwner<Occluder> occluder_owner;
+	RID_PtrOwner<Occluder, true> occluder_owner; // thread-safe: an Occluder3D loaded on a worker (a streamed cell) makes its RID there
 	HashMap<RID, Scenario> scenarios;
 	HashMap<RID, RaycastHZBuffer> buffers;
 	RSE::ViewportOcclusionCullingBuildQuality build_quality;

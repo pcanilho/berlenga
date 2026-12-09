@@ -64,6 +64,7 @@ Vector2 WeatherTerrainWind::pending_cell_center(int p_x, int p_z) const {
 void WeatherTerrainWind::finish_heights() {
 	heights = pending;
 	origin = pending_origin;
+	serial++;
 	pending.clear();
 	pending_row = -1;
 	heights_valid = true;
@@ -79,6 +80,7 @@ bool WeatherTerrainWind::needs_derive(Vector2 p_direction) const {
 }
 
 void WeatherTerrainWind::derive(Vector2 p_direction) {
+	serial++;
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const int n = resolution;
 	const float cs = cell_size();

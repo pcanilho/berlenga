@@ -6,6 +6,21 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-9efdd6eb (2026-12-07)
+
+### Added
+- Path tracing: first-bounce paths the radiance cache can answer end before the hit material runs (setting `rendering/pathtracing/radiance_cache_before_material`, on by default) (#440).
+- Path tracing: `RAY_PATH_FOOTPRINT` fragment built-in, the ray cone footprint widened after a diffuse bounce, for material level of detail on bounce rays (#440).
+- TerrainMaterial3D: `bounce_lod` picks the ground's detail level from the bounce ray footprint in path tracing (on by default) (#440).
+- Path tracing: `rendering/pathtracing/radiance_cache_every_bounce` (on by default) runs the radiance cache at every bounce, as NVIDIA's SHaRC: paths read it at any rough surface past the first hit, and training paths record several surfaces and end in the cache, so cells hold light past the bounce limit.
+
+### Fixed
+- Path tracing: materials no longer drop out of the traced frame for long after they load. The traced pipeline variant's hit-group rebuild runs before a standby variant's, a freshly built variant without its hit groups is not traced while a complete one fits, and a rebuild that takes two seconds or more is logged (#438).
+- Path tracing: the templates' shots wait until no hit group is compiling and no surface is pending, after at least two traced frames, instead of passing on the first frame before anything was counted (#438).
+
+### Changed
+- PhysXWaterSurface3D compiles only the shader features it uses (shore waves, detail waves, contact foam, flow, shore ground), so its shader compiles faster; the picture is the same. physics/physx_3d/water/shader_feature_variants off restores the full shader.
+
 ## build-f0b43b1e (2026-12-04)
 
 ### Added

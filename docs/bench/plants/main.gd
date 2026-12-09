@@ -114,6 +114,7 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	get_tree().node_added.connect(_rigid_node)
 	for a in OS.get_cmdline_user_args():
 		if a == "--test": test = true
@@ -1291,3 +1292,10 @@ func _rigid_node(n: Node) -> void:
 		if mat != null:
 			mat.set_shader_parameter("rigid_sway", true)
 			mat.set_shader_parameter("rigid_weight", rigid)
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

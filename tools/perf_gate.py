@@ -3,10 +3,11 @@
 """Performance gate: compare a bench run before and after a change.
 
     python3 tools/perf_gate.py BEFORE.log AFTER.log [--png BEFORE.png AFTER.png] [--tol-pct 3] [--tol-ms 0.2]
-                               [--min-psnr 45]
+                               [--min-psnr 45] [--ref REFERENCE.png [--ref-tol 0.5]]
 
 Reads the logs the benches write with --gpu-profile:
-  - every "GPU PROFILE (total X ms):" block; each pass is taken as its median over the blocks of the run,
+  - the settled "GPU PROFILE (total X ms):" blocks (the timed window of a realtime run, then leading blocks more than
+    10% off the run's final GPU total dropped: warm-up); each pass and the total are taken as their medians there,
   - the timing lines REALTIME / GRASS_REALTIME (mean_ms, median_ms, p95_ms) and RESULT (frame/gpu medians).
 Prints one table, pass by pass, and fails (exit 1) when the after run is slower than the before run by more than
 both --tol-pct percent and --tol-ms milliseconds on the GPU total, the frame median, or any single pass.
@@ -14,55 +15,102 @@ both --tol-pct percent and --tol-ms milliseconds on the GPU total, the frame med
 With --png, it also compares the two stills: PSNR over the whole frame and over the worst 256x256 tile (a 100%
 crop check, so a change that loses detail in one corner is not averaged away). Fails under --min-psnr dB.
 A change that is meant to look different (a new feature) passes --min-psnr 0 and is judged by eye.
+
+With --ref (for sub-texel geometry such as grass and foliage, where two equally valid samplings of the same scene
+differ by more than --min-psnr allows), both stills are judged against a high-resolution reference of the same
+frame instead of against each other: the after still fails only when it is further from the reference than the
+before still is. It fails when the whole-frame or worst-tile PSNR against the reference drops by more than
+--ref-tol dB, or any single tile drops by more than three times that (a local loss the worst tile would not show).
+--min-psnr is not applied in this mode.
 """
 
 import argparse
+import math
 import re
 import statistics
 import sys
 
 PROFILE_HEAD = re.compile(r"^GPU PROFILE \(total ([0-9.]+)ms\)")
 PROFILE_LINE = re.compile(r"^\s*-(.+?):\s*([0-9.]+)ms")
+LOG_TAG = re.compile(r"^\[[a-z0-9_]+\] ")
 KV = re.compile(r"(\w+)=([0-9.]+)")
 TIMING_PREFIXES = ("REALTIME ", "GRASS_REALTIME ", "RESULT ")
+BENCH_LINE = re.compile(r"^([A-Z][A-Z0-9_]*_BENCH) ")
 
 
-def parse(path):
-    passes = {}
-    totals = []
+def parse(path, keep_last=0):
+    """Per-pass medians over the settled profile blocks (see settled_blocks), the GPU total's median over the same
+    blocks, the timing lines, and how many blocks were used."""
+    blocks = []  # (total, {pass: ms}, index of the timing line seen before this block)
     timings = {}
+    rt_at = None  # (block count when the realtime line printed, frames, mean_ms)
     current = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.rstrip("\r\n")
+            line = LOG_TAG.sub("", line.rstrip("\r\n"))  # "[landscape] REALTIME ..." reads as "REALTIME ..."
             m = PROFILE_HEAD.match(line)
             if m:
-                if current:
-                    for k, v in current.items():
-                        passes.setdefault(k, []).append(v)
-                totals.append(float(m.group(1)))
                 current = {}
+                blocks.append((float(m.group(1)), current))
                 continue
             if current is not None:
                 m = PROFILE_LINE.match(line)
                 if m:
                     current[m.group(1).strip()] = current.get(m.group(1).strip(), 0.0) + float(m.group(2))
                     continue
-                for k, v in current.items():
-                    passes.setdefault(k, []).append(v)
                 current = None
+            m = BENCH_LINE.match(line)
+            if m:
+                # Bench summary lines (OMM_BENCH, DICE_BENCH, CLUSTER_LOD_BENCH ...): means over the measured frames.
+                for k, v in KV.findall(line):
+                    if k.endswith("_ms"):
+                        timings[m.group(1) + "." + k] = float(v)
             for p in TIMING_PREFIXES:
                 if line.startswith(p):
-                    for k, v in KV.findall(line):
+                    kv = dict(KV.findall(line))
+                    for k, v in kv.items():
                         if k.endswith("_ms") or k.endswith("_median") or k.endswith("_p95"):
                             timings[p.strip() + "." + k] = float(v)
-    if current:
-        for k, v in current.items():
+                    if "frames" in kv and "mean_ms" in kv and rt_at is None:
+                        rt_at = (len(blocks), float(kv["frames"]), float(kv["mean_ms"]))
+    used = settled_blocks(blocks, rt_at)
+    if keep_last:
+        used = used[-keep_last:]
+    passes = {}
+    for _, cur in used:
+        for k, v in cur.items():
             passes.setdefault(k, []).append(v)
-    blocks = len(totals)
     # A pass missing from some blocks ran 0 ms there.
-    med = {k: statistics.median(v + [0.0] * (blocks - len(v))) for k, v in passes.items()}
-    return (statistics.median(totals) if totals else None), med, timings, blocks
+    med = {k: statistics.median(v + [0.0] * (len(used) - len(v))) for k, v in passes.items()}
+    return (statistics.median([t for t, _ in used]) if used else None), med, timings, len(used)
+
+
+def settled_blocks(blocks, rt_at):
+    """The profile blocks (one a second) that describe the measured frames, not the warm-up.
+
+    With a realtime timing line (frames=N mean_ms=M): only the blocks of its timed window, the last ceil(N * M / 1000)
+    before it. Then, in every case, only the blocks after the last one more than 10% off the median of the last third
+    count (sky reprojection filling, caches training, captures and BLAS builds still running). At least 3
+    blocks are kept when there are 3."""
+    if rt_at is not None:
+        n, frames, mean = rt_at
+        k = max(1, math.ceil(frames * mean / 1000.0))
+        blocks = blocks[max(0, n - k) : n]
+    if len(blocks) < 3:
+        return blocks
+    tail = statistics.median([t for t, _ in blocks[-max(1, len(blocks) // 3) :]])
+    # The settled run: every block after the last one more than 10% off (a run can pass through several phases:
+    # loading, a cover settle, the shot itself).
+    i = 0
+    for j, (t, _) in enumerate(blocks[:-3]):
+        if abs(t - tail) > 0.1 * tail:
+            i = j + 1
+    blocks = blocks[i:]
+    # Short runs (a still or a 100-frame bench prints 2-4 blocks): a warm-up block can sit inside the last three,
+    # where the 10% rule does not look. Drop leading blocks more than 50% off the last block.
+    while len(blocks) > 1 and abs(blocks[0][0] - blocks[-1][0]) > 0.5 * blocks[-1][0]:
+        blocks = blocks[1:]
+    return blocks
 
 
 def worse(before, after, tol_pct, tol_ms):
@@ -76,20 +124,49 @@ def psnr(a, b):
     return 99.0 if mse <= 1e-12 else 10.0 * np.log10(1.0 / mse)
 
 
-def compare_png(pa, pb, tile):
+def load_png(p):
     import numpy as np
     from PIL import Image
-    a = np.asarray(Image.open(pa).convert("RGB"), dtype=np.float64) / 255.0
-    b = np.asarray(Image.open(pb).convert("RGB"), dtype=np.float64) / 255.0
+    return np.asarray(Image.open(p).convert("RGB"), dtype=np.float64) / 255.0
+
+
+def tiles(shape, tile):
+    for y in range(0, shape[0] - tile + 1, tile // 2):
+        for x in range(0, shape[1] - tile + 1, tile // 2):
+            yield x, y
+
+
+def compare_ref(pb, pa, pr, tile):
+    # Each still against the reference: whole frame, worst tile, and the tile whose PSNR fell the most.
+    b, a, r = load_png(pb), load_png(pa), load_png(pr)
+    if b.shape != r.shape or a.shape != r.shape:
+        return None, "sizes differ: before %s, after %s, reference %s" % (b.shape, a.shape, r.shape)
+    out = {"full": (psnr(b, r), psnr(a, r))}
+    wb, wa, drop = (99.0, None), (99.0, None), (-99.0, None, 0.0, 0.0)
+    for x, y in tiles(r.shape, tile):
+        rt = r[y:y + tile, x:x + tile]
+        tb, ta = psnr(b[y:y + tile, x:x + tile], rt), psnr(a[y:y + tile, x:x + tile], rt)
+        if tb < wb[0]:
+            wb = (tb, (x, y))
+        if ta < wa[0]:
+            wa = (ta, (x, y))
+        if tb - ta > drop[0]:
+            drop = (tb - ta, (x, y), tb, ta)
+    out["worst"] = (wb, wa)
+    out["drop"] = drop
+    return out, None
+
+
+def compare_png(pa, pb, tile):
+    a, b = load_png(pa), load_png(pb)
     if a.shape != b.shape:
         return None, None, "sizes differ: %s vs %s" % (a.shape, b.shape)
     full = psnr(a, b)
     worst, at = 99.0, (0, 0)
-    for y in range(0, a.shape[0] - tile + 1, tile // 2):
-        for x in range(0, a.shape[1] - tile + 1, tile // 2):
-            p = psnr(a[y:y + tile, x:x + tile], b[y:y + tile, x:x + tile])
-            if p < worst:
-                worst, at = p, (x, y)
+    for x, y in tiles(a.shape, tile):
+        p = psnr(a[y:y + tile, x:x + tile], b[y:y + tile, x:x + tile])
+        if p < worst:
+            worst, at = p, (x, y)
     return full, (worst, at), None
 
 
@@ -102,11 +179,22 @@ def main():
     ap.add_argument("--tol-ms", type=float, default=0.2)
     ap.add_argument("--min-psnr", type=float, default=45.0)
     ap.add_argument("--tile", type=int, default=256)
+    ap.add_argument("--ref", metavar="REFERENCE_PNG", help="judge both stills against this high-resolution reference")
+    ap.add_argument("--ref-tol", type=float, default=0.5)
     a = ap.parse_args()
 
     tb, pb, rb, nb = parse(a.before)
     ta, pa, ra, na = parse(a.after)
+    if nb != na and min(nb, na) < 5:
+        # Short runs: compare the same number of settled blocks from the end of each, so one side's extra, less
+        # settled block does not move its median.
+        n = min(nb, na)
+        tb, pb, rb, nb = parse(a.before, n)
+        ta, pa, ra, na = parse(a.after, n)
     failed = []
+    # Under 3 settled one-second profile blocks a side, the blocks are too few to judge; a bench summary line (its mean
+    # over every measured frame) is the measurement then, and the profile rows are printed for information.
+    profile_info = min(nb, na) < 3 and any(k.endswith("_BENCH.gpu_ms") or k.startswith("RESULT.") for k in set(rb) & set(ra))
     print("profile blocks: before %d, after %d" % (nb, na))
     rows = []
     if tb is not None and ta is not None:
@@ -121,12 +209,34 @@ def main():
     for name, b, af in rows:
         pct = (af - b) / b * 100.0 if b > 0.0 else 0.0
         flag = ""
-        if worse(b, af, a.tol_pct, a.tol_ms) and not name.endswith("p95_ms"):
-            flag = "  SLOWER"
-            failed.append(name)
+        if worse(b, af, a.tol_pct, a.tol_ms) and "p95" not in name:
+            if profile_info and "_BENCH." not in name and not name.startswith(("RESULT.", "REALTIME.", "GRASS_REALTIME.")):
+                flag = "  slower (info: under 3 profile blocks, the bench line decides)"
+            else:
+                flag = "  SLOWER"
+                failed.append(name)
         print("%-*s %10.3f %10.3f %+8.1f%%%s" % (w, name, b, af, pct, flag))
 
-    if a.png:
+    if a.png and a.ref:
+        res, err = compare_ref(a.png[0], a.png[1], a.ref, a.tile)
+        if err:
+            print("PNG: " + err)
+            failed.append("png size")
+        else:
+            fb, fa = res["full"]
+            (wb, wbat), (wa, waat) = res["worst"]
+            d, dat, dtb, dta = res["drop"]
+            print("PNG: against reference, whole frame %.2f -> %.2f dB, worst %dpx tile %.2f (x=%d y=%d) -> %.2f (x=%d y=%d) dB"
+                  % (fb, fa, a.tile, wb, wbat[0], wbat[1], wa, waat[0], waat[1]))
+            if dat is not None:
+                print("PNG: largest tile drop %.2f dB at x=%d y=%d (%.2f -> %.2f)" % (d, dat[0], dat[1], dtb, dta))
+            if fb - fa > a.ref_tol:
+                failed.append("image vs reference (whole frame %.2f -> %.2f dB)" % (fb, fa))
+            if wb - wa > a.ref_tol:
+                failed.append("image vs reference (worst tile %.2f -> %.2f dB)" % (wb, wa))
+            if d > 3.0 * a.ref_tol:
+                failed.append("image vs reference (tile x=%d y=%d %.2f -> %.2f dB)" % (dat[0], dat[1], dtb, dta))
+    elif a.png:
         full, worst, err = compare_png(a.png[0], a.png[1], a.tile)
         if err:
             print("PNG: " + err)

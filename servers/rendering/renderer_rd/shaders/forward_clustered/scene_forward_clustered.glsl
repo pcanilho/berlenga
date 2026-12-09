@@ -1277,7 +1277,7 @@ layout(location = 14) in vec2 point_coord_interp;
 
 // SCENE_DEPTH: opaque scene depth at this fragment (pre-transparent depth copy).
 float scene_depth_fetch() {
-#if defined(USE_MULTIVIEW) && !defined(MODE_RENDER_DEPTH)
+#if defined(USE_MULTIVIEW) && !defined(MODE_RENDER_SDF)
 	return texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(gl_FragCoord.xy), ViewIndex), 0).r;
 #else
 	return texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
@@ -1530,7 +1530,7 @@ layout(location = 1) out vec4 specular_buffer; //specular and SSS (subsurface sc
 #elif defined(MODE_OIT)
 
 layout(location = 0) out vec4 oit_accum_buffer; // weighted premultiplied color (rgb), weight sum (a)
-layout(location = 1) out float oit_reveal_buffer; // alpha, blended into the revealage product
+layout(location = 1) out float oit_reveal_buffer; // alpha, blended into the revealage product (OIT_EXTINCTION: -ln(1 - alpha), summed)
 #else
 
 layout(location = 0) out vec4 frag_color;
@@ -3980,7 +3980,12 @@ void fragment_shader(in SceneData scene_data) {
 	// Path-traced transparency uses bounded peeling instead of this weight.
 	float oit_weighted_alpha = alpha * max(0.01, 3000.0 * pow(gl_FragCoord.z, 3.0));
 	oit_accum_buffer = vec4(frag_color.rgb * oit_weighted_alpha, oit_weighted_alpha);
+#ifdef OIT_EXTINCTION
+	// Optical depth, summed by additive blending (alpha 1 kept finite: 1e-4 transmittance is opaque at 8 bits).
+	oit_reveal_buffer = -log(max(1.0 - clamp(alpha, 0.0, 1.0), 1e-4));
+#else
 	oit_reveal_buffer = alpha;
+#endif
 #endif //MODE_OIT
 
 #endif //MODE_SEPARATE_SPECULAR

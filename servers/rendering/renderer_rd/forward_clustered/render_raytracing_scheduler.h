@@ -47,6 +47,11 @@ struct RTSchedulerBudgets {
 	uint64_t update_triangles = 1500000;
 	uint32_t rebuild_interval_frames = 4; // Counted in updates of an item, phase-shifted per slot.
 	uint32_t max_stale_frames = 30;
+	// Above 0 (with dynamic BLAS compaction): items under RT_BLAS_UPDATE_AUTO are refitted instead of rebuilt every
+	// rebuild_interval_frames, until their bounds' surface area exceeds this many times the area at their last
+	// rebuild. A rebuild needs full storage again, so periodic rebuilds would undo the compaction. Refitted bounds
+	// only grow looser with deformation; the surface area stands for the traversal cost (SAH).
+	float refit_area_ratio = 0.0f;
 };
 
 struct RTSchedulerStats {
@@ -72,6 +77,7 @@ class RTDynamicScheduler {
 	LocalVector<uint64_t> slot_last_update;
 	LocalVector<uint16_t> slot_rebuild_countdown;
 	LocalVector<Vector3> slot_last_center;
+	LocalVector<float> slot_build_area; // Bounds' surface area at the last rebuild.
 
 	HashMap<uint32_t, uint32_t> viewport_cursor;
 
@@ -88,7 +94,7 @@ class RTDynamicScheduler {
 	bool _try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget);
 	bool _try_refit(const RTSchedulerItem &p_item);
 	RTSchedulerAction _try_update(const RTSchedulerItem &p_item, uint32_t p_interval);
-	void _record(const RTSchedulerItem &p_item, uint16_t p_rebuild_countdown);
+	void _record(const RTSchedulerItem &p_item, uint16_t p_rebuild_countdown, bool p_rebuilt);
 
 public:
 	void set_budgets(const RTSchedulerBudgets &p_budgets) { budgets = p_budgets; }

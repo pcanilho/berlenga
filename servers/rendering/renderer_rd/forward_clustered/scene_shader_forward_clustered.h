@@ -306,6 +306,9 @@ public:
 		bool rt_force_opaque = false;
 		bool rt_force_transparent = false;
 		bool hair_strands = false; // render_mode hair_strands: the path tracer may trace it as swept spheres.
+		// render_mode rt_position_raster_only: the shader writes POSITION only when !IN_PATH_TRACER (strands expanded
+		// to camera-facing ribbons in clip space), so its geometry is world geometry the path tracer traces.
+		bool rt_position_raster_only = false;
 		bool uses_discard = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
@@ -330,6 +333,9 @@ public:
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;
 		bool uses_vertex = false;
 		bool uses_position = false;
+		// A screen-space overlay: POSITION placed in clip space and not world geometry, so the path tracer leaves it
+		// out of the TLAS and draws it over the traced frame.
+		bool is_screen_overlay() const { return uses_position && !rt_position_raster_only; }
 		bool uses_sss = false;
 		bool uses_transmittance = false;
 		bool uses_screen_texture = false;
@@ -574,6 +580,9 @@ public:
 	RID default_vec4_xform_buffer;
 	RID default_vec4_xform_uniform_set;
 	RID default_material_feedback_buffer;
+	// Bound by the depth pre-pass alone: depth variants never write the feedback, and a buffer shared with other passes
+	// would order them after it in the frame graph (async-lighting.md).
+	RID depth_prepass_material_feedback_buffer;
 
 	RID shadow_sampler;
 
@@ -600,8 +609,12 @@ public:
 	void enable_visibility_ids_shader_group();
 	void enable_prepass_motion_shader_group();
 	void enable_oit_shader_group(bool p_needs_multiview = false);
+	// rendering/oit/extinction_revealage (restart): the revealage target sums optical depth -ln(1 - alpha) with
+	// additive blending (R16F), resolved as exp(-sum), instead of multiplying (1 - alpha) into an R8 target.
+	static bool oit_extinction_revealage();
 	bool is_multiview_shader_group_enabled() const;
 	bool is_advanced_shader_group_enabled(bool p_multiview) const;
+	bool is_oit_shader_group_enabled() const;
 	uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 };
 

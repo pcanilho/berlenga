@@ -4069,6 +4069,71 @@ Result: the sky-only water from above went from (4, 5, 6) to (6, 24, 27), and th
 the lit water. Against the level land surface's sky share, the path tracer now reads about 0.6 of the
 expected sky-lit water and raster about 1.6.
 
+### Its cost, and the light probe path (8 Dec)
+
+On the sea bench (CPU driver, 320x180, 16 spp) the custom sea made the trace about 6x the standard material's
+(2.7 s to 17-20 s a frame); caustics off changed nothing, refraction off brought it back to 2.7 s. Each scattering
+event in the water traced the probe up to the surface and the air leg to the sky, and both ran the whole water
+closest hit (waves, foam lace, rings, reflections) only for a distance, a geometric normal and the medium flags.
+
+`rendering/pathtracing/medium_probe_light_path` (restart, on): probes that only ask where the water's surface is
+(`MEDIUM_PROBE_FLAG` with the photon flag: this sky light, the lamps' `rt_volume_bent()`, `rt_medium_gap_start()`)
+run the material's `IN_ANY_HIT` branch in its closest hit, the light path the water shader already keeps for its
+any-hit (coverage, TRANSMISSION from the mesh's foam, IOR, ABSORPTION, SCATTERING); the air leg is a visibility ray
+(terminate on first hit, skip closest hit: only a miss counts, and only the miss shader runs). Sources: NVIDIA, "Best
+Practices for Using NVIDIA RTX Ray Tracing (Updated)" (2022, rev. 2023: end visibility rays on the first hit, keep
+any-hit minimal, simplify shading where rays are incoherent); NVIDIA Q&A on Capcom's RE Engine path tracing (July 2026:
+light visibility tests instead of material lookups). No shipped game's in-water sky light was found documented (2024-26);
+analytic single scattering under a flat surface (Premoze and Ashikhmin 2001; Monzon et al., EG 2024, downwelling
+attenuation) was not taken: it loses the shade of rocks and shores over the water that this sampling exists for.
+The air leg is exact; the probe differs only where the per-pixel foam lace is fully opaque (the mesh foam stands in).
+The scattering a probe writes to the pixel's medium image (no bubbles) is rewritten by the next entering hit, or the
+camera's own medium probe, before anything reads it.
+
+That gave about 5% (16.9 to 16.1 s, image 63.9 dB): the probes were not the cost. Scattering off brought the frame to
+5.6 s, so the scattering events were, and each one first traced its segment to the surface beyond, ran that surface's
+whole closest hit (material and light samples), then drew the collision and dropped the shading.
+`rendering/pathtracing/medium_free_flight_first` (restart, on): past the camera ray, a segment in a scattering medium
+draws its collision before the trace (the same channel pick and exponential draw) and traces only that far; a hit is
+the no-collision case, a miss short of t_far is the collision. This is the order PBRT's volumetric path tracer and
+production renderers use (Fong et al., "Production Volume Rendering", SIGGRAPH 2017 course): the medium interaction is
+decided before the surface is shaded. Same estimator, so the image matches in expectation: 12.6 s against 17.2 s (both
+off), mean colour within 0.2%, the difference pure noise (PSNR rises 12 dB per 4x4 average: 24.4, 36.3, 42.6, 48.3 dB).
+
+## The sea's trace cost on the 4090, and the open sea's any-hit (9 Dec, coordinator: performance)
+
+Nsight GPU trace of the sea bench (`--view=sea --spp=1`, native 2560x1440, 3 bounces): the trace is 72.7 ms of an
+89 ms frame (the export lists two frames' dispatches; 145 ms was their sum). The simulation, FFT and the BLAS
+updates are about 1.5 ms together. Per million pixels (20 ms) it is close to the meadow's (16-24 ms), with the same
+shape: shader issue at 8% of peak, the register file 95% allocated (about 15 warps an SM), L2 hits 98%. The GPU waits
+on rays.
+
+The sea is alpha-tested (the shoreline cut-out), so every candidate a ray meets anywhere on the ocean, kilometres
+from any shore, runs the any-hit's shore_signal() (wave heights, the shore wave, five noise layers, the swash). Shadow
+rays run any-hit on everything anyway (gl_RayFlagsNoOpaqueEXT, for the transmitted shadow). NVIDIA's best practices put
+marking geometry opaque, and keeping any-hit minimal, near the top.
+
+Built: the any-hit's deep-water early out. shore_signal() is the depth less at most the swash's reach and the edge
+jitter (offset <= swash_reach x activity, jitter >= -swash_edge_breakup x activity; the run-up, a B-spline of
+non-negative run-ups, only adds), and the coverage is smoothstep(0, soft, signal) with soft <= shore_edge_softness. So
+where depth_r() >= activity x (swash_reach + swash_edge_breakup) + shore_edge_softness the coverage is exactly 1, and
+the test is skipped: the same image to the bit, one depth lookup instead of the whole test for nearly every candidate.
+
+Not built: an opaque open sea in the BLAS. The mesh follows the camera and the shore is fixed in the world, so the
+triangles that need a test change every frame; splitting them into an opaque and a tested geometry, or a per-triangle
+opacity micromap, means rebuilding index lists or micromaps each frame. Sized first: `WATER_RT_ANYHIT=opaque` (env,
+timing only: it loses the cut-out) traces the sea with no any-hit for camera and bounce rays, and `=full` restores the
+whole test, so one PC run gives today's cost, the early out's, and the ceiling a geometric split could reach.
+
+Also built, off by default (it changes the image): `rendering/pathtracing/medium_max_scatter_events` (restart, -1 =
+no limit). The 8 Dec runs above found the scattering events, not the probes, to be most of the water's cost (16.9 s
+to 5.6 s with scattering off), and each event adds a sun shadow ray and the sky probe and its air leg. Past the cap
+the water stops scattering the path and attenuates it by the similarity relation, sigma_a + sigma_s (1 - g) (van de
+Hulst 1980; Wyman, Patterson and Bigio 1989, the same reduction water_sediment.h uses): the strongly forward light
+(g ~ 0.9) counts as unscattered, the rest is lost. RTX Remix's translucent materials only absorb with distance. Cloud
+check (sea view, 320x180, 4 spp, cap 1): the open water comes out about 9% darker than the full walk, as the lost
+multiple scattering predicts. Paulo judges it on PC frames against a 1024 spp reference before it can be a default.
+
 ## Water in the editor
 
 The editor runs no solver (PhysXWaterSurface3D builds no wave textures there), so a lake or sea shows as still
@@ -4122,3 +4187,32 @@ Wiring (PhysXWaterSurface3D tide_enabled, on for the generated sea):
 TerrainGenerator3D knobs (same day): changing sea_level, river_runoff or river_month after the auto generation built
 its water now generates the ground again and rebuilds the water, once per frame at most. The coast follows the sea
 level, and the channels are cut to the flows.
+
+## Shader feature variants (7 Dec, coordinator: the water shader's compile time)
+
+The surface's shader (about 117 KB of GLSL per pipeline) took 20 to 50 s per pipeline on lavapipe, two pipelines
+per surface, and every water node paid for every feature whether it used it or not: Godot's shader compiler keeps
+code behind a `uniform bool` (a dynamic branch), and a `false` constant in its place did not help either (measured:
+the driver still compiled it).
+
+Technique: static feature permutations, as Unity's `shader_feature` keywords (a variant only for the keyword sets
+materials use; Unity manual, "Shader keywords" and "Declaring and using shader keywords in HLSL") and Unreal's static
+switch parameters (a permutation per material instance; UE5 docs, "Material Parameter Expressions") do, and as
+Godot's own BaseMaterial3D does by writing a shader per feature set. Godot's shading language has no user
+specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_HAS_<feature>` round the code, with
+`WF_<uniform>` standing for the uniform where the feature is in and `false` where it is out.
+
+- Features: shore waves, detail waves, rock contact foam (with wave reflection and the lee), flow (baked or live
+  flow, advection, plumes), shore ground. Each joins the node's variant the first time the node turns it on and
+  stays in (one compile, not one per toggle). Underwater, caustics, lamps and rain stay dynamic: they switch as the
+  camera moves.
+- Contact foam joins only once the contact map holds a rock face, wash or lee: an empty map reads as open sea in all
+  three of its functions, so leaving it out changes nothing. It was most of the cost (lee_at() runs inside every wave
+  sample through fade_r()).
+- The surface is held back (undrawn) until its first step has settled its features, at most four frames, so the
+  first variant compiled is the one kept.
+- Off switch: physics/physx_3d/water/shader_feature_variants (on). Off compiles every feature, as before.
+- Measured (lavapipe, Mesa shader cache off, 320x180): a default sea's two pipelines 89 s and 92 s with every feature,
+  29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
+  waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
+  32 dB with either setting (the simulation is not bit-repeatable).

@@ -18,9 +18,8 @@
 
 #include "physx_water_mist_3d.h"
 
-#include "modules/world/world_contracts.h"
-
 #include "core/config/engine.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "scene/3d/camera_3d.h"
@@ -30,9 +29,12 @@
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
+#include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_server.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_volumes.h"
 
 #include "modules/modules_enabled.gen.h" // For weather.
+#include "modules/world/world_contracts.h"
 #ifdef MODULE_WEATHER_ENABLED
 #include "modules/weather/weather_map_3d.h"
 #endif
@@ -179,7 +181,10 @@ void PhysXWaterMist3D::_build_grid() {
 		for (int i = 0; i < n; i++) {
 			density[i] = 0.0f;
 		}
+		shown.resize(n);
+		shown.fill(0.0f);
 		texture.unref();
+		texture_rd = RID();
 	}
 	jet.resize(n);
 	source.resize(n);
@@ -250,15 +255,25 @@ void PhysXWaterMist3D::_build_grid() {
 	}
 }
 
-void PhysXWaterMist3D::_step(float p_dt) {
-	if (grid_dirty) {
-		_build_grid();
-	}
+static float _mist_side_fade(int p_i, int p_n);
+static float _mist_top_fade(int p_y, int p_n);
+
+PhysXWaterMist3D::StepInput PhysXWaterMist3D::_step_input(float p_dt, int p_steps) const {
+	// Read on the main thread (the weather is the scene's): the worker gets numbers only.
+	StepInput in;
+	in.drift = _ambient_wind() + Vector3(0.0f, -settling_speed(drop_radius), 0.0f);
+	in.dt = p_dt;
+	in.decay = Math::exp(-p_dt / evaporation_time(drop_radius, _humidity()));
+	in.k = MIN(diffusion * p_dt / (cell * cell), 0.16f); // explicit diffusion stays stable below 1/6
+	in.steps = p_steps;
+	return in;
+}
+
+float PhysXWaterMist3D::_step(const StepInput &p_in, bool p_parallel) {
 	const Vector3i d = dims;
-	const Vector3 ambient = _ambient_wind();
-	const Vector3 settle(0.0f, -settling_speed(drop_radius), 0.0f);
-	const float decay = Math::exp(-p_dt / evaporation_time(drop_radius, _humidity()));
-	const float k = MIN(diffusion * p_dt / (cell * cell), 0.16f); // explicit diffusion stays stable below 1/6
+	const float p_dt = p_in.dt;
+	const float decay = p_in.decay;
+	const float k = p_in.k;
 	const float inv_cell = 1.0f / cell;
 	const int sx = 1;
 	const int sy = d.x;
@@ -272,7 +287,7 @@ void PhysXWaterMist3D::_step(float p_dt) {
 		for (int y = 0; y < d.y; y++) {
 			for (int x = 0; x < d.x; x++) {
 				const int c = z * sz + y * sy + x;
-				const Vector3 v = u[c] + ambient + settle;
+				const Vector3 v = u[c] + p_in.drift;
 				const Vector3 g = Vector3(x, y, z) - v * (p_dt * inv_cell);
 				const int x0 = (int)Math::floor(g.x);
 				const int y0 = (int)Math::floor(g.y);
@@ -295,7 +310,13 @@ void PhysXWaterMist3D::_step(float p_dt) {
 			}
 		}
 	};
-	parallel_for(d.z, advect, "WaterMistAdvect");
+	if (p_parallel) {
+		parallel_for(d.z, advect, "WaterMistAdvect");
+	} else {
+		for (int z = 0; z < d.z; z++) {
+			advect(z);
+		}
+	}
 	// Turbulent diffusion, evaporation and the source.
 	float *out = density.ptr();
 	const float *src = source.ptr();
@@ -323,11 +344,81 @@ void PhysXWaterMist3D::_step(float p_dt) {
 		}
 		smax[z] = m;
 	};
-	parallel_for(d.z, mix, "WaterMistMix");
-	max_density = 0.0f;
-	for (int z = 0; z < d.z; z++) {
-		max_density = MAX(max_density, smax[z]);
+	if (p_parallel) {
+		parallel_for(d.z, mix, "WaterMistMix");
+	} else {
+		for (int z = 0; z < d.z; z++) {
+			mix(z);
+		}
 	}
+	float top = 0.0f;
+	for (int z = 0; z < d.z; z++) {
+		top = MAX(top, smax[z]);
+	}
+	return top;
+}
+
+// On a worker (step_task): the steps, then what the main thread and the texture take from them.
+void PhysXWaterMist3D::_run_steps(void *p_unused) {
+	float top = 0.0f;
+	for (int i = 0; i < step_input.steps; i++) {
+		top = _step(step_input, false);
+	}
+	stepped_max = top;
+	_pack();
+}
+
+// The finished state as the main thread reads it, and as half floats with the wall fade for the texture.
+void PhysXWaterMist3D::_pack() {
+	const Vector3i d = dims;
+	const int n = d.x * d.y * d.z;
+	stepped.resize(n);
+	memcpy(stepped.ptrw(), density.ptr(), sizeof(float) * n);
+	stepped_half.resize(n * 2);
+	uint16_t *w = (uint16_t *)stepped_half.ptrw();
+	LocalVector<float> fade_x;
+	LocalVector<float> fade_y;
+	fade_x.resize(d.x);
+	fade_y.resize(d.y);
+	for (int x = 0; x < d.x; x++) {
+		fade_x[x] = _mist_side_fade(x, d.x);
+	}
+	for (int y = 0; y < d.y; y++) {
+		fade_y[y] = _mist_top_fade(y, d.y);
+	}
+	const float *rho = density.ptr();
+	for (int z = 0; z < d.z; z++) {
+		const float fade_z = _mist_side_fade(z, d.z);
+		for (int y = 0; y < d.y; y++) {
+			const float fade_zy = fade_z * fade_y[y];
+			const int row = (z * d.y + y) * d.x;
+			for (int x = 0; x < d.x; x++) {
+				w[row + x] = Math::make_half_float(rho[row + x] * (fade_x[x] * fade_zy));
+			}
+		}
+	}
+	stepped_ready = true;
+}
+
+// Takes the worker's finished steps (true when there are new ones to show). Not waiting, a step still running
+// leaves everything as it is: the main thread never waits on the mist.
+bool PhysXWaterMist3D::_join_steps(bool p_wait) {
+	if (step_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(step_task)) {
+			return false;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(step_task);
+		step_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	if (!stepped_ready) {
+		return false;
+	}
+	stepped_ready = false;
+	if (stepped.size() == shown.size()) {
+		shown = stepped;
+		max_density = stepped_max;
+	}
+	return true;
 }
 
 // Path tracing: every mist in one atlas (each box a slab along z, a zero texel between), the first
@@ -347,6 +438,14 @@ static void _publish_mists() {
 		return;
 	}
 	claim_fog(used[0]);
+	// The atlas feeds the path tracer alone: nothing to build while the view rasterises (the next upload after path
+	// tracing comes on builds it).
+	const Ref<Environment> env = find_environment(used[0]);
+	if (env.is_null() || !env->is_pathtracing_enabled()) {
+		atlas.unref();
+		RTVolumes::set_dense(dv);
+		return;
+	}
 	const PhysXWaterMist3D *first = used[0];
 	dv.extinction = PhysXWaterMist3D::extinction_per_density(first->get_drop_radius());
 	dv.albedo = 0.999f; // water barely absorbs over these paths
@@ -417,28 +516,68 @@ static void _publish_mists() {
 	RTVolumes::set_dense(dv);
 }
 
-void PhysXWaterMist3D::_upload() {
-	const Vector3i d = dims;
-	if (d.x < 2) {
+// Every mist's upload rebuilds the shared atlas from all of them: with many mists stepping in the same tick that is
+// one rebuild per mist (quadratic). The uploads mark it instead, and it is rebuilt once, at the end of the frame
+// (call_deferred: the message queue's flush, before the frame is drawn).
+static bool publish_pending = false;
+
+static void _publish_mists_pending() {
+	publish_pending = false;
+	_publish_mists();
+}
+
+static void _queue_publish_mists() {
+	if (publish_pending) {
 		return;
 	}
-	Vector<Ref<Image>> slices;
-	slices.resize(d.z);
-	for (int z = 0; z < d.z; z++) {
-		PackedByteArray bytes;
-		bytes.resize(d.x * d.y * 2);
-		uint16_t *w = (uint16_t *)bytes.ptrw();
-		const float *rho = density.ptr() + z * d.x * d.y;
-		for (int i = 0; i < d.x * d.y; i++) {
-			w[i] = Math::make_half_float(rho[i] * _wall_fade(i % d.x, i / d.x, z));
-		}
-		slices.write[z] = Image::create_from_data(d.x, d.y, false, Image::FORMAT_RH, bytes);
+	publish_pending = true;
+	callable_mp_static(&_publish_mists_pending).call_deferred();
+}
+
+// The fade is one factor per axis: _upload() takes them once per row and column instead of per cell.
+static float _mist_side_fade(int p_i, int p_n) {
+	const float w = MIN(3.0f, 0.25f * p_n);
+	const float t = CLAMP(float(MIN(p_i, p_n - 1 - p_i)) / MAX(w, 1.0f), 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+static float _mist_top_fade(int p_y, int p_n) {
+	const float top = CLAMP(float(p_n - 1 - p_y) / MAX(MIN(3.0f, 0.25f * p_n), 1.0f), 0.0f, 1.0f);
+	return top * top * (3.0f - 2.0f * top);
+}
+
+static void _mist_texture_update(RID p_texture, const PackedByteArray &p_data) {
+	RenderingDevice *rd = RenderingDevice::get_singleton();
+	if (rd != nullptr && rd->texture_is_valid(p_texture)) {
+		rd->texture_update(p_texture, 0, p_data);
+	}
+}
+
+void PhysXWaterMist3D::_upload() {
+	const Vector3i d = dims;
+	if (d.x < 2 || stepped_half.size() != d.x * d.y * d.z * 2) {
+		return;
 	}
 	if (texture.is_null()) {
+		// Made once per grid size; every later update writes the GPU texture in place from the render thread (no
+		// Image per slice, no copy on the main thread).
+		Vector<Ref<Image>> slices;
+		slices.resize(d.z);
+		const uint8_t *src = stepped_half.ptr();
+		const int slice_bytes = d.x * d.y * 2;
+		for (int z = 0; z < d.z; z++) {
+			PackedByteArray bytes;
+			bytes.resize(slice_bytes);
+			memcpy(bytes.ptrw(), src + z * slice_bytes, slice_bytes);
+			slices.write[z] = Image::create_from_data(d.x, d.y, false, Image::FORMAT_RH, bytes);
+		}
 		texture.instantiate();
 		texture->create(Image::FORMAT_RH, d.x, d.y, d.z, false, slices);
+		texture_rd = RenderingServer::get_singleton()->texture_get_rd_texture(texture->get_rid());
+	} else if (texture_rd.is_valid()) {
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&_mist_texture_update).bind(texture_rd, stepped_half));
 	} else {
-		texture->update(slices);
+		return;
 	}
 	// Raster: a FogVolume over the box with the grid as its density (FogMaterial reads r).
 	if (fog == nullptr) {
@@ -457,14 +596,23 @@ void PhysXWaterMist3D::_upload() {
 	fog->set_size(extent);
 	fog_material->set_density(extinction_per_density(drop_radius));
 	fog_material->set_density_texture(texture);
-	_publish_mists();
+	_queue_publish_mists();
 }
 
 void PhysXWaterMist3D::advance(float p_seconds) {
-	const float dt = 1.0f / MAX(update_rate, 1.0f);
-	for (float t = 0.0f; t < p_seconds; t += dt) {
-		_step(dt);
+	_join_steps(true);
+	if (grid_dirty) {
+		_build_grid();
 	}
+	const float dt = 1.0f / MAX(update_rate, 1.0f);
+	const StepInput in = _step_input(dt, 1);
+	float top = max_density;
+	for (float t = 0.0f; t < p_seconds; t += dt) {
+		top = _step(in, true);
+	}
+	stepped_max = top;
+	_pack();
+	_join_steps(true);
 	_upload();
 	_wet_surfaces();
 }
@@ -480,7 +628,7 @@ float PhysXWaterMist3D::deposition_velocity(float p_radius_um, float p_wind_spee
 // standing in the column meets it) and the air's speed there, the source's jet plus the wind.
 void PhysXWaterMist3D::_wet_surfaces() {
 #ifdef MODULE_WEATHER_ENABLED
-	if (!wet_surfaces || dims.x <= 0 || dims.z <= 0 || density.size() != uint32_t(dims.x * dims.y * dims.z)) {
+	if (!wet_surfaces || dims.x <= 0 || dims.z <= 0 || shown.size() != dims.x * dims.y * dims.z) {
 		return;
 	}
 	WeatherMap3D *weather = WeatherMap3D::get_active();
@@ -500,11 +648,11 @@ void PhysXWaterMist3D::_wet_surfaces() {
 			float flux = 0.0f;
 			for (int y = 0; y < dims.y; y++) {
 				const int c = (z * dims.y + y) * dims.x + x;
-				const float lwc = density[c];
+				const float lwc = shown[c];
 				if (lwc <= 0.0f) {
 					continue;
 				}
-				const float u = (jet.size() == density.size() ? jet[c].length() : 0.0f) + ambient;
+				const float u = (int(jet.size()) == shown.size() ? jet[c].length() : 0.0f) + ambient;
 				flux = MAX(flux, lwc * deposition_velocity(drop_radius, u));
 			}
 			const float w = flux / (flux + capacity / dry_time);
@@ -524,22 +672,17 @@ void PhysXWaterMist3D::set_wet_surfaces(bool p_enabled) {
 
 // Soft walls: what is drawn fades to nothing over the last cells at the sides and the top of the box, so the box
 // never shows as an outline (the mist inside it reaches the walls wherever the air carries it). The floor keeps its
-// mist: the box stands on the ground.
+// mist: the box stands on the ground (_mist_side_fade, _mist_top_fade above).
 float PhysXWaterMist3D::_wall_fade(int p_x, int p_y, int p_z) const {
-	auto ramp = [](int p_i, int p_n) {
-		const float w = MIN(3.0f, 0.25f * p_n);
-		const float t = CLAMP(float(MIN(p_i, p_n - 1 - p_i)) / MAX(w, 1.0f), 0.0f, 1.0f);
-		return t * t * (3.0f - 2.0f * t);
-	};
-	const float top = CLAMP(float(dims.y - 1 - p_y) / MAX(MIN(3.0f, 0.25f * dims.y), 1.0f), 0.0f, 1.0f);
-	return ramp(p_x, dims.x) * ramp(p_z, dims.z) * top * top * (3.0f - 2.0f * top);
+	return _mist_side_fade(p_x, dims.x) * _mist_side_fade(p_z, dims.z) * _mist_top_fade(p_y, dims.y);
 }
 
 float PhysXWaterMist3D::get_cell_density(int p_x, int p_y, int p_z) const {
 	if (p_x < 0 || p_y < 0 || p_z < 0 || p_x >= dims.x || p_y >= dims.y || p_z >= dims.z) {
 		return 0.0f;
 	}
-	return density[(p_z * dims.y + p_y) * dims.x + p_x] * _wall_fade(p_x, p_y, p_z);
+	const int c = (p_z * dims.y + p_y) * dims.x + p_x;
+	return c < shown.size() ? shown[c] * _wall_fade(p_x, p_y, p_z) : 0.0f;
 }
 
 float PhysXWaterMist3D::sample_density(const Vector3 &p_world) const {
@@ -568,6 +711,7 @@ void PhysXWaterMist3D::_notification(int p_what) {
 			set_physics_process_internal(!Engine::get_singleton()->is_editor_hint());
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			_join_steps(true);
 			mists.erase(this);
 			_publish_mists();
 		} break;
@@ -581,17 +725,29 @@ void PhysXWaterMist3D::_notification(int p_what) {
 			if (!emitting && max_density <= 0.0f) {
 				return;
 			}
+			// The steps run on a worker between ticks (one tick behind, at 15 Hz against 60 Hz physics): a tick takes
+			// the last finished ones (the texture updated in place) and starts the next, and never waits for them.
 			const float dt = 1.0f / MAX(update_rate, 1.0f);
 			accum += get_physics_process_delta_time();
-			int steps = 0;
-			while (accum >= dt && steps < 3) {
-				accum -= dt;
-				_step(dt);
-				steps++;
-			}
-			accum = MIN(accum, (double)dt);
-			if (steps > 0) {
-				_upload();
+			if (step_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(step_task)) {
+				accum = MIN(accum, 3.0 * dt);
+			} else {
+				if (_join_steps(false)) {
+					_upload();
+				}
+				int steps = 0;
+				while (accum >= dt && steps < 3) {
+					accum -= dt;
+					steps++;
+				}
+				accum = MIN(accum, (double)dt);
+				if (steps > 0) {
+					if (grid_dirty) {
+						_build_grid();
+					}
+					step_input = _step_input(dt, steps);
+					step_task = WorkerThreadPool::get_singleton()->add_template_task(this, &PhysXWaterMist3D::_run_steps, (void *)nullptr, false, SNAME("WaterMistStep"));
+				}
 			}
 			wet_accum += get_physics_process_delta_time();
 			if (wet_accum >= 0.5) {

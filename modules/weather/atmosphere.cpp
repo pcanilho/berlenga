@@ -471,7 +471,7 @@ vec2 atmo_cloud_transmittance(vec3 q, vec3 l, vec2 cam_xz, float p_step, float p
 	float ds = (s1 - s0) / float(n);
 	float lod_step = clamp(p_step, 50.0, 200.0);
 	float tau = 0.0;
-	for (int i = 0; i < n; i++) {
+	[[dont_unroll]] for (int i = 0; i < n; i++) {
 		vec3 lq = q + l * (s0 + (float(i) + 0.5) * ds);
 		vec3 w = vec3(cam_xz.x + lq.x, length(lq) - atmo_radii.x, cam_xz.y + lq.z);
 		tau += wc_extinction(w, wc_cover_type(w.xz), false, lod_step) * ds;
@@ -510,11 +510,16 @@ void atmo_march(vec3 origin, vec3 rd, float t_a, float t_b, int steps, float jit
 		vec2 c0 = vec2(1.0);
 		vec2 c1 = vec2(1.0);
 		if (shadow) {
-			if (mu0 > 0.0) {
-				c0 = atmo_cloud_transmittance(p, l0, cam_xz, dt, t, 0.0);
-			}
-			if (mu1 > 0.0 && dot(e1, vec3(1.0)) > 0.0) {
-				c1 = atmo_cloud_transmittance(p, l1, cam_xz, dt, t, 0.0);
+			// Both lights from one call site (each site is a copy of the clouds' density in the code).
+			[[dont_unroll]] for (int k = 0; k < 2; k++) {
+				if (k == 0 ? mu0 > 0.0 : (mu1 > 0.0 && dot(e1, vec3(1.0)) > 0.0)) {
+					vec2 c = atmo_cloud_transmittance(p, k == 0 ? l0 : l1, cam_xz, dt, t, 0.0);
+					if (k == 0) {
+						c0 = c;
+					} else {
+						c1 = c;
+					}
+				}
 			}
 		}
 		float as = 0.0;
@@ -558,7 +563,10 @@ void atmo_march(vec3 origin, vec3 rd, float t_a, float t_b, int steps, float jit
 // shadow, the whole ray in steps); cam_xz: the camera's place in the world, where the clouds are.
 // aerosol_from: where along the ray the aerosol haze starts (the froxels' reach from the camera; 0 for rays
 // the froxels do not draw). pixel_angle: the angle (rad) one pixel spans, for the ground's cloud shadow.
-vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, float max_dist, int steps, float jitter, int shadow_steps, vec2 cam_xz, float aerosol_from, float pixel_angle, out vec3 transmittance_out) {
+// p_part: 0 the whole ray; 1 only the stretch where the clouds' shadow draws shafts (out to t_near), the ground
+// too where it lies within it (r_far false), else r_far true and the rest is the sky-view table's; 2 only that rest,
+// from t_near on as seen from there (the sky-view table's bake), the ground included wherever it lies.
+vec4 atmo_scatter_part(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, float max_dist, int steps, float jitter, int shadow_steps, vec2 cam_xz, float aerosol_from, float pixel_angle, int p_part, out vec3 transmittance_out, out bool r_far) {
 	float r0 = atmo_radii.x + max(cam_h, 1.0);
 	float mu = rd.y;
 	bool ground = atmo_hits_ground(r0, mu);
@@ -578,10 +586,19 @@ vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, floa
 	vec3 thr = vec3(1.0);
 	// The shadow's shafts read within some tens of kilometres: most of the steps there, a few for the rest.
 	float t_near = min(t_low, 60000.0);
-	atmo_march(origin, rd, 0.0, t_near, shadow_steps, jitter, true, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
-	atmo_march(origin, rd, t_near, t_low, shadow_steps > 0 ? 8 : 0, jitter, true, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
-	atmo_march(origin, rd, t_low, t_max, steps, jitter, false, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
-	if (ground && t_max < max_dist) {
+	r_far = !(ground && t_max <= t_near);
+	// The three stretches (near, with the shadow's shafts; on to the low air; beyond, without) from one call site:
+	// each call is a copy of the march, and of the clouds' density in its shadow, in the code.
+	[[dont_unroll]] for (int k = 0; k < 3; k++) {
+		if (k == 0 ? p_part == 2 : p_part == 1) {
+			continue;
+		}
+		float t_a = k == 0 ? 0.0 : (k == 1 ? t_near : t_low);
+		float t_b = k == 0 ? t_near : (k == 1 ? t_low : t_max);
+		int n = k == 0 ? shadow_steps : (k == 1 ? (shadow_steps > 0 ? 8 : 0) : steps);
+		atmo_march(origin, rd, t_a, t_b, n, jitter, k < 2, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
+	}
+	if (ground && t_max < max_dist && (p_part != 1 || !r_far)) {
 		// The ground beyond, lit by the bodies through the air and by the sky (multiple scattering).
 		vec3 gp = origin + rd * t_max;
 		vec3 up = normalize(gp);
@@ -608,6 +625,50 @@ vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, floa
 	}
 	transmittance_out = thr;
 	return vec4(lum, (thr.r + thr.g + thr.b) / 3.0);
+}
+
+vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, float max_dist, int steps, float jitter, int shadow_steps, vec2 cam_xz, float aerosol_from, float pixel_angle, out vec3 transmittance_out) {
+	bool far_part;
+	return atmo_scatter_part(cam_h, rd, l0, e0, l1, e1, max_dist, steps, jitter, shadow_steps, cam_xz, aerosol_from, pixel_angle, 0, transmittance_out, far_part);
+}
+
+// The sky-view table (Hillaire 2020, section 5.3, and his sample code's mapping): longitude in u, absolute (the moon is
+// a second light, so not about the sun); in v the zenith at 0, the planet's horizon at the middle (below level by the
+// camera's height) and the nadir at 1, each half squared so texels crowd the horizon. The table is
+// ATMO_LUT_W x ATMO_LUT_H texels; the coordinates land on texel centres at the ends (no wrap in v).
+const float ATMO_LUT_W = 256.0;
+const float ATMO_LUT_H = 128.0;
+
+vec2 atmo_view_lut_uv(vec3 rd, float cam_h) {
+	float r = atmo_radii.x + max(cam_h, 1.0);
+	float beta = acos(clamp(sqrt(max(r * r - atmo_radii.x * atmo_radii.x, 0.0)) / r, -1.0, 1.0));
+	float zh = PI - beta; // the horizon's angle from the zenith
+	float z = acos(clamp(rd.y, -1.0, 1.0));
+	float v;
+	if (z < zh) {
+		v = 0.5 * (1.0 - sqrt(max(1.0 - z / zh, 0.0)));
+	} else {
+		v = 0.5 + 0.5 * sqrt(clamp((z - zh) / max(beta, 1e-6), 0.0, 1.0));
+	}
+	float u = atan(rd.z, rd.x) / (2.0 * PI) + 0.5;
+	return vec2(u, (v * (ATMO_LUT_H - 1.0) + 0.5) / ATMO_LUT_H);
+}
+
+vec3 atmo_view_lut_dir(vec2 uv, float cam_h) {
+	float r = atmo_radii.x + max(cam_h, 1.0);
+	float beta = acos(clamp(sqrt(max(r * r - atmo_radii.x * atmo_radii.x, 0.0)) / r, -1.0, 1.0));
+	float zh = PI - beta;
+	float v = clamp((uv.y * ATMO_LUT_H - 0.5) / (ATMO_LUT_H - 1.0), 0.0, 1.0);
+	float z;
+	if (v < 0.5) {
+		float c = 1.0 - 2.0 * v;
+		z = zh * (1.0 - c * c);
+	} else {
+		float c = 2.0 * v - 1.0;
+		z = zh + beta * c * c;
+	}
+	float lon = (uv.x - 0.5) * 2.0 * PI;
+	return vec3(sin(z) * cos(lon), cos(z), sin(z) * sin(lon));
 }
 )";
 

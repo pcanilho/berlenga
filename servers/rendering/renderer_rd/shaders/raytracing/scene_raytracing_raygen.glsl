@@ -38,6 +38,8 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #include "raytracing_samplers_inc.glsl"
 
 layout(set = 0, binding = 0, rgba16f) uniform image2D image; // RB_TEX_RAYTRACING is R16G16B16A16_SFLOAT.
+// The pixel's screen-sky weight when the sky is drawn after the trace (RB_TEX_RT_SKY_WEIGHT; the output itself otherwise, unused).
+layout(set = 0, binding = 56, rgba16f) uniform image2D rt_sky_weight_image;
 layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
 layout(set = 0, binding = 31) uniform accelerationStructureEXT tlas_transparent;
 layout(set = 0, binding = 29) uniform texture2D prepass_depth_texture;
@@ -384,6 +386,14 @@ void plight_update(uvec2 p_pixel, mat4 p_inv_view, uint p_frame) {
 }
 
 bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out PathState r_ps);
+bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out PathState r_ps, uint p_extra_flags);
+// rendering/pathtracing/medium_probe_light_path (restart): the probes below that only look for the water's surface
+// over a point in it (MEDIUM_PROBE_FLAG) run the material's light any-hit path in its closest hit.
+#ifdef RT_MEDIUM_PROBE_LIGHT
+#define RT_MEDIUM_PROBE MEDIUM_PROBE_FLAG
+#else
+#define RT_MEDIUM_PROBE 0u
+#endif
 
 // A lamp over the water lighting a point x in it (docs/ideas/water.md "Lamps above the water", path tracer): its light
 // bends at the surface over x (taken level there, found by a probe straight up), along the one ray Snell's law allows
@@ -395,7 +405,7 @@ bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out
 bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r_e, inout uint rng) {
 	r_e = vec3(0.0);
 	PathState ps;
-	if (!rt_caustics_trace(x, vec3(0.0, 1.0, 0.0), 0.0, 0u, ps) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u ||
+	if (!rt_caustics_trace_flags(x, vec3(0.0, 1.0, 0.0), 0.0, 0u, ps, RT_MEDIUM_PROBE) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u ||
 			ps.bsdf_pdf >= 0.0 || abs(ps.offset_normal.y) < 0.7) {
 		return false;
 	}
@@ -591,13 +601,14 @@ void rt_medium_set(uint p_code, uint p_scatter_word, out bool r_in_medium, out v
 	}
 }
 
-// One caustic photon segment: the payload's report of the first surface along the ray.
-bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out PathState r_ps) {
+// One caustic photon segment: the payload's report of the first surface along the ray. p_extra_flags:
+// MEDIUM_PROBE_FLAG where only the medium's surface is asked for.
+bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out PathState r_ps, uint p_extra_flags) {
 	r_ps.bsdf_pdf = 0.0;
 	r_ps.radiance = vec3(0.0);
 	r_ps.throughput = vec3(1.0);
 	// One bounce in, so the hit writes no primary depth, velocity or guides.
-	r_ps.packed_bounces_flags = inc_total_bounce(0u) | CAUSTIC_PHOTON_FLAG;
+	r_ps.packed_bounces_flags = inc_total_bounce(0u) | CAUSTIC_PHOTON_FLAG | p_extra_flags;
 	r_ps.rng_state = p_rng;
 	r_ps.hit_t = -1.0;
 	r_ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -607,6 +618,10 @@ bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out
 	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	r_ps = path_unpack(payload);
 	return r_ps.hit_t >= 0.0;
+}
+
+bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out PathState r_ps) {
+	return rt_caustics_trace_flags(p_origin, p_dir, p_width, p_rng, r_ps, 0u);
 }
 
 // The sky's light reaching a scattering point in water through the surface over it: next event estimation of the
@@ -632,7 +647,7 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 	}
 	PathState ps;
 	// Out through the back face of a medium's surface (photon report: a negative bsdf_pdf), not a rock overhead.
-	if (!rt_caustics_trace(x, d, 0.0, 0u, ps) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u || ps.bsdf_pdf >= 0.0) {
+	if (!rt_caustics_trace_flags(x, d, 0.0, 0u, ps, RT_MEDIUM_PROBE) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u || ps.bsdf_pdf >= 0.0) {
 		return vec3(0.0);
 	}
 	vec3 n_out = ps.offset_normal;
@@ -666,11 +681,21 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 	sky.next_ray_dir = t;
 	path_pack(payload, sky);
 	payload_set_cone_width(payload, 0.0);
+#ifdef RT_MEDIUM_PROBE_LIGHT
+	// Only a miss counts, so the air leg is a visibility ray (NVIDIA's best practices: end on the first hit, no closest
+	// hit): any accepted hit blocks it as the nearest one would, and only the miss shader, which ends the path, runs.
+	traceRayEXT(tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, RT_BOUNCE_MASK, 0, 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
+	sky = path_unpack(payload);
+	if ((sky.packed_bounces_flags & PATH_TERMINATED_FLAG) == 0u) {
+		return vec3(0.0);
+	}
+#else
 	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
 	sky = path_unpack(payload);
 	if (sky.hit_t >= 0.0) {
 		return vec3(0.0);
 	}
+#endif
 	return sky.radiance * e;
 }
 
@@ -691,7 +716,7 @@ vec3 rt_medium_gap_start(vec3 p_hit, vec3 p_start) {
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = vec3(1.0);
-	ps.packed_bounces_flags = inc_total_bounce(0u) | CAUSTIC_PHOTON_FLAG;
+	ps.packed_bounces_flags = inc_total_bounce(0u) | CAUSTIC_PHOTON_FLAG | RT_MEDIUM_PROBE; // only its distance is read
 	ps.rng_state = 0u;
 	ps.hit_t = -1.0;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
@@ -1215,6 +1240,10 @@ void main() {
 
 	// Accumulate multiple samples per pixel
 	vec3 total_radiance = vec3(0.0);
+	vec3 total_sky_weight = vec3(0.0);
+	// The screen sky drawn after the trace (docs/ideas/pt-sky-after-trace.md): misses leave it out, and the pixel's
+	// sky weight (the mean throughput of its camera rays that reached it) goes to rt_sky_weight_image.
+	const bool sky_after_trace = get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 1.5;
 	bool composite_passthrough = false;
 
 #ifdef RT_DEBUG_ENABLED
@@ -1271,6 +1300,8 @@ void main() {
 		ps.packed_bounces_flags = (sample_idx == 0u) ? set_sample_zero(0u) : 0u;
 		ps.rng_state = init_rng(pixel, frame_index, sample_idx);
 		ps.hit_t = -1.0;
+		// The screen sky this sample's camera ray reached, as a weight on it (sky after the trace).
+		vec3 sky_weight = vec3(0.0);
 		ps.offset_normal = vec3(0.0, 0.0, 1.0);
 		ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 
@@ -1309,10 +1340,12 @@ void main() {
 		// Radiance cache training (raytracing_radiance_cache_inc.glsl): the surface the first
 		// bounce reached, with the light and throughput the path had before it.
 		uint rc_count = 0u;
-		vec3 rc_pos[1];
-		vec3 rc_normal[1];
-		vec3 rc_radiance[1];
-		vec3 rc_throughput[1];
+		// The first bounce's surface, or with every bounce (rt_rc_every_bounce()) up to RT_RC_MAX_RECORDS rough vertices.
+		uint rc_records = rt_rc_every_bounce() ? RT_RC_MAX_RECORDS : 1u;
+		vec3 rc_pos[RT_RC_MAX_RECORDS];
+		vec3 rc_normal[RT_RC_MAX_RECORDS];
+		vec3 rc_radiance[RT_RC_MAX_RECORDS];
+		vec3 rc_throughput[RT_RC_MAX_RECORDS];
 
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
@@ -1336,12 +1369,17 @@ void main() {
 		// cloud (snow powder, steam) keeps most of its light through tens of scatters, and cutting the path after the
 		// surface budget (3 by default) darkened its inside to grey. Russian roulette still ends the paths.
 		uint volume_scatters = 0u;
+#ifdef RT_MEDIUM_MAX_SCATTER
+		// Scattering events in water so far (rendering/pathtracing/medium_max_scatter_events).
+		uint medium_scatters = 0u;
+#endif
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
 		[[dont_unroll]] for (uint bounce = 0u; bounce <= segment_limit + volume_scatters; bounce++) {
 			vec3 throughput_entry = ps.throughput;
 			vec3 radiance_pre = ps.radiance;
+			vec3 sky_weight_pre = sky_weight;
 			uint flags_entry = ps.packed_bounces_flags;
 			if (bounce == 0u) {
 				// Heat shimmer: the camera ray bends through the gas's hot air (raytracing_volume_inc.glsl).
@@ -1357,6 +1395,36 @@ void main() {
 			bool cut_probe = t_cut > 0.0011;
 			// A miss must not retain the previous segment's hit distance; the probe passes how far the cut reaches.
 			ps.hit_t = cut_probe ? -(t_cut + CUTOUT_PROBE_BASE) : -1.0;
+			// The segment's end: t_far, or with RT_MEDIUM_FREE_FLIGHT_FIRST a scattering medium's collision drawn first.
+			float t_trace = t_far;
+#ifdef RT_MEDIUM_FREE_FLIGHT_FIRST
+			// In a scattering medium (water) the free flight is drawn before the trace and ends it (PBRT's volumetric
+			// path tracer draws the medium interaction before it shades the surface; Fong et al., "Production Volume
+			// Rendering", SIGGRAPH 2017 course): a collision short of the surface no longer runs that surface's whole
+			// closest hit (its material and its light samples) only to drop it. Same draw, same estimator below.
+			// Past the camera ray only (bounce 0 writes the guides of the surface it meets).
+			float pre_t_coll = -1.0;
+			if (bounce > 0u && medium_code != 0u) {
+				bool pre_in;
+				vec3 pre_sigma_t;
+				vec3 pre_albedo;
+				float pre_g;
+				rt_medium_set(medium_code, medium_scatter_word, pre_in, pre_sigma_t, pre_albedo, pre_g);
+				bool pre_scatters = max(pre_albedo.r, max(pre_albedo.g, pre_albedo.b)) > 0.0;
+#ifdef RT_MEDIUM_MAX_SCATTER
+				pre_scatters = pre_scatters && medium_scatters < uint(RT_MEDIUM_MAX_SCATTER);
+#endif
+				if (pre_scatters) {
+					pre_t_coll = 1e30;
+					float u_channel = rand(ps.rng_state);
+					float sigma_c = u_channel < 1.0 / 3.0 ? pre_sigma_t.r : (u_channel < 2.0 / 3.0 ? pre_sigma_t.g : pre_sigma_t.b);
+					if (sigma_c > 0.0) {
+						pre_t_coll = -log(max(1.0 - rand(ps.rng_state), 1e-30)) / sigma_c;
+					}
+					t_trace = min(t_far, pre_t_coll);
+				}
+			}
+#endif
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -1365,7 +1433,7 @@ void main() {
 			for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
 				hitObjectEXT hitObject;
-				hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_far, 0);
+				hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 				// surfaces share the default material's, whose shading then branches on the material. Two bits for
 				// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -1378,7 +1446,7 @@ void main() {
 				reorderThreadEXT(hitObject, ser_hint, 2u);
 				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-				traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_far, 0);
+				traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 				if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 					break;
@@ -1393,9 +1461,14 @@ void main() {
 			}
 
 			ps = path_unpack(payload);
+			// The miss left the screen sky out (sky after the trace): the path's throughput there is the pixel's sky weight.
+			if (sky_after_trace && get_total_bounces(flags_entry) == 0u && !is_primary_miss(flags_entry) && is_primary_miss(ps.packed_bounces_flags)) {
+				sky_weight += ps.throughput;
+			}
 			if (rt_sky_nee_open) {
 				if (ps.hit_t < 0.0) {
 					ps.radiance = radiance_pre;
+					sky_weight = sky_weight_pre;
 				} else if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u || floatBitsToUint(ps.bsdf_pdf) != 0u) {
 					rt_sky_nee_open = false; // not out of the water into the air
 				}
@@ -1412,7 +1485,7 @@ void main() {
 			// surface the segment reached: a real collision before it replaces the surface (its
 			// shading is dropped) with a scattering event in the gas.
 			if (rt_volume_enabled()) {
-				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
+				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_trace;
 				vec3 vol_emitted;
 				float t_vol = rt_volume_free_flight(ray_origin, ray_dir, seg_len, ps.rng_state, vol_emitted);
 				if (rt_volume.emission.z > 1.5 && bounce > 0u && (flags_entry & LAST_BOUNCE_DIFFUSE_FLAG) != 0u) {
@@ -1422,6 +1495,7 @@ void main() {
 					vec3 x = ray_origin + ray_dir * t_vol;
 					vec3 albedo = rt_volume.smoke_color.rgb * rt_volume.medium.y;
 					ps.radiance = radiance_pre + throughput_entry * vol_emitted;
+					sky_weight = sky_weight_pre;
 					ps.throughput = throughput_entry * albedo;
 					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, rt_volume.medium.z, false, false, ps.rng_state);
 					// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
@@ -1487,6 +1561,7 @@ void main() {
 					if (t_haze > 0.0 && t_haze < seg_len) {
 						vec3 x = ray_origin + ray_dir * t_haze;
 						ps.radiance = radiance_pre + haze_light;
+						sky_weight = sky_weight_pre;
 						ps.throughput = throughput_entry * get_rt_param(RT_PARAM_HAZE_ALBEDO);
 						ps.packed_bounces_flags = inc_total_bounce(flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG | MEDIUM_CHANGE_FLAG)) |
 								NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
@@ -1513,7 +1588,23 @@ void main() {
 			if (in_medium) {
 				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
 				bool scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
+				// Past rendering/pathtracing/medium_max_scatter_events the water no longer scatters: its strongly
+				// forward scattering (g ~ 0.9) is folded into the extinction by similarity (van de Hulst 1980; Wyman,
+				// Patterson and Bigio 1989): sigma_a + sigma_s (1 - g), the light that keeps going forward counted as
+				// unscattered, the rest lost. An approximation, behind a switch: compared against the full walk.
+				vec3 att_sigma = medium_sigma_t;
+#ifdef RT_MEDIUM_MAX_SCATTER
+				if (scatters && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER)) {
+					scatters = false;
+					att_sigma = medium_sigma_t * (vec3(1.0) - medium_albedo * medium_g);
+				}
+#endif
 				float t_coll = 1e30;
+#ifdef RT_MEDIUM_FREE_FLIGHT_FIRST
+				if (scatters && pre_t_coll >= 0.0) {
+					t_coll = pre_t_coll; // drawn before the trace, which stopped there (a miss short of t_far)
+				} else
+#endif
 				if (scatters) {
 					float u_channel = rand(ps.rng_state);
 					float sigma_c = u_channel < 1.0 / 3.0 ? medium_sigma_t.r : (u_channel < 2.0 / 3.0 ? medium_sigma_t.g : medium_sigma_t.b);
@@ -1525,7 +1616,11 @@ void main() {
 					vec3 tr = exp(-medium_sigma_t * t_coll);
 					float pdf = dot(medium_sigma_t * tr, vec3(1.0 / 3.0));
 					vec3 x = ray_origin + ray_dir * t_coll;
+#ifdef RT_MEDIUM_MAX_SCATTER
+					medium_scatters++;
+#endif
 					ps.radiance = radiance_pre;
+					sky_weight = sky_weight_pre;
 					ps.throughput = throughput_entry * medium_albedo * medium_sigma_t * tr / max(pdf, 1e-30);
 					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, medium_g, false, true, ps.rng_state);
 					ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, medium_g, medium_sigma_t, ps.rng_state);
@@ -1544,11 +1639,12 @@ void main() {
 				}
 				// A miss in the water is absorbed over the whole far distance too (black in clear water).
 				{
-					medium_transmittance = exp(-medium_sigma_t * seg_len);
+					medium_transmittance = exp(-att_sigma * seg_len);
 					// Probability of no collision over the segment, averaged over the channels it was drawn on.
 					float p_pass = scatters ? dot(medium_transmittance, vec3(1.0 / 3.0)) : 1.0;
 					medium_transmittance /= max(p_pass, 1e-30);
 					ps.radiance = radiance_pre + (ps.radiance - radiance_pre) * medium_transmittance;
+					sky_weight = sky_weight_pre + (sky_weight - sky_weight_pre) * medium_transmittance;
 					ps.throughput *= medium_transmittance;
 				}
 			}
@@ -1598,7 +1694,7 @@ void main() {
 			bool peel_seen = false;
 			if ((ps.packed_bounces_flags & RT_RC_ELIGIBLE_FLAG) != 0u) {
 				ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
-				if (rc_count < 1u && ps.hit_t > 0.0) {
+				if (rc_count < rc_records && ps.hit_t > 0.0) {
 					rc_pos[rc_count] = ray_origin + ray_dir * ps.hit_t;
 					rc_normal[rc_count] = ps.offset_normal;
 					rc_radiance[rc_count] = radiance_pre;
@@ -1742,6 +1838,10 @@ void main() {
 						segment_radiance = throughput_entry * composite_color;
 					}
 					vec3 resolved_radiance = radiance_pre + segment_radiance * T_total + peel_sum;
+					// The deferred sky is part of the segment's radiance: seen through the layers, or the co-tenant's colour instead.
+					sky_weight = (bounce == 0u && composite_enabled && is_primary_miss(opaque_continuation.packed_bounces_flags))
+							? sky_weight_pre
+							: sky_weight_pre + (sky_weight - sky_weight_pre) * T_total;
 
 					opaque_continuation.throughput = throughput_after_opaque * T_total;
 					opaque_continuation.rng_state = continuation_rng;
@@ -1854,6 +1954,7 @@ void main() {
 		}
 
 		total_radiance += ps.radiance;
+		total_sky_weight += sky_weight;
 		composite_passthrough = composite_passthrough || (composite_enabled && is_primary_miss(ps.packed_bounces_flags));
 	}
 
@@ -1870,6 +1971,9 @@ void main() {
 		vec3 heat = (heat_x < 0.5) ? mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 1.0, 0.0), heat_x * 2.0)
 								   : mix(vec3(1.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), heat_x * 2.0 - 1.0);
 		imageStore(image, ivec2(pixel), vec4(heat, 1.0));
+		if (sky_after_trace) {
+			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0, 0.0, 0.0, 1.0));
+		}
 		return;
 	}
 #endif
@@ -1879,6 +1983,9 @@ void main() {
 		// leave its velocity and DLSS-RR guides untouched.
 		imageStore(image, ivec2(pixel), texelFetch(sampler2D(prepass_color_texture, SAMPLER_NEAREST_CLAMP), ivec2(pixel), 0));
 		imageStore(rt_depth_image, ivec2(pixel), vec4(composite_prepass_depth));
+		if (sky_after_trace) {
+			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0, 0.0, 0.0, 1.0));
+		}
 #ifdef RT_TIMING_ENABLED
 		store_path_timing(ivec2(pixel), start_clock);
 #endif
@@ -1894,6 +2001,18 @@ void main() {
 		final_radiance = total_radiance / float(sample_end);
 	}
 	imageStore(image, ivec2(pixel), vec4(final_radiance, 1.0));
+	if (sky_after_trace) {
+		// The same mean as the radiance, run by run.
+		vec3 final_sky_weight = total_sky_weight / float(samples_per_pixel);
+		if (!first_run) {
+			vec3 earlier = imageLoad(rt_sky_weight_image, ivec2(pixel)).rgb;
+			final_sky_weight = (earlier * float(sample_begin) + total_sky_weight) / float(sample_end);
+		} else if (!last_run) {
+			final_sky_weight = total_sky_weight / float(sample_end);
+		}
+		// Alpha: the after-trace sky's depth mask, 0 where camera rays reached the sky (it is drawn there), 1 elsewhere.
+		imageStore(rt_sky_weight_image, ivec2(pixel), vec4(final_sky_weight, any(greaterThan(final_sky_weight, vec3(0.0))) ? 0.0 : 1.0));
+	}
 
 	if (last_run && get_rt_param(RT_PARAM_PLIGHT_ENABLED) > 0.5) {
 		plight_update(pixel, inv_view, frame_index);
@@ -1985,6 +2104,9 @@ void main() {
 		return;
 	}
 
+	// The path's own segments carry their cone width (payload_set_cone_width()); other rays with no bounce yet (the
+	// light cache's sky probe, plight_update()) leave in any direction and must not read the camera's screen sky.
+	const bool path_segment = (payload.packed_bounces_flags & CONE_WIDTH_FLAG) != 0u;
 	PathState ps = path_unpack(payload);
 
 #if !defined(USE_SER)
@@ -2045,8 +2167,16 @@ void main() {
 	// behind transparency. The screen-space sky is the same shader the rasterizer
 	// runs and comes out of sky.glsl already fogged and in render-buffer
 	// luminance, so it takes neither the IBL normalization nor the fog mix below.
+	// With the sky after the trace (RT_PARAM_SKY_SCREEN_ENABLED 2, docs/ideas/pt-sky-after-trace.md) the screen sky is
+	// not drawn yet: the miss adds nothing, raygen keeps the path's throughput here as the pixel's sky weight, and a
+	// pass after the trace adds sky x weight.
+	const float sky_screen = get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED);
+	const bool screen_sky = sky_screen > 0.5 && path_segment && get_total_bounces(ps.packed_bounces_flags) == 0u;
+	const bool sky_deferred = screen_sky && sky_screen > 1.5;
 	vec3 sky_color;
-	if (get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
+	if (sky_deferred) {
+		sky_color = vec3(0.0);
+	} else if (screen_sky) {
 		sky_color = texelFetch(sampler2D(sky_screen_texture, radiance_sampler), ivec2(RT_LAUNCH_ID.xy), 0).rgb;
 	} else {
 		vec2 sky_uv = rt_sky_oct_uv(gl_WorldRayDirectionEXT);
@@ -2119,13 +2249,17 @@ void main() {
 			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
 			ps.radiance = rt_volumetric_fog_debug(VIS_MODE, rt_volumetric_fog_sky_sample(project_uv(far_world, curr_vp_unjittered)));
 		} else if (VIS_MODE == 0) {
-			ps.radiance += ps.throughput * sky_color;
+			if (!sky_deferred) {
+				ps.radiance += ps.throughput * sky_color;
+			}
 		} else {
 			ps.radiance = sky_color;
 		}
 	}
 #else
-	ps.radiance += ps.throughput * sky_color;
+	if (!sky_deferred) {
+		ps.radiance += ps.throughput * sky_color;
+	}
 #endif // RT_DEBUG_ENABLED
 
 	path_pack(payload, ps);
@@ -3699,6 +3833,9 @@ void main() {
 	HitData h = compute_hit_data();
 	write_primary_hit_depth(h.hit_pos);
 	write_primary_hit_velocity(h.hit_pos);
+	if (rt_rc_end_before_material(h)) {
+		return;
+	}
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	uint rt_geometry_idx = h.geometry_idx;
@@ -3710,6 +3847,9 @@ void main() {
 	vec3 rt_tangent = h.tangent;
 	vec3 rt_bitangent = h.bitangent;
 	bool rt_front_face = h.is_front_face;
+#ifdef RT_MEDIUM_PROBE_LIGHT
+	rt_in_any_hit = (payload.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | MEDIUM_PROBE_FLAG | PEEL_RAY_FLAG | SSS_PROBE_FLAG)) == (CAUSTIC_PHOTON_FLAG | MEDIUM_PROBE_FLAG);
+#endif
 
 #include "raytracing_custom_fragment_inc.glsl"
 

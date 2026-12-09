@@ -427,6 +427,11 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	// drives the whole grid) kept every block it blew through allocated, empty, and filled max_blocks in seconds.
 	sim.summaryAllocate.smokeThreshold = p_settings.smoke_threshold;
 	sim.summaryAllocate.speedThresholdMinSmoke = 0.5f * sim.summaryAllocate.smokeThreshold;
+	// A full pool: Flow's own answer (Grid.cpp, NvFlowGridSimulateLayerParams.autoCellSize) tests the blocks the gas
+	// asks for against max_blocks before it allocates, and when they don't fit, coarsens the cells by 2^(1/3) steps
+	// until they do, carrying the gas over; after 120 frames with room to spare it tries the finer cells again. Off,
+	// the gas runs at the cap with new blocks dropped every step.
+	sim.autoCellSize = p_settings.auto_cell_size ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.enabled = NV_FLOW_TRUE;
 	sim.nanoVdbExport.readbackEnabled = p_settings.readback ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.temperatureEnabled = NV_FLOW_TRUE;

@@ -46,6 +46,19 @@ class RendererSceneRenderRD;
 class RenderDataRD;
 class RenderSceneBuffersRD;
 
+// The sky shader's fragment stage as a compute shader (docs/ideas/async-sky.md): made at start-up from SkyShaderRD's own
+// fragment source, so it follows every change to sky.glsl. Quads of 2 x 2 invocations give derivatives
+// (compute shader derivatives); gl_FragCoord comes from the invocation; outputs go through imageStore.
+class SkyComputeShaderRD : public ShaderRD {
+	CharString compute_code; // setup() keeps a pointer to it.
+
+public:
+	// False if the fragment source no longer has the shape the conversion expects (the sky then stays raster).
+	bool setup_from_sky(const ShaderRD &p_sky_shader);
+	// The same conversion for the generated user code and globals.
+	static String convert_code(const String &p_code);
+};
+
 namespace RendererRD {
 
 class SkyRD {
@@ -97,6 +110,15 @@ private:
 		SKY_VERSION_MAX
 	};
 
+	// The sky's compute variants (single view; of the radiance map passes, the time-sliced half resolution band).
+	enum SkyComputeVersion {
+		SKY_COMPUTE_VERSION_HALF_RES,
+		SKY_COMPUTE_VERSION_QUARTER_RES,
+		SKY_COMPUTE_VERSION_OCTMAP_HALF_RES, // A time-sliced band of the radiance map's half resolution pass.
+		SKY_COMPUTE_VERSION_MAX
+	};
+	static constexpr uint32_t SKY_COMPUTE_SET_OUTPUT = 4; // The compute variants' storage images (after SKY_SET_FOG).
+
 	struct SkyPushConstant {
 		float orientation[12]; // 48 - 48
 		float projection[4]; // 16 - 64
@@ -113,6 +135,19 @@ private:
 		RID version;
 
 		PipelineCacheRD pipelines[SKY_VERSION_MAX];
+		RID compute_version; // SkyComputeShaderRD's version of the same code, when the compute variants are on.
+		RID compute_shaders[SKY_COMPUTE_VERSION_MAX];
+		RID compute_pipelines[SKY_COMPUTE_VERSION_MAX];
+		// The compute variants' source, kept to compile them again for another workgroup shape
+		// (rendering/environment/sky/compute_group, switched per frame).
+		HashMap<String, String> compute_code;
+		String compute_uniforms;
+		String compute_globals;
+		Vector<String> compute_defines;
+		int compute_group = -1; // The shape compiled (SkyRD::_compute_group()), -1 none.
+		int compute_segments = 1; // The invocations per pixel compiled (SkyRD::_compute_segments()).
+		bool compute_uses_segments = false; // The shader reads REPROJECTION_SEGMENT.
+		void compile_compute(int p_group, int p_segments);
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
 		Vector<uint32_t> ubo_offsets;
@@ -126,6 +161,7 @@ private:
 		bool uses_half_res_reprojection = false;
 		bool uses_quarter_res = false;
 		bool uses_light = false;
+		bool uses_radiance = false; // RADIANCE read: the lower resolution passes bind the radiance map only then.
 
 		virtual void set_code(const String &p_Code);
 		virtual bool is_animated() const;
@@ -165,7 +201,12 @@ public:
 			uint32_t volumetric_fog_sampling; // 4 - 352
 
 			uint32_t frame_number; // 4 - 356
-			uint32_t pad1[3]; // 12 - 368
+			uint32_t reprojection_block; // 4 - 360: the half-res pass's pixels are this many screen pixels apart
+			uint32_t reprojection_period; // 4 - 364: frames between a pixel's samples (16, 64, or 256 settled)
+			uint32_t reproject_tile; // 4 - 368: 16x16 settled: bits 0-3 the 4x4 tile whose turn it is, bit 4 on, bit 5 history valid
+
+			float reproject_to_prev[12]; // 48 - 416: this frame's view space to last frame's (columns)
+			float reproject_prev_projection[4]; // 16 - 432: last frame's projection (as sky.glsl's projection)
 		};
 
 		UBO ubo;
@@ -181,8 +222,18 @@ public:
 		uint32_t last_frame_directional_light_count;
 		RID directional_light_buffer;
 		RID uniform_set;
+		LocalVector<RD::Uniform> uniforms; // uniform_set's, for the compute variants' own copy.
 		RID uniform_buffer;
+		// Two of each, a pair per setup_sky in turn (the four above are the current pair's), so a frame's sky passes
+		// still running beside the next frame's start (async-frame-overlap.md) never see that frame's uniforms written.
+		RID ring_directional_light_buffer[2];
+		RID ring_uniform_set[2];
+		LocalVector<RD::Uniform> ring_uniforms[2];
+		RID ring_uniform_buffer[2];
+		uint32_t ring_index = 0;
+		uint32_t directional_light_updates = 0; // Buffers of the ring still holding the lights before their last change.
 		RID fog_uniform_set;
+		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;
 
 		RID fog_shader;
@@ -248,11 +299,21 @@ public:
 		Size2i size;
 		uint32_t frame = 0;
 		uint32_t since_reset = 0; // frames drawn since the history was last invalid
+		int block = 4; // rendering/environment/sky/reprojection_block's
+		Vector3 prev_origin; // last frame's camera position (world), for the layer's parallax
+		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
 		bool valid = false;
 
+		RID layer_buffer; // sky_reproject.glsl's Layer block
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override { valid = false; }
-		virtual void free_data() override {}
+		virtual void free_data() override {
+			if (layer_buffer.is_valid()) {
+				RD::get_singleton()->free_rid(layer_buffer);
+				layer_buffer = RID();
+			}
+		}
+		~SkyReprojectState() { free_data(); }
 	};
 
 	/* Sky shader */
@@ -277,6 +338,33 @@ public:
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
 		virtual ~SkyMaterialData();
 	};
+
+	struct SkyCompute {
+		SkyComputeShaderRD shader;
+		bool supported = false; // The device and the sky's format allow the compute variants.
+		bool main_queue = false; // RD_SKY_ASYNC=compute: the compute variants on the main queue (to prove the images).
+		bool segment_share = true; // Early termination across segments (march_segments_share, RD_SKY_SEGMENT_SHARE).
+		int group_env = -1; // RD_SKY_GROUP=8x8|8x4|4x4 at launch, over rendering/environment/sky/compute_group.
+		int segments_env = 0; // RD_SKY_SEGMENTS at launch (1 to 8), over rendering/environment/sky/march_segments; 0 none.
+	} sky_compute;
+
+	// How the lower resolution passes run this frame: raster draws, the compute variant on the main queue, or the
+	// compute variant on the async compute queue (rendering/environment/sky/async_compute, env RD_SKY_ASYNC).
+	enum SkyResMode {
+		SKY_RES_RASTER,
+		SKY_RES_COMPUTE,
+		SKY_RES_COMPUTE_ASYNC,
+	};
+	SkyResMode _res_mode(const SkyShaderData *p_shader_data) const;
+	// The compute passes' workgroup shape this frame (0 8x8, 1 8x4, 2 4x4); a sky shader compiled for another is
+	// compiled again before it is used (an A/B switch per frame, issue 435).
+	int _compute_group() const;
+	int _compute_segments() const;
+	void _sync_compute_group(SkyShaderData *p_shader_data);
+	RD::AsyncComputeScope res_async_scope = RD::ASYNC_COMPUTE_SCOPE_SKY;
+	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;
+	// p_band: for the radiance map's band, the rows drawn of the p_size map (the whole target otherwise).
+	void _compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyComputeVersion p_version, RID p_texture_set, RID p_color, RID p_depth, const Size2i &p_size, float p_time, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, const Rect2i &p_band = Rect2i(), float p_border_size = 0.0f);
 
 	struct Sky {
 		static inline const int REAL_TIME_SIZE = 256;
@@ -304,20 +392,33 @@ public:
 		int processing_layer = 0;
 		Sky *dirty_list = nullptr;
 		float baked_exposure = 1.0;
+		// The layer the half-res reprojection follows (sky_set_reprojection_layer): how far what the sky draws has drifted
+		// in all (m, world; the reprojection takes its change between frames) and its height (m, world); height 0: none,
+		// the sky at infinity.
+		Vector3 reprojection_drift;
+		float reprojection_height = 0.0f;
 
 		// Time slicing of the half-resolution octmap pass in real-time mode (rendering/reflections/sky_reflections/
 		// realtime_time_slices): its own texture, kept between frames, drawn one band of rows a frame.
 		RID octmap_half;
 		RID octmap_half_fb;
+		// Time-sliced maps: the quarter resolution pass drawn into its own texture, read by the band and the
+		// composition, instead of the radiance map's third mip (a slice: reading it next to the trace's read of the
+		// whole map tied the band to the trace; and between compositions it overwrote a level the trace samples).
+		RID octmap_quarter;
+		RID octmap_quarter_fb;
+		Size2i octmap_quarter_size;
 		Size2i octmap_half_size;
 		int octmap_slice = 0;
 		bool octmap_half_filled = false;
+		bool octmap_half_storage = false; // Made for the compute variant's band (storage) rather than as a draw target.
 		float octmap_full_multiplier = 0.0f; // the luminance x brightness multiplier at the last whole redraw
 		Vector3 octmap_full_position;
 		Vector3 octmap_full_sun;
 		SkyMaterialData *octmap_full_material = nullptr;
 
 		void free_octmap_half();
+		void free_octmap_quarter();
 
 		// State to track when radiance octmap needs updating.
 		SkyMaterialData *prev_material = nullptr;
@@ -328,7 +429,9 @@ public:
 
 		void free();
 
-		RID get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers);
+		// p_radiance false: the shader doesn't read RADIANCE, so the radiance map isn't bound (no false ordering against
+		// the passes that write it; pt-sky-after-trace.md).
+		RID get_textures(SkyTextureSetVersion p_version, RID p_default_shader_rd, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_radiance = true);
 		bool set_radiance_size(int p_radiance_size);
 		int get_radiance_size() const;
 		bool set_mode(RSE::SkyMode p_mode);
@@ -340,11 +443,15 @@ public:
 		static void _panorama_ready(const Vector<uint8_t> &p_data, RID p_texture, Size2i p_size, float p_energy, const Callable &p_callback);
 	};
 
-	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier);
+	// rendering/environment/sky/reprojection_block: 0 4x4, 1 8x8, 2 16x16 settled (4x4 where the format cannot carry
+	// the resolve's "not drawn" marker, a negative alpha).
+	int _reprojection_mode() const;
+	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode);
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;
-	int realtime_time_slices = 4; // rendering/reflections/sky_reflections/realtime_time_slices
+	int realtime_time_slices = 16; // rendering/reflections/sky_reflections/realtime_time_slices
+	bool realtime_filter_per_cycle = true; // rendering/reflections/sky_reflections/realtime_filter_per_cycle
 
 	Sky *dirty_sky_list = nullptr;
 	mutable RID_Owner<Sky, true> sky_owner;
@@ -364,6 +471,15 @@ public:
 	void setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_size);
 	void update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, const Vector3 &p_global_pos, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 	void update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
+	// The async scope the lower resolution passes record in: the sky's, or the screen sky's when the path tracer draws
+	// it after its trace (pt-sky-after-trace.md). Set before update_res_buffers().
+	void set_res_buffers_async_scope(RD::AsyncComputeScope p_scope) { res_async_scope = p_scope; }
+	// The screen sky's scope is on and the device has a queue for it: rendering/rendering_device/async_compute_sky_screen,
+	// RD_SKY_SCREEN_ASYNC=0/1 overrides it.
+	static bool screen_scope_available();
+	// The real-time radiance filter goes on the lighting async queue: rendering/environment/sky/async_radiance_filter,
+	// RD_SKY_FILTER_ASYNC=0/1 overrides it; needs compute filtering and the lighting lanes.
+	static bool radiance_filter_async_available();
 	void draw_sky(RD::DrawListID p_draw_list, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_env, RID p_fb, double p_time, float p_luminance_multiplier = 1.0, float p_brightness_multiplier = 1.0);
 
 	void invalidate_sky(Sky *p_sky);
@@ -384,6 +500,7 @@ public:
 	int sky_get_radiance_size(RID p_sky) const;
 	void sky_set_mode(RID p_sky, RSE::SkyMode p_mode);
 	void sky_set_material(RID p_sky, RID p_material);
+	void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height);
 	Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size);
 	void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback);
 	float sky_get_uv_border_size(RID p_sky);

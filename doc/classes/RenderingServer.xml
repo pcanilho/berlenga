@@ -3861,6 +3861,14 @@
 				Sets the default clear color which is used when a specific clear color has not been selected. See also [method get_default_clear_color].
 			</description>
 		</method>
+		<method name="set_shader_time">
+			<return type="void" />
+			<param index="0" name="seconds" type="float" />
+			<description>
+				Sets the shader [code]TIME[/code] the next drawn frame uses, in seconds; later frames advance from it by their frame step as usual. Benchmarks call it every frame with their own frame count divided by their fixed frame rate (see [code]--fixed-fps[/code]), so wind, water and other [code]TIME[/code]-driven animation match from launch to launch, however many frames loading took.
+				[b]Note:[/b] Only shader [code]TIME[/code] changes. Animation that scripts or physics advance on the CPU is not affected.
+			</description>
+		</method>
 		<method name="shader_create">
 			<return type="RID" />
 			<description>
@@ -4038,6 +4046,15 @@
 			<param index="1" name="radiance_size" type="int" />
 			<description>
 				Sets the [param radiance_size] of the sky specified by the [param sky] RID (in pixels). Equivalent to [member Sky.radiance_size].
+			</description>
+		</method>
+		<method name="sky_set_reprojection_layer">
+			<return type="void" />
+			<param index="0" name="sky" type="RID" />
+			<param index="1" name="drift" type="Vector3" />
+			<param index="2" name="height" type="float" />
+			<description>
+				Tells a sky shader's half resolution reprojection ([code]half_res_reprojection[/code]) where what it draws lies: a layer at [param height] (m, world) that has drifted by [param drift] in all (m, world; the reprojection takes its change from frame to frame), such as a cloud deck carried by the wind. The reprojection then finds each pixel's last frame through that layer's parallax and drift instead of treating the sky as infinitely far, so the pixels between samples keep up with the clouds (this matters with [code]rendering/environment/sky/reprojection_block[/code] 8x8, where a pixel is sampled every 64 frames). [param height] 0 turns it off.
 			</description>
 		</method>
 		<method name="spot_light_create">
@@ -6650,6 +6667,9 @@
 		</constant>
 		<constant name="RENDERING_NOT_READY_RT_STALE_GEOMETRY" value="8" enum="RenderingNotReadyReason" is_bitfield="true">
 			The last frame path traced some dynamic geometry (particles, billboards) at an older state because of the dynamic update budgets.
+		</constant>
+		<constant name="RENDERING_NOT_READY_PIPELINE_PRECOMPILE" value="16" enum="RenderingNotReadyReason" is_bitfield="true">
+			Path tracing pipelines that earlier launches used are compiling in the background before any view asked for them (see [member ProjectSettings.rendering/pathtracing/precompile/recorded_variants]). Nothing drawn now waits for them; a loading screen can wait for this reason to clear so the first traced frames do not.
 		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.

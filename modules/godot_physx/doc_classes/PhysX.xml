@@ -133,6 +133,12 @@
 				Returns the RID of the joint between [param bone] and its parent bone, for the [code]joint_*[/code] drive calls. Empty for a bone without one: the root bone, or [constant PhysicalBone3D.JOINT_TYPE_NONE]. The joint exists once the bone is in the tree; the RID stays the same, and keeps its drive settings, when the bone's joint properties change.
 			</description>
 		</method>
+		<method name="get_cooking_stats" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				Collision mesh cooking so far (concave and convex shapes): [code]cooks[/code] and [code]cook_ms[/code] (meshes cooked), [code]disk_loads[/code] and [code]disk_ms[/code] (cooked meshes read back from [code]user://physx_cooked/[/code]), [code]memory_hits[/code] (shapes that reused a mesh already in memory), [code]prepared[/code] (meshes cooked on a loading thread before their shape reached the physics server), [code]main_thread_cooks[/code] and [code]main_thread_cook_ms[/code] (cooks or loads done on the main thread) and [code]entries[/code] (distinct meshes held). See [code]physics/physx_3d/cooking/cook_on_loading_threads[/code] and [code]physics/physx_3d/cooking/disk_cache[/code].
+			</description>
+		</method>
 		<method name="space_count_pending_statics" qualifiers="static">
 			<return type="int" />
 			<param index="0" name="space" type="RID" />

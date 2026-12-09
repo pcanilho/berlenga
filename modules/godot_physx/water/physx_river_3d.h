@@ -24,6 +24,7 @@
 #include "water_solver.h"
 
 #include "core/os/mutex.h"
+#include "core/templates/a_hash_map.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/safe_refcount.h"
 #include "scene/3d/path_3d.h"
@@ -292,7 +293,19 @@ private:
 	bool _base_ground_at(PhysicsDirectSpaceState3D *p_space, const Vector3 &p_local, float &r_y) const;
 	float _carve_target(const Section &p_sec, float p_n, float &r_mask) const;
 	bool _locate(const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
-	bool _locate_compute(const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
+	// What _locate() reads of the node, taken once: a batch of reads (contract_water_heights_at) takes it once for
+	// all its points, instead of a Ref copy of the curve and the global transform per point (on workers, the curve's
+	// reference count was one shared counter every thread wrote to, issue 431).
+	struct LocateFrame {
+		Ref<Curve3D> curve_ref;
+		const Curve3D *curve = nullptr;
+		Transform3D xf;
+		Transform3D inv;
+	};
+	bool _locate_frame(LocateFrame &r_frame) const;
+	bool _locate_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
+	float _sample_height_in(const LocateFrame &p_frame, const Vector3 &p_world_pos) const;
+	bool _locate_compute(const Vector3 &p_local, const Curve3D *p_curve, int &r_section, float &r_t, float &r_n) const;
 
 	// _locate()'s answers by exact query point (memoisation): a scan that asks the same points again and again (the
 	// weather's 12 h spin-up reads every river at each spray cell some 45 times, issue 431) finds the closest point on
@@ -319,7 +332,7 @@ private:
 		Transform3D xform;
 		const Curve3D *curve = nullptr;
 		float margin = 0.0f;
-		HashMap<LocateKey, LocateHit, LocateKeyHasher> hits;
+		AHashMap<LocateKey, LocateHit, LocateKeyHasher> hits; // flat (keys and hits in one array): one probe, no node per entry
 	};
 	mutable LocateShard locate_memo[LOCATE_SHARDS];
 	SafeNumeric<uint64_t> locate_generation{ 1 };
@@ -478,6 +491,10 @@ public:
 	float sample_height(const Vector3 &p_world_pos) const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
+	// Height reads touch only the sections, the live grid (both changed on the main thread only), the transform and
+	// the curve (baked here first) and the sharded locate memo, so they may run on workers while the main thread waits.
+	bool contract_water_parallel_height_reads() const override;
+	void contract_water_heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const override;
 	Vector3 contract_water_flow_at(const Vector3 &p_position) const override { return sample_flow(p_position); }
 	Vector4 contract_water_high_water_at(const Vector3 &p_position) const override { return get_high_water_at(p_position); }
 	void contract_water_disturb(uint64_t p_owner, const Vector3 &p_position, float p_radius, float p_strength) override;

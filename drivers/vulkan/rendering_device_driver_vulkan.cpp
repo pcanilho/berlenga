@@ -36,13 +36,18 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
+#include "core/templates/safe_refcount.h"
 
 #include <atomic>
 #include <memory>
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
+
+#include <atomic>
+#include <memory>
 
 #if defined(STREAMLINE_ENABLED)
 #include "drivers/streamline/streamline.h"
@@ -597,6 +602,9 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SHADER_CLOCK_EXTENSION_NAME, false);
+	// Derivatives in compute (2 x 2 quads): the sky's compute variant (async-sky.md). Either spelling.
+	_register_requested_device_extension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, false); // Required by VK_KHR_ray_tracing_pipeline when using pipeline libraries.
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
@@ -910,6 +918,10 @@ Error RenderingDeviceDriverVulkan::_check_device_features() {
 	VK_DEVICEFEATURE_ENABLE_IF(shaderStorageImageWriteWithoutFormat);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderUniformBufferArrayDynamicIndexing);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderSampledImageArrayDynamicIndexing);
+	// Pipeline statistics queries only for RD_PIPELINE_STATS (a profiling run), so normal runs create the same device.
+	if (!OS::get_singleton()->get_environment("RD_PIPELINE_STATS").is_empty() && OS::get_singleton()->get_environment("RD_PIPELINE_STATS") != "0") {
+		VK_DEVICEFEATURE_ENABLE_IF(pipelineStatisticsQuery);
+	}
 	VK_DEVICEFEATURE_ENABLE_IF(shaderStorageBufferArrayDynamicIndexing);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderStorageImageArrayDynamicIndexing);
 	VK_DEVICEFEATURE_ENABLE_IF(shaderClipDistance);
@@ -953,6 +965,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceVulkan12Features device_features_vk_1_2 = {};
 		VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
 		VkPhysicalDeviceShaderClockFeaturesKHR shader_clock_features = {};
+		VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
 		VkPhysicalDeviceBufferDeviceAddressFeaturesKHR buffer_device_address_features = {};
 		VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features = {};
 		VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr_features = {};
@@ -1054,6 +1067,13 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			shader_clock_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR;
 			shader_clock_features.pNext = next_features;
 			next_features = &shader_clock_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) || enabled_device_extension_names.has(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
+			// The NV and KHR feature structures have the same members.
+			compute_derivatives_features.sType = enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) ? VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR : VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV;
+			compute_derivatives_features.pNext = next_features;
+			next_features = &compute_derivatives_features;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
@@ -1221,6 +1241,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			WARN_PRINT("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
 		}
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
+		shader_capabilities.compute_derivative_quads_is_supported = compute_derivatives_features.computeDerivativeGroupQuads;
+		shader_capabilities.compute_derivatives_khr = enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
 	}
 
 	if (functions.GetPhysicalDeviceProperties2 != nullptr) {
@@ -1450,7 +1472,10 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 
 	VkQueueFlags queue_flags_mask = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
 	const uint32_t max_queue_count_per_family = 1;
-	static const float queue_priorities[max_queue_count_per_family] = {};
+	// Compute-only families get several queues: each async compute group of a frame runs on its own, so a long group
+	// (the sky's march) does not hold up a short one that the main queue waits for soon (async-lighting.md).
+	const uint32_t max_queue_count_per_compute_family = 4;
+	static const float queue_priorities[max_queue_count_per_compute_family] = {};
 	for (uint32_t i = 0; i < queue_family_count; i++) {
 #ifdef STREAMLINE_ENABLED
 		if (queue_family_properties[i].queueCount == 1 &&
@@ -1468,7 +1493,8 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 		VkDeviceQueueCreateInfo create_info = {};
 		create_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
 		create_info.queueFamilyIndex = i;
-		create_info.queueCount = MIN(queue_family_properties[i].queueCount, max_queue_count_per_family);
+		const bool compute_only = (queue_family_properties[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT);
+		create_info.queueCount = MIN(queue_family_properties[i].queueCount, compute_only ? max_queue_count_per_compute_family : max_queue_count_per_family);
 		create_info.pQueuePriorities = queue_priorities;
 		r_queue_create_info.push_back(create_info);
 
@@ -1600,6 +1626,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		shader_clock_features.pNext = create_info_next;
 		shader_clock_features.shaderDeviceClock = VK_TRUE;
 		create_info_next = &shader_clock_features;
+	}
+
+	VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
+	if (shader_capabilities.compute_derivative_quads_is_supported) {
+		compute_derivatives_features.sType = shader_capabilities.compute_derivatives_khr ? VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR : VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV;
+		compute_derivatives_features.pNext = create_info_next;
+		compute_derivatives_features.computeDerivativeGroupQuads = VK_TRUE;
+		create_info_next = &compute_derivatives_features;
 	}
 
 	VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
@@ -2211,6 +2245,17 @@ void RenderingDeviceDriverVulkan::buffer_set_sharing_queue_families(VectorView<C
 	}
 }
 
+void RenderingDeviceDriverVulkan::texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {
+	texture_sharing_queue_family_indices.clear();
+	for (uint32_t i = 0; i < p_families.size(); i++) {
+		ERR_CONTINUE(!p_families[i]);
+		const uint32_t index = p_families[i].id - 1;
+		if (!texture_sharing_queue_family_indices.has(index)) {
+			texture_sharing_queue_family_indices.push_back(index);
+		}
+	}
+}
+
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
 	uint32_t alignment = 16u; // 16 bytes is reasonable.
 	if (p_usage.has_flag(BUFFER_USAGE_UNIFORM_BIT)) {
@@ -2609,7 +2654,14 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 		create_info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	}
 
-	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	if (texture_sharing_queue_family_indices.size() > 1) {
+		// Used by the async compute queue's family as well (RenderingDevice async compute, async-sky.md).
+		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+		create_info.queueFamilyIndexCount = texture_sharing_queue_family_indices.size();
+		create_info.pQueueFamilyIndices = texture_sharing_queue_family_indices.ptr();
+	} else {
+		create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	}
 	create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
 	// Allocate memory.
@@ -3340,7 +3392,32 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
 	if (fence_status == VK_NOT_READY) {
-		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		// A queue that waits on a signal that never comes is not running work, so the system's watchdog (TDR) never
+		// resets the device and the wait would be silent forever. Past BERLENGA_GPU_WAIT_REPORT_S seconds (default 10,
+		// 0 waits without reports) the wait says so, with the GPU's breadcrumbs, then once a minute; it keeps waiting.
+		static const uint64_t report_s = []() {
+			const String v = OS::get_singleton()->get_environment("BERLENGA_GPU_WAIT_REPORT_S");
+			return v.is_empty() ? uint64_t(10) : uint64_t(MAX(v.to_int(), (int64_t)0));
+		}();
+		VkResult err = VK_TIMEOUT;
+		if (report_s == 0) {
+			err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		} else {
+			const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+			uint64_t next_report_s = report_s;
+			while (true) {
+				err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, 1000000000ull);
+				if (err != VK_TIMEOUT) {
+					break;
+				}
+				const uint64_t waited_s = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000u;
+				if (waited_s >= next_report_s) {
+					_err_print_error_asap(vformat("GPU wait: the GPU has not finished a submission after %d s, and the device was not lost (a queue waiting on a signal that never comes, or work the system does not reset). Still waiting.", waited_s));
+					_print_breadcrumbs();
+					next_report_s = waited_s + 60u;
+				}
+			}
+		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
 	}
 
@@ -3470,6 +3547,11 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 	}
 
 	return CommandQueueID(command_queue);
+}
+
+uint32_t RenderingDeviceDriverVulkan::command_queue_family_get_hardware_queue_count(CommandQueueFamilyID p_cmd_queue_family) {
+	ERR_FAIL_COND_V(p_cmd_queue_family.id == 0, 0);
+	return queue_families[p_cmd_queue_family.id - 1].size();
 }
 
 Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
@@ -4549,6 +4631,39 @@ static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_
 	VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
 };
 
+// Our glslang knows GL_NV_compute_shader_derivatives only and writes OpExtension "SPV_NV_compute_shader_derivatives".
+// VK_KHR_compute_shader_derivatives takes the same capabilities (ComputeDerivativeGroupQuadsKHR is the NV value) under
+// SPV_KHR_compute_shader_derivatives, so with only the KHR extension enabled the string is renamed in place: both
+// strings take 9 words with their terminator.
+void RenderingDeviceDriverVulkan::_spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv) {
+	static const char nv_name[] = "SPV_NV_compute_shader_derivatives";
+	static const char khr_name[] = "SPV_KHR_compute_shader_derivatives";
+	static_assert((sizeof(nv_name) + 3) / 4 == (sizeof(khr_name) + 3) / 4);
+	const uint32_t word_count = r_spirv.size() / 4;
+	if (word_count < 5) {
+		return;
+	}
+	uint32_t *words = reinterpret_cast<uint32_t *>(r_spirv.ptrw());
+	uint32_t w = 5; // After the header.
+	while (w < word_count) {
+		const uint32_t opcode = words[w] & 0xffff;
+		const uint32_t length = words[w] >> 16;
+		if (length == 0 || w + length > word_count) {
+			return;
+		}
+		if (opcode == 10 /* OpExtension */ && (length - 1) * 4 >= sizeof(khr_name) && strcmp(reinterpret_cast<const char *>(&words[w + 1]), nv_name) == 0) {
+			char *dst = reinterpret_cast<char *>(&words[w + 1]);
+			memset(dst, 0, (length - 1) * 4);
+			memcpy(dst, khr_name, sizeof(khr_name));
+			return;
+		}
+		if (opcode == 54 /* OpFunction */) {
+			return; // Extensions come before any function.
+		}
+		w += length;
+	}
+}
+
 RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info;
@@ -4741,6 +4856,10 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 #if RECORD_PIPELINE_STATISTICS
 		shader_info.spirv_stage_bytes.push_back(decoded_spirv);
 #endif
+
+		if (shader_capabilities.compute_derivatives_khr && shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE) {
+			_spirv_rename_compute_derivatives_extension(decoded_spirv);
+		}
 
 		Aftermath::get_singleton()->register_shader(AFTERMATH_SHADER_SPIRV, decoded_spirv.ptr(), decoded_spirv.size());
 
@@ -7497,6 +7616,53 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	return lib;
 }
 
+bool RenderingDeviceDriverVulkan::_rt_parallel_library_builds() const {
+	// Off on a CPU device (lavapipe) unless asked: it keeps each library's code in system memory, gigabytes at a time.
+	static const bool enabled = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/parallel_hit_groups", true)) &&
+			(physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/on_cpu_device", false)));
+	return enabled;
+}
+
+template <typename F>
+void RenderingDeviceDriverVulkan::_rt_parallel_for(uint32_t p_count, F &p_fn) {
+	// The caller works through the indices too, beside threads of its own up to half the hardware threads, at most 8
+	// (Unreal's precompile pool takes three quarters while loading; these builds also run during play); plain
+	// threads, since the caller is often a worker pool task already.
+	const uint32_t threads = MIN((uint32_t)CLAMP(OS::get_singleton()->get_processor_count() / 2, 1, 8), p_count);
+	const uint32_t helpers = threads > 1 ? threads - 1 : 0;
+	if (helpers == 0) {
+		for (uint32_t i = 0; i < p_count; i++) {
+			p_fn(i);
+		}
+		return;
+	}
+	struct Shared {
+		SafeNumeric<uint32_t> next;
+		uint32_t count = 0;
+		F *fn = nullptr;
+		static void run(void *p_userdata) {
+			Shared *shared = static_cast<Shared *>(p_userdata);
+			for (uint32_t i = shared->next.postincrement(); i < shared->count; i = shared->next.postincrement()) {
+				(*shared->fn)(i);
+			}
+		}
+	} shared;
+	shared.count = p_count;
+	shared.fn = &p_fn;
+	Thread *helper_threads = memnew_arr(Thread, helpers);
+	// Low priority: the game's own threads come first, so a build in the background cannot slow a frame.
+	Thread::Settings low_priority;
+	low_priority.priority = Thread::PRIORITY_LOW;
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].start(&Shared::run, &shared, low_priority);
+	}
+	Shared::run(&shared);
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].wait_to_finish();
+	}
+	memdelete_arr(helper_threads);
+}
+
 RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
@@ -7527,10 +7693,51 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 
 	LocalVector<RaytracingPipelineID> libraries;
 	libraries.resize(p_hit_groups.size());
-	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
-		libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
-		if (!libraries[i]) {
-			return RaytracingPipelineID();
+	if (_rt_parallel_library_builds()) {
+		// Each distinct hit group's library compiles on its own thread, then one link (DXR collections /
+		// VK_KHR_pipeline_library; docs/ideas/pipeline-precompilation.md). Hit groups naming the same shaders build
+		// once: the empty and pending groups repeat many times.
+		LocalVector<uint32_t> unique_of;
+		unique_of.resize(p_hit_groups.size());
+		LocalVector<uint32_t> uniques;
+		HashMap<uint64_t, LocalVector<uint32_t>> by_hash;
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			const HitGroup &hg = p_hit_groups[i];
+			const uint64_t h = hash_murmur3_one_32(hg.intersection_shader_index, hash_murmur3_one_32(hg.any_hit_shader_index, hash_murmur3_one_32(hg.closest_hit_shader_index)));
+			LocalVector<uint32_t> &same_hash = by_hash[h];
+			uint32_t found = UINT32_MAX;
+			for (uint32_t u : same_hash) {
+				const HitGroup &other = p_hit_groups[uniques[u]];
+				if (other.closest_hit_shader_index == hg.closest_hit_shader_index && other.any_hit_shader_index == hg.any_hit_shader_index && other.intersection_shader_index == hg.intersection_shader_index) {
+					found = u;
+					break;
+				}
+			}
+			if (found == UINT32_MAX) {
+				found = uniques.size();
+				uniques.push_back(i);
+				same_hash.push_back(found);
+			}
+			unique_of[i] = found;
+		}
+		LocalVector<RaytracingPipelineID> unique_libraries;
+		unique_libraries.resize(uniques.size());
+		auto build = [&](uint32_t u) {
+			unique_libraries[u] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[uniques[u]], p_max_trace_recursion_depth, p_layout_defining_shader);
+		};
+		_rt_parallel_for(uniques.size(), build);
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			libraries[i] = unique_libraries[unique_of[i]];
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
+		}
+	} else {
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
 		}
 	}
 
@@ -7946,6 +8153,52 @@ void RenderingDeviceDriverVulkan::command_timestamp_write(CommandBufferID p_cmd_
 	vkCmdWriteTimestamp(command_buffer->vk_command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, (VkQueryPool)p_pool_id.id, p_index);
 }
 
+static constexpr VkQueryPipelineStatisticFlags RDD_VK_PIPELINE_STATISTICS = VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
+		VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
+		VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
+
+RDD::QueryPoolID RenderingDeviceDriverVulkan::pipeline_statistics_query_pool_create(uint32_t p_query_count) {
+	if (!requested_device_features.pipelineStatisticsQuery) {
+		return QueryPoolID();
+	}
+	VkQueryPoolCreateInfo query_pool_create_info = {};
+	query_pool_create_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+	query_pool_create_info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+	query_pool_create_info.queryCount = p_query_count;
+	// Written in bit order, which is the order of RDD::PipelineStatistic.
+	query_pool_create_info.pipelineStatistics = RDD_VK_PIPELINE_STATISTICS;
+
+	VkQueryPool vk_query_pool = VK_NULL_HANDLE;
+	if (vkCreateQueryPool(vk_device, &query_pool_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL), &vk_query_pool) != VK_SUCCESS) {
+		return QueryPoolID();
+	}
+	return RDD::QueryPoolID(vk_query_pool);
+}
+
+void RenderingDeviceDriverVulkan::pipeline_statistics_query_pool_free(QueryPoolID p_pool_id) {
+	vkDestroyQueryPool(vk_device, (VkQueryPool)p_pool_id.id, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_QUERY_POOL));
+}
+
+bool RenderingDeviceDriverVulkan::pipeline_statistics_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) {
+	const VkDeviceSize stride = sizeof(uint64_t) * PIPELINE_STATISTIC_MAX;
+	return vkGetQueryPoolResults(vk_device, (VkQueryPool)p_pool_id.id, 0, p_query_count, stride * p_query_count, r_results, stride, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+}
+
+void RenderingDeviceDriverVulkan::command_pipeline_statistics_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	vkCmdResetQueryPool(command_buffer->vk_command_buffer, (VkQueryPool)p_pool_id.id, 0, p_query_count);
+}
+
+void RenderingDeviceDriverVulkan::command_begin_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	vkCmdBeginQuery(command_buffer->vk_command_buffer, (VkQueryPool)p_pool_id.id, p_index, 0);
+}
+
+void RenderingDeviceDriverVulkan::command_end_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+	vkCmdEndQuery(command_buffer->vk_command_buffer, (VkQueryPool)p_pool_id.id, p_index);
+}
+
 /****************/
 /**** LABELS ****/
 /****************/
@@ -8208,7 +8461,17 @@ void RenderingDeviceDriverVulkan::on_device_lost() const {
 }
 
 void RenderingDeviceDriverVulkan::print_lost_device_info() {
+	_print_breadcrumbs();
+	on_device_lost();
+}
+
+// The GPU's progress as its breadcrumbs show it: after a device loss, and while a wait for the GPU outlasts
+// BERLENGA_GPU_WAIT_REPORT_S (fence_wait), when the device is still alive and the GPU may still be writing them.
+void RenderingDeviceDriverVulkan::_print_breadcrumbs() {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	if (breadcrumb_buffer == BufferID()) {
+		return;
+	}
 	{
 		String error_msg = "Printing last known breadcrumbs in reverse order (last executed first).";
 		if (!Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
@@ -8329,7 +8592,6 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 		_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "Couldn't map breadcrumb buffer. VkResult = " + itos(map_result));
 	}
 #endif
-	on_device_lost();
 }
 
 inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
@@ -8485,6 +8747,26 @@ uint64_t RenderingDeviceDriverVulkan::get_total_memory_used() {
 	}
 
 	return total_memory_used;
+}
+
+void RenderingDeviceDriverVulkan::get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) {
+	r_allocation_bytes = 0;
+	r_allocation_count = 0;
+	r_block_bytes = 0;
+	r_block_count = 0;
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaBudget *budgets = ALLOCA_ARRAY(VmaBudget, memory_properties->memoryHeapCount);
+	vmaGetHeapBudgets(allocator, budgets);
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		if (!(memory_properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+			continue;
+		}
+		r_allocation_bytes += budgets[i].statistics.allocationBytes;
+		r_allocation_count += budgets[i].statistics.allocationCount;
+		r_block_bytes += budgets[i].statistics.blockBytes;
+		r_block_count += budgets[i].statistics.blockCount;
+	}
 }
 
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
@@ -8684,6 +8966,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_support;
 		case SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES:
 			return raytracing_capabilities.linear_swept_spheres_support;
+		case SUPPORTS_COMPUTE_SHADER_DERIVATIVES:
+			return shader_capabilities.compute_derivative_quads_is_supported;
 		default:
 			return false;
 	}

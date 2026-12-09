@@ -22,7 +22,7 @@
 		<method name="get_world_cache_stats" qualifiers="static">
 			<return type="Dictionary" />
 			<description>
-				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes the cache's oldest pieces, down to 80% of the cap.
+				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes the cache's least recently used pieces, down to 80% of the cap. [code]code[/code] is the start of the code fingerprint the keys hold ([code]"exe"[/code] when [code]BERLENGA_WORLD_CACHE_KEY=exe[/code] keys on the executable instead). [code]stages[/code] maps each stage to its [code]loaded[/code], [code]missed[/code] and [code]stored[/code] pieces, [code]stored_mb[/code], [code]load_s[/code] (time reading pieces) and [code]compute_s[/code] (time from each miss to its store, the stage computing it).
 			</description>
 		</method>
 		<method name="get_glacial_ela_used" qualifiers="const">
@@ -923,7 +923,7 @@
 			Mean beach width (m). It varies along the coast with noise, from none (cliffs) to twice this; the land behind blends down to it over 60 m. Land never lies at sea level: low coastal ground is lifted to at least 0.15 m plus [member beach_slope] over this width, then 2 m per km inland, and the erosion detail fades out over the first metres above the sea.
 		</member>
 		<member name="cache_stages" type="bool" setter="set_cache_stages" getter="is_caching_stages" default="true">
-			Keeps the two slowest stages in the world cache (see [code]world/cache/enabled[/code]): the erosion run (the state before the fine grid's last step, keyed by every stored property and the grids the run reads; that step runs again from it, so the result is the same as a full run) and the falls the spray map is baked from (keyed by the properties and the result). Opening a level again, or setting a property back, skips them. Off for timing benches.
+			Keeps the slowest stages in the world cache (see [code]world/cache/enabled[/code]): the erosion run (the state before the fine grid's last step, keyed by every stored property and the grids the run reads; that step runs again from it, so the result is the same as a full run), the falls the spray map is baked from, and the blended droplet tiles (both keyed by the properties and the result). Opening a level again, or setting a property back, skips them. Off for timing benches.
 		</member>
 		<member name="cell_size" type="float" setter="set_cell_size" getter="get_cell_size" default="16.0">
 			Metres between grid nodes. Coarse on purpose: this stage shapes ranges and valleys, finer detail is added on top.

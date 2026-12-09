@@ -2879,6 +2879,9 @@
 		<constant name="SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES" value="17" enum="Features">
 			Support for linear swept spheres in acceleration structures (round tubes between two points, for hair). On Vulkan, requires [code]VK_NV_ray_tracing_linear_swept_spheres[/code] and its [code]linearSweptSpheres[/code] feature, [code]VK_KHR_maintenance5[/code], ray queries and ray tracing pipelines, and [member ProjectSettings.rendering/pathtracing/linear_swept_spheres].
 		</constant>
+		<constant name="SUPPORTS_COMPUTE_SHADER_DERIVATIVES" value="18" enum="Features">
+			Support for derivatives in compute shaders over 2x2 quads of a workgroup ([code]dFdx[/code], [code]fwidth[/code] and implicit level of detail texture reads). On Vulkan, requires [code]VK_KHR_compute_shader_derivatives[/code] or [code]VK_NV_compute_shader_derivatives[/code] and its [code]computeDerivativeGroupQuads[/code] feature. Shaders enable it with [code]#extension GL_NV_compute_shader_derivatives[/code] and [code]layout(derivative_group_quadsNV) in;[/code].
+		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.
 		</constant>

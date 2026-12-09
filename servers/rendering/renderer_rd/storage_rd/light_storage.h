@@ -283,6 +283,10 @@ private:
 	RID gas_glow_buffer;
 	DirectionalLightData *directional_lights = nullptr;
 	RID directional_light_buffer;
+	// The same data, for depth-only passes (the pre-pass, shadows): they read the directional lights only through
+	// user-callable functions, and a buffer of their own keeps them out of the frame graph's order of this frame's light
+	// update (async-lighting.md). Updated with the main buffer, so it holds what that held before each update.
+	RID depth_pass_directional_light_buffer;
 
 	/* REFLECTION PROBE */
 
@@ -927,6 +931,7 @@ public:
 	RID get_spot_light_buffer() { return spot_light_buffer; }
 	RID get_area_light_buffer() { return area_light_buffer; }
 	RID get_directional_light_buffer() { return directional_light_buffer; }
+	RID get_depth_pass_directional_light_buffer() { return depth_pass_directional_light_buffer; }
 	uint32_t get_max_directional_lights() { return max_directional_lights; }
 	uint32_t get_directional_light_blend_splits(uint32_t p_directional_light_count) const {
 		uint32_t blend_splits = 0;

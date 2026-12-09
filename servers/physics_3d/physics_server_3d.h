@@ -274,6 +274,9 @@ public:
 	virtual RID custom_shape_create() = 0;
 
 	virtual void shape_set_data(RID p_shape, const Variant &p_data) = 0;
+	// Called on the thread that sets a shape's data, before PhysicsServer3DWrapMT queues the call for the physics
+	// thread: an engine can do the slow, thread-safe part there (cooking a mesh) so the queued call only picks it up.
+	virtual void shape_prepare_data(const Variant &p_data) {}
 	virtual void shape_set_custom_solver_bias(RID p_shape, real_t p_bias) = 0;
 
 	virtual ShapeType shape_get_type(RID p_shape) const = 0;

@@ -229,6 +229,12 @@
 				The roughness length z0 (m) the wind uses now: [member roughness_length], or toward the snow's 0.5 mm where snow buries the ground at the followed point ([method snow_roughness]).
 			</description>
 		</method>
+		<method name="get_sky_not_ready_reasons" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				What the weather sky still draws without, while this is the active map with a [WeatherSkyMaterial]: [code]"cover_map"[/code] (the baked cover pair, with [member cloud_cover_map]), [code]"sky_vis"[/code] (the baked sky light probes, with [member cloud_sky_vis]), and with the sun up [code]"light_grid"[/code] (the cloud light grid and its empty-space skip), [code]"sky_shadow"[/code] and [code]"cloud_shadow"[/code]. Until the list is empty the clouds look the same but cost about twice as much; benchmarks wait for an empty list, then for the sky's reprojection to fill (16 frames at the 4x4 block, 64 at 8x8).
+			</description>
+		</method>
 		<method name="get_storm_age" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="id" type="int" />
@@ -1378,6 +1384,15 @@
 		<member name="boundary_layer_height" type="float" setter="set_boundary_layer_height" getter="get_boundary_layer_height" default="1000.0">
 			Depth of the atmospheric boundary layer (m) with no sun to drive it or [member boundary_layer_diurnal] off: the log law and the Ekman veer of [method get_wind_aloft] reach up to it.
 		</member>
+		<member name="cloud_cell_mask" type="bool" setter="set_cloud_cell_mask" getter="is_cloud_cell_mask" default="true">
+			Marks each frame, on the cumulus cell lattice round the camera (8 texels a cell, 64 cells across), which neighbouring cells can hold a cloud reaching each texel, so the sky's cloud march tests only those. The clouds are unchanged; samples in clear air between the clouds leave at once.
+		</member>
+		<member name="cloud_sky_vis" type="bool" setter="set_cloud_sky_vis" getter="is_cloud_sky_vis" default="false">
+			Bakes, round the camera once per [member cloud_shadow_interval] (64 m voxels, 12.3 km across), the optical depths the sky's cloud march reads for its sky light (straight up, and 35 degrees up toward three azimuths, at the sky occlusion's reach; and 100 m straight up), so each cloud sample reads them from a texture instead of computing the cloud at five points. [code]cloud_sky_vis_grid[/code] 0 on the sky material reads them computed again.
+		</member>
+		<member name="cloud_cell_table" type="bool" setter="set_cloud_cell_table" getter="is_cloud_cell_table" default="false">
+			Bakes each frame, for the cells of [member cloud_cell_mask]'s window, the draw the sky's cloud march makes per cell (each cloud's middle, size, age and bumps, and the cover at the cell's middle), so each cloud sample reads it from a small table instead of drawing it again. The clouds are the same to the table's precision. Needs [member cloud_cell_mask]; [code]cloud_cell_table_on[/code] 0 on the sky material draws them per sample again.
+		</member>
 		<member name="cloud_regime_from_weather" type="bool" setter="set_cloud_regime_from_weather" getter="is_cloud_regime_from_weather" default="true">
 			The low cloud follows the weather: its type eases from stratus (humid, calm, stable air) or stratocumulus (wind or drier air) at night and in the morning to [member cloud_type] as the ground heats, stays stratiform while it rains, and its base follows the condensation level (see [method get_cloud_base_now]). Stratocumulus decks break into closed cells, lined up into rolls along a mixing wind. Off, [member cloud_type] and [member cloud_base_height] are used as set.
 		</member>
@@ -1680,6 +1695,9 @@
 		</member>
 		<member name="sky_clock" type="NodePath" setter="set_sky_clock" getter="get_sky_clock" default="NodePath(&quot;&quot;)">
 			The [SkyClock] whose date and latitude [method get_season] uses.
+		</member>
+		<member name="sky_view_table" type="bool" setter="set_sky_view_table" getter="is_sky_view_table" default="true">
+			Bakes the air past the clouds' shafts (beyond 60 km under the cloud tops, and the far ground) once a frame into a small latitude and longitude table about the camera, which the sky's air pass reads after marching the nearer stretch itself (the sky-view table of Hillaire 2020). The shafts stay per pixel. Also bakes the mean sky light over the clouds once a frame. Only for a [WeatherSkyMaterial] with the scattering atmosphere driven by a [SkyClock].
 		</member>
 		<member name="sun_light" type="NodePath" setter="set_sun_light" getter="get_sun_light" default="NodePath(&quot;&quot;)">
 			The [DirectionalLight3D] the clouds shadow. The map sets that light's [member Light3D.light_projector], [member DirectionalLight3D.projector_size] and [member DirectionalLight3D.projector_offset] to its cloud shadow, which darkens the ground in raster and path traced rendering alike, and clears the projector again when the map leaves the tree. Empty: no cloud shadows.

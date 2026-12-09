@@ -1617,6 +1617,65 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 #endif // DLSS_RR_ENABLED
 
 // Production shading: emissive + NEE direct lighting + BRDF importance sampling + next bounce.
+// The radiance cache before the material (raytracing_radiance_cache_inc.glsl). A first-bounce hit that passes every
+// test of the cache read but roughness looks its cell up once, here, before the hit group runs the material. If the
+// cell has light and no shiny surface was met in it lately, the path ends here and the material never runs
+// (rendering/pathtracing/radiance_cache_before_material); otherwise shade_and_bounce() reads the same lookup after
+// the material (rt_rc_pre), so the hit shader holds one cache read whichever way it goes. Training pixels look up
+// too (to mark shiny cells) but never end. Indirect reuse's first bounce needs the material and runs it.
+bool rt_rc_pre_tried = false; // the read's tests other than roughness passed; rt_rc_pre* hold the lookup
+vec4 rt_rc_pre = vec4(0.0); // the cell's mean, w = 0 with too few samples
+uint rt_rc_pre_base = 0xffffffffu; // the cell's entry, ~0u when it has none
+bool rt_rc_pre_shiny = false;
+
+// Every bounce: a training path ends in the cache past its drawn depth (rt_rc_train_depth()), and also where the
+// bounce limits would end it, so the cell's light stands for the bounces cut there. Otherwise vertices the limit cuts
+// short would teach their cells less light than a full path brings (the cache came out darker than without it).
+bool rt_rc_training_ends(uint p_flags) {
+	uint b = get_total_bounces(p_flags);
+	return b > rt_rc_train_depth(RT_LAUNCH_ID.xy) || b >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES;
+}
+
+bool rt_rc_end_before_material(HitData h) {
+	uint flags = payload.packed_bounces_flags;
+	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || !rt_rc_enabled()) {
+		return false;
+	}
+	uint bounces = get_total_bounces(flags);
+	bool every = rt_rc_every_bounce();
+	// Every bounce: the path's footprint here, the ray cone or, after a diffuse scatter, the segment (as
+	// rt_path_footprint(); the material has not set the cone yet), must cover half a cell, as SHaRC's voxel test.
+	float reach = every ? max(gl_HitTEXT, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * gl_HitTEXT) : gl_HitTEXT;
+	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * rt_rc_cell_size(h.hit_pos) || rt_caustics_covers(h.hit_pos)) {
+		return false;
+	}
+	rt_rc_pre_tried = true;
+	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, rt_rc_pre_base, rt_rc_pre_shiny);
+	// A training path traces in full, but with every bounce it ends in the cache (rt_rc_training_ends()).
+	bool trains = rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) && !(every && rt_rc_training_ends(flags));
+	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || trains ||
+			get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) < 0.5) {
+		return false;
+	}
+	// The payload's light alone changes (path_pack() would re-encode every field); the path ends.
+	vec2 rg = unpackHalf2x16(payload.packed_rt[0]);
+	vec2 bR = unpackHalf2x16(payload.packed_rt[1]);
+	vec2 GB = unpackHalf2x16(payload.packed_rt[2]);
+	vec3 radiance = max(vec3(rg.x, rg.y, bR.x), vec3(0.0));
+	vec3 throughput = max(vec3(bR.y, GB.x, GB.y), vec3(0.0));
+	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+		apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), false, radiance, throughput);
+	}
+	radiance = clamp(radiance + throughput * rt_rc_pre.rgb, vec3(0.0), vec3(65504.0));
+	throughput = clamp(throughput, vec3(0.0), vec3(65504.0));
+	payload.packed_rt[0] = packHalf2x16(radiance.rg);
+	payload.packed_rt[1] = packHalf2x16(vec2(radiance.b, throughput.r));
+	payload.packed_rt[2] = packHalf2x16(throughput.gb);
+	payload.packed_bounces_flags = set_path_terminated(flags) & ~(PEEL_SCENE_DEPTH_FLAG | CONE_WIDTH_FLAG);
+	payload.hit_t = gl_HitTEXT;
+	return true;
+}
+
 // Also handles DLSS-RR G-buffer output on primary ray.
 void shade_and_bounce(HitData h, MaterialResult m) {
 	// Any-hit already rejected alpha-scissored texels.
@@ -1751,17 +1810,25 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// included, from the cell around it, and the path ends. Training pixels shade and trace
 		// on, and raygen records what this surface sent back (raytracing_radiance_cache_inc.glsl).
 		// Points under water caustics shade on, since a cell would average the lines away.
-		bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
+		// With every bounce on, any bounce's rough hit takes part: read, or recorded by a training path, which past
+		// its drawn depth ends in the cache too (rt_rc_train_depth()).
+		bool rc_every = rt_rc_enabled() && rt_rc_every_bounce();
+		bool rc_eligible = (rc_every ? total_bounces >= 1u : total_bounces == 1u) && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
-		if (rc_eligible && !rc_training && !is_singular_path(ps.packed_bounces_flags) &&
-				gl_HitTEXT >= 0.5 * rt_rc_cell_size(h.hit_pos) && !rt_caustics_covers(h.hit_pos)) {
-			vec4 cached = rt_rc_read(h.hit_pos, h.geometry_normal);
-			if (cached.w > 0.0) {
-				ps.radiance += ps.throughput * cached.rgb;
-				ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
-				path_pack(payload, ps);
-				return;
-			}
+		bool rc_training_ends = rc_training && rc_every && rt_rc_training_ends(ps.packed_bounces_flags);
+		// A surface too shiny to cache keeps its cell from being read before the material for a while
+		// (rt_rc_end_before_material(), which looked the cell up). Only a cell that has an entry can be marked: a shiny
+		// surface in a cell no path has made yet goes unmarked until its first shiny hit after the entry exists, but
+		// until then the cell has fewer than RT_RC_MIN_SAMPLES and is never read early either, so the gap is small.
+		if (rt_rc_pre_tried && m.roughness < RT_RC_MIN_ROUGHNESS && rt_rc_pre_base != 0xffffffffu &&
+				get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) > 0.5) {
+			rt_rc.data[rt_rc_pre_base + 10u] = rt_rc_frame() + 1u;
+		}
+		if (rc_eligible && (!rc_training || rc_training_ends) && rt_rc_pre_tried && rt_rc_pre.w > 0.0) {
+			ps.radiance += ps.throughput * rt_rc_pre.rgb;
+			ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+			path_pack(payload, ps);
+			return;
 		}
 
 		path_pack(payload, ps);

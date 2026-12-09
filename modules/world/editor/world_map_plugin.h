@@ -92,6 +92,7 @@ class WorldMapPlugin : public EditorPlugin {
 	Button *panel_button = nullptr;
 
 	void _layer_toggled(bool p_on, uint32_t p_layer);
+	void _build_panel();
 
 protected:
 	void _notification(int p_what);

@@ -80,6 +80,11 @@ extends Node3D
 #   --dump-shader=path  write the water material's shader code to a file
 #   --shader-file=path  replace the water material's shader with this file (try a shader change without a rebuild)
 #   --perf          print the mean process, physics and GPU time per frame (after frame 60) and the cost of sample_height()
+#   --ab=uniform:v1,v2,...  with --perf: from frame 60 the sea's shader uniform takes each value in turn for --ab-frames
+#                   frames (default 120), round and round until --frames; one PERF_AB line per phase (GPU ms), so switches
+#                   the shader reads every frame are timed against each other in one launch (e.g. rt_full_anyhit:false,true)
+#   --still-spp=N1,N2,...  path traced: at --frames the scene stops (time scale 0) and one still is traced at each
+#                   sample count, saved as <out>_N.png (the moment is reached at --spp, typically 1)
 #   --lip-debug     draw the breaking lips opaque red (to see their shape)
 #   --breakers      print the breaking lips' size and cost each frame (crest points, vertices, spray rate, CPU ms)
 #   --splash=Z[,S]  drop a mound of water at (-4..4, Z) every 2 s, to watch it run up the sand (--view=runup --splash=6)
@@ -139,6 +144,12 @@ var whitecap_sum := Vector3.ZERO
 var whitecap_count := 0
 var profile := false
 var perf := false
+var ab_key := ""
+var ab_vals: Array = []
+var ab_frames := 120
+var ab_gpu := 0.0
+var ab_n := 0
+var still_spps: Array = []
 var breakers := false
 var lip_debug := false
 var hide_lips := false
@@ -247,6 +258,16 @@ func _ready() -> void:
 		elif a == "--profile": profile = true
 		elif a == "--perf":
 			perf = true
+		elif a.begins_with("--ab="):
+			var abkv := a.substr(5).split(":", true, 1)
+			ab_key = abkv[0]
+			for v in abkv[1].split(","):
+				ab_vals.append(str_to_var(v))
+		elif a.begins_with("--ab-frames="):
+			ab_frames = int(a.substr(12))
+		elif a.begins_with("--still-spp="):
+			for v in a.substr(12).split(","):
+				still_spps.append(int(v))
 			RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 		elif a == "--breakers": breakers = true
 		elif a == "--lip-debug": lip_debug = true
@@ -827,6 +848,11 @@ func _tracers_step(p_dt: float) -> void:
 
 func _process(_delta: float) -> void:
 	n += 1
+	if not ab_key.is_empty() and perf and n >= 60 and n < frames:
+		_ab_step()
+	if not still_spps.is_empty() and out != "" and n >= frames:
+		_still_step()
+		return
 	if weather != null and n % 60 == 0:
 		var line := ""
 		for z in [4.0, 6.0, 7.0, 8.0, 8.5, 9.0, 9.5, 10.0, 11.0, 13.0]:
@@ -993,6 +1019,49 @@ func _process(_delta: float) -> void:
 		for b in get_children():
 			if b is RigidBody3D:
 				print("box at ", b.global_position, " flow there ", water.call("sample_flow", b.global_position))
+		get_tree().quit()
+
+
+# --ab: the sea's shader uniform takes each value in turn, ab_frames frames each; a phase's first 10 frames are left
+# out of its mean (the switch settling).
+func _ab_step() -> void:
+	var k := n - 60
+	var phase := k / ab_frames
+	var within := k % ab_frames
+	var wm: ShaderMaterial = water.call("get_water_material")
+	if within == 0:
+		if phase > 0 and ab_n > 0:
+			print("PERF_AB %s=%s phase %d gpu %.3f ms per frame over %d frames" % [ab_key, str(ab_vals[(phase - 1) % ab_vals.size()]), phase - 1, ab_gpu / ab_n, ab_n])
+		ab_gpu = 0.0
+		ab_n = 0
+		if wm:
+			wm.set_shader_parameter(ab_key, ab_vals[phase % ab_vals.size()])
+	elif within >= 10:
+		ab_gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+		ab_n += 1
+
+
+# --still-spp: the scene stops at --frames; each sample count is set, given two frames to take, and saved.
+var _still_i := 0
+var _still_wait := 0
+func _still_step() -> void:
+	if _still_i == 0 and _still_wait == 0:
+		Engine.time_scale = 0.0
+		for b in get_children():
+			if b is RigidBody3D:
+				b.freeze = true
+	if _still_wait == 0:
+		bench_env.pathtracing_samples_per_pixel = still_spps[_still_i]
+	_still_wait += 1
+	if _still_wait < 3:
+		return
+	await RenderingServer.frame_post_draw
+	var path := out.get_basename() + "_%d.png" % still_spps[_still_i]
+	get_viewport().get_texture().get_image().save_png(path)
+	print("STILL %d spp saved %s" % [still_spps[_still_i], path])
+	_still_i += 1
+	_still_wait = 0
+	if _still_i >= still_spps.size():
 		get_tree().quit()
 
 

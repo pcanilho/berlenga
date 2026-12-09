@@ -182,6 +182,7 @@ public:
 	LocalVector<float> tile_settle; // seconds of slumping owed (0: asleep)
 	LocalVector<float> tile_wait; // seconds a slow tile has saved up before its next pass
 	bool dirty = false; // changed since the last upload
+	uint64_t writes = 0; // bumped by everything that may change rim or dent, or where they lie (shift): a reader that saw the same count reads the same field
 	bool shape_dirty = false; // changed since the owner last read heights (collision)
 
 	float texel() const { return extent / resolution; }
@@ -374,6 +375,7 @@ int GroundDeformField::slump(double p_delta, const G &p_ground, const T &p_param
 	if (changed) {
 		dirty = true;
 		shape_dirty = true;
+		writes++;
 	}
 	return changed;
 }
