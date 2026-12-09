@@ -193,7 +193,7 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 				(mirrors == DLSS_RR_REPLACEMENT_MAX_MIRRORS ? GUIDE_LAST_FLAG : 0u);
 		gs.hit_t = -1.0;
 		path_pack(payload, gs);
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, rt_sbt_ray_type(gs.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
 		if (payload.hit_t < 0.0 || (payload.packed_bounces_flags & GUIDE_RESULT_FLAG) == 0u) {
 			return;
 		}
@@ -661,7 +661,7 @@ bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rn
 	r_ps.next_ray_dir = p_dir;
 	path_pack(payload, r_ps);
 	payload_set_cone_width(payload, p_width);
-	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(r_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	r_ps = path_unpack(payload);
 	return r_ps.hit_t >= 0.0;
 }
@@ -736,13 +736,13 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 #ifdef RT_MEDIUM_PROBE_LIGHT
 	// Only a miss counts, so the air leg is a visibility ray (NVIDIA's best practices: end on the first hit, no closest
 	// hit): any accepted hit blocks it as the nearest one would, and only the miss shader, which ends the path, runs.
-	traceRayEXT(tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, RT_BOUNCE_MASK, 0, 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
 	sky = path_unpack(payload);
 	if ((sky.packed_bounces_flags & PATH_TERMINATED_FLAG) == 0u) {
 		return vec3(0.0);
 	}
 #else
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
 	sky = path_unpack(payload);
 	if (sky.hit_t >= 0.0) {
 		return vec3(0.0);
@@ -778,7 +778,7 @@ vec3 rt_medium_gap_start(vec3 p_hit, vec3 p_start) {
 	// From 2 mm past the start (a surface just beyond it is still skipped by the next trace's 1 mm minimum
 	// distance), back faces too: from a start under the floor the floor is met from behind.
 	const float past = 0.002;
-	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, 0, 0, 0, p_start - g * (past / d), 0.0, g / d, d * 0.98 + past, 0);
+	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, p_start - g * (past / d), 0.0, g / d, d * 0.98 + past, 0);
 	ps = path_unpack(payload);
 	return ps.hit_t >= 0.0 ? p_hit - g * (0.5 * max(d + past - ps.hit_t, 0.0) / d) : p_start;
 }
@@ -1883,10 +1883,12 @@ void main() {
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
 			// hit_t alone (closest hit), so a further layer reuses the payload as it is, and no copy of the state stays
 			// live across the trace (it was spilled to the ray tracing stack at every bounce).
+			// Camera hits take the full hit groups, later ones the bounce hit groups (rt_sbt_ray_type()).
+			const uint sbt_ray_type = rt_sbt_ray_type(ps.packed_bounces_flags);
 			for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
 				hitObjectEXT hitObject;
-				hitObjectTraceRayEXT(hitObject, tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, 0, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				hitObjectTraceRayEXT(hitObject, tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 				// surfaces share the default material's, whose shading then branches on the material. Two bits for
 				// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -1899,7 +1901,7 @@ void main() {
 				reorderThreadEXT(hitObject, ser_hint, 2u);
 				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-				traceRayEXT(tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, 0, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				traceRayEXT(tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 				if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 					break;
@@ -2468,7 +2470,7 @@ void main() {
 					vec3 radiance_before_layer = ps.radiance;
 					path_pack_peel(payload, ps, scene_depth);
 					traceRayEXT(tlas_transparent, RT_RAY_FLAGS, RT_TMASK_TRANSPARENT,
-							0, 0, 0, ray_origin, peel_tmin, ray_dir, seg_end, 0);
+							rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, peel_tmin, ray_dir, seg_end, 0);
 					ps = path_unpack(payload);
 					if (ps.hit_t < 0.0) {
 						break;
@@ -4939,7 +4941,7 @@ void main() {
 				float gsw = g_sand * (1.0 - gmud);
 				if (gmud > 0.0 || gsw > 0.0) {
 					float mfp;
-					if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+					if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 						vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 								scene_data_block.data.inv_view_matrix[2].w);
 						float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5065,7 +5067,7 @@ void main() {
 					bool bon = gba0 != 0u && gbs > 0.0;
 					if (sw > 0.0 && (son || bon)) {
 						float sfp;
-						if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+						if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 							vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 									scene_data_block.data.inv_view_matrix[2].w);
 							float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5094,7 +5096,7 @@ void main() {
 				// The tyre's smear in streaks along the rut (material.cpp ground_tyre_smear(), mud detail step 4).
 				{
 					float tsfp;
-					if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+					if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 						vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 								scene_data_block.data.inv_view_matrix[2].w);
 						float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5173,7 +5175,7 @@ void main() {
 			// The scan's level from the hit's footprint (as the patch's).
 			vec2 gcsz = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(gca)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
 			float gcfp;
-			if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+			if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 				vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
 				float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
 				gcfp = scene_data_block.data.projection_matrix[3][3] != 0.0 ? pix : distance(h.hit_pos, cam) * pix;
@@ -5580,7 +5582,7 @@ void main() {
 		// cracks take it below.
 		float gffp;
 		vec3 gfp = h.hit_pos + rt_origin.xyz;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5637,7 +5639,7 @@ void main() {
 	if (g_ice.z > 0.0 || g_ice.w > 0.0) {
 		vec3 gnp = h.hit_pos + rt_origin.xyz;
 		float gnfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5660,7 +5662,7 @@ void main() {
 	if (g_crack.x > 0.0 && g_crack.y > 0.0) {
 		vec3 gcp = h.hit_pos + rt_origin.xyz;
 		float gcfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5707,7 +5709,7 @@ void main() {
 	// footprint as the snow's sparkle is (camera rays: pixel angle times distance; others: their ray cone).
 	if (g_grain > 0.0) {
 		float gfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5851,9 +5853,9 @@ void main() {
 			// grains that mirror a light. Melt water films the grains over: the rough lobe comes back.
 			m.specular_normal = snow_grain_facet(h.hit_pos + rt_origin.xyz, h.geometry_normal, snow_hoar);
 			m.roughness = mix(m.roughness, 0.22, glint_dry);
-		} else if (snow >= 0.5 && (get_total_bounces(payload.packed_bounces_flags) == 0u || rt_cone_footprint_log2 > RT_TEXTURE_LOD_BASE)) {
+		} else if (snow >= 0.5 && (rt_hit_bounces(payload.packed_bounces_flags) == 0u || rt_cone_footprint_log2 > RT_TEXTURE_LOD_BASE)) {
 			float fp;
-			if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+			if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 				vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 						scene_data_block.data.inv_view_matrix[2].w);
 				float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5877,7 +5879,7 @@ void main() {
 	if (rt_material_mud(mat) && geometries[h.geometry_idx].instance_uniforms_ofs != 0xFFFFFFFFu) {
 		uint vmo = geometries[h.geometry_idx].instance_uniforms_ofs;
 		float vmfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
