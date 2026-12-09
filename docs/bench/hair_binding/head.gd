@@ -79,6 +79,7 @@ func _ready() -> void:
 		return
 	var scene := doc.generate_scene(state)
 	add_child(scene)
+	_hide_helper_meshes(scene)
 	head = _find_head(scene, args.get("mesh", ""))
 	if head == null:
 		push_error("no head mesh")
@@ -171,6 +172,30 @@ func _groom_center(p_name: String, p_default: Vector3) -> Vector3:
 	return hairs[i].transform * box.get_center() # the hair nodes sit in the head's parent, as the head
 
 
+# MetaHuman's card and shell meshes (lash cards, eye shells and edges, tear line, saliva) stand in for the strand
+# grooms and the eye shading the head is drawn with here: hidden, as the game's MhGroom.hide_helper_meshes() does.
+# Root and tip widths (m) of the facial grooms, as the game's groom set gives them (groom-v2, 9 Dec): at 0.1 mm
+# brows and stubble vanish at face distance.
+const WIDTHS := {
+	"brows": Vector2(0.00025, 0.00008),
+	"stubble": Vector2(0.0002, 0.00008),
+	"lashes": Vector2(0.00016, 0.00004),
+}
+
+const HELPER_PREFIXES := ["eyelashes_", "eyeshell_", "eyeedge_", "cartilage_", "saliva_"]
+
+
+func _hide_helper_meshes(p_node: Node) -> void:
+	if p_node is MeshInstance3D:
+		var nm := String(p_node.name).to_lower()
+		for pre in HELPER_PREFIXES:
+			if nm.begins_with(pre):
+				p_node.visible = false
+				print("HIDE %s" % p_node.name)
+	for ch in p_node.get_children():
+		_hide_helper_meshes(ch)
+
+
 func _find_head(p_node: Node, p_name: String) -> MeshInstance3D:
 	if p_node is MeshInstance3D:
 		var nm := String(p_node.name)
@@ -230,8 +255,9 @@ func _attach() -> void:
 		h.name = "Hair_" + nm
 		h.groom = g
 		var simulated := sim.has(nm)
-		h.root_width = 0.00008 if simulated else 0.0001
-		h.tip_width = 0.00002 if simulated else 0.00003
+		var w: Vector2 = WIDTHS.get(nm, Vector2(0.00008, 0.00002) if simulated else Vector2(0.0001, 0.00003))
+		h.root_width = w.x
+		h.tip_width = w.y
 		h.melanin = float(args.get("melanin", "0.9"))
 		h.melanin_redness = float(args.get("redness", "0.12"))
 		h.grey_ratio = float(args.get("grey", "0.03"))
