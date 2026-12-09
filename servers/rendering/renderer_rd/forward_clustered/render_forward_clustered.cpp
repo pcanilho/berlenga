@@ -56,6 +56,7 @@
 // same: the specialised pipeline is what the ubershader stands in for.
 // LOD levels one culled draw sorts its records into (step 3b); records past the last band draw at its LOD.
 static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
+static constexpr uint64_t MM_CULL_MAX_BUFFER_BYTES = uint64_t(1) << 30; // Per MultiMesh cull buffer (_mm_cull_begin()).
 
 static bool _ubershaders_skipped() {
 	static const bool skip = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
@@ -2921,15 +2922,25 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	// Grow to what the last frame wanted (and a first size): a job that does not fit is drawn uncut this frame.
 	RD *rd = RD::get_singleton();
 	bool remade = false;
-	auto grow = [&](uint32_t p_needed, uint32_t p_min, uint32_t &r_capacity) -> bool {
-		uint32_t want = MAX(p_needed + p_needed / 4, p_min);
+	// Every buffer stays under MM_CULL_MAX_BUFFER_BYTES: RD sizes buffers in 32 bits (a larger size wrapped, and the
+	// cull wrote past the smaller buffer it got: device lost on 1,500 trees of 5 M triangles kept instanced), and
+	// Vulkan only promises maxStorageBufferRange for a binding (2^27 by the spec; 2^30 on Intel Arc, 2^32 - 1 on NVIDIA
+	// and AMD). What does not fit is drawn uncut, as a job past the capacity always was (_mm_cull_element()).
+	// BERLENGA_MM_CULL_MAX_BUFFER_MB=N: a lower cap, to test the overflow on a small scene.
+	static const uint64_t max_bytes = OS::get_singleton()->has_environment("BERLENGA_MM_CULL_MAX_BUFFER_MB") ? MIN(uint64_t(MAX(OS::get_singleton()->get_environment("BERLENGA_MM_CULL_MAX_BUFFER_MB").to_float(), 0.001) * 1048576.0), MM_CULL_MAX_BUFFER_BYTES) : MM_CULL_MAX_BUFFER_BYTES;
+	auto grow = [&](uint32_t p_needed, uint32_t p_min, uint32_t &r_capacity, uint64_t p_element_bytes, const char *p_what) -> bool {
+		const uint64_t max_elements = MAX(max_bytes / p_element_bytes, uint64_t(p_min));
+		const uint64_t want = MIN(MAX(uint64_t(p_needed) + p_needed / 4, uint64_t(p_min)), max_elements);
+		if (uint64_t(p_needed) > max_elements) {
+			WARN_PRINT_ONCE(vformat("MultiMesh cull: the %s want %d KB, capped at %d KB; what does not fit is drawn uncut.", p_what, int64_t(uint64_t(p_needed) * p_element_bytes >> 10), int64_t(max_elements * p_element_bytes >> 10)));
+		}
 		if (r_capacity >= want && r_capacity >= p_min) {
 			return false;
 		}
-		r_capacity = MAX(want, r_capacity * 2);
+		r_capacity = uint32_t(MIN(MAX(want, uint64_t(r_capacity) * 2), max_elements));
 		return true;
 	};
-	if (grow(c.job_needed, 256, c.job_capacity)) {
+	if (grow(c.job_needed, 256, c.job_capacity, MAX(sizeof(MultiMeshCull::Job), MM_CULL_MAX_BANDS * sizeof(uint32_t)), "jobs")) {
 		if (c.job_buffer.is_valid()) {
 			rd->free_rid(c.job_buffer);
 			rd->free_rid(c.counter_buffer);
@@ -2942,7 +2953,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		c.counter_snapshot_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		remade = true;
 	}
-	if (grow(c.list_needed, 1 << 18, c.list_capacity)) {
+	if (grow(c.list_needed, 1 << 18, c.list_capacity, sizeof(uint32_t), "record lists")) {
 		if (c.list_buffer.is_valid()) {
 			rd->free_rid(c.list_buffer);
 		}
@@ -2959,14 +2970,14 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		c.list_view_buffer = rd->storage_buffer_create(c.list_capacity * sizeof(uint32_t));
 		remade = true;
 	}
-	if (grow(c.job_view_needed, 64, c.job_view_capacity)) {
+	if (grow(c.job_view_needed, 64, c.job_view_capacity, sizeof(MultiMeshCull::JobView), "job views")) {
 		if (c.job_view_buffer.is_valid()) {
 			rd->free_rid(c.job_view_buffer);
 		}
 		c.job_view_buffer = rd->storage_buffer_create(c.job_view_capacity * sizeof(MultiMeshCull::JobView));
 		remade = true;
 	}
-	if (grow(c.command_needed, 1024, c.command_capacity)) {
+	if (grow(c.command_needed, 1024, c.command_capacity, 2 * 5 * sizeof(uint32_t), "draw commands")) {
 		if (c.command_buffer.is_valid()) {
 			rd->free_rid(c.command_buffer);
 			rd->free_rid(c.command_counter_buffer);
@@ -2976,8 +2987,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		c.command_counter_buffer = rd->storage_buffer_create(c.command_capacity * sizeof(uint32_t));
 		remade = true;
 	}
-	const bool cluster_jobs_grew = grow(c.cluster_job_needed, 64, c.cluster_job_capacity);
-	const bool cluster_commands_grew = grow(c.cluster_command_needed, 1 << 16, c.cluster_command_capacity);
+	const bool cluster_jobs_grew = grow(c.cluster_job_needed, 64, c.cluster_job_capacity, sizeof(MultiMeshCull::ClusterJob), "cluster jobs");
+	const bool cluster_commands_grew = grow(c.cluster_command_needed, 1 << 16, c.cluster_command_capacity, sizeof(uint32_t), "cluster commands");
 	if (cluster_jobs_grew || cluster_commands_grew) {
 		if (c.cluster_job_buffer.is_valid()) {
 			rd->free_rid(c.cluster_job_buffer);
@@ -2987,7 +2998,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		c.cluster_command_buffer = rd->storage_buffer_create((c.cluster_job_capacity + c.cluster_command_capacity) * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		remade = true;
 	}
-	if (grow(c.batch_needed, 256, c.batch_capacity)) {
+	if (grow(c.batch_needed, 256, c.batch_capacity, sizeof(MultiMeshCull::BatchEntry), "batch entries")) {
 		if (c.batch_buffer.is_valid()) {
 			rd->free_rid(c.batch_buffer);
 		}
@@ -3130,9 +3141,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
 		const bool rejects = c.two_phase && c.view_recull && !occlusion;
-		const uint32_t entries = count * bands + (rejects ? count + 1 : 0);
+		const uint64_t entries = uint64_t(count) * bands + (rejects ? count + 1 : 0);
 		c.job_needed = MAX(c.job_needed, c.jobs.size() + 1);
-		c.list_needed = MAX(c.list_needed, c.list_used + entries);
+		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + entries), uint64_t(UINT32_MAX)));
 		if (c.jobs.size() + 1 > c.job_capacity || c.list_used + entries > c.list_capacity) {
 			return 0;
 		}
@@ -3188,7 +3199,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			c.reject_clears.push_back(1);
 		}
 		c.occlusion_pending = c.occlusion_pending || occlusion;
-		c.list_used += entries;
+		c.list_used += uint32_t(entries);
 		job_index = c.jobs.size();
 		c.jobs.push_back(job);
 		c.job_multimesh.push_back(inst->data->base);
@@ -3315,7 +3326,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		const uint32_t command_uints = cluster_count * 6;
 		c.cluster_job_needed = MAX(c.cluster_job_needed, job_index + 1);
 		c.cluster_command_needed = MAX(c.cluster_command_needed, c.cluster_commands_used + command_uints);
-		c.list_needed = MAX(c.list_needed, c.list_used + uint32_t(list_entries));
+		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + list_entries), uint64_t(UINT32_MAX)));
 		if (job_index + 1 > c.cluster_job_capacity || c.cluster_commands_used + command_uints > c.cluster_command_capacity || c.list_used + list_entries > c.list_capacity) {
 			break; // Grown for the next frame.
 		}
