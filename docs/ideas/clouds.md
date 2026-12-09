@@ -2032,4 +2032,6 @@ Cut, frames identical (lavapipe 75.6 dB against the previous build, the runs' ow
   language has it. The storm and effector loops are bounded by their counts instead of 8 with a break.
 RADV: 362k -> 240k instructions, 1.9 -> 1.25 MB, compile 81-91 s -> 35 s for the cloud variants. Lavapipe, as a side
 effect: Sky Half Res (Reprojected) -17%, Sky Octmap Half Res -28%.
-Next: the air's cloud shadow (atmo_cloud_transmittance, still 7 copies where the shadow map is off).
+9 Dec: [[dont_unroll]] (shading language, 223bf3f6) replaces kept(); the air's march takes its three stretches from one
+call site and both lights' cloud shadow from one. RADV: the quarter-resolution variants 140k -> 88k and 88k -> 53k
+instructions (compile 13 -> 4 s, 12 -> 3 s); cloud variants 240k, compile 35 -> 30 s. Frames identical (75.6 dB).

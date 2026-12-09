@@ -363,7 +363,7 @@ float light_march_to_top(vec3 p, vec3 sun_dir, float d, float p_step) {
 	float d_top = (cloud_top_max - p.y) / max(sun_dir.y, 0.02);
 	float tau = 0.0;
 	float step_l = p_step;
-	for (int k = 0; k < kept(8) && d < d_top; k++) {
+	[[dont_unroll]] for (int k = 0; k < 8 && d < d_top; k++) {
 		float s = min(step_l, d_top - d);
 		vec3 lp = p + sun_dir * (d + 0.5 * s);
 		tau += wc_extinction(lp, wc_cover_type(lp.xz), false, s) * s;
@@ -603,7 +603,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			} else {
 				// Both near samples from one call site (one copy of the detailed density in the code).
 				tau_near = 0.0;
-				for (int k = 0; k < kept(2); k++) {
+				[[dont_unroll]] for (int k = 0; k < 2; k++) {
 					vec3 q = k == 0 ? l0p : l1p;
 					tau_near += wc_extinction(q, k == 0 ? ct : wc_cover_type(q.xz), true, fp) * (k == 0 ? 16.0 : 48.0);
 				}
@@ -758,7 +758,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
 				vec3 sv = vec3(-hv.z, 0.0, hv.x);
 				float vc = 0.0;
-				for (int k = 0; k < kept(4); k++) {
+				[[dont_unroll]] for (int k = 0; k < 4; k++) {
 					vec3 dir = k == 0 ? vec3(0.0, 1.0, 0.0) : normalize((k == 1 ? hv : (k == 2 ? sv : -sv)) + vec3(0.0, 0.7, 0.0));
 					vec3 q = p + dir * L;
 					vc += (k == 0 ? 0.4 : 0.2) * exp(-wc_extinction(q, k == 0 ? ct : wc_cover_type(q.xz), false, L) * L);
@@ -801,7 +801,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			vec3 to_l = lv / max(ld, 0.001);
 			float seg = min(ld, 600.0) / 3.0;
 			float tl = 0.0;
-			for (int k = 0; k < kept(3); k++) {
+			[[dont_unroll]] for (int k = 0; k < 3; k++) {
 				vec3 q = p + to_l * (seg * (float(k) + 0.5));
 				tl += wc_extinction(q, wc_cover_type(q.xz), false, seg) * seg;
 			}

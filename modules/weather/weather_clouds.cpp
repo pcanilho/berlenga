@@ -1575,14 +1575,9 @@ void free_textures() {
 
 // The functions above in the sky's shading language. Keep them in step.
 const char *GLSL = R"(
-// Loops that read the clouds' density keep their trip count from kept(): the driver cannot see it as a constant, so it
-// keeps the loop rolled instead of unrolling a copy of the density (a few thousand instructions) per trip. The sky's
-// shader had grown to ~360k instructions and ~1.9 MB of code (a minute and more to compile per variant, and past the
-// GPU's instruction cache); docs/ideas/clouds.md, compile time (8 Dec). Always 0; [[dont_unroll]] where it exists.
-uniform int wc_loop_keep = 0;
-int kept(int n) {
-	return n + wc_loop_keep;
-}
+// Loops that read the clouds' density are [[dont_unroll]]: unrolled, each trip is a copy of the density (a few thousand
+// instructions); the sky's shader had grown to ~360k instructions and ~1.9 MB of code (a minute and more to compile per
+// variant, and past the GPU's instruction cache); docs/ideas/clouds.md, compile time (8 Dec).
 uniform sampler3D cloud_shape : filter_linear_mipmap, repeat_enable;
 uniform sampler3D cloud_detail : filter_linear_mipmap, repeat_enable;
 uniform float cloud_base_height = 1500.0;
@@ -2466,8 +2461,8 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	if (reach == 0) {
 		return 0.0;
 	}
-	for (int j = -1; j <= kept(1); j++) {
-		for (int i = -1; i <= kept(1); i++) {
+	[[dont_unroll]] for (int j = -1; j <= 1; j++) {
+		[[dont_unroll]] for (int i = -1; i <= 1; i++) {
 			if ((reach & (1 << ((j + 1) * 3 + i + 1))) == 0) {
 				continue;
 			}
