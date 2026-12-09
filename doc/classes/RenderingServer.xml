@@ -3187,6 +3187,15 @@
 				For a multimesh with [method multimesh_set_rt_instanced]: the path tracer leaves out each instance outside the view (outside the camera's frustum widened by 15 degrees a side) that spans under [param min_degrees] as seen from the camera, unless it is within ten of its own sizes of the view, where its shadow could fall into it. The view itself always keeps every instance, so the camera's image is unchanged; small things beside and behind the camera stop costing top-level entries. The culled set is redone only when the camera has turned 7.5 degrees or moved 1 m since, so the path tracer's kept entries stay valid in between. [code]0[/code] (the default) keeps every instance.
 			</description>
 		</method>
+		<method name="multimesh_set_shadow_thinning">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="blade_width" type="float" />
+			<param index="2" name="keep_min" type="float" />
+			<description>
+				Coverage-preserving thinning of the [MultiMesh]'s records in directional shadow maps (GPU-driven culling, [member ProjectSettings.rendering/gpu_driven/shadow_thinning]): where a shadow texel is wider than [param blade_width] (world units), only a stable share [code]p = clamp(blade_width / texel, keep_min, 1)[/code] of the records casts, chosen by a hash of each record's position. The material widens what is kept by [code]1 / p[/code] in shadow passes (built-in [code]SHADOW_TEXEL[/code]), so the shadow's coverage stays. [param blade_width] [code]0[/code] turns it off.
+			</description>
+		</method>
 		<method name="multimesh_set_visible_instances">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />

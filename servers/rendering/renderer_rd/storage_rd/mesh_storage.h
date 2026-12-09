@@ -248,6 +248,8 @@ private:
 
 	struct MultiMesh {
 		RID mesh;
+		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning(): 0 none
+		float shadow_thin_keep_min = 1.0f;
 		int instances = 0;
 		RSE::MultimeshTransformFormat xform_format = RSE::MULTIMESH_TRANSFORM_3D;
 		bool uses_colors = false;
@@ -865,6 +867,7 @@ public:
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override;
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) override;
 	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) override;
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
@@ -1014,6 +1017,8 @@ public:
 		uint32_t base = 0; // vec4 where the records the draw reads start
 		uint32_t cull_flags = 0xFFFFFFFF; // vec4 where the state's CULL flags start
 		bool format_2d = false;
+		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning()
+		float shadow_thin_keep_min = 1.0f;
 	};
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);

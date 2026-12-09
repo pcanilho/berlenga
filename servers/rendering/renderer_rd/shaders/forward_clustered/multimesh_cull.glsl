@@ -93,6 +93,9 @@ struct Job {
 	// else bits 0-23 the first JobView, bits 24-27 how many (2-4). Each view tests its own planes, receiver mask and
 	// LOD band; the records it keeps go to list_offset + band * count * views, the view beside each in CullListViews.
 	uint views;
+	// Coverage-preserving shadow thinning (Cook et al. 2007): x blade width, y least keep fraction, z the view's shadow
+	// texel (world metres; 0: none), w 0. Kept when hash(record position) < p = clamp(x / z, y, 1).
+	vec4 shadow_thin;
 };
 
 // A view of a multi-view job: its planes, LOD band edges ([1].w its shadow LOD floor) and receiver mask, in place
@@ -104,6 +107,7 @@ struct JobView {
 	uint receiver_mask;
 	uint pad0;
 	uint pad1;
+	vec4 texel; // x: the view's shadow texel in world metres, for the job's shadow_thin (0: no thinning)
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
@@ -368,6 +372,22 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+// A record's share in [0, 1) for shadow thinning: from its own position (not its index), so a blade keeps its answer
+// when draw blocks move it to another slot or its tile is rebuilt (no shimmer). PCG hash (Jarzynski and Olano 2020).
+float thin_rank(vec3 p_origin) {
+	uvec3 v = floatBitsToUint(p_origin);
+	uint h = v.x * 747796405u + 2891336453u;
+	h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+	h = (h >> 22u) ^ h;
+	h ^= v.y * 1664525u + 1013904223u;
+	h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+	h = (h >> 22u) ^ h;
+	h ^= v.z * 22695477u + 1u;
+	h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+	h = (h >> 22u) ^ h;
+	return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
 void main() {
 #ifdef MODE_CULL
 #ifdef MM_CULL_BATCHED
@@ -431,6 +451,7 @@ void main() {
 	for (uint view = 0u; view < view_count; view++) {
 		// The view's own bands (pad0 first, pad1 last): the LODs its own job would span from its instance LOD.
 		uvec2 view_bands = uvec2(0u, j.lod_bands - 1u);
+		float thin_texel = j.shadow_thin.z;
 		if (j.views != 0u) {
 			JobView jv = job_views.data[(j.views & 0xFFFFFFu) + view];
 			j.planes = jv.planes;
@@ -438,6 +459,7 @@ void main() {
 			j.lod_edge = jv.lod_edge;
 			j.receiver_mask = jv.receiver_mask;
 			view_bands = uvec2(jv.pad0, jv.pad1);
+			thin_texel = jv.texel.x;
 		}
 		bool visible = true;
 		// The material's instance_state() said it draws nothing this frame (CULL).
@@ -450,6 +472,14 @@ void main() {
 			if (dot(pl.xyz, centre) - pl.w > r) {
 				visible = false;
 				break;
+			}
+		}
+		// Shadow thinning: a stable share of the blades casts where the texel is wider than a blade; the material widens
+		// the kept ones by 1 / p, so the shadow's coverage stays (Cook et al. 2007, stochastic simplification).
+		if (visible && j.shadow_thin.x > 0.0 && thin_texel > 0.0) {
+			const float keep = clamp(j.shadow_thin.x / thin_texel, j.shadow_thin.y, 1.0);
+			if (keep < 1.0 && thin_rank(rec[3].xyz) >= keep) {
+				visible = false;
 			}
 		}
 		// Step 5f: in a masked directional cascade, a record whose shadow lands on nothing the camera sees.

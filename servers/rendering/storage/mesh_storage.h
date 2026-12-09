@@ -157,6 +157,7 @@ public:
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const;
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh);
 	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer);
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) {} // GPU-driven cull only (RD)
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones);
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced);

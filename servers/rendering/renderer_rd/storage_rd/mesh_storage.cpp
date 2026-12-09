@@ -2159,7 +2159,16 @@ bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout
 	r_layout.base = multimesh->motion_vectors_current_offset * r_layout.stride;
 	// CULL flags (instance_state()): after the state's header and halves; ~0 with no state.
 	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? 1 + 2 * uint32_t(multimesh->instances) * multimesh->state_per : 0xFFFFFFFF;
+	r_layout.shadow_thin_width = multimesh->shadow_thin_width;
+	r_layout.shadow_thin_keep_min = multimesh->shadow_thin_keep_min;
 	return true;
+}
+
+void MeshStorage::multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	multimesh->shadow_thin_width = MAX(p_blade_width, 0.0f);
+	multimesh->shadow_thin_keep_min = CLAMP(p_keep_min, 0.0f, 1.0f);
 }
 
 RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {

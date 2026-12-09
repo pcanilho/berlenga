@@ -1088,8 +1088,13 @@ protected:
 			// Its lists then hold lod_bands x count x views entries, band b at list_offset + b * count * views, each
 			// entry's view beside it in list_views at the same index; each band's counter is the total over views.
 			uint32_t views;
+			// Coverage-preserving shadow thinning (Cook et al. 2007, stochastic simplification; grass blades): x the
+			// MultiMesh's blade width (multimesh_set_shadow_thinning(), 0: none), y its least keep fraction, z the shadow
+			// view's texel in world metres (MultiMeshCull::view_shadow_texel, 0: not a shadow view), w 0. A record is kept
+			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
+			float shadow_thin[4];
 		};
-		static_assert(sizeof(Job) == 304);
+		static_assert(sizeof(Job) == 320);
 		// A view of a multi-view job: its planes, LOD band edges (lod_edge[7]: its shadow LOD floor) and receiver mask,
 		// in place of the job's own.
 		struct JobView {
@@ -1099,8 +1104,9 @@ protected:
 			uint32_t receiver_mask; // 0xFFFFFFFF: none
 			uint32_t pad0; // the first LOD band this view may take (its own job's LOD range), clamped to on the GPU
 			uint32_t pad1; // the last
+			float texel[4]; // x: the view's shadow texel in world metres (0: no thinning in this view), yzw 0
 		};
-		static_assert(sizeof(JobView) == 144);
+		static_assert(sizeof(JobView) == 160);
 		LocalVector<JobView> job_views;
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;
@@ -1283,6 +1289,9 @@ protected:
 		RID dummy_buffer; // set 1 for a lone mesh
 		RID dummy_set;
 		bool view_shadow = false;
+		// The shadow view's texel in world metres, for shadow thinning (Job.shadow_thin): set by the shadow pass after
+		// _mm_cull_view(), which resets it to 0 (no thinning).
+		float view_shadow_texel = 0.0f;
 		// A shadow layer drawn for a cache (lod_distance_multiplier 0, PR 443's whole, rect and band layer draws): what
 		// it draws must not depend on the camera, or pages drawn at different times disagree and never update.
 		bool view_camera_free = false;

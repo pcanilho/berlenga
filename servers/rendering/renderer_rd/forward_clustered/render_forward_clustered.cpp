@@ -3059,6 +3059,7 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	c.view_dag_multiplier = dag_lod ? p_scene_data->lod_distance_multiplier : 1.0f;
 	c.view_dag_floor = dag_lod ? p_scene_data->shadow_lod_floor : 0.0f;
 	c.view_shadow = p_shadow;
+	c.view_shadow_texel = 0.0f;
 	// A cached shadow layer (multiplier 0): the LOD bands and the cluster LOD above already fall to the cascade's
 	// texel floor alone (distance x 0), as the CPU's shadow_texel_lod; the visibility ranges, which have no such
 	// floor, are left out there (_mm_cull_element()).
@@ -3194,6 +3195,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
 		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF; // step 5j, decided in _mm_cull_dispatch()
+		if (c.view_shadow && layout.shadow_thin_width > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning")) {
+			job.shadow_thin[0] = layout.shadow_thin_width;
+			job.shadow_thin[1] = layout.shadow_thin_keep_min;
+			job.shadow_thin[2] = c.view_shadow_texel;
+		}
 		if (rejects) {
 			c.reject_clears.push_back(job.reject_offset);
 			c.reject_clears.push_back(1);
