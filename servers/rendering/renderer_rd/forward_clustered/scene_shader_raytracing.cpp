@@ -1867,6 +1867,17 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_call_compact) {
 		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
 	}
+	// rendering/pathtracing/shadow_penumbra_reuse: a camera ray's first hit reuses last frame's shadow ray outcome where
+	// it is in no penumbra (needs the single site's queue).
+	static const bool shadow_penumbra_reuse = bool(GLOBAL_GET("rendering/pathtracing/shadow_penumbra_reuse"));
+	if (shadow_penumbra_reuse && shadow_single_site) {
+		inject_define(sources, "#define RT_SHADOW_PENUMBRA_REUSE\n");
+		// BERLENGA_PENUMBRA_DEBUG=1 (startup): count the first hits' shadow rays traced and reused (printed as PENUMBRA_STATS).
+		static const bool penumbra_debug = OS::get_singleton()->get_environment("BERLENGA_PENUMBRA_DEBUG") == "1";
+		if (penumbra_debug) {
+			inject_define(sources, "#define RT_PEN_DEBUG\n");
+		}
+	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
 	if (raygen_inline_shadows) {
