@@ -83,3 +83,25 @@ Result 8.8 -> 8.3 ms median (the strandline spike falls outside the median; p90 
 
 Next on the main thread: the spray transport sweep (a steady-state solve redone every frame), the spray sources'
 depth reads, the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo.
+
+Round 7 (9 Dec). The sea spray ran every physics tick (60 a second here) and, with the bench's weather time
+standing still (dt 0 in the measured window), worked out the same answer each time: 1024 water reads for a band of
+source rows (2.2 ms) and the whole steady transport solve (0.45 ms), about 2.8 ms a tick.
+17. Spray sources swept by weather time: one full sweep per SOURCE_SWEEP_S (4 s) of weather time, the band owed
+   carried between steps and capped at the old n / 16 rows (weather run fast while a scene settles sweeps slower, as
+   before). What the sources read (tide, sea state, a river's level) moves with weather time, so nothing is read while
+   it stands still. The transport's steady state (dA/ds = P - A / L) only holds over the air's transit time across
+   the square, 512 m at 4 m/s about 2 min, far longer than a sweep.
+18. The steady transport solved again only when what it reads changes (dirty flag, Nystrom, Game Programming
+   Patterns): a finished sweep that changed a source or the ground, cells newly read as the square moves, the wind
+   past 1% in speed or 0.01 rad in direction since the last solve. The map cells' mean of the spray likewise.
+19. A move of the square read every source again at once (16384 water reads, a spike each time the view crossed a 4 m
+   cell); now only the cells the move brings in are read, the rest keep theirs and the sweep goes on.
+Check: a fresh solve against the held one, every 5 s through the run: max difference 0 once a sweep is in (mid-sweep
+it differs by the sweep's new sources until the sweep ends, by design). Spray step 2.8 ms -> 1.6 us a tick in the
+measured window. Headless S1 frame (A/B pairs, same session): old 13.9 / 22.2 ms median (p90 25.6 / 83.3; an earlier
+old run 9.7), new 10.2 / 10.4 ms (p90 14.5 / 14.9). The cloud's frame times swing run to run; the step cost is the
+firm number.
+
+Next on the main thread: the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo
+(owned by other threads); the water reads behind WorldWater::heights_at (about 2 us a point with workers).

@@ -970,6 +970,26 @@ private:
 		static constexpr float GROUND_REREAD_S = 600.0f;
 		float ground_age = 0.0f; // weather s since the last full read began
 		bool ground_rereading = false; // this sweep reads the ground everywhere
+		// The sources are swept once per SOURCE_SWEEP_S of weather time (a band of rows each step, owed rows carried in
+		// sweep_rows), not a fixed band per physics tick: what they read (tide, sea state, a river's level) moves with
+		// weather time, and nothing moves while it stands still. The transport's steady state only holds over the air's
+		// transit time across the square (512 m at 4 m/s is about 2 min), far longer than a sweep.
+		static constexpr float SOURCE_SWEEP_S = 4.0f;
+		float sweep_rows = 0.0f;
+		// The steady transport is solved again only when what it reads changes (Nystrom, Game Programming Patterns,
+		// "Dirty Flag"): a finished sweep that changed a source or the ground, cells newly read as the square moves,
+		// the wind past SOLVE_WIND_SPEED (relative) or SOLVE_WIND_TURN (rad) since the last solve.
+		static constexpr float SOLVE_WIND_SPEED = 0.01f;
+		static constexpr float SOLVE_WIND_TURN = 0.01f;
+		bool sources_changed = false; // since the last solve
+		bool solve_now = true; // set by a finished sweep or fresh cells
+		bool solved = false;
+		float solved_u10 = 0.0f;
+		Vector2 solved_dir;
+		bool fresh_pending = false; // the square moved: the cells new to it are read in the next step, all at once
+		bool cell_spray_dirty = true; // the map cells' mean wants taking again (a solve, a move of the map)
+		Vector2i cell_spray_origin;
+		float cell_spray_cs = 0.0f;
 		Vector<float> breaking; // m, WorldWater.breaking_at over water; -1 on land
 		Vector<float> ground; // m; NaN where not read yet
 		Vector<uint8_t> ground_retry; // 1 where the ground had no answer yet (ground holds a stand-in): read again next sweep
@@ -985,6 +1005,8 @@ private:
 	void _spray_step(double p_weather_dt);
 	void _spray_follow(Vector3 p_center);
 	void _spray_sources(int p_rows);
+	void _spray_read_cells(const LocalVector<int> &p_cells, bool p_reread_ground);
+	void _spray_solve();
 	void _spray_upload();
 	float _spray_sample(const Vector<float> &p_field, Vector3 p_position) const;
 	static void _bind_spray_methods();
