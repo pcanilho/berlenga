@@ -101,9 +101,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: precheck-linux-editor|${{ github.sha }}
+          key: precheck-linux-editor-v2|${{ github.sha }}
           restore-keys: |
-            precheck-linux-editor|
+            precheck-linux-editor-v2|
             release-linux-x86_64-editor-single|
 
       - name: Install build dependencies, lavapipe, SPIR-V tools
@@ -121,11 +121,12 @@ jobs:
         run: scons platform=linuxbsd target=editor optimize=speed lto=none debug_symbols=no accesskit=no compiledb=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
-        if: always()
+        # Not on a cancelled run: a build killed mid-write leaves truncated objects in the cache (LNK1235 on 9 Dec).
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: precheck-linux-editor|${{ github.sha }}
+          key: precheck-linux-editor-v2|${{ github.sha }}
         continue-on-error: true
 
       - name: Pinned SPIR-V validator cache
@@ -170,9 +171,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: precheck-windows-editor|${{ github.sha }}
+          key: precheck-windows-editor-v2|${{ github.sha }}
           restore-keys: |
-            precheck-windows-editor|
+            precheck-windows-editor-v2|
             release-windows-editor-single|
 
       - name: Setup Python and SCons
@@ -186,9 +187,10 @@ jobs:
         run: scons platform=windows target=editor optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
-        if: always()
+        # Not on a cancelled run: a build killed mid-write leaves truncated objects in the cache (LNK1235 on 9 Dec).
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: precheck-windows-editor|${{ github.sha }}
+          key: precheck-windows-editor-v2|${{ github.sha }}
         continue-on-error: true
