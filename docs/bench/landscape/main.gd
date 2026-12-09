@@ -22,10 +22,12 @@ extends Node3D
 #   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
 #   --no-ground-bounce-lod   TerrainMaterial3D.bounce_lod off (docs/ideas/pt-bounce-cost.md A/B)
 #   --no-rc-before-material  rendering/pathtracing/radiance_cache_before_material off (docs/ideas/pt-bounce-cost.md A/B)
+#   --rc-every-bounce  rendering/pathtracing/radiance_cache_every_bounce on (docs/ideas/pt-bounce-cost.md, step 3)
 #   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
-#                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
+#                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
+#                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg adds DLSS frame generation
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
@@ -60,6 +62,7 @@ extends Node3D
 #   --sun-off             no sun at all: what the sky alone lights
 #   --ground-scans=0      plain ground layers instead of the CC0 scans in art/terrain_layers (fetch_art.sh);
 #                         --ground-scans=rock,scree scans on those layers only
+#   --dump-ground-shader=PATH   write the ground material's generated shader code there after setup
 #   --tex-report[=N]      after each memory line, the N (25) largest textures the renderer holds (size, format, path)
 #   --tree-report[=N]     every N (10) capture frames: memory and the generated forest's near meshes (held, building, waiting)
 #   --rt-report[=N]       every N (10) capture frames and while the path tracer settles: resident memory and its counters
@@ -272,6 +275,7 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
@@ -830,6 +834,12 @@ func _ready() -> void:
 			await _forest_settle()
 			_log("foot cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [fp.x, fp.y, fp.z, near.x, near.y + 0.35, near.z])
 	_log("setup done in %d ms" % (Time.get_ticks_msec() - t_start))
+	if args.has("dump-ground-shader") and terrain_mat is ShaderMaterial and terrain_mat.shader != null:
+		# --dump-ground-shader=PATH: the ground material's generated shader code as set up (compile-time work).
+		var df := FileAccess.open(String(args["dump-ground-shader"]), FileAccess.WRITE)
+		if df != null:
+			df.store_string(terrain_mat.shader.code)
+			_log("ground shader: %d bytes to %s" % [terrain_mat.shader.code.length(), args["dump-ground-shader"]])
 	_mem_log("after setup")
 	if args.has("sun-off"):
 		sun.visible = false # an A/B frame: what the sky alone lights
@@ -3865,6 +3875,8 @@ func _build_weather() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if args.has("no-rc-before-material"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
+	if args.has("rc-every-bounce"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_every_bounce", true)
 	if args.has("rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
@@ -11411,12 +11423,29 @@ func _shot_capture() -> void:
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
 func _time_realtime() -> void:
 	var ms := PackedFloat64Array()
+	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
+	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
+	# GPU's own time. The rest of a frame is waiting (on the GPU, on present) or work these don't count.
+	var split := {"process": PackedFloat64Array(), "physics": PackedFloat64Array(), "render_cpu": PackedFloat64Array(), "setup_cpu": PackedFloat64Array(), "gpu": PackedFloat64Array()}
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
 		last = now
+		split["process"].append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
+		split["physics"].append(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
+		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
+		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
+		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+	var parts := PackedStringArray()
+	for k in split:
+		var v: PackedFloat64Array = split[k].duplicate()
+		v.sort()
+		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
+	_log("REALTIME_CPU " + " ".join(parts))
 	var sorted := ms.duplicate()
 	sorted.sort()
 	var mean := 0.0
@@ -11465,3 +11494,10 @@ static func _dlss_presets(user_args: PackedStringArray) -> void:
 			if a.begins_with(kv[0]):
 				sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), a.substr(kv[0].length()))
 				print("DLSS_PRESET %s%s" % [kv[0], a.substr(kv[0].length())])
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

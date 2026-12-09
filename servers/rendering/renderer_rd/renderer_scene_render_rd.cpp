@@ -74,6 +74,10 @@ void RendererSceneRenderRD::sky_set_radiance_size(RID p_sky, int p_radiance_size
 	sky.sky_set_radiance_size(p_sky, p_radiance_size);
 }
 
+void RendererSceneRenderRD::sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) {
+	sky.sky_set_reprojection_layer(p_sky, p_drift, p_height);
+}
+
 void RendererSceneRenderRD::sky_set_mode(RID p_sky, RSE::SkyMode p_mode) {
 	sky.sky_set_mode(p_sky, p_mode);
 }

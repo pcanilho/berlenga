@@ -83,6 +83,14 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 #endif
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
+	{
+		MutexLock lock(shader_time_mutex);
+		if (shader_time_is_pending) {
+			// begin_frame() adds this frame's step, so the frame draws at exactly the time asked for.
+			RSG::rasterizer->set_total_time(shader_time_pending - frame_step);
+			shader_time_is_pending = false;
+		}
+	}
 	RSG::rasterizer->begin_frame(frame_step);
 
 	TIMESTAMP_BEGIN()
@@ -179,13 +187,30 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 		}
 		double total_time = 0.0;
 
+		// Async-aware profiles (RD_PROFILE_ASYNC=1) name timestamps on an async queue "[lane] pass": each interval ends
+		// at the next timestamp of the same lane, so a lane's passes and the main queue's overlap in time.
+		LocalVector<int> next_in_lane;
+		next_in_lane.resize(frame_profile.size());
+		{
+			HashMap<String, int> lane_next;
+			for (int i = frame_profile.size() - 1; i >= 0; i--) {
+				const String &n = frame_profile[i].name;
+				const int close = n.begins_with("[") ? n.find("] ") : -1;
+				const String lane = close > 0 ? n.substr(0, close + 1) : String();
+				HashMap<String, int>::Iterator it = lane_next.find(lane);
+				next_in_lane[i] = it ? it->value : -1;
+				lane_next[lane] = i;
+			}
+		}
 		for (int i = 0; i < frame_profile.size() - 1; i++) {
 			String name = frame_profile[i].name;
-			if (name[0] == '<' || name[0] == '>') {
+			const int close = name.begins_with("[") ? name.find("] ") : -1;
+			const String pass = close > 0 ? name.substr(close + 2) : name;
+			if (pass.is_empty() || pass[0] == '<' || pass[0] == '>' || next_in_lane[i] < 0) {
 				continue;
 			}
 
-			double time = frame_profile[i + 1].gpu_msec - frame_profile[i].gpu_msec;
+			double time = frame_profile[next_in_lane[i]].gpu_msec - frame_profile[i].gpu_msec;
 
 			if (print_gpu_profile_task_time.has(name)) {
 				print_gpu_profile_task_time[name] += time;
@@ -385,6 +410,12 @@ bool RenderingServerDefault::has_feature(RSE::Features p_feature) const {
 
 void RenderingServerDefault::sdfgi_set_debug_probe_select(const Vector3 &p_position, const Vector3 &p_dir) {
 	RSG::scene->sdfgi_set_debug_probe_select(p_position, p_dir);
+}
+
+void RenderingServerDefault::set_shader_time(double p_seconds) {
+	MutexLock lock(shader_time_mutex);
+	shader_time_pending = p_seconds;
+	shader_time_is_pending = true;
 }
 
 void RenderingServerDefault::set_print_gpu_profile(bool p_enable) {

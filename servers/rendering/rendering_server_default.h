@@ -70,6 +70,10 @@ class RenderingServerDefault : public RenderingServer {
 	Vector<RenderingServerTypes::FrameProfileArea> frame_profile;
 
 	double frame_setup_time = 0;
+	// set_shader_time(): the TIME the next drawn frame starts at (applied in _draw()).
+	Mutex shader_time_mutex;
+	double shader_time_pending = 0.0;
+	bool shader_time_is_pending = false;
 
 	//for printing
 	bool print_gpu_profile = false;
@@ -892,6 +896,7 @@ public:
 	FUNC2(sky_set_radiance_size, RID, int)
 	FUNC2(sky_set_mode, RID, RSE::SkyMode)
 	FUNC2(sky_set_material, RID, RID)
+	FUNC3(sky_set_reprojection_layer, RID, const Vector3 &, float)
 	FUNC4R(Ref<Image>, sky_bake_panorama, RID, float, bool, const Size2i &)
 	FUNC5(sky_bake_panorama_async, RID, float, bool, const Size2i &, const Callable &)
 
@@ -1309,6 +1314,7 @@ public:
 	virtual void sdfgi_set_debug_probe_select(const Vector3 &p_position, const Vector3 &p_dir) override;
 
 	virtual void set_print_gpu_profile(bool p_enable) override;
+	virtual void set_shader_time(double p_seconds) override;
 
 	virtual Size2i get_maximum_viewport_size() const override;
 

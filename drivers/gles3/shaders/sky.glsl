@@ -98,6 +98,11 @@ layout(std140) uniform MaterialUniforms{ //ubo:3
 };
 #endif
 /* clang-format on */
+// The segmented march's front transmittance (REPROJECTION_SEGMENT): one segment here, nothing in front.
+float sky_segment_front_transmittance(float p_segment_transmittance) {
+	return 1.0;
+}
+
 #GLOBALS
 
 #ifdef USE_CUBEMAP_PASS
@@ -212,6 +217,7 @@ void main() {
 
 	vec3 color = vec3(0.0, 0.0, 0.0);
 	float alpha = 1.0; // Only available to subpasses
+	float reprojection_depth = 0.0; // the reprojection's per-pixel depth: unused here
 	vec4 half_res_color = vec4(1.0);
 	vec4 quarter_res_color = vec4(1.0);
 	vec4 custom_fog = vec4(0.0);

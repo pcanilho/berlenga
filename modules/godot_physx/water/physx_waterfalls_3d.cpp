@@ -1715,12 +1715,67 @@ void PhysXWaterfalls3D::_build_tubes() {
 		}
 	}
 	tubes_box = AABB();
+	LocalVector<AABB> boxes;
+	boxes.resize(tubes.size());
+	float longest = 0.0f;
 	for (uint32_t i = 0; i < tubes.size(); i++) {
 		const WaterTube &t = tubes[i];
 		AABB b(t.a, Vector3());
 		b.expand_to(t.b);
 		b = b.grow(MAX(t.ra, t.rb));
+		boxes[i] = b;
+		longest = MAX(longest, MAX(b.size.x, b.size.z));
 		tubes_box = i == 0 ? b : tubes_box.merge(b);
+	}
+	// Cells about a tube's size (at least 4 m), at most 512 x 512 over the falls' bounds.
+	tube_grid_start.clear();
+	tube_grid_items.clear();
+	tube_grid_w = tube_grid_h = 0;
+	if (tubes.is_empty()) {
+		return;
+	}
+	tube_grid_origin = Vector2(tubes_box.position.x, tubes_box.position.z);
+	const Vector2 extent(tubes_box.size.x, tubes_box.size.z);
+	tube_grid_cell = MAX(MAX(longest, 4.0f), MAX(extent.x, extent.y) / 512.0f);
+	tube_grid_w = MAX(int(Math::ceil(extent.x / tube_grid_cell)), 1);
+	tube_grid_h = MAX(int(Math::ceil(extent.y / tube_grid_cell)), 1);
+	const int cells = tube_grid_w * tube_grid_h;
+	tube_grid_start.resize(cells + 1);
+	for (uint32_t &v : tube_grid_start) {
+		v = 0;
+	}
+	auto cell_range = [&](const AABB &p_box, int &r_x0, int &r_z0, int &r_x1, int &r_z1) {
+		r_x0 = CLAMP(int(Math::floor((p_box.position.x - tube_grid_origin.x) / tube_grid_cell)), 0, tube_grid_w - 1);
+		r_z0 = CLAMP(int(Math::floor((p_box.position.z - tube_grid_origin.y) / tube_grid_cell)), 0, tube_grid_h - 1);
+		r_x1 = CLAMP(int(Math::floor((p_box.position.x + p_box.size.x - tube_grid_origin.x) / tube_grid_cell)), 0, tube_grid_w - 1);
+		r_z1 = CLAMP(int(Math::floor((p_box.position.z + p_box.size.z - tube_grid_origin.y) / tube_grid_cell)), 0, tube_grid_h - 1);
+	};
+	for (uint32_t i = 0; i < tubes.size(); i++) {
+		int x0, z0, x1, z1;
+		cell_range(boxes[i], x0, z0, x1, z1);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				tube_grid_start[z * tube_grid_w + x + 1]++;
+			}
+		}
+	}
+	for (int i = 0; i < cells; i++) {
+		tube_grid_start[i + 1] += tube_grid_start[i];
+	}
+	tube_grid_items.resize(tube_grid_start[cells]);
+	LocalVector<uint32_t> fill;
+	fill.resize(cells);
+	for (int i = 0; i < cells; i++) {
+		fill[i] = tube_grid_start[i];
+	}
+	for (uint32_t i = 0; i < tubes.size(); i++) {
+		int x0, z0, x1, z1;
+		cell_range(boxes[i], x0, z0, x1, z1);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				tube_grid_items[fill[z * tube_grid_w + x]++] = i; // ascending: the same tube wins a tie as before
+			}
+		}
 	}
 }
 
@@ -1728,9 +1783,16 @@ const PhysXWaterfalls3D::WaterTube *PhysXWaterfalls3D::_tube_at(const Vector3 &p
 	if (tubes.is_empty() || !tubes_box.has_point(p_position)) {
 		return nullptr;
 	}
+	if (tube_grid_w <= 0) {
+		return nullptr;
+	}
+	const int gx = CLAMP(int(Math::floor((p_position.x - tube_grid_origin.x) / tube_grid_cell)), 0, tube_grid_w - 1);
+	const int gz = CLAMP(int(Math::floor((p_position.z - tube_grid_origin.y) / tube_grid_cell)), 0, tube_grid_h - 1);
+	const int cell = gz * tube_grid_w + gx;
 	const WaterTube *best = nullptr;
 	float best_d = Math::INF;
-	for (const WaterTube &t : tubes) {
+	for (uint32_t k = tube_grid_start[cell]; k < tube_grid_start[cell + 1]; k++) {
+		const WaterTube &t = tubes[tube_grid_items[k]];
 		const Vector3 ab = t.b - t.a;
 		const float len2 = ab.length_squared();
 		const float s = len2 > 1e-8f ? CLAMP((p_position - t.a).dot(ab) / len2, 0.0f, 1.0f) : 0.0f;

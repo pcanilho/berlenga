@@ -5,6 +5,10 @@ config_version=5
 config/name="Landscape integration bench"
 run/main_scene="res://main.tscn"
 
+[debug]
+
+settings/profiler/max_timestamp_query_elements=2048
+
 [display]
 
 window/size/viewport_width=1280

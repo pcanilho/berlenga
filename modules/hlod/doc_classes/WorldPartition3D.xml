@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="WorldPartition3D" inherits="HLOD3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Placed content streamed by cell, with HLOD stand-ins for what is not loaded.
+	</brief_description>
+	<description>
+		The node's children are its actors: houses, props, lamps, anything placed by hand or by a script. [method partition] bakes the HLOD stand-ins (see [HLOD3D]), then saves the actors into cell scenes under [member cell_path]; the stand-ins, hulls and occluders stay in the scene and are always loaded. Resources used by more than one cell are saved once under [code]cell_path/shared/[/code] and linked, so they are loaded once.
+		At run time each cell is loaded and instantiated on a worker thread while the camera, or a [StreamingSource3D] that drives [constant StreamingSource3D.SYSTEM_CELLS], is within its reach, and its actors are added to the tree a few at a time within [member frame_budget_usec] each frame. A cell's reach comes from what draws its actors: the switch distance of the stand-in they hang on, a mesh's own visibility range end, a light's or decal's distance fade, a sound's maximum distance; nodes that draw nothing take [member loading_range]. So an actor is in whenever it would be drawn, and streaming does not change a frame. While a needed cell is not yet fully in, the stand-ins its actors hang on are held visible at any distance, so a jump of the view never shows a hole.
+		An actor that draws at any distance with nothing standing in for it (a skinned mesh, particles, a light without distance fade) stays in the scene, always loaded, as does any actor with the meta [code]spatially_loaded[/code] set to [code]false[/code]. Actors are moved under an internal node while loaded, so paths from other nodes to them change. An unloaded cell comes back as saved.
+		With [member fast_geometry] (the default), an actor made only of plain [Node3D], [MeshInstance3D], [MultiMeshInstance3D], [StaticBody3D] and [CollisionShape3D] nodes, with no script, group, saved signal connection, skin or blend shapes, is saved as data ([WorldCell]) rather than nodes: its render instances and static bodies are made on a worker and the bodies join the physics world on the main thread a few at a time, with no node at run time. A hit on such a body reports this node as the collider; [method get_body_actor] names the actor. Set the meta [code]fast_geometry[/code] to [code]false[/code] on an actor to keep it as nodes.
+		Use [method restore] to bring every actor back for editing, then [method partition] again.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="flush">
+			<return type="void" />
+			<description>
+				Loads and adds every cell the views need now, blocking. For a start or a fast travel behind a loading screen.
+			</description>
+		</method>
+		<method name="get_body_actor" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="body" type="RID" />
+			<description>
+				The name of the actor a data body (see [member fast_geometry]) came from, or an empty string when [param body] is not one of this node's loaded data bodies.
+			</description>
+		</method>
+		<method name="get_cell_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of cells the partition made.
+			</description>
+		</method>
+		<method name="get_cell_state" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="cell" type="int" />
+			<description>
+				The state of a cell, one of [enum CellState].
+			</description>
+		</method>
+		<method name="get_streaming_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Cells by state, held stand-ins, actors in the tree, the last and largest main-thread update time in microseconds, loads and unloads so far.
+			</description>
+		</method>
+		<method name="is_partitioned" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the actors are in cell files.
+			</description>
+		</method>
+		<method name="is_settled" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether every cell the views needed at the last update was fully in.
+			</description>
+		</method>
+		<method name="partition">
+			<return type="Dictionary" />
+			<description>
+				Bakes the stand-ins and saves the actors into cells under [member cell_path]. Returns statistics.
+			</description>
+		</method>
+		<method name="reset_streaming_stats">
+			<return type="void" />
+			<description>
+				Zeroes the largest update time and the load and unload counts.
+			</description>
+		</method>
+		<method name="restore">
+			<return type="Dictionary" />
+			<description>
+				Puts every actor back under the node from the cell files and forgets the partition.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="cell_path" type="String" setter="set_cell_path" getter="get_cell_path" default="&quot;res://world_cells&quot;">
+			The folder the cell scenes are saved in.
+		</member>
+		<member name="cells_data" type="Array" setter="set_cells_data" getter="get_cells_data" default="[]">
+			The partition's table (one dictionary per cell: file, rect, reach, grid, size, actors, hold, instances, bodies), written by [method partition].
+		</member>
+		<member name="fast_geometry" type="bool" setter="set_fast_geometry" getter="is_fast_geometry" default="true">
+			If [code]true[/code], [method partition] saves actors made only of static meshes and static bodies as data, not nodes (see the description). Read when partitioning; partition again after changing it.
+		</member>
+		<member name="frame_budget_usec" type="int" setter="set_frame_budget_usec" getter="get_frame_budget_usec" default="1500">
+			Main-thread time per frame for adding and removing actors, in microseconds. At least one actor moves each frame. [code]0[/code]: no limit.
+		</member>
+		<member name="lead_time" type="float" setter="set_lead_time" getter="get_lead_time" default="2.0">
+			The camera's reach is stretched this many seconds along its velocity, so cells load before it arrives.
+		</member>
+		<member name="loading_range" type="float" setter="set_loading_range" getter="get_loading_range" default="256.0">
+			Reach in m for nodes that draw nothing (bodies, areas, scripts), measured to the cell.
+		</member>
+		<member name="max_loading_cells" type="int" setter="set_max_loading_cells" getter="get_max_loading_cells" default="4">
+			Cells loading on workers at once, nearest and highest priority first.
+		</member>
+		<member name="partition_button" type="Callable" setter="" getter="_get_partition_button" default="Callable()">
+			Editor button: [method partition].
+		</member>
+		<member name="path_tracing_cells" type="bool" setter="set_path_tracing_cells" getter="is_path_tracing_cells" default="true">
+			If [code]true[/code], each streamed cell's geometry gets a top-level acceleration structure partition of its own in the path tracer, so loading or unloading a cell rebuilds only that partition, and the bottom-level acceleration structures of a loaded cell's meshes are built ahead, under the renderer's per-frame budget, while its stand-ins still show. Has no effect where the renderer lacks these calls.
+		</member>
+		<member name="restore_button" type="Callable" setter="" getter="_get_restore_button" default="Callable()">
+			Editor button: [method restore].
+		</member>
+		<member name="streaming" type="bool" setter="set_streaming" getter="is_streaming" default="true">
+			Load cells round the views. Off: every cell is loaded.
+		</member>
+		<member name="unload_hysteresis" type="float" setter="set_unload_hysteresis" getter="get_unload_hysteresis" default="0.1">
+			A cell leaves only once every view is past its reach plus this share of it.
+		</member>
+	</members>
+	<constants>
+		<constant name="CELL_UNLOADED" value="0" enum="CellState">
+			Not in memory.
+		</constant>
+		<constant name="CELL_LOADING" value="1" enum="CellState">
+			Loading on a worker.
+		</constant>
+		<constant name="CELL_READY" value="2" enum="CellState">
+			Loaded, waiting for the main thread.
+		</constant>
+		<constant name="CELL_ADDING" value="3" enum="CellState">
+			Its actors are going into the tree.
+		</constant>
+		<constant name="CELL_LOADED" value="4" enum="CellState">
+			In.
+		</constant>
+		<constant name="CELL_REMOVING" value="5" enum="CellState">
+			Its actors are leaving the tree.
+		</constant>
+	</constants>
+</class>

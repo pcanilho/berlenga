@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 from misc.utility.scons_hints import *
 
+import os
+
 Import("env")
 Import("env_modules")
 
@@ -15,3 +17,73 @@ if not (env.get("module_betsy_enabled", True) and (env.editor_build or env.get("
 module_obj = []
 env_terrain_deform.add_source_files(module_obj, "*.cpp")
 env.modules_sources += module_obj
+
+
+# The world cache's code fingerprint (world_cache.cpp, docs/ideas/scene-cache.md): a SHA-256 over every source file that
+# can shape what a cached stage computes, plus the compiler and the build options, written to world_cache_code.gen.h.
+# A piece's key holds it instead of the executable's stamp, so a rebuild that touched only the renderer, the editor or
+# a platform layer keeps every piece, and a change to any generator, to core or to the scene resources drops them all
+# (the build-system practice of keying derived outputs on their inputs' content: Bazel's action keys, ccache's direct
+# mode, Unreal's derived data cache keys).
+def _world_cache_code_hash():
+    import hashlib
+    import os
+
+    import methods
+
+    root = Dir("#").abspath
+    # Directories read, then directories whose code computes nothing a cached stage keeps (the renderer and its
+    # drivers, editor, platform layers, audio, text, XR, script languages and networking). The renderer's mesh and
+    # array packing (rendering_server.cpp) shapes stored meshes, so it is read again below.
+    read = ["core", "scene", "servers", "modules", "thirdparty"]
+    skip = {
+        "servers/rendering", "servers/audio", "servers/display", "servers/xr", "servers/camera", "servers/text",
+        "servers/movie_writer", "servers/debugger",
+        "modules/gdscript", "modules/mono", "modules/openxr", "modules/text_server_adv", "modules/text_server_fb",
+        "modules/webxr", "modules/webrtc", "modules/websocket", "modules/multiplayer", "modules/enet", "modules/upnp",
+        "modules/jsonrpc", "modules/theora", "modules/ogg", "modules/vorbis", "modules/mp3",
+        "modules/interactive_music", "modules/camera", "modules/mobile_vr", "modules/lightmapper_rd",
+        "modules/objectdb_profiler",
+    }
+    also = ["servers/rendering/rendering_server.cpp", "servers/rendering/rendering_server.h"]
+    # Shaders too: a GPU bake that a generator dispatches shapes its output as its C++ does.
+    exts = (".cpp", ".h", ".hpp", ".c", ".cc", ".inc", ".inl", ".glsl", ".glslinc")
+    files = []
+    for top in read:
+        for dirpath, dirnames, filenames in os.walk(os.path.join(root, top)):
+            rel = os.path.relpath(dirpath, root).replace("\\", "/")
+            if rel in skip:
+                dirnames[:] = []
+                continue
+            dirnames.sort()
+            for f in sorted(filenames):
+                if f.endswith(exts) and ".gen." not in f:
+                    files.append(rel + "/" + f)
+    files += also
+    h = hashlib.sha256()
+    for rel in files:
+        h.update(rel.encode() + b"\0")
+        with open(os.path.join(root, rel), "rb") as fh:
+            # Line ends normalised: a Windows checkout (CRLF) keys the same as a Linux one.
+            h.update(fh.read().replace(b"\r\n", b"\n"))
+        h.update(b"\0")
+    build = [
+        env["platform"], env["target"], env["arch"], env["precision"], str(env.get("optimize", "")),
+        str(env.get("dev_build", False)), str(env.get("use_llvm", False)), str(env.get("lto", "")),
+        env.subst("$CXX"), str(methods.get_compiler_version(env)), env.subst("$CCFLAGS $CXXFLAGS"),
+    ]
+    h.update("\0".join(build).encode())
+    return h.hexdigest(), len(files)
+
+
+_wc_hash, _wc_files = _world_cache_code_hash()
+_wc_text = (
+    "/* THIS FILE IS GENERATED DO NOT EDIT */\n#pragma once\n\n"
+    "// SHA-256 over %d source files and the build options (modules/terrain_deform/SCsub).\n"
+    '#define WORLD_CACHE_CODE_HASH "%s"\n' % (_wc_files, _wc_hash)
+)
+_wc_path = File("world_cache_code.gen.h").srcnode().abspath
+_wc_old = open(_wc_path).read() if os.path.exists(_wc_path) else ""
+if _wc_old != _wc_text:  # Written only on change, so an unchanged tree recompiles nothing.
+    with open(_wc_path, "w", newline="\n") as fh:
+        fh.write(_wc_text)

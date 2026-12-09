@@ -1845,6 +1845,10 @@ void WeatherMap3D::_notification(int p_what) {
 			WorldContracts::unregister_weather(this);
 			set_physics_process_internal(false);
 			_free_shafts();
+			_free_sky_view_table();
+			_free_cloud_cell_mask();
+			_free_cloud_cell_table();
+			_free_cloud_sky_vis();
 			_finish_shadow_bake(true);
 			_finish_sky_shadow_bake(true);
 			_finish_light_grid_bake(true);
@@ -1909,6 +1913,10 @@ void WeatherMap3D::_notification(int p_what) {
 			_apply_near_ground(float(dt));
 			_apply_haze();
 			_update_shafts();
+			_update_sky_view_table();
+			_update_sky_reprojection_layer();
+			_update_cloud_cell_mask();
+			_update_cloud_sky_vis(dt);
 			_update_contact(wdt);
 			_tracks_step(float(dt));
 			if (update_accum >= period) {
@@ -2723,27 +2731,53 @@ void WeatherMap3D::_update_drainage(float p_dt_h) {
 	const float gamma = 0.03f;
 	const float nb = Math::sqrt(9.81f * gamma / tk);
 	const float c_per_k = Math::sqrt(9.81f / (tk * gamma));
+	// The slope of each cell only changes with the heights (the map moved, or a height came in): taken once, not
+	// every frame.
+	if (drain_geom_cs != cs || drain_geom_height.size() != uint32_t(n * n) || memcmp(drain_geom_height.ptr(), h, sizeof(float) * n * n) != 0) {
+		drain_geom_cs = cs;
+		drain_geom_height.resize(n * n);
+		memcpy(drain_geom_height.ptr(), h, sizeof(float) * n * n);
+		drain_geom.resize(n * n * 4);
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				float *gm = &drain_geom[(z * n + x) * 4];
+				const float hx0 = h[z * n + MAX(x - 1, 0)], hx1 = h[z * n + MIN(x + 1, n - 1)];
+				const float hz0 = h[MAX(z - 1, 0) * n + x], hz1 = h[MIN(z + 1, n - 1) * n + x];
+				gm[0] = gm[1] = gm[2] = gm[3] = 0.0f;
+				if (!Math::is_finite(hx0 + hx1 + hz0 + hz1)) {
+					continue; // smoothstep 0: no flow
+				}
+				const Vector2 grad((hx1 - hx0) / (float(MIN(x + 1, n - 1) - MAX(x - 1, 0)) * cs), (hz1 - hz0) / (float(MIN(z + 1, n - 1) - MAX(z - 1, 0)) * cs));
+				const float tn = grad.length();
+				const float sin_a = tn / Math::sqrt(1.0f + tn * tn);
+				gm[3] = Math::smoothstep(0.03f, 0.08f, sin_a);
+				if (gm[3] != 0.0f) {
+					const Vector2 down = -grad / tn;
+					gm[0] = down.x;
+					gm[1] = down.y;
+					gm[2] = sin_a;
+				}
+			}
+		}
+	}
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
-			const float hx0 = h[z * n + MAX(x - 1, 0)], hx1 = h[z * n + MIN(x + 1, n - 1)];
-			const float hz0 = h[MAX(z - 1, 0) * n + x], hz1 = h[MIN(z + 1, n - 1) * n + x];
+			const float *gm = &drain_geom[i * 4];
 			float *o = &d[i * 3];
 			o[0] = o[1] = 0.0f;
 			o[2] = 5.0f;
-			if (!Math::is_finite(hx0 + hx1 + hz0 + hz1)) {
+			if (gm[3] == 0.0f) {
 				continue;
 			}
-			const Vector2 grad((hx1 - hx0) / (float(MIN(x + 1, n - 1) - MAX(x - 1, 0)) * cs), (hz1 - hz0) / (float(MIN(z + 1, n - 1) - MAX(z - 1, 0)) * cs));
-			const float tn = grad.length();
-			const float sin_a = tn / Math::sqrt(1.0f + tn * tn);
+			const float sin_a = gm[2];
 			const float cold = MAX(-cool[i], 0.0f) * drain_level;
 			const float warm = MIN(0.25f * MAX(cool[i], 0.0f), 5.0f) * upslope_level;
-			const float peak = 0.322f * (cold - warm) * c_per_k * Math::smoothstep(0.03f, 0.08f, sin_a); // < 0: upslope
+			const float peak = 0.322f * (cold - warm) * c_per_k * gm[3]; // < 0: upslope
 			if (peak == 0.0f) {
 				continue;
 			}
-			const Vector2 down = -grad / tn;
+			const Vector2 down(gm[0], gm[1]);
 			o[0] = down.x * peak;
 			o[1] = down.y * peak;
 			const float k = peak > 0.0f ? 0.2f : 2.0f;
@@ -4796,11 +4830,11 @@ void WeatherMap3D::update_cloud_shadow() {
 }
 
 void WeatherMap3D::_start_sky_shadow_bake() {
-	sky_shadow_timer = 0.0;
 	DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
 	if (!light || !is_inside_tree() || WeatherSkyMaterial::find_for(this).is_null()) {
-		return;
+		return; // tried again next tick: the first bake waits for the sky, not for a period
 	}
+	sky_shadow_timer = 0.0;
 	const Basis basis = light->get_global_basis().orthonormalized();
 	const Vector3 to_sun = basis.get_column(2);
 	if (to_sun.y < 0.02f) {
@@ -4970,11 +5004,11 @@ void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
 }
 
 void WeatherMap3D::_start_light_grid_bake() {
-	light_grid_timer = 0.0;
 	DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
 	if (!light || !is_inside_tree() || WeatherSkyMaterial::find_for(this).is_null()) {
-		return;
+		return; // tried again next tick: the first bake waits for the sky, not for a period
 	}
+	light_grid_timer = 0.0;
 	const Vector3 to_sun = light->get_global_basis().orthonormalized().get_column(2);
 	if (to_sun.y < 0.02f) {
 		return;
@@ -5014,7 +5048,9 @@ void WeatherMap3D::_start_light_grid_bake() {
 }
 
 void WeatherMap3D::_launch_light_grid_level() {
-	light_grid_task = WorkerThreadPool::get_singleton()->add_template_group_task(light_grid_bake, &LightGridBake::row, (void *)nullptr, kLightGridResolution, -1, false, String("Cloud light grid"));
+	// The first grid at high priority: until it lands the sky marches without it (its light levels and the empty-space
+	// skip), at twice the cost, and a low priority task waits behind a scene's long loading jobs.
+	light_grid_task = WorkerThreadPool::get_singleton()->add_template_group_task(light_grid_bake, &LightGridBake::row, (void *)nullptr, kLightGridResolution, -1, light_grid_texture.is_null(), String("Cloud light grid"));
 }
 
 // A level a frame (Nubis amortises its grid over frames too): each level needs the one above it done.
@@ -5558,7 +5594,9 @@ void WeatherMap3D::_step_cover_map() {
 		m0 = CoverMap();
 		m1 = CoverMap();
 		cover_map_pending = CoverMap();
-		_start_cover_map_bake(e + lead);
+		// The evolve now first, then one a lead past it: the pair brackets the sky's evolve as soon as both are in
+		// (a first bake a lead ahead left the sky without the map for that lead and two bakes, at twice the cost).
+		_start_cover_map_bake(e);
 		return;
 	}
 	if (!cover_map_pending.valid && cover_map_task == WorkerThreadPool::INVALID_TASK_ID) {
@@ -5576,17 +5614,49 @@ void WeatherMap3D::_apply_cover_map(const Ref<WeatherSkyMaterial> &p_sky) {
 	const float size = kCoverMapResolution * kCoverMapTexel;
 	const Vector4 ra(a.corner_v.x, a.corner_v.y, a.corner_u.x, a.corner_u.y);
 	const Vector4 rb(b.corner_v.x, b.corner_v.y, b.corner_u.x, b.corner_u.y);
+	cover_map_applied = false;
 	if (!cloud_cover_map) {
 		p_sky->set_cloud_cover_map(Ref<Texture2D>(), Vector4(), Ref<Texture2D>(), Vector4(), size, 0.0f);
 	} else if (a.valid && b.valid && a.scales == scales && b.scales == scales && b.evolve == e && a.evolve == e) {
 		p_sky->set_cloud_cover_map(b.texture, rb, b.texture, rb, size, 1.0f);
+		cover_map_applied = true;
 	} else if (a.valid && b.valid && a.scales == scales && b.scales == scales && e >= a.evolve && e <= b.evolve && b.evolve > a.evolve) {
 		p_sky->set_cloud_cover_map(a.texture, ra, b.texture, rb, size, (e - a.evolve) / (b.evolve - a.evolve));
+		cover_map_applied = true;
 	} else {
 		p_sky->set_cloud_cover_map(Ref<Texture2D>(), Vector4(), Ref<Texture2D>(), Vector4(), size, 0.0f);
 	}
 	cover_map_retired[0].unref();
 	cover_map_retired[1].unref();
+}
+
+// What the sky still draws without (benches wait on an empty list, as on get_rendering_not_ready_reasons()): the
+// bakes the cloud march reads to skip work (the light grid and its empty-space skip, the cover map) and the cloud
+// shadows. Until they land the clouds look the same but cost about twice as much.
+PackedStringArray WeatherMap3D::get_sky_not_ready_reasons() const {
+	PackedStringArray r;
+	if (!is_inside_tree() || active != this || WeatherSkyMaterial::find_for(const_cast<WeatherMap3D *>(this)).is_null()) {
+		return r;
+	}
+	if (cloud_cover_map && !cover_map_applied) {
+		r.push_back("cover_map");
+	}
+	if (cloud_sky_vis && sky_vis_ready < 0) {
+		r.push_back("sky_vis");
+	}
+	const DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
+	if (light && light->get_global_basis().orthonormalized().get_column(2).y >= 0.02f) {
+		if (light_grid_texture.is_null()) {
+			r.push_back("light_grid");
+		}
+		if (sky_shadow_texture.is_null()) {
+			r.push_back("sky_shadow");
+		}
+		if (shadow_texture.is_null()) {
+			r.push_back("cloud_shadow");
+		}
+	}
+	return r;
 }
 
 void WeatherMap3D::_apply_shadow() {
@@ -5937,6 +6007,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gust_intensity"), &WeatherMap3D::get_gust_intensity);
 	ClassDB::bind_method(D_METHOD("set_cloud_cover", "cover"), &WeatherMap3D::set_cloud_cover);
 	ClassDB::bind_method(D_METHOD("get_cloud_cover"), &WeatherMap3D::get_cloud_cover);
+	ClassDB::bind_method(D_METHOD("get_sky_not_ready_reasons"), &WeatherMap3D::get_sky_not_ready_reasons);
 	ClassDB::bind_method(D_METHOD("set_cloud_type", "type"), &WeatherMap3D::set_cloud_type);
 	ClassDB::bind_method(D_METHOD("get_cloud_type"), &WeatherMap3D::get_cloud_type);
 	ClassDB::bind_method(D_METHOD("set_cloud_variation", "variation"), &WeatherMap3D::set_cloud_variation);
@@ -5981,6 +6052,14 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_distant_shafts", "enabled"), &WeatherMap3D::set_distant_shafts);
 	ClassDB::bind_method(D_METHOD("is_distant_shafts"), &WeatherMap3D::is_distant_shafts);
 	ClassDB::bind_method(D_METHOD("set_cloud_cover_map", "enabled"), &WeatherMap3D::set_cloud_cover_map);
+	ClassDB::bind_method(D_METHOD("set_sky_view_table", "enabled"), &WeatherMap3D::set_sky_view_table);
+	ClassDB::bind_method(D_METHOD("is_sky_view_table"), &WeatherMap3D::is_sky_view_table);
+	ClassDB::bind_method(D_METHOD("set_cloud_cell_mask", "enabled"), &WeatherMap3D::set_cloud_cell_mask);
+	ClassDB::bind_method(D_METHOD("is_cloud_cell_mask"), &WeatherMap3D::is_cloud_cell_mask);
+	ClassDB::bind_method(D_METHOD("set_cloud_cell_table", "enabled"), &WeatherMap3D::set_cloud_cell_table);
+	ClassDB::bind_method(D_METHOD("is_cloud_cell_table"), &WeatherMap3D::is_cloud_cell_table);
+	ClassDB::bind_method(D_METHOD("set_cloud_sky_vis", "enabled"), &WeatherMap3D::set_cloud_sky_vis);
+	ClassDB::bind_method(D_METHOD("is_cloud_sky_vis"), &WeatherMap3D::is_cloud_sky_vis);
 	ClassDB::bind_method(D_METHOD("is_cloud_cover_map"), &WeatherMap3D::is_cloud_cover_map);
 	ClassDB::bind_method(D_METHOD("set_traced_haze", "enabled"), &WeatherMap3D::set_traced_haze);
 	ClassDB::bind_method(D_METHOD("get_traced_haze"), &WeatherMap3D::get_traced_haze);
@@ -6453,6 +6532,10 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rain_curtains"), "set_rain_curtains", "is_rain_curtains");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "distant_shafts"), "set_distant_shafts", "is_distant_shafts");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_cover_map"), "set_cloud_cover_map", "is_cloud_cover_map");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sky_view_table"), "set_sky_view_table", "is_sky_view_table");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_cell_mask"), "set_cloud_cell_mask", "is_cloud_cell_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_cell_table"), "set_cloud_cell_table", "is_cloud_cell_table");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_sky_vis"), "set_cloud_sky_vis", "is_cloud_sky_vis");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_visibility", PROPERTY_HINT_RANGE, "0.05,200,0.05,or_greater,suffix:km"), "set_haze_visibility", "get_haze_visibility");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_height", PROPERTY_HINT_RANGE, "10,5000,10,suffix:m"), "set_haze_height", "get_haze_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_storage", PROPERTY_HINT_RANGE, "0.01,10,0.01,suffix:mm"), "set_surface_storage", "get_surface_storage");

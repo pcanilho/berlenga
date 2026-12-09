@@ -47,7 +47,7 @@
 		<member name="range_scale" type="float" setter="set_range_scale" getter="get_range_scale" default="1.0">
 			Scale on each system's own loading range, used while [member radius] is [code]0.0[/code].
 		</member>
-		<member name="systems" type="int" setter="set_systems" getter="get_systems" enum="StreamingSource3D.System" is_bitfield="true" default="63">
+		<member name="systems" type="int" setter="set_systems" getter="get_systems" enum="StreamingSource3D.System" is_bitfield="true" default="127">
 			The systems the source drives.
 		</member>
 	</members>
@@ -70,7 +70,10 @@
 		<constant name="SYSTEM_PHYSX" value="32" enum="System" is_bitfield="true">
 			The order PhysX adds streamed statics in.
 		</constant>
-		<constant name="SYSTEM_ALL" value="63" enum="System" is_bitfield="true">
+		<constant name="SYSTEM_CELLS" value="64" enum="System" is_bitfield="true">
+			WorldPartition3D cells: the placed actors loaded round the source.
+		</constant>
+		<constant name="SYSTEM_ALL" value="127" enum="System" is_bitfield="true">
 			All of them.
 		</constant>
 	</constants>

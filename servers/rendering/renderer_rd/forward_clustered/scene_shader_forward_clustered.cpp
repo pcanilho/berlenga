@@ -32,8 +32,8 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
-#include "core/os/os.h"
 #include "core/math/math_defs.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -699,7 +699,8 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 			}
 
 			if (p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_OIT) {
-				// WBOIT MRT: accum (ONE/ONE) + revealage (ZERO/ONE_MINUS_SRC_COLOR).
+				// WBOIT MRT: accum (ONE/ONE) + revealage (ZERO/ONE_MINUS_SRC_COLOR), or with
+				// oit_extinction_revealage() optical depth summed (ONE/ONE), as the accumulation is.
 				RD::PipelineColorBlendState::Attachment accum_attachment;
 				accum_attachment.enable_blend = true;
 				accum_attachment.color_blend_op = RD::BLEND_OP_ADD;
@@ -717,6 +718,9 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 				reveal_attachment.dst_color_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
 				reveal_attachment.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
 				reveal_attachment.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+				if (oit_extinction_revealage()) {
+					reveal_attachment = accum_attachment;
+				}
 
 				blend_state.attachments = { accum_attachment, reveal_attachment };
 				depth_stencil_state.enable_depth_write = false; // OIT never writes depth.
@@ -936,6 +940,7 @@ SceneShaderForwardClustered::~SceneShaderForwardClustered() {
 	RD::get_singleton()->free_rid(default_vec4_xform_buffer);
 	RD::get_singleton()->free_rid(shadow_sampler);
 	RD::get_singleton()->free_rid(default_material_feedback_buffer);
+	RD::get_singleton()->free_rid(depth_prepass_material_feedback_buffer);
 
 	material_storage->shader_free(overdraw_material_shader);
 	material_storage->shader_free(default_shader);
@@ -974,7 +979,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			"\n#define USE_LIGHTMAP\n", // SHADER_COLOR_PASS_FLAG_LIGHTMAP
 			"\n#define USE_MULTIVIEW\n", // SHADER_COLOR_PASS_FLAG_MULTIVIEW
 			"\n#define MOTION_VECTORS\n", // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
-			"\n#define MODE_OIT\n", // SHADER_COLOR_PASS_FLAG_OIT
+			oit_extinction_revealage() ? "\n#define MODE_OIT\n#define OIT_EXTINCTION\n" : "\n#define MODE_OIT\n", // SHADER_COLOR_PASS_FLAG_OIT
 		};
 
 		for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
@@ -1012,7 +1017,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 		shader.initialize(shader_versions, p_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
 
-		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU) {
+		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !OS::get_singleton()->has_environment("PIPELINE_CPU_UBERSHADERS")) {
 			// On a CPU device draws never use an ubershader (RenderForwardClustered: each waits for its specialised
 			// pipeline), so its ubershader variants are not compiled: half of every group a material compiles. The
 			// advanced group (enabled with TAA's motion vectors) compiles 20 variants for each of a landscape's 200
@@ -1083,6 +1088,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["OUTPUT_IS_SRGB"] = "SHADER_IS_SRGB";
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_IN_SHADOW_PASS)";
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_forward_clustered_inc.glsl
 		actions.renames["PREVIOUS_FRAME"] = "global_previous_frame";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
@@ -1387,6 +1393,7 @@ void fragment() {
 	{
 		default_vec4_xform_buffer = RD::get_singleton()->storage_buffer_create(256);
 		default_material_feedback_buffer = RD::get_singleton()->storage_buffer_create(256);
+		depth_prepass_material_feedback_buffer = RD::get_singleton()->storage_buffer_create(256);
 		Vector<RD::Uniform> uniforms;
 		RD::Uniform u;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -1418,6 +1425,15 @@ void SceneShaderForwardClustered::enable_multiview_shader_group() {
 	shader.enable_group(SHADER_GROUP_MULTIVIEW);
 }
 
+// Weighted blended OIT's revealage as summed optical depth (extinction): Activision, "Adaptive Voxel-Based
+// Order-Independent Transparency" (SIGGRAPH 2025 Advances) keeps -log(1 - alpha) in an additive target and resolves
+// exp(-sum), as moment-based OIT's zeroth moment does (Muenstermann et al., I3D 2018). The product of (1 - alpha) is
+// the same number; both targets then blend alike (ONE/ONE), and the sum needs no multiply blend.
+bool SceneShaderForwardClustered::oit_extinction_revealage() {
+	static const bool enabled = bool(GLOBAL_GET("rendering/oit/extinction_revealage"));
+	return enabled;
+}
+
 void SceneShaderForwardClustered::enable_oit_shader_group(bool p_needs_multiview) {
 	if (p_needs_multiview || RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 		shader.enable_group(SHADER_GROUP_OIT_MULTIVIEW);
@@ -1442,6 +1458,10 @@ bool SceneShaderForwardClustered::is_advanced_shader_group_enabled(bool p_multiv
 	} else {
 		return shader.is_group_enabled(SHADER_GROUP_ADVANCED);
 	}
+}
+
+bool SceneShaderForwardClustered::is_oit_shader_group_enabled() const {
+	return shader.is_group_enabled(SHADER_GROUP_OIT);
 }
 
 uint32_t SceneShaderForwardClustered::get_pipeline_compilations(RSE::PipelineSource p_source) {

@@ -22,6 +22,7 @@
 #include "core/math/geometry_2d.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/safe_refcount.h"
+#include "core/object/worker_thread_pool.h"
 
 #include "core/object/class_db.h"
 
@@ -439,6 +440,72 @@ float WorldWater::height_at(const Vector3 &p_position) const {
 	}
 	_top_at(p_position, r);
 	return r;
+}
+
+void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const {
+	if (p_count <= 0) {
+		return;
+	}
+	LocalVector<WorldWaterProvider *> serial;
+	LocalVector<WorldWaterProvider *> parallel;
+	if (get_script_instance() == nullptr && p_count >= 256) {
+		for (WorldWaterProvider *w : providers) {
+			if (w->contract_water_parallel_height_reads()) {
+				parallel.push_back(w);
+			} else {
+				serial.push_back(w);
+			}
+		}
+	}
+	if (parallel.is_empty()) {
+		for (int i = 0; i < p_count; i++) {
+			r_heights[i] = height_at(p_positions[i]);
+		}
+		return;
+	}
+	// _top_at's rule split in two: the nearest surface above the point (a minimum) and the nearest below it (a
+	// maximum) do not depend on the order the producers are read in, so the main-thread producers go first here,
+	// the rest on workers, and the answer is height_at's.
+	LocalVector<float> above;
+	LocalVector<float> below;
+	above.resize(p_count);
+	below.resize(p_count);
+	auto merge = [&](float h, int p_i) {
+		if (!Math::is_finite(h)) {
+			return;
+		}
+		if (h >= p_positions[p_i].y) {
+			above[p_i] = MIN(above[p_i], h);
+		} else {
+			below[p_i] = MAX(below[p_i], h);
+		}
+	};
+	for (int i = 0; i < p_count; i++) {
+		above[i] = Math::INF;
+		below[i] = -Math::INF;
+		for (const WorldWaterProvider *w : serial) {
+			merge(w->contract_water_height_at(p_positions[i]), i);
+		}
+	}
+	constexpr int CHUNK = 64;
+	const int chunks = (p_count + CHUNK - 1) / CHUNK;
+	auto job = [&](uint32_t p_chunk) {
+		const int first = int(p_chunk) * CHUNK;
+		const int last = MIN(first + CHUNK, p_count);
+		float h[CHUNK];
+		for (const WorldWaterProvider *w : parallel) {
+			w->contract_water_heights_at(p_positions + first, last - first, h);
+			for (int i = first; i < last; i++) {
+				merge(h[i - first], i);
+			}
+		}
+	};
+	auto run = [](void *p_job, uint32_t p_chunk) { (*static_cast<decltype(job) *>(p_job))(p_chunk); };
+	WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(run, &job, chunks, -1, true, "WorldWater heights");
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	for (int i = 0; i < p_count; i++) {
+		r_heights[i] = Math::is_finite(above[i]) ? above[i] : below[i];
+	}
 }
 
 float WorldWater::height_except(const Vector3 &p_position, const WorldWaterProvider *p_skip, Vector3 *r_flow, Vector2 *r_sediment) const {

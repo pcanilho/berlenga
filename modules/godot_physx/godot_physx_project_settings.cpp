@@ -34,6 +34,9 @@
 
 void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/enhanced_determinism"), false);
+	// The water surface's shader compiles in only the features each node uses (a lighter compile; same picture).
+	// Off: every node compiles every feature.
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shader_feature_variants"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/simulation/solver_type", PROPERTY_HINT_ENUM, "PGS,TGS"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/allow_sleep"), true);
 	// The ocean FFT: each line's whole transform in shared memory, two dispatches a step (water_fft_rows.glsl);

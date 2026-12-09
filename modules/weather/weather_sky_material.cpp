@@ -77,6 +77,11 @@ uniform vec3 atmo_sun_irradiance = vec3(0.0); // above the air, in light energy 
 uniform vec3 atmo_moon_direction = vec3(0.0, -1.0, 0.0);
 uniform vec3 atmo_moon_irradiance = vec3(0.0);
 uniform float atmo_sun_angular_size = 0.00930; // rad, diameter
+// The sky-view table (WeatherMap3D sky_view_table; Hillaire 2020): the air past the clouds' shafts, as seen from where
+// they end, rows 0 to 127; its transmittance, rows 128 to 255; the mean sky light over a cloud (ambient_top) at texel
+// (0, 256). info: on, the factor the light was stored scaled by (half floats), the camera's height at the bake.
+uniform sampler2D atmo_view_lut : filter_linear, repeat_enable;
+uniform vec4 atmo_view_lut_info = vec4(0.0, 1.0, 0.0, 0.0);
 group_uniforms;
 
 group_uniforms clouds;
@@ -122,8 +127,20 @@ uniform float cloud_parhelia_strength : hint_range(0, 0.3) = 0.03;
 // How much the billows toward the sun shade the scattered light (times their optical depth).
 uniform float cloud_surface_occlusion : hint_range(0, 2) = 1.0;
 uniform float cloud_sky_occlusion_reach : hint_range(0, 1000) = 250.0;
+// Lighting at a lower rate along the view ray (Mueller, Smolder, SIGGRAPH Advances 2026: lighting shared between
+// samples once the volume in front hides most of it, where the density reads were the small part of a sample's cost).
+// 1: the sky occlusion's four probes (250 m reach) kept from the last sample within a quarter of their reach, half
+// once the view's transmittance is under 0.5; 2: also the two detailed near light samples every other sample once it
+// is under 0.35. 0: every sample lit in full.
+uniform int cloud_light_lod : hint_range(0, 2) = 2;
 // Short steps inside cloud as a share of the long ones (1: no refinement).
 uniform float cloud_refine : hint_range(0.1, 1) = 0.33;
+// The same for the radiance map (its clouds are filtered for lighting and reflections).
+uniform float cloud_radiance_refine : hint_range(0.1, 1) = 0.33;
+// The short steps lengthen, up to this many times (never past a long step), as the view's transmittance falls from
+// 0.7 to 0.15: behind most of a cloud a sample's share of the pixel is small (1: off).
+uniform float cloud_refine_relax : hint_range(1, 4) = 1.0;
+uniform float cloud_debug_cost = 0.0; // 1: the cumulus march's cost per pixel in place of the sky (iterations / 1024, cloud samples / 512, density reads / 8192), unscaled, with a 0 to 1 ramp along the top 3% (sky bench --debug-cost)
 // Iridescence on thin, newly formed wave cloud near the sun (diffraction by small uniform droplets): its strength.
 uniform float cloud_iridescence : hint_range(0, 1) = 0.8;
 group_uniforms;
@@ -172,7 +189,15 @@ const vec3 UP = vec3(0.0, 1.0, 0.0);
 const float rayleigh_zenith_size = 8.4e3;
 const float mie_zenith_size = 1.25e3;
 const float PLANET_RADIUS = 6371000.0;
-const float GRID_READ = 512.0; // m along the sun path to the light grid's read
+// The clouds' sky visibility baked round the camera (WeatherMap3D.cloud_sky_vis, weather_cloud_sky_vis.cpp): the sky light
+// probes' optical depths per 64 m voxel. box: corner x, z in the drift frame of the bake, texel (m), on; y: the levels'
+// bottom, spacing (m), drift at the bake (x, z). cloud_sky_vis_grid 0 computes the probes per sample (an A/B switch).
+uniform sampler2D cloud_sky_vis : filter_linear, repeat_disable;
+uniform vec4 cloud_sky_vis_box = vec4(0.0);
+uniform vec4 cloud_sky_vis_y = vec4(0.0, 1.0, 0.0, 0.0);
+uniform float cloud_sky_vis_grid = 1.0;
+uniform float cloud_light_grid_read : hint_range(32, 2048) = 512.0; // m along the sun path to the light grid's read (GRID_READ)
+uniform float cloud_steps_grazing_max : hint_range(1, 3) = 3.0; // the most long steps a grazing path takes, in cloud_steps (an A/B switch)
 
 float henyey_greenstein(float cos_theta, float g) {
 	const float k = 0.0795774715459;
@@ -260,9 +285,10 @@ float march_jitter(vec2 p_pixel, float p_time) {
 // are a low-discrepancy sequence (an R1 sequence; Roberts 2018) and its mean converges about as 1/N instead of
 // 1/sqrt(N), so thin hard-edged cloud (a shelf, a far edge) stops sparkling after a few revisits.
 float march_jitter_revisit(vec2 p_pixel, uint p_frame) {
-	vec2 p = p_pixel + 5.588238 * float(p_frame & 15u);
+	uint n = REPROJECTION_PERIOD; // frames between a pixel's samples (16, 64 with 8x8 blocks, 256 settled)
+	vec2 p = p_pixel + 5.588238 * float(p_frame % n);
 	float ign = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-	return fract(ign + 0.618034 * float((p_frame >> 4u) & 1023u));
+	return fract(ign + 0.618034 * float((p_frame / n) & 1023u));
 }
 
 uniform float atmo_light_units = 3.14159265; // pi without physical light units, else 1
@@ -288,10 +314,7 @@ uniform float town_cloud_albedo : hint_range(0, 1) = 0.8;
 vec3 town_light_at(vec3 p, out vec3 r_dir) {
 	vec3 sum = vec3(0.0);
 	r_dir = vec3(0.0, 1e-6, 0.0);
-	for (int i = 0; i < 8; i++) {
-		if (i >= town_count) {
-			break;
-		}
+	for (int i = 0; i < min(town_count, 8); i++) {
 		vec4 tp = town_pos[i];
 		vec3 v = p - tp.xyz;
 		float z = v.y;
@@ -340,7 +363,7 @@ float light_march_to_top(vec3 p, vec3 sun_dir, float d, float p_step) {
 	float d_top = (cloud_top_max - p.y) / max(sun_dir.y, 0.02);
 	float tau = 0.0;
 	float step_l = p_step;
-	for (int k = 0; k < 8 && d < d_top; k++) {
+	for (int k = 0; k < kept(8) && d < d_top; k++) {
 		float s = min(step_l, d_top - d);
 		vec3 lp = p + sun_dir * (d + 0.5 * s);
 		tau += wc_extinction(lp, wc_cover_type(lp.xz), false, s) * s;
@@ -356,7 +379,49 @@ float light_march_to_top(vec3 p, vec3 sun_dir, float d, float p_step) {
 // at that scale is a few texels across, whose trilinear blend thresholded is a box (flat faces,
 // square corners). Along the ray the jitter (and the reprojection) average the steps instead.
 // r_depth: the distance to the clouds seen, weighted by how much each step hides (for the air in front).
-vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, out float r_depth) {
+// The baked sky visibility at p (WeatherMap3D.cloud_sky_vis): the probes' optical depths (up, azimuths 0, 120 and 240
+// degrees) and the 100 m read up, the levels blended; false outside the grid or before its first bake. r_edge: 1 over
+// the grid's outer tenth, where the march blends to the computed probes so no line rings the camera.
+bool sky_vis_read(vec3 p, out vec4 r_probes, out float r_up, out float r_edge) {
+	r_probes = vec4(0.0);
+	r_up = 0.0;
+	r_edge = 1.0;
+	if (cloud_sky_vis_grid < 0.5 || cloud_sky_vis_box.w < 0.5) {
+		return false;
+	}
+	float n = float(textureSize(cloud_sky_vis, 0).y) / 8.0;
+	vec2 g = (p.xz - (cloud_drift - cloud_sky_vis_y.zw) - cloud_sky_vis_box.xy) / cloud_sky_vis_box.z - 0.5;
+	float l = (p.y - cloud_sky_vis_y.x) / cloud_sky_vis_y.y - 0.5;
+	if (any(lessThan(g, vec2(0.0))) || any(greaterThan(g, vec2(n - 1.0))) || l < -0.5 || l > 31.5) {
+		return false;
+	}
+	l = clamp(l, 0.0, 31.0);
+	vec2 e = abs((g + 0.5) / n * 2.0 - 1.0);
+	r_edge = smoothstep(0.8, 1.0, max(e.x, e.y));
+	float l0 = floor(l);
+	float l1 = min(l0 + 1.0, 31.0);
+	vec2 size = vec2(8.0 * n);
+	vec2 uv = g + 0.5;
+	vec2 t0 = vec2(mod(l0, 4.0) * 2.0 * n, floor(l0 / 4.0) * n);
+	vec2 t1 = vec2(mod(l1, 4.0) * 2.0 * n, floor(l1 / 4.0) * n);
+	float w = l - l0;
+	r_probes = mix(textureLod(cloud_sky_vis, (t0 + uv) / size, 0.0), textureLod(cloud_sky_vis, (t1 + uv) / size, 0.0), w);
+	r_up = mix(textureLod(cloud_sky_vis, (t0 + vec2(n, 0.0) + uv) / size, 0.0).r, textureLod(cloud_sky_vis, (t1 + vec2(n, 0.0) + uv) / size, 0.0).r, w);
+	return true;
+}
+
+// The baked probes' optical depth toward azimuth a (radians from +x toward +z), 35 degrees up: the first order Fourier
+// series through the three baked azimuths (0, 120, 240 degrees), exact at them and smooth between.
+float sky_vis_azimuth(vec4 p_probes, float a) {
+	float c0 = (p_probes.y + p_probes.z + p_probes.w) / 3.0;
+	float c1 = (2.0 / 3.0) * (p_probes.y - 0.5 * (p_probes.z + p_probes.w));
+	float s1 = (p_probes.z - p_probes.w) / sqrt(3.0);
+	return max(c0 + c1 * cos(a) + s1 * sin(a), 0.0);
+}
+
+// p_seg of p_segs: the stretch of the ray this invocation marches (the sky's segmented march, REPROJECTION_SEGMENT; one
+// segment marches it all).
+vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, out float r_depth) {
 #ifdef ATMO_SCATTERING
 	// The air in front hazes far clouds into the horizon (aerial perspective), so the deck runs out to it.
 	const float far = 200000.0;
@@ -395,8 +460,22 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	// Long grazing paths through the deck get more steps (up to three times, by the root of the length past
 	// 5 km), so the far clouds near the horizon are not sampled kilometres apart into dithered, stepped
 	// edges (Hillaire 2016 and Schneider's Nubis both scale the step count with the path).
-	steps = int(clamp(float(steps) * sqrt((t1 - t0) / 5000.0), float(steps), float(steps) * 3.0));
+	steps = int(clamp(float(steps) * sqrt((t1 - t0) / 5000.0), float(steps), float(steps) * cloud_steps_grazing_max));
 	float ds = (t1 - t0) / float(steps);
+	// Segmented march (docs/ideas/async-sky.md): each segment takes a run of whole long steps, so its samples lie on the
+	// same lattice as the whole ray's, from transmittance 1; the engine composites the segments front to back. Its
+	// last step ends at the stretch's end, so neighbouring stretches do not both count the overlap.
+	float seg_t0 = t0;
+	float seg_t1 = t1;
+	if (p_segs > 1) {
+		int per = (steps + p_segs - 1) / p_segs;
+		seg_t0 = t0 + float(p_seg * per) * ds;
+		seg_t1 = min(t0 + float((p_seg + 1) * per) * ds, t1);
+		if (seg_t0 >= t1) {
+			r_depth = t1;
+			return vec4(0.0, 0.0, 0.0, 1.0);
+		}
+	}
 	float cos_theta = dot(rd, sun_dir);
 	// A low sun's light crosses the deck for kilometres: two more doubling steps (to 6.4 km) under 15 degrees,
 	// so a cloud stands in its neighbours' shadow at sunset rather than every cloud lit whole.
@@ -414,8 +493,9 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	// step back and short steps (cloud_refine of a long one) while inside, back to long steps after four empty
 	// short ones. Edges and the near shading are sampled metres apart instead of tens, so they come out crisp
 	// rather than dithered, and the clear sky between clouds costs no more than before.
-	float ds_fine = ds * cloud_refine;
-	float t = t0 + jitter * ds;
+	float refine = AT_CUBEMAP_PASS ? cloud_radiance_refine : cloud_refine;
+	float ds_fine = ds * refine;
+	float t = seg_t0 + jitter * ds;
 	bool fine = false;
 	int empty = 0;
 	// The empty-space grid holds while the clouds' evolve is inside the span it was baked for.
@@ -423,16 +503,36 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	// Where the short steps last ended: a long step's hit goes back no further, so it never walks the same clear
 	// stretch twice (with the cheap sample below, a long step in a hole the erosion opened inside the shape would
 	// otherwise have sent the march back over that hole for ever).
-	float t_back = t0;
+	float t_back = seg_t0;
 	int max_iter = steps * 4;
+	// The lighting kept for cloud_light_lod: where along the ray it was taken, and its value.
+	float occ_t = -1e9;
+	float occ_v = 1.0;
+	bool near_reuse = false;
+	float near_tau = 0.0;
+	int dbg_iter = 0;
+	int dbg_samp = 0;
+	int dbg_eval = 0;
+	// Early termination across segments (docs/ideas/async-sky.md; Moloney et al. 2011's occlusion passed between pieces):
+	// the transmittance of the segments in front, 1 for a whole ray. The gates that read how much of the pixel still
+	// shows (light detail, lighting LOD, sky occlusion, the stop) read this segment's transmittance times it, so a
+	// segment behind thick cloud marches as the whole ray would there. A segment hidden from the start marches nothing.
+	float front = segment_front_transmittance(1.0);
+	float vis = front;
+	if (front < 0.01) {
+		r_depth = t1;
+		return vec4(0.0, 0.0, 0.0, 1.0);
+	}
 	for (int i = 0; i < max_iter; i++) {
-		if (t > t1) {
+		if (t > seg_t1) {
 			break;
 		}
+		dbg_iter++;
+		dbg_eval++;
 		// Inside cloud the short step also stays under 0.4% of the distance (100 m at 25 km): at a grazing view the long
 		// steps run to 600 m, a third of that still stepped through a thin hard-edged layer (a shelf, a far deck) in a
 		// handful of samples, which no amount of jitter averaging settled into anything smoother than a grain.
-		float st = fine ? min(ds_fine, max(40.0, 0.004 * t)) : ds;
+		float st = fine ? min(min(ds_fine, max(40.0, 0.004 * t)) * mix(1.0, cloud_refine_relax, smoothstep(0.7, 0.15, vis)), ds) : ds;
 		vec3 pl = ro + rd * t;
 		vec3 p = vec3(cam.x + rd.x * t, length(pl) - PLANET_RADIUS, cam.z + rd.z * t);
 		vec2 ct = wc_cover_type(p.xz);
@@ -442,7 +542,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// step that lands in a thin eroded edge still finds it. With the eroded sample a far thin edge was found only
 		// by the steps that happened to land in it, a different few each frame: a stipple the reprojection settled
 		// slowly. It also skips the detail reads in the clear air round the clouds.
-		float sigma = wc_extinction_p(p, ct, fine || cloud_refine >= 1.0, min(st, t * p_pixel), profile);
+		float sigma = wc_extinction_p(p, ct, fine || refine >= 1.0, min(st, t * p_pixel), profile);
 		if (sigma <= 1e-6) {
 			if (fine) {
 				empty++;
@@ -462,10 +562,18 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 					st = max(st, floor(jump / ds) * ds);
 				}
 			}
+			if (p_segs > 1 && (i & 3) == 3) {
+				// Clear air: the front may have closed meanwhile.
+				front = segment_front_transmittance(transmittance);
+				vis = transmittance * front;
+				if (vis < 0.01) {
+					break;
+				}
+			}
 			t += st;
 			continue;
 		}
-		if (!fine && cloud_refine < 1.0) {
+		if (!fine && refine < 1.0) {
 			// The last long step was clear: go back to just after it and walk in short steps.
 			fine = true;
 			empty = 0;
@@ -473,6 +581,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			continue;
 		}
 		empty = 0;
+		dbg_samp++;
 		// Optical depth towards the sun. The first two samples (0 to 16 m, 16 to 64 m) read the eroded detail
 		// (Nubis Cubed keeps its first two in the view march for this): each billow shades the next, so crests
 		// stand lit over darker creases. Past them, steps doubling from 64 m read the shape alone (Frostbite's
@@ -481,13 +590,26 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		float d = 0.0;
 		int coarse = light_steps;
 		float step_l = 25.0;
-		if (transmittance > 0.15 && cloud_light_near > 0.5) {
+		if (vis > 0.15 && cloud_light_near > 0.5) {
 			vec3 l0p = p + sun_dir * 8.0;
 			vec3 l1p = p + sun_dir * 40.0;
 			// The detail read at the billows' scale (64 m and up, four pixels' footprint far away): the billows
 			// shade each other, while the finest noise shading itself showed as a grain over far cloud faces.
 			float fp = max(64.0, 4.0 * min(st, t * p_pixel));
-			tau_near = wc_extinction(l0p, ct, true, fp) * 16.0 + wc_extinction(l1p, wc_cover_type(l1p.xz), true, fp) * 48.0;
+			// cloud_light_lod 2: every other sample keeps the last, once three parts in four of the pixel are hidden.
+			near_reuse = cloud_light_lod >= 2 && vis < 0.35 && !near_reuse;
+			if (near_reuse) {
+				tau_near = near_tau;
+			} else {
+				// Both near samples from one call site (one copy of the detailed density in the code).
+				tau_near = 0.0;
+				for (int k = 0; k < kept(2); k++) {
+					vec3 q = k == 0 ? l0p : l1p;
+					tau_near += wc_extinction(q, k == 0 ? ct : wc_cover_type(q.xz), true, fp) * (k == 0 ? 16.0 : 48.0);
+				}
+				near_tau = tau_near;
+				dbg_eval += 2;
+			}
 			d = 64.0;
 			step_l = 64.0;
 			coarse = light_steps - 1;
@@ -501,8 +623,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// against a low sun start hundreds of metres apart along it, so a clear path took on its neighbours' clouds and
 		// sunlit rims went dull. Reading where the path crosses a level's height leaves only the 256 m across.
 		float grid_dy = (cloud_light_grid_y.y - cloud_light_grid_y.x) / float(textureSize(cloud_light_grid, 0).z);
-		float grid_f = (p.y + sun_dir.y * GRID_READ - cloud_light_grid_y.x) / grid_dy - 0.5;
-		float grid_d = GRID_READ + (ceil(grid_f) - grid_f) * grid_dy / max(sun_dir.y, 0.02);
+		float grid_f = (p.y + sun_dir.y * cloud_light_grid_read - cloud_light_grid_y.x) / grid_dy - 0.5;
+		float grid_d = cloud_light_grid_read + (ceil(grid_f) - grid_f) * grid_dy / max(sun_dir.y, 0.02);
 		vec3 gp = p + sun_dir * grid_d;
 		vec3 grid_uvw = vec3((gp.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp.z - cloud_light_grid_box.y) / cloud_light_grid_box.z, (gp.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 		bool grid = cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(grid_uvw, vec3(0.0))) && all(lessThanEqual(grid_uvw.xy, vec2(1.0)));
@@ -525,6 +647,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			}
 			vec3 lp = p + sun_dir * (d + 0.5 * step_l);
 			float dt = wc_extinction(lp, wc_cover_type(lp.xz), false, step_l) * step_l;
+			dbg_eval++;
 			tau += dt;
 			// Behind the gate the first 75 m of the coarse march stand in for the near samples, so the shading
 			// does not jump between neighbouring pixels whose jittered steps fall either side of the gate.
@@ -535,6 +658,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			step_l *= 2.0;
 		}
 		float grid_z = (ceil(grid_f) + 0.5) * grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
+		float tau_grid = 0.0;
 		if (grid) {
 			// The read level steps up by one where the read height crosses a level, a jump in the shading that drew a
 			// sloping underside (an anvil's) in contour bands. So also read the next level up, a level's climb further
@@ -543,16 +667,24 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			float k_l = grid_dy / max(sun_dir.y, 0.02);
 			vec3 mp = p + sun_dir * (grid_d + 0.5 * k_l);
 			float tau_b = tau + wc_extinction(mp, wc_cover_type(mp.xz), false, k_l) * k_l;
+			dbg_eval++;
 			vec3 gp_b = gp + sun_dir * k_l;
 			float z_b = grid_z + grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
 			if (z_b < 1.0) {
 				tau_b += light_grid_read(gp_b.xz, z_b).r;
 			}
 			float tau_a = tau + (grid_z < 1.0 ? light_grid_read(gp.xz, grid_z).r : 0.0);
-			float tau_grid = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
-			tau = far_w > 0.0 ? mix(tau_grid, tau + light_march_to_top(p, sun_dir, d, max(step_l, 64.0)), far_w) : tau_grid;
+			tau_grid = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
+		}
+		// The march to the layer's top from one call site (each site is a whole copy of the density in the code).
+		float tau_top = 0.0;
+		if (grid ? far_w > 0.0 : cloud_light_grid_enabled) {
+			tau_top = light_march_to_top(p, sun_dir, d, grid ? max(step_l, 64.0) : step_l);
+		}
+		if (grid) {
+			tau = far_w > 0.0 ? mix(tau_grid, tau + tau_top, far_w) : tau_grid;
 		} else if (cloud_light_grid_enabled) {
-			tau += light_march_to_top(p, sun_dir, d, step_l);
+			tau += tau_top;
 		}
 		// Multiple scattering by Wrenninge's octaves: scattering, extinction and phase eccentricity
 		// each halved per octave.
@@ -589,7 +721,15 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// Sky light from above is cut by the cloud over the point (Nubis Cubed scales its ambient by the summed
 		// density toward the sky; SunshineClouds2 reads the density one step up): one coarse read 100 m above,
 		// so undersides and the lee of towers darken while the tops stay open to the sky.
-		float up_tau = transmittance > 0.15 ? wc_extinction(p + vec3(0.0, 100.0, 0.0), ct, false, 100.0) * 100.0 : 2.0 * (1.0 - hf);
+		vec4 sv_probes;
+		float sv_up;
+		float sv_edge;
+		bool sv_on = vis > 0.15 && sky_vis_read(p, sv_probes, sv_up, sv_edge);
+		float up_tau = vis > 0.15 ? (sv_on && sv_edge <= 0.0 ? sv_up : wc_extinction(p + vec3(0.0, 100.0, 0.0), ct, false, 100.0) * 100.0) : 2.0 * (1.0 - hf);
+		if (sv_on && sv_edge > 0.0) {
+			up_tau = mix(sv_up, up_tau, sv_edge);
+		}
+		dbg_eval += vis > 0.15 && !(sv_on && sv_edge <= 0.0) ? 1 : 0;
 		float sky_vis = mix(0.5, 1.0, exp(-up_tau));
 		// Sky visibility over a turret's reach (cloud_sky_occlusion_reach, 250 m): the transmittance toward four points
 		// of the upper hemisphere (up, and 35 degrees up toward the camera and either side), as ambient occlusion is
@@ -597,18 +737,38 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// from the summed density toward the sky). A crest sees open sky and stays bright, a crease between turrets sees
 		// cloud on every side and darkens: the turrets stand in relief on a face the sun does not reach, where one read
 		// straight up left a storm tower's shaded wall a single flat tone.
-		if (cloud_sky_occlusion_reach > 0.0 && transmittance > 0.15) {
-			float L = cloud_sky_occlusion_reach;
-			vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
-			vec3 sv = vec3(-hv.z, 0.0, hv.x);
-			vec3 d1 = normalize(hv + vec3(0.0, 0.7, 0.0));
-			vec3 d2 = normalize(sv + vec3(0.0, 0.7, 0.0));
-			vec3 d3 = normalize(-sv + vec3(0.0, 0.7, 0.0));
-			float v = 0.4 * exp(-wc_extinction(p + vec3(0.0, L, 0.0), ct, false, L) * L);
-			v += 0.2 * exp(-wc_extinction(p + d1 * L, wc_cover_type((p + d1 * L).xz), false, L) * L);
-			v += 0.2 * exp(-wc_extinction(p + d2 * L, wc_cover_type((p + d2 * L).xz), false, L) * L);
-			v += 0.2 * exp(-wc_extinction(p + d3 * L, wc_cover_type((p + d3 * L).xz), false, L) * L);
+		float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (vis > 0.5 ? 0.25 : 0.5) : -1.0;
+		if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15 && abs(t - occ_t) < occ_keep) {
+			sky_vis = occ_v;
+		} else if (cloud_sky_occlusion_reach > 0.0 && vis > 0.15) {
+			// The baked field where it holds (up, and toward the camera and either side through its azimuth series);
+			// the four probes computed past it, blended over its outer tenth. The probes come from one loop, one copy
+			// of the density in the code (they were two sets of four).
+			float v = 0.0;
+			if (sv_on) {
+				float a = atan(-rd.z, -rd.x);
+				v = 0.4 * exp(-sv_probes.x);
+				v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a));
+				v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a + 0.5 * PI));
+				v += 0.2 * exp(-sky_vis_azimuth(sv_probes, a - 0.5 * PI));
+			}
+			float w_c = sv_on ? sv_edge : 1.0;
+			if (w_c > 0.0) {
+				float L = cloud_sky_occlusion_reach;
+				vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
+				vec3 sv = vec3(-hv.z, 0.0, hv.x);
+				float vc = 0.0;
+				for (int k = 0; k < kept(4); k++) {
+					vec3 dir = k == 0 ? vec3(0.0, 1.0, 0.0) : normalize((k == 1 ? hv : (k == 2 ? sv : -sv)) + vec3(0.0, 0.7, 0.0));
+					vec3 q = p + dir * L;
+					vc += (k == 0 ? 0.4 : 0.2) * exp(-wc_extinction(q, k == 0 ? ct : wc_cover_type(q.xz), false, L) * L);
+				}
+				v = sv_on ? mix(v, vc, w_c) : vc;
+				dbg_eval += sv_on ? 0 : 4;
+			}
 			sky_vis = mix(0.15, 1.0, v);
+			occ_t = t;
+			occ_v = sky_vis;
 		}
 		light += mix(ambient_bottom, ambient_top, mix(0.4, 1.0, hf)) * mix(0.5, 1.0, sqrt(1.0 - profile)) * sky_vis * 1.4;
 		// Light bounced off the sunlit clouds round the point (cloud-to-cloud interreflection): the light grid's green
@@ -628,10 +788,9 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// air beyond adds nothing), its light falling off as the inverse square times a smooth window to the reach
 		// (Karis 2013), forward-scattered through the thin part and diffused through the rest (two-stream, as the
 		// sun's).
-		for (int li = 0; li < 8; li++) {
-			if (li >= cloud_light_count) {
-				break;
-			}
+		// The count bounds the loop (not 8 with a break): a constant bound let the driver unroll eight copies of the
+		// three density reads below, much of the shader's code (docs/ideas/clouds.md, compile time, 8 Dec).
+		for (int li = 0; li < min(cloud_light_count, 8); li++) {
 			vec3 lv = cloud_lights[li].xyz - p;
 			float ld2 = dot(lv, lv);
 			float reach = cloud_lights[li].w;
@@ -642,7 +801,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			vec3 to_l = lv / max(ld, 0.001);
 			float seg = min(ld, 600.0) / 3.0;
 			float tl = 0.0;
-			for (int k = 0; k < 3; k++) {
+			for (int k = 0; k < kept(3); k++) {
 				vec3 q = p + to_l * (seg * (float(k) + 0.5));
 				tl += wc_extinction(q, wc_cover_type(q.xz), false, seg) * seg;
 			}
@@ -661,15 +820,24 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			float tau_up = sigma * max(p.y - wc_base_at(p.xz), 0.0);
 			light += e_town * (star_energy_per_lux * cloud_brightness * town_cloud_albedo / PI) / (1.0 + 0.75 * (1.0 - 0.85) * tau_up);
 		}
+		if (p_segs > 1) {
+			st = min(st, seg_t1 - t);
+		}
 		// Energy-conserving step (Hillaire 2016): albedo 1, so the scattering is the extinction.
 		float tr = exp(-sigma * st);
 		radiance += transmittance * light * (1.0 - tr);
 		depth_sum += t * transmittance * (1.0 - tr);
 		transmittance *= tr;
-		if (transmittance < 0.01) {
+		front = segment_front_transmittance(transmittance);
+		vis = transmittance * front;
+		if (vis < 0.01) {
 			break;
 		}
 		t += st;
+	}
+	if (cloud_debug_cost > 0.5) {
+		r_depth = t0;
+		return vec4(float(dbg_iter) / 1024.0, float(dbg_samp) / 512.0, float(dbg_eval) / 8192.0, 0.0);
 	}
 	// Far clouds fade into the air.
 	r_depth = transmittance < 1.0 ? depth_sum / (1.0 - transmittance) : t1;
@@ -1501,10 +1669,7 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 	float tr = 1.0;
 	float wsum = 0.0;
 	float dsum = 0.0;
-	for (int i = 0; i < 8; i++) {
-		if (i >= cloud_storm_count) {
-			break;
-		}
+	for (int i = 0; i < min(cloud_storm_count, 8); i++) {
 		float rain = cloud_storm_rain[i];
 		if (rain < 0.5) {
 			continue;
@@ -1926,7 +2091,8 @@ vec4 march_dust(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient
 
 const char *SKY_BODY_B = R"(
 // The three layers in the order the camera meets them: low cumulus, the mid slab, the high sheet.
-vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, out float r_depth) {
+// p_all false: a segment of a segmented march that holds the cumulus' stretch alone (march_clouds).
+vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, bool p_all, out float r_depth) {
 	// The mid sheet over the cumulus dims their sun (as it shades the ground in the shadow bake): read once a
 	// pixel, where the view ray crosses the middle of the cumulus layer (at most 30 km out), followed up the sun
 	// to the sheet. Two-stream transmission, as the bake: most of the light comes through scattered, not cut.
@@ -1953,7 +2119,11 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 		sun_low *= 1.0 / (1.0 + 0.75 * 0.15 * tau_m);
 	}
 	float d_low;
-	vec4 low = march_cumulus(cam, rd, sun_dir, sun_low, ambient_top, ambient_bottom, steps, jitter, p_pixel, d_low);
+	vec4 low = march_cumulus(cam, rd, sun_dir, sun_low, ambient_top, ambient_bottom, steps, jitter, p_pixel, p_seg, p_segs, d_low);
+	if (!p_all) {
+		r_depth = d_low;
+		return low;
+	}
 	float d_mid;
 	vec4 mid = march_altocumulus(cam, rd, sun_dir, sun_mid, ambient_top, ambient_bottom, jitter, p_pixel, d_mid);
 	// The virga hangs under the mid layer: met before it from below, after it from above.
@@ -2006,10 +2176,17 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 }
 
 // The cloud layers and the storms' rain shafts below them, nearer first.
-vec4 march_clouds(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, out float r_depth) {
+// p_seg of p_segs: the sky's segmented march (REPROJECTION_SEGMENT). Each segment marches its stretch of the cumulus;
+// the other layers, the lake snow, dust and rain shafts go in the segment at the end the camera meets them from: the last
+// from inside or under the cumulus, the first from above it.
+vec4 march_clouds(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, out float r_depth) {
 	float d;
-	vec4 o = march_cloud_layers(cam, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, steps, jitter, p_pixel, d);
+	bool all_layers = p_segs <= 1 || p_seg == (cam.y < cloud_top_max ? p_segs - 1 : 0);
+	vec4 o = march_cloud_layers(cam, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, steps, jitter, p_pixel, p_seg, p_segs, all_layers, d);
 	r_depth = d;
+	if (!all_layers) {
+		return o;
+	}
 	if (cloud_lake.x > 0.0) {
 		float d_snow;
 		vec4 ls = march_lake_snow(cam, rd, sun_dir, sun_radiance, ambient_bottom, jitter, 0.0, 1e9, d_snow);
@@ -2046,10 +2223,7 @@ vec4 march_clouds(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambie
 // cloud's opacity along the ray. Drawn at full resolution, so cloud reprojection never smears a flash.
 vec3 lightning_glow(vec3 cam, vec3 rd, float opacity) {
 	vec3 sum = vec3(0.0);
-	for (int i = 0; i < 4; i++) {
-		if (i >= lightning_count) {
-			break;
-		}
+	for (int i = 0; i < min(lightning_count, 4); i++) {
 		vec3 p = lightning_flashes[i].xyz;
 		float t = max(dot(p - cam, rd), 0.0);
 		float d = length(cam + rd * t - p);
@@ -2209,11 +2383,27 @@ void sky() {
 	float cam_h = max(POSITION.y, 1.0);
 	float r_cam = atmo_radii.x + cam_h;
 	float atmo_pixel_angle = max(length(dFdx(EYEDIR)), length(dFdy(EYEDIR)));
-	if (AT_QUARTER_RES_PASS) {
+	if (AT_QUARTER_RES_PASS && REPROJECTION_SEGMENT > 0u) {
+		// Segmented: the air is one segment's (the first, opaque); the others add nothing.
+		COLOR = vec3(0.0);
+		ALPHA = 0.0;
+	} else if (AT_QUARTER_RES_PASS) {
 		// The air alone: smooth, so a quarter of the resolution carries it (Hillaire's sky-view table
 		// is coarser still); its transmittance in alpha for what lies past it.
 		vec3 t_view;
-		vec3 air = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
+		vec3 air;
+		if (atmo_view_lut_info.x > 0.5 && !AT_CUBEMAP_PASS) {
+			// The stretch where the clouds' shadow draws shafts marched here, the rest read from the sky-view table.
+			bool far_part;
+			air = atmo_scatter_part(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, atmo_steps, 0.3, atmo_cloud_shadow_steps, POSITION.xz, atmo_aerosol.w, atmo_pixel_angle, 1, t_view, far_part).rgb;
+			if (far_part) {
+				vec2 uv = atmo_view_lut_uv(EYEDIR, cam_h);
+				air += t_view * textureLod(atmo_view_lut, vec2(uv.x, uv.y * (128.0 / 257.0)), 0.0).rgb * atmo_view_lut_info.y;
+				t_view *= textureLod(atmo_view_lut, vec2(uv.x, (uv.y * 128.0 + 128.0) / 257.0), 0.0).rgb;
+			}
+		} else {
+			air = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
+		}
 		if (atmo_far_water > 0.0 && atmo_hits_ground(r_cam, EYEDIR.y)) {
 			// Open water past the scene: the sky mirrored at the angle the ray meets the curved sea, by
 			// Fresnel (Schlick, water), seen through the air in front (Bruneton 2010 lights an ocean so).
@@ -2262,9 +2452,15 @@ void sky() {
 		sun_h = vec2(0.866 * sun_h.x - 0.5 * sun_h.y, 0.5 * sun_h.x + 0.866 * sun_h.y); // 30 degrees off the sun: its glow, not its aureole
 		vec3 d_to = vec3(sun_h.x * 0.866, 0.5, sun_h.y * 0.866);
 		vec3 d_away = vec3(-d_to.x, 0.5, -d_to.z);
-		vec3 ambient_top = (0.4 * atmo_scatter(cloud_base_height, UP, l0, e0, l1, e1, 1e12, 8, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
-				+ 0.3 * atmo_scatter(cloud_base_height, d_to, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
-				+ 0.3 * atmo_scatter(cloud_base_height, d_away, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb) * cloud_brightness;
+		vec3 ambient_top;
+		if (atmo_view_lut_info.x > 0.5) {
+			// The same three marches, once a frame in the sky-view table's bake (WeatherMap3D).
+			ambient_top = texelFetch(atmo_view_lut, ivec2(0, 256), 0).rgb * atmo_view_lut_info.y * cloud_brightness;
+		} else {
+			ambient_top = (0.4 * atmo_scatter(cloud_base_height, UP, l0, e0, l1, e1, 1e12, 8, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
+					+ 0.3 * atmo_scatter(cloud_base_height, d_to, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
+					+ 0.3 * atmo_scatter(cloud_base_height, d_away, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb) * cloud_brightness;
+		}
 		if (airglow_enabled && atmo_driven) {
 			// The airglow over the clouds lights their tops (its mean over the sky, about twice the zenith's).
 			ambient_top += vec3(0.6, 1.15, 0.75) * (2.0 * airglow_luminance * star_energy_per_lux * cloud_brightness);
@@ -2282,12 +2478,12 @@ void sky() {
 			// The pass's pixels are 4 screen pixels apart (each draws one pixel of a 4x4 block): the screen pixel is a
 			// quarter of the derivative. Read at four pixels' footprint, the noise lost its detail (smooth, cotton-ball
 			// clouds) and edges were the pass's blocks.
-			dir_dx *= 0.25;
-			dir_dy *= 0.25;
+			dir_dx /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK);
 			// Each revisit's ray lands somewhere else inside the pixel (an R2 sequence; Roberts 2018), so the resolve's
 			// running mean is the pixel's coverage: an antialiased edge, where a ray through the pixel's centre every
 			// time drew a cloud's hard edge (lenses, turrets) as a staircase.
-			float k = float((REPROJECTION_FRAME >> 4u) & 1023u);
+			float k = float((REPROJECTION_FRAME / REPROJECTION_PERIOD) & 1023u);
 			vec2 sub = fract(vec2(0.5) + k * vec2(0.7548777, 0.5698403)) - 0.5;
 			rd = normalize(EYEDIR + sub.x * dir_dx + sub.y * dir_dy);
 		}
@@ -2295,19 +2491,29 @@ void sky() {
 		float pixel_angle = max(length(dir_dx), length(dir_dy));
 		vec4 clouds = vec4(0.0, 0.0, 0.0, 1.0);
 		float cloud_depth = 0.0;
+		// The segmented march (docs/ideas/async-sky.md): this invocation's stretch of the ray; the air behind goes in the
+		// last. ALPHA is the opacity (1 minus the transmittance) the engine composites the segments by.
+		int seg = int(REPROJECTION_SEGMENT);
+		int segs = int(REPROJECTION_SEGMENTS);
+		bool seg_last = seg == segs - 1;
 		if (dot(e0, vec3(1.0)) > 0.0 || cloud_light_count > 0 || town_count > 0) {
-			clouds = march_clouds(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, cloud_depth);
+			clouds = march_clouds(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, seg, segs, cloud_depth);
 		}
 		if (clouds.a < 0.999) {
 			// Aerial perspective (Hillaire 2020): the clouds seen through the air in front of them, which
 			// also scatters light toward the eye; what the clouds let through sees the whole sky behind.
 			vec3 t_front;
 			vec3 front = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, cloud_depth, atmo_cloud_air_steps, 0.5, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_front).rgb;
-			COLOR = ((1.0 - clouds.a) * (front + town_air_glow(POSITION, rd, cloud_depth)) + t_front * clouds.rgb) * exposure + air.rgb * clouds.a;
+			COLOR = ((1.0 - clouds.a) * (front + town_air_glow(POSITION, rd, cloud_depth)) + t_front * clouds.rgb) * exposure + (seg_last ? air.rgb * clouds.a : vec3(0.0));
+			REPROJECTION_DEPTH = cloud_depth; // the 8x8 and 16x16 reprojection follows each pixel's clouds at their distance
 		} else {
-			COLOR = air.rgb;
+			COLOR = seg_last ? air.rgb : vec3(0.0);
 		}
-		ALPHA = clouds.a;
+		ALPHA = 1.0 - clouds.a;
+		if (cloud_debug_cost > 0.5) {
+			COLOR = clouds.rgb;
+			ALPHA = 1.0;
+		}
 	} else {
 		// The sun's disc through the air, behind the clouds.
 		vec3 disc = vec3(0.0);
@@ -2340,9 +2546,9 @@ void sky() {
 		}
 		vec3 glow = vec3(0.0);
 		if (lightning_count > 0 && !AT_CUBEMAP_PASS) {
-			glow = lightning_glow(POSITION, EYEDIR, 1.0 - HALF_RES_COLOR.a);
+			glow = lightning_glow(POSITION, EYEDIR, HALF_RES_COLOR.a);
 		}
-		COLOR = HALF_RES_COLOR.rgb + (disc * HALF_RES_COLOR.a + glow) * exposure;
+		COLOR = HALF_RES_COLOR.rgb + (disc * (1.0 - HALF_RES_COLOR.a) + glow) * exposure; // alpha: the clouds' opacity
 	}
 #else
 	vec3 sun_dir = LIGHT0_ENABLED ? normalize(LIGHT0_DIRECTION) : UP;
@@ -2374,28 +2580,32 @@ void sky() {
 #ifdef CLOUD_REPROJECTION
 		if (!AT_CUBEMAP_PASS) {
 			// As the scattering sky's branch: a screen pixel is a quarter of the pass's derivative; rays spread in it.
-			dir_dx *= 0.25;
-			dir_dy *= 0.25;
-			float k = float((REPROJECTION_FRAME >> 4u) & 1023u);
+			dir_dx /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK);
+			float k = float((REPROJECTION_FRAME / REPROJECTION_PERIOD) & 1023u);
 			vec2 sub = fract(vec2(0.5) + k * vec2(0.7548777, 0.5698403)) - 0.5;
 			rd = normalize(EYEDIR + sub.x * dir_dx + sub.y * dir_dy);
 		}
 #endif
 		float pixel_angle = max(length(dir_dx), length(dir_dy));
 		float cloud_depth;
-		vec4 clouds = march_clouds(POSITION, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, cloud_depth);
+		vec4 clouds = march_clouds(POSITION, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, int(REPROJECTION_SEGMENT), int(REPROJECTION_SEGMENTS), cloud_depth);
 		COLOR = clouds.rgb;
-		ALPHA = clouds.a;
+		ALPHA = 1.0 - clouds.a; // the opacity the segmented march composites by
+		REPROJECTION_DEPTH = clouds.a < 0.999 ? cloud_depth : 0.0;
 	} else {
 		vec3 air = LIGHT0_ENABLED ? atmosphere(EYEDIR, sun_dir, light_energy, LIGHT0_COLOR, LIGHT0_SIZE, true) : vec3(0.0);
 		vec3 glow = vec3(0.0);
 		if (lightning_count > 0 && !AT_CUBEMAP_PASS) {
 			// Not in the radiance map: the channel or the flash's light already lights the scene.
-			glow = lightning_glow(POSITION, EYEDIR, 1.0 - HALF_RES_COLOR.a);
+			glow = lightning_glow(POSITION, EYEDIR, HALF_RES_COLOR.a);
 		}
-		COLOR = (air * HALF_RES_COLOR.a + HALF_RES_COLOR.rgb + glow) * exposure;
+		COLOR = (air * (1.0 - HALF_RES_COLOR.a) + HALF_RES_COLOR.rgb + glow) * exposure;
 	}
 #endif
+	if (cloud_debug_cost > 0.5 && !AT_HALF_RES_PASS && !AT_QUARTER_RES_PASS && !AT_CUBEMAP_PASS) {
+		COLOR = SCREEN_UV.y < 0.03 ? vec3(SCREEN_UV.x) : HALF_RES_COLOR.rgb;
+	}
 }
 )";
 

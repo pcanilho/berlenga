@@ -202,6 +202,11 @@ public:
 	 * @return the buffer.
 	 */
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) = 0;
+	// Buffers created after this call are usable by every queue of these families without ownership transfers.
+	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {}
+	// Images created from now on are shared by these queue families (CONCURRENT on Vulkan). RenderingDevice sets it
+	// only where sharing costs nothing (NVIDIA ignores the sharing mode).
+	virtual void texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {}
 	// Only for a buffer with BUFFER_USAGE_TEXEL_BIT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) = 0;
 	virtual void buffer_free(BufferID p_buffer) = 0;
@@ -447,6 +452,9 @@ public:
 	// ----- QUEUE -----
 
 	virtual CommandQueueID command_queue_create(CommandQueueFamilyID p_cmd_queue_family, bool p_identify_as_main_queue = false) = 0;
+	// Hardware queues behind this family's command queues: command_queue_create spreads its queues over them, so up to
+	// this many queues of one family run without waiting for each other (async-lighting.md).
+	virtual uint32_t command_queue_family_get_hardware_queue_count(CommandQueueFamilyID p_cmd_queue_family) { return 1; }
 	virtual Error command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) = 0;
 	virtual void command_queue_free(CommandQueueID p_cmd_queue) = 0;
 
@@ -954,6 +962,27 @@ public:
 	virtual void command_timestamp_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) = 0;
 	virtual void command_timestamp_write(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) = 0;
 
+	// ----- PIPELINE STATISTICS -----
+
+	// Per query, in this order: input assembly primitives, vertex shader invocations, clipping primitives (primitives
+	// that reach the rasterizer), fragment shader invocations, compute shader invocations. A driver without them
+	// returns an empty pool. Enabled only where the device was created with them (RD_PIPELINE_STATS).
+	enum PipelineStatistic {
+		PIPELINE_STATISTIC_INPUT_PRIMITIVES,
+		PIPELINE_STATISTIC_VERTEX_INVOCATIONS,
+		PIPELINE_STATISTIC_CLIPPING_PRIMITIVES,
+		PIPELINE_STATISTIC_FRAGMENT_INVOCATIONS,
+		PIPELINE_STATISTIC_COMPUTE_INVOCATIONS,
+		PIPELINE_STATISTIC_MAX,
+	};
+	virtual QueryPoolID pipeline_statistics_query_pool_create(uint32_t p_query_count) { return QueryPoolID(); }
+	virtual void pipeline_statistics_query_pool_free(QueryPoolID p_pool_id) {}
+	// PIPELINE_STATISTIC_MAX values a query; false where the results aren't available.
+	virtual bool pipeline_statistics_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) { return false; }
+	virtual void command_pipeline_statistics_query_pool_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_query_count) {}
+	virtual void command_begin_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {}
+	virtual void command_end_query(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_index) {}
+
 	/****************/
 	/**** LABELS ****/
 	/****************/
@@ -1066,6 +1095,14 @@ public:
 	virtual void get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
 		r_budget = 0;
 		r_usage = 0;
+	}
+	// Device-local heaps as the allocator sees them: the bytes of its live allocations and of the memory blocks it holds
+	// them in (blocks minus allocations = free space inside blocks). 0 when the driver can't tell.
+	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) {
+		r_allocation_bytes = 0;
+		r_allocation_count = 0;
+		r_block_bytes = 0;
+		r_block_count = 0;
 	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);

@@ -1,5 +1,6 @@
 def can_build(env, platform):
     env.module_add_dependencies("weather", ["world"])
+    env.module_add_dependencies("weather", ["terrain_deform"], True)  # the world cache for the cloud noise
     return True
 
 
