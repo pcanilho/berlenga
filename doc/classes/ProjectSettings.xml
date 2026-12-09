@@ -3274,6 +3274,9 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/cached_motion_bound" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a caster animated by its material alone (such as wind sway) with a [member GeometryInstance3D.vertex_motion_bound] counts as still in a cached sun cascade whose texel is more than four times that bound: between two frames it moves under half a texel, so the cascade keeps its shadow instead of redrawing it every frame. Nearer cascades, with smaller texels, still draw it every frame.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/single_pass_cascades" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a directional light's cached cascades draw what moves over their cached layers in one pass over the shadow atlas instead of one pass per cascade: each caster is placed in its cascade's rectangle and clipped to it. The shadows are the same.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], cached cascades follow a turning light one at a time: while none has to follow it in a frame, the one that has turned furthest past half of [member rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels] is drawn again, so their full redraws spread over frames instead of landing in one.
 		</member>

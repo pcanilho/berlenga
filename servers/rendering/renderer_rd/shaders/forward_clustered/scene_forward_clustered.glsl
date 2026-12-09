@@ -218,6 +218,11 @@ layout(location = 9) out float dp_clip;
 #endif
 
 layout(location = 10) out flat uint instance_index_interp;
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+// Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
+layout(location = 13) out flat uint shadow_view_interp; // 13 is vertex lighting's, never in depth; 15 on are varyings
+out float gl_ClipDistance[4];
+#endif
 
 #ifdef MODE_VISIBILITY_IDS
 // The GPU-culled record's key, for the triangle IDs (MODE_VISIBILITY_IDS). Location 12 is vertex lighting's, never in depth.
@@ -1096,6 +1101,41 @@ void main() {
 	global_time = scene_data_block.data.time;
 	global_prev_time = scene_data_block.prev_data.time;
 	global_previous_frame = false;
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+	if (sc_shadow_views()) {
+		// The cascade: from the culled record's slot for a GPU-culled MultiMesh, else from the instance's flags. Its
+		// scene data already maps the cascade onto its rectangle of the atlas; the clip planes keep it there.
+		uint view_flags = instances.data[instance_index].flags;
+		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		uint view = bool(view_flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL) && cull_list != 0u ? cull_list_views.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
+		shadow_view_interp = view;
+		vertex_shader(vertex,
+#ifdef NORMAL_USED
+				normal,
+#endif
+#ifdef TANGENT_USED
+				tangent,
+				binormal,
+#endif
+				instance_index, draw_call.multimesh_motion_vectors_current_offset, shadow_views.data[view], instances.data[instance_index].transform,
+#ifdef USE_DOUBLE_PRECISION
+				instances.data[instance_index].model_precision.xyz,
+#endif
+				screen_position);
+		// rect: x min, x max, y min, y max of the cascade's rectangle in clip space (over w).
+		vec4 r = shadow_views.rect[view];
+		gl_ClipDistance[0] = gl_Position.x - r.x * gl_Position.w;
+		gl_ClipDistance[1] = r.y * gl_Position.w - gl_Position.x;
+		gl_ClipDistance[2] = gl_Position.y - r.z * gl_Position.w;
+		gl_ClipDistance[3] = r.w * gl_Position.w - gl_Position.y;
+		return;
+	}
+	shadow_view_interp = 0u;
+	gl_ClipDistance[0] = 1.0;
+	gl_ClipDistance[1] = 1.0;
+	gl_ClipDistance[2] = 1.0;
+	gl_ClipDistance[3] = 1.0;
+#endif
 	vertex_shader(vertex,
 #ifdef NORMAL_USED
 			normal,
@@ -1203,6 +1243,9 @@ layout(location = 9) in float dp_clip;
 #endif
 
 layout(location = 10) in flat uint instance_index_interp;
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+layout(location = 13) in flat uint shadow_view_interp;
+#endif
 
 #ifdef MODE_VISIBILITY_IDS
 layout(location = 12) in flat uint visibility_record_interp;
@@ -4076,5 +4119,12 @@ void main() {
 #endif
 	}
 #endif
-	fragment_shader(scene_data_block.data);
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+	if (sc_shadow_views()) {
+		fragment_shader(shadow_views.data[shadow_view_interp]);
+	} else
+#endif
+	{
+		fragment_shader(scene_data_block.data);
+	}
 }
