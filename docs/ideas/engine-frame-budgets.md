@@ -14,7 +14,7 @@ From fork/pc-results/9dec/judge_1a71b98d.md, the A3pt_a8a59ab5 logs, and the 9 D
 | Path trace, meadow | 33 ms at 0.75 (2.07 MP) = 16 ms/MP; 9.8 ms at 0.333 | Indiana Jones TraceMain 3.1 ms at 1080p, RTX 5080 (1.5 ms/MP); Cyberpunk whole frame, native 4K on a 4090, about 7.5 ms/MP | ~10x |
 | Path trace, S1 valley | 124 ms trace (gpu trace); frame 136 ms with VT bounce pages, 272 ms without | AC Shadows traces coarse BVH LODs with no moving vegetation | 20x+ |
 | Sky and clouds | 13 ms at 0.75 (half-res reprojected 9.6 + octmap 3.3); 10.5 ms at 0.333 (async queue); 10.7 ms raster | Hillaire sky + aerial perspective 0.31 ms (GTX 1080, 720p); Horizon clouds ~2 ms on PS4 | 5-10x |
-| Raster sun shadows | 14.5 ms | Fortnite: grass casts no shadow-map shadows, tree shadow proxies, WPO culled by distance | ~5x |
+| Raster sun shadows | 9.1 ms of draws (the 14.5 ms range overlaps the async sky) | Fortnite: grass casts no shadow-map shadows, tree shadow proxies, WPO culled by distance | ~3x |
 | Raster depth + opaque | 10.8 ms, 15,633 draws | Nanite visibility buffer; Witcher 4 demo dense foliage 60 fps on a base PS5 (whole frame) | ~3x (estimate) |
 | DLSS RR | 0.9 ms at 0.333, 2.3 ms at 0.75 | same SDK | 1x |
 
@@ -22,7 +22,7 @@ GPU utilisation in every capture: SM throughput 8-18% of peak; SMs idle 23% (mea
 of the frame; 161 (meadow PT) to 562 (S1) wait-for-idle commands a frame. S1 has 607 command graph levels,
 7,689 dispatches and 30 ms of unlabelled work in alternating copy/compute levels (about 300 pairs from L357).
 
-Outliers: sea PT trace 145 ms; the grass far colour bake renders the full cloud sky in its own viewport every frame
+Outliers: sea PT trace 72 ms a frame at native 2560x1440, 1 spp (~20 ms/MP; ocean owner making open sea opaque in the BLAS); the grass far colour bake renders the full cloud sky in its own viewport every frame
 while it runs (+24.5 ms a frame in the raster capture); the boot splash 3D view was still drawn at frame 249.
 
 ## The structural differences
@@ -77,7 +77,7 @@ while it runs (+24.5 ms a frame in the raster capture); the boot splash 3D view 
    LOD, then a per-frame ray budget (VRRT).
 5. Raster cheap enough to be the base: PR 441, grass out of shadow maps, tree shadow proxies, PR 443.
 6. Valley physics off the main thread.
-7. Outliers: sea, S1 terrain per bounce, far colour bake sky, boot splash view.
+7. Outliers: sea (72 ms native), S1 terrain per bounce, far colour bake sky, boot splash view.
 8. Frame generation once the base frame is near 60 (PR 450).
 
 ## Sources
