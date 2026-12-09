@@ -1277,9 +1277,15 @@ private:
 	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
 	String pipeline_cache_file_path;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t pipeline_cache_check_usec = 0;
+	// Guards the fields above, never held across a driver call. The driver's cache reads wait while another thread
+	// compiles a pipeline against that cache (minutes for a large ray tracing pipeline), so they run on the save task
+	// and under no lock the render thread takes.
+	Mutex pipeline_cache_mutex;
 
 	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
+	void _update_pipeline_cache_now(bool p_closing);
 
 	struct ComputePipeline {
 		RID shader;
