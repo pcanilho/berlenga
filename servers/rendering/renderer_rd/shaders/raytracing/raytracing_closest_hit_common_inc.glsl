@@ -30,6 +30,13 @@ struct HitData {
 vec3 fetch_object_position(in GeometryData geom, uint idx) {
 	Uint32Buffer vb = Uint32Buffer(geom.vertex_address);
 	uint stride_words = max(geom.position_stride >> 2, 1u);
+	if ((geom.flags & FLAG_SOURCE_VERTICES) != 0u) {
+		mat3 basis;
+		vec3 origin;
+		uint v = rt_source_vertex(geom, idx, basis, origin);
+		vec3 p = vec3(uintBitsToFloat(vb.v[v * stride_words]), uintBitsToFloat(vb.v[v * stride_words + 1u]), uintBitsToFloat(vb.v[v * stride_words + 2u]));
+		return basis * p + origin;
+	}
 	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
 		uint w0 = vb.v[idx * stride_words];
 		uint w1 = vb.v[idx * stride_words + 1u];
@@ -1550,7 +1557,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 	vec3 spec_origin = offset_ray_origin(p_hit_pos, spec_dir, gl_HitTEXT);
 	rayQueryEXT spec_rq;
 	// A/B: TerminateOnFirstHit stops at whichever hit traversal finds first, not the closest.
-	rayQueryInitializeEXT(spec_rq, tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, 10000.0);
+	rayQueryInitializeEXT(spec_rq, tlas, RT_INDIRECT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, 10000.0);
 	while (rayQueryProceedEXT(spec_rq)) {
 		if (RT_RQ_IS_TRIANGLE(spec_rq) &&
 				ray_query_alpha_test(

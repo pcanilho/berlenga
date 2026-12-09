@@ -473,6 +473,9 @@ void vertex_shader(in vec3 vertex,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -481,6 +484,11 @@ void vertex_shader(in vec3 vertex,
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
+	vertex += normalize(normal_highp) * displacement;
+#endif
 
 #if defined(COLOR_USED)
 	color_interp = hvec4(color_highp);
