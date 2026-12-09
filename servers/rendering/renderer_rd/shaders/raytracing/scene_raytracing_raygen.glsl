@@ -1429,8 +1429,7 @@ void main() {
 	// The samples' first bounces through the diffuse lobe are candidates for this frame's reservoir,
 	// and every one of them is shaded with the reservoir's result once the pixel's samples are done.
 	IRFresh ir_fresh = rt_ir_fresh_init();
-	bool ir_any_surface = false;
-	vec3 ir_px_x1 = vec3(0.0);
+	bool ir_any_surface = false; // the pixel's last x1 waits in the record (rt_ir_keep_x1())
 	uint ir_diffuse_samples = 0u;
 	uint ir_rng = init_rng(pixel, frame_index, 104729u);
 
@@ -1510,13 +1509,9 @@ void main() {
 		bool ir_traced = false;
 		bool ir_has_x2 = false;
 		bool ir_rough = false;
-		vec3 ir_x1 = vec3(0.0);
-		// Directions packed as the reservoir stores them (rt_ir_pack_dir()): they stay live across the path's traces.
-		uint ir_dir_packed = rt_ir_pack_dir(vec3(0.0, 0.0, 1.0));
-		vec3 ir_radiance = vec3(0.0);
-		uvec2 ir_throughput = rt_fp16_pack(vec3(1.0)); // fp16 (Indiana Jones' live state cuts)
-		vec3 ir_x2 = vec3(0.0);
-		uint ir_n2_packed = rt_ir_pack_dir(vec3(0.0, 0.0, 1.0));
+		// x1, the light and throughput after it, the bounce's direction, x2 and its normal wait in the pixel's record
+		// until the sample ends (rt_ir_keep_x1(), rt_ir_keep_bounce(), rt_ir_keep_x2()), not in registers live across
+		// the path's later traces.
 		// Step 3b-2: a sample whose x2 may start a hybrid shift (rt_ir_fresh_add_hybrid()): x2's own light, then x3 and
 		// the radiance and throughput where the second bounce began.
 		// The values themselves wait in the pixel's temporal slot (rt_ir_hybrid_keep_E2(), rt_ir_hybrid_keep_x3()), not in
@@ -1813,10 +1808,10 @@ void main() {
 				uint f = ps.packed_bounces_flags;
 				ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
 				ir_surface = (f & RT_IR_SURFACE_FLAG) != 0u && ps.hit_t > 0.0;
+				vec3 ir_x1 = ray_origin + ray_dir * ps.hit_t;
 				if (ir_surface) {
-					ir_x1 = ray_origin + ray_dir * ps.hit_t;
+					rt_ir_keep_x1(ir_x1);
 					ir_any_surface = true;
-					ir_px_x1 = ir_x1;
 				}
 				ir_active = ir_surface && (f & RT_IR_DIFFUSE_FLAG) != 0u && !is_path_terminated(f);
 				if (vr_on && ir_active) {
@@ -1826,9 +1821,7 @@ void main() {
 					vr_stop = rt_ir_rate_noise(pixel) >= ir_fresh.rate; // not traced: a null candidate, the reuse fills it in
 				}
 				if (ir_active) {
-					ir_radiance = ps.radiance;
-					ir_throughput = rt_fp16_pack(ps.throughput);
-					ir_dir_packed = rt_ir_pack_dir(ps.next_ray_dir);
+					rt_ir_keep_bounce(ps.radiance, ps.throughput, ps.next_ray_dir);
 					// The first bounce's hit reports its normal and roughness under this flag.
 					ps.packed_bounces_flags |= RT_IR_DIFFUSE_FLAG;
 				}
@@ -1837,12 +1830,12 @@ void main() {
 				ir_has_x2 = ps.hit_t > 0.0;
 				ir_rough = !ir_has_x2 || (ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) != 0u;
 				if (ir_has_x2) {
-					ir_x2 = ray_origin + ray_dir * ps.hit_t;
-					ir_n2_packed = rt_ir_pack_dir(ps.offset_normal);
+					vec3 ir_x2 = ray_origin + ray_dir * ps.hit_t;
+					rt_ir_keep_x2(ir_x2, ps.offset_normal);
 					if (ir_rough && rt_ir_enhanced()) {
 						vec3 eye, eye_dir, eye_start;
 						rt_camera_ray(pixel, eye, eye_dir, eye_start);
-						ir_rough = rt_ir_reconnectable(eye, ir_x1, ir_x2, ps.offset_normal);
+						ir_rough = rt_ir_reconnectable(eye, rt_ir_kept_x1(), ir_x2, ps.offset_normal);
 					}
 				}
 				// Not reconnectable, but the hit says x2 may start a hybrid shift (rt_pt_x2_eval()): keep x2's own light,
@@ -2138,30 +2131,53 @@ void main() {
 		if (ir_on && ir_active) {
 			// The diffuse lobe's light is added from the reservoir after the samples; this sample's
 			// own first bounce becomes a candidate for it.
-			vec3 ir_dir = rt_ir_unpack_dir(ir_dir_packed);
-			vec3 ir_n2 = rt_ir_unpack_dir(ir_n2_packed);
+			vec3 ir_radiance, t, ir_dir;
+			rt_ir_kept_bounce(ir_radiance, t, ir_dir);
 			vec3 past = ps.radiance - ir_radiance;
-			vec3 t = rt_fp16_unpack(ir_throughput);
 			vec3 L = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 			L = clamp(L, vec3(0.0), vec3(60000.0));
 			bool hybrid_added = false;
-			if (ir_hybrid && ir_x3_seen) {
-				vec3 ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3;
-				rt_ir_hybrid_kept(ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3);
-				vec3 past3 = ps.radiance - ir_radiance3;
-				vec3 t3 = ir_throughput3;
-				vec3 L3 = vec3(t3.r > 1e-6 ? past3.r / t3.r : 0.0, t3.g > 1e-6 ? past3.g / t3.g : 0.0, t3.b > 1e-6 ? past3.b / t3.b : 0.0);
-				vec3 eye, eye_dir, eye_start;
-				rt_camera_ray(pixel, eye, eye_dir, eye_start);
-				hybrid_added = rt_ir_fresh_add_hybrid(ir_fresh, eye, ir_x1, ir_dir, ir_x2, ir_n2, ir_x3_hit, ir_x3, ir_n3, ir_dir2, ir_E2,
-						max(L3, vec3(0.0)), ir_path_seed, ir_rng);
+			if (RT_IR_DEFERRED) {
+				// One sample a pixel: the temporal pass makes its candidates (rt_ir_build_deferred()).
+				uint fl = RT_IR_DEFER_ACTIVE | (ir_traced ? RT_IR_DEFER_TRACED : 0u) | (ir_has_x2 ? RT_IR_DEFER_HAS_X2 : 0u) |
+						(ir_rough ? RT_IR_DEFER_ROUGH : 0u);
+				if (ir_hybrid && ir_x3_seen) {
+					vec3 ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3;
+					rt_ir_hybrid_kept(ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3);
+					vec3 past3 = ps.radiance - ir_radiance3;
+					vec3 t3 = ir_throughput3;
+					vec3 L3 = vec3(t3.r > 1e-6 ? past3.r / t3.r : 0.0, t3.g > 1e-6 ? past3.g / t3.g : 0.0, t3.b > 1e-6 ? past3.b / t3.b : 0.0);
+					rt_ir_defer_L3(max(L3, vec3(0.0)));
+					fl |= RT_IR_DEFER_HYBRID | (ir_x3_hit ? RT_IR_DEFER_X3_HIT : 0u);
+				}
+				rt_ir_defer(fl, L, ir_fresh.rate);
+				ps.radiance = ir_radiance;
+				rt_ir_take_light(ps.radiance);
+			} else {
+				vec3 ir_x1 = rt_ir_kept_x1();
+				vec3 ir_x2 = vec3(0.0);
+				vec3 ir_n2 = vec3(0.0, 0.0, 1.0);
+				if (ir_has_x2) {
+					rt_ir_kept_x2(ir_x2, ir_n2);
+				}
+				if (ir_hybrid && ir_x3_seen) {
+					vec3 ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3;
+					rt_ir_hybrid_kept(ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3);
+					vec3 past3 = ps.radiance - ir_radiance3;
+					vec3 t3 = ir_throughput3;
+					vec3 L3 = vec3(t3.r > 1e-6 ? past3.r / t3.r : 0.0, t3.g > 1e-6 ? past3.g / t3.g : 0.0, t3.b > 1e-6 ? past3.b / t3.b : 0.0);
+					vec3 eye, eye_dir, eye_start;
+					rt_camera_ray(pixel, eye, eye_dir, eye_start);
+					hybrid_added = rt_ir_fresh_add_hybrid(ir_fresh, eye, ir_x1, ir_dir, ir_x2, ir_n2, ir_x3_hit, ir_x3, ir_n3, ir_dir2, ir_E2,
+							max(L3, vec3(0.0)), ir_path_seed, ir_rng);
+				}
+				if (!hybrid_added) {
+					rt_ir_fresh_add(ir_fresh, ir_x1, ir_traced, ir_dir, ir_has_x2, ir_x2, ir_n2, ir_rough, L, ir_rng);
+				}
+				ps.radiance = ir_radiance;
+				// Its positional light sample too, where the hit deferred it (raytracing_restir_pt_inc.glsl).
+				rt_ir_fresh_add_light(ir_fresh, ir_x1, ps.radiance, ir_rng);
 			}
-			if (!hybrid_added) {
-				rt_ir_fresh_add(ir_fresh, ir_x1, ir_traced, ir_dir, ir_has_x2, ir_x2, ir_n2, ir_rough, L, ir_rng);
-			}
-			ps.radiance = ir_radiance;
-			// Its positional light sample too, where the hit deferred it (raytracing_restir_pt_inc.glsl).
-			rt_ir_fresh_add_light(ir_fresh, ir_x1, ps.radiance, ir_rng);
 			ir_diffuse_samples++;
 		}
 
@@ -2175,6 +2191,10 @@ void main() {
 		// samples (rt_ir_temporal_pass(), rt_ir_spatial_pass()).
 		vec3 eye, eye_dir, eye_start;
 		rt_camera_ray(pixel, eye, eye_dir, eye_start);
+		if (RT_IR_DEFERRED && ir_diffuse_samples == 0u) {
+			rt_ir_defer(0u, vec3(0.0), 1.0); // no sample for the temporal pass to make candidates from
+		}
+		vec3 ir_px_x1 = ir_any_surface ? rt_ir_kept_x1() : vec3(0.0);
 		rt_ir_write_initial(ir_px_x1, -eye_dir, max(distance(eye, ir_px_x1), 0.01), ir_fresh,
 				ir_any_surface ? float(ir_diffuse_samples) / float(samples_per_pixel) : -1.0);
 	}

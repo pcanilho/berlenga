@@ -26,7 +26,7 @@
 //   hybrid sample (step 3b-2: dir and dist then reach x3, x2's normal is x3's and the radiance comes from x3) its
 //   contribution at its surface (RGB9E5), otherwise its target at its own surface (float, -1: not known), the random
 //   number state of x1's lobe pick (step 3) and the path's seed.
-//   Record (closest hit -> raygen), 30 uints: 0-1 the diffuse lobe's weight before its cosine and Burley factor (half
+//   Record (closest hit -> raygen), 43 uints (30-42 raygen's own, rt_ir_keep_x1()): 0-1 the diffuse lobe's weight before its cosine and Burley factor (half
 //   rgb) and roughness, 2 shading normal, 3 geometric normal, 4-5 where the surface was last frame (half offset) and
 //   its dielectric F0; 6 the roughness of the current sample's x2 (enhanced only, written by the first bounce's hit);
 //   (raygen) 7 the direction to the eye, 8 the distance to it, 9 the share of samples shaded from the reservoir (-1: no
@@ -48,7 +48,7 @@ rt_ir;
 
 #define RT_IR_HEADER 12u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h); words 4-9: the variable rate's counters
 #define RT_IR_STRIDE 13u // must match RT_INDIRECT_REUSE_STRIDE
-#define RT_IR_RECORD 30u // must match RT_INDIRECT_REUSE_RECORD
+#define RT_IR_RECORD 43u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
 #define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
@@ -826,6 +826,54 @@ IRFresh rt_ir_fresh_init() {
 // writes that slot only after the trace, and no other pixel reads it before then): x2's own light E2 (word 0, packed),
 // then x3, its normal and the direction to it (words 1-5), the radiance and throughput where the second bounce began
 // (words 6-11).
+// The trace's own sample state, from the camera hit to the end of the sample (record words 30-42): x1, then the
+// light and throughput the path had after it and the bounce's direction, then the point the bounce reached and its
+// normal. Kept in memory, not registers: as registers they were live across every later trace of the path, which
+// the raygen saved and restored around each ray (RT live state; the cut Indiana Jones made, NVIDIA 2025). The same
+// invocation writes and reads them, in program order.
+void rt_ir_keep_x1(vec3 x1) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 30u;
+	rt_ir.data[b] = floatBitsToUint(x1.x);
+	rt_ir.data[b + 1u] = floatBitsToUint(x1.y);
+	rt_ir.data[b + 2u] = floatBitsToUint(x1.z);
+}
+
+vec3 rt_ir_kept_x1() {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 30u;
+	return uintBitsToFloat(uvec3(rt_ir.data[b], rt_ir.data[b + 1u], rt_ir.data[b + 2u]));
+}
+
+void rt_ir_keep_bounce(vec3 p_radiance, vec3 p_throughput, vec3 p_dir) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 33u;
+	rt_ir.data[b] = floatBitsToUint(p_radiance.r);
+	rt_ir.data[b + 1u] = floatBitsToUint(p_radiance.g);
+	rt_ir.data[b + 2u] = floatBitsToUint(p_radiance.b);
+	rt_ir.data[b + 3u] = packHalf2x16(p_throughput.rg); // fp16, as the registers held it
+	rt_ir.data[b + 4u] = packHalf2x16(vec2(p_throughput.b, 0.0));
+	rt_ir.data[b + 5u] = rt_ir_pack_dir(p_dir);
+}
+
+void rt_ir_kept_bounce(out vec3 r_radiance, out vec3 r_throughput, out vec3 r_dir) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 33u;
+	r_radiance = uintBitsToFloat(uvec3(rt_ir.data[b], rt_ir.data[b + 1u], rt_ir.data[b + 2u]));
+	r_throughput = vec3(unpackHalf2x16(rt_ir.data[b + 3u]), unpackHalf2x16(rt_ir.data[b + 4u]).x);
+	r_dir = rt_ir_unpack_dir(rt_ir.data[b + 5u]);
+}
+
+void rt_ir_keep_x2(vec3 x2, vec3 n2) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 39u;
+	rt_ir.data[b] = floatBitsToUint(x2.x);
+	rt_ir.data[b + 1u] = floatBitsToUint(x2.y);
+	rt_ir.data[b + 2u] = floatBitsToUint(x2.z);
+	rt_ir.data[b + 3u] = rt_ir_pack_dir(n2);
+}
+
+void rt_ir_kept_x2(out vec3 r_x2, out vec3 r_n2) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 39u;
+	r_x2 = uintBitsToFloat(uvec3(rt_ir.data[b], rt_ir.data[b + 1u], rt_ir.data[b + 2u]));
+	r_n2 = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
+}
+
 void rt_ir_hybrid_keep_E2(vec3 E2) {
 	rt_ir.data[rt_ir_base(RT_IR_TEMPORAL_SLOT, ivec2(RT_LAUNCH_ID.xy))] = rt_ir_pack_rgb(E2);
 }
@@ -953,7 +1001,9 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 // bounce (rt_ir_fresh_add(), which counts the sample). The two sample disjoint sets of paths, a light reached by
 // a shadow ray or a surface reached by a bounce (positional lights are never hit by rays), so each candidate's
 // weight over its own strategy is one over the samples.
-void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inout uint rng) {
+// The positional light sample's light, taken back out of the sample's radiance (the trace's part of
+// rt_ir_fresh_add_light()).
+void rt_ir_take_light(inout vec3 p_radiance) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
 	uint word = rt_ir.data[b + 15u];
 	if ((word & 0x80000000u) == 0u) {
@@ -962,6 +1012,16 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 	vec3 throughput = vec3(unpackHalf2x16(rt_ir.data[b]), unpackHalf2x16(rt_ir.data[b + 1u]).x);
 	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[b + 18u], rt_ir.data[b + 19u], rt_ir.data[b + 20u]));
 	p_radiance -= throughput * added;
+}
+
+// Its candidate (the rest of rt_ir_fresh_add_light()), from the record alone.
+void rt_ir_light_candidate(inout IRFresh f, vec3 x1, inout uint rng) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
+	uint word = rt_ir.data[b + 15u];
+	if ((word & 0x80000000u) == 0u) {
+		return;
+	}
+	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[b + 18u], rt_ir.data[b + 19u], rt_ir.data[b + 20u]));
 	uint light = word & 0xFFFFu;
 	float pdf = uintBitsToFloat(rt_ir.data[b + 17u]);
 	if (light == 0u || !(pdf > 0.0) || !(max(added.r, max(added.g, added.b)) > 0.0)) {
@@ -998,6 +1058,11 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 		rt_ir_fresh_keep(c);
 		f.t = t;
 	}
+}
+
+void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inout uint rng) {
+	rt_ir_take_light(p_radiance);
+	rt_ir_light_candidate(f, x1, rng);
 }
 
 // Step 3b-2: the sample's bounce as a hybrid candidate, where x2 is not reconnectable but may start a hybrid shift
@@ -1304,6 +1369,89 @@ IRReservoir rt_ir_empty(vec3 x1, vec3 N) {
 // reuse passes need to shade the pixel. p_share: the share of the pixel's samples that took the
 // diffuse lobe (they are shaded from the reservoir), or -1 where no camera ray found a surface to
 // reuse on.
+// The initial reservoir from the candidates (rt_ir_fresh_keep() left the one chosen in the slot; one whose light the
+// slot could not hold stays empty, as before).
+void rt_ir_finish_initial(vec3 x1, IRFresh p_fresh) {
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	uint b = rt_ir_record_base(pixel);
+	IRReservoir fresh = p_fresh.w_sum > 0.0 ? rt_ir_load(rt_ir_state() & 1u, pixel) : rt_ir_fresh_none();
+	bool kept = fresh.W > 0.0;
+	fresh.x1 = x1;
+	fresh.n1 = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
+	fresh.M = 1u; // however many candidates built it (RTXDI)
+	fresh.W = p_fresh.w_sum > 0.0 && kept ? p_fresh.w_sum / (float(p_fresh.k) * p_fresh.t) : 0.0;
+	fresh.t = -1.0; // the candidates' x1 may differ from the pixel's (several samples); the temporal pass evaluates it
+	rt_ir_store(rt_ir_state() & 1u, pixel, fresh);
+}
+
+// One sample a pixel (known when the variant is built): the trace leaves its sample in the record (rt_ir_defer())
+// and the temporal pass makes the candidates from it (rt_ir_build_deferred()), the same values in the same order, so
+// the trace's raygen carries none of the candidates' BSDF and target code (about 30 of its registers before
+// scheduling and 60k instructions, RDNA3, 9 Dec). Record words: 30-32 x1, 33-35 the bounce's light L, 36 the
+// variable rate's chance, 37 flags, 38 the direction, 39-42 x2 and its normal; a hybrid's x3 values stay in the
+// temporal slot (rt_ir_hybrid_keep_x3()), with L3 over the radiance there.
+#define RT_IR_DEFERRED (RT_GET_SAMPLE_MODE() == 0u)
+#define RT_IR_DEFER_ACTIVE 1u
+#define RT_IR_DEFER_TRACED 2u
+#define RT_IR_DEFER_HAS_X2 4u
+#define RT_IR_DEFER_ROUGH 8u
+#define RT_IR_DEFER_HYBRID 16u // x3 seen: a hybrid candidate first
+#define RT_IR_DEFER_X3_HIT 32u
+
+void rt_ir_defer(uint p_flags, vec3 p_L, float p_rate) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
+	rt_ir.data[b + 33u] = floatBitsToUint(p_L.r);
+	rt_ir.data[b + 34u] = floatBitsToUint(p_L.g);
+	rt_ir.data[b + 35u] = floatBitsToUint(p_L.b);
+	rt_ir.data[b + 36u] = floatBitsToUint(p_rate);
+	rt_ir.data[b + 37u] = p_flags;
+}
+
+void rt_ir_defer_L3(vec3 p_L3) {
+	uint b = rt_ir_base(RT_IR_TEMPORAL_SLOT, ivec2(RT_LAUNCH_ID.xy));
+	rt_ir.data[b + 6u] = floatBitsToUint(p_L3.r);
+	rt_ir.data[b + 7u] = floatBitsToUint(p_L3.g);
+	rt_ir.data[b + 8u] = floatBitsToUint(p_L3.b);
+}
+
+void rt_camera_ray(uvec2 p_pixel, out vec3 r_origin, out vec3 r_direction, out vec3 r_ray_origin); // raygen
+
+void rt_ir_build_deferred() {
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	uint b = rt_ir_record_base(pixel);
+	uint fl = rt_ir.data[b + 37u];
+	if ((fl & RT_IR_DEFER_ACTIVE) == 0u) {
+		return; // no diffuse sample: the trace stored the empty reservoir
+	}
+	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+	uint rng = init_rng(uvec2(pixel), frame, 104729u); // the trace's ir_rng
+	IRFresh f = rt_ir_fresh_init();
+	f.rate = uintBitsToFloat(rt_ir.data[b + 36u]);
+	vec3 x1 = rt_ir_kept_x1();
+	vec3 L = uintBitsToFloat(uvec3(rt_ir.data[b + 33u], rt_ir.data[b + 34u], rt_ir.data[b + 35u]));
+	vec3 dir = rt_ir_unpack_dir(rt_ir.data[b + 38u]);
+	bool has_x2 = (fl & RT_IR_DEFER_HAS_X2) != 0u;
+	vec3 x2 = vec3(0.0);
+	vec3 n2 = vec3(0.0, 0.0, 1.0);
+	if (has_x2) {
+		rt_ir_kept_x2(x2, n2);
+	}
+	bool hybrid_added = false;
+	if ((fl & RT_IR_DEFER_HYBRID) != 0u) {
+		vec3 E2, x3, n3, dir2, L3, unused;
+		rt_ir_hybrid_kept(E2, x3, n3, dir2, L3, unused);
+		vec3 eye, eye_dir, eye_start;
+		rt_camera_ray(uvec2(pixel), eye, eye_dir, eye_start);
+		uint seed = pcg_hash(init_rng(uvec2(pixel), frame, 0u) ^ 0x2545f491u) | 1u; // the trace's ir_path_seed
+		hybrid_added = rt_ir_fresh_add_hybrid(f, eye, x1, dir, x2, n2, (fl & RT_IR_DEFER_X3_HIT) != 0u, x3, n3, dir2, E2, L3, seed, rng);
+	}
+	if (!hybrid_added) {
+		rt_ir_fresh_add(f, x1, (fl & RT_IR_DEFER_TRACED) != 0u, dir, has_x2, x2, n2, (fl & RT_IR_DEFER_ROUGH) != 0u, L, rng);
+	}
+	rt_ir_light_candidate(f, x1, rng);
+	rt_ir_finish_initial(x1, f);
+}
+
 void rt_ir_write_initial(vec3 x1, vec3 V, float p_eye_dist, IRFresh p_fresh, float p_share) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint b = rt_ir_record_base(pixel);
@@ -1316,15 +1464,7 @@ void rt_ir_write_initial(vec3 x1, vec3 V, float p_eye_dist, IRFresh p_fresh, flo
 	}
 	rt_ir.data[b + 7u] = rt_ir_pack_dir(V);
 	rt_ir.data[b + 8u] = floatBitsToUint(p_eye_dist);
-	// The candidate chosen (rt_ir_fresh_keep()); one whose light the slot could not hold stays empty, as before.
-	IRReservoir fresh = p_fresh.w_sum > 0.0 ? rt_ir_load(rt_ir_state() & 1u, pixel) : rt_ir_fresh_none();
-	bool kept = fresh.W > 0.0;
-	fresh.x1 = x1;
-	fresh.n1 = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	fresh.M = 1u; // however many candidates built it (RTXDI)
-	fresh.W = p_fresh.w_sum > 0.0 && kept ? p_fresh.w_sum / (float(p_fresh.k) * p_fresh.t) : 0.0;
-	fresh.t = -1.0; // the candidates' x1 may differ from the pixel's (several samples); the temporal pass evaluates it
-	rt_ir_store(rt_ir_state() & 1u, pixel, fresh);
+	rt_ir_finish_initial(x1, p_fresh);
 }
 
 // Temporal pass (launched over the whole frame after the trace): the initial reservoir resampled with
@@ -1347,6 +1487,9 @@ void rt_ir_temporal_pass() {
 		IRReservoir none = rt_ir_empty(vec3(0.0), vec3(0.0, 0.0, 1.0));
 		rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, none);
 		return;
+	}
+	if (RT_IR_DEFERRED) {
+		rt_ir_build_deferred(); // this pixel's initial reservoir, from the sample the trace left
 	}
 	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 130363u);
 	IRReservoir fresh = rt_ir_load(state & 1u, pixel);

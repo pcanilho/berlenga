@@ -14,6 +14,7 @@
 - The path tracing radiance cache also serves surfaces under environment fog (#439).
 - Indirect light reuse (rendering/pathtracing/indirect_reuse) also runs under environment fog (#439).
 - Indirect light reuse's passes run in a pipeline variant of their own, so the trace's shader carries none of their code (#439).
+- With indirect light reuse at one sample a pixel the trace's shader keeps about as many registers as without it: the reuse's candidates are made in its temporal pass, and its per-sample state waits in memory (#439).
 
 ### Fixed
 - Indirect light reuse no longer lets reused light through translucent or backlit surfaces (foliage turned white with Ray Reconstruction), and drops last frame's samples whose point moved away (#439).

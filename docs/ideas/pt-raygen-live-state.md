@@ -86,6 +86,29 @@ The trace's scratch is unchanged: its peak live state is the trace's own capture
 reuse off byte-identical; night with reuse within noise of the previous build (28.17 vs 28.16 dB). Whether the
 trace pass is faster on the 4090 (8 Dec meadow: 36.9 ms on vs 34.5 off at scale 0.5) needs the PC.
 
+## The trace with reuse down to reuse off's registers (9 Dec)
+
+Two cuts in the trace variant (reuse on, one sample a pixel), RADV null device, showcase room, raygen:
+
+| Trace variant (0x40606) | Instructions | Spilled VGPRs | Scratch (B) | VGPRs before scheduling |
+| --- | --- | --- | --- | --- |
+| f3a064f2 | 460 k | 28.6 k | 89 344 | 471 |
+| per-sample state in the record | 456 k | 28.2 k | 81 408 | 440 |
+| candidates built in the temporal pass | 322 k | 17.0 k | 65 536 | 375 |
+| reuse off (0x40006), for scale | 297 k | 16.1 k | 61 952 | 363 |
+
+1. x1, the light and throughput after it, the bounce's direction, x2 and its normal were registers live across every
+   later trace of the path. They now wait in the pixel's record (words 30-42; the record grows from 30 to 43 uints,
+   52 bytes a pixel, 48 MB at 1280x720), written once and read once by the same invocation: NVIDIA's guidance is to
+   keep state live across TraceRay small (RTX best practices), the cut Indiana Jones made for its live state.
+2. With one sample a pixel (sample mode 0, a specialization constant) the trace no longer makes the reuse's
+   candidates: it leaves the sample in the record (rt_ir_defer()) and the temporal pass makes them
+   (rt_ir_build_deferred()), the same calls with the same random numbers in the same order, so the trace's raygen
+   holds none of the candidates' BSDF and target code. Several samples a pixel keep the old path.
+
+Checks (lavapipe, 480x270): reuse off byte-identical; with reuse, night 28.12 dB (28.14 before), canopy 25.55
+(25.55), metal room 21.74 (21.75), Enhanced with hybrids 24.71 (24.71), swaying backlit canopy floor 60 (60).
+
 ## Next
 
 - Done above as a variant. The throwaway build is no longer needed: the meadow A/B times the trace pass on the split
