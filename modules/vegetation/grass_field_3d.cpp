@@ -1566,36 +1566,42 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 		ring_s = smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank);
 	}
 
-	// Wind at two thirds of the blade, in the blade's frame.
-	// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
-	// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
-	float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-	vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h * 0.66, 0.05), time, omega0, rnd);
-	vec2 wl = wind_l.xz;
-	float ws = length(wl);
-	// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
-	// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
-	// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
-	// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
-	// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
-	// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
-	float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
-	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
-	// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
-	if (trample_rect.z > 0.0) {
-		vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
-		if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
-			vec2 b = textureLod(trample_map, tuv, 0.0).rg;
-			float bl = length(b);
-			if (bl > 1e-3) {
-				vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
-				off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+	snow_pk = snow_pack_at(base_w);
+	// The path tracer's any-hit (IN_ANY_HIT, main's minimal any-hit pass) needs the blade's varyings, not its shape:
+	// no wind or trample there, except under a snow surface, where the shape sets v_snow (vertex()'s `shape`).
+	bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
+	vec2 off = vec2(0.0, rest_lean);
+	if (shape) {
+		// Wind at two thirds of the blade, in the blade's frame.
+		// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
+		// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
+		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
+		vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h * 0.66, 0.05), time, omega0, rnd);
+		vec2 wl = wind_l.xz;
+		float ws = length(wl);
+		// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
+		// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
+		// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
+		// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
+		// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
+		// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
+		float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
+		off += (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
+		// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
+		if (trample_rect.z > 0.0) {
+			vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
+			if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
+				vec2 b = textureLod(trample_map, tuv, 0.0).rg;
+				float bl = length(b);
+				if (bl > 1e-3) {
+					vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
+					off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+				}
 			}
 		}
 	}
 	// Snow (docs/ideas/world-links.md): a settled pack's weight presses the sward flat, each blade its own way (the
 	// snow press, Koerner 2003); it stands again as the pack melts.
-	snow_pk = snow_pack_at(base_w);
 	float snow_p = snow_press(snow_pk, 1.0);
 	if (snow_p > 0.0) {
 		float sa = fract(rnd * 61.7) * 6.2832;
@@ -1894,34 +1900,43 @@ void vertex() {
 	float h = pose0.z;
 	float crop = pose1.x;
 	bool ring_blade = pose1.z >= 2.0;
-	vec3 tangent, across;
-	vec3 p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
-	// Rounded across its width, as a real blade.
-	vec3 n = normalize(cross(across, tangent));
-	// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
-	// out at PREV_TIME) through the same points; the rest of the blade's work is shared.
-	if (PREVIOUS_VERTEX_WANTED) {
-		vec4 q0, q1, q2;
-		float q_graze, q_crop, q_hay, q_fairy_dead;
-		vec3 q_cut, q_fairy, q_melt;
-		vec2 q_wash, q_snow;
-		bool stp = INSTANCE_STATE_PREVIOUS_VALID && blade_state;
+	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the sward, which it lets through by the blade's colour
+	// and back light) needs the varyings, not the blade's shape: the hit is already where raster draws it. Only a
+	// blade under a snow surface needs its shape there (v_snow, by its height under the pack). The sea's minimal
+	// any-hit pass; NVIDIA's ray tracing best practices.
+	bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
+	vec3 p = vec3(0.0);
+	vec3 across = vec3(1.0, 0.0, 0.0);
+	vec3 tangent = vec3(0.0, 1.0, 0.0);
+	if (shape) {
+		p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
+		// Rounded across its width, as a real blade.
+		vec3 n = normalize(cross(across, tangent));
+		// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
+		// out at PREV_TIME) through the same points; the rest of the blade's work is shared.
+		if (PREVIOUS_VERTEX_WANTED) {
+			vec4 q0, q1, q2;
+			float q_graze, q_crop, q_hay, q_fairy_dead;
+			vec3 q_cut, q_fairy, q_melt;
+			vec2 q_wash, q_snow;
+			bool stp = INSTANCE_STATE_PREVIOUS_VALID && blade_state;
 #ifdef GRASS_BLADE_POSE
-		if (stp) {
-			q0 = INSTANCE_STATE_PREVIOUS_0;
-			q1 = INSTANCE_STATE_PREVIOUS_1;
-			q2 = INSTANCE_STATE_PREVIOUS_2;
-		} else {
-			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, false, vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
-		}
+			if (stp) {
+				q0 = INSTANCE_STATE_PREVIOUS_0;
+				q1 = INSTANCE_STATE_PREVIOUS_1;
+				q2 = INSTANCE_STATE_PREVIOUS_2;
+			} else {
+				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, false, vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+			}
 #else
-		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 #endif
-		vec3 q_tangent, q_across;
-		PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across);
+			vec3 q_tangent, q_across;
+			PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across);
+		}
+		VERTEX = p;
+		NORMAL = normalize(n + across * side * 0.9);
 	}
-	VERTEX = p;
-	NORMAL = normalize(n + across * side * 0.9);
 
 	v_t = t;
 	v_dry = rnd;
@@ -1944,7 +1959,7 @@ void vertex() {
 		// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
 		// over the far rings, where a blade is a pixel or less and its own facing only flickers.
 		vec3 ground_n = vec3(0.0, 1.0, 0.0);
-		if (ground_data_rect.z > 0.0) {
+		if (shape && ground_data_rect.z > 0.0) {
 			vec2 ts = vec2(textureSize(ground_data_map, 0));
 			vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
 			vec2 du = vec2(1.0 / ts.x, 0.0);
@@ -1965,9 +1980,11 @@ void vertex() {
 	// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
 	// across the blades, as on hair. Tangent across the blade, square to the normal, so raster and the path
 	// tracer (which squares it) agree.
-	vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
-	TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
-	BINORMAL = normalize(cross(NORMAL, TANGENT));
+	if (shape) {
+		vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
+		TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
+		BINORMAL = normalize(cross(NORMAL, TANGENT));
+	}
 	// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
 	// post-fire green flush), fading over a year and a half; the plants' shader does the same.
 	v_flush = 0.0;
