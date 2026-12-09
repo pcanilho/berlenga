@@ -4139,6 +4139,7 @@ void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
 		add_child(mmi, false, INTERNAL_MODE_BACK);
 		r_blk.nodes.push_back(mmi);
 		_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
+		draw_block_nodes_built++;
 	};
 	auto parent_of = [](const Vector4i &p_key) {
 		return Vector4i(p_key.x | DRAW_BLOCK_PARENT, int(Math::floor(double(p_key.y) / DRAW_BLOCK_FAN)), int(Math::floor(double(p_key.z) / DRAW_BLOCK_FAN)), 0);
@@ -4292,6 +4293,15 @@ void VegetationField3D::_draw_blocks_recommit() {
 		}
 	}
 	_draw_blocks_flush();
+}
+
+Dictionary VegetationField3D::get_stream_frame_stats() const {
+	// The last streamed frame's main-thread cost: tile placement and commits, then the draw blocks rebuilt.
+	Dictionary d;
+	d["stream_ms"] = double(stream_frame_usec) / 1000.0;
+	d["blocks_ms"] = double(block_frame_usec) / 1000.0;
+	d["block_nodes"] = block_frame_nodes;
+	return d;
 }
 
 void VegetationField3D::set_draw_block_size(float p_size) {
@@ -9374,8 +9384,14 @@ void VegetationField3D::_notification(int p_what) {
 					still_frozen = false;
 				}
 				if (!(still_shot && still_frozen)) {
+					const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 					_stream_update(get_process_delta_time());
+					const uint64_t t1 = OS::get_singleton()->get_ticks_usec();
+					const uint32_t nodes_before = draw_block_nodes_built;
 					_draw_blocks_flush();
+					stream_frame_usec = t1 - t0;
+					block_frame_usec = OS::get_singleton()->get_ticks_usec() - t1;
+					block_frame_nodes = draw_block_nodes_built - nodes_before;
 					if (still_shot && stream_idle && stream_setup_valid) {
 						// Settled: freeze, and drop the placement patterns (rebuilt if it moves on).
 						still_frozen = true;
@@ -9748,6 +9764,7 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stream_radius"), &VegetationField3D::get_stream_radius);
 	ClassDB::bind_method(D_METHOD("set_stream_budget_msec", "msec"), &VegetationField3D::set_stream_budget_msec);
 	ClassDB::bind_method(D_METHOD("set_draw_block_size", "size"), &VegetationField3D::set_draw_block_size);
+	ClassDB::bind_method(D_METHOD("get_stream_frame_stats"), &VegetationField3D::get_stream_frame_stats);
 	ClassDB::bind_method(D_METHOD("get_draw_block_size"), &VegetationField3D::get_draw_block_size);
 	ClassDB::bind_method(D_METHOD("get_stream_budget_msec"), &VegetationField3D::get_stream_budget_msec);
 	ClassDB::bind_method(D_METHOD("set_stream_maps_radius", "radius"), &VegetationField3D::set_stream_maps_radius);

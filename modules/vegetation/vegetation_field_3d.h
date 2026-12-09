@@ -500,6 +500,10 @@ private:
 	static constexpr uint32_t MM_RECORDS_PER_RECORD_FADE = 64;
 	HashMap<Vector4i, DrawBlock> draw_blocks;
 	LocalVector<Vector4i> draw_blocks_dirty;
+	uint64_t stream_frame_usec = 0; // get_stream_frame_stats()
+	uint64_t block_frame_usec = 0;
+	uint32_t block_frame_nodes = 0;
+	uint32_t draw_block_nodes_built = 0;
 	uint32_t draw_block_serial = 0;
 	float draw_block_size = 32.0f;
 	bool draw_blocks_active = false; // As last decided by _draw_blocks_wanted() for the commits since.
@@ -1124,6 +1128,7 @@ public:
 	void set_stream_radius(float p_radius) { stream_radius = MAX(p_radius, 1.0f); }
 	float get_stream_radius() const { return stream_radius; }
 	void set_stream_budget_msec(float p_msec) { stream_budget_msec = MAX(p_msec, 0.1f); }
+	Dictionary get_stream_frame_stats() const;
 	void set_draw_block_size(float p_size);
 	float get_draw_block_size() const { return draw_block_size; }
 	float get_stream_budget_msec() const { return stream_budget_msec; }

@@ -658,8 +658,49 @@ Lavapipe, grass bamboo shot (640x360, FSR 2 so the motion pass runs, wind 7 m/s,
 The frame is not byte-identical: records now take LOD and range per plant instead of per 4 m cell (worst tile 37.9 dB
 against the cells). Judged against the same shot with mesh LOD off (`GRASS_DIAG=nolod`, full detail), the blocks are
 as close as the cells: worst tile 24.55 dB against 24.42. With the swap species in blocks too the draws fell further
-(motion 806) but their near shrubs moved off the full-detail frame (20.0 dB): left in cells until that is understood
-(not the swap distance, LOD, cluster LOD or history; each was tested).
+(motion 806) but their near shrubs moved off the full-detail frame (20.0 dB), so they stay in cells.
+
+Why (found 8 Dec, vegetation owner's review): with every plant held in its near form (test switch
+`BERLENGA_NEAR_ALL`, no swap anywhere), blocks that hold the swap species match the cells to 47.96 dB worst tile (52.7
+whole frame). The gap is therefore only where each plant changes form. A cell under 64 records is faded whole by the
+CPU, at its 4 m tile's centre, while a block swaps each plant on the GPU at the plant's own distance (step 4). The
+block is closer to `near_range` as authored, but it is a different frame, so taking the swap species into blocks is a
+look call for the vegetation owner. It is not a loss in the blocks.
+
+Moving camera: the main thread rebuilds a block (32 m) or a parent (128 m) MultiMesh when one of its tiles changes.
+The grass bench's walking camera (`--far-grass --dolly`) prints `VEG_DOLLY stream_ms blocks_ms block_nodes` per frame
+(`VegetationField3D.get_stream_frame_stats()`) for an on/off comparison, average and worst frames.
+
+### Step 5l: no cut-outs in the colour pass after the prepass (built, 8 Dec)
+
+UE 5.8 turns on "masked materials only in the early Z pass" by default. Our opaque colour pass already tests depth
+EQUAL with no depth writes after the prepass. A pixel the prepass cut out (alpha scissor or alpha hash, or a record's
+crossfade dither from step 4) fails that test anyway, so the colour pass need not run the test or the dither again. A
+specialisation bit (`color_after_prepass`) drops those discards in opaque and motion colour pipelines. It stays off
+where alpha antialiasing needs the alpha, and user `discard`s are kept. On the 4090, early Z already holds with discard
+when depth writes are off, so the gain is the skipped alpha and dither work. That is small for plants and grass, which
+have no alpha test. Setting `rendering/gpu_driven/color_pass_skip_cutout` (on), bench `--no-color-skip-cutout`.
+
+### Step 3h: the prepass writes the motion vectors (built, 8 Dec)
+
+UE's `r.VelocityOutputPass 0` writes velocity in the depth pass, split into a phase without velocity and a phase
+with it. HDRP and Bevy do the same. Here the prepass draws the still surfaces first, then the moving ones (those the
+motion pass drew) with the velocity buffer attached, which that second phase clears. The moving surfaces then shade
+in the opaque colour pass, and there is no motion pass.
+
+The motion pass was the wind plants' whole colour pass, so their shading moves rather than goes away. The saving is
+one pass, the velocity target bandwidth in colour, and the colour pass no longer runs `vertex()` twice for them
+(step 3g's one call now happens in the cheaper prepass).
+
+Implementation:
+- Prepass shader versions with `MOTION_VECTORS` (depth, normal-roughness, normal-roughness + IDs, each with an
+  ubershader) in their own group.
+- The velocity attachment sits after the version's own outputs (`MOTION_VECTOR_LOCATION`).
+- Framebuffers `DEPTH_FB_*_MOTION`.
+- The element filter `prepass_motion_filter`. Two-phase occlusion's phase 2 runs both prepass phases too.
+
+Limits: one view, no MSAA, not with the VoxelGI prepass or MetalFX (its own velocity store). Setting
+`rendering/gpu_driven/prepass_motion_vectors` (on), bench `--no-prepass-motion`.
 
 ### Later: visibility buffer
 

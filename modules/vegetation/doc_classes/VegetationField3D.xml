@@ -123,6 +123,12 @@
 				Main-thread cost of [member streaming]: [code]tiles[/code] (placed tiles held), [code]jobs[/code] (tiles being placed on workers), [code]frame_max_msec[/code] (the slowest frame since the last call, which resets it) and [code]publish_msec[/code] (handing the last maps to the renderer).
 			</description>
 		</method>
+		<method name="get_stream_frame_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				The last streamed frame's main-thread cost: [code]stream_ms[/code] (tile placement and commits), [code]blocks_ms[/code] (draw blocks rebuilt, see [member draw_block_size]) and [code]block_nodes[/code] (block nodes built).
+			</description>
+		</method>
 		<method name="get_stream_tile_count" qualifiers="const">
 			<return type="int" />
 			<description>
