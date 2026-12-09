@@ -5819,19 +5819,31 @@ void GrassField3D::_far_bake_start() {
 	Ref<Material> sky_mat;
 	if (scene_env.is_valid() && scene_env->get_sky().is_valid()) {
 		sky_mat = scene_env->get_sky()->get_material();
-		sky->set_radiance_size(scene_env->get_sky()->get_radiance_size());
 	}
 	if (sky_mat.is_null()) {
 		sky_mat = Ref<Material>(memnew(ProceduralSkyMaterial));
 	}
 	sky->set_material(sky_mat);
 	sky->set_process_mode(Sky::PROCESS_MODE_QUALITY);
-	env->set_background(Environment::BG_SKY);
+	// Only the sky's light reaches the bake: the ground fills the view (the patch every view ray crosses), so no sky
+	// is drawn behind it, and the blades and ground are rough (roughness 0.55 and up, the ground 0.95), so they read
+	// only the radiance's blurred levels. A sky with TIME (the weather's clouds) redraws its radiance and background
+	// every frame the bake renders, at the scene's radiance size: 24.5 ms a bake frame on a 4090 under the cloud sky.
+	// The smallest radiance holds the same blurred light; a sky light capture's resolution follows what reads it
+	// (Unreal's SkyLight cubemap resolution, 128 by default).
+	sky->set_radiance_size(Sky::RADIANCE_SIZE_32);
+	env->set_background(Environment::BG_COLOR);
+	env->set_bg_color(Color(0, 0, 0));
 	env->set_sky(sky);
 	env->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
+	env->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
 	if (scene_env.is_valid()) {
 		env->set_sky_rotation(scene_env->get_sky_rotation());
-		env->set_ambient_source(scene_env->get_ambient_source());
+		// The scene's light from its background is its sky's here (the bake draws no background).
+		const bool scene_sky = scene_env->get_background() == Environment::BG_SKY;
+		const Environment::AmbientSource ambient_source = scene_env->get_ambient_source();
+		env->set_ambient_source(scene_sky && ambient_source == Environment::AMBIENT_SOURCE_BG ? Environment::AMBIENT_SOURCE_SKY : ambient_source);
+		env->set_reflection_source(scene_sky ? Environment::REFLECTION_SOURCE_SKY : Environment::REFLECTION_SOURCE_BG);
 		env->set_ambient_light_color(scene_env->get_ambient_light_color());
 		env->set_ambient_light_energy(scene_env->get_ambient_light_energy());
 		env->set_ambient_light_sky_contribution(scene_env->get_ambient_light_sky_contribution());

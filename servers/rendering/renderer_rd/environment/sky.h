@@ -145,7 +145,9 @@ private:
 		String compute_globals;
 		Vector<String> compute_defines;
 		int compute_group = -1; // The shape compiled (SkyRD::_compute_group()), -1 none.
-		void compile_compute(int p_group);
+		int compute_segments = 1; // The invocations per pixel compiled (SkyRD::_compute_segments()).
+		bool compute_uses_segments = false; // The shader reads REPROJECTION_SEGMENT.
+		void compile_compute(int p_group, int p_segments);
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
 		Vector<uint32_t> ubo_offsets;
@@ -343,7 +345,7 @@ public:
 		bool main_queue = false; // RD_SKY_ASYNC=compute: the compute variants on the main queue (to prove the images).
 		bool segment_share = true; // Early termination across segments (march_segments_share, RD_SKY_SEGMENT_SHARE).
 		int group_env = -1; // RD_SKY_GROUP=8x8|8x4|4x4 at launch, over rendering/environment/sky/compute_group.
-		int segments = 1; // Invocations per pixel for shaders using REPROJECTION_SEGMENT (march_segments, RD_SKY_SEGMENTS).
+		int segments_env = 0; // RD_SKY_SEGMENTS at launch (1 to 8), over rendering/environment/sky/march_segments; 0 none.
 	} sky_compute;
 
 	// How the lower resolution passes run this frame: raster draws, the compute variant on the main queue, or the
@@ -357,6 +359,7 @@ public:
 	// The compute passes' workgroup shape this frame (0 8x8, 1 8x4, 2 4x4); a sky shader compiled for another is
 	// compiled again before it is used (an A/B switch per frame, issue 435).
 	int _compute_group() const;
+	int _compute_segments() const;
 	void _sync_compute_group(SkyShaderData *p_shader_data);
 	RD::AsyncComputeScope res_async_scope = RD::ASYNC_COMPUTE_SCOPE_SKY;
 	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;
