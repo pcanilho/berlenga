@@ -2042,3 +2042,32 @@ summed as before. The three sky-light marches over the clouds (ambient_top) from
 240k -> 150k instructions (1.25 -> 0.78 MB), compile 30 -> 15-17 s; frames identical (99 dB); lavapipe sky passes
 unchanged (+1-2%, within its spread). What is left of the density in the cloud variant: the view sample, the two near
 samples (detailed) and the cloud lights' loop.
+
+## Sky cost: split lighting, a pixel's lighting over several threads (9 Dec 2026; issue 435)
+
+The meadow PT frame (a8a59ab5, 1440p at 0.75, --gpu-profile) spends about 13 ms on the sky: Sky Half Res (Reprojected)
+9.7 ms, Sky Octmap Half Res 3.3 ms, the air (Sky Quarter Res, from the sky-view table) 0.45 ms. The clean trace of the
+same scene at 0.333 (nsight10_meadow_pt_033, --gpu-markers) has the two cloud passes at 6.6 and 3.5 ms in a 24.5 ms frame,
+only partly beside other work. At 0.333 the view pass marches about 1,600 rays and the band 1,024, so they cost as long
+as their longest rays, not by count (the one-wave reading above). The cost maps (lavapipe, cover 0.6 low sun) put most of
+a long ray in its lighting: the worst rays make 838 density reads, 107 of them the view march and 731 the lighting (the
+sun's path, the near samples, the read above, the sky probes) of their 54 in-cloud samples.
+
+Research: no 2025-2026 cloud talk gives a cheaper route the sky does not already take (SIGGRAPH 2026 Advances has no
+cloud talk; the WebGPU cloud renderers of 2025, Loboda ERK 2025 at 2.6 ms on an RX 7900 XT and TU Wien's weBIGeo at about
+2.25 ms, march long steps then short ones, cheap samples first, half resolution with temporal accumulation). Smolder (Mueller,
+IO Interactive, SIGGRAPH 2026 Advances) runs its volumes' lighting wave-cooperatively: once the transmittance falls,
+threads share the lighting work at half or quarter rate through LDS. Here the threads to share with are idle on the 4090
+(a one-wave pass), so the split goes the other way: more threads per pixel.
+
+Split lighting: rendering/environment/sky/march_segments (now switched per frame, compiled again on change) gives each
+pixel K invocations (the existing segment composite, z of the workgroup). With the weather sky's cloud_segment_split 1
+(default) each walks the same view march (the cheap part, about an eighth of a long ray) and lights its own runs of four
+samples (n >> 2 mod K, so the lighting LOD's reuse keeps its neighbour); the composite adds the shares (all but the last
+invocation return opacity 0 and only their share of the cumulus light, seen through the air and the other layers in
+front; the last carries the opacity, the depth and everything else). The longest chain drops from all of a ray's
+lighting to about 1/K of it plus the view march; total work grows (the view march, the other layers and the air in front
+run K times), which a one-wave pass has room for. Distance segments (cloud_segment_split 0) stay as they were.
+Lavapipe (480x270, cover 0.6, 4x4 groups, RD_SKY_ASYNC=compute): K=2 and K=4 against K=1 55.2 and 55.1 dB (worst tile
+53 dB; with one sample in K instead of runs of four, K=4 fell to 44 dB through the reuse spacing). Lavapipe measures the
+sum, so it pays the extra work: half-res pass +66% (K=2), +139% (K=4). The 4090 line is pc-jobs/next-batch-sky-split.md.
