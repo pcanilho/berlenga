@@ -2446,8 +2446,9 @@ void tm_vt_axes(int p_side, vec3 p_dx, vec3 p_dy, out vec2 r_dx, out vec2 r_dy) 
 // its Ray Tracing Quality Switch).
 // p_any (no blend per pixel to fall back on): no anisotropy or depth refusal, unbaked texels taken, coarser pages
 // down to the coarsest; a slightly wrong page beats the material's defaults.
-bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key) {
+bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key, out int r_side) {
 	r_key = uvec2(0u);
+	r_side = p_side;
 	vec2 dx, dy;
 	tm_vt_axes(p_side, p_dx, p_dy, dx, dy);
 	float la = length(dx);
@@ -2469,12 +2470,17 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_w
 	// discards the others and leaves them cleared to zero) gives way to the pages from above, which hold every point
 	// of the ground. Taking those empty texels made pages-only bounces read black ground (PC, 9 Dec: shaded ground
 	// 17% darker than with the blend).
+	// A footprint wider than the coarsest level's texel (a bounce's: RAY_PATH_FOOTPRINT is the hit's distance after a
+	// diffuse scatter, so most bounce hits) reads the coarsest level, always resident, through its second mip: past
+	// it there is no level to find, and pages-only bounces, with no blend to fall back on, read black ground (PC,
+	// 9 Dec: shaded ground 17% darker than with the blend). Primary pixels keep their blend there.
+	int lv0 = p_coarser || p_any ? min(int(floor(lf)), int(terrain_vt_params.y) - 1) : int(floor(lf));
 	int side = p_side;
 	bool found = false;
 	vec2 uv, gx, gy;
 	float sc, dep;
 	for (int pass = 0; pass < 2; pass++) {
-		int lv = int(floor(lf));
+		int lv = lv0;
 		found = false;
 		for (int it = 0; it < 2 * 16; it++) {
 			if (tm_vt_find(side, lv, p_wp, uv, sc, dep)) {
@@ -2490,7 +2496,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_w
 					break;
 				}
 				side = -1;
-				lv = int(floor(lf));
+				lv = lv0;
 			}
 		}
 		if (!found) {
@@ -2508,6 +2514,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_w
 		}
 		side = -1;
 	}
+	r_side = side;
 	if (!found) {
 		r0 = r1 = r2 = vec4(0.0);
 		r3 = vec4(0.0, 0.0, 0.0, 1.0); // a: why not (the debug view): 1 the level not resident
@@ -2663,7 +2670,8 @@ void fragment() {
 		}
 		vec4 vt0, vt1, vt2, vt3;
 		uvec2 vt_key;
-		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, TM_VT_COARSER, TM_VT_ANY, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key);
+		int vt_read_side;
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, TM_VT_COARSER, TM_VT_ANY, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key, vt_read_side);
 		// The page this pixel wanted, for the GPU page feedback (params2.w + 2: on).
 		if (terrain_vt_params2.w > 1.5) {
 			PAGE_FEEDBACK = vt_key;
@@ -2677,6 +2685,13 @@ void fragment() {
 				rough = vt0.a;
 				vec2 vt_n = vt1.xy * 2.0 - 1.0;
 				sn = normalize(vec3(vt_n.x, sqrt(max(1.0 - dot(vt_n, vt_n), 0.0)) * (vt3.b > 0.5 ? -1.0 : 1.0), vt_n.y));
+				// A steep face that fell back to the pages from above (a bounce: side pages are baked only near the
+				// camera) reads what they hold, the ground seen from above round it: its colour, at the bounce's blur,
+				// but not that ground's normal (up, not the face's). The face's own, as the blend's fades to at a
+				// bounce's footprint.
+				if (tm_vt_side >= 0 && vt_read_side < 0) {
+					sn = tm_macro_n;
+				}
 				porosity = vt1.z;
 				tm_rock_b = vt2.r;
 				tm_stone_b = vt2.r + vt2.g;
