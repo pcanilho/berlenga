@@ -287,6 +287,9 @@ public:
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh) = 0;
+	// Rewrites p_buffer.size() / stride records from p_first_instance, in multimesh_set_buffer()'s layout. For records
+	// that do not move: both motion vector halves take them, so a record slot given to another instance shows no motion.
+	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;

@@ -864,6 +864,7 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const override;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override;
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) override;
+	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
@@ -1016,6 +1017,9 @@ public:
 	};
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device
+	// addresses have no robust access); r_states invalid when it has none.
+	bool multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const;
 
 	_FORCE_INLINE_ RID multimesh_get_3d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);

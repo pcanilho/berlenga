@@ -3148,6 +3148,9 @@
 		<member name="rendering/gpu_driven/motion_previous_vertex" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the motion vector pass runs [code]vertex()[/code] once, not twice, for materials that write [code]PREVIOUS_VERTEX[/code] (Forward+ only): their last frame's position comes from the same call. When [code]false[/code], [code]PREVIOUS_VERTEX_WANTED[/code] is [code]false[/code] and [code]vertex()[/code] runs a second time for last frame. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/multimesh_cull_batched" type="bool" setter="" getter="" default="true">
+			Where buffer device addresses are supported, runs each [MultiMesh] culling run (a view's first cull, the colour pass's re-cull, the two phases of the depth prepass, the shadow views) as one compute dispatch over a job table, reaching each [MultiMesh]'s records and states by address, instead of one dispatch per culled draw. The results are identical. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
 		</member>

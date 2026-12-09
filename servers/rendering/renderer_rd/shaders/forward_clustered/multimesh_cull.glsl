@@ -6,6 +6,14 @@
 
 #extension GL_EXT_samplerless_texture_functions : enable
 
+#ifdef MM_CULL_BATCHED
+// One dispatch per run over every job (Vulkanised 2026, "GPU driven rendering"): each job starts on a workgroup of its
+// own, a workgroup finds its job by a binary search over the jobs' first workgroups, and reaches the MultiMesh's
+// records and states by device address instead of a set 1 bound per job.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#endif
+
 // MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): each record's box is tested against the
 // view's planes; survivors are appended to an index list the vertex stage reads its record through
 // (scene_forward_clustered.glsl, INSTANCE_INDEX), and each draw of that MultiMesh in that view becomes an indirect
@@ -14,7 +22,27 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-#if defined(MODE_CULL) || defined(MODE_CLUSTER)
+#ifdef MM_CULL_BATCHED
+
+/* THE MULTIMESH, BY ADDRESS (set 1 unused) */
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RecordsRef {
+	vec4 data[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer StatesRef {
+	vec4 data[];
+};
+
+RecordsRef records;
+StatesRef states;
+#define STATES_PRESENT (j.cull_flags + index / 4u < states_size)
+#define STATE_INDEX(m_index) min(m_index, max(states_size, 1u) - 1u)
+
+#elif defined(MODE_CULL) || defined(MODE_CLUSTER)
+
+#define STATES_PRESENT true
+#define STATE_INDEX(m_index) (m_index)
 
 /* SET 1: THE MULTIMESH */
 
@@ -147,6 +175,23 @@ layout(set = 0, binding = 12, std430) restrict readonly buffer JobViews {
 	JobView data[];
 }
 job_views;
+
+// A batched run's jobs (MM_CULL_BATCHED; declared in every variant, so all share one set 0), in the order their
+// workgroups follow: the job, its first workgroup in the run, its MultiMesh's records and states by address (states 0:
+// none).
+struct BatchEntry {
+	uint job;
+	uint first_group;
+	uvec2 records_address;
+	uvec2 states_address;
+	uint records_size; // vec4s: device addresses have no robust access, so reads past these are skipped
+	uint states_size;
+};
+
+layout(set = 0, binding = 13, std430) restrict readonly buffer BatchEntries {
+	BatchEntry data[];
+}
+batch_entries;
 
 uint receiver_orderable(float p_value) {
 	uint b = floatBitsToUint(p_value);
@@ -317,7 +362,7 @@ layout(push_constant, std430) uniform Params {
 	uint run;
 	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
-	uint pad1;
+	uint group_base; // MM_CULL_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries)
 	uint pad2;
 	uint pad3;
 }
@@ -325,8 +370,29 @@ params;
 
 void main() {
 #ifdef MODE_CULL
+#ifdef MM_CULL_BATCHED
+	const uint group = params.group_base + gl_WorkGroupID.x;
+	uint lo = params.job;
+	uint hi = params.job + params.command_count - 1u;
+	while (lo < hi) {
+		uint mid = (lo + hi + 1u) >> 1u;
+		if (batch_entries.data[mid].first_group <= group) {
+			lo = mid;
+		} else {
+			hi = mid - 1u;
+		}
+	}
+	const BatchEntry entry = batch_entries.data[lo];
+	records = RecordsRef(entry.records_address);
+	states = StatesRef(entry.states_address);
+	Job j = jobs.data[entry.job];
+	uint index = (group - entry.first_group) * 64u + gl_LocalInvocationID.x;
+	const uint records_size = entry.records_size;
+	const uint states_size = entry.states_size;
+#else
 	Job j = jobs.data[params.job];
 	uint index = gl_GlobalInvocationID.x;
+#endif
 	if (params.run == RUN_PHASE_2) {
 		// The records phase 1 hid behind last frame's pyramid, tested again against this frame's.
 		if (j.reject_offset == 0xFFFFFFFFu || index >= lists.data[j.reject_offset]) {
@@ -338,6 +404,14 @@ void main() {
 		return;
 	}
 	uint ofs = j.base + index * j.stride;
+#ifdef MM_CULL_BATCHED
+	const uint rec_vec4s = j.format_2d != 0u ? 2u : 3u;
+	if (ofs + rec_vec4s > records_size) {
+		return;
+	}
+	// Loads by address are not bounds-checked, and a compiler may hoist them above the guards: every index clamped.
+	ofs = min(ofs, max(records_size, rec_vec4s) - rec_vec4s);
+#endif
 	mat4 rec;
 	if (j.format_2d != 0u) {
 		rec = transpose(mat4(records.data[ofs + 0u], records.data[ofs + 1u], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0)));
@@ -367,7 +441,7 @@ void main() {
 		}
 		bool visible = true;
 		// The material's instance_state() said it draws nothing this frame (CULL).
-		if (j.cull_flags != 0xFFFFFFFFu && states.data[0].w == j.state_time && states.data[j.cull_flags + index / 4u][index % 4u] > 0.5) {
+		if (j.cull_flags != 0xFFFFFFFFu && STATES_PRESENT && states.data[0].w == j.state_time && states.data[STATE_INDEX(j.cull_flags + index / 4u)][index % 4u] > 0.5) {
 			visible = false;
 		}
 		for (uint p = 0u; visible && p < j.plane_count; p++) {

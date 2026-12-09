@@ -2185,6 +2185,19 @@ RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, u
 	return multimesh->cull_compute_set;
 }
 
+bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid()) {
+		return false;
+	}
+	r_records = multimesh->buffer;
+	r_states = multimesh->state_buffer;
+	const uint32_t instances = uint32_t(multimesh->instances);
+	r_records_vec4s = instances * multimesh->stride_cache / 4 * (multimesh->motion_vectors_enabled ? 2 : 1);
+	r_states_vec4s = multimesh->state_buffer.is_valid() ? 1 + 2 * instances * multimesh->state_per + (instances + 3) / 4 : 0;
+	return true;
+}
+
 RID MeshStorage::multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {
@@ -2784,6 +2797,47 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 			_multimesh_re_create_aabb(multimesh, data, multimesh->instances);
 			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 		}
+	}
+	multimesh->records_version++;
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
+}
+
+// A range of records rewritten (multimesh_set_buffer_range(): draw blocks give a streamed tile's slots to another
+// tile's plants). Both motion vector halves take them: the records do not move, and a slot given to another plant must
+// not read the old one's transform as its previous frame (the per-record instance state reads that half too).
+void MeshStorage::_multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_COND(multimesh->stride_cache == 0 || multimesh->buffer.is_null());
+	const uint32_t stride = multimesh->stride_cache;
+	ERR_FAIL_COND(p_buffer.size() % stride != 0);
+	const int count = p_buffer.size() / stride;
+	ERR_FAIL_COND(p_first_instance < 0 || p_first_instance + count > multimesh->instances);
+	ERR_FAIL_COND_MSG(!multimesh->buffer_set, "Set the whole buffer (multimesh_set_buffer()) before a range.");
+	if (count == 0) {
+		return;
+	}
+	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
+	if (uses_motion_vectors) {
+		_multimesh_enable_motion_vectors(multimesh);
+	}
+	const uint32_t halves = multimesh->motion_vectors_enabled ? 2 : 1;
+	const uint32_t bytes = p_buffer.size() * sizeof(float);
+	for (uint32_t h = 0; h < halves; h++) {
+		const uint32_t first = h * multimesh->instances + p_first_instance;
+		RD::get_singleton()->buffer_update(multimesh->buffer, first * stride * sizeof(float), bytes, p_buffer.ptr());
+		if (multimesh->data_cache.size() >= int((first + count) * stride)) {
+			memcpy(multimesh->data_cache.ptrw() + first * stride, p_buffer.ptr(), bytes);
+		}
+	}
+	if (multimesh->mesh.is_valid() && multimesh->custom_aabb == AABB()) {
+		// Grown to the new records (never shrunk: the old ones are not known here without the CPU copy).
+		const AABB old_aabb = multimesh->aabb;
+		_multimesh_re_create_aabb(multimesh, p_buffer.ptr(), count);
+		if (old_aabb != AABB()) {
+			multimesh->aabb.merge_with(old_aabb);
+		}
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 	}
 	multimesh->records_version++;
 	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);

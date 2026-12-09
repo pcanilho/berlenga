@@ -3129,6 +3129,15 @@
 				Takes both an array of current data and an array of data for the previous physics tick.
 			</description>
 		</method>
+		<method name="multimesh_set_buffer_range">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="first_instance" type="int" />
+			<param index="2" name="buffer" type="PackedFloat32Array" />
+			<description>
+				Rewrites the records of the [MultiMesh] from [param first_instance] on, as many as [param buffer] holds, in the layout described in [method multimesh_set_buffer]. Only that range is uploaded. Meant for records that do not move: when motion vectors are in use, the previous frame's copy of the range is rewritten too, so an instance slot reused for another instance shows no motion. The instance AABB grows to the new records unless [method multimesh_set_custom_aabb] was used. Not for physics interpolated MultiMeshes.
+			</description>
+		</method>
 		<method name="multimesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />

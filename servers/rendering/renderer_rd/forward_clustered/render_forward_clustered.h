@@ -1107,6 +1107,33 @@ protected:
 		uint32_t job_views_uploaded = 0;
 		RID job_view_buffer;
 		RID list_view_buffer; // a uint per list entry: the view of a multi-view job's entry (cull binding 11, scene 48)
+		// Batched cull (gpu_driven/multimesh_cull_batched): one dispatch per run over a table of the run's jobs, each
+		// with its first workgroup and its MultiMesh's records and states by device address (cull binding 13).
+		struct BatchEntry {
+			uint32_t job;
+			uint32_t first_group;
+			uint32_t records_address[2];
+			uint32_t states_address[2];
+			uint32_t records_size; // vec4s: reads past them are skipped (device addresses have no robust access)
+			uint32_t states_size;
+		};
+		static_assert(sizeof(BatchEntry) == 32);
+		RID pipeline_cull_batched; // invalid without buffer device addresses
+		RID batch_buffer;
+		uint32_t batch_capacity = 0;
+		uint32_t batch_needed = 0;
+		uint32_t batch_used = 0;
+		LocalVector<BatchEntry> batch_entries;
+		uint32_t stat_cull_jobs = 0; // BERLENGA_MM_CULL_STATS=1: MM_CULL_DISPATCH line
+		uint32_t stat_cull_dispatches = 0;
+		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
+		struct CullRun {
+			uint32_t first_entry = 0;
+			uint32_t entry_count = 0;
+			uint32_t groups = 0;
+			LocalVector<uint32_t> singles;
+			LocalVector<RID> buffers; // reached by address: declared to the frame graph (records and states)
+		};
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
 		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
@@ -1286,6 +1313,11 @@ protected:
 	void _mm_receiver_masks_build(const RenderDataRD *p_render_data);
 	// Two-phase prepass (step 5e): after phase 1's draws, the pyramid of its depth and phase 2's cull and commands.
 	void _mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers);
+	// The MODE_CULL dispatches of one run: _mm_cull_run_prepare() (before the compute list) splits p_jobs into the
+	// batched ones, their table uploaded, and those dispatched alone; _mm_cull_run_dispatch() records them in p_list
+	// (sets 0 and 2 bound again after the pipeline switch), with push run and visible_filter.
+	void _mm_cull_run_prepare(const LocalVector<uint32_t> &p_jobs, MultiMeshCull::CullRun &r_run);
+	void _mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set);
 
 	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
 	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
