@@ -1257,7 +1257,8 @@ void main() {
 	if (first_run && rt_caustics_enabled() && orca_phase != 2u) {
 		rt_caustics_photon(pixel, frame_index, inv_view[3].xyz, normalize(-inv_view[2].xyz));
 	}
-	if (orca_phase != 0u && rt_orca_is_sparse(pixel) != (orca_phase == 1u)) {
+	// The sparse pass's edge tiles can draw a pixel past the frame.
+	if ((orca_phase == 2u && rt_orca_is_sparse(pixel)) || (orca_phase == 1u && (pixel.x >= RT_LAUNCH_SIZE.x || pixel.y >= RT_LAUNCH_SIZE.y))) {
 		return;
 	}
 
@@ -1924,13 +1925,12 @@ void main() {
 				vec3 t = rc_throughput[i];
 				vec3 past = ps.radiance - rc_radiance[i];
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
-				if (orca_phase == 1u) {
-					// ORCA keys on the point and the ray's direction (rc_dir0 is record 0's); with ORCA the history cache
-					// is off and records only the first bounce.
-					if (i == 0u) {
-						rt_orca_insert(rc_pos[i], rc_dir0, l, rc_rng);
-					}
-				} else {
+				// ORCA's sparse pass: record 0 (its point and ray direction, rc_dir0) goes into this frame's map. The records
+				// also train the history cache, whose training pixels are the sparse pixels while ORCA is on.
+				if (orca_phase == 1u && i == 0u) {
+					rt_orca_insert(rc_pos[i], rc_dir0, l, rc_rng);
+				}
+				if (rt_rc_enabled()) {
 					rt_rc_write(rc_pos[i], rc_normal[i], l, rc_rng);
 				}
 			}

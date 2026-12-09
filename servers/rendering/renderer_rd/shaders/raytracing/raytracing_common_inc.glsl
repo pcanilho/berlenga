@@ -17,13 +17,37 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// its kernel launches in samples): each run adds its share to the running mean in the output image.
 	uint sample_begin;
 	uint sample_end;
+	uint pass_reserved; // PR 439's reuse pass (RT_PASS_*)
 	// ORCA per-frame radiance cache (rendering/pathtracing/radiance_cache_per_frame): 0 off, 1 the sparse pass (one
 	// pixel per 4x4 tile traces full paths and fills the cache), 2 the reconstruction pass (the other pixels read it).
 	uint orca_phase;
+	uint orca_width; // the frame's columns (the sparse pass launches one thread a tile)
+	uint orca_seed; // the frame's draw of each tile's sparse pixel
 }
 rt_launch_band;
-#define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
-#define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+
+// ORCA: the tile's sparse pixel, drawn per frame (stratified, as SHaRC's 5x5 block; ORCA uses blue or FAST noise).
+uint rt_orca_tile_slot(uvec2 p_tile) {
+	uint h = (p_tile.x * 0x8da6b343u) ^ (p_tile.y * 0xd8163841u) ^ (rt_launch_band.orca_seed * 0xcb1ab31fu);
+	h ^= h >> 16u;
+	h *= 0x7feb352du;
+	h ^= h >> 15u;
+	h *= 0x846ca68bu;
+	h ^= h >> 16u;
+	return h & 15u;
+}
+// The sparse pass launches one thread a 4x4 tile (offset_y in tile rows), so no warp carries 15 idle lanes beside
+// each full path; every stage then sees the tile's sparse pixel as its launch id.
+uvec2 rt_launch_pixel() {
+	uvec2 id = gl_LaunchIDEXT.xy + uvec2(0u, rt_launch_band.offset_y);
+	if (rt_launch_band.orca_phase != 1u) {
+		return id;
+	}
+	uint slot = rt_orca_tile_slot(id);
+	return id * 4u + uvec2(slot & 3u, slot >> 2u);
+}
+#define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
+#define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? rt_launch_band.orca_width : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
 #define SHADER_IS_SRGB false
 

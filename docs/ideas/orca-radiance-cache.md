@@ -81,3 +81,25 @@ change (light toggled) to show the lag our history cache has and ORCA does not; 
 - Speed: not measured on lavapipe (CPU timing drifts 10-20%); the 4090 A/B is in
   pc-jobs/next-batch-orca.md (trace pass ms on vs off, the history cache as the third arm).
 
+## 4090 meadow (9 Dec, d5117884) and the overhead cut
+
+The 4090 run (pc-results/9dec/judge_d5117884_meadow.md): ORCA +2.7 ms trace against the history cache at both 0.75
+and 0.333 (frame 61.3 vs 58.6 ms); the cache itself saves 8.3 ms against none. Two changes:
+
+1. Compacted sparse pass: phase 1 launches one thread a 4x4 tile (RT_LAUNCH_ID maps it to the tile's sparse pixel,
+   rt_launch_pixel(); push constant words 6-7 carry the frame's width and the draw's seed), instead of a full-frame
+   launch where 15 of 16 lanes returned at once and each warp ran as long as its two full paths. Lavapipe trace pass
+   (room, 1 spp, interleaved): 667-700 ms before, 444-511 after.
+2. The history cache beside ORCA, as F1 pairs ORCA with SHaRC (the talk's Q&A: SHaRC adds path tails; ORCA's sparse
+   paths do double duty as SHaRC's training paths). The map moved after the history cells (RT_ORCA_BASE; the buffer
+   grows by 8 MiB only once ORCA is wanted); with ORCA on, the sparse pixels are the history cache's training pixels
+   (same one in sixteen), their tails end in it, so the map holds light past the bounce limit, and the paths ORCA
+   misses (glossy lobes, misses) read it at any bounce as before. With rendering/pathtracing/radiance_cache off,
+   ORCA runs alone (the earlier behaviour).
+
+Lavapipe (room, gloss 0.25): setting off byte-identical to main f8589c56. 16 spp: ORCA + history 16.14 vs history
+15.97 (39.9 dB). Trace pass 1 spp: history 386-401 ms, ORCA + history 446-447 ms (lavapipe's 8-wide SIMD hides most of
+the warp waste the 4090 pays). Lag (change 2 frames before): history alone R/B 1.48 vs 0.49 settled; ORCA + history
+1.06 vs 0.47 (the first bounce is fresh, the tails from the history cache lag: this room is lit mostly by bounces);
+ORCA alone was exact. Both modes go to the 4090 (meadow_orca.txt).
+
