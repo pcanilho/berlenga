@@ -93,6 +93,7 @@ private:
 	float cooling_rate = 1.5f;
 	float smoke_fade = 0.65f;
 	float allocation_smoke = 0.02f;
+	bool auto_cell_size = true;
 	// RAIN WASHOUT: rain and snow over the gas wash its smoke out (WorldWeather::washout_at, coarse when the smoke is
 	// heavy dust), on top of Flow's own loss of 0.3 of the smoke a second.
 	bool rain_washout = true;
@@ -342,6 +343,8 @@ public:
 	float get_smoke_fade() const { return smoke_fade; }
 	void set_allocation_smoke(float p_v) { allocation_smoke = CLAMP(p_v, 1e-4f, 1.0f); }
 	float get_allocation_smoke() const { return allocation_smoke; }
+	void set_auto_cell_size(bool p_v) { auto_cell_size = p_v; }
+	bool is_auto_cell_size() const { return auto_cell_size; }
 	void set_rain_washout(bool p_v) { rain_washout = p_v; }
 	bool is_rain_washout() const { return rain_washout; }
 	float get_washout_rate() const { return washout_rate; }

@@ -4000,6 +4000,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/sky_after_trace", true);
 	GLOBAL_DEF("rendering/pathtracing/sky_after_trace_mask", true);
 	GLOBAL_DEF("rendering/pathtracing/sky_band_beside_trace", true);
+	// Camera rays start at a raster depth pre-pass's surface (engine-frame-budgets.md, "Item 1 design", form A).
+	GLOBAL_DEF("rendering/pathtracing/raster_first_hit", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/raster_first_hit_margin", PROPERTY_HINT_RANGE, "0.001,0.2,0.001"), 0.02);
 	// The time one path tracing dispatch may take, from the cost the last frames measured (under 2 s: Windows TDR).
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/max_dispatch_time_ms", PROPERTY_HINT_RANGE, "1,1000,1,suffix:ms"), 100.0);
 	// Per-frame budgets of the dynamic BLAS scheduler (particles, camera-dependent MultiMesh), shared by all viewports.
