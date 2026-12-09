@@ -24,7 +24,8 @@ RADV caps ray tracing stages at 132 VGPRs, so anything above spills).
 
 The figure depends on the specialization constants. With every constant at its default (all scene features
 compiled in, the per-group light path) the base closest hit is about 205k instructions; that is the audit's
-figure. A real scene elides the features it does not use (`RT_FLAGS` bits 11 to 17), so a forest scene with no
+figure. Default constants also mean zero bounces, which compiles the per-group light path used only without
+bounces; frames with bounces use the one-light path. A real scene elides the features it does not use (`RT_FLAGS` bits 11 to 17), so a forest scene with no
 hair, snow, ground, mud or wet surfaces (flags `0x1003f900`) compiles to about 71k. Both are tracked below.
 
 Image check: the lavapipe materials bench (hair, hair cards, hair back light, coat, back light, transmission;
@@ -63,6 +64,21 @@ Stubbing parts out (3 bounces, all features elided, 66.8k / 3680 spills) shows w
 
 - The BSDF evaluation for light samples is about 44% of the spills: `evalCombinedBRDFSeparate()` still has three
   copies (sun sample, lamp sample, emissive sample). The sun and lamp samples are mutually exclusive per hit, so
-  one call site serves both (cut 2, stacked on the inline shadow rays work because it edits the same functions).
+  one call site serves both (cut 2, below).
 - The emissive triangle sample alone: without it 47k instructions and 1.9k spills.
 - Ground and mud blocks: about 30k instructions each when the scene has them.
+
+## Cut 2: one light and BSDF evaluation for sun and lamp samples
+
+Stacked on the inline shadow rays work (#457), which edits the same functions. `lights_evaluate_light()` replaces
+the positional and directional evaluations; each kind keeps its own steps before and after the BSDF. The one-light
+path calls it once. The per-group path (no bounces) keeps two calls: a two-step loop around one call cut spills
+(9115 to 6607) but grew scratch (34k to 49k bytes) and pre-scheduling VGPRs (262 to 320).
+
+| Base closest hit on #457 | Instructions | Spilled VGPRs |
+|---|---|---|
+| Forest, #457 / cut 2 | 40725 / 39466 (-3%) | 2636 / 2557 |
+| All features, #457 / cut 2 | 121143 / 116000 (-4%) | 8771 / 8149 (-7%) |
+| Hair, #457 / cut 2 | 64199 / 59364 (-8%) | 4178 / 3683 (-12%) |
+
+Image: bit-identical to #457 on all six materials bench scenes.
