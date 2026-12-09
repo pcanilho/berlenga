@@ -3855,6 +3855,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 		tile.mmi = memnew(MultiMeshInstance3D);
 		tile.mmi->set_multimesh(mm);
 		tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
+		tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
 		add_child(tile.mmi, false, INTERNAL_MODE_BACK);
 		_attach_ray_shell(tile.mmi, p_map);
 		blade_count += xforms.size();
@@ -4079,6 +4080,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	tile.mmi = memnew(MultiMeshInstance3D);
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
+	tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ray_shell(tile.mmi, p_map);
 	blade_count += count;
@@ -4527,7 +4529,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	r_tile.mmi->set_multimesh(mm);
 	// Shadows from the nearer rings only: past a hundred metres or so a blade's shadow is under a pixel (the near
 	// tiles' self shade in their light term carries the sward's darkening).
-	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << level), p_map);
@@ -4646,7 +4648,7 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), in, count));
 	r_tile.mmi = memnew(MultiMeshInstance3D);
 	r_tile.mmi->set_multimesh(mm);
-	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
@@ -6360,6 +6362,32 @@ void GrassField3D::_far_bake_start() {
 // blades is (blades - black) / (white - black): at the low angles a far meadow is seen at, the
 // sheen is up to half of what the blades send, and it turns with the sun as the blades do. Each
 // view renders FAR_BAKE_FRAMES frames, then is read.
+// rendering/vegetation/grass_cast_shadows (per frame): off, no blade casts into the shadow maps (the A/B that sizes
+// what the sward's sun shadows cost; the near tiles' self shade in their light term still darkens the sward).
+int GrassField3D::_blade_shadows(int p_level) const {
+	// Shadows from the nearer rings only: past a hundred metres or so a blade's shadow is under a pixel (the near
+	// tiles' self shade in their light term carries the sward's darkening).
+	return blade_shadows_on && p_level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF;
+}
+
+void GrassField3D::_follow_blade_shadows() {
+	const bool on = GLOBAL_GET_CACHED(bool, "rendering/vegetation/grass_cast_shadows");
+	if (on == blade_shadows_on) {
+		return;
+	}
+	blade_shadows_on = on;
+	for (KeyValue<Vector2i, Tile> &E : tiles) {
+		if (E.value.mmi) {
+			E.value.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &E : ring_tiles) {
+		if (E.value.mmi) {
+			E.value.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(E.key.z));
+		}
+	}
+}
+
 void GrassField3D::_far_bake_step() {
 	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
 	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
@@ -8555,6 +8583,7 @@ void GrassField3D::_notification(int p_what) {
 			_free_rings();
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			_follow_blade_shadows();
 			if (Engine::get_singleton()->is_editor_hint()) {
 				// Editor preview: the blades round the editor's view, in the season's look; no trampling, lodging,
 				// floods or far bake.

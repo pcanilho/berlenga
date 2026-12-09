@@ -354,6 +354,9 @@ private:
 		float built_near = 0.0f; // Holds every blade kept at this distance or farther.
 	};
 	HashMap<Vector3i, RingTile> ring_tiles;
+	bool blade_shadows_on = true; // rendering/vegetation/grass_cast_shadows as last applied
+	int _blade_shadows(int p_level) const; // A GeometryInstance3D::ShadowCastingSetting
+	void _follow_blade_shadows();
 	Ref<ArrayMesh> ring_mesh_near; // Two segments.
 	Ref<ArrayMesh> ring_mesh_far; // One: a triangle.
 	Vector4 ring_band; // Shader: start (all kept), end, end band, widest widening.
