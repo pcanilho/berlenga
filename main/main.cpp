@@ -67,6 +67,7 @@
 #include "main/main_timer_sync.h"
 #include "main/performance.h"
 #include "main/splash.gen.h"
+#include "scene/main/boot_splash.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/window.h"
 #include "scene/property_list_helper.h"
@@ -3969,6 +3970,13 @@ Error Main::setup2(bool p_show_boot_logo) {
 	return OK;
 }
 
+// Berlenga: what the boot blit drew, so the boot splash with progress (scene/main/boot_splash.h) draws the same.
+static Ref<Image> boot_splash_image;
+static Color boot_splash_image_bg;
+static RSE::SplashStretchMode boot_splash_image_stretch = RSE::SPLASH_STRETCH_MODE_DISABLED;
+static bool boot_splash_image_filter = true;
+static bool boot_splash_image_default = false;
+
 void Main::setup_boot_logo() {
 	GodotProfileZone("setup_boot_logo");
 	MAIN_PRINT("Main: Load Boot Image");
@@ -4021,8 +4029,20 @@ void Main::setup_boot_logo() {
 #if defined(TOOLS_ENABLED) && !defined(NO_EDITOR_SPLASH)
 		boot_bg_color = GLOBAL_DEF_BASIC("application/boot_splash/bg_color", (editor || project_manager) ? boot_splash_editor_bg_color : boot_splash_bg_color);
 #endif
+		// Berlenga: the splash keeps drawing, with loading progress, until the game takes over.
+		GLOBAL_DEF_BASIC("application/boot_splash/show_progress", true);
+		GLOBAL_DEF("application/boot_splash/wait_until_ready", true);
+		GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "application/boot_splash/ready_timeout", PROPERTY_HINT_RANGE, "0,600,1,or_greater,suffix:s"), 120.0);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "application/boot_splash/ready_frames", PROPERTY_HINT_RANGE, "1,240,1"), 30);
+		GLOBAL_DEF_BASIC("application/boot_splash/intro", true);
+
 		if (boot_logo.is_valid()) {
 			RenderingServer::get_singleton()->set_boot_image_with_stretch(boot_logo, boot_bg_color, boot_stretch_mode, boot_logo_filter);
+			boot_splash_image = boot_logo;
+			boot_splash_image_bg = boot_bg_color;
+			boot_splash_image_stretch = boot_stretch_mode;
+			boot_splash_image_filter = boot_logo_filter;
+			boot_splash_image_default = false;
 
 		} else {
 #ifndef NO_DEFAULT_BOOT_LOGO
@@ -4037,6 +4057,11 @@ void Main::setup_boot_logo() {
 			RenderingServer::get_singleton()->set_default_clear_color(boot_bg_color);
 			MAIN_PRINT("Main: Image");
 			RenderingServer::get_singleton()->set_boot_image_with_stretch(splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
+			boot_splash_image = splash;
+			boot_splash_image_bg = boot_bg_color;
+			boot_splash_image_stretch = RSE::SPLASH_STRETCH_MODE_DISABLED;
+			boot_splash_image_filter = true;
+			boot_splash_image_default = true;
 #endif
 		}
 
@@ -4809,14 +4834,33 @@ int Main::start() {
 			Crypto::load_default_certificates(GLOBAL_GET("network/tls/certificate_bundle_override"));
 
 			if (!game_path.is_empty()) {
-				Node *scene = nullptr;
-				Ref<PackedScene> scenedata = ResourceLoader::load(local_game_path);
-				if (scenedata.is_valid()) {
-					scene = scenedata->instantiate();
-				}
+				// Berlenga: with a window and a boot image, load the main scene on a thread under a splash that keeps
+				// drawing its progress (docs/ideas/boot-splash-progress.md). Otherwise the upstream path. The splash
+				// draws into its own viewport, never into the root one, so frames saved from the root viewport
+				// (screenshots, stills) never hold it.
+				const bool splash_progress = GLOBAL_GET("application/boot_splash/show_progress") && boot_splash_image.is_valid() &&
+						DisplayServer::get_singleton()->get_name() != "headless" &&
+						Engine::get_singleton()->get_write_movie_path().is_empty() &&
+						OS::get_singleton()->get_current_rendering_method() != "gl_compatibility"; // Composites as a second screen blit (RD only).
+				if (splash_progress) {
+					BootSplash *splash = memnew(BootSplash);
+					splash->setup(boot_splash_image, boot_splash_image_bg, boot_splash_image_stretch, boot_splash_image_filter, boot_splash_image_default, minimum_time_msec);
+					minimum_time_msec = 0; // The splash holds itself for the minimum time.
+					sml->get_root()->add_child(splash, false, Node::INTERNAL_MODE_BACK);
+					sml->set_boot_splash(splash);
+					Error err = splash->start_scene_load(local_game_path);
+					ERR_FAIL_COND_V_MSG(err != OK, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
+				} else {
+					Node *scene = nullptr;
+					Ref<PackedScene> scenedata = ResourceLoader::load(local_game_path);
+					if (scenedata.is_valid()) {
+						scene = scenedata->instantiate();
+					}
 
-				ERR_FAIL_NULL_V_MSG(scene, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
-				sml->add_current_scene(scene);
+					ERR_FAIL_NULL_V_MSG(scene, EXIT_FAILURE, "Failed loading scene: " + local_game_path + ".");
+					sml->add_current_scene(scene);
+				}
+				boot_splash_image.unref();
 
 #ifdef MACOS_ENABLED
 #ifndef TOOLS_ENABLED
@@ -5304,6 +5348,11 @@ void Main::cleanup(bool p_force) {
 	if (!p_force) {
 		ERR_FAIL_COND(!_start_success);
 	}
+
+	// The boot image is kept from setup2() for the splash with progress, and dropped once the main scene loads. A run
+	// that never loads one (--import, --export, a script with -s, the editor) still holds it: release it while the
+	// object database is alive, or the static Ref frees the Image after ObjectDB::cleanup() and the memory teardown.
+	boot_splash_image.unref();
 
 	// Printing in the usual way can become problematic during/after cleanup.
 	CoreGlobals::print_ready = false;

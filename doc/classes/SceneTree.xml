@@ -162,6 +162,12 @@
 				Returns [code]true[/code] if a node added to the given group [param name] exists in the tree.
 			</description>
 		</method>
+		<method name="is_boot_splash_visible" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Berlenga: returns [code]true[/code] while the boot splash with loading progress is drawn. See [member ProjectSettings.application/boot_splash/show_progress].
+			</description>
+		</method>
 		<method name="is_accessibility_enabled" qualifiers="const">
 			<return type="bool" />
 			<description>
@@ -208,11 +214,26 @@
 				[b]Note:[/b] On iOS this method doesn't work. Instead, as recommended by the [url=https://developer.apple.com/library/archive/qa/qa1561/_index.html]iOS Human Interface Guidelines[/url], the user is expected to close apps via the Home button.
 			</description>
 		</method>
+		<method name="release_boot_splash">
+			<return type="void" />
+			<param index="0" name="fade" type="bool" default="true" />
+			<description>
+				Berlenga: hands the screen to the game. Call it from a game that shows its own loading screen, for example in the main scene's [method Node._ready]. With [param fade] the splash fades out once the live mark has finished; without it, the splash goes at the next frame. Does nothing when no boot splash is drawn.
+			</description>
+		</method>
 		<method name="reload_current_scene">
 			<return type="int" enum="Error" />
 			<description>
 				Reloads the currently active scene, replacing [member current_scene] with a new instance of its original [PackedScene].
 				Returns [constant OK] on success, [constant ERR_UNCONFIGURED] if no [member current_scene] is defined, [constant ERR_CANT_OPEN] if [member current_scene] cannot be loaded into a [PackedScene], or [constant ERR_CANT_CREATE] if the scene cannot be instantiated.
+			</description>
+		</method>
+		<method name="set_boot_splash_progress">
+			<return type="void" />
+			<param index="0" name="fraction" type="float" />
+			<param index="1" name="text" type="String" default="&quot;&quot;" />
+			<description>
+				Berlenga: reports the game's own loading progress (0 to 1) on the boot splash, with an optional phase label. Once called, the splash stays up until [param fraction] reaches 1 or [method release_boot_splash] is called. Work in [method Node._ready] blocks drawing: spread long builds over frames or threads and report them here.
 			</description>
 		</method>
 		<method name="set_group">
@@ -303,6 +324,11 @@
 		</member>
 	</members>
 	<signals>
+		<signal name="boot_splash_finished">
+			<description>
+				Berlenga: emitted when the boot splash with loading progress has faded out.
+			</description>
+		</signal>
 		<signal name="node_added">
 			<param index="0" name="node" type="Node" />
 			<description>
