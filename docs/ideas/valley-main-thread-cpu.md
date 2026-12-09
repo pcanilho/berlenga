@@ -81,21 +81,38 @@ Round 6 (8 Dec, late morning):
    not taken again every frame.
 Result 8.8 -> 8.3 ms median (the strandline spike falls outside the median; p90 11.2 -> 11.1).
 
-Next on the main thread: the spray transport sweep (a steady-state solve redone every frame), the spray sources'
-depth reads, the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo.
+Round 7 (9 Dec, rain cells and the river locate memo). Profiled on a build with the PhysX SDK (the rivers, falls and
+sea live in that module): the weather cell update was about a fifth of the main thread, its rain step 11% (hill-fog
+ground and canopy reads 4%), the river locate memo's hash lookups 3% (the ground's water grid asks every tick).
+17. Rain, fog at the canopy: each cell's ground (the terrain wind's) and canopy height (the shelter's) were read again
+   on every cell update, 16k reads each. Both change only when the terrain wind is derived or takes a new square, the
+   shelter is baked, or the map moves, so the height each cell is read at is kept until one of those serials moves
+   (a dirty flag on the inputs, Nystrom, Game Programming Patterns, "Dirty Flag"). Checked against the old reads over
+   a 12 min run: 306 million cells, none different.
+18. Surface water sources: each source walks only the cells over its rectangle (plus one each side; the exact test
+   stays), not the whole map.
+19. Foehn: the crest's reach over a cell (the descent's smoothstep and the distance fade, an exp) is taken with the
+   crests (cached since round 4 while the terrain and wind direction hold), not every update; same product order.
+20. Rain and valley fog maps: uploaded only when the packed bytes differ from what the texture holds. A dry day or a
+   fogless one makes the same map update after update.
+21. River locate memo: the shards hold an AHashMap (keys and hits in one array, open addressing) instead of a HashMap
+   (one allocated node per entry, kept in insertion order): a lookup is one probe into a flat array instead of a chase
+   to a node (flat tables, Kulukundis, "Designing a Fast, Efficient, Cache-friendly Hash Table", CppCon 2017).
+Result, headless S1 over about 7 minutes each after warm-up (1 s averages, cloud): mean 14.4 -> 13.2 ms, median 11.9 ->
+9.6 ms, p90 21.3 -> 15.4 ms. Same values throughout (no result depends on the order of a cache).
 
-Round 7 (9 Dec). The sea spray ran every physics tick (60 a second here) and, with the bench's weather time
+Round 8 (9 Dec, the sea spray). The sea spray ran every physics tick (60 a second here) and, with the bench's weather time
 standing still (dt 0 in the measured window), worked out the same answer each time: 1024 water reads for a band of
 source rows (2.2 ms) and the whole steady transport solve (0.45 ms), about 2.8 ms a tick.
-17. Spray sources swept by weather time: one full sweep per SOURCE_SWEEP_S (4 s) of weather time, the band owed
+22. Spray sources swept by weather time: one full sweep per SOURCE_SWEEP_S (4 s) of weather time, the band owed
    carried between steps and capped at the old n / 16 rows (weather run fast while a scene settles sweeps slower, as
    before). What the sources read (tide, sea state, a river's level) moves with weather time, so nothing is read while
    it stands still. The transport's steady state (dA/ds = P - A / L) only holds over the air's transit time across
    the square, 512 m at 4 m/s about 2 min, far longer than a sweep.
-18. The steady transport solved again only when what it reads changes (dirty flag, Nystrom, Game Programming
+23. The steady transport solved again only when what it reads changes (dirty flag, Nystrom, Game Programming
    Patterns): a finished sweep that changed a source or the ground, cells newly read as the square moves, the wind
    past 1% in speed or 0.01 rad in direction since the last solve. The map cells' mean of the spray likewise.
-19. A move of the square read every source again at once (16384 water reads, a spike each time the view crossed a 4 m
+24. A move of the square read every source again at once (16384 water reads, a spike each time the view crossed a 4 m
    cell); now only the cells the move brings in are read, the rest keep theirs and the sweep goes on.
 Check: a fresh solve against the held one, every 5 s through the run: max difference 0 once a sweep is in (mid-sweep
 it differs by the sweep's new sources until the sweep ends, by design). Spray step 2.8 ms -> 1.6 us a tick in the
@@ -103,5 +120,6 @@ measured window. Headless S1 frame (A/B pairs, same session): old 13.9 / 22.2 ms
 old run 9.7), new 10.2 / 10.4 ms (p90 14.5 / 14.9). The cloud's frame times swing run to run; the step cost is the
 firm number.
 
-Next on the main thread: the rain update's hill-fog ground and canopy reads, the ripples, and the river locate memo
-(owned by other threads); the water reads behind WorldWater::heights_at (about 2 us a point with workers).
+Next on the main thread: the sea's depth reads behind WorldWater::heights_at (PhysXWaterSurface3D::sample_depth, its
+_origin_y reads the global transform per point; about 2 us a point with workers), the ripples, and the ground's
+per-tick water grid (it could ask the water in one batch).

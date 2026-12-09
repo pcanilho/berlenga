@@ -852,6 +852,7 @@ private:
 	Vector<float> foehn_crest_heights; // the terrain and the march the crests were found for
 	Vector3 foehn_crest_march; // up.x, up.y, steps
 	float foehn_crest_cell = 0.0f;
+	LocalVector<float> foehn_reach; // per cell, with the crests: the descent's smoothstep and the distance fade (exp)
 	void _update_foehn(float p_dt_h);
 	Vector3 _foehn_at(const Vector2 &p_xz) const;
 	Vector<float> cell_leaf_frost;
@@ -879,6 +880,7 @@ private:
 	float valley_fog_max = 0.0f; // m, the deepest this update (0: none)
 	Vector2 valley_fog_span; // the fog's lowest ground and highest top, m
 	Ref<Image> valley_fog_image;
+	Vector<uint8_t> valley_fog_bytes; // what the texture holds: an update that makes the same bytes uploads nothing
 	Ref<ImageTexture> valley_fog_texture;
 	FogVolume *valley_fog_volume = nullptr;
 	Ref<ShaderMaterial> valley_fog_material;
@@ -935,6 +937,27 @@ private:
 	float _cold_pool_at(const Vector3 &p_position) const;
 	Vector<float> cell_fog; // g/m3 of cloud water at the canopy
 	Vector<float> cell_fog_drip; // mm/h, the fog's share of the drainage
+	// The height each cell's canopy is read at for the fog (ground + 0.7 of the canopy, at least 1 m) and that lift:
+	// both come from the terrain wind's ground and the shelter's canopy, so they are kept until either is baked
+	// again or the map moves (_rain_update read them 16k times every cell update).
+	LocalVector<float> fog_site_y;
+	LocalVector<float> fog_site_above;
+	struct FogSiteKey {
+		uint64_t terrain_serial = 0;
+		uint64_t shelter_serial = 0;
+		Vector2i origin;
+		int n = 0;
+		float cell_size = 0.0f;
+		float ground_height = 0.0f;
+		bool terrain_valid = false;
+		bool shelter_valid = false;
+		bool origin_valid = false;
+		bool operator==(const FogSiteKey &p_o) const {
+			return terrain_serial == p_o.terrain_serial && shelter_serial == p_o.shelter_serial && origin == p_o.origin && n == p_o.n && cell_size == p_o.cell_size && ground_height == p_o.ground_height && terrain_valid == p_o.terrain_valid && shelter_valid == p_o.shelter_valid && origin_valid == p_o.origin_valid;
+		}
+	};
+	FogSiteKey fog_site_key;
+	bool fog_site_built = false;
 	// Freezing rain (weather_rain.cpp, docs/ideas/trees.md 5be): a warm layer aloft (its peak, C above freezing) melts the
 	// snow falling through it; under sub-zero air at the ground the drops arrive supercooled and freeze where they land,
 	// glaze. 0: no warm layer, the phase is rain_fraction()'s.
@@ -1011,6 +1034,7 @@ private:
 	float _spray_sample(const Vector<float> &p_field, Vector3 p_position) const;
 	static void _bind_spray_methods();
 	Ref<Image> rain_image;
+	Vector<uint8_t> rain_bytes; // what the rain texture holds: the same bytes upload nothing
 	Ref<ImageTexture> rain_texture;
 	bool rain_global_added = false;
 	void _rain_allocate();
