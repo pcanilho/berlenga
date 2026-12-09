@@ -1292,6 +1292,10 @@ namespace {
 constexpr uint32_t MAT_UBO_POOL_SLOT_SIZE = 512;
 constexpr uint32_t MAT_UBO_POOL_CAPACITY = 100000;
 constexpr uint64_t MAT_UBO_POOL_TOTAL_BYTES = uint64_t(MAT_UBO_POOL_SLOT_SIZE) * MAT_UBO_POOL_CAPACITY;
+// Slots 0..MAT_UBO_POOL_ZERO_SLOTS-1 stay zero forever: a material whose uniforms
+// cannot be placed reads zeros there (texture index 0, loop counts 0) instead of
+// a dangling address. It also caps one material's uniform block at 64 KiB.
+constexpr uint32_t MAT_UBO_POOL_ZERO_SLOTS = 128;
 } // namespace
 
 // BERLENGA_RT_SKIP_HIT_GROUPS (environment), for hunting a device loss down to one custom material's hit group:
@@ -1357,51 +1361,79 @@ void RenderRaytracing::mat_ubo_pool_ensure_initialized() {
 	if (mat_ubo_pool_buffer.is_valid()) {
 		RD::get_singleton()->set_resource_name(mat_ubo_pool_buffer, "RT Material UBO Pool");
 		mat_ubo_pool_bda = RD::get_singleton()->buffer_get_device_address(mat_ubo_pool_buffer);
+		mat_ubo_pool_next_slot = MAT_UBO_POOL_ZERO_SLOTS;
 	}
 }
 
-uint32_t RenderRaytracing::mat_ubo_pool_allocate() {
+// rendering/pathtracing/material_uniform_guards (restart, on): every custom material's uniforms in the pool (runs of
+// slots), the pool bound in the trace's set. Off: the old layout and no binding, for A/B runs while a hang is hunted.
+bool RenderRaytracing::_material_uniform_guards() {
+	static const bool guards = []() {
+		const bool on = GLOBAL_GET("rendering/pathtracing/material_uniform_guards");
+		if (!on) {
+			print_line("rendering/pathtracing/material_uniform_guards off: materials over 512 B get their own uniform buffer, the pool is not bound.");
+		}
+		return on;
+	}();
+	return guards;
+}
+
+uint32_t RenderRaytracing::mat_ubo_pool_slots_for(uint32_t p_size) {
+	return MAX(1u, (p_size + MAT_UBO_POOL_SLOT_SIZE - 1) / MAT_UBO_POOL_SLOT_SIZE);
+}
+
+uint32_t RenderRaytracing::mat_ubo_pool_allocate(uint32_t p_slots) {
 	mat_ubo_pool_ensure_initialized();
-	if (!mat_ubo_pool_buffer.is_valid()) {
+	if (!mat_ubo_pool_buffer.is_valid() || p_slots == 0 || p_slots > MAT_UBO_POOL_ZERO_SLOTS) {
 		return UINT32_MAX;
 	}
-	if (mat_ubo_pool_free_count > 0) {
-		--mat_ubo_pool_free_count;
-		return mat_ubo_pool_free_slots[mat_ubo_pool_free_count];
+	LocalVector<uint32_t> *free_runs = mat_ubo_pool_free_runs.getptr(p_slots);
+	if (free_runs && !free_runs->is_empty()) {
+		const uint32_t slot = (*free_runs)[free_runs->size() - 1];
+		free_runs->resize(free_runs->size() - 1);
+		return slot;
 	}
-	if (mat_ubo_pool_next_slot >= MAT_UBO_POOL_CAPACITY) {
-		ERR_PRINT_ONCE("RT Material UBO Pool exhausted; falling back to dedicated buffer.");
+	if (mat_ubo_pool_next_slot + p_slots > MAT_UBO_POOL_CAPACITY) {
+		ERR_PRINT_ONCE("RT Material UBO Pool exhausted; materials past it read zero uniforms.");
 		return UINT32_MAX;
 	}
-	return mat_ubo_pool_next_slot++;
+	const uint32_t slot = mat_ubo_pool_next_slot;
+	mat_ubo_pool_next_slot += p_slots;
+	return slot;
 }
 
-void RenderRaytracing::mat_ubo_pool_release(uint32_t p_slot) {
-	if (p_slot >= MAT_UBO_POOL_CAPACITY) {
+void RenderRaytracing::mat_ubo_pool_release(uint32_t p_slot, uint32_t p_slots) {
+	if (p_slot < MAT_UBO_POOL_ZERO_SLOTS || p_slot >= MAT_UBO_POOL_CAPACITY || p_slots == 0) {
 		return;
 	}
-	if (mat_ubo_pool_free_count < mat_ubo_pool_free_slots.size()) {
-		mat_ubo_pool_free_slots[mat_ubo_pool_free_count] = p_slot;
-	} else {
-		mat_ubo_pool_free_slots.push_back(p_slot);
+	// The run keeps its data until a tracked buffer_update overwrites it, so a
+	// trace still in flight that reads it stays valid.
+	if (!mat_ubo_pool_free_runs.has(p_slots)) {
+		mat_ubo_pool_free_runs.insert(p_slots, LocalVector<uint32_t>());
 	}
-	++mat_ubo_pool_free_count;
+	mat_ubo_pool_free_runs[p_slots].push_back(p_slot);
 }
 
 void RenderRaytracing::_mat_free_dedicated_buffer(RTMaterialData *p_mat_data) {
 	_free_rid_if_valid(p_mat_data->uniform_buffer);
 }
 
-void RenderRaytracing::mat_ubo_pool_update(uint32_t p_slot, const void *p_data, uint32_t p_size) {
-	if (!mat_ubo_pool_buffer.is_valid() || p_slot >= MAT_UBO_POOL_CAPACITY) {
+void RenderRaytracing::mat_ubo_pool_update(uint32_t p_slot, uint32_t p_slots, const void *p_data, uint32_t p_size) {
+	if (!mat_ubo_pool_buffer.is_valid() || p_slot < MAT_UBO_POOL_ZERO_SLOTS || uint64_t(p_slot) + p_slots > MAT_UBO_POOL_CAPACITY) {
 		return;
 	}
-	uint32_t size = MIN(p_size, MAT_UBO_POOL_SLOT_SIZE);
-	RD::get_singleton()->buffer_update(mat_ubo_pool_buffer, uint64_t(p_slot) * MAT_UBO_POOL_SLOT_SIZE, size, p_data);
+	const uint32_t size = MIN(p_size, p_slots * MAT_UBO_POOL_SLOT_SIZE);
+	if (size > 0) {
+		RD::get_singleton()->buffer_update(mat_ubo_pool_buffer, uint64_t(p_slot) * MAT_UBO_POOL_SLOT_SIZE, size, p_data);
+	}
 }
 
 uint64_t RenderRaytracing::mat_ubo_pool_get_address(uint32_t p_slot) const {
 	return mat_ubo_pool_bda + uint64_t(p_slot) * MAT_UBO_POOL_SLOT_SIZE;
+}
+
+uint64_t RenderRaytracing::mat_ubo_pool_get_zero_address() const {
+	return mat_ubo_pool_bda;
 }
 
 // ---------------------------------------------------------------------------
@@ -1494,7 +1526,7 @@ void RenderRaytracing::cleanup_caches() {
 				if (entry->ptr) {
 					_mat_free_dedicated_buffer(entry->ptr);
 					if (entry->ptr->uniform_pool_slot != UINT32_MAX) {
-						mat_ubo_pool_release(entry->ptr->uniform_pool_slot);
+						mat_ubo_pool_release(entry->ptr->uniform_pool_slot, entry->ptr->uniform_pool_slots);
 					}
 					memdelete(entry->ptr);
 					entry->ptr = nullptr;
@@ -6084,8 +6116,9 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		mat_data->rt_sbt_offset = 0;
 		// Switched away from a custom shader: uniform storage is dead.
 		if (mat_data->uniform_pool_slot != UINT32_MAX) {
-			mat_ubo_pool_release(mat_data->uniform_pool_slot);
+			mat_ubo_pool_release(mat_data->uniform_pool_slot, mat_data->uniform_pool_slots);
 			mat_data->uniform_pool_slot = UINT32_MAX;
+			mat_data->uniform_pool_slots = 0;
 		}
 		_mat_free_dedicated_buffer(mat_data);
 	} else {
@@ -6207,46 +6240,43 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				mat.albedo_texture.index = alpha_idx;
 			}
 
-			// Try the suballoc pool first. Common materials (UBO <= slot size)
-			// just buffer_update an existing slot - O(1), no driver allocation,
-			// no per-frame storage_buffer_create cost.
-			bool used_pool = false;
-			if (cse->uniform_total_size <= MAT_UBO_POOL_SLOT_SIZE) {
-				if (mat_data->uniform_pool_slot == UINT32_MAX) {
-					mat_data->uniform_pool_slot = mat_ubo_pool_allocate();
-				}
+			// Every material's uniforms live in the pool: one slot, or a run of
+			// adjacent slots when the block is larger than a slot. The pool is
+			// bound in the trace's uniform set, so this update is ordered before
+			// the trace with a barrier. (A buffer created per material and read
+			// only through its address was never waited on: its upload could still
+			// be pending when the hit shader read it.)
+			// rendering/pathtracing/material_uniform_guards off: the old layout (a
+			// pool slot up to 512 B, a buffer of its own above), for A/B runs.
+			if (!_material_uniform_guards() && cse->uniform_total_size > MAT_UBO_POOL_SLOT_SIZE) {
 				if (mat_data->uniform_pool_slot != UINT32_MAX) {
-					// Transitioning from a dedicated buffer back into the pool.
-					_mat_free_dedicated_buffer(mat_data);
-					mat_ubo_pool_update(mat_data->uniform_pool_slot, ubo_data.ptr(), cse->uniform_total_size);
-					mat.uniform_address = mat_ubo_pool_get_address(mat_data->uniform_pool_slot);
-					used_pool = true;
-				}
-			}
-
-			if (!used_pool) {
-				// Oversized or pool exhausted: dedicated per-material buffer.
-				// This is the slow path: a per-material storage_buffer_create on
-				// every rebuild. Warn once so it's visible in the log; the fix is
-				// either to shrink the material's uniform footprint below
-				// MAT_UBO_POOL_SLOT_SIZE or to grow the pool slot/capacity.
-				const char *reason = (cse->uniform_total_size > MAT_UBO_POOL_SLOT_SIZE)
-						? "uniform size exceeds slot"
-						: "pool exhausted";
-				WARN_PRINT_ONCE(vformat(
-						"RT Material UBO falling back to dedicated buffer (%s): "
-						"sbt_offset=%d, uniform_total_size=%d, slot_size=%d.",
-						String(reason), mat_data->rt_sbt_offset,
-						cse->uniform_total_size, MAT_UBO_POOL_SLOT_SIZE));
-
-				if (mat_data->uniform_pool_slot != UINT32_MAX) {
-					mat_ubo_pool_release(mat_data->uniform_pool_slot);
+					mat_ubo_pool_release(mat_data->uniform_pool_slot, mat_data->uniform_pool_slots);
 					mat_data->uniform_pool_slot = UINT32_MAX;
+					mat_data->uniform_pool_slots = 0;
 				}
 				_mat_free_dedicated_buffer(mat_data);
 				mat_data->uniform_buffer = RD::get_singleton()->storage_buffer_create(cse->uniform_total_size, ubo_data, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 				RD::get_singleton()->set_resource_name(mat_data->uniform_buffer, String("RT Material UBO [sbt=") + itos(mat_data->rt_sbt_offset) + "]");
 				mat.uniform_address = RD::get_singleton()->buffer_get_device_address(mat_data->uniform_buffer);
+			} else {
+				const uint32_t slots = mat_ubo_pool_slots_for(cse->uniform_total_size);
+				if (mat_data->uniform_pool_slot != UINT32_MAX && mat_data->uniform_pool_slots != slots) {
+					mat_ubo_pool_release(mat_data->uniform_pool_slot, mat_data->uniform_pool_slots);
+					mat_data->uniform_pool_slot = UINT32_MAX;
+					mat_data->uniform_pool_slots = 0;
+				}
+				if (mat_data->uniform_pool_slot == UINT32_MAX) {
+					mat_data->uniform_pool_slot = mat_ubo_pool_allocate(slots);
+					mat_data->uniform_pool_slots = mat_data->uniform_pool_slot != UINT32_MAX ? slots : 0;
+				}
+				_mat_free_dedicated_buffer(mat_data);
+				if (mat_data->uniform_pool_slot != UINT32_MAX) {
+					mat_ubo_pool_update(mat_data->uniform_pool_slot, slots, ubo_data.ptr(), cse->uniform_total_size);
+					mat.uniform_address = mat_ubo_pool_get_address(mat_data->uniform_pool_slot);
+				} else {
+					ERR_PRINT_ONCE(vformat("RT material uniforms (%d B) do not fit the material UBO pool; the material reads zero uniforms.", cse->uniform_total_size));
+					mat.uniform_address = mat_ubo_pool_get_zero_address();
+				}
 			}
 		}
 	}
@@ -12125,6 +12155,19 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 38;
 		u.uniform_type = RD::UNIFORM_TYPE_SAMPLER;
 		u.append_id(owner->decals_get_sampler(RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default()));
+		uniforms.push_back(u);
+	}
+
+	// Binding 60: the custom material uniform pool. Hit shaders read it only by
+	// address (RT_MaterialData::uniform_address); binding it makes the render
+	// graph see the trace as a reader, so material updates land before the trace
+	// (with a barrier) and the pool's first upload is waited on.
+	{
+		mat_ubo_pool_ensure_initialized();
+		RD::Uniform u;
+		u.binding = 60;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(mat_ubo_pool_buffer.is_valid() && _material_uniform_guards() ? mat_ubo_pool_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
 	}
 

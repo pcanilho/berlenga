@@ -2686,9 +2686,18 @@ float water_cats_paw(vec2 xz) {
 #endif
 }
 
+// rendering/pathtracing/material_uniform_guards (restart): water_clip_weight() loops water_clip_count times over a
+// 32-capsule texture; with the guard on the loop never passes 32, so a bad uniform value cannot hang a hit shader.
+static String _water_clip_loop_guard(const String &p_src) {
+	if (!bool(GLOBAL_GET("rendering/pathtracing/material_uniform_guards"))) {
+		return p_src;
+	}
+	return p_src.replace("i < water_clip_count; i++", "i < min(water_clip_count, 32); i++");
+}
+
 // The whole shader: head, the shared wind, the raster reflections (water_raster_reflections.h), tail.
 static const String &water_shader_src() {
-	static const String src = String(WATER_SHADER_SRC_HEAD) + BaseMaterial3D::get_rain_functions_code(true) + "\nuniform bool rain_rings = true;\n" + _water_wind_src() + WATER_RASTER_REFLECTIONS_GLSL + WATER_FOAM_SHARED_GLSL + WATER_SEDIMENT_GLSL + WATER_SHADER_SRC_TAIL;
+	static const String src = _water_clip_loop_guard(String(WATER_SHADER_SRC_HEAD) + BaseMaterial3D::get_rain_functions_code(true) + "\nuniform bool rain_rings = true;\n" + _water_wind_src() + WATER_RASTER_REFLECTIONS_GLSL + WATER_FOAM_SHARED_GLSL + WATER_SEDIMENT_GLSL + WATER_SHADER_SRC_TAIL);
 	return src;
 }
 
