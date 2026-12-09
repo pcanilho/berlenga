@@ -146,6 +146,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_HAIR 32u // rendering/pathtracing/hair
 #define RT_MATERIAL_FEATURE_MEDIA 64u // some traced material can bound a medium (not a setting)
 #define RT_MATERIAL_FEATURE_SER_HINTS 128u // rendering/pathtracing/ser_coherence_hints
+#define RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS 256u // rendering/pathtracing/bounce_hit_groups
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -524,11 +525,27 @@ bool is_path_terminated(uint packed) {
 	return (packed & PATH_TERMINATED_FLAG) != 0u;
 }
 
+// Bounce hit groups (rendering/pathtracing/bounce_hit_groups): each hit group is built a second time with this
+// constant true, and the raygen sends every ray that is not primary there (rt_sbt_ray_type()), so in those builds
+// rt_ray_is_primary() is false at compile time and the driver drops every branch for the camera's hit. A ray with
+// an any-hit or closest-hit stage in a bounce group is never primary; a closest hit there is never a shadow ray's
+// either (shadow rays skip closest hits), so it is past at least one bounce (rt_hit_bounces()).
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
+layout(constant_id = 1) const bool RT_BOUNCE_HIT_GROUP = false;
+#else
+const bool RT_BOUNCE_HIT_GROUP = false;
+#endif
+
 // RAY_* shader built-ins. Shadow rays start from zeroed bounce state, so every query but RAY_IS_SHADOW excludes them.
 // Peel rays report the segment they peel: transparent layers seen by the camera are primary.
 bool rt_ray_is_primary(uint packed) {
-	return !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
+	return !RT_BOUNCE_HIT_GROUP && !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
 }
+
+// The hit SBT holds two records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
+// sbtRecordOffset, with stride 0. Rays that are not primary take the bounce hit groups when the setting is on.
+#define RT_SBT_RAY_TYPE_BOUNCE 1u
+#define rt_sbt_ray_type(m_packed) ((rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS) && !rt_ray_is_primary(m_packed)) ? RT_SBT_RAY_TYPE_BOUNCE : 0u)
 bool rt_ray_is_diffuse(uint packed) {
 	return (packed & LAST_BOUNCE_DIFFUSE_FLAG) != 0u;
 }
