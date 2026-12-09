@@ -92,11 +92,28 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 	const uint64_t slow_begin = unlikely(slow_task_usec != 0) ? OS::get_singleton()->get_ticks_usec() : 0;
 	void *slow_func = p_task->native_group_func ? (void *)p_task->native_group_func : (void *)p_task->native_func;
 
+	bool requeue = false;
 	if (p_task->group) {
 		// Handling a group
 		bool do_post = false;
+		// A low priority share runs in time slices while other low priority tasks wait (round robin): past
+		// LOW_PRIORITY_SLICE_USEC it goes to the back of the low priority queue, so one long group (a bake of
+		// seconds) does not hold the low priority threads from every other low priority task. Items it leaves are
+		// taken by the group's other shares or by this one when its turn comes again.
+#ifdef THREADS_ENABLED
+		const uint64_t slice_begin = low_priority ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 
 		while (true) {
+#ifdef THREADS_ENABLED
+			if (low_priority && !do_post && OS::get_singleton()->get_ticks_usec() - slice_begin >= LOW_PRIORITY_SLICE_USEC) {
+				MutexLock lock(task_mutex);
+				if (low_priority_task_queue.first() != nullptr && runlevel == RUNLEVEL_NORMAL) {
+					requeue = true;
+					break;
+				}
+			}
+#endif
 			uint32_t work_index = p_task->group->index.postincrement();
 
 			if (work_index >= p_task->group->max) {
@@ -125,27 +142,31 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 			}
 		}
 
-		if (do_post && p_task->template_userdata) {
-			memdelete(p_task->template_userdata); // This is no longer needed at this point, so get rid of it.
+		if (!requeue) {
+			if (do_post && p_task->template_userdata) {
+				memdelete(p_task->template_userdata); // This is no longer needed at this point, so get rid of it.
+			}
+
+			if (do_post) {
+				p_task->group->done_semaphore.post();
+				p_task->group->completed.set_to(true);
+			}
+			uint32_t max_users = p_task->group->tasks_used + 1; // Add 1 because the thread waiting for it is also user. Read before to avoid another thread freeing task after increment.
+			uint32_t finished_users = p_task->group->finished.increment();
+
+			if (finished_users == max_users) {
+				// Get rid of the group, because nobody else is using it.
+				MutexLock task_lock(task_mutex);
+				group_allocator.free(p_task->group);
+			}
 		}
 
-		if (do_post) {
-			p_task->group->done_semaphore.post();
-			p_task->group->completed.set_to(true);
-		}
-		uint32_t max_users = p_task->group->tasks_used + 1; // Add 1 because the thread waiting for it is also user. Read before to avoid another thread freeing task after increment.
-		uint32_t finished_users = p_task->group->finished.increment();
-
-		if (finished_users == max_users) {
-			// Get rid of the group, because nobody else is using it.
-			MutexLock task_lock(task_mutex);
-			group_allocator.free(p_task->group);
-		}
-
-		// For groups, tasks get rid of themselves.
+		// For groups, tasks get rid of themselves (a requeued share is kept for its next turn).
 
 		task_mutex.lock();
-		task_allocator.free(p_task);
+		if (!requeue) {
+			task_allocator.free(p_task);
+		}
 	} else {
 		if (p_task->native_func) {
 			p_task->native_func(p_task->native_func_userdata);
@@ -181,6 +202,10 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 #ifdef THREADS_ENABLED
 	{
 		curr_thread.current_task = prev_task;
+		if (requeue) {
+			p_task->pool_thread_index = -1;
+			low_priority_task_queue.add_last(&p_task->task_elem);
+		}
 		if (low_priority) {
 			low_priority_threads_used--;
 

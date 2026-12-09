@@ -203,3 +203,11 @@ than N ms: its description (or Callable method), the code address that added it 
   70-100 ms. A low-priority group runs all its items in one share (only one low slot), so a cloud shadow bake holds
   the slot for seconds, and every other low task waits behind it: the waterfall mist steps run about once per cycle,
   and vegetation tiles wait up to 3 s.
+Fix: a low-priority group share now takes 10 ms turns (LOW_PRIORITY_SLICE_USEC) while other low-priority tasks wait:
+past its slice it goes to the back of the low queue and the next low task runs (round robin, as an OS scheduler's
+time quantum); the items it leaves go to the group's other shares or to it on its next turn. Nothing changes without
+competition. Checked: a stress project (10 low groups of 400 items, 10 low single tasks, 10 high groups waited on from
+main) sums every group's items exactly once and completes every task, 3 runs of 3. Headless S1 (same 30 ms trace, same
+length): cloud shadow bakes now run in slices (longest share 63 ms, was 3.4 s), the waterfall mist steps ran 1,015
+times instead of 51, frame median 7.93 -> 7.63 ms, p90 10.75 -> 9.52, worst main step 75 -> 46 ms. Left on the low
+slot: VegetationField3D tiles, single tasks of up to 2.3 s (a single task cannot be sliced; the owner could split it).
