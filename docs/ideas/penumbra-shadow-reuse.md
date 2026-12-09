@@ -61,3 +61,37 @@ add light power culling", modelled on Unreal Engine 5.8 MegaLights.
 
 - Lines are in pc-jobs/next-batch-penumbra.md.
 - Both switches stay off until the 4090 shows a gain without a visible lag.
+
+## RTX 4090, 9 Dec (a8a59ab5): penumbra reuse loses, retire it
+
+Shadow rays bench, 1080p, 1 spp, 40 lamps, frame/GPU ms: off 9.98/9.85 (floor r2 10.02/9.89), penumbra reuse
+10.57/10.50, mover off 10.08/9.82 vs reuse 10.77/10.69. That is +0.65 ms (+6.6%) in both pairs, all of it in the PT
+trace pass (9.70 -> 10.27-10.50 ms). Power culling 10.10 (+0.1, noise).
+
+Where the cost went (RADV RDNA3 stats on the lavapipe SPIR-V, closest hit of the casters scene):
+
+| closest hit | instructions | spilled VGPRs | stack |
+|---|---|---|---|
+| reuse off | 127.5 k | 9,553 | 624 B |
+| reuse on, 0f1a5150 | 137.1 k (+7.5%) | 10,124 | 640 B |
+| reuse on, one trace site | 132.8 k (+4.2%) | 10,008 | 640 B |
+
+`rt_pen_resolve()` held a second `lights_trace_shadow_ray()` call, so the closest hit had two shadow-trace sites,
+against single-site's rule. The new head splits it into `rt_pen_lookup()` and `rt_pen_store()` around the one
+site, with the 16-neighbour scan as one loop that is not unrolled. That roughly halves the code added. What remains
+is the lookup and store code, plus the record crossing the shadow trace (+16 B of stack).
+
+What it can save is small, and it shrinks as lights are added. On lavapipe, with 1 spp and only the first hit
+reusing, 18.4% of first-hit shadow rays were skipped with the sun alone, but only 10.3% with 40 lamps. A positional
+record is only reused while the pixel keeps picking the same light. With one light sample per hit, chosen by RIS out
+of the grid, that stays the same less often the more lights there are.
+
+MegaLights' 5.8 item is about something else: "no longer traces multiple rays towards the same light if it's not in a
+penumbra". MegaLights takes several light samples per pixel in a frame and can draw one light twice, so it saves the
+duplicate within a frame. This path tracer takes one sample per hit, so there is never a duplicate to save. The
+frame-to-frame version built here has nothing to win back once its code is in every closest hit.
+
+Decision: shadow_penumbra_reuse stays off and should leave the integration builds; don't merge it. Power culling
+(Tokuyoshi and Harada) is unbiased, costs nothing measurable and stays as an off switch. It only pays in scenes whose
+light ranges run far past where the light fades out. Revisit penumbra reuse only if NEE takes several light samples
+per hit.

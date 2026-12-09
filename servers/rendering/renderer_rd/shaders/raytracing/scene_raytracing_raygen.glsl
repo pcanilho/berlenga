@@ -2295,6 +2295,7 @@ void main() {
 
 #pragma shader_stage(closest_hit)
 #extension GL_EXT_ray_tracing : enable
+#extension GL_EXT_control_flow_attributes : enable
 #extension GL_EXT_ray_query : enable
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference2 : require

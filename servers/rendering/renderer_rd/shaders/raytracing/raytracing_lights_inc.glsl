@@ -1562,86 +1562,87 @@ uint rt_pen_word_state(uint p_word, uint p_key, uint p_frame) {
 	return key_ok && age >= 1u && age < RT_PEN_REFRESH ? (p_word >> 16u) & 3u : 0u;
 }
 
-// Traces or reuses request p_r (the first hit's light sample) and keeps this pixel's record. r_reused when no ray.
-vec3 rt_pen_resolve(RTShadowRequest p_r, inout uint rng_state, out bool r_reused) {
-	r_reused = false;
-	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
-	uint prev_slot = 1u - (frame & 1u);
-	bool directional = rt_pen_key == RT_PEN_KEY_DIRECTIONAL;
-	uint wi = directional ? 0u : 1u;
-	float eye = distance(rt_pen_eye, p_r.origin);
-	ivec2 pp = ivec2(floor(vec2(RT_LAUNCH_ID.xy) + 0.5 + rt_pen_motion * vec2(RT_LAUNCH_SIZE.xy)));
-	uint prev_dir = 0u;
-	uint prev_pos = 0u;
-	bool inside = all(greaterThanEqual(pp, ivec2(0))) && all(lessThan(pp, ivec2(RT_LAUNCH_SIZE.xy)));
-	if (inside) {
-		uint i = rt_pen_index(prev_slot, pp);
+// Penumbra reuse in two steps around the closest hit's one shadow-trace site (rt_shadow_resolve()), so the reuse adds
+// no second traceRayEXT and its live state: rt_pen_lookup() decides whether request p_r (the first hit's light sample)
+// needs a ray, rt_pen_store() keeps this pixel's record afterwards.
+uint rt_pen_prev_dir = 0u;
+uint rt_pen_prev_pos = 0u;
+
+// The outcome last frame's records vouch for (1 lit, 2 shadowed), or 0: trace.
+uint rt_pen_lookup(RTShadowRequest p_r) {
+	const uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+	const uint prev_slot = 1u - (frame & 1u);
+	const bool directional = rt_pen_key == RT_PEN_KEY_DIRECTIONAL;
+	const uint wi = directional ? 0u : 1u;
+	const float eye = distance(rt_pen_eye, p_r.origin);
+	const ivec2 pp = ivec2(floor(vec2(RT_LAUNCH_ID.xy) + 0.5 + rt_pen_motion * vec2(RT_LAUNCH_SIZE.xy)));
+	rt_pen_prev_dir = 0u;
+	rt_pen_prev_pos = 0u;
+	if (all(greaterThanEqual(pp, ivec2(0))) && all(lessThan(pp, ivec2(RT_LAUNCH_SIZE.xy)))) {
+		const uint i = rt_pen_index(prev_slot, pp);
 		if (rt_pen_written_last(i, frame) && rt_pen_same_surface(rt_light_vis.data[i + 2u], eye)) {
-			prev_dir = rt_light_vis.data[i];
-			prev_pos = rt_light_vis.data[i + 1u];
+			rt_pen_prev_dir = rt_light_vis.data[i];
+			rt_pen_prev_pos = rt_light_vis.data[i + 1u];
 		}
 	}
-	uint prev = directional ? prev_dir : prev_pos;
+	const uint prev = directional ? rt_pen_prev_dir : rt_pen_prev_pos;
 	uint state = rt_pen_word_state(prev, rt_pen_key, frame);
-	if (state != 0u && ((prev >> 18u) & 3u) >= 2u && (prev >> 24u) != (frame & 0xFFu)) {
-		// No penumbra around: the pixels about its last position that know this light all saw the same.
-		// Two rings, 1 and RT_PEN_RING pixels out: an edge moving a few pixels a frame (a caster's shadow sweeping
-		// the floor) is still seen coming.
-		uint agree = 0u;
-		for (int ring = 0; ring < 2 && state != 0u; ring++) {
-			int r = ring == 0 ? 1 : RT_PEN_RING;
-			for (int k = 0; k < 8; k++) {
-				ivec2 q = pp + r * ivec2(k == 0 || k == 3 || k == 5 ? -1 : (k == 1 || k == 6 ? 0 : 1), k < 3 ? -1 : (k < 5 ? 0 : 1));
-				if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(RT_LAUNCH_SIZE.xy)))) {
-					continue;
-				}
-				uint qi = rt_pen_index(prev_slot, q);
-				if (!rt_pen_written_last(qi, frame) || !rt_pen_same_surface(rt_light_vis.data[qi + 2u], distance(rt_pen_eye, p_r.origin))) {
-					continue; // Another surface (or none): says nothing of this one's penumbra.
-				}
-				uint n = rt_pen_word_state(rt_light_vis.data[qi + wi], rt_pen_key, frame);
-				if (n == 0u) {
-					continue;
-				}
-				if (n != state) {
-					state = 0u; // A neighbour saw otherwise: penumbra.
-					break;
-				}
-				agree++;
-			}
-		}
-		if (agree < RT_PEN_NEIGHBOURS) {
-			state = 0u;
-		}
-	} else {
-		state = 0u;
+	if (state == 0u || ((prev >> 18u) & 3u) < 2u || (prev >> 24u) == (frame & 0xFFu)) {
+		return 0u;
 	}
-	vec3 t;
+	// No penumbra around: the pixels about its last position that know this light all saw the same. Two rings, 1 and
+	// RT_PEN_RING pixels out: an edge moving a few pixels a frame (a caster's shadow sweeping the floor) is still seen
+	// coming. One loop over both rings, not unrolled: the closest hit keeps one copy of it.
+	uint agree = 0u;
+	[[dont_unroll]] for (int k = 0; k < 16; k++) {
+		const int kk = k & 7;
+		const int r = k < 8 ? 1 : RT_PEN_RING;
+		const ivec2 q = pp + r * ivec2(kk == 0 || kk == 3 || kk == 5 ? -1 : (kk == 1 || kk == 6 ? 0 : 1), kk < 3 ? -1 : (kk < 5 ? 0 : 1));
+		if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(RT_LAUNCH_SIZE.xy)))) {
+			continue;
+		}
+		const uint qi = rt_pen_index(prev_slot, q);
+		if (!rt_pen_written_last(qi, frame) || !rt_pen_same_surface(rt_light_vis.data[qi + 2u], eye)) {
+			continue; // Another surface (or none): says nothing of this one's penumbra.
+		}
+		const uint n = rt_pen_word_state(rt_light_vis.data[qi + wi], rt_pen_key, frame);
+		if (n == 0u) {
+			continue;
+		}
+		if (n != state) {
+			return 0u; // A neighbour saw otherwise: penumbra.
+		}
+		agree++;
+	}
+	return agree >= RT_PEN_NEIGHBOURS ? state : 0u;
+}
+
+// Keeps this pixel's record: p_reused the outcome rt_pen_lookup() vouched for (no ray), else p_t was traced and p_chance
+// says it drew a random number (stochastic transparency, a fade: one draw of a partial shadow, so penumbra however whole
+// it came out).
+void rt_pen_store(RTShadowRequest p_r, uint p_reused, vec3 p_t, bool p_chance) {
+	const uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+	const bool directional = rt_pen_key == RT_PEN_KEY_DIRECTIONAL;
+	const uint prev = directional ? rt_pen_prev_dir : rt_pen_prev_pos;
 	uint word;
-	if (state != 0u) {
-		r_reused = true;
-		t = vec3(state == 1u ? 1.0 : 0.0);
+	if (p_reused != 0u) {
 		word = prev; // kept as it was: its frame still says when it was traced
 	} else {
-		uint rng_before = rng_state;
-		t = lights_trace_shadow_ray(p_r.origin, p_r.direction, p_r.max_dist, p_r.mask, rng_state);
-		// A ray that drew a random number decided something by chance (stochastic transparency, a fade): its outcome
-		// is one draw of a partial shadow, so it counts as penumbra however whole it came out.
-		uint traced = rng_state != rng_before ? 0u : (all(equal(t, vec3(1.0))) ? 1u : (all(equal(t, vec3(0.0))) ? 2u : 0u));
-		uint prev_state = rt_pen_word_state(prev, rt_pen_key, frame);
-		uint streak = traced == 0u ? 0u : (prev_state == traced ? min(((prev >> 18u) & 3u) + 1u, 3u) : 1u);
+		const uint traced = p_chance ? 0u : (all(equal(p_t, vec3(1.0))) ? 1u : (all(equal(p_t, vec3(0.0))) ? 2u : 0u));
+		const uint prev_state = rt_pen_word_state(prev, rt_pen_key, frame);
+		const uint streak = traced == 0u ? 0u : (prev_state == traced ? min(((prev >> 18u) & 3u) + 1u, 3u) : 1u);
 		word = (directional ? 0u : rt_pen_key) | (traced << 16u) | (streak << 18u) | ((frame & 0xFFu) << 24u);
 	}
+	uint prev_dir = rt_pen_prev_dir;
 	if (directional) {
 		word = (word & ~0xFFFFu) | (frame & 0xFFu);
 	} else {
 		prev_dir = (prev_dir & ~0xFFFFu) | (frame & 0xFFu);
 	}
-	uint i = rt_pen_index(frame & 1u, ivec2(RT_LAUNCH_ID.xy));
+	const uint i = rt_pen_index(frame & 1u, ivec2(RT_LAUNCH_ID.xy));
 	rt_light_vis.data[i] = directional ? word : prev_dir;
-	rt_light_vis.data[i + 1u] = directional ? prev_pos : word;
-	rt_light_vis.data[i + 2u] = rt_pen_surface(eye);
-	return t;
+	rt_light_vis.data[i + 1u] = directional ? rt_pen_prev_pos : word;
+	rt_light_vis.data[i + 2u] = rt_pen_surface(distance(rt_pen_eye, p_r.origin));
 }
 #endif
 #endif
@@ -1786,13 +1787,19 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 	for (uint k = 0u; k < n; k++) {
 		RTShadowRequest r = rt_shadow_req[k];
 #ifdef RT_SHADOW_PENUMBRA_REUSE
-		bool pen_reused = false;
-		vec3 t = k == rt_pen_req ? rt_pen_resolve(r, rng_state, pen_reused) : lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state);
-#ifdef RT_PEN_DEBUG
-		if (k == rt_pen_req) {
-			atomicAdd(rt_light_vis.data[RT_PEN_BASE + (pen_reused ? 3u : 2u)], 1u); // header counts (RenderRaytracing prints)
+		const bool pen = k == rt_pen_req;
+		const uint pen_state = pen ? rt_pen_lookup(r) : 0u;
+		const uint rng_before = rng_state;
+		vec3 t = vec3(pen_state == 1u ? 1.0 : 0.0);
+		if (pen_state == 0u) {
+			t = lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state); // the one trace site
 		}
+		if (pen) {
+			rt_pen_store(r, pen_state, t, rng_state != rng_before);
+#ifdef RT_PEN_DEBUG
+			atomicAdd(rt_light_vis.data[RT_PEN_BASE + (pen_state != 0u ? 3u : 2u)], 1u); // header counts (RenderRaytracing prints)
 #endif
+		}
 #else
 		vec3 t = lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state);
 #endif
