@@ -1463,6 +1463,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	RID uniform_set = raytracing->update_uniform_set(rt_state, p_render_data, flags);
 	RID pipeline = rt_shader->get_raytracing_pipeline(flags);
 	if (!uniform_set.is_valid() || !pipeline.is_valid()) {
+		rd->untracked_barrier(); // as after the gather below: the view has an rt_state
 		RD::get_singleton()->draw_command_end_label();
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
@@ -1511,6 +1512,11 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		rd->raytracing_list_end();
 	}
 	rd->capture_timestamp("RTGI Gather");
+	// The path tracer's barrier after its trace (phase 3's end, top of this file), which the gather lacked: the
+	// captures and merges of later views and the plants' MultiMesh updates and BLAS builds of the next frame rewrite
+	// the vertex buffers and BLASes the gather's hits read through device addresses, which the graph cannot see.
+	// Without it they may run beside the gather (the 4090 meadow device loss of 9 Dec fits this; lavapipe runs serially).
+	rd->untracked_barrier();
 
 	_rt_gi_denoise_and_resolve(p_render_data, full, blocks, block, frame, reflections, trace_cutoff);
 	RD::get_singleton()->draw_command_end_label();

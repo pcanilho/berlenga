@@ -252,3 +252,11 @@ padding; word 5 stays 0 because ORCA, PR 461, reads it as its phase).
 light visibility memory's) run in a dispatch of their own before the gather (256 x 256 threads, sample_end
 0xfffffffe as PR 455's path tracer), not at the start of each gather thread. Lavapipe, two launches of the same 48
 frames: before, 4991 pixels differed by 1/255; now bit-identical. PSNR unchanged.
+
+**Barrier after the gather (9 Dec).** The tier's first meadow run on the 4090 (integration a8a59ab5) lost the device
+about 60 s in: the device fault listed only warp instruction pointers inside one shader (a hang, no faulting address),
+with the gather pipeline as the last breadcrumb. The path tracer records an untracked barrier after its trace because
+later captures, MultiMesh merges and BLAS builds rewrite what the trace reads through device addresses (phase 3, top
+of render_forward_clustered_pt.cpp); the gather had none, so the graph could run that work beside it. The gather now
+records the same barrier. Lavapipe runs work serially and never showed it (the meadow tier ran to the end there); the
+bench room is bit-identical with the barrier.
