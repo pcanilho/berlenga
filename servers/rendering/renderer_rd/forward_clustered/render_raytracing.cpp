@@ -1133,11 +1133,10 @@ void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_rend
 	}
 }
 
-bool RenderRaytracing::orca_wanted(const RTViewportState *p_state, uint32_t p_rt_flags) {
+bool RenderRaytracing::orca_wanted(uint32_t p_rt_flags) {
 	// Environment fog is fine: the map holds fog-free light and a lookup fogs it (raytracing_radiance_cache_inc.glsl).
 	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED;
-	return p_state && p_state->radiance_cache_buffer.is_valid() && (p_rt_flags & excluded) == 0 &&
-			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_per_frame");
+	return (p_rt_flags & excluded) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_per_frame");
 }
 
 bool RenderRaytracing::sky_after_trace_mask_wanted() {
@@ -11637,7 +11636,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_W] = has_world ? wrect.z : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_H] = has_world ? wrect.w : 0.0f;
 		}
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE] = (p_state && p_state->radiance_cache_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache") && !orca_wanted(p_state, p_rt_flags)) ? (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 2.0f : 1.0f) : 0.0f; // 2: every bounce (SHaRC rules)
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE] = (p_state && p_state->radiance_cache_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache")) ? (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 2.0f : 1.0f) : 0.0f; // 2: every bounce (SHaRC rules)
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_before_material") ? 1.0f : 0.0f;
 		// Water caustics (raytracing_caustics_inc.glsl): the slot written turns every frame; the
 		// shader centres the map's square on what the camera looked at.
@@ -11887,11 +11886,18 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	}
 
 	// Binding 45: the radiance cache (SSBO; raytracing_radiance_cache_inc.glsl).
-	// Made once, zeroed, and kept: cells carry their means over frames.
+	// Made once, zeroed, and kept: cells carry their means over frames. ORCA's per-frame map lies after the cells, so
+	// the buffer is made with it once ORCA is first wanted (orca_wanted()), the cells starting over then.
 	{
+		const bool orca = orca_wanted(p_rt_flags);
+		if (p_state->radiance_cache_buffer.is_valid() && orca && !p_state->radiance_cache_has_orca) {
+			RD::get_singleton()->free_rid(p_state->radiance_cache_buffer);
+			p_state->radiance_cache_buffer = RID();
+		}
 		if (!p_state->radiance_cache_buffer.is_valid()) {
+			p_state->radiance_cache_has_orca = orca;
 			Vector<uint8_t> zeros;
-			zeros.resize(RT_RADIANCE_CACHE_UINTS * sizeof(uint32_t));
+			zeros.resize((RT_RADIANCE_CACHE_UINTS + (orca ? RT_ORCA_UINTS : 0)) * sizeof(uint32_t));
 			zeros.fill(0);
 			p_state->radiance_cache_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 			RD::get_singleton()->set_resource_name(p_state->radiance_cache_buffer, "RT Radiance Cache");

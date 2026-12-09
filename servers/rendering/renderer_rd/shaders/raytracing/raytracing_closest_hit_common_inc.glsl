@@ -1775,11 +1775,8 @@ bool rt_rc_end_before_material(HitData h) {
 	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || rt_pt_replaying()) {
 		return false; // a replayed vertex (ReSTIR PT's hybrid shift) is shaded in full, never read from the cache
 	}
-	if (rt_orca_phase() != 0u) {
-		if (!rt_orca_end_before_material(h, flags)) {
-			return false;
-		}
-	} else if (!rt_rc_end_before_material_lookup(h, flags)) {
+	// ORCA's map first (reconstruction pass, first bounce); where it misses, the history cache as without it.
+	if (!rt_orca_end_before_material(h, flags) && !rt_rc_end_before_material_lookup(h, flags)) {
 		return false;
 	}
 	// The payload's light alone changes (path_pack() would re-encode every field); the path ends.
