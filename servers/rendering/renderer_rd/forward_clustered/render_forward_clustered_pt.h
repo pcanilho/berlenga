@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_dice.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
+#include "servers/rendering/renderer_rd/shaders/effects/rt_gi_denoise.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/transparency_composite.glsl.gen.h"
 
 namespace RendererSceneRenderImplementation {
@@ -88,6 +89,32 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		RID pipeline;
 	} transparency_composite;
 
+	/* Ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md) */
+
+	// The gather's denoise and resolve (shaders/effects/rt_gi_denoise.glsl) and its parameters.
+	struct {
+		RtGiDenoiseShaderRD shader;
+		RID version;
+		RID pipeline;
+		RID params_buffer;
+	} rt_gi;
+	// Per render target: the last frame's camera, for the temporal reprojection, and which history pair it wrote.
+	struct RTGIHistory {
+		Transform3D cam_transform;
+		Projection projection;
+		Size2i full_size;
+		uint32_t block = 0;
+		bool reflections = false;
+		bool parity = false;
+		bool valid = false;
+	};
+	HashMap<RID, RTGIHistory> rt_gi_history;
+
+	uint32_t _rt_gi_flags(RID p_environment) const;
+	void _rt_gi_ensure_gi_buffers(RenderSceneBuffersRD *p_render_buffers, bool p_clear_ambient);
+	void _rt_gi_ensure_images(RenderSceneBuffersRD *p_render_buffers, const Size2i &p_block_size);
+	void _rt_gi_denoise_and_resolve(const RenderDataRD *p_render_data, const Size2i &p_full, const Size2i &p_blocks, uint32_t p_block, uint32_t p_frame, bool p_reflections, float p_trace_cutoff);
+
 	RID _transparency_layer_fb(RenderSceneBuffersRD *p_render_buffers, bool p_output_size = false, bool p_depth_only = false);
 	void _composite_transparency(const RenderDataRD *p_render_data, bool p_particles_at_output);
 
@@ -96,9 +123,12 @@ protected:
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 	virtual void _free_rt_viewport_state(RenderSceneBuffersRD *p_render_buffers) override;
 	virtual void _mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) override;
+	virtual bool _rt_gi_wanted(const RenderDataRD *p_render_data) override;
+	virtual bool _render_rt_gi(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, const Color &p_default_bg_color) override;
 
 public:
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const override;
+	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;
 
 	RenderForwardClusteredPT();
