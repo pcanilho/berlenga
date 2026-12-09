@@ -420,12 +420,16 @@ void finalize_physics() {
 #endif // PHYSICS_2D_DISABLED
 }
 
+// Shutdown checkpoints (--verbose): an exit hang on one device (7 Dec) prints where the exit stops.
 void finalize_display() {
+	print_verbose("Main: finishing the rendering server.");
 	rendering_server->finish();
 	memdelete(rendering_server);
+	print_verbose("Main: freeing the display server.");
 
 	memdelete(display_server);
 	memdelete(accessibility_server);
+	print_verbose("Main: display finalized.");
 }
 
 void initialize_theme_db() {
@@ -5426,11 +5430,13 @@ void Main::cleanup(bool p_force) {
 	finalize_display();
 
 	if (streamline) {
+		print_verbose("Main: shutting Streamline down.");
 		memdelete(streamline);
 	}
 	if (aftermath) {
 		memdelete(aftermath);
 	}
+	print_verbose("Main: Streamline and Aftermath freed.");
 	if (input) {
 		memdelete(input);
 	}

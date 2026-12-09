@@ -252,6 +252,8 @@ private:
 	float trample_radius = 0.4f;
 	float trample_recovery = 6.0f; // Half-life in seconds.
 	LocalVector<Vector2> trample; // World xz bend per texel, length 0..1.
+	LocalVector<Vector2> trample_sent; // trample as last uploaded, to find the texels an upload changes
+	Vector2i trample_sent_origin;
 	Vector2i trample_origin; // World texel of the map's first texel.
 	bool trample_active = false;
 	Ref<Image> trample_image;
@@ -537,6 +539,9 @@ private:
 	void _free_shell();
 	float _shell_column(int p_x, int p_z, float p_cell, const PlantSpecies *p_rules, TerrainDataMap3D *p_map) const;
 	Ref<ArrayMesh> blade_mesh;
+	bool blade_mesh_plain = false; // blade_mesh is the plain strip (not a crop's), with shadow LODs.
+	bool shadow_lods = true;
+	bool blade_state = true; // The blade's wind worked out once per blade per frame in compute (instance_state()).
 	Ref<ShaderMaterial> material;
 	int blade_count = 0;
 	double build_msec = 0.0;
@@ -618,6 +623,8 @@ private:
 	void _far_view_apply(const Color &p_ratio, int p_pairs);
 	Color _far_color_hand() const;
 
+	void _update_blade_shadow_mesh();
+	static Dictionary _blade_shadow_lods(int p_segments, float p_height, float p_width, float p_arch);
 	void _ensure_resources();
 	void _build_material();
 	int _lod_for(float p_distance) const;
@@ -644,6 +651,13 @@ private:
 	void _trample_recenter(const Vector3 &p_center);
 	void _trample_step(double p_delta);
 	void _trample_upload();
+	// Motion bounds for cached sun shadows (vegetation_motion_bound.h): the tiles' and rings' bound follows the wind;
+	// a state texture rewritten (trample, mowing, crops, grazing, lodging, floods, burns) redraws their pages.
+	float motion_bound = -1.0f;
+	double motion_bound_clock = 0.0;
+	void _motion_bound_step(double p_delta);
+	void _motion_bump_tiles() const;
+	void _motion_bump_rect(const Rect2 &p_rect);
 
 protected:
 	void _notification(int p_what);
@@ -736,6 +750,10 @@ public:
 	float get_fibre_shading() const { return fibre_shading; }
 	void set_blade_arch(float p_arch);
 	float get_blade_arch() const { return blade_arch; }
+	void set_shadow_lods(bool p_enabled);
+	bool is_shadow_lods() const { return shadow_lods; }
+	void set_blade_state(bool p_enabled);
+	bool is_blade_state() const { return blade_state; }
 	void set_ground_tint(const Color &p_color);
 	Color get_ground_tint() const { return ground_tint; }
 	void set_ground_tint_enabled(bool p_enabled);
