@@ -2594,6 +2594,11 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// At most this many scattering events in water a path (-1: no limit); past them the water attenuates by similarity.
+	const int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
+	if (medium_max_scatter >= 0) {
+		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
