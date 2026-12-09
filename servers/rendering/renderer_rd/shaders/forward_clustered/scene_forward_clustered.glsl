@@ -184,6 +184,7 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 float global_time;
 float global_prev_time;
 bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
+float global_shadow_texel = 0.0; // SHADOW_TEXEL: the drawn view's (vertex_shader() sets it from its scene data)
 
 // INSTANCE_STATE_VALID: the half this call reads (previous frame in the motion pass's first call) was written for the
 // time this call runs at. A MultiMesh no pass of this frame gathered (or one with no state) reads as not valid, so
@@ -342,6 +343,7 @@ void vertex_shader(vec3 vertex_input,
 		in vec3 model_precision,
 #endif
 		out vec4 screen_pos) {
+	global_shadow_texel = scene_data.shadow_texel;
 	vec4 instance_custom = vec4(0.0);
 #if defined(COLOR_USED)
 	color_interp = color_attrib;
@@ -1379,6 +1381,7 @@ layout(location = 14) in vec2 point_coord_interp;
 #define global_time scene_data_block.data.time
 #define global_prev_time scene_data_block.prev_data.time
 #define global_previous_frame false
+float global_shadow_texel = 0.0; // SHADOW_TEXEL: the drawn view's (fragment_shader() sets it from its scene data)
 
 // SCENE_DEPTH: opaque scene depth at this fragment (pre-transparent depth copy).
 float scene_depth_fetch() {
@@ -1984,6 +1987,7 @@ bool prepass_cut_done() {
 }
 
 void fragment_shader(in SceneData scene_data) {
+	global_shadow_texel = scene_data.shadow_texel;
 	uint instance_index = instance_index_interp & 0xFFFFFFu;
 	{
 		// A MultiMesh record crossfading between two forms by its own distance (multimesh_cull.glsl, step 4): one
