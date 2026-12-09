@@ -139,8 +139,15 @@ The main thread waits for each group task, and on the cloud's 4 cores the worker
 jobs (cover tiles, streaming), so a short fan-out costs a long wait. All reverted. Worth an A/B for the same reason: the
 batched reads that are already in (WaterCurrentBend via heights_at, round 5).
 
-Next on the main thread, ripples: the established route is the automaton on the GPU (a compute pass over the
-window, as the deformation field already has GroundDeformGPU), or stepping it a frame behind on a worker
-(double-buffered); both change when a step lands, so they need a visual check first. The field's change scan could
-skip when nothing wrote the field since the last scan, once every writer (CPU, GPU readback, rut store, shift)
-bumps one serial.
+25. Ripples' field scan: every tick the ripples read the deformation field's surface at each of its texels over the
+   window (rim minus dent, two bilinear reads each) to plane off ripples where a print or a slump changed it. The
+   field now counts its writes (GroundDeformField::writes: prints, deposits, slump, ageing, wind infill, the GPU
+   read back, the rut store, a shift, a clear), and a scan with the same count, size and texels is skipped: every
+   change would be 0 and what it saw stays (a dirty flag). Checked by re-doing each skipped scan in a 12 min run:
+   16,000 skipped, none different. Headless S1 on current main (A/B, 7 min each after warm-up): mean 10.1 -> 9.1 ms,
+   median 8.8 -> 8.2, p90 11.2 -> 10.0.
+
+Next on the main thread, ripples: the automaton itself (about 4.6%, a few steps a second over 320 x 320). The
+established route is the automaton on the GPU (a compute pass over the window, as the deformation field already has
+GroundDeformGPU), or stepping it a frame behind on a worker (double-buffered); both change when a step lands, so they
+need a visual check first.

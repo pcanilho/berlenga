@@ -7096,9 +7096,16 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 			ripple_seen.resize(fn * fn);
 			ripple_seen_origin = Vector2i(fx0, fz0);
 		}
+		// Nothing wrote the field since the last scan of these texels: every change is 0 and what was seen stays
+		// (a dirty flag on the field, Nystrom, Game Programming Patterns). Most ticks no print or slump touches it.
+		const bool same = !fresh && ripple_seen_valid && ripple_seen_writes == field.writes && ripple_seen_extent == field.extent && ripple_seen_resolution == field.resolution;
+		ripple_seen_valid = true;
+		ripple_seen_writes = field.writes;
+		ripple_seen_extent = field.extent;
+		ripple_seen_resolution = field.resolution;
 		ripple_change.resize(fn * fn);
 		int bx0 = fn, bz0 = fn, bx1 = -1, bz1 = -1;
-		for (int z = 0; z < fn; z++) {
+		for (int z = 0; z < (same ? 0 : fn); z++) {
 			for (int x = 0; x < fn; x++) {
 				const float wx = (fx0 + x + 0.5f) * t;
 				const float wz = (fz0 + z + 0.5f) * t;
@@ -7365,6 +7372,7 @@ void GroundSurface3D::_age(double p_delta) {
 	const int nt = field.tiles();
 	const float t = field.texel();
 	const int T = GroundDeformField::TILE;
+	bool touched = false; // a texel with a print on it was aged (written)
 	for (int tz = 0; tz < nt; tz++) {
 		for (int tx = 0; tx < nt; tx++) {
 			if (!field.tile_active[tz * nt + tx]) {
@@ -7379,6 +7387,7 @@ void GroundSurface3D::_age(double p_delta) {
 					if (dn <= 0.0f && rm <= 0.0f && field.fresh[i] <= 0.0f) {
 						continue;
 					}
+					touched = true;
 					if (drift > 0.0f || soften > 0.0f) {
 						const Cell &c = _cell_at((field.origin.x + x + 0.5f) * t, (field.origin.y + z + 0.5f) * t);
 						const float keep = Math::exp(-(drift * (wind_fills_prints ? PRINT_DRIFT_SOFTEN : 1.0f) * c.blown * _shelter_flux_at((field.origin.x + x + 0.5f) * t, (field.origin.y + z + 0.5f) * t) + soften) * dt_h);
@@ -7412,6 +7421,9 @@ void GroundSurface3D::_age(double p_delta) {
 			field.tile_active[tz * nt + tx] = any ? 1 : 0;
 		}
 	}
+	if (touched) {
+		field.writes++;
+	}
 	if (wind_fills_prints && drift > 0.0f) {
 		_drift_prints(_wind_10m(), drift, dt);
 	}
@@ -7429,6 +7441,7 @@ void GroundSurface3D::_age(double p_delta) {
 // Conserves the sand: the moved relief leaves one texel as it enters the next, held by each texel's blown share
 // (damp or litter-covered ground neither gives nor takes). GPU: ground_deform.glsl drift_give().
 void GroundSurface3D::_drift_prints(const Vector2 &p_wind, float p_drift, float p_dt) {
+	field.writes++;
 	const float wl = p_wind.length();
 	if (wl <= 0.0f) {
 		return;
