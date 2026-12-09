@@ -94,6 +94,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["PREV_TIME"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["EXPOSURE"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_SHADOW_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	// World size (m) of one texel of the directional shadow cascade being drawn; 0 outside directional shadow passes
+	// (docs/ideas/grass-shadow-lod.md: thin casters smaller than a texel stochastically, Cook et al. 2007).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["SHADOW_TEXEL"] = constt(ShaderLanguage::TYPE_FLOAT);
 	// True while the vertex function runs a second time for last frame's position (motion vectors).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["PREVIOUS_FRAME"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_PATH_TRACER"] = constt(ShaderLanguage::TYPE_BOOL);
