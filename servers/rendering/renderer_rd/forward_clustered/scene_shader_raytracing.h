@@ -33,6 +33,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h" // IWYU pragma: keep
@@ -103,8 +104,12 @@ public:
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
 		// trace's variant folds the passes and the hit shaders' replay out, so its raygen keeps only the trace's state.
 		RT_FLAG_IR_PASSES = (1 << 19),
+		// Not a material feature: no procedural or swept-sphere caster exists, so an inline shadow ray never needs the
+		// pipeline fallback and the closest hit drops its traced shadow ray (rendering/pathtracing/shadow_fallback_elision).
+		RT_FLAG_SCENE_NO_SHADOW_FALLBACK = (1 << 20),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
-				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR,
+				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
+				RT_FLAG_SCENE_NO_SHADOW_FALLBACK,
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
@@ -126,7 +131,7 @@ public:
 
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
-	static_assert(uint32_t(RT_FLAG_IR_PASSES) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	static_assert(uint32_t(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 
 	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp). The passes read no
 	// sample count, so its sample mode field holds instead whether a hybrid shift can arise (bit 27: ReSTIR PT Enhanced
@@ -344,6 +349,8 @@ public:
 	static uint32_t compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled);
 	// RT_FLAG_SCENE_NO_* for the BaseMaterial3D features no material holds; 0 with scene_feature_elision off.
 	static uint32_t compute_scene_elision_flags();
+	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
+	static inline SafeNumeric<uint32_t> procedural_instance_count{ 0u };
 
 	static bool is_debug_vis_mode(int p_debug_mode) { return p_debug_mode != 0 && p_debug_mode != RT_DEBUG_TIMING_HEATMAP; }
 	static RSE::PathtracingDenoiser get_effective_denoiser(RID p_environment);
@@ -575,6 +582,14 @@ public:
 	}
 
 	static SceneShaderRaytracing *get_singleton();
+	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
+	static bool use_inline_shadow_rays();
+	static bool _shadow_callables_enabled();
+	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
+	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
+	static bool opaque_shadow_traversal();
+	static bool raster_only_discards_ignored();
+	static bool _discards_only_raster_passes(const String &p_code);
 
 	struct MaterialData : public RendererRD::MaterialStorage::MaterialData {
 		ShaderData *shader_data = nullptr;
@@ -823,6 +838,10 @@ private:
 		String ch_template; // Template GLSL with /* RT_CUSTOM_* */ markers.
 		String ah_template;
 		String is_template;
+		// The shadow callable (inline shadow ray variants, _shadow_callables_enabled()): every hit group gets one,
+		// a custom shader with its own any-hit its own from this template, the others the base shader's.
+		String call_template;
+		bool has_callables = false;
 		Vector<uint8_t> base_binary; // All base stages, shared by the bundles that differ only in specialization constants.
 	};
 	// Keyed by _compile_context_key(): what changes the GLSL, not the full rt_flags.
