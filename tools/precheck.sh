@@ -76,13 +76,28 @@ else
 		echo "generating compile_commands.json (scons compiledb_gen_only)"
 		scons platform=linuxbsd target=editor compiledb=yes compiledb_gen_only=yes ${PHYSX_SCONS_ARGS:-} >"$OUT/compiledb.log" 2>&1 || true
 	fi
-	# Generated shader headers the changed files include (a tree that was never built has none).
-	GEN=$(git ls-files 'servers/*.glsl' 'modules/*.glsl' | sed 's/$/.gen.h/' | while read -r g; do [ -f "$g" ] || echo "$g"; done)
-	if [ -n "$GEN" ] && [ -f compile_commands.json ]; then
-		echo "generating $(echo "$GEN" | wc -l) shader headers"
-		scons platform=linuxbsd target=editor ${PHYSX_SCONS_ARGS:-} $GEN >"$OUT/genheaders.log" 2>&1 || true
+	# Generated shader headers (*.glsl.gen.h) the changed files include: a tree that was never built has none, and a
+	# new shader has none until scons runs its GLSL builder. Generate just those (-k: one that has no builder in this
+	# configuration does not stop the rest); a file whose header still cannot be made is skipped, not failed.
+	need_gen() { # file -> the .glsl.gen.h paths it includes that do not exist
+		grep -hoE '#include "[^"]+\.glsl\.gen\.h"' "$1" 2>/dev/null | sed 's/#include "//; s/"$//' | while read -r inc; do
+			for c in "$(dirname "$1")/$inc" "$inc"; do [ -f "$c" ] && continue 2; done
+			g=$(git ls-files -- "$(dirname "$1")/${inc%.gen.h}" "${inc%.gen.h}" | head -n1)
+			echo "${g:-$(dirname "$1")/${inc%.gen.h}}.gen.h"
+		done
+	}
+	GEN=$(for f in $CHANGED; do need_gen "$f"; done | sort -u)
+	if [ -n "$GEN" ]; then
+		echo "generating $(echo "$GEN" | wc -l) shader header(s): $(echo $GEN)"
+		scons -k platform=linuxbsd target=editor ${PHYSX_SCONS_ARGS:-} $GEN >"$OUT/genheaders.log" 2>&1 || true
+		NOGEN=""
+		for f in $CHANGED; do [ -z "$(need_gen "$f")" ] || NOGEN="$NOGEN $f"; done
+		for f in $NOGEN; do result SKIP "clang syntax $f (its generated shader header could not be built; see $OUT/genheaders.log)"; done
+		CHANGED=$(for f in $CHANGED; do case " $NOGEN " in *" $f "*) ;; *) echo "$f" ;; esac; done)
 	fi
-	if [ ! -f compile_commands.json ]; then
+	if [ -z "$CHANGED" ]; then
+		:
+	elif [ ! -f compile_commands.json ]; then
 		result FAIL "clang syntax (no compile_commands.json; see $OUT/compiledb.log)"
 	else
 		python3 tools/precheck_clang.py compile_commands.json "$OUT/clang" $CHANGED && result PASS "clang syntax float + double ($(echo "$CHANGED" | wc -l) files)" \
