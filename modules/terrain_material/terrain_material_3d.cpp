@@ -1159,13 +1159,56 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 		c += scan_code(n, overlays[i], i == OVERLAY_CLIFF || i == OVERLAY_ROCK_VARIANT);
 		c += "}\n";
 	}
+	// The layers' procedural terms that do not depend on the layer (tm_layer_common): the 9 m and 2.2 m tone patches
+	// that break up a scan's repeats or an untextured layer's flat colour, and an untextured layer's clods and grit
+	// (tone and bump). Inlined into each layer's function they were worked out again for every layer present and their
+	// code copied five times, in the ground shader that outgrew the instruction cache (docs/ideas/terrain-virtual-texture.md,
+	// "The ground shader's size").
+	{
+		bool any_clods = false;
+		for (int i = 0; i < LAYER_MAX; i++) {
+			any_clods = any_clods || (i != LAYER_SAND && !(layers[i].is_valid() && layers[i]->get_albedo_texture().is_valid()));
+		}
+		c += R"(
+// x: the tone patches over 9 m and 2.2 m; y: the clods' tone; r_dn: the clods' bump (added to an untextured layer's).
+vec2 tm_layer_common(vec3 p, vec3 n, vec3 dpx, vec3 dpy, out vec3 r_dn) {
+	vec2 lc = vec2((0.84 + 0.32 * tm_vn(p / 9.0 + 31.0)) * (0.88 + 0.24 * tm_vn(p / 2.2 + 47.0)), 1.0);
+	r_dn = vec3(0.0);
+)";
+		if (any_clods) {
+			c += R"(	float fp = max(length(dpx), length(dpy));
+	// Five octaves from 0.6 m to 1 cm, each turned against the last (a lattice kept square drew diagonal ripples), so
+	// the ground holds detail down to the pixel close up instead of reading as smeared clouds; each fades out as the
+	// footprint nears it (nothing shimmers), its bump by forward differences of the value noise.
+	const float L[5] = float[5](0.6, 0.22, 0.08, 0.03, 0.011);
+	const float A[5] = float[5](0.45, 0.4, 0.35, 0.3, 0.25);
+	const mat3 R = mat3(vec3(0.00, 0.80, 0.60), vec3(-0.80, 0.36, -0.48), vec3(-0.60, -0.48, 0.64));
+	mat3 rk = mat3(1.0);
+	[[dont_unroll]] for (int k = 0; k < 5; k++) {
+		float f = 1.0 - smoothstep(0.25 * L[k], 0.6 * L[k], fp);
+		if (f <= 0.0) {
+			break;
+		}
+		vec3 q = rk * p / L[k] + vec3(13.0 * float(k));
+		float v0 = tm_vn(q);
+		vec3 g = vec3(tm_vn(q + vec3(0.35, 0.0, 0.0)), tm_vn(q + vec3(0.0, 0.35, 0.0)), tm_vn(q + vec3(0.0, 0.0, 0.35))) - v0;
+		g = transpose(rk) * g;
+		g -= n * dot(g, n);
+		r_dn -= g * A[k] * f;
+		lc.y *= 1.0 + 0.14 * (v0 - 0.5) * f;
+		rk = R * rk;
+	}
+)";
+		}
+		c += "\treturn lc;\n}\n";
+	}
 	// Per layer: albedo, roughness, normal perturbation and height at this point. om: the masks of the overlays on
 	// this layer (OVERLAY_MASK), 0 where only the layer's own scan shows.
 	for (int i = 0; i < LAYER_MAX; i++) {
 		const Ref<TerrainMaterialLayer> &l = layers[i];
 		const String n = LAYER_NAMES[i];
 		const bool has_a = l.is_valid() && l->get_albedo_texture().is_valid();
-		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, vec4 om, vec4 om2, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
+		c += vformat("\nvoid tm_%s(vec3 p, vec3 n, bool cliff, vec3 dpx, vec3 dpy, vec4 om, vec4 om2, vec2 lc, vec3 lc_dn, out vec3 albedo, out float rough, out vec3 dn, out float h) {\n", n);
 		c += "\tvec3 sd;\n\tfloat sr;\n\tvec3 sdn;\n\tfloat sh;\n\t{\n";
 		c += scan_code(n, l, i == LAYER_ROCK).replace("\n\t", "\n\t\t").replace("\tTmProj", "\t\tTmProj");
 		c += "\t}\n";
@@ -1188,38 +1231,13 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 			// A scan repeats every tile_size (hex tiling hides the seams, not the sameness over tens of metres): the same
 			// 9 m and 2.2 m tone patches as the untextured layers below break it up. Sand takes them with or without a
 			// scan: a beach berm or dune face of one even tone read as a flat slab.
-			c += "\talbedo *= (0.84 + 0.32 * tm_vn(p / 9.0 + 31.0)) * (0.88 + 0.24 * tm_vn(p / 2.2 + 47.0));\n";
+			c += "\talbedo *= lc.x;\n"; // tm_layer_common: the same for every layer, worked out once a pixel
 		}
 		if (!has_a && i != LAYER_SAND) {
-			// A layer without textures is one flat colour (a meadow, bank or hillside read as a painted plane): give it
-			// procedural tone over 9 m and 2.2 m (patches of damper, stonier or more organic ground) and, while the
-			// pixel is finer than them, 0.25 m and 0.06 m clods and grit as tone and a light bump (value noise, the
-			// bump by forward differences, each octave faded out as the footprint nears it so nothing shimmers).
-			c += R"(	{
-		float fp = max(length(dpx), length(dpy));
-		albedo *= (0.84 + 0.32 * tm_vn(p / 9.0 + 31.0)) * (0.88 + 0.24 * tm_vn(p / 2.2 + 47.0));
-		// Five octaves from 0.6 m to 1 cm, each turned against the last (a lattice kept square drew diagonal
-		// ripples), so the ground holds detail down to the pixel close up instead of reading as smeared clouds.
-		const float L[5] = float[5](0.6, 0.22, 0.08, 0.03, 0.011);
-		const float A[5] = float[5](0.45, 0.4, 0.35, 0.3, 0.25);
-		const mat3 R = mat3(vec3(0.00, 0.80, 0.60), vec3(-0.80, 0.36, -0.48), vec3(-0.60, -0.48, 0.64));
-		mat3 rk = mat3(1.0);
-		for (int k = 0; k < 5; k++) {
-			float f = 1.0 - smoothstep(0.25 * L[k], 0.6 * L[k], fp);
-			if (f <= 0.0) {
-				break;
-			}
-			vec3 q = rk * p / L[k] + vec3(13.0 * float(k));
-			float v0 = tm_vn(q);
-			vec3 g = vec3(tm_vn(q + vec3(0.35, 0.0, 0.0)), tm_vn(q + vec3(0.0, 0.35, 0.0)), tm_vn(q + vec3(0.0, 0.0, 0.35))) - v0;
-			g = transpose(rk) * g;
-			g -= n * dot(g, n);
-			dn -= g * A[k] * f;
-			albedo *= 1.0 + 0.14 * (v0 - 0.5) * f;
-			rk = R * rk;
-		}
-	}
-)";
+			// A layer without textures is one flat colour (a meadow, bank or hillside read as a painted plane): the tone
+			// patches and the clods' tone and bump from tm_layer_common (the same at a point for every layer: worked out
+			// once a pixel, not again inside each layer's function).
+			c += "\talbedo *= lc.x * lc.y;\n\tdn += lc_dn;\n";
 		}
 		if (i == LAYER_ROCK) {
 			// Rock slopes and faces from afar: water and lichen stain them in streaks down the fall line and the beds
@@ -2791,6 +2809,8 @@ void fragment() {
 	}
 	// The overlay scans' masks (docs/ideas/scan-textures.md): rock faces past some 45 degrees take the face scan, and a
 	// second rock scan in 25 m patches.
+	vec3 tm_lc_dn;
+	vec2 tm_lc = tm_layer_common(wp, tm_pn, tm_dpx, tm_dpy, tm_lc_dn); // once for every layer (see tm_layer_common)
 	vec4 tm_om_rock = vec4(1.0 - smoothstep(0.55, 0.8, tm_pn.y), smoothstep(0.38, 0.62, 0.7 * tm_vn(wp / 25.0 + 71.0) + 0.3 * tm_vn(wp / 8.0 + 5.0)), 0.0, 0.0);
 	vec4 tm_om2_rock = vec4(0.0);
 	vec4 tm_om_scree = vec4(0.0);
@@ -2800,7 +2820,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_rock(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_rock, tm_om2_rock, a, r, d, h);
+		tm_rock(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_rock, tm_om2_rock, tm_lc, tm_lc_dn, a, r, d, h);
 		alb[0] = a;
 		rgh[0] = r;
 		dns[0] = d;
@@ -2811,7 +2831,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_scree(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_scree, tm_om2_scree, a, r, d, h);
+		tm_scree(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_scree, tm_om2_scree, tm_lc, tm_lc_dn, a, r, d, h);
 		// Patches of fresher and older, lichened blocks: a tone that varies by about a fifth over 10 to 30 m (mean
 		// kept), so a talus slope is not one flat colour at a distance (world coordinates, unrotated, as above).
 		{
@@ -2873,7 +2893,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_soil(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_soil, tm_om2_soil, a, r, d, h);
+		tm_soil(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_soil, tm_om2_soil, tm_lc, tm_lc_dn, a, r, d, h);
 		a *= mix(mix(mix(mix(tm_soil_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_soil_rgb), tm_cured), tm_bare_soil_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_soil_color.rgb, vec3(1e-3));
 		alb[2] = a;
 		rgh[2] = r;
@@ -2885,7 +2905,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_alluvium(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_alluvium, tm_om2_alluvium, a, r, d, h);
+		tm_alluvium(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_alluvium, tm_om2_alluvium, tm_lc, tm_lc_dn, a, r, d, h);
 		a *= mix(mix(mix(mix(tm_alluvium_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_alluvium_rgb), 0.8 * tm_cured), tm_bare_alluvium_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_alluvium_color.rgb, vec3(1e-3));
 		alb[3] = a;
 		rgh[3] = r;
@@ -2897,7 +2917,7 @@ void fragment() {
 		float r;
 		vec3 d;
 		float h;
-		tm_sand(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_sand, tm_om2_sand, a, r, d, h);
+		tm_sand(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_sand, tm_om2_sand, tm_lc, tm_lc_dn, a, r, d, h);
 		d += tm_sand_grain(wp, tm_fp0, a);
 		// The dune field's colour at this scale: redder old sand, coarse dark interdune flats, pale slip faces.
 		float tm_sdepth = terrain_sand_interdune(wp);

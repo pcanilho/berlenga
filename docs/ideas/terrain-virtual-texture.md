@@ -478,3 +478,10 @@ memory on GPUs, and lavapipe's LLVM never finished compiling it). Cloud S1 (lava
 Opaque Pass median 3,651 -> 3,104 ms (-15%; two launches of the old build differ by 0.6%), image 39.7 dB against the
 old build where two old launches give 41.5 dB, same TAA edge noise, no structure. Setting
 rendering/terrain/compact_loops (on) leaves the loops to the compiler when off, for a PC A/B in one build.
+
+Step 2 (8 Dec night): the layers' layer-invariant terms hoisted. Each of the five layer functions (tm_rock, tm_scree,
+tm_soil, tm_alluvium, tm_sand) worked out the same 9 m and 2.2 m tone patches and, untextured, the same five-octave
+clod bump (four value noises an octave) from the same point, normal and footprint: the same result recomputed and its
+code inlined again per layer. tm_layer_common works them out once a pixel (in the blend only) and passes them in;
+same arithmetic. RADV: 111.9k -> 99.0k instructions (-31% from the first measure). With scans (the PC) only the tone
+patches were per layer, so the cut there is smaller.
