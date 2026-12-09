@@ -5695,6 +5695,9 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	if (viewport_size == Size2()) {
 		viewport_size = screen_size;
 	}
+	// SHADOW_TEXEL: a page or band draw's projection is the cascade's rescaled into its rectangle, so this is the
+	// cascade's own texel in every draw.
+	scene_data.shadow_texel = (p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
 	uint32_t uniform_buffer_index = _setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, false, p_use_pancake);
 
 	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) {
@@ -5870,6 +5873,8 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		};
 		RenderSceneDataRD &scene_data = scene_datas[v];
 		fill_scene_data(scene_data, view.projection);
+		// SHADOW_TEXEL, as _render_shadow_append(): the cascade's texel from its projection into its own rectangle.
+		scene_data.shadow_texel = (view.projection.is_orthogonal() && view.rect.size.x > 0 && view.projection.columns[0][0] != 0.0f) ? float(2.0 / (double(view.projection.columns[0][0]) * view.rect.size.x)) : 0.0f;
 		RenderDataRD render_data;
 		render_data.scene_data = &scene_data;
 		render_data.cluster_size = 1;
@@ -5879,6 +5884,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 
 		RenderSceneDataRD drawn_data;
 		fill_scene_data(drawn_data, to_rect * view.projection);
+		drawn_data.shadow_texel = scene_data.shadow_texel; // Not from the merged projection: its scale is the region's.
 		drawn_data.scene_data_out = data.ptr() + 4 * 16 + v * scene_size;
 		RenderDataRD drawn_render_data;
 		drawn_render_data.scene_data = &drawn_data;

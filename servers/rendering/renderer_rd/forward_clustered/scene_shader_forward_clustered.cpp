@@ -1275,6 +1275,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["OUTPUT_IS_SRGB"] = "SHADER_IS_SRGB";
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_IN_SHADOW_PASS)";
+		actions.renames["SHADOW_TEXEL"] = "global_shadow_texel"; // The drawn view's (single-pass cascades: per view).
 		actions.renames["PREVIOUS_FRAME"] = "global_previous_frame";
 		// Instance state (scene_forward_clustered.glsl, instance_state_read()).
 		for (int i = 0; i < 4; i++) {
@@ -1536,6 +1537,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["PREVIOUS_FRAME"] = "state_previous";
 		actions.renames["EXPOSURE"] = "1.0";
 		actions.renames["IN_SHADOW_PASS"] = "false";
+		actions.renames["SHADOW_TEXEL"] = "0.0";
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "false";
