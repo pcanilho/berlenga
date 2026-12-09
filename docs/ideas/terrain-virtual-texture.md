@@ -493,7 +493,7 @@ pixel, once after it for faces read from the pages), each with two inlined copie
 tm_cl_normals takes both normals' eight taps in one kept loop (the first four only when the variance is wanted), and the
 march runs once after the blend for both paths: the blend per pixel keeps the normal it tested (tm_cl_lit_n), and the
 shadow multiplies SUN_SHADOW, since the rock detail's stones may have shaded it before. Same arithmetic. RADV: 99.0k ->
-87.4k instructions, 508 -> 451 KB (-39% from the first measure). Cloud S1 960 against step 2: 60.5 dB, max 17/255 on
+90.2k instructions, 508 -> 464 KB (-37% from the first measure; the folded march start below measured 87.4k). Cloud S1 960 against step 2: 60.5 dB, max 17/255 on
 0.001% of pixels; opaque 3,457 -> 3,277 ms median, but across builds that also merged main, so only the size is
 claimed. A first version folded the march's start into its loop (step -1, `continue`): lavapipe's LLVM spent 20
 minutes on one pipeline, so the start keeps its own call. main's TM_COMPACT_LOOPS replacements (compile time, PR 442)
