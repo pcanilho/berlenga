@@ -2035,3 +2035,10 @@ effect: Sky Half Res (Reprojected) -17%, Sky Octmap Half Res -28%.
 9 Dec: [[dont_unroll]] (shading language, 223bf3f6) replaces kept(); the air's march takes its three stretches from one
 call site and both lights' cloud shadow from one. RADV: the quarter-resolution variants 140k -> 88k and 88k -> 53k
 instructions (compile 13 -> 4 s, 12 -> 3 s); cloud variants 240k, compile 35 -> 30 s. Frames identical (75.6 dB).
+9 Dec, later: every coarse lighting read of a cloud sample (the sun path's coarse steps, the light grid's next level,
+the march to the layer's top, the read 100 m above, the four sky probes) comes from one loop and one call site of the
+density: their points do not depend on what the others read, so the loop walks them as phases in their old order, each
+summed as before. The three sky-light marches over the clouds (ambient_top) from one site too. RADV: cloud variants
+240k -> 150k instructions (1.25 -> 0.78 MB), compile 30 -> 15-17 s; frames identical (99 dB); lavapipe sky passes
+unchanged (+1-2%, within its spread). What is left of the density in the cloud variant: the view sample, the two near
+samples (detailed) and the cloud lights' loop.
