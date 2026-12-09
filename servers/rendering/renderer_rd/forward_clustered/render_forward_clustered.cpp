@@ -3195,6 +3195,12 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
 		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF; // step 5j, decided in _mm_cull_dispatch()
+		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
+		if (c.view_shadow && thin_test.size() == 3) {
+			job.shadow_thin[0] = thin_test[0];
+			job.shadow_thin[1] = thin_test[1];
+			job.shadow_thin[2] = thin_test[2];
+		}
 		if (c.view_shadow && layout.shadow_thin_width > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning")) {
 			job.shadow_thin[0] = layout.shadow_thin_width;
 			job.shadow_thin[1] = layout.shadow_thin_keep_min;
