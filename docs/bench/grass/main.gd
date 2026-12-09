@@ -500,6 +500,7 @@ func _ready() -> void:
 		if a.begins_with("--set="): # --set=<setting path>:<value>, e.g. --set=rendering/pathtracing/radiance_cache:0
 			var kv := a.substr(6).split(":")
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
+	_follow_vrs_mode()
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
@@ -4802,6 +4803,16 @@ func _pt_scaling() -> void:
 		get_viewport().scaling_3d_scale = _raster_scale
 
 
+# rendering/vrs/mode is read once at startup for the root viewport; the bench follows a --set of it (launch or shot) so
+# Adaptive and Disabled (no rate attachment at all) can be compared in one launch. rendering/vrs/adaptive_sensitivity
+# is read every frame by the renderer (0 = all tiles at full rate, with the attachment still bound).
+func _follow_vrs_mode() -> void:
+	var m := int(ProjectSettings.get_setting("rendering/vrs/mode", 0))
+	if get_viewport().vrs_mode != m:
+		get_viewport().vrs_mode = m as Viewport.VRSMode
+		print("GRASS_VRS mode %d" % m)
+
+
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
@@ -4818,6 +4829,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+	_follow_vrs_mode()
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime
