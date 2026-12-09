@@ -317,6 +317,10 @@ public:
 		float range_begin_margin = 0.0f;
 		float range_end_margin = 0.0f;
 		float children_fade_alpha = 1.0f;
+		// A MultiMesh fading itself: half its box's diagonal. Where the GPU picks each record's form by the record's own
+		// distance (rendering/gpu_driven/multimesh_visibility_range), the range test widens by it, so the cell is
+		// drawn while any of its records may be in range (docs/ideas/gpu-driven-plants.md, step 4).
+		float record_slack = 0.0f;
 	};
 
 	class VisibilityArray : public BinSortedArray<InstanceVisibilityData> {
@@ -430,6 +434,12 @@ public:
 		RSE::ShadowCastingSetting cast_shadows;
 		BitField<RSE::ShadowRenderer> shadow_renderers = RSE::SHADOW_RENDERER_ALL;
 		RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO;
+		int32_t rt_streaming_cell = -1;
+		bool rt_prewarm = false;
+		// instance_set_ray_proxy_instance: on a target its proxy instance and the stand-in size; on a proxy its target.
+		RID rt_ray_proxy_instance;
+		float rt_ray_proxy_size = 0.0f;
+		LocalVector<RID> rt_ray_proxy_targets; // On a proxy instance: the instances it stands in for.
 
 		bool casts_shadow_in(RSE::ShadowRenderer p_renderer) const { return is_shadow_cast_by(cast_shadows, shadow_renderers, p_renderer); }
 
@@ -961,6 +971,8 @@ public:
 		// RT-extra: instances/lights/decals inside the camera AABB but outside the view frustum.
 		// Used for path tracing TLAS and light gathering only (not rasterized).
 		PagedArray<RenderGeometryInstance *> rt_geometry_instances;
+		// Hidden by their visibility range or parent but about to show (or asked for): their BLASes are built ahead.
+		PagedArray<RenderGeometryInstance *> rt_prewarm_instances;
 		PagedArray<RID> rt_light_instances;
 		PagedArray<RID> rt_decal_instances;
 
@@ -989,6 +1001,7 @@ public:
 			mesh_instances.clear();
 			fog_volumes.clear();
 			rt_geometry_instances.clear();
+			rt_prewarm_instances.clear();
 			rt_light_instances.clear();
 			rt_decal_instances.clear();
 			shadow_receivers.clear();
@@ -1022,6 +1035,7 @@ public:
 			mesh_instances.reset();
 			fog_volumes.reset();
 			rt_geometry_instances.reset();
+			rt_prewarm_instances.reset();
 			rt_light_instances.reset();
 			rt_decal_instances.reset();
 			shadow_receivers.reset();
@@ -1053,6 +1067,7 @@ public:
 			mesh_instances.merge_unordered(p_cull_result.mesh_instances);
 			fog_volumes.merge_unordered(p_cull_result.fog_volumes);
 			rt_geometry_instances.merge_unordered(p_cull_result.rt_geometry_instances);
+			rt_prewarm_instances.merge_unordered(p_cull_result.rt_prewarm_instances);
 			rt_light_instances.merge_unordered(p_cull_result.rt_light_instances);
 			rt_decal_instances.merge_unordered(p_cull_result.rt_decal_instances);
 			for (const AABB &aabb : p_cull_result.shadow_receivers) {
@@ -1091,6 +1106,7 @@ public:
 			mesh_instances.set_page_pool(p_rid_pool);
 			fog_volumes.set_page_pool(p_rid_pool);
 			rt_geometry_instances.set_page_pool(p_geometry_instance_pool);
+			rt_prewarm_instances.set_page_pool(p_geometry_instance_pool);
 			rt_light_instances.set_page_pool(p_rid_pool);
 			rt_decal_instances.set_page_pool(p_rid_pool);
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
@@ -1178,6 +1194,11 @@ public:
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers);
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
+	virtual void instance_set_streaming_cell(RID p_instance, int p_cell_id);
+	virtual void instance_set_rt_prewarm(RID p_instance, bool p_prewarm);
+	virtual void instance_set_ray_proxy_instance(RID p_instance, RID p_proxy_instance, float p_size);
+	void _rt_ray_proxy_refresh(Instance *p_proxy, const Instance *p_leaving = nullptr);
+	void _rt_ray_proxy_geometry_leaving(Instance *p_instance);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
 
@@ -1234,6 +1255,8 @@ public:
 				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
 				// shadows' widest blocker search.
 				bool masked = false;
+				// Cached: its moving part may be culled to the receivers (the still part serves later views).
+				bool moving_masked = false;
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;
@@ -1272,7 +1295,10 @@ public:
 		// stay out of the TLAS (rendering/pathtracing/cull_min_size); 0 keeps them.
 		Vector3 rt_cam_origin;
 		real_t rt_min_size_ratio = 0.0;
+		// rendering/pathtracing/blas_prewarm_margin: hidden instances this close to showing get their BLASes built.
+		real_t rt_prewarm_margin = 0.0;
 	} cull;
+	bool _rt_prewarm_check(const InstanceData &p_idata, const Vector3 &p_camera, real_t p_margin) const;
 
 	struct VisibilityCullData {
 		uint64_t viewport_mask;
@@ -1286,6 +1312,9 @@ public:
 	void _visibility_cull(const VisibilityCullData &cull_data, uint64_t p_from, uint64_t p_to);
 	template <bool p_fade_check>
 	_FORCE_INLINE_ int _visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask);
+	// This render's camera culls MultiMeshes per record on the GPU (raster, not path traced): widen by record_slack.
+	bool visibility_record_ranges = false;
+	float _visibility_record_slack(const Instance *p_instance) const;
 
 	struct CullData {
 		Cull *cull = nullptr;
