@@ -19,7 +19,7 @@
 		<method name="get_frame_generation_state">
 			<return type="Dictionary" />
 			<description>
-				Returns the state of DLSS Frame Generation: [code]active[/code], and while active its [code]status[/code] (0 when working, else the DLSS-G failure flags), [code]presented[/code] (frames presented since the previous call), [code]generate_max[/code], [code]min_size[/code], [code]vram_mb[/code], [code]generated[/code] (frames generated per rendered frame as set), [code]multiplier[/code] ([code]generated[/code] plus one) and [code]ui_tagged[/code] (whether the HUD-less and UI buffers were handed over, see [member ProjectSettings.rendering/streamline/frame_generation_ui]).
+				Returns the state of DLSS Frame Generation: [code]active[/code], and while active its [code]status[/code] (0 when working, else the DLSS-G failure flags), [code]presented[/code] (frames the driver last reported as presented between two of the engine's own per-frame polls), [code]presented_total[/code] and [code]rendered_total[/code] (running totals since startup; their deltas over a stretch of frames give frames shown per rendered frame), [code]generate_max[/code], [code]min_size[/code], [code]vram_mb[/code], [code]generated[/code] (frames generated per rendered frame as set), [code]multiplier[/code] ([code]generated[/code] plus one) and [code]ui_tagged[/code] (whether the HUD-less and UI buffers were handed over, see [member ProjectSettings.rendering/streamline/frame_generation_ui]) and [code]ui_skip[/code] (why they were not, empty when they were).
 			</description>
 		</method>
 		<method name="get_latency_report">

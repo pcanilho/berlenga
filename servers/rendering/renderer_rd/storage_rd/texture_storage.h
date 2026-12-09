@@ -955,6 +955,7 @@ public:
 
 	virtual bool render_target_frame_generation_capture_hudless(RID p_render_target, DisplayServerEnums::WindowID p_screen) override;
 	virtual void render_target_frame_generation_tag_ui(RID p_render_target) override;
+	virtual void render_target_frame_generation_skip_ui(const char *p_reason) override;
 	virtual RID render_target_get_override_depth(RID p_render_target) const override;
 	RID render_target_get_override_depth_slice(RID p_render_target, const uint32_t p_layer) const;
 	virtual RID render_target_get_override_velocity(RID p_render_target) const override;

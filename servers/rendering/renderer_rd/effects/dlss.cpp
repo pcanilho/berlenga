@@ -737,7 +737,17 @@ bool DLSSEffect::frame_generation_ui_wanted() {
 	return wanted;
 }
 
+void DLSSEffect::frame_generation_ui_skipped(const char *p_reason) {
+	StreamlineContext &ctx = StreamlineContext::get();
+	ctx.dlssg_ui_tagged = false;
+	if (strcmp(ctx.dlssg_ui_skip, p_reason) != 0) {
+		print_line(vformat("DLSS Frame Generation UI inputs not taken: %s.", p_reason));
+	}
+	ctx.dlssg_ui_skip = p_reason;
+}
+
 void DLSSEffect::tag_frame_generation_ui(RID p_hudless, RID p_ui) {
+	StreamlineContext::get().dlssg_ui_skip = "";
 	ERR_FAIL_COND(!p_hudless.is_valid() || !p_ui.is_valid());
 	fg_ui_tags.hudless = p_hudless;
 	fg_ui_tags.ui = p_ui;
@@ -807,5 +817,6 @@ bool DLSSEffect::frame_generation_ui_wanted() {
 	return false;
 }
 void DLSSEffect::tag_frame_generation_ui(RID p_hudless, RID p_ui) {}
+void DLSSEffect::frame_generation_ui_skipped(const char *p_reason) {}
 void DLSSEffect::_tag_frame_generation_ui_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {}
 #endif

@@ -203,6 +203,7 @@ public:
 	// colour + alpha and tag both. Renderers without frame generation do nothing.
 	virtual bool render_target_frame_generation_capture_hudless(RID p_render_target, DisplayServerEnums::WindowID p_screen) { return false; }
 	virtual void render_target_frame_generation_tag_ui(RID p_render_target) {}
+	virtual void render_target_frame_generation_skip_ui(const char *p_reason) {}
 
 	virtual void render_target_set_render_region(RID p_render_target, const Rect2i &p_render_region) = 0;
 	virtual Rect2i render_target_get_render_region(RID p_render_target) const = 0;

@@ -524,6 +524,8 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		_draw_3d(p_viewport);
 		if (fg_ui_candidate) {
 			fg_ui_captured = RSG::texture_storage->render_target_frame_generation_capture_hudless(p_viewport->render_target, p_viewport->viewport_to_screen);
+		} else if (p_viewport->frame_generation && p_viewport->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID) {
+			RSG::texture_storage->render_target_frame_generation_skip_ui(p_viewport->transparent_bg ? "transparent background" : "viewport stretched into the window");
 		}
 	}
 

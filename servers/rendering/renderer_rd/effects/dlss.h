@@ -95,6 +95,8 @@ public:
 	// both. The textures are the size of the backbuffer, in its colour space; the UI colour is premultiplied.
 	static bool frame_generation_ui_wanted();
 	static void tag_frame_generation_ui(RID p_hudless, RID p_ui);
+	// Why this frame's UI inputs were not taken (shown by Streamline.get_frame_generation_state()).
+	static void frame_generation_ui_skipped(const char *p_reason);
 
 private:
 	void _upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params);

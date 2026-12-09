@@ -150,8 +150,12 @@ public:
 	uint32_t dlssg_frames_active = 0;
 	// Tag HUD-less colour and UI colour + alpha (rendering/streamline/frame_generation_ui).
 	bool dlssg_ui = true;
-	// Whether the last frame tagged them.
+	// Whether the last frame tagged them, and if not, why (a short name; empty when tagged or not wanted).
 	bool dlssg_ui_tagged = false;
+	const char *dlssg_ui_skip = "";
+	// Running totals from dlssg_report_status: frames DLSS-G presented, and rendered frames polled.
+	uint64_t dlssg_presented_total = 0;
+	uint64_t dlssg_polled_total = 0;
 	bool dlssg_active() const { return (uint32_t)dlssg_viewport != UINT_MAX; }
 	// Last reported DLSSGStatus bitmask, used to only log status changes.
 	uint32_t dlssg_last_status = 0;
