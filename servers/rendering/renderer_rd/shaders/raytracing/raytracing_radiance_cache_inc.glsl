@@ -219,7 +219,10 @@ void rt_rc_resolve(uint p_thread, uint p_threads) {
 // its path; 2 traces the other pixels, whose first bounce hit after a diffuse scatter reads the smallest voxel that
 // holds light and ends there, before its material. Nothing carries over between frames: the map is cleared before
 // phase 1 (render_forward_clustered_pt.cpp), so lighting and moving objects are right in the frame they change. It uses
-// the history cache's buffer in a layout of its own, and the history cache is off meanwhile.
+// the history cache's buffer in a layout of its own, and the history cache is off meanwhile (RT_PARAM_RADIANCE_CACHE 0,
+// so rt_rc_resolve() never reads the map as cells). Off under environment fog on main: the records would hold the
+// segment's fog; with PR 439's fog-free records (rt_env_fog_at()) it runs under fog (stacked branch
+// claude/orca-radiance-cache-int-1796771067).
 //
 // Entry, 8 uints: checksum, R, G, B sums (fixed point, RT_ORCA_SCALE >> 2 a size), count, three free.
 

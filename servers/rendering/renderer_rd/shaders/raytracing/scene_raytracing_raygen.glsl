@@ -1925,7 +1925,11 @@ void main() {
 				vec3 past = ps.radiance - rc_radiance[i];
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 				if (orca_phase == 1u) {
-					rt_orca_insert(rc_pos[i], rc_dir0, l, rc_rng);
+					// ORCA keys on the point and the ray's direction (rc_dir0 is record 0's); with ORCA the history cache
+					// is off and records only the first bounce.
+					if (i == 0u) {
+						rt_orca_insert(rc_pos[i], rc_dir0, l, rc_rng);
+					}
 				} else {
 					rt_rc_write(rc_pos[i], rc_normal[i], l, rc_rng);
 				}
