@@ -1232,6 +1232,15 @@ protected:
 		HashSet<uint32_t> stat_clustered_jobs; // instance jobs whose draws go through cluster jobs
 		uint32_t stat_shadow_views = 0;
 		uint32_t list_used = 0;
+		// What this render's jobs wanted past a full buffer, summed (each refused job's own size): the next frame grows to
+		// used + spill in one step. Without it a frame only asked for the used part plus its largest refused job, and a
+		// view that wants several times the room grew by doubling over many frames, its plants drawn uncut meanwhile.
+		uint64_t job_spill = 0;
+		uint64_t list_spill = 0;
+		uint64_t command_spill = 0;
+		uint64_t job_view_spill = 0;
+		uint64_t cluster_job_spill = 0;
+		uint64_t cluster_command_spill = 0;
 		uint32_t jobs_dispatched = 0;
 		uint32_t commands_dispatched = 0;
 
