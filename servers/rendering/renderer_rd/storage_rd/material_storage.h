@@ -119,6 +119,9 @@ public:
 		// variant: Vulkan set layouts carry their stages, so a raster set does not bind to a compute pipeline). Call
 		// after update_parameters_uniform_set; an invalid RID when the material has no parameters set.
 		RID get_parameters_uniform_set_for_shader(RID p_shader, uint32_t p_shader_uniform_set, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, bool p_use_linear_color);
+		// Another uniform set over the same uniform buffer and textures update_parameters_uniform_set() keeps, for a second
+		// shader compiled from the same code with the same layout (a compute pass running one of its functions).
+		RID create_sibling_uniform_set(const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color);
 		RID material_feedback_rid;
 
 	private:

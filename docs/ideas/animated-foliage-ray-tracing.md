@@ -56,3 +56,33 @@ gets its own research note before it is built.
 
 Lossless savings remain on the table either way: entries of a single instance can bind the mesh's own index and
 attribute buffers instead of copies.
+
+## Merged MultiMesh memory (7 Dec)
+
+On the 4090, the bamboo shot held about 200 swaying MultiMesh chunks merged for the path tracer. Each held 46.5 MB of
+merged vertices, about 42 MB of attributes copied once per copy, its own replicated index buffer and a merged BLAS:
+18.7 GB of buffers and 10 GB of acceleration structures, steady from frame to frame.
+
+Only positions and normals move. Unreal's dynamic ray tracing geometry also writes positions alone, and reads the
+mesh's own index and vertex factory data for the rest. RTX Mega Geometry instantiates clusters from shared templates,
+with only the vertex positions per copy. The merge now does the same:
+
+- Attributes are no longer copied. A merged entry points at the source mesh's attribute buffer and sets
+  `RT_GEOM_FLAG_SHARED_ATTRIBUTES`. The hit reads copy r's vertex r * V + v at row v (`rt_attribute_vertex()`). The
+  copy count comes from `instance_data_primitive_divisor`, which every merge now sets.
+- Replicated indices depend only on the source surface, its LOD and the copy, so every merge of the same surface
+  shares one buffer (`RTSharedReplicatedIndices`). Each BLAS reads its first N * I indices. A merge with more copies
+  starts a buffer 1.5 times bigger, and older entries keep theirs until they let it go.
+
+- A capture that keeps `vertex()`'s inputs (the rest pose) held them for every copy, in the node's space. Raster gives
+  `vertex()` the mesh's own vertex, with MODEL_MATRIX = node x instance. A merge of plain 3D records now stores the
+  source's V vertices once (`RT_GEOM_FLAG_REST_SOURCE`), and the hit folds the copy's transform into the model
+  matrices (`RT_GEOM_FLAG_INSTANCE_XFORM`), as raster does. The captured position and normal are put back in the
+  node's space after `vertex()`. Billboards, particles and compressed sources keep every copy's rest block.
+  This also fixes varyings that read VERTEX directly: before, they saw the instance's offset. The displaced varyings
+  bench now offsets its tiles off the checker grid. There the merged tiles' error against raster falls from 3.96 to
+  2.59, the plain mesh's level.
+
+Lavapipe grass bench PT at a fixed 30 fps: buffers fall from 1607 MB to 1226 MB (attributes and indices), then to
+966 MB (rest). The first step is pixel-identical apart from noise (92 dB). The rest step changes the grass varyings
+toward raster's: the error against raster falls from 19.0 to 18.6.

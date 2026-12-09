@@ -64,6 +64,10 @@ struct RTPersistentInstances {
 	LocalVector<uint32_t> stamps; // build of the last frame the slot was in the instance list.
 	LocalVector<uint8_t> flags;
 	LocalVector<Slot> slots;
+	// Camera position the slot was written from (xyz) and how far it may move before a MultiMesh record of the slot
+	// changes mesh LOD level (w; INF when no record's level depends on the camera).
+	LocalVector<Vector4> lod_keep;
+	Vector3 camera; // This frame's main camera position.
 
 	// By position in this frame's instance list: true when the instance kept its slot unchanged.
 	LocalVector<uint8_t> clean;
@@ -103,6 +107,8 @@ struct RTPersistentInstances {
 
 	// Inputs every slot depends on.
 	uint64_t global_key = 0;
+	// The trace origin the entries' transforms are relative to: a new one moves them all (no slot is written again).
+	Vector3 origin;
 	LocalVector<uint32_t> caster_masks; // Sorted.
 	uint64_t material_version = UINT64_MAX;
 	LocalVector<uint16_t> material_counters; // By material cache slot, at the last scan.
@@ -129,7 +135,9 @@ struct RTPersistentInstances {
 		stamps.resize(size);
 		flags.resize(size);
 		slots.resize(size);
+		lod_keep.resize(size);
 		for (uint32_t i = old; i < size; i++) {
+			lod_keep[i] = Vector4(0, 0, 0, Math::INF);
 			generations[i] = 0;
 			stamps[i] = 0;
 			flags[i] = 0;
@@ -151,6 +159,10 @@ struct RTPersistentInstances {
 		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED | SLOT_REWRITE)) != (SLOT_STATIC | SLOT_ENABLED) ||
 				generations[p_rt_index] != p_generation) {
 			return false;
+		}
+		const Vector4 &lod = lod_keep[p_rt_index];
+		if (lod.w != real_t(Math::INF) && camera.distance_squared_to(Vector3(lod.x, lod.y, lod.z)) >= lod.w * lod.w) {
+			return false; // A record crosses a LOD switch distance.
 		}
 		if (any_material_changed) {
 			const Range &rows_range = slots[p_rt_index].rows;

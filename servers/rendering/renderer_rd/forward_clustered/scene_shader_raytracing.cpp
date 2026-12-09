@@ -42,6 +42,7 @@
 #include "core/templates/safe_refcount.h"
 #include "core/version.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_rt_material_state.h"
@@ -891,6 +892,9 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	// A medium behind the surface: traced from both sides.
 	bool uses_ior = false;
 	actions.usage_flag_pointers["IOR"] = &uses_ior;
+	// vertex() raises the surface: tessellated displacement dices it.
+	bool uses_displacement = false;
+	actions.usage_flag_pointers["DISPLACEMENT"] = &uses_displacement;
 	actions.function_renames["fwidth"] = "rt_fwidth";
 	actions.function_renames["fwidthCoarse"] = "rt_fwidth";
 	actions.function_renames["fwidthFine"] = "rt_fwidth";
@@ -928,6 +932,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.may_refract = uses_transmission && uses_ior;
+	r_entry.displaces = !p_is_procedural && uses_displacement;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX || r_entry.casts_transmitted_shadow;
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
@@ -2601,6 +2606,17 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// Cluster BLASes (render_raytracing_clusters.cpp): hits add the cluster's first triangle.
+	defines += RTClusters::shader_defines();
+	// Indirect rays read opacity micromaps two-state (RT_INDIRECT_RAY_FLAGS in raytracing_common_inc.glsl).
+	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && GLOBAL_GET("rendering/pathtracing/opacity_micromap_2state_indirect") &&
+			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
+		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
+	}
+	// Diffuse bounces trace the ray proxies (RT_PATH_BOUNCE_MASK in raytracing_common_inc.glsl).
+	if (GLOBAL_GET("rendering/pathtracing/ray_proxies")) {
+		defines += "\n#define RT_RAY_PROXIES\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
@@ -2692,6 +2708,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "rt_point_size";
+		actions.renames["DISPLACEMENT"] = "rt_displacement";
+		actions.renames["DISPLACEMENT_SPACING"] = "0.0"; // Hits re-run vertex() for varyings only; the capture displaced the point.
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";
 		actions.renames["VERTEX_ID"] = "rt_vertex_id";
 
@@ -2720,6 +2738,11 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// bounces light, as it still casts into the shadow maps in raster.
 		actions.renames["IN_SHADOW_PASS"] = "rt_in_shadow_pass";
 		actions.renames["PREVIOUS_FRAME"] = "false";
+		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "true";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
