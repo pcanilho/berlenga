@@ -1328,9 +1328,10 @@ vec3 lights_evaluate_direct_lighting(
 	// through the light grid by resampled importance sampling. The directional group
 	// gets half the rays, less where the visibility memory has seen it blocked (under
 	// a roof): down to RT_LIGHT_VIS_FLOOR / (1 + RT_LIGHT_VIS_FLOOR).
-	uint region = lights_vis_region(hit_pos, N);
 	uint directional_count = lights_directional_count(light_count);
 	bool has_positional = light_count > directional_count;
+	// The memory only weighs positional lights (and the directional group against them): no region without them.
+	uint region = has_positional ? lights_vis_region(hit_pos, N) : 0u;
 	float p_directional = 1.0;
 	if (directional_count > 0u && has_positional) {
 		float f = region == 0u ? 1.0 : clamp(2.0 * lights_vis_read(region, RT_LIGHT_VIS_DIRECTIONAL), RT_LIGHT_VIS_FLOOR, 1.0);
@@ -1389,8 +1390,8 @@ vec3 lights_evaluate_direct_lighting_per_group(
 		uint instance_layers,
 		uint p_receiver_shadow_mask) {
 	vec3 result = vec3(0.0);
-	uint region = lights_vis_region(hit_pos, N);
 	uint directional_count = lights_directional_count(light_count);
+	uint region = light_count > directional_count ? lights_vis_region(hit_pos, N) : 0u; // only positional lights use it
 
 	uint idx;
 	float select_pdf;
