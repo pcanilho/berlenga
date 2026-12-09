@@ -137,12 +137,15 @@ void HLOD3D::_collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipp
 	}
 }
 
-void HLOD3D::_append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform) {
+void HLOD3D::_append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, LocalVector<Array>> &r_arrays) {
 	const Transform3D xf = Transform3D(Basis(), -r_cell.origin) * p_xform;
 	const Basis nb = xf.basis.inverse().transposed();
 	const bool flip = xf.basis.determinant() < 0.0;
-	for (int s = 0; s < p_source.mesh->get_surface_count(); s++) {
-		const Array arrays = p_source.mesh->surface_get_arrays(s);
+	// The mesh's surfaces as reduced for this level (_reduced_surfaces), once per mesh.
+	const LocalVector<Array> *cached_arrays = r_arrays.getptr(p_source.mesh.ptr());
+	ERR_FAIL_NULL(cached_arrays);
+	for (int s = 0; s < p_source.mesh->get_surface_count() && s < int(cached_arrays->size()); s++) {
+		const Array &arrays = (*cached_arrays)[s];
 		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
 		if (verts.is_empty()) {
 			continue;
@@ -256,101 +259,163 @@ void HLOD3D::_append_hull(Cell &r_cell, const Source &p_source, const Transform3
 	}
 }
 
-Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, bool p_cutout, real_t p_error, int &r_triangles_in, int &r_triangles_out, LocalVector<int> *r_made) {
+// A mesh's surfaces reduced to p_error in its own units, as a merged HLOD takes a reduced LOD of each source
+// (Unreal's merged HLOD layers, Simplygon) instead of its full mesh: a dense mesh placed many times (a forest merged
+// without impostors) would otherwise bring every source triangle into its cell.
+LocalVector<Array> HLOD3D::_reduced_surfaces(const Ref<Mesh> &p_mesh, real_t p_error) {
+	LocalVector<Array> out;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		const Array a = p_mesh->surface_get_arrays(s);
+		Part p;
+		p.vertices = a[Mesh::ARRAY_VERTEX];
+		const int n = p.vertices.size();
+		if (n == 0 || p_mesh->surface_get_primitive_type(s) != Mesh::PRIMITIVE_TRIANGLES) {
+			out.push_back(a);
+			continue;
+		}
+		p.normals = a[Mesh::ARRAY_NORMAL];
+		if (p.normals.size() != n) {
+			p.normals.resize(n);
+			p.normals.fill(Vector3(0, 1, 0));
+		}
+		p.tangents = a[Mesh::ARRAY_TANGENT];
+		p.has_tangents = p.tangents.size() == n * 4;
+		p.uvs = a[Mesh::ARRAY_TEX_UV];
+		p.has_uv = p.uvs.size() == n;
+		if (!p.has_uv) {
+			p.uvs.resize(n);
+			p.uvs.fill(Vector2());
+		}
+		p.uv2s = a[Mesh::ARRAY_TEX_UV2];
+		p.has_uv2 = p.uv2s.size() == n;
+		p.colors = a[Mesh::ARRAY_COLOR];
+		p.has_color = p.colors.size() == n;
+		p.indices = a[Mesh::ARRAY_INDEX];
+		if (p.indices.is_empty()) {
+			p.indices.resize(n);
+			for (int i = 0; i < n; i++) {
+				p.indices.write[i] = i;
+			}
+		}
+		Array r = _simplify_part(p, p_error, false);
+		if (r.is_empty()) {
+			// Nothing left at this error: an empty surface keeps the surface indices (materials) in step.
+			r.resize(Mesh::ARRAY_MAX);
+			r[Mesh::ARRAY_VERTEX] = PackedVector3Array();
+		}
+		out.push_back(r);
+	}
+	return out;
+}
+
+// Reduces one part (meshoptimizer, attribute-aware: normals 1, UVs 10, as its guide gives) to an absolute error and
+// returns its arrays with only the vertices left; empty when nothing is left. Tangents for normal maps from the UVs
+// when the part has none and p_tangents asks.
+Array HLOD3D::_simplify_part(const Part &p, real_t p_error, bool p_tangents) {
+	const int n = p.vertices.size();
+	LocalVector<float> pos;
+	LocalVector<float> attr;
+	pos.resize(n * 3);
+	attr.resize(n * 5);
+	for (int i = 0; i < n; i++) {
+		pos[i * 3] = p.vertices[i].x;
+		pos[i * 3 + 1] = p.vertices[i].y;
+		pos[i * 3 + 2] = p.vertices[i].z;
+		attr[i * 5] = p.normals[i].x;
+		attr[i * 5 + 1] = p.normals[i].y;
+		attr[i * 5 + 2] = p.normals[i].z;
+		attr[i * 5 + 3] = p.uvs[i].x;
+		attr[i * 5 + 4] = p.uvs[i].y;
+	}
+	const float weights[5] = { 1.0f, 1.0f, 1.0f, 10.0f, 10.0f };
+	PackedInt32Array simplified;
+	simplified.resize(p.indices.size());
+	float got_error = 0.0f;
+	size_t count = p.indices.size();
+	if (SurfaceTool::simplify_with_attrib_func) {
+		count = SurfaceTool::simplify_with_attrib_func((unsigned int *)simplified.ptrw(), (const unsigned int *)p.indices.ptr(), p.indices.size(), pos.ptr(), n, sizeof(float) * 3, attr.ptr(), sizeof(float) * 5, weights, 5, nullptr, 0, p_error, SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE | SurfaceTool::SIMPLIFY_PRUNE, &got_error);
+	} else {
+		simplified = p.indices;
+	}
+	simplified.resize(count);
+	pos.reset();
+	attr.reset();
+	if (count == 0) {
+		return Array();
+	}
+	// Only the vertices left.
+	LocalVector<int> remap;
+	remap.resize(n);
+	for (int i = 0; i < n; i++) {
+		remap[i] = -1;
+	}
+	PackedVector3Array v, nn;
+	PackedFloat32Array t;
+	PackedVector2Array uv, uv2;
+	PackedColorArray col;
+	PackedInt32Array idx;
+	idx.resize(count);
+	for (size_t i = 0; i < count; i++) {
+		const int o = simplified[i];
+		if (remap[o] < 0) {
+			remap[o] = v.size();
+			v.push_back(p.vertices[o]);
+			nn.push_back(p.normals[o]);
+			if (p.has_tangents) {
+				for (int k = 0; k < 4; k++) {
+					t.push_back(p.tangents[o * 4 + k]);
+				}
+			}
+			uv.push_back(p.uvs[o]);
+			if (p.has_uv2) {
+				uv2.push_back(p.uv2s[o]);
+			}
+			if (p.has_color) {
+				col.push_back(p.colors[o]);
+			}
+		}
+		idx.write[i] = remap[o];
+	}
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = v;
+	arrays[Mesh::ARRAY_NORMAL] = nn;
+	if (p.has_tangents) {
+		arrays[Mesh::ARRAY_TANGENT] = t;
+	}
+	if (p.has_uv || p_tangents) {
+		arrays[Mesh::ARRAY_TEX_UV] = uv; // a stand-in always has UVs (zero where its part had none)
+	}
+	if (p.has_uv2) {
+		arrays[Mesh::ARRAY_TEX_UV2] = uv2;
+	}
+	if (p.has_color) {
+		arrays[Mesh::ARRAY_COLOR] = col;
+	}
+	arrays[Mesh::ARRAY_INDEX] = idx;
+	if (p_tangents && !p.has_tangents && p.has_uv) {
+		Ref<SurfaceTool> st;
+		st.instantiate();
+		st->create_from_arrays(arrays);
+		st->generate_tangents();
+		arrays = st->commit_to_arrays();
+	}
+	return arrays;
+}
+
+Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, bool p_cutout, real_t p_error, int64_t &r_triangles_in, int64_t &r_triangles_out, LocalVector<int> *r_made) {
 	Ref<ArrayMesh> out;
 	for (uint32_t pi = 0; pi < r_cell.parts.size(); pi++) {
 		Part &p = r_cell.parts[pi];
 		if (p.cutout != p_cutout || p.indices.is_empty()) {
 			continue;
 		}
-		const int n = p.vertices.size();
 		r_triangles_in += p.indices.size() / 3;
-		// Reduce (meshoptimizer, attribute-aware: normals 1, UVs 10, as its guide gives), to an absolute error.
-		LocalVector<float> pos;
-		LocalVector<float> attr;
-		pos.resize(n * 3);
-		attr.resize(n * 5);
-		for (int i = 0; i < n; i++) {
-			pos[i * 3] = p.vertices[i].x;
-			pos[i * 3 + 1] = p.vertices[i].y;
-			pos[i * 3 + 2] = p.vertices[i].z;
-			attr[i * 5] = p.normals[i].x;
-			attr[i * 5 + 1] = p.normals[i].y;
-			attr[i * 5 + 2] = p.normals[i].z;
-			attr[i * 5 + 3] = p.uvs[i].x;
-			attr[i * 5 + 4] = p.uvs[i].y;
-		}
-		const float weights[5] = { 1.0f, 1.0f, 1.0f, 10.0f, 10.0f };
-		PackedInt32Array simplified;
-		simplified.resize(p.indices.size());
-		float got_error = 0.0f;
-		size_t count = p.indices.size();
-		if (SurfaceTool::simplify_with_attrib_func) {
-			count = SurfaceTool::simplify_with_attrib_func((unsigned int *)simplified.ptrw(), (const unsigned int *)p.indices.ptr(), p.indices.size(), pos.ptr(), n, sizeof(float) * 3, attr.ptr(), sizeof(float) * 5, weights, 5, nullptr, 0, p_error, SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE | SurfaceTool::SIMPLIFY_PRUNE, &got_error);
-		} else {
-			simplified = p.indices;
-		}
-		simplified.resize(count);
-		if (count == 0) {
+		Array arrays = _simplify_part(p, p_error, true);
+		if (arrays.is_empty()) {
 			continue;
 		}
-		// Only the vertices left.
-		LocalVector<int> remap;
-		remap.resize(n);
-		for (int i = 0; i < n; i++) {
-			remap[i] = -1;
-		}
-		PackedVector3Array v, nn;
-		PackedFloat32Array t;
-		PackedVector2Array uv, uv2;
-		PackedColorArray col;
-		PackedInt32Array idx;
-		idx.resize(count);
-		for (size_t i = 0; i < count; i++) {
-			const int o = simplified[i];
-			if (remap[o] < 0) {
-				remap[o] = v.size();
-				v.push_back(p.vertices[o]);
-				nn.push_back(p.normals[o]);
-				if (p.has_tangents) {
-					for (int k = 0; k < 4; k++) {
-						t.push_back(p.tangents[o * 4 + k]);
-					}
-				}
-				uv.push_back(p.uvs[o]);
-				if (p.has_uv2) {
-					uv2.push_back(p.uv2s[o]);
-				}
-				if (p.has_color) {
-					col.push_back(p.colors[o]);
-				}
-			}
-			idx.write[i] = remap[o];
-		}
-		r_triangles_out += count / 3;
-		Array arrays;
-		arrays.resize(Mesh::ARRAY_MAX);
-		arrays[Mesh::ARRAY_VERTEX] = v;
-		arrays[Mesh::ARRAY_NORMAL] = nn;
-		if (p.has_tangents) {
-			arrays[Mesh::ARRAY_TANGENT] = t;
-		}
-		arrays[Mesh::ARRAY_TEX_UV] = uv;
-		if (p.has_uv2) {
-			arrays[Mesh::ARRAY_TEX_UV2] = uv2;
-		}
-		if (p.has_color) {
-			arrays[Mesh::ARRAY_COLOR] = col;
-		}
-		arrays[Mesh::ARRAY_INDEX] = idx;
-		if (!p.has_tangents && p.has_uv) {
-			// Tangents for normal maps, from the UVs.
-			Ref<SurfaceTool> st;
-			st.instantiate();
-			st->create_from_arrays(arrays);
-			st->generate_tangents();
-			arrays = st->commit_to_arrays();
-		}
+		r_triangles_out += PackedInt32Array(arrays[Mesh::ARRAY_INDEX]).size() / 3;
 		if (out.is_null()) {
 			out.instantiate();
 		}
@@ -408,7 +473,7 @@ Ref<Resource> HLOD3D::_load(const String &p_file, uint64_t p_hash) {
 	return r;
 }
 
-Ref<ArrayMesh> HLOD3D::_stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int &r_triangles_in, int &r_triangles_out, int &r_cached) {
+Ref<ArrayMesh> HLOD3D::_stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int64_t &r_triangles_in, int64_t &r_triangles_out, int &r_cached) {
 	if (bake_path.is_empty()) {
 		return _build(r_cell, p_cutout, p_error, r_triangles_in, r_triangles_out);
 	}
@@ -1073,6 +1138,10 @@ Dictionary HLOD3D::bake() {
 		const bool hull_level = hull_shadows && begin >= shadow_hull_distance;
 		HashMap<Vector2i, Cell> cells;
 		LocalVector<Source> next_sources;
+		// Per merged mesh: its largest instance scale (its reduction's error is in its own units) and its triangles.
+		HashMap<Mesh *, real_t> mesh_scale;
+		HashMap<Mesh *, int64_t> mesh_triangles;
+		int64_t tris_source = 0;
 		for (const Source &s : level_sources) {
 			const Vector3 c = s.aabb.get_center();
 			const Vector2i key(int(Math::floor(c.x / size)), int(Math::floor(c.z / size)));
@@ -1106,8 +1175,21 @@ Dictionary HLOD3D::bake() {
 			if (s.hull_only) {
 				continue;
 			}
+			if (!mesh_triangles.has(s.mesh.ptr())) {
+				int64_t t = 0;
+				for (int si = 0; si < s.mesh->get_surface_count(); si++) {
+					const int il = s.mesh->surface_get_array_index_len(si);
+					t += (il > 0 ? il : s.mesh->surface_get_array_len(si)) / 3;
+				}
+				mesh_triangles.insert(s.mesh.ptr(), t);
+				mesh_scale.insert(s.mesh.ptr(), 0.0);
+			}
+			tris_source += mesh_triangles[s.mesh.ptr()] * int64_t(s.xforms.size());
 			for (const Transform3D &x : s.xforms) {
-				_append(cell, s, x);
+				const Vector3 sc = x.basis.get_scale_abs();
+				real_t &ms = mesh_scale[s.mesh.ptr()];
+				ms = MAX(ms, MAX(sc.x, MAX(sc.y, sc.z)));
+				cell.pending.push_back(Pair<const Source *, Transform3D>(&s, x));
 				if (s.original && hull_shadows && !s.cutout) {
 					_append_hull(cell, s, x, hulls);
 				}
@@ -1121,12 +1203,27 @@ Dictionary HLOD3D::bake() {
 				cell.hull_indices.push_back(base + s.hull_indices[i]);
 			}
 		}
-		int tris_in = 0, tris_out = 0, hull_tris = 0, made = 0, cached = 0;
+		int64_t tris_in = 0, tris_out = 0;
+		int hull_tris = 0, made = 0, cached = 0;
+		// The level's error, half spent reducing each mesh before the merge, half on the merged cell.
+		HashMap<Mesh *, LocalVector<Array>> reduced;
 		for (KeyValue<Vector2i, Cell> &kv : cells) {
 			Cell &cell = kv.value;
 			const String name = vformat("L%d_%d_%d", level, kv.key.x, kv.key.y);
-			const Ref<ArrayMesh> opaque = _stand_in(cell, false, error, name, tris_in, tris_out, cached);
-			const Ref<ArrayMesh> cutout = _stand_in(cell, true, error, name + "_cutout", tris_in, tris_out, cached);
+			for (const Pair<const Source *, Transform3D> &e : cell.pending) {
+				Mesh *mk = e.first->mesh.ptr();
+				if (!reduced.has(mk)) {
+					reduced.insert(mk, _reduced_surfaces(e.first->mesh, 0.5 * error / MAX(mesh_scale[mk], (real_t)1e-6)));
+				}
+				_append(cell, *e.first, e.second, reduced);
+			}
+			cell.pending.reset();
+			const Ref<ArrayMesh> opaque = _stand_in(cell, false, 0.5 * error, name, tris_in, tris_out, cached);
+			const Ref<ArrayMesh> cutout = _stand_in(cell, true, 0.5 * error, name + "_cutout", tris_in, tris_out, cached);
+			// This cell's merged geometry is in its stand-ins now: free it before the next cell is appended.
+			cell.parts.reset();
+			cell.part_of.clear();
+			cell.cutout_part_of.clear();
 			const bool hull = hull_level && !cell.hull_indices.is_empty();
 			// Hulls from inside this level (its successor starts past shadow_hull_distance): the stand-in casts until
 			// that distance through a shadow-only copy, the hulls after it, as the cell's own switch does.
@@ -1204,7 +1301,8 @@ Dictionary HLOD3D::bake() {
 		d["distance"] = begin;
 		d["error"] = error;
 		d["cells"] = made;
-		d["triangles_in"] = tris_in;
+		d["triangles_source"] = tris_source; // the merged sources' own triangles
+		d["triangles_in"] = tris_in; // after each mesh's reduction, into the cells' merge
 		d["triangles_out"] = tris_out;
 		d["hull_triangles"] = hull_tris;
 		d["cells_loaded"] = cached;

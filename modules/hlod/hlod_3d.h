@@ -96,6 +96,9 @@ class HLOD3D : public Node3D {
 		PackedVector3Array hull_vertices;
 		PackedInt32Array hull_indices;
 		LocalVector<GeometryInstance3D *> children; // originals (level 0) or finer cells' nodes
+		// Sources to merge, appended only while the cell is built and freed after (one cell's geometry in memory at a
+		// time, as each HLOD actor is built from its own children alone).
+		LocalVector<Pair<const Source *, Transform3D>> pending;
 		AABB aabb;
 		bool has_aabb = false;
 	};
@@ -133,11 +136,13 @@ class HLOD3D : public Node3D {
 
 	void _collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipped);
 	static Ref<Material> _surface_material(GeometryInstance3D *p_node, const Ref<Mesh> &p_mesh, int p_surface);
-	void _append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform);
+	static Array _simplify_part(const Part &p_part, real_t p_error, bool p_tangents);
+	static LocalVector<Array> _reduced_surfaces(const Ref<Mesh> &p_mesh, real_t p_error);
+	void _append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, LocalVector<Array>> &r_arrays);
 	void _append_hull(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, Geometry3D::MeshData> &r_hulls);
-	Ref<ArrayMesh> _build(Cell &r_cell, bool p_cutout, real_t p_error, int &r_triangles_in, int &r_triangles_out, LocalVector<int> *r_made = nullptr);
+	Ref<ArrayMesh> _build(Cell &r_cell, bool p_cutout, real_t p_error, int64_t &r_triangles_in, int64_t &r_triangles_out, LocalVector<int> *r_made = nullptr);
 	// A cell's stand-in: from bake_path when its inputs' hash matches the saved one, else built (and saved there).
-	Ref<ArrayMesh> _stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int &r_triangles_in, int &r_triangles_out, int &r_cached);
+	Ref<ArrayMesh> _stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int64_t &r_triangles_in, int64_t &r_triangles_out, int &r_cached);
 	static uint64_t _parts_hash(const Cell &p_cell, bool p_cutout, real_t p_error);
 	void _save(const Ref<Resource> &p_res, const String &p_file, uint64_t p_hash);
 	Ref<Resource> _load(const String &p_file, uint64_t p_hash);
