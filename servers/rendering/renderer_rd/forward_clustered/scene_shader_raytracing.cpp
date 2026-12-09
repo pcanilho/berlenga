@@ -2413,6 +2413,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["IN_PATH_TRACER"] = "true";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
+		// Every path tracer sample is already a random estimate averaged by the sample count and the denoiser, so a
+		// texture choice is one more dimension of it. Read once, when the shaders are built.
+		actions.renames["STOCHASTIC_FILTERING"] = bool(GLOBAL_GET("rendering/textures/stochastic_filtering")) ? "true" : "false";
+		actions.renames["STOCHASTIC_RANDOM"] = "rt_stochastic_random"; // raytracing_custom_globals_inc.glsl
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";
