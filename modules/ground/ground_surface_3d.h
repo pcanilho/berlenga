@@ -608,6 +608,11 @@ private:
 	void _ripples_far_tile();
 	LocalVector<float> ripple_seen; // the field's surface change at each of its texels over the window
 	Vector2i ripple_seen_origin;
+	// The field as the last scan saw it (its write count, size and texels): unchanged, the scan finds no change.
+	uint64_t ripple_seen_writes = 0;
+	float ripple_seen_extent = 0.0f;
+	int ripple_seen_resolution = 0;
+	bool ripple_seen_valid = false;
 	LocalVector<float> ripple_change; // its change this update (scratch)
 	Ref<Image> ripple_image;
 	Ref<ImageTexture> ripple_texture;
