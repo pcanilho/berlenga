@@ -156,7 +156,7 @@ private:
 	static const int TILE_RAYS = TILE_SIZE * TILE_SIZE;
 
 	RTCDevice ebr_device = nullptr;
-	RID_PtrOwner<Occluder> occluder_owner;
+	RID_PtrOwner<Occluder, true> occluder_owner; // thread-safe: an Occluder3D loaded on a worker (a streamed cell) makes its RID there
 	HashMap<RID, Scenario> scenarios;
 	HashMap<RID, RaycastHZBuffer> buffers;
 	RSE::ViewportOcclusionCullingBuildQuality build_quality;

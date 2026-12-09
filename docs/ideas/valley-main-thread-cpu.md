@@ -126,4 +126,55 @@ read worked out the surface height twice (once inside sample_depth, once for the
 answers. No gain shows here (the second read was on wet points only); a coast view with most points wet pays half.
 Nothing more to take from the sea's reads on this view; the "2 us a point" above was heights_at over all producers.
 
-Next on the main thread: the ripples and the ground's per-tick water grid (world streaming thread).
+Round 9 (9 Dec, ripples and the ground's water grid: tried and dropped). On the round 7 build the ground's sand ripples were about 10% of the main thread
+(the ripple automaton, up to 4 steps a tick over a 320 x 320 window, and the per-tick scan of the field for changed
+texels) and the ground's water grid about 3% (one river read per point every half second). Tried, each checked
+bit-identical against the old code over a 13 min run (4,500 ripple steps, a million water points):
+- Ripple creep and avalanche passes sliced over the worker pool (each slice its own rows, or columns, in the serial
+  order), wraps as compares instead of modulos: median 9.5 -> 17.5 ms.
+- The ground's water grid as one batch (a new WorldWater::heights_except_at, the river's reads on workers as
+  heights_at does): with the ripples back on the main thread still median 20 ms, p90 125 ms.
+- Neither batch, compares kept: 10.1 ms against 9.5 ms (no gain).
+The main thread waits for each group task, and on the cloud's 4 cores the workers are often inside long low-priority
+jobs (cover tiles, streaming), so a short fan-out costs a long wait. All reverted. Worth an A/B for the same reason: the
+batched reads that are already in (WaterCurrentBend via heights_at, round 5).
+
+25. Ripples' field scan: every tick the ripples read the deformation field's surface at each of its texels over the
+   window (rim minus dent, two bilinear reads each) to plane off ripples where a print or a slump changed it. The
+   field now counts its writes (GroundDeformField::writes: prints, deposits, slump, ageing, wind infill, the GPU
+   read back, the rut store, a shift, a clear), and a scan with the same count, size and texels is skipped: every
+   change would be 0 and what it saw stays (a dirty flag). Checked by re-doing each skipped scan in a 12 min run:
+   16,000 skipped, none different. Headless S1 on current main (A/B, 7 min each after warm-up): mean 10.1 -> 9.1 ms,
+   median 8.8 -> 8.2, p90 11.2 -> 10.0.
+
+Next on the main thread, ripples: the automaton itself (about 4.6%, a few steps a second over 320 x 320). The
+established route is the automaton on the GPU (a compute pass over the window, as the deformation field already has
+GroundDeformGPU), or stepping it a frame behind on a worker (double-buffered); both change when a step lands, so they
+need a visual check first.
+
+Round 10 (9 Dec, the ripple automaton off the main thread). The water batch flagged in round 9 timed first (A/B in one
+session, 7 min each): batched median 7.8 and 8.1 ms, serial 8.8. It stays.
+26. Setting ground/ripples/step_mode: Main Thread (default, as before), Worker (the saltation steps of a tick run as
+   one task on a copy of the window and land next tick, double-buffered) or GPU Compute (a compute pass, same
+   timing). Either way the result of a tick's steps lands one tick later; anything that moved the window or changed
+   the cell config in between drops it (no stale field is ever applied), and plane-offs made in between scale it.
+27. The GPU pass follows the gather formulation of Nilles et al. ("Oasis", GRAPP 2025), who moved their desertscape
+   model (GRAPP 2024, CUDA, atomic scatter) to a backward gather so that each cell reads the cells whose hops can land
+   on it and no atomics are needed. A hop's length is L0 +- b * hs (5.2 to 7.6 cells here), so each cell reads a box
+   of ceil(spread) + 2 cells upwind; creep is a neighbour gather; the avalanche runs as two Jacobi passes (x, then z)
+   instead of the serial Gauss-Seidel sweep. modules/ground/ground_ripples.glsl, GroundRipplesGPU (async readback,
+   buffer_get_data_async, as GroundDeformGPU).
+Check: GroundRipplesGPU.compare_with_cpu (docs/bench/ripples_gpu) runs both paths from one seed on lavapipe: after 60
+steps max difference 1e-5 mm (rms field 2.9 mm), after 600 steps 2e-5 mm (rms 20 mm), dominant wavelength 11.8 cm and
+39.8 cm on both. Main thread on the 4090 and the look of the one-tick delay are PC lines.
+
+S1 on the 4090 (PC, 1a71b98d): REALTIME_CPU physics_ms 112-185 is the median of Performance TIME_PHYSICS_PROCESS,
+which the engine sets once a second to the LONGEST physics step of that second (main.cpp physics_process_max), and
+the same for process_ms. So the frame has a step of 100-380 ms about once a second, not a slow mean. To find it:
+BERLENGA_SLOW_TICK_MS=N prints each tree step (physics or process) longer than N ms with its phases (signals, nodes,
+queue, timers, delete) and the 8 slowest nodes, and main.cpp prints the server side of a long physics step (server
+sync, tree, server step, end). Off, it costs a branch per step and per node group.
+Headless S1 with it at 20 ms (12 min): steps over 20 ms about one in 60, mostly 20-25 ms (FallVeil 6-12 ms,
+Weather 5-10, Prints up to 12, Sea 2-3 in physics; RainFall3D 19 ms and GrassField3D 20 ms in process every few
+seconds); the worst were Weather 122 ms once, Prints 52 ms once. Nothing near 184 ms, so the PC's long step is work
+that only runs with a RenderingDevice: the PC run with the trace names it.

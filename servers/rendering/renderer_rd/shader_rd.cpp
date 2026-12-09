@@ -841,18 +841,22 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	}
 
 	if (!all_valid) {
-		// Clear versions if they exist.
-		for (int i = 0; i < variant_defines.size(); i++) {
-			if (!variants_enabled[i] || !group_enabled[variant_defines[i].group]) {
-				continue; // Disabled.
+		// Only this group's variants go: the version's other groups compiled, and clearing the whole variant list
+		// while a group that finished first had already marked the version valid left version_get_shader() indexing
+		// an empty list (a FATAL out-of-bounds crash on every material of a scene, from one failed optional group
+		// such as the mesh shading variants). Their RIDs stay null, so version_get_shader() returns an invalid RID
+		// for them and the caller reports it.
+		ERR_PRINT(vformat("Shader '%s': variant group %d failed to compile; its variants are unavailable for this shader version.", name, p_group));
+		for (uint32_t i = 0; i < group_to_variant_map[p_group].size(); i++) {
+			int variant_id = group_to_variant_map[p_group][i];
+			if (p_version->variants[variant_id].is_valid()) {
+				RD::get_singleton()->free_rid(p_version->variants[variant_id]);
 			}
-			if (!p_version->variants[i].is_null()) {
-				RD::get_singleton()->free_rid(p_version->variants[i]);
+			p_version->variants.write[variant_id] = RID();
+			if (variant_id < p_version->variant_data.size()) {
+				p_version->variant_data.write[variant_id] = Vector<uint8_t>();
 			}
 		}
-
-		p_version->variants.clear();
-		p_version->variant_data.clear();
 		return;
 	}
 #if ENABLE_SHADER_CACHE

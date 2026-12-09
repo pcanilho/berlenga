@@ -206,6 +206,8 @@ static XRServer *xr_server = nullptr;
 #endif // XR_DISABLED
 static Streamline *streamline = nullptr;
 static Aftermath *aftermath = nullptr;
+// Whether Main::setup() reached initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE) (its error path undoes it).
+static bool core_modules_initialized = false;
 // We error out if setup2() doesn't turn this true
 static bool _start_success = false;
 
@@ -2310,6 +2312,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	register_early_core_singletons();
 	initialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+	core_modules_initialized = true;
 	register_core_extensions(); // core extensions must be registered after globals setup and before display
 
 	if (!editor) {
@@ -3030,6 +3033,12 @@ error:
 
 	unregister_core_driver_types();
 	unregister_core_extensions();
+	// As Main::cleanup() does: core-level modules may hold objects (singletons) that must go before the engine and
+	// the object database, or a setup that fails after they were initialized (no main scene, a bad argument) leaks them.
+	if (core_modules_initialized) {
+		uninitialize_modules(MODULE_INITIALIZATION_LEVEL_CORE);
+		core_modules_initialized = false;
+	}
 
 	if (engine) {
 		memdelete(engine);
@@ -5049,6 +5058,9 @@ bool Main::iteration() {
 		Engine::get_singleton()->_physics_frames++;
 
 		uint64_t physics_begin = OS::get_singleton()->get_ticks_usec();
+		// Slow tick trace (BERLENGA_SLOW_TICK_MS, see SceneTree): the server side of a long physics step.
+		static const uint64_t slow_tick_usec = OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS") ? (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0) : 0;
+		uint64_t slow_marks[4] = {};
 
 		// Prepare the fixed timestep interpolated nodes BEFORE they are updated
 		// by the physics server, otherwise the current and previous transforms
@@ -5068,6 +5080,7 @@ bool Main::iteration() {
 		PhysicsServer2D::get_singleton()->flush_queries();
 #endif // PHYSICS_2D_DISABLED
 
+		slow_marks[0] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 		GodotProfileZoneGrouped(_physics_zone, "physics_process");
 		if (OS::get_singleton()->get_main_loop()->physics_process(physics_step * time_scale)) {
 #ifndef PHYSICS_3D_DISABLED
@@ -5100,11 +5113,13 @@ bool Main::iteration() {
 		message_queue->flush();
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 
+		slow_marks[1] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 #ifndef PHYSICS_3D_DISABLED
 		GodotProfileZoneGrouped(_profile_zone, "3D physics");
 		PhysicsServer3D::get_singleton()->end_sync();
 		PhysicsServer3D::get_singleton()->step(physics_step * time_scale);
 #endif // PHYSICS_3D_DISABLED
+		slow_marks[2] = slow_tick_usec ? OS::get_singleton()->get_ticks_usec() : 0;
 
 #ifndef PHYSICS_2D_DISABLED
 		GodotProfileZoneGrouped(_profile_zone, "2D physics");
@@ -5116,6 +5131,14 @@ bool Main::iteration() {
 
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
+		if (unlikely(slow_tick_usec != 0)) {
+			slow_marks[3] = OS::get_singleton()->get_ticks_usec();
+			if (slow_marks[3] - physics_begin >= slow_tick_usec) {
+				print_line(vformat("SLOW TICK physics step %d of %d: %.1f ms (server sync %.1f, tree + navigation %.1f, server step %.1f, end %.1f)", iters + 1, advance.physics_steps,
+						(slow_marks[3] - physics_begin) / 1000.0, (slow_marks[0] - physics_begin) / 1000.0, (slow_marks[1] - slow_marks[0]) / 1000.0,
+						(slow_marks[2] - slow_marks[1]) / 1000.0, (slow_marks[3] - slow_marks[2]) / 1000.0));
+			}
+		}
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
 		main_work_usec += OS::get_singleton()->get_ticks_usec() - physics_begin;
