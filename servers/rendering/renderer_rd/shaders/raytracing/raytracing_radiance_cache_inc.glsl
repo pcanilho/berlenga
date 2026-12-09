@@ -229,3 +229,102 @@ void rt_rc_resolve(uint p_thread, uint p_threads) {
 		rt_rc.data[base + 15u] = floatBitsToUint(total);
 	}
 }
+
+// ORCA: the radiance cache rebuilt every frame (rendering/pathtracing/radiance_cache_per_frame; Greenberg, "Speeding
+// up Path Tracing via ORCA", SIGGRAPH 2026 Advances; docs/ideas/orca-radiance-cache.md). The frame traces in two
+// phases (RTLaunchBand.orca_phase): 1 traces the sparse pixels (one in each 4x4 tile) in full, and each path puts its
+// first bounce hit into voxels of every size, keyed by position and incoming direction, with the light of the rest of
+// its path; 2 traces the other pixels, whose first bounce hit after a diffuse scatter reads the smallest voxel that
+// holds light and ends there, before its material. Nothing carries over between frames: the map is cleared before
+// phase 1 (render_forward_clustered_pt.cpp), so lighting and moving objects are right in the frame they change. It uses
+// the history cache's buffer in a layout of its own, and the history cache is off meanwhile (RT_PARAM_RADIANCE_CACHE 0,
+// so rt_rc_resolve()'s dispatch before the trace returns at once and never reads the map as cells). Under environment
+// fog the records hold the surface's light with the segment's fog taken out (raygen), and a lookup lays the reading
+// ray's own segment fog over it (rt_rc_end_before_material()).
+//
+// Entry, 8 uints: checksum, R, G, B sums (fixed point, RT_ORCA_SCALE >> 2 a size), count, three free.
+
+#define RT_ORCA_ENTRIES 524288u // RT_RC_ENTRIES * RT_RC_ENTRY_UINTS / RT_ORCA_ENTRY_UINTS
+#define RT_ORCA_ENTRY_UINTS 8u
+#define RT_ORCA_PROBES 8u
+#define RT_ORCA_SIZES 6u // voxel sizes, RT_ORCA_SIZE0 times 8^i (ORCA's range of six: 1.6 cm to 512 m near the camera)
+#define RT_ORCA_SIZE0 0.0625 // the smallest voxel, in history cells (rt_rc_cell_size(): 1.6 cm near the camera, about a pixel)
+#define RT_ORCA_SCALE 4096.0 // fixed-point steps per unit of radiance at the smallest size
+#define RT_ORCA_TILE 4u // one sparse pixel in each RT_ORCA_TILE^2 (6.25%, as ORCA's 1 in 16)
+
+uint rt_orca_phase() {
+	return rt_launch_band.orca_phase;
+}
+
+// The tile's sparse pixel moves every frame (stratified, as SHaRC's 5x5 block; ORCA uses blue or FAST noise).
+bool rt_orca_is_sparse(uvec2 p_pixel) {
+	uvec2 tile = p_pixel / RT_ORCA_TILE;
+	uint h = rt_rc_hash((tile.x * 0x8da6b343u) ^ (tile.y * 0xd8163841u) ^ (rt_rc_frame() * 0xcb1ab31fu));
+	return (p_pixel.x % RT_ORCA_TILE) + (p_pixel.y % RT_ORCA_TILE) * RT_ORCA_TILE == h % (RT_ORCA_TILE * RT_ORCA_TILE);
+}
+
+// The voxel's two hashes: home slot and checksum, from its cell at size p_size and the direction's octahedral 4x4 bits.
+void rt_orca_hashes(vec3 p, vec3 p_dir, uint p_size, vec3 p_dither, out uint r_home, out uint r_check) {
+	// ORCA starts near a G-buffer pixel's world size and grows by 8; the size follows distance as the history cache's
+	// cells do, so a voxel's size is a function of where it is and insert and lookup agree on it.
+	float s = rt_rc_cell_size(p) * RT_ORCA_SIZE0 * exp2(3.0 * float(p_size));
+	ivec3 c = rt_world_cell(p + p_dither * s, s);
+	vec3 d = p_dir / (abs(p_dir.x) + abs(p_dir.y) + abs(p_dir.z));
+	vec2 o = d.z >= 0.0 ? d.xy : (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
+	uvec2 q = uvec2(clamp((o * 0.5 + 0.5) * 16.0, vec2(0.0), vec2(15.0)));
+	uint dir = q.x | (q.y << 8u) | (floatBitsToUint(s) & 0xffff0000u);
+	uint h = rt_rc_hash(uint(c.x) + 0x632be5abu);
+	h = rt_rc_hash(h ^ uint(c.y));
+	h = rt_rc_hash(h ^ uint(c.z));
+	r_home = rt_rc_hash(h ^ dir) % RT_ORCA_ENTRIES;
+	r_check = max(rt_rc_hash(h ^ (dir * 0x9e3779b9u) ^ 0x5bd1e995u), 1u);
+}
+
+// Phase 1: adds a sparse path's first bounce hit (light p_radiance leaving p back along p_dir) to its voxel of every size.
+void rt_orca_insert(vec3 p, vec3 p_dir, vec3 p_radiance, inout uint rng_state) {
+	if (any(isnan(p_radiance)) || any(isinf(p_radiance))) {
+		return;
+	}
+	vec3 l = min(max(p_radiance, vec3(0.0)), vec3(RT_RC_CLAMP));
+	for (uint z = 0u; z < RT_ORCA_SIZES; z++) {
+		uint s, check;
+		rt_orca_hashes(p, p_dir, z, vec3(0.0), s, check);
+		for (uint i = 0u; i < RT_ORCA_PROBES; i++) {
+			uint base = s * RT_ORCA_ENTRY_UINTS;
+			uint k = atomicCompSwap(rt_rc.data[base], 0u, check);
+			if (k == 0u || k == check) {
+				// Coarser sizes gather more samples: fewer steps a unit there, rounded at random so the mean holds.
+				vec3 f = l * (RT_ORCA_SCALE / exp2(2.0 * float(z)));
+				uvec3 q = uvec3(floor(f + vec3(rand(rng_state), rand(rng_state), rand(rng_state))));
+				atomicAdd(rt_rc.data[base + 1u], q.r);
+				atomicAdd(rt_rc.data[base + 2u], q.g);
+				atomicAdd(rt_rc.data[base + 3u], q.b);
+				atomicAdd(rt_rc.data[base + 4u], 1u);
+				break;
+			}
+			s = (s + 1u) % RT_ORCA_ENTRIES;
+		}
+	}
+}
+
+// Phase 2: the mean of the smallest voxel around p that holds light arriving along p_dir; w = 0 when none does.
+// p_dither (-0.5..0.5, per pixel) jitters the cells looked up, so voxel edges do not show (Binder et al. 2018).
+vec4 rt_orca_lookup(vec3 p, vec3 p_dir, vec3 p_dither) {
+	for (uint z = 0u; z < RT_ORCA_SIZES; z++) {
+		uint s, check;
+		rt_orca_hashes(p, p_dir, z, p_dither, s, check);
+		for (uint i = 0u; i < RT_ORCA_PROBES; i++) {
+			uint base = s * RT_ORCA_ENTRY_UINTS;
+			uint k = rt_rc.data[base];
+			if (k == check) {
+				float n = float(rt_rc.data[base + 4u]);
+				return vec4(vec3(rt_rc.data[base + 1u], rt_rc.data[base + 2u], rt_rc.data[base + 3u]) / (n * RT_ORCA_SCALE / exp2(2.0 * float(z))), 1.0);
+			}
+			if (k == 0u) {
+				break;
+			}
+			s = (s + 1u) % RT_ORCA_ENTRIES;
+		}
+	}
+	return vec4(0.0);
+}
