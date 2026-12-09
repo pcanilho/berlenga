@@ -4972,6 +4972,95 @@ void GroundSurface3D::_ripple_grow_task(void *p_self) {
 	self->ripple_grown_k = GroundRipples::dominant_k(self->ripple_grown, self->ripples.n, self->ripples.cell);
 }
 
+void GroundSurface3D::_ripple_step_task(void *p_self) {
+	GroundSurface3D *self = (GroundSurface3D *)p_self;
+	for (float q : self->ripple_job_q) {
+		GroundRipples::step_field(self->ripple_job_h, self->ripple_job_tmp, &self->ripple_job_mask, self->ripple_job_n, self->ripples, q, self->ripple_job_wind);
+	}
+}
+
+void GroundSurface3D::_ripple_job_drop() {
+	if (ripple_job_live) {
+		ripple_job_stale = true; // the window moved or started over: the result is for cells no longer there
+	}
+}
+
+void GroundSurface3D::_ripple_job_collect(bool p_wait) {
+	if (!ripple_job_live) {
+		return;
+	}
+	const LocalVector<float> *res = nullptr;
+	PackedFloat32Array from_gpu;
+	if (ripple_step_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(ripple_step_task)) {
+			return;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(ripple_step_task);
+		ripple_step_task = WorkerThreadPool::INVALID_TASK_ID;
+		res = &ripple_job_h;
+	} else if (ripple_gpu.is_valid()) {
+		uint64_t ticket = 0;
+		if (!ripple_gpu->take(from_gpu, ticket)) {
+			if (!p_wait || !ripple_gpu->is_busy()) {
+				if (!ripple_gpu->is_busy()) {
+					ripple_job_live = false; // the pass failed to run: nothing will come
+				}
+				return;
+			}
+			RenderingServer::get_singleton()->sync();
+			if (!ripple_gpu->take(from_gpu, ticket)) {
+				ripple_job_live = false;
+				return;
+			}
+		}
+		if (ticket != ripple_job_ticket || from_gpu.size() != ripple_job_n * ripple_job_n) {
+			ripple_job_stale = true;
+		}
+	}
+	ripple_job_live = false;
+	const int nn = ripple_job_n * ripple_job_n;
+	if (ripple_job_stale || !ripples.valid || ripples.origin != ripple_job_origin || ripples.n != ripple_job_n || (int)ripples.h.size() != nn) {
+		return;
+	}
+	const float *r = res ? res->ptr() : from_gpu.ptr();
+	for (int i = 0; i < nn; i++) {
+		ripples.h[i] = r[i] * ripple_job_factor[i];
+	}
+	ripple_dirty = true;
+}
+
+void GroundSurface3D::_ripple_job_launch(const LocalVector<float> &p_q, Vector2 p_wind) {
+	const int n = ripples.n;
+	const int nn = n * n;
+	ripple_job_n = n;
+	ripple_job_origin = ripples.origin;
+	ripple_job_wind = p_wind;
+	ripple_job_q = p_q;
+	ripple_job_factor.resize(nn);
+	for (float &f : ripple_job_factor) {
+		f = 1.0f;
+	}
+	ripple_job_stale = false;
+	ripple_job_live = true;
+	if (ripple_step_mode == 2) {
+		PackedFloat32Array h, m, q;
+		h.resize(nn);
+		m.resize(nn);
+		memcpy(h.ptrw(), ripples.h.ptr(), sizeof(float) * nn);
+		memcpy(m.ptrw(), ripples.mask.ptr(), sizeof(float) * nn);
+		q.resize(p_q.size());
+		for (uint32_t k = 0; k < p_q.size(); k++) {
+			q.set(k, p_q[k]);
+		}
+		ripple_job_ticket++;
+		ripple_gpu->run(h, m, n, ripples, q, p_wind, ripple_job_ticket);
+		return;
+	}
+	ripple_job_h = ripples.h;
+	ripple_job_mask = ripples.mask;
+	ripple_step_task = WorkerThreadPool::get_singleton()->add_native_task(&GroundSurface3D::_ripple_step_task, this, false, "Ground ripple steps");
+}
+
 void GroundSurface3D::_shift_lattice(LocalVector<float> &r_values, Vector2i p_old_origin, Vector2i p_new_origin, int p_n, int p_stride) {
 	LocalVector<float> out;
 	out.resize(p_n * p_n * p_stride);
@@ -6961,12 +7050,15 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 	const int k = MAX((int)Math::round(detail_spacing / 0.0125f), 1);
 	const float cell = detail_spacing / k;
 	const int nr = 2 * (int)Math::round(0.5f * ripple_extent / detail_spacing) * k;
+	// Steps run elsewhere (step_mode 1, 2) land here, before this update's moves and plane-offs.
+	_ripple_job_collect(false);
 	if (ripples.cell != cell || ripples.n != nr) {
 		ripples.cell = cell;
 		ripples.n = nr;
 		ripples.valid = false;
 		ripples.tmpl_ready = false;
 		mesh_dirty = true;
+		_ripple_job_drop();
 	}
 	Vector2 wind = _wind_10m();
 	const float speed = wind.length();
@@ -6995,6 +7087,7 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 	const float w = 0.5f * ripples.n * ripples.cell;
 	const Vector2i want((int)Math::round((center.x - w) / ripples.cell), (int)Math::round((center.y - w) / ripples.cell));
 	if (!ripples.valid || want != ripples.origin) {
+		_ripple_job_drop();
 		ripples.move_to(want);
 		ripple_dirty = true;
 		ripple_mask_accum = 1e9;
@@ -7139,7 +7232,11 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 					const float *c0 = &ripple_change[iz * fn + ix];
 					const float dv = Math::lerp(Math::lerp(c0[0], c0[1], tx), Math::lerp(c0[fn], c0[fn + 1], tx), tz);
 					if (dv > 0.0005f) {
-						ripples.h[cz * ripples.n + cx] *= MAX(1.0f - (dv - 0.0005f) / 0.004f, 0.0f);
+						const float keep = MAX(1.0f - (dv - 0.0005f) / 0.004f, 0.0f);
+						ripples.h[cz * ripples.n + cx] *= keep;
+						if (ripple_job_live && !ripple_job_stale) {
+							ripple_job_factor[cz * ripples.n + cx] *= keep; // planed off while its steps run elsewhere
+						}
 					}
 				}
 			}
@@ -7152,13 +7249,30 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 		const float flux = GroundRipples::saltation_flux(ustar);
 		ripple_q_accum += flux / (1600.0f * ripples.hop) * ripple_time_scale * p_delta;
 		int steps = 0;
-		while (ripple_q_accum >= 0.05 * ripples.q_ref && steps < 4) {
-			const float q = MIN((float)ripple_q_accum, ripples.q_ref);
-			ripples.step(q, dir);
-			ripple_q_accum -= q;
-			ripple_steps++;
-			steps++;
-			ripple_dirty = true;
+		if (ripple_step_mode == 0) {
+			while (ripple_q_accum >= 0.05 * ripples.q_ref && steps < 4) {
+				const float q = MIN((float)ripple_q_accum, ripples.q_ref);
+				ripples.step(q, dir);
+				ripple_q_accum -= q;
+				ripple_steps++;
+				steps++;
+				ripple_dirty = true;
+			}
+		} else if (!ripple_job_live && ripples.valid) {
+			// The same steps, run off the main thread on a copy: they land on a later update.
+			LocalVector<float> qs;
+			while (ripple_q_accum >= 0.05 * ripples.q_ref && steps < 4) {
+				const float q = MIN((float)ripple_q_accum, ripples.q_ref);
+				qs.push_back(q);
+				ripple_q_accum -= q;
+				ripple_steps++;
+				steps++;
+			}
+			if (!qs.is_empty()) {
+				_ripple_job_launch(qs, dir);
+			}
+		} else {
+			steps = ripple_q_accum >= 4.0 * ripples.q_ref ? 4 : 0; // still running: owed, up to the same budget
 		}
 		if (steps == 4) {
 			ripple_q_accum = MIN(ripple_q_accum, (double)ripples.q_ref); // past the budget: time slows, no backlog
@@ -7620,6 +7734,15 @@ void GroundSurface3D::_notification(int p_what) {
 			if (!active) {
 				active = this;
 			}
+			ripple_step_mode = CLAMP(int(GLOBAL_GET("ground/ripples/step_mode")), 0, 2);
+			if (ripple_step_mode == 2) {
+				if (GroundRipplesGPU::is_available()) {
+					ripple_gpu.instantiate();
+				} else {
+					print_verbose("GroundSurface3D: no RenderingDevice for the ripples' compute pass; their steps stay on the main thread.");
+					ripple_step_mode = 0;
+				}
+			}
 			WorldContracts::register_water(this);
 			if (active == this) {
 				WorldContracts::register_ground(this);
@@ -7645,6 +7768,15 @@ void GroundSurface3D::_notification(int p_what) {
 			if (ripple_task != WorkerThreadPool::INVALID_TASK_ID) {
 				WorkerThreadPool::get_singleton()->wait_for_task_completion(ripple_task);
 				ripple_task = WorkerThreadPool::INVALID_TASK_ID;
+			}
+			if (ripple_step_task != WorkerThreadPool::INVALID_TASK_ID) {
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(ripple_step_task);
+				ripple_step_task = WorkerThreadPool::INVALID_TASK_ID;
+			}
+			ripple_job_live = false;
+			if (ripple_gpu.is_valid()) {
+				ripple_gpu->shutdown();
+				ripple_gpu.unref();
 			}
 			if (active == this) {
 				_set_global("ground_deform_rect", Vector4(), RSE::GLOBAL_VAR_TYPE_VEC4);
