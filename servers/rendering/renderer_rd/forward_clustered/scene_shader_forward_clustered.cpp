@@ -1275,6 +1275,11 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 			shader.enable_group(SHADER_GROUP_MULTIVIEW);
 		}
+		// Check for devices without mesh shaders (lavapipe smoke): compile every material's mesh shading variants, so
+		// their GLSL errors print here too. The pipelines are never created (drawing checks the device's support).
+		if (OS::get_singleton()->has_environment("BERLENGA_COMPILE_MESH_VARIANTS")) {
+			shader.enable_group(SHADER_GROUP_MESH);
+		}
 	}
 
 	material_storage->shader_set_data_request_function(RendererRD::MaterialStorage::SHADER_TYPE_3D, _create_shader_funcs);
