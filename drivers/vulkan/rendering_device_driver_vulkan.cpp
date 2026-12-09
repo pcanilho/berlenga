@@ -5862,8 +5862,37 @@ bool RenderingDeviceDriverVulkan::pipeline_cache_create(const Vector<uint8_t> &p
 	return true;
 }
 
+// The driver serialises access to one VkPipelineCache internally (no VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT
+// here), and a ray tracing pipeline with many hit groups can take minutes to compile. BERLENGA_RT_PIPELINE_CACHE=own
+// gives ray tracing pipelines a cache of their own (kept for the run, not saved; the Vulkan guide's per-thread caches
+// merged later, without the merge) and =none compiles them with no cache, to tell whether other threads' pipeline
+// creation waits on that compile.
+VkPipelineCache RenderingDeviceDriverVulkan::_rt_pipeline_cache() {
+	static const String mode = OS::get_singleton()->get_environment("BERLENGA_RT_PIPELINE_CACHE");
+	if (mode == "none") {
+		return VK_NULL_HANDLE;
+	}
+	if (mode != "own") {
+		return pipelines_cache.vk_cache;
+	}
+	MutexLock lock(rt_own_pipeline_cache_mutex);
+	if (rt_own_pipeline_cache == VK_NULL_HANDLE) {
+		VkPipelineCacheCreateInfo cache_info = {};
+		cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+		if (vkCreatePipelineCache(vk_device, &cache_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE), &rt_own_pipeline_cache) != VK_SUCCESS) {
+			rt_own_pipeline_cache = VK_NULL_HANDLE;
+		}
+		print_line(vformat("RT pipelines compile against their own pipeline cache (%s).", rt_own_pipeline_cache != VK_NULL_HANDLE ? "created" : "failed, none used"));
+	}
+	return rt_own_pipeline_cache;
+}
+
 void RenderingDeviceDriverVulkan::pipeline_cache_free() {
 	DEV_ASSERT(pipelines_cache.vk_cache);
+	if (rt_own_pipeline_cache != VK_NULL_HANDLE) {
+		vkDestroyPipelineCache(vk_device, rt_own_pipeline_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
+		rt_own_pipeline_cache = VK_NULL_HANDLE;
+	}
 
 	vkDestroyPipelineCache(vk_device, pipelines_cache.vk_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
 	pipelines_cache.vk_cache = VK_NULL_HANDLE;
@@ -7827,7 +7856,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
+	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, _rt_pipeline_cache(), 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
 
 	return RaytracingPipelineID(vk_pipeline);
@@ -7950,7 +7979,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
+	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, _rt_pipeline_cache(), 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't link Vulkan raytracing pipeline (VkResult error %d).", err));
 
 	return RaytracingPipelineID(vk_pipeline);

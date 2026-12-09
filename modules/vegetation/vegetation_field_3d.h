@@ -466,7 +466,24 @@ private:
 	static constexpr float EDGE_CLOSED = 0.35f; // Canopy species' summed density times suitability that counts as forest.
 	Rect2 _update_stand(PlaceSetup &r_setup, const Rect2 &p_area) const;
 	// p_rocks: the rocks round these tiles (a rock_field's), read in place of p_setup.obstacles.
+	// What one species of _place() leaves to the next, so a placement can stop between species and go on (_place_run()).
+	struct PlaceRun {
+		bool started = false;
+		int next_species = 0;
+		int next_tile = 0; // In next_species' halo, row by row.
+		const WorldGround *frost_ground = nullptr;
+		HashMap<Vector2i, float> bare_cells;
+		HashMap<Vector2i, float> july_cells;
+		HashMap<Vector2i, LocalVector<int>> grid;
+		LocalVector<Placed> placed;
+		LocalVector<Crown> local_crowns;
+		HashMap<Vector2i, LocalVector<int>> local_crown_grid;
+		LocalVector<Deadwood> local_deadwood;
+		HashMap<Vector2i, LocalVector<int>> local_deadwood_grid;
+		HashMap<Vector2i, float> drift_cache;
+	};
 	void _place(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks = nullptr) const;
+	bool _place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const;
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
 	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
@@ -824,9 +841,15 @@ private:
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
 		LocalVector<TileOut> out;
-		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		PlaceRun run; // Where the placement stopped between slices.
+		Mutex mutex; // Guards task and prev_task.
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // The slice the main thread waits for last.
+		WorkerThreadPool::TaskID prev_task = WorkerThreadPool::INVALID_TASK_ID; // The slice that queued it, waited for by it.
 		SafeFlag done;
+		SafeFlag cancel;
 	};
+	static constexpr uint64_t STREAM_SLICE_USEC = 4000; // A tile job's slice (whole halo tiles: one can run longer).
+	void _stream_job_finish(StreamJob *p_job, bool p_cancel);
 	HashMap<Vector2i, StreamTile *> stream_tiles;
 	LocalVector<StreamJob *> stream_jobs;
 	PlaceSetup stream_setup;

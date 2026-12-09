@@ -25,8 +25,9 @@
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 
-class PlantSpecies;
 class ImporterMesh;
+
+class PlantSpecies;
 
 // Small plants for ground cover (docs/ideas/plant-generator.md), after Prusinkiewicz et al.,
 // "The use of positional information in the modeling of plants" (2001): organs placed along
@@ -275,6 +276,8 @@ private:
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
+	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
+	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
 		SURFACE_LEAF,
 		SURFACE_STEM,

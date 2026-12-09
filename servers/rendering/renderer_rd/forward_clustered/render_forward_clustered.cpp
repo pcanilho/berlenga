@@ -512,7 +512,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if ((shadow_pass || (p_pass_mode == PASS_MODE_DEPTH && !(surf->shader->discard_only_camera_cutout && surf->owner->in_camera_cutout))) && !peel_front_pass) { //regular depth pass can use these too
 			material_uniform_set = surf->material_uniform_set_shadow;
 			shader = surf->shader_shadow;
-			mesh_surface = surf->surface_shadow;
+			mesh_surface = (shadow_pass && surf->surface_shadow_only) ? surf->surface_shadow_only : surf->surface_shadow;
 
 		} else {
 #ifdef DEBUG_ENABLED
@@ -1556,9 +1556,12 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 
-			// LOD. A shadow pass draws the shadow mesh (surface_shadow), so it takes that mesh's own LODs: a shadow-only LOD
-			// chain (GrassField3D's blades, docs/ideas/gpu-driven-plants.md, step 5h) then falls with the cascade's texel.
-			void *lod_surface = (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) && surf->surface_shadow ? surf->surface_shadow : surf->surface;
+			// LOD. A shadow pass draws its own surface (_render_list_template()): the shadow-only levels of a shadow mesh in the
+			// surface's own format (surface_shadow_only, plants' shadow texel levels), else the shadow mesh (surface_shadow),
+			// with that surface's own LODs: a shadow-only LOD chain (GrassField3D's blades, docs/ideas/gpu-driven-plants.md,
+			// step 5h) then falls with the cascade's texel.
+			const bool shadow_lods = p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP;
+			void *lod_surface = shadow_lods ? (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow) : surf->surface;
 			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
 				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
@@ -3154,7 +3157,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	// A shadow view draws the shadow mesh, with its own LODs (_fill_render_list()).
-	void *lod_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
+	// A shadow view draws its shadow-only levels (surface_shadow_only) or the shadow mesh, with their own LODs
+	// (_fill_render_list(), _render_list_template()).
+	void *lod_surface = c.view_shadow ? (p_surface->surface_shadow_only ? p_surface->surface_shadow_only : (p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface)) : p_surface->surface;
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(lod_surface, p_lod_index);
 	if (index_count == 0) {
 		return 0; // Not indexed.
@@ -3333,6 +3338,10 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// shadow mesh (surface_shadow: a Godot import's merged, position-only copy) with its own vertex buffer. The clusters
 	// index the full mesh's vertices, so they only hold for those passes when both meshes share their vertices.
 	if ((c.view_shadow || c.view_recull) && p_surface->surface_shadow != p_surface->surface && (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SHARED_SHADOW_MATERIAL)) {
+		return 0;
+	}
+	// Shadow-only levels (main's plants: leaves and stems merged to the shadow texel) have their own vertices too.
+	if (c.view_shadow && p_surface->surface_shadow_only && p_surface->surface_shadow_only != p_surface->surface) {
 		return 0;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -7046,6 +7055,20 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 			}
 		}
 	}
+	// A shadow mesh in the surface's own vertex format (not the importer's position-only one) holds shadow-only levels
+	// for its own material: shadow passes draw it instead (RenderForwardClustered::_fill_render_list picks its LOD).
+	void *surface_shadow_only = nullptr;
+	static const bool shadow_only_meshes = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
+	if (shadow_only_meshes && material_shadow == p_material) {
+		RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
+		if (shadow_mesh.is_valid() && p_surface < mesh_storage->mesh_get_surface_count(shadow_mesh)) {
+			void *s = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			void *own = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+			if (s && own && mesh_storage->mesh_surface_get_format(s) == mesh_storage->mesh_surface_get_format(own) && mesh_storage->mesh_surface_get_primitive(s) == mesh_storage->mesh_surface_get_primitive(own)) {
+				surface_shadow_only = s;
+			}
+		}
+	}
 
 	GeometryInstanceSurfaceDataCache *sdcache = geometry_instance_surface_alloc.alloc();
 
@@ -7068,6 +7091,7 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	sdcache->material_uniform_set_shadow = material_shadow->uniform_set;
 
 	sdcache->surface_shadow = surface_shadow ? surface_shadow : sdcache->surface;
+	sdcache->surface_shadow_only = surface_shadow_only;
 
 	sdcache->owner = ginstance;
 

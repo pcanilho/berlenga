@@ -29,6 +29,7 @@
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/math/face3.h"
+#include "core/math/geometry_3d.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
@@ -7448,6 +7449,381 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	return true;
 }
 
+// Shadow-only levels (docs/ideas/vegetation-lod-streaming.md, "Shadow texel levels"): a meadow herb's leaves and stems
+// are far narrower than a sun shadow texel (a silver grass blade 0.5 cm against 3 to 15 cm texels), so the card chain,
+// whose error is how far a dropped card's area moves (its length), keeps nearly every blade in the far cascades. These
+// levels instead keep a share k of the islands by the same stratified rank and widen each survivor 1/k across its own
+// midline, so the covered area (and its expected projection towards the sun) is kept; the error is the grown width,
+// valid while it stays within a texel (stochastic simplification of aggregate detail, Cook, Halstead, Planck and Ryu
+// 2007; coverage by shadow resolution as Unreal 5.7's Nanite Foliage voxels). Each survivor becomes a strip along its
+// midline (three segments, four for long cards), on its own vertices: CUSTOM0.w 0 opts them out of the shader's card
+// reduction and card wind; the main bend (UV2) holds. The levels go into the mesh's shadow mesh (same arrays plus the
+// strips' vertices), which Forward+ draws in shadow passes only (rendering/mesh_lod/lod_change/shadow_only_meshes).
+// Surfaces with few islands get a one-triangle position-only stand-in, so the renderer keeps their own surface.
+namespace {
+struct ShadowIsland {
+	int pivot = 0;
+	Vector3 mid[5];
+	int mid_src[5] = {};
+	int segs = 1;
+	Vector3 side;
+	float half_w = 0.0f; // Half the width that holds the island's area on a strip of its length (k = 1).
+	float bend = 0.0f; // Farthest vertex beyond the strip's edge (k = 1).
+};
+
+// The surface's vertex attributes as flat floats with a stride, to append copies of vertices cheaply.
+struct FlatArrays {
+	Variant::Type type[Mesh::ARRAY_MAX] = {};
+	int stride[Mesh::ARRAY_MAX] = {};
+	LocalVector<float> data[Mesh::ARRAY_MAX];
+	int count = 0;
+
+	void load(const Array &p_arrays) {
+		count = PackedVector3Array(p_arrays[Mesh::ARRAY_VERTEX]).size();
+		for (int a = 0; a < Mesh::ARRAY_MAX; a++) {
+			type[a] = Variant::NIL;
+			if (a == Mesh::ARRAY_INDEX) {
+				continue;
+			}
+			const Variant &v = p_arrays[a];
+			type[a] = v.get_type();
+			switch (type[a]) {
+				case Variant::PACKED_VECTOR3_ARRAY: {
+					const PackedVector3Array x = v;
+					stride[a] = 3;
+					for (const Vector3 &e : x) {
+						data[a].push_back(e.x);
+						data[a].push_back(e.y);
+						data[a].push_back(e.z);
+					}
+				} break;
+				case Variant::PACKED_VECTOR2_ARRAY: {
+					const PackedVector2Array x = v;
+					stride[a] = 2;
+					for (const Vector2 &e : x) {
+						data[a].push_back(e.x);
+						data[a].push_back(e.y);
+					}
+				} break;
+				case Variant::PACKED_COLOR_ARRAY: {
+					const PackedColorArray x = v;
+					stride[a] = 4;
+					for (const Color &e : x) {
+						data[a].push_back(e.r);
+						data[a].push_back(e.g);
+						data[a].push_back(e.b);
+						data[a].push_back(e.a);
+					}
+				} break;
+				case Variant::PACKED_FLOAT32_ARRAY: {
+					const PackedFloat32Array x = v;
+					stride[a] = count > 0 ? x.size() / count : 0;
+					for (float e : x) {
+						data[a].push_back(e);
+					}
+				} break;
+				default:
+					type[a] = Variant::NIL; // Bones and weights: plants have none.
+					break;
+			}
+		}
+	}
+	// Appends a copy of vertex p_from; returns its index.
+	int copy(int p_from) {
+		for (int a = 0; a < Mesh::ARRAY_MAX; a++) {
+			if (type[a] != Variant::NIL) {
+				for (int k = 0; k < stride[a]; k++) {
+					data[a].push_back(data[a][p_from * stride[a] + k]);
+				}
+			}
+		}
+		return count++;
+	}
+	void set3(int p_array, int p_vertex, const Vector3 &p_value) {
+		float *d = &data[p_array][p_vertex * 3];
+		d[0] = p_value.x;
+		d[1] = p_value.y;
+		d[2] = p_value.z;
+	}
+	void store(Array &r_arrays) const {
+		for (int a = 0; a < Mesh::ARRAY_MAX; a++) {
+			const LocalVector<float> &d = data[a];
+			switch (type[a]) {
+				case Variant::PACKED_VECTOR3_ARRAY: {
+					PackedVector3Array x;
+					x.resize(count);
+					for (int i = 0; i < count; i++) {
+						x.set(i, Vector3(d[i * 3], d[i * 3 + 1], d[i * 3 + 2]));
+					}
+					r_arrays[a] = x;
+				} break;
+				case Variant::PACKED_VECTOR2_ARRAY: {
+					PackedVector2Array x;
+					x.resize(count);
+					for (int i = 0; i < count; i++) {
+						x.set(i, Vector2(d[i * 2], d[i * 2 + 1]));
+					}
+					r_arrays[a] = x;
+				} break;
+				case Variant::PACKED_COLOR_ARRAY: {
+					PackedColorArray x;
+					x.resize(count);
+					for (int i = 0; i < count; i++) {
+						x.set(i, Color(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3]));
+					}
+					r_arrays[a] = x;
+				} break;
+				case Variant::PACKED_FLOAT32_ARRAY: {
+					PackedFloat32Array x;
+					x.resize(d.size());
+					for (uint32_t i = 0; i < d.size(); i++) {
+						x.set(i, d[i]);
+					}
+					r_arrays[a] = x;
+				} break;
+				default:
+					break;
+			}
+		}
+	}
+};
+} // namespace
+
+Ref<ArrayMesh> PlantGenerator::_shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh) {
+	Ref<ArrayMesh> sm;
+	sm.instantiate();
+	bool any = false;
+	for (int s = 0; s < p_im->get_surface_count(); s++) {
+		Array arrays = p_im->get_surface_arrays(s);
+		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+		const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+		const PackedInt32Array idx = arrays[Mesh::ARRAY_INDEX];
+		const int nv = verts.size();
+		const int ni = idx.size();
+		bool built = false;
+		if (nv > 0 && ni >= 3 && normals.size() == nv && p_im->get_surface_primitive_type(s) == Mesh::PRIMITIVE_TRIANGLES) {
+			// Islands (union-find over the triangles).
+			LocalVector<int> parent;
+			parent.resize(nv);
+			for (int i = 0; i < nv; i++) {
+				parent[i] = i;
+			}
+			auto find = [&](int x) {
+				while (parent[x] != x) {
+					parent[x] = parent[parent[x]];
+					x = parent[x];
+				}
+				return x;
+			};
+			const int *ix = idx.ptr();
+			for (int i = 0; i < ni; i += 3) {
+				const int a = find(ix[i]);
+				parent[find(ix[i + 1])] = a;
+				parent[find(ix[i + 2])] = a;
+			}
+			HashMap<int, int> island_of_root;
+			LocalVector<int> island_of;
+			island_of.resize(nv);
+			LocalVector<LocalVector<int>> iverts;
+			for (int i = 0; i < nv; i++) {
+				const int r = find(i);
+				int *c = island_of_root.getptr(r);
+				if (!c) {
+					island_of_root.insert(r, iverts.size());
+					iverts.push_back(LocalVector<int>());
+					c = island_of_root.getptr(r);
+				}
+				island_of[i] = *c;
+				iverts[*c].push_back(i);
+			}
+			const int count = iverts.size();
+			LocalVector<float> area;
+			LocalVector<Vector3> facing;
+			area.resize(count);
+			facing.resize(count);
+			for (int c = 0; c < count; c++) {
+				area[c] = 0.0f;
+				facing[c] = Vector3();
+			}
+			const Vector3 *vr = verts.ptr();
+			for (int i = 0; i < ni; i += 3) {
+				const Vector3 cr = (vr[ix[i + 1]] - vr[ix[i]]).cross(vr[ix[i + 2]] - vr[ix[i]]);
+				const int c = island_of[ix[i]];
+				area[c] += 0.5f * cr.length();
+				facing[c] += 0.5f * cr;
+			}
+			LocalVector<ShadowIsland> isl;
+			isl.resize(count);
+			float mean_w = 0.0f;
+			int used = 0;
+			for (int c = 0; c < count; c++) {
+				ShadowIsland &d = isl[c];
+				const LocalVector<int> &vs = iverts[c];
+				d.pivot = vs[0];
+				const Vector3 base = vr[d.pivot];
+				int tip = d.pivot;
+				for (int v : vs) {
+					if (vr[v].distance_squared_to(base) > vr[tip].distance_squared_to(base)) {
+						tip = v;
+					}
+				}
+				const float len = vr[tip].distance_to(base);
+				if (len < 1e-5f || area[c] <= 0.0f) {
+					d.segs = 0;
+					continue;
+				}
+				const Vector3 axis = (vr[tip] - base) / len;
+				// Flat cards keep their plane; closed tubes (stems) take a turn about their axis by rank, and a strip
+				// holding half their surface (a tube's mean projection is a quarter of its surface, a card's half).
+				const float flat = facing[c].length() / area[c];
+				Vector3 side = facing[c].cross(axis);
+				if (flat < 0.5f || side.length_squared() < 1e-12f) {
+					Vector3 p = axis.cross(Math::abs(axis.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+					const float turn = Math::fmod(float(c) * 0.7548776662f, 1.0f) * Math::PI;
+					side = p.rotated(axis, turn);
+				} else {
+					side.normalize();
+				}
+				const float covered = area[c] * (flat + (1.0f - flat) * 0.5f);
+				d.side = side;
+				d.half_w = 0.5f * covered / len;
+				d.segs = vs.size() >= 12 ? (len > 0.3f ? 4 : 3) : 1;
+				// Midline: the mean of the island's vertices in even bands along its axis.
+				Vector3 sum[5];
+				int n[5] = {};
+				for (int v : vs) {
+					const float t = CLAMP((vr[v] - base).dot(axis) / len, 0.0f, 1.0f);
+					const int b = MIN(int(t * d.segs + 0.5f), d.segs);
+					sum[b] += vr[v];
+					n[b]++;
+				}
+				d.mid[0] = base;
+				d.mid_src[0] = d.pivot;
+				d.mid[d.segs] = vr[tip];
+				d.mid_src[d.segs] = tip;
+				for (int b = 1; b < d.segs; b++) {
+					d.mid[b] = n[b] > 0 ? sum[b] / float(n[b]) : base.lerp(vr[tip], float(b) / float(d.segs));
+				}
+				for (int b = 1; b < d.segs; b++) {
+					int best = d.pivot;
+					for (int v : vs) {
+						if (vr[v].distance_squared_to(d.mid[b]) < vr[best].distance_squared_to(d.mid[b])) {
+							best = v;
+						}
+					}
+					d.mid_src[b] = best;
+				}
+				for (int v : vs) {
+					float dist = 1e20f;
+					for (int b = 0; b < d.segs; b++) {
+						dist = MIN(dist, Geometry3D::get_closest_point_to_segment(vr[v], d.mid[b], d.mid[b + 1]).distance_to(vr[v]));
+					}
+					d.bend = MAX(d.bend, dist - d.half_w);
+				}
+				mean_w += 2.0f * d.half_w;
+				used++;
+			}
+			if (used >= 24) {
+				mean_w /= float(used);
+				// The original chain, then levels at errors where the grown strips are as wide as the error: keep k so
+				// that the mean grown width 1/k of the mean width reaches e. A level is kept only if it beats the last.
+				LocalVector<float> bends;
+				for (const ShadowIsland &d : isl) {
+					if (d.segs > 0) {
+						bends.push_back(d.bend);
+					}
+				}
+				bends.sort();
+				const float bend = bends[bends.size() * 9 / 10]; // Nine islands in ten lie within it.
+				FlatArrays fa;
+				fa.load(arrays);
+				const bool has_custom = fa.type[Mesh::ARRAY_CUSTOM0] == Variant::PACKED_FLOAT32_ARRAY && fa.stride[Mesh::ARRAY_CUSTOM0] == 4;
+				Dictionary lod_map;
+				int prev = ni;
+				LocalVector<Pair<float, int>> chain; // Error, index count.
+				for (int l = 0; l < p_im->get_surface_lod_count(s); l++) {
+					lod_map[p_im->get_surface_lod_size(s, l)] = p_im->get_surface_lod_indices(s, l);
+					chain.push_back(Pair<float, int>(p_im->get_surface_lod_size(s, l), p_im->get_surface_lod_indices(s, l).size()));
+				}
+				for (int level = 0; level < 8; level++) {
+					const float k = 1.0f / float(1 << (level + 1)); // A half to 1/256.
+					if (k * used < 8.0f) {
+						break;
+					}
+					const float e = MAX(mean_w / k, bend);
+					PackedInt32Array lod;
+					for (int c = 0; c < count; c++) {
+						const ShadowIsland &d = isl[c];
+						const float rank = Math::fmod(0.5f + float(c) * 0.6180339887f, 1.0f);
+						if (d.segs == 0 || rank >= k) {
+							continue;
+						}
+						const int first = fa.count;
+						const Vector3 off = d.side * (d.half_w / k);
+						const Vector3 nrm = d.side.cross(d.mid[d.segs] - d.mid[0]).normalized();
+						for (int b = 0; b <= d.segs; b++) {
+							for (int sgn = -1; sgn <= 1; sgn += 2) {
+								const int v = fa.copy(d.mid_src[b]);
+								fa.set3(Mesh::ARRAY_VERTEX, v, d.mid[b] + off * float(sgn));
+								fa.set3(Mesh::ARRAY_NORMAL, v, normals[d.mid_src[b]].dot(nrm) < 0.0f ? -nrm : nrm);
+								if (has_custom) {
+									fa.data[Mesh::ARRAY_CUSTOM0][v * 4 + 3] = 0.0f; // Not a card to the shader: no card reduction or card wind.
+								}
+							}
+						}
+						for (int b = 0; b < d.segs; b++) {
+							const int v0 = first + b * 2, v1 = v0 + 1, v2 = v0 + 2, v3 = v0 + 3;
+							lod.push_back(v0);
+							lod.push_back(v2);
+							lod.push_back(v1);
+							lod.push_back(v1);
+							lod.push_back(v2);
+							lod.push_back(v3);
+						}
+					}
+					// Into the chain at its error, if it beats the level already there.
+					int at = prev;
+					for (const Pair<float, int> &p : chain) {
+						if (p.first <= e) {
+							at = MIN(at, p.second);
+						}
+					}
+					if (lod.size() >= 3 && lod.size() <= at * 4 / 5) {
+						lod_map[e] = lod;
+						built = true;
+					}
+				}
+				if (built) {
+					// Drop the chain's own levels past the first shadow level that beats them (the list stays monotonic).
+					Array keys = lod_map.keys();
+					keys.sort();
+					Dictionary mono;
+					int last = ni;
+					for (int i = 0; i < keys.size(); i++) {
+						const PackedInt32Array li = lod_map[keys[i]];
+						if (li.size() < last) {
+							mono[keys[i]] = li;
+							last = li.size();
+						}
+					}
+					Array out = arrays.duplicate();
+					fa.store(out);
+					sm->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, out, TypedArray<Array>(), mono, p_mesh->surface_get_format(s) & ~uint64_t(Mesh::ARRAY_FORMAT_INDEX - 1));
+					any = true;
+				}
+			}
+		}
+		if (!built) {
+			// A stand-in in another format: the renderer keeps this surface's own geometry in its shadows.
+			Array a;
+			a.resize(Mesh::ARRAY_MAX);
+			a[Mesh::ARRAY_VERTEX] = PackedVector3Array({ Vector3(), Vector3(0, 0, 0.001f), Vector3(0.001f, 0, 0) });
+			sm->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a);
+		}
+	}
+	return any ? sm : Ref<ArrayMesh>();
+}
+
 // Shared by the plant shader and the impostor shader (plant_impostor.cpp): wind, wetness, snow.
 String PlantGenerator::shader_common_code() {
 	String code = WeatherMap3D::get_wind_shader_code();
@@ -7535,11 +7911,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v2"; // v2: plants carry their ray stand-ins (ArrayMesh.ray_proxy_mesh, 7 Dec 2026).
+const char *SET_STAGE = "plant_sets_v4"; // v4: ray stand-ins (ArrayMesh.ray_proxy_mesh, 7 Dec 2026) and shadow texel levels.
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
-// piece there. v2: with their ray stand-ins, as the sets.
-const char *VARIANTS_STAGE = "plant_variants_v2";
+// piece there.
+const char *VARIANTS_STAGE = "plant_variants_v3"; // v3: ray stand-ins and shadow texel levels.
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -10188,6 +10564,12 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 			if (mesh->has_method("set_ray_proxy_size")) {
 				mesh->call("set_ray_proxy_size", feature);
 			}
+		}
+	}
+	if (lods && mesh.is_valid()) {
+		const Ref<ArrayMesh> shadow = _shadow_texel_mesh(im, mesh);
+		if (shadow.is_valid()) {
+			mesh->set_shadow_mesh(shadow);
 		}
 	}
 	for (Builder &b : builders) {

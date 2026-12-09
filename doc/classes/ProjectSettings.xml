@@ -3363,6 +3363,10 @@
 		<member name="rendering/mesh_lod/lod_change/quality_scale" type="float" setter="" getter="" default="1.0">
 			Scales every viewport's [member Viewport.mesh_lod_threshold]. [code]0.0[/code] draws every mesh at full detail at any distance. [RenderingQuality] sets it per geometry level; the path tracer follows it when [member rendering/pathtracing/mesh_lod] is on.
 		</member>
+		<member name="rendering/mesh_lod/lod_change/shadow_only_meshes" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a mesh whose [member ArrayMesh.shadow_mesh] has a surface in the same vertex format as its own surface draws that surface in shadow passes (not in the camera's depth prepass), with the surface's own material and the shadow mesh's own LODs. Lets a mesh carry cheaper shadow-only levels, such as [PlantGenerator]'s leaves merged to the shadow texel with their covered area kept. The importer's position-only shadow meshes are not affected. Forward+ only.
+			[b]Note:[/b] This property is only read when the project starts.
+		</member>
 		<member name="rendering/mesh_lod/lod_change/shadow_texel_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
 			[b]Note:[/b] This property is only read when the project starts.
@@ -3577,7 +3581,7 @@
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
 		<member name="rendering/pathtracing/max_dispatch_time_ms" type="float" setter="" getter="" default="100.0">
-			The time one path tracing dispatch may take. Each frame's dispatches are sized from the cost per sample the last frames measured (GPU timestamps), as Cycles sizes its kernel launches, so a frame that grows expensive (a dense volume, many samples a pixel) is split into more, shorter dispatches and never reaches the operating system's GPU watchdog (Windows TDR, 2 s by default). Until a cost is measured, dispatches hold 262144 samples. Never more than [member rendering/pathtracing/max_samples_per_dispatch].
+			The time one path tracing dispatch may take. Each frame's dispatches are sized from the cost per sample the last frames measured (GPU timestamps), as Cycles sizes its kernel launches, so a frame that grows expensive (a dense volume, many samples a pixel) is split into more, shorter dispatches and never reaches the operating system's GPU watchdog (Windows TDR, 2 s by default). Until a cost is measured, and again for a few frames after the traced geometry jumps or the path tracing pipeline changes (a variant swap, or custom hit groups compiled in the background coming in), dispatches hold 16384 samples. Never more than [member rendering/pathtracing/max_samples_per_dispatch].
 		</member>
 		<member name="rendering/pathtracing/max_samples_per_dispatch" type="int" setter="" getter="" default="4194304">
 			The most pixel samples (pixels times [member Environment.pathtracing_samples_per_pixel]) one path tracing dispatch traces, an upper bound on what [member rendering/pathtracing/max_dispatch_time_ms] allows. A frame asking for more is traced as bands of rows, one dispatch each, and where one row's samples alone are too many, as runs of each pixel's samples, so no dispatch runs long enough for the operating system's GPU watchdog to reset the device (Windows TDR, 2 s by default, reported as [code]VK_ERROR_DEVICE_LOST[/code]).
