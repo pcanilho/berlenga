@@ -639,6 +639,10 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 }
 
 uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
+	if (p_pipeline_version != PIPELINE_VERSION_COLOR_PASS && (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS)) {
+		// A prepass that writes motion vectors (PR 441 step 3h) has no mesh-shader variant: vertex path.
+		return 0;
+	}
 	switch (p_pipeline_version) {
 		case PIPELINE_VERSION_DEPTH_PASS:
 			return SHADER_VERSION_MESH_DEPTH_PASS;
