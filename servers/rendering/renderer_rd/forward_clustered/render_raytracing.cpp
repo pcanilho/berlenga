@@ -3123,14 +3123,16 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
+	// The jobs' entries are per-frame rows, which follow the persistent ones.
+	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	const struct {
 		uint32_t job_count;
 		float growth;
 		int32_t lod_mode;
 		float lod_tolerance;
 		float camera[3];
-		uint32_t pad;
-	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, 0 };
+		uint32_t row_offset;
+	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset };
 	const uint32_t groups_x = MIN(jobs, 65535u);
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
@@ -7087,6 +7089,7 @@ void RTTlasBuilder::finish() {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
 	rt.mem_stats_pending_surfaces += pending_surface_count;
+	rt.note_trace_primitives(tlas_primitive_count);
 }
 
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).

@@ -71,6 +71,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_force_opaque = false;
 	rt_force_transparent = false;
 	hair_strands = false;
+	rt_position_raster_only = false;
 	uses_discard = false;
 	uses_roughness = false;
 	uses_normal = false;
@@ -177,6 +178,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["rt_force_opaque"] = &rt_force_opaque;
 	actions.render_mode_flags["rt_force_transparent"] = &rt_force_transparent;
 	actions.render_mode_flags["hair_strands"] = &hair_strands;
+	actions.render_mode_flags["rt_position_raster_only"] = &rt_position_raster_only;
 
 	actions.usage_flag_pointers["SSS_STRENGTH"] = &uses_sss;
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;
@@ -1088,6 +1090,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["OUTPUT_IS_SRGB"] = "SHADER_IS_SRGB";
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_IN_SHADOW_PASS)";
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_forward_clustered_inc.glsl
 		actions.renames["PREVIOUS_FRAME"] = "global_previous_frame";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";

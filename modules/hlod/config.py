@@ -9,6 +9,7 @@ def configure(env):
 def get_doc_classes():
     return [
         "HLOD3D",
+        "WorldCell",
         "WorldPartition3D",
     ]
 

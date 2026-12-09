@@ -3613,6 +3613,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_render_loop_enabled", "enabled"), &RenderingServer::set_render_loop_enabled);
 
 	ClassDB::bind_method(D_METHOD("get_frame_setup_time_cpu"), &RenderingServer::get_frame_setup_time_cpu);
+	ClassDB::bind_method(D_METHOD("set_shader_time", "seconds"), &RenderingServer::set_shader_time);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "render_loop_enabled"), "set_render_loop_enabled", "is_render_loop_enabled");
 
@@ -3948,7 +3949,7 @@ void RenderingServer::init() {
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
-	GLOBAL_DEF("rendering/pathtracing/persistent_instances", false);
+	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);

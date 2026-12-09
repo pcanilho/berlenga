@@ -449,7 +449,10 @@ private:
 	bool flood_any = false; // This field's material shows a flood map.
 	// One flood map per viewport, shared by every grass field in it (they all build it round the same camera from the
 	// same water): FloodShared in grass_field_3d.cpp. A field shows the shared map's latest serial.
-	static constexpr int FLOOD_ROWS_PER_FRAME = 4; // rows a frame of a map in the making (the shown map stays until the new one is whole)
+	// A map in the making takes FLOOD_BUDGET_USEC of a frame, checked every FLOOD_MIN_CELLS cells (at least that
+	// many a frame); the shown map stays until the new one is whole.
+	static constexpr uint64_t FLOOD_BUDGET_USEC = 2000;
+	static constexpr int FLOOD_MIN_CELLS = 16;
 	// The map again with the camera still: the high water moves with the tide and the sea state (minutes), so every
 	// 30 s (each cell may read the ground four times for the beach's slope).
 	static constexpr uint64_t FLOOD_REFRESH_USEC = 30000000;

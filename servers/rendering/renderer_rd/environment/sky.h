@@ -222,6 +222,14 @@ public:
 		RID uniform_set;
 		LocalVector<RD::Uniform> uniforms; // uniform_set's, for the compute variants' own copy.
 		RID uniform_buffer;
+		// Two of each, a pair per setup_sky in turn (the four above are the current pair's), so a frame's sky passes
+		// still running beside the next frame's start (async-frame-overlap.md) never see that frame's uniforms written.
+		RID ring_directional_light_buffer[2];
+		RID ring_uniform_set[2];
+		LocalVector<RD::Uniform> ring_uniforms[2];
+		RID ring_uniform_buffer[2];
+		uint32_t ring_index = 0;
+		uint32_t directional_light_updates = 0; // Buffers of the ring still holding the lights before their last change.
 		RID fog_uniform_set;
 		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;

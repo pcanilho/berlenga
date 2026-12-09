@@ -2146,6 +2146,8 @@ RenderForwardClustered::Scale3DMode RenderForwardClustered::_resolve_scale_3d_mo
 }
 
 void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr) {
+	// The frame's tail: the next frame's async work may start beside it (async-frame-overlap.md).
+	RD::get_singleton()->mark_frame_tail();
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
@@ -5092,9 +5094,9 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material_chain(
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
 	_geometry_instance_add_surface_with_material(ginstance, p_surface, material, p_mat_src.get_local_index(), material_storage->material_get_shader_id(p_mat_src), p_mesh);
-	// A screen-space overlay (its shader writes POSITION) is no world geometry: the path tracer leaves it out of the
-	// TLAS and draws it over the traced frame (render_forward_clustered_pt.cpp).
-	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(material->shader_data && material->shader_data->uses_position);
+	// A screen-space overlay (its shader writes POSITION, unless only for raster) is no world geometry: the path tracer
+	// leaves it out of the TLAS and draws it over the traced frame (render_forward_clustered_pt.cpp).
+	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(material->shader_data && material->shader_data->is_screen_overlay());
 	ginstance->surface_caches->rt_material = p_mat_src;
 
 	while (material->next_pass.is_valid()) {

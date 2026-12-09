@@ -1,3 +1,7 @@
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
+
 #define M_PI 3.14159265359
 #define M_TAU 6.28318530718
 #define ROUGHNESS_MAX_LOD 5

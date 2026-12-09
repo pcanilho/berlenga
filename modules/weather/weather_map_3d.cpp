@@ -1185,8 +1185,13 @@ void WeatherMap3D::_gather_water_sources() {
 			continue;
 		}
 		const float *r = src.rates.ptr();
-		for (int z = 0; z < n; z++) {
-			for (int x = 0; x < n; x++) {
+		// Only the cells over the source's rectangle (a cell wider each side; the test below stays exact).
+		const int x_lo = CLAMP(int(Math::floor(src.rect.position.x / cs)) - origin_cell.x - 1, 0, n);
+		const int x_hi = CLAMP(int(Math::ceil((src.rect.position.x + src.rect.size.x) / cs)) - origin_cell.x + 1, 0, n);
+		const int z_lo = CLAMP(int(Math::floor(src.rect.position.y / cs)) - origin_cell.y - 1, 0, n);
+		const int z_hi = CLAMP(int(Math::ceil((src.rect.position.y + src.rect.size.y) / cs)) - origin_cell.y + 1, 0, n);
+		for (int z = z_lo; z < z_hi; z++) {
+			for (int x = x_lo; x < x_hi; x++) {
 				const Vector2 p((origin_cell.x + x + 0.5f) * cs, (origin_cell.y + z + 0.5f) * cs);
 				const Vector2 uv = (p - src.rect.position) / src.rect.size;
 				if (uv.x < 0.0f || uv.y < 0.0f || uv.x >= 1.0f || uv.y >= 1.0f) {
@@ -3077,18 +3082,26 @@ void WeatherMap3D::_update_foehn(float p_dt_h) {
 			foehn_crest_heights = cell_height;
 			foehn_crest_march = march;
 			foehn_crest_cell = cs;
+			// The crest's reach over the cell depends on the crest alone: taken once with it, not every update.
+			foehn_reach.resize(2 * n * n);
+			for (int i = 0; i < n * n; i++) {
+				const float descent = foehn_crest[i * 3 + 0] - h[i];
+				foehn_reach[i * 2 + 0] = Math::smoothstep(150.0f, 500.0f, descent);
+				foehn_reach[i * 2 + 1] = Math::exp(-foehn_crest[i * 3 + 1] / 30000.0f);
+			}
 		}
 	}
 	const float *fc = foehn_crest.ptr();
+	const float *fr = foehn_reach.ptr();
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
 			float dT = 0.0f, dTd = 0.0f, gap = 0.0f;
 			const float g = h[i];
 			if (wind_w > 0.0f && Math::is_finite(g)) {
-				const float crest = fc[i * 3 + 0], crest_d = fc[i * 3 + 1], foot = fc[i * 3 + 2];
+				const float crest = fc[i * 3 + 0], foot = fc[i * 3 + 2];
 				const float descent = crest - g;
-				const float w = wind_w * Math::smoothstep(150.0f, 500.0f, descent) * Math::exp(-crest_d / 30000.0f);
+				const float w = wind_w * fr[i * 2 + 0] * fr[i * 2 + 1];
 				if (w > 0.0f) {
 					// Dry drawdown: the crest level's free air brought down at the dry rate.
 					const float dry = (0.0098f - 0.0065f) * descent;
