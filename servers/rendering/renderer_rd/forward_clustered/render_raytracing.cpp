@@ -6399,13 +6399,23 @@ void RenderRaytracing::_persistent_finish(RTViewportState *p_state) {
 		return;
 	}
 	RTPersistentInstances &p = *persistent;
+	const bool timed = tlas_cpu_stats_interval > 0;
+	uint64_t t0 = timed ? OS::get_singleton()->get_ticks_usec() : 0;
 	_rt_persistent_drop_lost(p);
+	uint64_t t1 = timed ? OS::get_singleton()->get_ticks_usec() : 0;
 	if (p.stamped != p.enabled) {
 		for (uint32_t i = 0; i < p.slots.size(); i++) {
 			if ((p.flags[i] & RTPersistentInstances::SLOT_ENABLED) && p.stamps[i] != p.build) {
 				p.disable_slot(i);
 			}
 		}
+	}
+	uint64_t t2 = timed ? OS::get_singleton()->get_ticks_usec() : 0;
+	if (timed) {
+		persistent_finish_us[0] += t1 - t0;
+		persistent_finish_us[1] += t2 - t1;
+		persistent_finish_slots += p.slots.size();
+		persistent_finish_emissive += emissive_candidates.size();
 	}
 	for (RTEmissiveCandidate &candidate : emissive_candidates) {
 		candidate.geometry_idx += p.rows_end;
@@ -6418,6 +6428,9 @@ void RenderRaytracing::_persistent_finish(RTViewportState *p_state) {
 		}
 	}
 	geometry_row_count = p.rows_end + geometry_data.size();
+	if (timed) {
+		persistent_finish_us[2] += OS::get_singleton()->get_ticks_usec() - t2;
+	}
 }
 
 // Appends the per-frame entries after the persistent ones, their custom indices past the persistent rows.
@@ -8157,10 +8170,22 @@ void RTTlasBuilder::finish() {
 		// Slots kept this frame: enabled ones not written this frame, after RenderRaytracing::_persistent_finish's sweep.
 		tlas_instance_count += uint32_t(persistent->enabled_instances - persistent->written_instances);
 		tlas_primitive_count += uint32_t(persistent->enabled_primitives - persistent->written_primitives);
-		// BERLENGA_PERSISTENT_STATS=1: what the slots kept and wrote this frame.
-		static const bool persistent_stats = OS::get_singleton()->get_environment("BERLENGA_PERSISTENT_STATS").to_int() != 0;
-		if (persistent_stats) {
-			print_line(vformat("RT_PERSISTENT enabled_instances=%d written_instances=%d enabled_primitives=%d written_primitives=%d", persistent->enabled_instances, persistent->written_instances, persistent->enabled_primitives, persistent->written_primitives));
+		// BERLENGA_PERSISTENT_STATS=N: what the slots kept and wrote, averaged over N frames (1: every frame). A line a
+		// frame costs milliseconds on a Windows console or a PowerShell redirect, and only while slots are on, so a
+		// slots on/off timing needs N of a few seconds' frames.
+		static const int persistent_stats = OS::get_singleton()->get_environment("BERLENGA_PERSISTENT_STATS").to_int();
+		if (persistent_stats > 0) {
+			static uint64_t sums[4] = {};
+			static int frames = 0;
+			sums[0] += persistent->enabled_instances;
+			sums[1] += persistent->written_instances;
+			sums[2] += persistent->enabled_primitives;
+			sums[3] += persistent->written_primitives;
+			if (++frames >= persistent_stats) {
+				print_line(vformat("RT_PERSISTENT frames=%d enabled_instances=%d written_instances=%d enabled_primitives=%d written_primitives=%d", frames, int64_t(sums[0] / frames), int64_t(sums[1] / frames), int64_t(sums[2] / frames), int64_t(sums[3] / frames)));
+				sums[0] = sums[1] = sums[2] = sums[3] = 0;
+				frames = 0;
+			}
 		}
 	}
 	if (collect_render_info) {
@@ -9615,6 +9640,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	// BERLENGA_TLAS_CPU_STATS=N: every N frames, the mean CPU time of each step of this function and what the TLAS
 	// held (RT_TLAS_CPU line), to see how much of a CPU-bound frame filling the TLAS takes.
 	static const int cpu_stats_interval = OS::get_singleton()->get_environment("BERLENGA_TLAS_CPU_STATS").to_int();
+	tlas_cpu_stats_interval = cpu_stats_interval;
 	uint64_t cpu_t[8] = {};
 	cpu_t[0] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	prepare_frame();
@@ -9710,6 +9736,13 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			const auto ms = [&](int i) { return double(sums[i]) / 1000.0 / n; };
 			print_line(vformat("RT_TLAS_CPU frames=%d total_ms=%.3f cages_ms=%.3f gather_ms=%.3f multimesh_ms=%.3f finish_ms=%.3f as_build_ms=%.3f finalize_ms=%.3f instances=%d per_frame_instances=%d slot_kept=%d slot_written=%d frame_rows=%d",
 					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(written_sum / frames), int(rows_sum / frames)));
+			// finish_ms split, slots on: dropping entries of freed BLASes, disabling slots not stamped this frame,
+			// the emissive candidates (count after the sweep).
+			print_line(vformat("RT_PERSISTENT_FINISH drop_lost_ms=%.3f sweep_ms=%.3f emissive_ms=%.3f slots=%d emissive_candidates=%d",
+					double(persistent_finish_us[0]) / 1000.0 / n, double(persistent_finish_us[1]) / 1000.0 / n, double(persistent_finish_us[2]) / 1000.0 / n,
+					int(persistent_finish_slots / frames), int(persistent_finish_emissive / frames)));
+			persistent_finish_us[0] = persistent_finish_us[1] = persistent_finish_us[2] = 0;
+			persistent_finish_slots = persistent_finish_emissive = 0;
 			for (int i = 0; i < 6; i++) {
 				sums[i] = 0;
 			}

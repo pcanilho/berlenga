@@ -1906,6 +1906,11 @@ class RenderRaytracing {
 	uint32_t cage_blas_capacity = 0;
 	uint32_t cage_job_capacity = 0;
 	uint32_t cage_records_capacity = 0; // Records.
+	// BERLENGA_TLAS_CPU_STATS: its interval, and _persistent_finish()'s split summed over it (RT_PERSISTENT_FINISH).
+	int tlas_cpu_stats_interval = 0;
+	uint64_t persistent_finish_us[3] = {};
+	uint64_t persistent_finish_slots = 0;
+	uint64_t persistent_finish_emissive = 0;
 	uint64_t cage_table_version = UINT64_MAX;
 	uint64_t cage_table_relocation = UINT64_MAX;
 	bool cage_gpu_records = false; // The driver's records are 64 bytes with Vulkan's layout and the pass is ready.
