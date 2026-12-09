@@ -4247,6 +4247,9 @@
 		<member name="rendering/viewport/transparent_background" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], enables [member Viewport.transparent_bg] on the root viewport. This allows per-pixel transparency to be effective after also enabling [member display/window/size/transparent] and [member display/window/per_pixel_transparency/allowed].
 		</member>
+		<member name="rendering/visibility_range/dithered_fade" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Forward+ renderer draws a visibility-range fade ([member GeometryInstance3D.visibility_range_fade_mode]) of an opaque surface in the opaque passes, keeping a share of its pixels equal to the fade by a dither that changes each frame for the temporal resolve (TAA, FSR 2, DLSS), as Unreal's dithered LOD transition does. The fading surface keeps its depth, depth prepass and shadows, and costs no blending. If [code]false[/code], it fades through the transparent pass, as in Godot. Surfaces that blend anyway, and [member GeometryInstance3D.transparency], always use the transparent pass.
+		</member>
 		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="0">
 			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values.
 		</member>
