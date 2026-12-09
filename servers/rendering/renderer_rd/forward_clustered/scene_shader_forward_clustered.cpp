@@ -1227,6 +1227,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				version += color_pass_flags[4]; // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
 			}
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
+		}
 		// SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS and its ubershader.
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define UBERSHADER\n\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));

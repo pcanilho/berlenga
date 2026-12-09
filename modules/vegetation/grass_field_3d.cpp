@@ -5739,6 +5739,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 		material->set_shader_parameter("flood_rect", Vector4());
 		return;
 	}
+	_motion_bump_tiles();
 	material->set_shader_parameter("flood_map", fs.texture);
 	material->set_shader_parameter("flood_rect", Vector4(fs.origin.x * FLOOD_CELL, fs.origin.y * FLOOD_CELL, FLOOD_N * FLOOD_CELL, FLOOD_N * FLOOD_CELL));
 }
@@ -5796,7 +5797,6 @@ void GrassField3D::_flood_finish(const LocalVector<Color> &p_cells, Ref<ImageTex
 			img->set_pixel(x, y, cells[y * FLOOD_N + x]);
 		}
 	}
-	_motion_bump_tiles();
 	if (r_texture.is_valid() && r_texture->get_width() == FLOOD_N) {
 		r_texture->update(img);
 	} else {
