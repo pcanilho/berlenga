@@ -9,6 +9,7 @@ extends Node3D
 #     --res=WxH         (960x540)
 #     --frames=N        frames before each shot and measure (60)
 #     --no-stream       HLOD3D's baked impostor atlases stay resident (ImageTexture) instead of streaming
+#     --dlss[=S]        raster through DLSS at scale S (0.667)
 #     --stream-pin      streamed textures keep every mip (streaming max_lod 0), to tell streaming from the rest
 #     --settle=N        frames for texture streaming's feedback before its flush, each shot (60)
 #     --out=prefix      shots: prefix_off_D.png, prefix_on_D.png (hlod)
@@ -292,6 +293,10 @@ func _env() -> void:
 	var res: PackedStringArray = args.get("res", "960x540").split("x")
 	var side := float(args.get("town", "1500" if args.has("forest") else "2000"))
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
+	if args.has("dlss"):
+		# DLSS at the given scale (its temporal resolve is what a dithered fade is made for).
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = float(args.get("dlss", "0.667")) if args.get("dlss", "") != "" else 0.667
 	var ground_mat := _mat(Color(0.35, 0.42, 0.28), 10)
 	var tile := float(args.get("ground-tiles", "0"))
 	if tile > 0.0:
