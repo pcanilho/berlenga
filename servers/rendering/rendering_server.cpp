@@ -3961,7 +3961,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
-	GLOBAL_DEF_RST("rendering/pathtracing/ray_proxies", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/ray_proxies", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/ray_proxy_camera_pixels", PROPERTY_HINT_RANGE, "0,8,0.05"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/ray_proxy_shadows", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/tessellated_displacement", true);
