@@ -1662,7 +1662,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			// Alpha-only (RT path): skip instances with no transparent/fading
 			// surfaces; opaque geometry is in the TLAS. Uses rt_pass_flags so
 			// `#if defined(RT)` overrides are honored.
-			if (p_alpha_only && fade_alpha >= FADE_ALPHA_PASS_THRESHOLD) {
+			if (p_alpha_only && fade_alpha >= FADE_ALPHA_PASS_THRESHOLD && !fill_first_hit_depth) {
 				bool has_alpha_surface = false;
 				const GeometryInstanceSurfaceDataCache *s = inst->surface_caches;
 				while (s) {
@@ -1830,6 +1830,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 				if (!p_alpha_only && !force_alpha && (pass_flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					rl->add_element(surf);
+				}
+				if (p_alpha_only && fill_first_hit_depth) {
+					constexpr uint32_t depth_passes = GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE;
+					if (!force_alpha && (surf->flags & depth_passes)) {
+						rl->add_element(surf);
+					} else if (surf->rt_pass_flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE) {
+						first_hit_depth_missing++;
+					}
 				}
 
 				if (!p_alpha_only) {

@@ -1632,6 +1632,7 @@ void main() {
 	vec4 origin = inv_view * vec4(view_origin, 1.0);
 	vec4 direction = inv_view * vec4(view_direction, 0.0);
 
+#define RT_RASTER_FIRST_HIT_OFFSET 0.02 // m: the depth prepass's and the BVH's surfaces may differ by this much
 	// Depth composite against a co-tenant viewport (reverse-Z clear is 0.0): primary rays
 	// stop at its depth, and on a primary miss its color/velocity/guides win the pixel.
 	// Out to the camera's far plane, as raster draws: a fixed 10 km left distant ground (a plain, the far side of
@@ -1647,6 +1648,35 @@ void main() {
 		if (composite_prepass_depth > 0.0) {
 			vec4 prepass_pos = scene_data_block.data.inv_projection_matrix * vec4(d.x, d.y, composite_prepass_depth, 1.0);
 			composite_t_max = length(prepass_pos.xyz / prepass_pos.w - view_origin);
+		}
+	}
+
+	// Raster first hit (docs/ideas/engine-frame-budgets.md, "Item 1 design", form A): hybrid renderers rasterise
+	// primary visibility and start rays from it (SEED PICA PICA, Ray Tracing Gems ch. 25; Lumen; AC Shadows). Here the
+	// raster depth prepass (opaque and discard surfaces at full detail, drawn this frame) bounds the camera ray from the
+	// front: traversal skips everything nearer than the closest raster surface in the pixel's 3x3 neighbourhood (so a
+	// ray off the pixel centre cannot step past a nearer edge), less a relative margin. The surface it then reaches
+	// and everything after it are shaded exactly as before; a miss traces again from the eye (raster and BVH
+	// disagree there). Transparent surfaces trace in their own TLAS and are not bounded.
+	float rfh_t_eye = 0.0; // 0: unbounded
+	const float rfh_margin = get_rt_param(RT_PARAM_RASTER_FIRST_HIT);
+	if (rfh_margin > 0.0 && !composite_enabled && !orthogonal) {
+		const ivec2 rfh_size = textureSize(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), 0);
+		const ivec2 rfh_pixel = ivec2(pixel_center * vec2(rfh_size) / vec2(RT_LAUNCH_SIZE.xy)); // same size unless split
+		float rfh_depth = 0.0; // reverse Z: the largest is the nearest
+		bool rfh_any_sky = false;
+		for (int oy = -1; oy <= 1; oy++) {
+			for (int ox = -1; ox <= 1; ox++) {
+				const float dz = texelFetch(sampler2D(prepass_depth_texture, SAMPLER_NEAREST_CLAMP), clamp(rfh_pixel + ivec2(ox, oy), ivec2(0), rfh_size - 1), 0).r;
+				rfh_any_sky = rfh_any_sky || dz <= 0.0;
+				rfh_depth = max(rfh_depth, dz);
+			}
+		}
+		if (rfh_depth > 0.0 && !rfh_any_sky) {
+			// The nearest surface's view depth, as a distance along this pixel's ray (a conservative stand-in for the
+			// neighbours' own directions: within a pixel's angle of this one).
+			vec4 rfh_view = scene_data_block.data.inv_projection_matrix * vec4(d.x, d.y, rfh_depth, 1.0);
+			rfh_t_eye = length(rfh_view.xyz / rfh_view.w) * (1.0 - rfh_margin) - RT_RASTER_FIRST_HIT_OFFSET;
 		}
 	}
 
@@ -1878,6 +1908,14 @@ void main() {
 			}
 #endif
 			const uint ray_mask = bounce == 0u ? RT_VIS_MASK : RT_PATH_BOUNCE_MASK(ps.packed_bounces_flags);
+			// Raster first hit: the camera ray starts short of the raster surface (see rfh_t_eye). Not past the cut-out
+			// probe, in a medium, through gas, or for a sample whose ray left the pixel centre's origin.
+			const float rfh_t_ray = rfh_t_eye - dot(ray_origin - inv_view[3].xyz, ray_dir);
+			bool rfh_bounded = bounce == 0u && rfh_t_ray > t_min && rfh_t_ray < t_trace && !cut_probe && medium_code == 0u && !rt_volume_enabled();
+			const float rfh_t_min_eye = t_min;
+			if (rfh_bounded) {
+				t_min = rfh_t_ray;
+			}
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -1903,6 +1941,14 @@ void main() {
 #else
 				traceRayEXT(tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
+				if (rfh_bounded && (payload.packed_bounces_flags & PRIMARY_MISS_FLAG) != 0u) {
+					// Raster and BVH disagree here (nothing past the raster surface): trace again from the eye.
+					rfh_bounded = false;
+					t_min = rfh_t_min_eye;
+					path_pack(payload, ps);
+					payload_set_cone_width(payload, cone_width);
+					continue;
+				}
 				if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 					break;
 				}

@@ -366,6 +366,19 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// depth, as the weather's distant veils) are no world geometry to trace: they stay out of the TLAS
 	// (rt_base_pass) and are drawn over the traced frame against the traced depth, under path-traced transparency too.
 	bool pt_overlays = false;
+	// Raster first hit (docs/ideas/engine-frame-budgets.md, "Item 1 design", form A): a depth pre-pass of the opaque
+	// list bounds the camera rays from the front. One view without MSAA (the trace reads the single-sample depth), and
+	// not under a depth composite, whose co-tenant's depth binding 29 already carries.
+	// The fill below adds the pre-pass's surfaces to the opaque list beside the alpha-only lists, which stay as they
+	// were. A surface the camera rays meet as opaque that the pre-pass leaves out (raster classes it as alpha: a shader
+	// that reads the screen or depth, depth_draw_never, a fade, `#if defined(RT)` overrides) would be stepped past, so
+	// with any in view the bound is off for the frame.
+	bool pt_raster_first_hit = rb_data.is_valid() && raytracing && raytracing->get_shader() &&
+			RenderRaytracing::raster_first_hit_margin() > 0.0f && p_render_data->scene_data->view_count == 1 &&
+			rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && rb_data->get_depth_fb().is_valid() &&
+			(rt_flags & SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED) == 0;
+	fill_first_hit_depth = pt_raster_first_hit;
+	first_hit_depth_missing = 0;
 	if (pt_transparency) {
 		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
 		LocalVector<GeometryInstanceSurfaceDataCache *> &alpha = render_list[RENDER_LIST_ALPHA].elements;
@@ -387,13 +400,27 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 	} else {
 		// TLAS is built from rt_instances and the path tracer writes velocity itself,
-		// so this collapses to populating the ALPHA (transparent) list only.
+		// so this collapses to populating the ALPHA (transparent) list only (and the opaque one for the raster first hit).
 		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
 
 		int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 
 		render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 		_fill_instance_data(RENDER_LIST_ALPHA, render_info);
+	}
+
+	fill_first_hit_depth = false;
+	if (pt_raster_first_hit && first_hit_depth_missing > 0) {
+		static bool missing_reported = false;
+		if (!missing_reported || OS::get_singleton()->is_stdout_verbose()) {
+			print_line(vformat("PT raster first hit: off this frame, %d surface(s) traced as opaque have no raster depth (shown once; --verbose: every frame).", first_hit_depth_missing));
+			missing_reported = true;
+		}
+		pt_raster_first_hit = false;
+	}
+	if (pt_raster_first_hit) {
+		render_list[RENDER_LIST_OPAQUE].sort_by_key();
+		_fill_instance_data(RENDER_LIST_OPAQUE, nullptr);
 	}
 
 	// Captured from build_tlas/update_uniform_set so the trace-dispatch block
@@ -450,6 +477,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
 			rt_state->sky_after_trace = pt_sky_after_trace;
+			rt_state->raster_first_hit = pt_raster_first_hit;
 			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -630,6 +658,18 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RD::get_singleton()->draw_list_end();
 			RD::get_singleton()->draw_command_end_label();
 		}
+	}
+
+	// The raster first hit's depth pre-pass, into the render buffers' depth (the trace's own depth replaces it after the
+	// trace). Opaque and discard surfaces, as the raster renderer's pre-pass draws them.
+	if (rt_state && rt_state->raster_first_hit) {
+		RENDER_TIMESTAMP("Render Depth Pre-Pass (Raster First Hit)");
+		RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Raster First Hit)");
+		Vector<Color> depth_pass_clear;
+		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers, scene_uniform_buffer_index);
+		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_DEPTH, 0, false, p_render_data->directional_light_soft_shadows, rp_uniform_set, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, 1, 0, base_specialization);
+		_render_list_with_draw_list(&render_list_params, rb_data->get_depth_fb(), RD::DRAW_CLEAR_ALL, depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
+		RD::get_singleton()->draw_command_end_label();
 	}
 
 	// Execute raytracing (replaces the opaque + motion vector pass). Without a built TLAS and its uniform set there is nothing valid to trace.

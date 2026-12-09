@@ -1652,6 +1652,9 @@ struct RTViewportState {
 	// Set per frame with it: the screen sky is drawn after the trace (docs/ideas/pt-sky-after-trace.md). Misses leave
 	// it out and write their throughput to RB_TEX_RT_SKY_WEIGHT; sky_after_trace_composite() adds sky x weight.
 	bool sky_after_trace = false;
+	// Set per frame: a full-detail opaque depth pre-pass was drawn into the render buffers' depth this frame, and
+	// camera rays start short of it (rendering/pathtracing/raster_first_hit; binding 29, RT_PARAM_RASTER_FIRST_HIT).
+	bool raster_first_hit = false;
 	Color default_bg_color; // The viewport clear color (ENV_BG_CLEAR_COLOR), from update_scene_ubo().
 	// The transparent pass's traced light cache (#72): two image pairs, written in turn.
 	RID light_cache[4];
@@ -2635,6 +2638,9 @@ public:
 	// The sky after the trace: rendering/pathtracing/sky_after_trace (RT_SKY_AFTER_TRACE=0/1 overrides it), with a
 	// single view. The weight texture is made on first use.
 	static bool sky_after_trace_wanted();
+	// rendering/pathtracing/raster_first_hit (RT_RASTER_FIRST_HIT=0/1 overrides it): the margin camera rays start short
+	// of the depth pre-pass's surface by, or 0 when off.
+	static float raster_first_hit_margin();
 	void rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used);
 	// The after-trace sky's depth mask (pt-sky-after-trace.md "Sky mask"): the weight's alpha is 0 where camera rays
 	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)

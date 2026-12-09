@@ -1121,6 +1121,15 @@ bool RenderRaytracing::sky_after_trace_wanted() {
 	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace");
 }
 
+float RenderRaytracing::raster_first_hit_margin() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_RASTER_FIRST_HIT");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	const bool wanted = env_override >= 0 ? env_override == 1 : GLOBAL_GET_CACHED(bool, "rendering/pathtracing/raster_first_hit");
+	return wanted ? MAX(0.001f, (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/raster_first_hit_margin")) : 0.0f;
+}
+
 void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used) {
 	ERR_FAIL_NULL(p_render_buffers);
 	// Made on first use; it goes with the render buffers (a resize or the viewport's end).
@@ -11065,6 +11074,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
 		// 2: drawn after the trace, misses leave it out (docs/ideas/pt-sky-after-trace.md).
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? (p_state->sky_after_trace ? 2.0f : 1.0f) : 0.0f;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RASTER_FIRST_HIT] = p_state->raster_first_hit ? raster_first_hit_margin() : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));
@@ -12230,7 +12240,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		uniforms.push_back(u);
 	}
 
-	// Bindings 29-30: Pre-pass depth/color for depth composite (shared viewports).
+	// Bindings 29-30: Pre-pass depth/color for depth composite (shared viewports). Depth also for the raster first hit
+	// (this frame's own depth pre-pass, drawn before the trace).
 	{
 		const bool composite = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED) != 0;
 		RID fallback = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
@@ -12239,7 +12250,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		// The ray-traced GI tier gathers from the raster depth (render_forward_clustered_pt.cpp, _render_rt_gi()).
 		const bool hybrid_gi = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_HYBRID_GI) != 0;
-		u.append_id((composite || hybrid_gi) ? rb->get_depth_texture() : fallback);
+		u.append_id((composite || hybrid_gi || p_state->raster_first_hit) ? rb->get_depth_texture() : fallback);
 		uniforms.push_back(u);
 
 		u = RD::Uniform();
