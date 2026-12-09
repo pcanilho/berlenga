@@ -25,6 +25,8 @@ extends Node3D
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
 #                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg[=N] adds DLSS frame generation
 #                    at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --window=exclusive|borderless  window for frame generation A/Bs: exclusive full screen, or a borderless window
+#                    exactly the screen's size (no 2 px overhang or clip region, unlike Godot's own full screen)
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
@@ -403,6 +405,17 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a == "--window=exclusive":
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+		elif a == "--window=borderless":
+			var screen := DisplayServer.window_get_current_screen()
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+			DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
+			DisplayServer.window_set_position(DisplayServer.screen_get_position(screen))
+			DisplayServer.window_set_size(DisplayServer.screen_get_size(screen))
+		if a.begins_with("--window="):
+			print("GRASS_WINDOW %s mode=%d size=%s screen=%s" % [a.substr(9), DisplayServer.window_get_mode(), DisplayServer.window_get_size(), DisplayServer.screen_get_size()])
 	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_cmdline_user_args().has("--tet-cages"):
