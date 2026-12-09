@@ -18,7 +18,9 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint sample_begin;
 	uint sample_end;
 	uint pass; // RT_PASS_*: the trace, or a reuse pass after it (one dispatch over the whole frame)
-	uint pad0;
+	// ORCA per-frame radiance cache (rendering/pathtracing/radiance_cache_per_frame): 0 off, 1 the sparse pass (one
+	// pixel per 4x4 tile traces full paths and fills the cache), 2 the reconstruction pass (the other pixels read it).
+	uint orca_phase;
 	uint pad1;
 	uint pad2;
 }
