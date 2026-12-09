@@ -448,6 +448,17 @@ means either a coarser page instead of the blend (a visible loss while pages str
 the blend as a callable with its own allocation (path tracer core). PC line: next-batch-terrain-vt.md, bounce hit
 groups on for the s1_pt launches.
 
+Bounce light fix (9 Dec). The 4090 (build 1a71b98d) halved S1's path-traced frame with bounces from pages only
+(136 vs 272 ms median), but the frame was 4% darker (35.4 dB against the blend; shaded ground -17%, sunlit rock -1%).
+Cause: with no blend to fall back on, tm_vt_sample took side-page texels the side bake had left empty. A side bake
+keeps only the faces that pick its side and clears every layer to zero elsewhere, so canyon-wall bounces read black
+ground, and texels at a page's edge filtered part-empty. Now such a hit falls to the pages from above (they hold every
+point of the ground), and a part-baked texel is divided by its baked share, as premultiplied alpha is (every layer is
+cleared to zero, so the filtered value is the baked one times the share). Primary hits and raster are unchanged.
+Checked on the cloud through a temporary raster build where every pixel read the pages as a bounce does (S1, 960):
+before the fix the right half of the frame was 1.5 to 4.8 levels darker and 8.9% of pixels off by more than 8; after
+it the frame matches the normal one within one level in every tile (mean 71.8 vs 71.7).
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel

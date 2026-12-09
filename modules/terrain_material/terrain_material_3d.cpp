@@ -2463,39 +2463,56 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_w
 	float fp = max(min(la, lb), max(la, lb) / max(terrain_vt_params2.x, 1.0));
 	float lf = max(log2(max(fp, 1e-9) / terrain_vt_params.x), 0.0);
 	r_key = tm_vt_key(p_side, int(floor(lf)), p_wp);
-	vec2 uv;
-	float sc, dep;
 	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
 	// per pixel, never a coarser page's blur (bounces: the coarser pages, above). One tm_vt_find call site.
+	// p_any reads in up to two passes: a side page whose texels here hold no face that picks its side (the side bake
+	// discards the others and leaves them cleared to zero) gives way to the pages from above, which hold every point
+	// of the ground. Taking those empty texels made pages-only bounces read black ground (PC, 9 Dec: shaded ground
+	// 17% darker than with the blend).
 	int side = p_side;
-	int lv = int(floor(lf));
 	bool found = false;
-	for (int it = 0; it < 2 * 16; it++) {
-		if (tm_vt_find(side, lv, p_wp, uv, sc, dep)) {
-			found = true;
-			break;
-		}
-		if (!p_coarser && !p_any) {
-			break;
-		}
-		lv++;
-		if (lv >= int(terrain_vt_params.y)) {
-			if (side < 0) {
+	vec2 uv, gx, gy;
+	float sc, dep;
+	for (int pass = 0; pass < 2; pass++) {
+		int lv = int(floor(lf));
+		found = false;
+		for (int it = 0; it < 2 * 16; it++) {
+			if (tm_vt_find(side, lv, p_wp, uv, sc, dep)) {
+				found = true;
 				break;
 			}
-			side = -1;
-			lv = int(floor(lf));
+			if (!p_coarser && !p_any) {
+				break;
+			}
+			lv++;
+			if (lv >= int(terrain_vt_params.y)) {
+				if (side < 0) {
+					break;
+				}
+				side = -1;
+				lv = int(floor(lf));
+			}
 		}
+		if (!found) {
+			break;
+		}
+		tm_vt_axes(side, p_dx, p_dy, dx, dy);
+		gx = dx * sc;
+		gy = dy * sc;
+		if (!p_any || side < 0) {
+			break;
+		}
+		float cov = mix(textureGrad(terrain_vt_atlas1, uv, gx, gy).a, textureGrad(terrain_vt_atlas2, uv, gx, gy).g, terrain_vt_params2.z);
+		if (cov >= 0.5) {
+			break;
+		}
+		side = -1;
 	}
 	if (!found) {
 		r0 = r1 = r2 = vec4(0.0);
 		r3 = vec4(0.0, 0.0, 0.0, 1.0); // a: why not (the debug view): 1 the level not resident
 		return false;
 	}
-	if (side != p_side) {
-		tm_vt_axes(side, p_dx, p_dy, dx, dy);
-	}
-	vec2 gx = dx * sc, gy = dy * sc;
 	float bc = terrain_vt_params2.z;
 	float down = 0.0;
 	if (side >= 0 || p_depth) {
@@ -2524,6 +2541,16 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, vec3 p_w
 	r1 = vec4(a1.rg, mix(a1.ba, a2, bc));
 	r2 = vec4(a3.rg, mix(a3.ba, a4, bc));
 	r3 = vec4(a5, down, r1.a > 0.999 ? 0.0 : 3.0); // b: over 0.5 where the normal looks down; a: 3 not baked there
+	if (p_any && r1.a > 1e-3 && r1.a < 0.999) {
+		// The filter's footprint over a page's edge (baked texels beside cleared ones): every layer was cleared to zero,
+		// so the filtered values are the baked ones times the baked share; divide it back out (as premultiplied alpha).
+		float k = 1.0 / r1.a;
+		r0 *= k;
+		r1.rgb *= k;
+		r1.a = 1.0;
+		r2 *= k;
+		r3.rgb *= k;
+	}
 	// Texels with no ground under them (the page's edge past the landscape, a side page's empty sky) are not baked:
 	// the blend per pixel.
 	return r1.a > 0.999 || p_any;
