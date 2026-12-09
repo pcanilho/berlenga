@@ -188,13 +188,19 @@ bool sc_visibility_ids() {
 // and record crossfade already decided which pixels hold its depth, so the colour pass skips them (UE 5.8's "masked
 // materials only in early Z" default). docs/ideas/gpu-driven-plants.md, step 5l.
 bool sc_color_after_prepass() {
-	return ((sc_packed_1() >> 18) & 1U) != 0; // 17: reserved (dither_fade on its branch)
+	return ((sc_packed_1() >> 18) & 1U) != 0;
 }
 
 // A directional light's cascades drawn in one pass over the atlas (docs/ideas/shadow-caching.md, single-pass
 // cascades): each instance takes its cascade's scene data from ShadowViews and is placed in that cascade's rectangle.
 bool sc_shadow_views() {
 	return ((sc_packed_1() >> 16) & 1U) != 0;
+}
+
+// The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
+// so early depth tests stay for every other draw).
+bool sc_dither_fade() {
+	return ((sc_packed_1() >> 17) & 1U) != 0;
 }
 
 float sc_luminance_multiplier() {

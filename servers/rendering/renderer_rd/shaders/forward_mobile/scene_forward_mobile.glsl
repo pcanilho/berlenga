@@ -909,8 +909,8 @@ layout(location = 2) in vec4 color_interp;
 layout(location = 3) in vec2 uv_interp;
 #endif
 
-#if defined(TEXTURE_STREAMING)
-vec2 streaming_uv;
+#if defined(TEXTURE_STREAMING) || defined(STREAMING_UV_USED)
+vec2 streaming_uv; // STREAMING_UV: written by the shader even with streaming off, read only with it on
 #endif
 
 #if defined(UV2_USED) || defined(USE_LIGHTMAP)

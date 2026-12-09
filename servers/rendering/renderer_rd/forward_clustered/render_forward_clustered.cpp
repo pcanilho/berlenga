@@ -638,6 +638,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		} else {
 			pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && !surf->owner->in_camera_cutout;
 		}
+		// Shadows of a fading draw stay whole (its stand-in or original casts the same shape).
+		if constexpr (p_pass_mode != PASS_MODE_SHADOW && p_pass_mode != PASS_MODE_SHADOW_DP && p_pass_mode != PASS_MODE_SDF && p_pass_mode != PASS_MODE_DEPTH_MATERIAL) {
+			pipeline_specialization.dither_fade = surf->owner->dither_fade;
+		}
 
 		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
 			pipeline_specialization.use_light_soft_shadows = element_info.uses_softshadow;
@@ -1569,6 +1573,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	const bool cutout_fill = p_render_list == RENDER_LIST_OPAQUE && !p_append;
 	const bool cutout_test = cutout_fill && p_render_data->scene_data->view_count == 1;
 	uint32_t cutout_out_of_reach = 0;
+	const bool dithered_fade = GLOBAL_GET_CACHED(bool, "rendering/visibility_range/dithered_fade");
 
 	//fill list
 
@@ -1616,6 +1621,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		bool uses_gi = false;
 		bool uses_motion = false;
 		float fade_alpha = 1.0;
+		if (p_pass_mode == PASS_MODE_COLOR) {
+			inst->dither_fade = false;
+		}
 
 		// A MultiMesh whose records fade per record on the GPU (step 4) stays opaque: the cull pass dithers each record.
 		if ((inst->fade_near || inst->fade_far) && !_mm_cull_record_ranges(inst)) {
@@ -1806,7 +1814,13 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 #endif
 
 				if (fade_alpha < FADE_ALPHA_PASS_THRESHOLD) {
-					force_alpha = true;
+					// A visibility-range fade of an opaque surface is dithered in the opaque passes where the project asks for
+					// it (sc_dither_fade); GeometryInstance3D.transparency and blended surfaces go through the alpha pass.
+					if (dithered_fade && !p_alpha_only && inst->force_alpha >= FADE_ALPHA_PASS_THRESHOLD && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
+						inst->dither_fade = true;
+					} else {
+						force_alpha = true;
+					}
 				}
 
 				// Alpha-only (RT) routes via rt_pass_flags so RT-overridden

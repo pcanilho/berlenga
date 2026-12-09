@@ -48,6 +48,13 @@ class HLOD3D : public Node3D {
 	real_t occluder_min_size = 4.0;
 	real_t occluder_error = 0.1;
 	String bake_path;
+	// Impostor kinds (docs/ideas/impostors-hlod.md): compact, heavy meshes (trees, dense rocks) join level 0 as one
+	// MultiMesh of octahedral impostors per cell and kind, raster only; the path tracer gets the meshes themselves.
+	bool impostors = true;
+	real_t impostor_max_size = 64.0;
+	int impostor_min_triangles = 1000;
+	int impostor_frames = 8;
+	bool impostor_fade = true; // originals fade out over their impostor node (VISIBILITY_RANGE_FADE_DEPENDENCIES)
 
 	Node3D *root = nullptr; // "HLODCells": what bake() made
 	Dictionary stats;
@@ -61,6 +68,7 @@ class HLOD3D : public Node3D {
 		bool original = true; // one of the placed meshes, not a cell's stand-in
 		bool shared = false; // its mesh is placed many times (keep_instanced): left to the renderer's instancing at level 0
 		bool hull_only = false; // a finer cell's hull node: only hung on the coarser cell
+		int kind = -1; // its impostor kind (level 0 draws it as impostors), or -1
 		PackedVector3Array hull_vertices; // global: a finer cell's hulls, passed up the levels
 		PackedInt32Array hull_indices;
 	};
@@ -88,17 +96,53 @@ class HLOD3D : public Node3D {
 		PackedVector3Array hull_vertices;
 		PackedInt32Array hull_indices;
 		LocalVector<GeometryInstance3D *> children; // originals (level 0) or finer cells' nodes
+		// Sources to merge, appended only while the cell is built and freed after (one cell's geometry in memory at a
+		// time, as each HLOD actor is built from its own children alone).
+		LocalVector<Pair<const Source *, Transform3D>> pending;
 		AABB aabb;
 		bool has_aabb = false;
 	};
 
+	struct ImpostorKind {
+		Ref<Mesh> mesh; // the original
+		Ref<Mesh> impostor;
+		real_t radius = 0.0; // of the mesh's box, unscaled
+		real_t scale_min = 1.0; // over its instances
+		real_t scale_max = 1.0;
+		real_t begin = 0.0; // where its impostor is under error_pixels: its frame texel at most error_at(begin)
+		real_t end = 0.0; // where it is under half a pixel
+		int frame_size = 64;
+	};
+	struct ImpostorCell {
+		int kind = -1;
+		Vector3 origin;
+		LocalVector<Transform3D> xforms; // global
+		LocalVector<GeometryInstance3D *> children;
+	};
+	// Runtime: the impostor nodes bake() made (or a loaded scene holds), swapped to their meshes while path traced.
+	LocalVector<ObjectID> impostor_nodes;
+	bool impostors_traced = false;
+	bool impostors_found = false;
+	double impostor_check = 0.0;
+
+	static int _triangle_count(const Ref<Mesh> &p_mesh);
+	bool _impostor_candidate(const Source &p_source) const;
+	static uint64_t _mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size);
+	Ref<Mesh> _impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cached);
+	bool _path_traced() const;
+	void _find_impostor_nodes();
+	void _show_impostors(bool p_traced);
+	Dictionary _make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVector<ImpostorKind> &r_kinds, HashMap<Vector3i, ImpostorCell> &r_cells);
+
 	void _collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipped);
 	static Ref<Material> _surface_material(GeometryInstance3D *p_node, const Ref<Mesh> &p_mesh, int p_surface);
-	void _append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform);
+	static Array _simplify_part(const Part &p_part, real_t p_error, bool p_tangents);
+	static LocalVector<Array> _reduced_surfaces(const Ref<Mesh> &p_mesh, real_t p_error);
+	void _append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, LocalVector<Array>> &r_arrays);
 	void _append_hull(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, Geometry3D::MeshData> &r_hulls);
-	Ref<ArrayMesh> _build(Cell &r_cell, bool p_cutout, real_t p_error, int &r_triangles_in, int &r_triangles_out, LocalVector<int> *r_made = nullptr);
+	Ref<ArrayMesh> _build(Cell &r_cell, bool p_cutout, real_t p_error, int64_t &r_triangles_in, int64_t &r_triangles_out, LocalVector<int> *r_made = nullptr);
 	// A cell's stand-in: from bake_path when its inputs' hash matches the saved one, else built (and saved there).
-	Ref<ArrayMesh> _stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int &r_triangles_in, int &r_triangles_out, int &r_cached);
+	Ref<ArrayMesh> _stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int64_t &r_triangles_in, int64_t &r_triangles_out, int &r_cached);
 	static uint64_t _parts_hash(const Cell &p_cell, bool p_cutout, real_t p_error);
 	void _save(const Ref<Resource> &p_res, const String &p_file, uint64_t p_hash);
 	Ref<Resource> _load(const String &p_file, uint64_t p_hash);
@@ -107,6 +151,7 @@ class HLOD3D : public Node3D {
 	int _bake_occluders(const LocalVector<Source> &p_sources, Node *p_owner);
 
 protected:
+	void _notification(int p_what);
 	static void _bind_methods();
 	// For WorldPartition3D: the node bake() made (null before), and whether bake() hung p_node on a stand-in.
 	Node3D *_get_cells_root() const { return root; }
@@ -139,6 +184,18 @@ public:
 	String get_bake_path() const { return bake_path; }
 	void set_keep_instanced(int p_count);
 	int get_keep_instanced() const { return keep_instanced; }
+	void set_impostors(bool p_enable) { impostors = p_enable; }
+	bool is_impostors() const { return impostors; }
+	void set_impostor_max_size(real_t p_size) { impostor_max_size = MAX(p_size, (real_t)0.0); }
+	real_t get_impostor_max_size() const { return impostor_max_size; }
+	void set_impostor_min_triangles(int p_count) { impostor_min_triangles = MAX(p_count, 0); }
+	int get_impostor_min_triangles() const { return impostor_min_triangles; }
+	void set_impostor_frames(int p_frames) { impostor_frames = CLAMP(p_frames, 2, 32); }
+	int get_impostor_frames() const { return impostor_frames; }
+	void set_impostor_fade(bool p_enable) { impostor_fade = p_enable; }
+	bool is_impostor_fade() const { return impostor_fade; }
+	// Whether the impostor nodes draw the meshes themselves now (the viewport path traces).
+	bool is_impostors_traced() const { return impostors_traced; }
 
 	// The geometric error (metres) a stand-in may have at p_distance: error_pixels at 2160 lines through 60 degrees.
 	real_t error_at(real_t p_distance) const;
