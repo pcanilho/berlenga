@@ -13,10 +13,14 @@ extends Node3D
 #   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
 #   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
+#   --no-visible-record-filter  rendering/gpu_driven/visible_record_filter off: colour and motion passes draw every culled record the prepass drew, seen or not (A/B)
 #   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
+#   --no-motion-previous-vertex  rendering/gpu_driven/motion_previous_vertex off: the motion pass runs vertex() twice (A/B)
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --no-shadow-lods  GrassField3D.shadow_lods off: every sun cascade draws the full blades (A/B)
 #   --no-blade-state  GrassField3D.blade_state off: each blade vertex works out its wind again (A/B)
+#   --no-ray-shells  GrassField3D.ray_shells off: no path tracing sward shells for the blade tiles (A/B with ray_proxies)
+#   --blade-wind-state  GrassField3D.blade_pose_state off: only the wind per blade, the pose per vertex (A/B)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out and any --set=<setting>:<value> (e.g. a raster and a path traced pair,
 #                    or realtime A/Bs of per-frame settings); the scene args stay on the command line.
@@ -69,7 +73,7 @@ extends Node3D
 #   --ambient=K      the sky light's energy times K
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
-#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa: lighting diagnostics (grass.md, "Light inside the sward")
+#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa|ssao|fsr2: lighting diagnostics (grass.md, "Light inside the sward")
 #   --flower-drifts=0  meadow flowers without their drifts (VegetationField3D.flower_drifts): the before frame
 #   --cpu-fill       build grass tiles on the CPU instead of the GPU fill (grass.md, stage 3a)
 #   --litter-wind=x,z  downwind lean of the leaf drift (VegetationField3D.litter_wind), e.g. 0.6,0
@@ -158,7 +162,8 @@ extends Node3D
 #                    thins under it (GrassField3D.undergrowth_field), unless --sward-shade=0
 #   --far=0          without the plants' colour on the ground beyond their range (before/after)
 #   --far            a high view over the land, to see plants thin out and the ground take over
-#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames)
+#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames); GRASS_DOLLY: each walking
+#                    frame's wall time and the grass tiles it built
 #   --terrain-material  the ground drawn with TerrainMaterial3D (its grass tint calls grass_ground())
 #   --clearing       a closed wood with a clearing opened by VegetationField3D.density_mask, seen
 #                    from 40 m up across its edge; --clearing=0 the same wood and camera, no mask
@@ -274,6 +279,8 @@ var no_impostors := false
 var clearing := -1 # -1 off, 0 the wood without its mask, 1 with it.
 const CLEARING_C := Vector2(0.0, 24.0)
 var dolly := false
+var dolly_last_us := 0 # --dolly: the last walking frame's time and tile builds (GRASS_DOLLY lines).
+var dolly_builds := Vector3i()
 var swamp := false
 var swamp_close := false
 var ground_mat: ShaderMaterial
@@ -455,6 +462,16 @@ func _no_blade_state(p_node: Node) -> void:
 	if p_node is GrassField3D:
 		p_node.blade_state = false
 
+# --no-ray-shells: no field gives its tiles a path tracing sward shell (A/B with rendering/pathtracing/ray_proxies on).
+func _no_ray_shells(p_node: Node) -> void:
+	if p_node is GrassField3D:
+		p_node.ray_shells = false
+
+# --blade-wind-state: every field keeps only the wind per blade (step 3d), not its whole pose (3f).
+func _blade_wind_state(p_node: Node) -> void:
+	if p_node is GrassField3D:
+		p_node.blade_pose_state = false
+
 # --no-shadow-lods: every field, also those made later.
 func _no_shadow_lods(p_node: Node) -> void:
 	if p_node is GrassField3D:
@@ -492,6 +509,10 @@ func _ready() -> void:
 			raster = true # Checks only: no need to path trace every frame.
 		elif a == "--raster": raster = true
 		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
+		elif a == "--no-instance-state-batched": ProjectSettings.set_setting("rendering/gpu_driven/instance_state_batched", false)
+		elif a == "--no-mm-cull-batched": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_cull_batched", false)
+		elif a == "--no-color-skip-cutout": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_skip_cutout", false)
+		elif a == "--no-prepass-motion": ProjectSettings.set_setting("rendering/gpu_driven/prepass_motion_vectors", false)
 		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
 		elif a == "--no-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/occlusion_culling", false)
 		elif a == "--no-mm-lod": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_lod", false)
@@ -499,10 +520,14 @@ func _ready() -> void:
 		elif a == "--no-clusters": ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 		elif a == "--no-color-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
 		elif a == "--no-prepass-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
+		elif a == "--no-visible-record-filter": ProjectSettings.set_setting("rendering/gpu_driven/visible_record_filter", false)
 		elif a == "--no-shadow-receiver-mask": ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
+		elif a == "--no-motion-previous-vertex": ProjectSettings.set_setting("rendering/gpu_driven/motion_previous_vertex", false)
 		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 		elif a == "--no-shadow-lods": get_tree().node_added.connect(_no_shadow_lods)
 		elif a == "--no-blade-state": get_tree().node_added.connect(_no_blade_state)
+		elif a == "--no-ray-shells": get_tree().node_added.connect(_no_ray_shells)
+		elif a == "--blade-wind-state": get_tree().node_added.connect(_blade_wind_state)
 		elif a == "--weather": weather = true
 		elif a == "--fairy": fairy = true
 		elif a == "--deer-bed": deer_bed = true
@@ -869,6 +894,8 @@ func _ready() -> void:
 		cover.name = "Cover"
 		cover.populate_on_ready = false
 		cover.tile_size = 4.0
+		if OS.get_cmdline_user_args().has("--no-draw-blocks") and "draw_block_size" in cover:
+			cover.draw_block_size = 0.0 # --no-draw-blocks: every streamed tile its own cells (the A/B baseline)
 		cover.biome = _cover_biome()
 		if flood.x >= 0.0 or river:
 			var fsp: Array[PlantSpecies] = []
@@ -1192,6 +1219,13 @@ void fragment() {
 	if OS.get_environment("GRASS_DIAG").contains("ssaa"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		get_viewport().scaling_3d_scale = 2.0
+	# ssao: a normal-roughness prepass, as the game's raster tier has; fsr2: FSR 2 from half scale, so moving plants
+	# draw in the motion pass as with any upscaler (the visible-record filter's lavapipe check, gpu-driven-plants.md 5j).
+	if OS.get_environment("GRASS_DIAG").contains("ssao"):
+		env.ssao_enabled = true
+	if OS.get_environment("GRASS_DIAG").contains("fsr2"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+		get_viewport().scaling_3d_scale = 0.5
 	_raster_scaling = get_viewport().scaling_3d_mode
 	_raster_scale = get_viewport().scaling_3d_scale
 	_pt_scaling()
@@ -2292,6 +2326,8 @@ func _near_plants() -> void:
 	f.far_volume = false
 	f.populate_on_ready = false
 	f.tile_size = 4.0
+	if OS.get_cmdline_user_args().has("--no-draw-blocks") and "draw_block_size" in f:
+		f.draw_block_size = 0.0
 	var b := Biome.new()
 	b.species = species
 	f.biome = b
@@ -3248,7 +3284,13 @@ func _checks() -> void:
 						# The range a species is drawn to (its pixel reach for small ones, VegetationField3D.detail_reach);
 						# a cell ends past it by up to its own width (0.75 of a tile cut in cells).
 						var rng := cover.get_species_range(int(cd.a))
-						if cd.r < 0.0 or cd.r > 1.0 or absf(floorf(cd.g) - floorf(rng)) > 1e-3 or ch.visibility_range_end < rng * 1.05 - 1e-3 or ch.visibility_range_end > rng * 1.05 + 0.75 * cover.tile_size + 1e-3:
+						# A draw block (VegetationField3D.draw_block_size, names "..._b<x>_<z>") ends past it by its own width.
+						var span: float = cover.tile_size
+						if "_b" in String(ch.name):
+							span = maxf(1.0, roundf(cover.draw_block_size / cover.tile_size)) * cover.tile_size
+							if "_bp" in String(ch.name):
+								span *= 4.0 # a parent of sparse blocks (VegetationField3D DRAW_BLOCK_FAN)
+						if cd.r < 0.0 or cd.r > 1.0 or absf(floorf(cd.g) - floorf(rng)) > 1e-3 or ch.visibility_range_end < rng * 1.05 - 1e-3 or ch.visibility_range_end > rng * 1.05 + 0.75 * span + 1e-3:
 							bad += 1
 		_check("plants carry rank and range for thinning", ranged > 1000 and bad == 0, "%d ranged, %d bad" % [ranged, bad])
 	_path_checks()
@@ -4337,6 +4379,17 @@ func _process(dt: float) -> void:
 	if test:
 		return
 	if dolly and n >= 20:
+		# Every walking frame's wall time and the tiles it built: what crossing a tile row costs.
+		var now_us := Time.get_ticks_usec()
+		var tb: Vector3i = grass.get_tile_builds()
+		if dolly_last_us > 0:
+			print("GRASS_DOLLY n=%d ms=%.1f built=%s grass_build_ms=%.1f ring_ms=%.1f" % [n, (now_us - dolly_last_us) / 1000.0, str(tb - dolly_builds), grass.get_build_time_msec(), grass.get_ring_build_msec()])
+			if cover and cover.streaming:
+				# VegetationField3D's own main-thread share (tile commits, then draw blocks rebuilt; --no-draw-blocks A/B).
+				var vs: Dictionary = cover.get_stream_frame_stats()
+				print("VEG_DOLLY n=%d stream_ms=%.2f blocks_ms=%.2f block_nodes=%d patches=%d overflow=%d rebuilds=%d waiting=%d" % [n, vs["stream_ms"], vs["blocks_ms"], vs["block_nodes"], vs.get("block_patches", 0), vs.get("block_overflow", 0), vs.get("block_rebuilds", 0), vs.get("block_waiting", 0)])
+		dolly_last_us = now_us
+		dolly_builds = tb
 		# Walk into the land: plants grow in one by one as they come into range.
 		var fwd := -cam.global_transform.basis.z
 		fwd.y = 0.0
@@ -4840,11 +4893,20 @@ func _time_realtime() -> void:
 		_sky_settled = true
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
+	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	for i in time_frames:
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
 		last = now
+		if grass and grass.get_tile_builds() != tb:
+			print("GRASS_TILE_BUILDS frame %d: %s more (near, ring, shell), %.1f ms" % [i, str(grass.get_tile_builds() - tb), ms[ms.size() - 1]])
+			tb = grass.get_tile_builds()
+	# Every frame's time, in order: a pattern (every other frame slow, a run of slow frames) tells hitches apart.
+	var each := PackedStringArray()
+	for v in ms:
+		each.append("%.1f" % v)
+	print("GRASS_REALTIME_FRAMES " + " ".join(each))
 	var sorted := ms.duplicate()
 	sorted.sort()
 	var mean := 0.0
@@ -4867,11 +4929,15 @@ func _time_raster() -> void:
 	var gpu := PackedFloat64Array()
 	var wall := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
+	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	for i in raster_time:
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		wall.append((now - last) / 1000.0)
 		last = now
+		if grass and grass.get_tile_builds() != tb:
+			print("GRASS_TILE_BUILDS frame %d: %s more (near, ring, shell), %.1f ms" % [i, str(grass.get_tile_builds() - tb), wall[wall.size() - 1]])
+			tb = grass.get_tile_builds()
 		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 	gpu.sort()
 	wall.sort()

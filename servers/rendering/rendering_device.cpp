@@ -8543,6 +8543,24 @@ void RenderingDevice::compute_list_dispatch_indirect(ComputeListID p_list, RID p
 	_check_transfer_worker_buffer(buffer);
 }
 
+void RenderingDevice::compute_list_add_buffer_usage(ComputeListID p_list, RID p_buffer, bool p_write) {
+	ERR_RENDER_THREAD_GUARD();
+
+	ERR_FAIL_COND(p_list != ID_TYPE_COMPUTE_LIST);
+	ERR_FAIL_COND(!compute_list.active);
+
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL_MSG(buffer, "Only storage buffers can be declared.");
+
+	if (p_write && _buffer_make_mutable(buffer, p_buffer)) {
+		draw_graph.add_synchronization();
+	}
+	if (buffer->draw_tracker != nullptr) {
+		draw_graph.add_compute_list_usage(buffer->draw_tracker, p_write ? RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ_WRITE : RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
+	}
+	_check_transfer_worker_buffer(buffer);
+}
+
 void RenderingDevice::compute_list_add_barrier(ComputeListID p_list) {
 	ERR_RENDER_THREAD_GUARD();
 

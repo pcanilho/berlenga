@@ -183,6 +183,7 @@ public:
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const;
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh);
+	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer);
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones);
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced);
@@ -230,6 +231,7 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) = 0;
+	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) = 0;
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
