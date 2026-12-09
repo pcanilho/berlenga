@@ -1300,6 +1300,11 @@ public:
 				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
 				// shadows' widest blocker search.
 				bool masked = false;
+				// The GPU-culled MultiMesh records drawn into it culled to the receivers in the depth pre-pass (and, under
+				// volumetric fog, the froxels the screen reads): `masked` but also with fog, which leaves the CPU's off.
+				bool gpu_masked = false;
+				// Cached: its moving part may be culled to the receivers (the still part serves later views).
+				bool moving_masked = false;
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;
@@ -1315,6 +1320,8 @@ public:
 		uint32_t shadow_count;
 		// The directional cascades' casters culled by a receiver mask this frame (cull_hidden_casters).
 		bool receiver_mask = false;
+		// The GPU masks (per MultiMesh record, from the depth): also under volumetric fog, whose froxels mark them.
+		bool receiver_mask_gpu = false;
 
 		struct SDFGI {
 			//have arrays here because SDFGI functions expects this, plus regions can have areas
