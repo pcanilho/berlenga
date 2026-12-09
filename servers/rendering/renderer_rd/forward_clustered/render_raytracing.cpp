@@ -1599,9 +1599,74 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		}
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
-	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d",
-			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces));
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d budget_evicted=%d",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted));
 	mem_stats_pending_surfaces = 0;
+	merged_mm_budget_evicted = 0;
+}
+
+// rendering/pathtracing/multimesh_capture_resident_budget_mb (docs/ideas/multimesh-capture-residency.md): the merged
+// and captured MultiMesh entries are a resident pool with a soft budget, as Unreal keeps ray tracing geometry
+// (r.RayTracing.UseReferenceBasedResidency with r.RayTracing.ResidentGeometryMemoryPoolSizeInMB): over the budget,
+// entries no TLAS has referenced for RESIDENT_MIN_IDLE frames go, least recently traced first, until the pool fits.
+// Streamed plant cells that stay alive but out of every ray's reach (a camera that moved on) no longer wait out the
+// TTL (multimesh_blas_cache_ttl_frames, an hour at 60 fps) holding their buffers and BLASes. Entries traced in the
+// last RESIDENT_MIN_IDLE frames are never evicted, so a pool whose traced set alone passes the budget only stops
+// growing (soft limit, as Unreal's). Measured every RESIDENT_MEASURE_FRAMES frames: one walk of the pool.
+void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
+	// RT_MM_RESIDENT_IDLE_FRAMES: test override of the idle age (lavapipe draws a frame in tens of seconds).
+	static const int idle_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_IDLE_FRAMES").to_int();
+	static const uint32_t RESIDENT_MIN_IDLE = idle_env > 0 ? uint32_t(idle_env) : 30u;
+	static const uint32_t RESIDENT_MEASURE_FRAMES = MIN(16u, RESIDENT_MIN_IDLE);
+	if (p_frame % RESIDENT_MEASURE_FRAMES != 0) {
+		return;
+	}
+	int64_t budget_mb = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/multimesh_capture_resident_budget_mb");
+	static const String budget_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_BUDGET_MB"); // A/B override.
+	if (!budget_env.is_empty()) {
+		budget_mb = budget_env.to_int();
+	}
+	struct Idle {
+		uint32_t last_used_frame = 0;
+		uint64_t bytes = 0;
+		RID handle;
+		bool operator<(const Idle &p_other) const { return last_used_frame < p_other.last_used_frame; }
+	};
+	LocalVector<Idle> idle;
+	uint64_t total = 0;
+	for (const RID &rid : merged_mm_pool.get_owned_list()) {
+		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		if (!e) {
+			continue;
+		}
+		// Buffers as allocated, and the BLAS at about 64 bytes a triangle (a compacted triangle BLAS; NVIDIA's best
+		// practices put builds at 50-100 B a triangle), as the capture budget estimates it.
+		const uint64_t triangles = e->idx_capacity > 0 ? e->idx_capacity / 3 : e->vtx_capacity_bytes / (12 * 3);
+		const uint64_t bytes = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 +
+				e->prev_pos_capacity_bytes + (e->blas.is_valid() ? triangles * 64 : 0);
+		total += bytes;
+		if (e->last_used_frame != 0 && p_frame - e->last_used_frame > RESIDENT_MIN_IDLE) {
+			idle.push_back({ e->last_used_frame, bytes, rid });
+		}
+	}
+	merged_mm_resident_bytes = total;
+	if (budget_mb < 0) {
+		return; // -1: TTL only.
+	}
+	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
+	if (total <= budget || idle.is_empty()) {
+		return;
+	}
+	idle.sort();
+	for (const Idle &i : idle) {
+		if (total <= budget) {
+			break;
+		}
+		_free_merged_mm_entry(i.handle);
+		total -= MIN(total, i.bytes);
+		merged_mm_budget_evicted++;
+	}
+	merged_mm_resident_bytes = total;
 }
 
 void RenderRaytracing::prepare_frame() {
@@ -1632,6 +1697,7 @@ void RenderRaytracing::prepare_frame() {
 			_free_merged_mm_entry(p_handle);
 		}
 	});
+	_evict_merged_mm_over_budget(current_frame);
 	_rt_prune_handle_map(particle_mm_entries, particle_mm_prune, merged_mm_pool);
 	_rt_prune_handle_map(shared_captured_mm_entries, shared_captured_mm_prune, merged_mm_pool);
 

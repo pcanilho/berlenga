@@ -3509,6 +3509,9 @@
 			Number of frames a merged MultiMesh BLAS is kept alive in the path tracer cache after its last visible frame. At 60 fps, the default of 3600 corresponds to approximately one minute. Once this threshold is exceeded the BLAS and all merged vertex, attribute, and index buffers are freed. Decrease this value to reclaim GPU memory when MultiMeshes disappear from the scene.
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
+		<member name="rendering/pathtracing/multimesh_capture_resident_budget_mb" type="int" setter="" getter="" default="1024">
+			Soft memory budget, in megabytes, of the path tracer's merged and captured MultiMesh geometry (vertex buffers and BLASes). Over the budget, entries that no ray has reached for 30 frames are freed, least recently traced first, before [member rendering/pathtracing/multimesh_blas_cache_ttl_frames] runs out. Entries traced in the last 30 frames are never freed, so the budget can be passed. [code]-1[/code] keeps entries for the whole TTL.
+		</member>
 		<member name="rendering/pathtracing/multimesh_cache_cpu_transforms" type="bool" setter="" getter="" default="false">
 			When enabled, setting [member MultiMesh.buffer] keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer. This allows the path tracer to read per-instance transforms without performing a GPU-to-CPU readback on first access, eliminating the one-time stall that occurs otherwise.
 			[b]Warning:[/b] Enabling this setting increases CPU memory usage. Every [MultiMesh] that assigns [member MultiMesh.buffer] will maintain a full duplicate of its transform data in RAM.

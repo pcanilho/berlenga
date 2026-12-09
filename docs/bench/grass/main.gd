@@ -143,7 +143,7 @@ extends Node3D
 #                    thins under it (GrassField3D.undergrowth_field), unless --sward-shade=0
 #   --far=0          without the plants' colour on the ground beyond their range (before/after)
 #   --far            a high view over the land, to see plants thin out and the ground take over
-#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames)
+#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames); --dolly=M walks M m a frame
 #   --terrain-material  the ground drawn with TerrainMaterial3D (its grass tint calls grass_ground())
 #   --clearing       a closed wood with a clearing opened by VegetationField3D.density_mask, seen
 #                    from 40 m up across its edge; --clearing=0 the same wood and camera, no mask
@@ -258,6 +258,7 @@ var no_impostors := false
 var clearing := -1 # -1 off, 0 the wood without its mask, 1 with it.
 const CLEARING_C := Vector2(0.0, 24.0)
 var dolly := false
+var dolly_step := 0.3
 var swamp := false
 var swamp_close := false
 var ground_mat: ShaderMaterial
@@ -548,9 +549,11 @@ func _ready() -> void:
 		elif a == "--clearing" or a == "--clearing=0":
 			forest = true
 			clearing = 0 if a.ends_with("=0") else 1
-		elif a == "--dolly":
+		elif a == "--dolly" or a.begins_with("--dolly="):
 			far_view = true
 			dolly = true
+			if a.contains("="):
+				dolly_step = float(a.get_slice("=", 1))
 		elif a == "--terrain-material": terrain_mat = true
 		elif a == "--far-cover": far_cover = true
 		elif a == "--forest=in":
@@ -4298,7 +4301,7 @@ func _process(dt: float) -> void:
 		# Walk into the land: plants grow in one by one as they come into range.
 		var fwd := -cam.global_transform.basis.z
 		fwd.y = 0.0
-		var p := cam.position + fwd.normalized() * 0.3
+		var p := cam.position + fwd.normalized() * dolly_step
 		cam.position = Vector3(p.x, height(p.x, p.z) + 2.0, p.z)
 	# Before/after of the far colour bake: the earlier hand-matched far colour, set over the baked one.
 	if OS.get_environment("GRASS_DIAG").contains("handfar") and n == frames - 5:
