@@ -159,6 +159,21 @@ PC A/B (meadow PT, RR 0.75 default): `RT_RASTER_FIRST_HIT=0` vs `=1`, interleave
 for the trace pass and the new "Render Depth Pre-Pass (Raster First Hit)" range, plus a 100% crop still pair. Gate: trace
 pass saving larger than the pre-pass cost, crops identical within the run-to-run noise.
 
+**4090 result (9 Dec, build d5117884, meadow PT 0.75, ray proxies off; judge fork/pc-results/9dec/judge_d5117884_meadow.md):
+FAIL, code reverted.** On vs off interleaved: frame 63.31/63.24 vs 57.80/58.19 ms (+5.3). The pre-pass costs 4.96 ms and the
+trace does not drop (33.97/33.88 vs 33.45/33.86 ms); no frame fell back, images equal within the run-to-run floor
+(52.7 dB on-off vs 55.2/53.7 dB off-off, on-on). Primary traversal in front of the first surface is not what the meadow's
+trace pays for: closest-hit traversal already ends at the first hit, as the caveat above expected. The switch is
+reverted (dead code otherwise); rt_param 124 is free again.
+
+**Form B is not worth building for the meadow either.** The interleaved bounce0 line (meadow_budget_a8a59ab5.md) puts
+the whole primary hit, its material and its light samples at 11.1 ms of the 33.1 ms trace; the bounces are 22.0 ms.
+B would replace at most that 11.1 ms with the raster depth pre-pass (5.0 ms) plus the raster opaque pass (5.1 ms
+today), so about 1 ms at best, against a change in how first hits look. The meadow's trace cost is in the bounces:
+the radiance cache already saves 8.3 ms there (nocache 66.90 ms), so the levers are bounce count and where paths end
+in the cache (ORCA, ray proxies, plant stand-ins), not the first hit. Shipped titles' raster-first advantage is real
+in scenes where primary shading dominates; ours does not.
+
 Sources for this section: SEED, Hybrid Rendering for Real-Time Ray Tracing, Ray Tracing Gems ch. 25 (2019)
 https://media.contentapi.ea.com/content/dam/ea/seed/presentations/2019-ray-tracing-gems-chapter-25-barre-brisebois-et-al.pdf ;
 Vulkan VK_EXT_ray_tracing_invocation_reorder proposal https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_ray_tracing_invocation_reorder.html ;
