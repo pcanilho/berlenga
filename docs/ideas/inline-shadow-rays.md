@@ -367,6 +367,38 @@ callable) inline traced 45.6 ms against 54.4.
 Default now off (traced). Inline comes back when foliage tests its alpha without a callable (render_mode
 rt_opacity_albedo in the grass and leaf shaders, hit group 0's test inline) and OMM is on, then re-measured.
 
+## RTX 4090 meadow, 9 Dec: the gap grew, and why it stays
+
+Integration a8a59ab5 (main with the minimal plant and grass any-hit pass, 8efa8349), meadow PT at 0.75, same launch:
+traced 56.97 ms median, PT trace 33.26; inline 73.75, trace 50.51. All +17 ms is in the trace pass, and it grew from
++11 ms on 40c39c52 while the traced trace pass fell from 61.3 to 33.3 ms.
+
+Counted on lavapipe (debug counters in the inline loop, forest `--custom`, 480x270): every candidate that comes back
+to the loop is a custom leaf and costs one callable (27.2 M calls for 27.2 M candidates over 16 frames, 30.4 M queries;
+62% of queries make at least one call). The number of shader invocations is the same as the traced any-hits: inline
+does not run more alpha tests, each one costs more. Traced, the any-hit is launched by traversal with the payload and
+the hit attributes live. Inline, each candidate first returns from `rayQueryProceedEXT` into the closest hit, which
+then makes a callable round trip with the ray query's traversal state live around it. That is two hand-offs a
+candidate instead of one. The 8 Dec any-hit cut made the work inside each test smaller for both paths, which leaves
+the fixed cost a candidate as most of what remains, so the relative gap widened.
+
+The grass cannot leave the callable. Its shadow is `BACKLIGHT = ALBEDO * back`, and ALBEDO is built in fragment() from
+the blade's varyings and the fire, mud, salt, frost, snow and wetness fields. No `rt_opacity_albedo`-style
+material-data test can stand for it, and OMM does not help a back-lit blade, which lets light through instead of
+cutting it out. In the meadow almost every sun ray crosses grass or bamboo leaves, so any inline variant, including a
+retrace through the pipeline on the first custom candidate, pays at least the traced cost.
+
+Sources: NVIDIA, "Best Practices for Using NVIDIA RTX Ray Tracing (Updated)": a ray query's state sits in the caller's
+registers, and per-hit divergent code is slow inline, so prefer DispatchRays for several shading models. Epic,
+"MegaLights in Unreal Engine" (5.8 docs): alpha-masked materials need `r.MegaLights.HardwareRayTracing.EvaluateMaterialMode 1`
+(the ray tracing pipeline), with a warned cost. Arm, "Reducing ray traced shadow costs for foliage with OMM" (Oct 2026):
+the ray-query path does not evaluate materials, and OMM cut non-opaque hits from 8.6 M to 0.01 M on the pipeline path.
+No 2025-2026 source runs foliage material any-hits from inside a ray query loop.
+
+Decision: shadow rays stay on the pipeline (inline default off, as 8 Dec). The levers for foliage shadow cost are on
+the traced path: OMM for cut-out leaves (Mega Geometry branch) and a minimal any-hit for back-lit plants (8efa8349,
+done). Inline is kept for scenes whose non-opaque casters are hit group 0 or rt_opacity_albedo only.
+
 ## Next steps (not built)
 
 0. Built (8 Dec): `RT_FLAG_SCENE_NO_SHADOW_FALLBACK` (RT_FLAGS bit 20, scene feature elision), setting
