@@ -1,0 +1,56 @@
+# Grass in the sun's shadow maps: coverage-preserving LOD per cascade
+
+Status: design (9 Dec 2026), waiting on Paulo's pick between this, grass out of the shadow maps (Fortnite), and grass
+in the nearest cascade only.
+
+## The cost
+
+RTX 4090, meadow raster (8 Dec GPU trace, `meadow_raster`, cached cascades from PR 448 in the build):
+shadow draws 9.1 ms a frame, cascade 0 3.3 ms, cascade 1 3.5 ms, cascade 2 1.9 ms, cascade 3 0.5 ms. The cached still
+layer is copied in for 0.02 ms a cascade; what is left is what moves, and in the meadow that is the swaying grass and
+plants, drawn whole in every cascade they reach. (The trace's 15 ms "Shadow Render (L3) (Copy)" event overlaps the
+async sky levels: waiting, not shadow work.)
+
+Caching cannot take the grass: its sway (0.3-0.8 m) is larger than a quarter texel in every cascade but the
+kilometre-scale ones (`cached_motion_bound`, shadow-caching.md). Single-pass cascades (built, PC job shc5) cut draws
+and passes, not blade triangles.
+
+## What shipped engines do, newest first
+
+- Unreal 5.7 Nanite Foliage (2025): VSM performance "requires you to disable animation in the distance"; far leaves
+  become voxels. https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage
+- Fortnite Chapter 4 (Epic, 2023): grass not rendered into shadow maps at all, screen-space contact shadows only (the
+  artists liked their softer intensity control); trees cast from hidden proxies (~60k vs 300k+ triangles); WPO in the
+  shadow pass culled by distance from the camera; sun page caching abandoned (moving sun, animated trees).
+  https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4
+- Bend Studio screen-space shadows (Days Gone 2019, other Sony titles; SIGGRAPH 2023 talk, public sample code):
+  per-pixel sun rays marched through the depth buffer for contact detail shadow maps miss.
+  https://www.bendstudio.com/blog/inside-bend-screen-space-shadows/
+- Background: stochastic simplification of aggregate detail (Cook, Halstead, Planck, Ryu, "Stochastic Simplification
+  of Aggregate Detail", SIGGRAPH 2007): drop a fraction of many small elements and scale the rest so the total area
+  (coverage) stays the same. No newer source does this for shadow maps specifically.
+
+## Design (the recommended option)
+
+1. Per cascade, a blade keeps full detail while it is wider than a shadow texel. Where a blade is thinner than a
+   texel (its width / texel < 1), its shadow is only a contribution to the texel's average occlusion, so the cascade
+   draws a fraction p of blades chosen by a stable per-blade hash (the same blades every frame, no shimmer), each
+   widened by 1/p, so the covered area, and the filtered shadow, are unchanged in expectation (Cook et al. 2007).
+2. The fraction and widening live in the grass cull job's shadow views (PR 441's JobView per view), so one job
+   serves every cascade (multi-view jobs, single-pass branch).
+3. Sway stays on: no frozen shadows.
+4. Bend's screen-space shadows over the near field add the contact detail that coarser cascades lose (and that
+   grass self-shadowing needs today too). Screen-space only, so nothing off-screen depends on them.
+5. Switches: a setting per part, on by default after the PC gate; env overrides for the A/B.
+
+## Proof
+
+- Cloud: grass bench stills against a 16384 px shadow ground truth (`perf_gate --ref`, as for sub-texel grass in
+  shadow-caching.md): LOD on must be no further from the reference than LOD off.
+- PC: meadow raster, two interleaved launches each of off/on; shadow ms per cascade.
+- Sizing line first: meadow raster with grass shadows off vs on (the share of 9.1 ms the grass is).
+
+## Owners
+
+Grass geometry and its cull job: the plants owner (PR 441). Cascades, the multi-view job and the screen-space pass:
+the shadow caching thread.
