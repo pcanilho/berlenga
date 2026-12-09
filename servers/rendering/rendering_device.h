@@ -90,6 +90,19 @@ private:
 	bool local_device_processing = false;
 	bool is_main_instance = false;
 
+	// Stall reporter (main instance): a thread that, when no frame has been drawn for BERLENGA_STALL_REPORT_S seconds
+	// (default 20, 0 off), says whether the render thread is waiting on the GPU or stuck on the CPU, and the last pass
+	// it recorded. A GPU queue waiting on a signal that never comes, or a CPU-side stall, is otherwise silent.
+	SafeNumeric<uint64_t> stall_frames;
+	SafeNumeric<uint64_t> stall_gpu_wait_since_usec;
+	Mutex stall_label_mutex;
+	String stall_last_label;
+	Thread stall_thread;
+	SafeFlag stall_thread_exit;
+	bool stall_thread_started = false;
+	static void _stall_reporter_thread(void *p_self);
+	void _stall_note_label(const String &p_label);
+
 protected:
 	static void _bind_methods();
 
@@ -1374,6 +1387,8 @@ private:
 		// BLAS storage. Old storage stays alive until every TLAS has caught up with it.
 		uint64_t relocation_serial = 0;
 
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
+
 #ifdef DEV_ENABLED
 		// TLAS last built by acceleration_structure_build_batch(): the BLASes its instances reference.
 		LocalVector<RID> batch_blases;
@@ -1464,7 +1479,9 @@ public:
 	// don't wait for the sky scope's commands, so work between them (the path tracer's trace) can run beside the sky's
 	// passes; readers of the sky's textures still wait for them (pt-sky-after-trace.md). Per-pass profiling leaves it
 	// off, so each sky pass keeps its own interval, unless the profile is async-aware.
-	void set_async_sky_detached(bool p_detached);
+	// p_band: the same for the sky group (ASYNC_GROUP_SCOPE), where the radiance map's time-sliced band runs; only the
+	// map's composition, on the cycle's last frame, reads what it draws (async-sky.md).
+	void set_async_sky_detached(bool p_detached, bool p_band = false);
 	// RD_PROFILE_ASYNC=1: timestamps in an async scope run on its queue, named "[lane] pass"; main queue timestamps
 	// don't wait for scope commands, so profiles keep the async overlap (frame-graph.md).
 	bool is_profiling_async() const { return draw_graph.is_profile_async(); }
@@ -1973,6 +1990,12 @@ private:
 
 public:
 	ComputeListID compute_list_begin();
+	// Names the list in GPU markers and the pass census when it is recorded outside any label (C++ only; the default
+	// is its first shader's name). Free when neither markers nor the census are on.
+	void compute_list_set_debug_name(ComputeListID p_list, const String &p_name);
+	// The frame's tail begins here (upscaling, Ray Reconstruction, post): the next frame's async work that needs nothing
+	// the tail uses may start beside it (rendering/rendering_device/async_compute_frame_overlap). C++ only.
+	void mark_frame_tail();
 	void compute_list_bind_compute_pipeline(ComputeListID p_list, RID p_compute_pipeline);
 	void compute_list_bind_uniform_set(ComputeListID p_list, RID p_uniform_set, uint32_t p_index);
 	void compute_list_set_push_constant(ComputeListID p_list, const void *p_data, uint32_t p_data_size);
@@ -2282,6 +2305,8 @@ private:
 	bool recording_settings_follow = false;
 	bool async_settings_follow = false;
 	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
+	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
+	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.
 	SafeFlag recording_settings_dirty;
 	void _on_project_settings_changed();
 	void _update_recording_settings();

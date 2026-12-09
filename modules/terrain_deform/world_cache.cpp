@@ -18,6 +18,8 @@
 
 #include "world_cache.h"
 
+#include "world_cache_code.gen.h"
+
 #include "core/config/project_settings.h"
 #include "core/crypto/crypto_core.h"
 #include "core/io/compression.h"
@@ -28,6 +30,7 @@
 #include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/safe_refcount.h"
 
 // Large pieces of a key are digested with XXH64 first (below); inlined here, so the module does not depend on how
@@ -35,13 +38,37 @@
 #define XXH_INLINE_ALL
 #include "thirdparty/zstd/common/xxhash.h"
 
+#ifdef WINDOWS_ENABLED
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
+
 namespace {
 
 Mutex cache_mutex;
 bool resolved = false;
 bool enabled = false;
 String root;
-uint64_t exe_stamp[2] = { 0, 0 };
+// What the key holds for the code: the build's source fingerprint (WORLD_CACHE_CODE_HASH, modules/terrain_deform/SCsub),
+// or the executable's size and modification time when BERLENGA_WORLD_CACHE_KEY=exe (every rebuild starts clean, as
+// before 8 Dec 2026) or the fingerprint is missing.
+uint8_t code_key[32] = {};
+bool code_from_exe = false;
+
+// Per stage, for the report (get_stage_report): pieces loaded and missed, time spent loading, time between a miss and
+// its store (the stage computing that piece), bytes stored.
+struct StageStats {
+	uint64_t loaded = 0;
+	uint64_t missed = 0;
+	uint64_t stored = 0;
+	uint64_t stored_bytes = 0;
+	uint64_t load_usec = 0;
+	uint64_t compute_usec = 0;
+};
+Mutex stats_mutex;
+HashMap<String, StageStats> stage_stats;
+HashMap<String, uint64_t> miss_start; // stage/name -> ticks of the miss
 SafeNumeric<uint64_t> loaded_count;
 SafeNumeric<uint64_t> stored_count;
 SafeNumeric<uint64_t> evicted_count;
@@ -68,12 +95,22 @@ void resolve() {
 	} else if (path.begins_with("res://") || path.begins_with("user://")) {
 		path = ps->globalize_path(path);
 	}
-	const String exe = OS::get_singleton()->get_executable_path();
-	exe_stamp[0] = FileAccess::get_modified_time(exe);
-	Ref<FileAccess> f = FileAccess::open(exe, FileAccess::READ);
-	exe_stamp[1] = f.is_valid() ? f->get_length() : 0;
-	if (exe_stamp[0] == 0 || DirAccess::make_dir_recursive_absolute(path) != OK) {
-		enabled = false; // no stamp for the engine, or nowhere to write: compute everything
+	const String code = WORLD_CACHE_CODE_HASH;
+	code_from_exe = OS::get_singleton()->get_environment("BERLENGA_WORLD_CACHE_KEY") == "exe" || code.length() != 64;
+	if (code_from_exe) {
+		const String exe = OS::get_singleton()->get_executable_path();
+		const uint64_t stamp[2] = { FileAccess::get_modified_time(exe), uint64_t(MAX(FileAccess::get_size(exe), int64_t(0))) };
+		if (stamp[0] == 0) {
+			enabled = false; // no stamp for the engine: compute everything
+			return;
+		}
+		memcpy(code_key, stamp, sizeof(stamp));
+	} else {
+		const Vector<uint8_t> h = code.hex_decode();
+		memcpy(code_key, h.ptr(), MIN(int64_t(h.size()), int64_t(sizeof(code_key))));
+	}
+	if (DirAccess::make_dir_recursive_absolute(path) != OK) {
+		enabled = false; // nowhere to write: compute everything
 		return;
 	}
 	root = path;
@@ -114,7 +151,8 @@ bool make_shard(const String &p_name) {
 // set, and that set to the next small store, so warm launches regrew what they had just stored (issue 431). Now the
 // folders' sizes are counted once (on the first store) and kept up to date, and a store that takes the sum over the
 // cap deletes the oldest pieces of the whole cache (by write time, least recently written first) down to 80% of it.
-// Pieces of an older engine are never read again (the key holds the executable's stamp), so they go first.
+// A load touches its piece's time (touch_piece), so the order is least recently used, as ccache's LRU cleanup: pieces of
+// older code (no longer keyed) and of scenes not run lately go first, pieces every launch reads stay.
 Mutex budget_mutex;
 bool budget_counted = false;
 uint64_t total_bytes = 0;
@@ -214,10 +252,10 @@ WorldCacheKey::WorldCacheKey(const char *p_stage) {
 	CryptoCore::SHA256Context *c = memnew(CryptoCore::SHA256Context);
 	c->start();
 	ctx = c;
-	const char tag[] = "berlenga world cache 2"; // 2: large pieces by XXH64 digest
+	const char tag[] = "berlenga world cache 3"; // 2: large pieces by XXH64 digest; 3: code fingerprint, not the exe
 	bytes(tag, sizeof(tag));
 	bytes(p_stage, strlen(p_stage) + 1);
-	bytes(exe_stamp, sizeof(exe_stamp));
+	bytes(code_key, sizeof(code_key));
 }
 
 WorldCacheKey::~WorldCacheKey() {
@@ -291,21 +329,63 @@ bool read_piece(const char *p_stage, const String &p_name, uint64_t &r_raw, Vect
 	return f->get_buffer(r_packed.ptrw(), packed) == packed;
 }
 
+// A piece read now: its modification time set to now, so eviction (oldest first) keeps what launches use.
+void touch_piece(const char *p_stage, const String &p_name) {
+	const String path = piece_path(p_stage, p_name);
+#ifdef WINDOWS_ENABLED
+	_wutime(reinterpret_cast<const wchar_t *>(path.utf16().get_data()), nullptr);
+#else
+	utime(path.utf8().get_data(), nullptr);
+#endif
+}
+
+void note_load(const char *p_stage, const String &p_name, uint64_t p_start, bool p_hit) {
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	MutexLock lock(stats_mutex);
+	StageStats &st = stage_stats[String(p_stage)];
+	st.load_usec += now - p_start;
+	if (p_hit) {
+		st.loaded++;
+	} else {
+		st.missed++;
+		miss_start[String(p_stage) + "/" + p_name] = now;
+	}
+}
+
+void note_store(const char *p_stage, const String &p_name, uint64_t p_bytes) {
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	MutexLock lock(stats_mutex);
+	StageStats &st = stage_stats[String(p_stage)];
+	st.stored++;
+	st.stored_bytes += p_bytes;
+	const String k = String(p_stage) + "/" + p_name;
+	HashMap<String, uint64_t>::Iterator it = miss_start.find(k);
+	if (it) {
+		st.compute_usec += now - it->value;
+		miss_start.remove(it);
+	}
+}
+
 } // namespace
 
 bool WorldCache::load(const char *p_stage, const String &p_name, uint8_t *r_data, size_t p_size) {
 	if (!is_enabled()) {
 		return false;
 	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	uint64_t raw = 0;
 	Vector<uint8_t> src;
 	if (!read_piece(p_stage, p_name, raw, src) || raw != p_size) {
+		note_load(p_stage, p_name, t0, false);
 		return false;
 	}
 	if (p_size > 0 && Compression::decompress(r_data, int64_t(p_size), src.ptr(), src.size(), Compression::MODE_ZSTD) != int64_t(p_size)) {
+		note_load(p_stage, p_name, t0, false);
 		return false;
 	}
 	loaded_count.increment();
+	touch_piece(p_stage, p_name);
+	note_load(p_stage, p_name, t0, true);
 	return true;
 }
 
@@ -313,16 +393,21 @@ bool WorldCache::load_any(const char *p_stage, const String &p_name, Vector<uint
 	if (!is_enabled()) {
 		return false;
 	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	uint64_t raw = 0;
 	Vector<uint8_t> src;
 	if (!read_piece(p_stage, p_name, raw, src) || raw > (uint64_t(1) << 31)) {
+		note_load(p_stage, p_name, t0, false);
 		return false;
 	}
 	r_data.resize(int64_t(raw));
 	if (raw > 0 && Compression::decompress(r_data.ptrw(), int64_t(raw), src.ptr(), src.size(), Compression::MODE_ZSTD) != int64_t(raw)) {
+		note_load(p_stage, p_name, t0, false);
 		return false;
 	}
 	loaded_count.increment();
+	touch_piece(p_stage, p_name);
+	note_load(p_stage, p_name, t0, true);
 	return true;
 }
 
@@ -358,6 +443,7 @@ void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t 
 		return;
 	}
 	stored_count.increment();
+	note_store(p_stage, p_name, HEADER_SIZE + uint64_t(packed));
 	keep_budget(path, HEADER_SIZE + uint64_t(packed));
 }
 
@@ -376,4 +462,26 @@ uint64_t WorldCache::get_evicted() {
 uint64_t WorldCache::get_budget() {
 	resolve();
 	return budget;
+}
+
+Dictionary WorldCache::get_stage_report() {
+	resolve();
+	Dictionary d;
+	MutexLock lock(stats_mutex);
+	for (const KeyValue<String, StageStats> &kv : stage_stats) {
+		Dictionary st;
+		st["loaded"] = int64_t(kv.value.loaded);
+		st["missed"] = int64_t(kv.value.missed);
+		st["stored"] = int64_t(kv.value.stored);
+		st["stored_mb"] = double(kv.value.stored_bytes) / (1024.0 * 1024.0);
+		st["load_s"] = double(kv.value.load_usec) * 1e-6;
+		st["compute_s"] = double(kv.value.compute_usec) * 1e-6;
+		d[kv.key] = st;
+	}
+	return d;
+}
+
+String WorldCache::get_code_key() {
+	resolve();
+	return code_from_exe ? String("exe") : String::hex_encode_buffer(code_key, 8);
 }

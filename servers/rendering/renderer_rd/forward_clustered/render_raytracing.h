@@ -2346,6 +2346,8 @@ public:
 	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)
 	// rejects every other pixel before shading, as the raster sky's test against scene depth does.
 	static bool sky_after_trace_mask_wanted();
+	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
+	static bool sky_band_beside_trace_wanted();
 	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
 	RID rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // The mask alone.
 	RID rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // Sky colour + the mask.

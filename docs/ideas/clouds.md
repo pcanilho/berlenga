@@ -1927,3 +1927,88 @@ gate). The far deck's steps were finer than its aerial perspective shows. The 40
 grazing15); a default change waits for its numbers and a path traced frame.
 The three switches together (baked sky light, grazing cap 1.5, fine-step relax 3), same shot: half-res pass -17% to -23%
 against the two bases either side, the radiance band -13%, 48.6 dB (47.3 dB worst tile, over the gate). Section F: stack.
+
+## Sky cost: the cell table (8 Dec 2026; issue 435)
+
+Pricing the parts of a cloud sample on the CPU renderer by evaluating each twice: the detail erosion's texture reads +5%
+on the half-res pass (+16% on the radiance band); the cumulus cell search so large that its doubled shader ran the
+compiler out of memory. Each sample walks up to nine neighbouring cells (fewer with the cells' reach mask) and for each
+that can reach it draws the cell's cloud from about twenty hashes, reads the cover noise at the cell's middle in sparse
+skies, and with storms its type and base.
+
+Horizon's answer is a 2D weather map read once a sample (Schneider 2015, 2017), which presumes a continuous coverage
+field; Nubis Cubed bakes the whole density into voxels. This sky's cumulus are discrete clouds with their own outlines,
+heights and lives, so the exact equivalent is a table of each cell's draw, the per-instance data a renderer keeps in a
+buffer instead of deriving it per vertex. WeatherMap3D.cloud_cell_table (off by default; needs the cells' reach mask): each frame a
+canvas shader runs wc_cell_params and wc_cell_bump (the same functions the march falls back to) for the 64 x 64 cells
+of the mask's window and stores, 7 texels a cell: the cloud's middle, size and draw; its age and height and sag hashes;
+its frame offset hashes and the cover at the cell's middle; its type and base at its middle (with storms); its three
+bumps. wc_cells fetches them; a cell outside the window, or a table baked for another evolve, is drawn as before.
+The same clouds to the table's half floats (a cloud's middle within 0.3 m). Off until the 4090 A/B; bench --cell-table,
+sky material cloud_cell_table_on 0 to read the draws computed in the same launch.
+Measured (CPU renderer, sky bench low sun cover 0.6, two pairs): 55.7 dB against the draws computed (57.8 dB worst
+tile); the half-res pass -2% and -11%, the radiance band -3% and -12% (lavapipe's texel fetches cost much of what the
+hashes do; the 4090 decides, section F shot celltable). With it off the frame is 70 dB from the build before (the bump
+offset now multiplied in another order).
+
+## Sky cost: what bounds the 4090 passes (Nsight, 8 Dec 2026; issue 435)
+
+Meadow raster, 1440p at realtime 0.75, build 40c39c52, settled frame: GPU frame 58.5 ms, of which Sky Half Res
+(Reprojected) 15.4-16.2 ms, Sky Octmap Half Res 9.9-11.2 ms (40-60 ms in the first frames, the whole map at once),
+quarter and resolve under 0.2 ms.
+
+Whole-frame counters say the GPU is mostly empty: SM throughput 17% of peak, warps inactive with the SM idle 44% of the
+time, about 1.1 thread groups resident per SM on the main queue, compute warps 2.7% of peak. The passes are tiny: the 8x8
+block marches one ray per 8x8 pixels, 240 x 135 = 32,400 rays, about 1,000 warps, where the 4090 holds 128 SMs x 48
+warps; the octmap band is 128 x 8 = 1,024 rays, 32 warps. So each pass is one wave, and lasts as long as its longest
+warp's chain of dependent instructions, with two or fewer warps per scheduler to hide latency. This matches the earlier
+4090 findings: 4x more rays (4x4 block) cost about 1.85x, the settled mode's 4x fewer rays cost the same as 8x8.
+
+The cost maps (bench --debug-cost, lavapipe, cover 0.6 low sun) give the gap between what lavapipe measures (the sum)
+and what the 4090 pays (the longest warp): mean ray 118 density reads, longest 32-ray warp 838 (7x the mean); the mean
+warp's longest ray is 1.15-1.43x the mean ray as a warp's rays spread from adjacent to four pixels apart. So a lavapipe
+saving reaches the 4090 only as far as it shortens the longest rays (grazing, thick cloud); scripts/warp model in the
+clouds thread's scratch (warpmodel.py) prices that.
+
+Does the octmap need a refresh every frame? It is not redrawn every frame: one band of 1/16 is, and drawing it less
+often would not shorten the frames that draw it, since 32 warps cost the longest ray either way. The levers are the same
+as for the view pass.
+
+Plan, in the order of what each saves on a one-wave pass:
+1. Overlap the two passes: they share no data (the band writes its own texture), so with no barrier between them, or one
+   dispatch for both, the frame pays about the longer (16 ms) instead of the sum (27 ms). No image change.
+2. Run them beside the frame: compute on the main queue was active 34.5% of the frame against 16% on the async queue, and
+   the async queue showed no resident thread groups in the sampled counters, so the passes look serialised with the
+   graphics work. Started at the top of the frame on the async queue (the inputs are last frame's and the camera), the
+   rest of the frame fills the idle SMs. Owner: the frame graph (async-sky.md).
+3. Shorten the longest warp: march each ray with K invocations (REPROJECTION_SEGMENT, the k4 launch; Smolder, SIGGRAPH
+   2026 Advances, also splits volumes into at most 4 segments a pixel and leans on wave intrinsics); cap a ray's samples
+   (Unreal's view and reflection sample caps); the grazing step cap (grazing15 shot).
+4. The octmap's rays at reflection grade: cloud_radiance_refine 1 (octmap -54% lavapipe, 40 dB unfiltered, to be judged
+   on the filtered radiance) and a lower sample cap for the band, as Unreal's reflection capture does.
+Correction (coordinator, same day): the capture ran with --gpu-profile, which keeps the async groups on the main queue
+and serialises the passes, so the queue split and the back-to-back passes above are artefacts of profiling. Unprofiled,
+the two passes are separate async groups that can already overlap; 1 and 2 wait on a clean trace without --gpu-profile.
+The per-pass serial costs and the one-wave reading stand, so 3 and 4 are the work.
+Cloud checks: pixel-identical frames for 1 and 2, the frame graph's RD_GRAPH_STATS for the barrier, and warpmodel.py on
+the cost maps for 3 and 4.
+
+### 8 Dec evening: segments on the 4090, workgroups, and a sample budget
+
+The PC's segments test (40c39c52) made the sky much slower: Sky Half Res (Reprojected) 12.5 ms at K=1, 68.9 at K=4,
+70.9 at K=4 without sharing, 120.7 at K=8; the octmap band 8.0, 15.4, 14.3, 25.4. The segments are the workgroup's z, so
+they run on the same SMs as K=1 while the split about doubles the work (lavapipe +96%). The octmap band shows the real
+bound: 1,024 rays in 8x8 groups is 16 workgroups, so about 16 of the 4090's 128 SMs get sky work at all. That fits the
+earlier 4090 numbers (4x the rays through 4x the groups cost 1.85x; 4x the octmap rows 1.5x) and the landscape's same
+pass at 36% SM against the meadow's 2-3%. So the lever is more workgroups for the same rays: RD_SKY_GROUP=8x4|4x4 (the
+compute passes' workgroup; default 8x8), frames identical on lavapipe (4x4 99 dB; 8x4 75.6 dB, the runs' own spread).
+Splitting a pass into row bands would not give short async dispatches (each band's rays still run to their end on few
+SMs); bounded dispatches need the march split in time with the ray's state kept between dispatches (wavefront path
+tracing: Laine, Karras and Aila, HPG 2013), the next design if the frame graph's async coupling needs it (NVIDIA,
+"Advanced API Performance: Async Compute and Overlap": don't use long async workloads unless they finish before the sync
+queue depends on them).
+A per-ray sample budget (past N in-cloud samples the fine steps take the long step) was tried and dropped: inside thick
+cloud the long steps still sample, so even a budget of 1 left the longest rays' samples (53) and reads (838) unchanged; a
+real cap needs growing steps, a visible change.
+4090 (build 38918589, meadow raster, settled; Sky Half Res (Reprojected) and Sky Octmap Half Res): 8x8 12.7 and 8.1 ms,
+8x4 12.3 and 7.6, 4x4 9.1 and 6.5. 4x4 is the default (compute_group 2): about 5 ms a frame, identical frames.

@@ -938,6 +938,17 @@ bool RenderRaytracing::sky_after_trace_mask_wanted() {
 	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace_mask");
 }
 
+bool RenderRaytracing::sky_band_beside_trace_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_BAND_BESIDE_TRACE");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_band_beside_trace");
+}
+
 RID RenderRaytracing::rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const {
 	ERR_FAIL_NULL_V(p_render_buffers, RID());
 	return p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) ? p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) : RID();
@@ -3231,14 +3242,16 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
+	// The jobs' entries are per-frame rows, which follow the persistent ones.
+	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	const struct {
 		uint32_t job_count;
 		float growth;
 		int32_t lod_mode;
 		float lod_tolerance;
 		float camera[3];
-		uint32_t pad;
-	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, 0 };
+		uint32_t row_offset;
+	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset };
 	const uint32_t groups_x = MIN(jobs, 65535u);
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
@@ -10556,6 +10569,9 @@ BitField<RSE::RenderingNotReadyReason> RenderRaytracing::get_not_ready_reasons()
 	BitField<RSE::RenderingNotReadyReason> reasons = not_ready_frame == RSG::rasterizer->get_frame_number() ? frame_not_ready_reasons : BitField<RSE::RenderingNotReadyReason>(0);
 	if (SceneShaderRaytracing::get_singleton()->is_compiling()) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
+	}
+	if (SceneShaderRaytracing::get_singleton()->is_precompiling()) {
+		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE);
 	}
 	return reasons;
 }

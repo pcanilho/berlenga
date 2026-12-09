@@ -7533,11 +7533,16 @@ struct MakeSetJob {
 };
 
 // Species sets in the world cache (world_cache.h; issue 431): a set is a pure function of its call (the generators
-// draw from their own seeded hashes) and of the code, which the cache's key already holds (the executable's stamp), so
+// draw from their own seeded hashes) and of the code, which the cache's key already holds (the code's fingerprint), so
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
 const char *SET_STAGE = "plant_sets_v1";
+// One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
+// the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
+// piece there.
+const char *VARIANTS_STAGE = "plant_variants_v1";
+thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
 String set_temp_path(const String &p_name) {
@@ -7551,22 +7556,24 @@ String set_cache_name(const StringName &p_method, const Array &p_args) {
 	WorldCacheKey key(SET_STAGE);
 	const CharString m = String(p_method).utf8();
 	key.array(m.get_data(), m.length());
+	// Objects as their stored properties (a resource argument, such as make_bamboo_edge's grove, by what it holds, not
+	// by its instance id, which differs between launches and never matched).
 	int len = 0;
-	if (encode_variant(p_args, nullptr, len, false) != OK || len <= 0) {
+	if (encode_variant(p_args, nullptr, len, true) != OK || len <= 0) {
 		return String();
 	}
 	Vector<uint8_t> buf;
 	buf.resize(len);
-	if (encode_variant(p_args, buf.ptrw(), len, false) != OK) {
+	if (encode_variant(p_args, buf.ptrw(), len, true) != OK) {
 		return String();
 	}
 	key.array(buf.ptr(), buf.size());
 	return key.finish();
 }
 
-bool set_load(const String &p_name, Variant &r_result) {
+bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET_STAGE) {
 	Vector<uint8_t> bytes;
-	if (!WorldCache::load_any(SET_STAGE, p_name, bytes) || bytes.is_empty()) {
+	if (!WorldCache::load_any(p_stage, p_name, bytes) || bytes.is_empty()) {
 		return false;
 	}
 	const String path = set_temp_path(p_name);
@@ -7587,7 +7594,7 @@ bool set_load(const String &p_name, Variant &r_result) {
 	return true;
 }
 
-void set_store(const String &p_name, const Variant &p_result) {
+void set_store(const String &p_name, const Variant &p_result, const char *p_stage = SET_STAGE) {
 	Ref<Resource> holder;
 	holder.instantiate();
 	holder->set_meta(SNAME("set"), p_result);
@@ -7600,7 +7607,7 @@ void set_store(const String &p_name, const Variant &p_result) {
 	if (err == OK) {
 		const Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(path);
 		if (!bytes.is_empty()) {
-			WorldCache::store(SET_STAGE, p_name, bytes.ptr(), bytes.size());
+			WorldCache::store(p_stage, p_name, bytes.ptr(), bytes.size());
 		}
 	}
 	DirAccess::remove_absolute(path);
@@ -7678,13 +7685,53 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 }
 } // namespace
 
+// The live plant shaders for a set loaded from the cache (one compile per shader code), as make_sets shares them.
+static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[3], const Ref<Shader> &p_impostor) {
+	HashMap<String, Ref<Shader>> by_code;
+	for (const Ref<Shader> &sh : p_shaders) {
+		if (sh.is_valid()) {
+			by_code.insert(sh->get_code(), sh);
+		}
+	}
+	if (p_impostor.is_valid()) {
+		by_code.insert(p_impostor->get_code(), p_impostor);
+	}
+	HashSet<ObjectID> seen;
+	set_share_shaders(p_set, by_code, true, seen);
+}
+
+Variant PlantGenerator::_set_cached(const char *p_method, const Array &p_args, Variant (*p_make)(void *), void *p_user) {
+	if (in_set_job || !Thread::is_main_thread()) {
+		return p_make(p_user); // inside a cached set (its piece holds this), or on a worker (keys read resources)
+	}
+	const String name = set_cache_name(StringName(p_method), p_args);
+	Variant out;
+	if (!name.is_empty() && set_load(name, out)) {
+		_plant_shader(false);
+		_plant_shader(true);
+		_plant_shader(false, true);
+		_impostor_shader();
+		share_live_shaders(out, shaders, impostor_shader);
+		return out;
+	}
+	in_set_job = !name.is_empty();
+	out = p_make(p_user);
+	in_set_job = false;
+	if (!name.is_empty() && out.get_type() != Variant::NIL) {
+		set_store(name, out);
+	}
+	return out;
+}
+
 void PlantGenerator::_make_set_job(void *p_jobs, uint32_t p_index) {
 	MakeSetJob &job = static_cast<MakeSetJob *>(p_jobs)[p_index];
 	if (!job.cache_name.is_empty() && set_load(job.cache_name, job.result)) {
 		job.from_cache = true;
 		return;
 	}
+	in_set_job = !job.cache_name.is_empty();
 	_make_set_job_run(&job);
+	in_set_job = false;
 	if (!job.cache_name.is_empty() && job.error.is_empty() && job.result.get_type() != Variant::NIL) {
 		set_store(job.cache_name, job.result);
 	}
@@ -7983,63 +8030,10 @@ vec3 rotate_about(vec3 v, vec3 axis, float a) {
 }
 
 void vertex() {
-	// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
-	// pixels, cards drop out in rank order, shrinking to their pivot, and the survivors grow to
-	// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
-	// a card's triangles only once it is gone here. Projected size at a 1080p, 60 degree view from
-	// the main camera, so shadows match.
-	if (CUSTOM0.w >= 1.0) {
-		vec3 pivot = CUSTOM0.xyz;
-		float card_len = floor(CUSTOM0.w) * 0.001 * length(MODEL_MATRIX[0].xyz);
-		float rank = fract(CUSTOM0.w);
-		float d = max(length((MODEL_MATRIX * vec4(pivot, 1.0)).xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz), 0.01);
-		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
-		float sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
-		VERTEX = pivot + (VERTEX - pivot) * sc;
-		// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
-		// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with
-		// measured values (Tadrist et al. 2018, a 3 m cherry in a wind tunnel; Tadrist et al. 2015, Ficus leaves):
-		// - branch: a spray's leaves (cards within about 0.35 m share a phase) swing together about their bases near
-		//   the branch mode, 1 Hz (0.8 to 1.3), the amplitude growing as U^(11/6) (their appendix B), 0.1 rad at 6 m/s;
-		// - flutter: each leaf twists about its midrib by torsional galloping near its torsion frequency (6 Hz cherry,
-		//   8 to 14 Hz Ficus; 6 to 10 Hz here, faster for smaller leaves), starting at Uc = 1.35 m/s and saturating
-		//   about 30 percent above it at about pi/4 (Ficus at 5 m/s); damping 3 to 8 percent, so two tones at
-		//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
-		// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
-		if (UV2.x > 0.0 && !rigid_sway) {
-			vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
-			float lws = length(lw.xz);
-			if (lws > 0.3) {
-				vec3 cell = floor(pivot / 0.35);
-				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-				float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
-				float fb = 0.8 + 0.5 * bph;
-				float tb = TIME * 6.2832 * fb + 6.2832 * bph;
-				float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
-				float tl = TIME * 6.2832 * fl + 6.2832 * lph;
-				float on = smoothstep(1.35, 1.35 * 1.3, lws);
-				float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
-				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
-				vec3 rel_l = VERTEX - pivot;
-				float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
-				rel_l = rotate_about(rel_l, across, a1);
-				NORMAL = rotate_about(NORMAL, across, a1);
-				vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
-				float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
-				rel_l = rotate_about(rel_l, stalk, a2);
-				NORMAL = rotate_about(NORMAL, stalk, a2);
-				VERTEX = pivot + rel_l;
-			}
-		}
-	}
-	float w = rigid_sway ? rigid_weight : clamp(UV2.x, 0.0, 1.0);
-	vec3 root = MODEL_MATRIX[3].xyz;
-	mat3 to_local = inverse(mat3(MODEL_MATRIX));
-	vec3 rest_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	// Ruts, digs and puddles (mud round 6): a light print lays the plant down, a rut or standing water takes it.
-	vec3 go = grass_ground_opened(root.xz);
-	float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the leaves, which it lets through by their colour and
+	// back light) needs only the plant's tone and light here: the hit is already where raster draws it, so none of the
+	// shape below runs there (the sea's minimal any-hit pass, NVIDIA's ray tracing best practices).
+	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
 	// Each plant's own tone, so repeated variants do not read as copies: its leaves a little
 	// lighter or darker (up to 8%) and yellower or bluer (up to 5%), as plants of one species
 	// differ by genotype, age and the soil under them. Mean 1, so far colours hold.
@@ -8058,141 +8052,203 @@ void vertex() {
 		float flush = fract(INSTANCE_CUSTOM.w) / 0.99;
 		v_tone *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), clamp(flush, 0.0, 1.0) * light_response);
 	}
-	if (w > 0.0) {
-		float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
-		vec3 wind = to_local * plant_wind(root, max(height * 0.66, 0.05));
-		vec2 wl = wind.xz;
-		float ws = length(wl);
-		vec2 off = ws > 1e-4 ? wl / ws * min(ws * resp, 1.1) : vec2(0.0);
-		// Bodies: the trample field lays the plant down along the push, replacing the wind where
-		// it is set. Each basal organ (a frond, a cane, a tiller) turns about its own base, whose
-		// place UV2.y carries; the push's direction comes from the field at that base and at this
-		// part, its strength from whichever is pressed harder.
-		float turns = floor(UV2.y);
-		float dist = rigid_sway ? 0.0 : (UV2.y - turns) * 2.0;
-		float ha = (turns + 0.5) / 1024.0 * 6.2831853;
-		vec3 pivot = vec3(cos(ha) * dist, 0.0, sin(ha) * dist);
-		vec3 rel = VERTEX - pivot;
-		vec2 hd = rel.xz; // The way this part reaches out from its base.
-		float hl = length(hd);
-		hd = hl > 1e-4 ? hd / hl : vec2(0.0);
-		float upright = max(rel.y, 0.0) / max(max(rel.y, 0.0) + hl, 1e-4);
-		if (rigid_sway) {
-			upright = 1.0; // Pressed as one body too: laid along the push, no part swung about its own base.
-		}
-		float press = 0.0;
-		vec2 push = vec2(0.0);
-		if (grass_trample_rect.z > 0.0) {
-			vec2 pw = (MODEL_MATRIX * vec4(pivot, 1.0)).xz;
-			vec2 ub = (pw - grass_trample_rect.xy) / grass_trample_rect.zw;
-			vec2 uv = (rest_world.xz - grass_trample_rect.xy) / grass_trample_rect.zw;
-			vec2 tb = textureLod(grass_trample_map, ub, 0.0).rg * float(all(greaterThan(ub, vec2(0.0))) && all(lessThan(ub, vec2(1.0))));
-			vec2 tv = textureLod(grass_trample_map, uv, 0.0).rg * float(all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))));
-			press = smoothstep(0.0, 1.0, min(max(length(tb), length(tv)), 1.0));
-			vec2 b = tb * 2.0 + tv;
-			if (press > 1e-3 && length(b) > 1e-4) {
-				push = normalize((to_local * vec3(b.x, 0.0, b.y)).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+	if (!IN_ANY_HIT) {
+		// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
+		// pixels, cards drop out in rank order, shrinking to their pivot, and the survivors grow to
+		// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
+		// a card's triangles only once it is gone here. Projected size at a 1080p, 60 degree view from
+		// the main camera, so shadows match.
+		if (CUSTOM0.w >= 1.0) {
+			vec3 pivot = CUSTOM0.xyz;
+			float card_len = floor(CUSTOM0.w) * 0.001 * length(MODEL_MATRIX[0].xyz);
+			float rank = fract(CUSTOM0.w);
+			float d = max(length((MODEL_MATRIX * vec4(pivot, 1.0)).xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz), 0.01);
+			float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
+			float sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
+			VERTEX = pivot + (VERTEX - pivot) * sc;
+			// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
+			// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with
+			// measured values (Tadrist et al. 2018, a 3 m cherry in a wind tunnel; Tadrist et al. 2015, Ficus leaves):
+			// - branch: a spray's leaves (cards within about 0.35 m share a phase) swing together about their bases near
+			//   the branch mode, 1 Hz (0.8 to 1.3), the amplitude growing as U^(11/6) (their appendix B), 0.1 rad at 6 m/s;
+			// - flutter: each leaf twists about its midrib by torsional galloping near its torsion frequency (6 Hz cherry,
+			//   8 to 14 Hz Ficus; 6 to 10 Hz here, faster for smaller leaves), starting at Uc = 1.35 m/s and saturating
+			//   about 30 percent above it at about pi/4 (Ficus at 5 m/s); damping 3 to 8 percent, so two tones at
+			//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
+			// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
+			if (UV2.x > 0.0 && !rigid_sway) {
+				vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
+				float lws = length(lw.xz);
+				if (lws > 0.3) {
+					vec3 cell = floor(pivot / 0.35);
+					float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+					float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+					float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
+					float fb = 0.8 + 0.5 * bph;
+					float tb = TIME * 6.2832 * fb + 6.2832 * bph;
+					float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
+					float tl = TIME * 6.2832 * fl + 6.2832 * lph;
+					float on = smoothstep(1.35, 1.35 * 1.3, lws);
+					float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
+					vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
+					vec3 rel_l = VERTEX - pivot;
+					float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
+					rel_l = rotate_about(rel_l, across, a1);
+					NORMAL = rotate_about(NORMAL, across, a1);
+					vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
+					float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
+					rel_l = rotate_about(rel_l, stalk, a2);
+					NORMAL = rotate_about(NORMAL, stalk, a2);
+					VERTEX = pivot + rel_l;
+				}
 			}
 		}
-		if (go.x > press) {
-			// Pressed into the ground: laid over its own way, as a wheel or boot leaves a plant.
-			float ga = plant_rnd * 6.2831853;
-			press = go.x;
-			push = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+		float w = rigid_sway ? rigid_weight : clamp(UV2.x, 0.0, 1.0);
+		vec3 root = MODEL_MATRIX[3].xyz;
+		mat3 to_local = inverse(mat3(MODEL_MATRIX));
+		vec3 rest_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		// Ruts, digs and puddles (mud round 6): a light print lays the plant down, a rut or standing water takes it.
+		vec3 go = grass_ground_opened(root.xz);
+		float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
+		if (w > 0.0) {
+			float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
+			vec3 wind = to_local * plant_wind(root, max(height * 0.66, 0.05));
+			vec2 wl = wind.xz;
+			float ws = length(wl);
+			vec2 off = ws > 1e-4 ? wl / ws * min(ws * resp, 1.1) : vec2(0.0);
+			// Bodies: the trample field lays the plant down along the push, replacing the wind where
+			// it is set. Each basal organ (a frond, a cane, a tiller) turns about its own base, whose
+			// place UV2.y carries; the push's direction comes from the field at that base and at this
+			// part, its strength from whichever is pressed harder.
+			float turns = floor(UV2.y);
+			float dist = rigid_sway ? 0.0 : (UV2.y - turns) * 2.0;
+			float ha = (turns + 0.5) / 1024.0 * 6.2831853;
+			vec3 pivot = vec3(cos(ha) * dist, 0.0, sin(ha) * dist);
+			vec3 rel = VERTEX - pivot;
+			vec2 hd = rel.xz; // The way this part reaches out from its base.
+			float hl = length(hd);
+			hd = hl > 1e-4 ? hd / hl : vec2(0.0);
+			float upright = max(rel.y, 0.0) / max(max(rel.y, 0.0) + hl, 1e-4);
+			if (rigid_sway) {
+				upright = 1.0; // Pressed as one body too: laid along the push, no part swung about its own base.
+			}
+			float press = 0.0;
+			vec2 push = vec2(0.0);
+			if (grass_trample_rect.z > 0.0) {
+				vec2 pw = (MODEL_MATRIX * vec4(pivot, 1.0)).xz;
+				vec2 ub = (pw - grass_trample_rect.xy) / grass_trample_rect.zw;
+				vec2 uv = (rest_world.xz - grass_trample_rect.xy) / grass_trample_rect.zw;
+				vec2 tb = textureLod(grass_trample_map, ub, 0.0).rg * float(all(greaterThan(ub, vec2(0.0))) && all(lessThan(ub, vec2(1.0))));
+				vec2 tv = textureLod(grass_trample_map, uv, 0.0).rg * float(all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))));
+				press = smoothstep(0.0, 1.0, min(max(length(tb), length(tv)), 1.0));
+				vec2 b = tb * 2.0 + tv;
+				if (press > 1e-3 && length(b) > 1e-4) {
+					push = normalize((to_local * vec3(b.x, 0.0, b.y)).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+				}
+			}
+			if (go.x > press) {
+				// Pressed into the ground: laid over its own way, as a wheel or boot leaves a plant.
+				float ga = plant_rnd * 6.2831853;
+				press = go.x;
+				push = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz) * 1.2 / max(sqrt(stiffness), 0.3);
+			}
+			// Snow (docs/ideas/world-links.md): a settled pack's weight bows the plant down and out, each part
+			// over its own side, till it lies under the snow; it rises again as the pack melts.
+			float snow_p = snow_press(snow_pack_at(root), stiffness);
+			if (snow_p > press) {
+				float ga = plant_rnd * 6.2831853;
+				vec2 own = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz);
+				press = snow_p;
+				push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
+			}
+			// Sway: on top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency
+			// (sway_hz, sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence. Davenport's resonant part, as
+			// GrassField3D's grass_weather_wind(): the Kaimal along-wind spectral density at f0 (integral length 56.7 / U, as
+			// the weather's gust waves) over the oscillator's band pi f0 / (4 zeta), as two waves at f0 (1 -+ zeta) whose
+			// beating is the lightly damped plant's gusty envelope. Turbulence intensity from the weather (0.3 without one:
+			// Finnigan 2000, canopy top). Across the wind about half as much as along it (Moore and Maguire 2004).
+			if (ws > 1e-4) {
+				vec2 wd = wl / ws;
+				vec2 org = (MODEL_MATRIX * vec4(pivot, 1.0)).xz;
+				float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+				float f0 = sway_hz;
+				float zeta = sway_damping;
+				float ti = weather_map_rect.z > 0.0 && weather_wind_info.z > 0.0 ? weather_wind_info.z : 0.3;
+				float sigma = ti * ws;
+				float lu = 56.7 / max(ws, 0.3);
+				float density = sigma * sigma * 4.0 * lu / pow(1.0 + 6.0 * f0 * lu, 5.0 / 3.0);
+				float res = sqrt(density * 3.1416 * f0 / (4.0 * zeta));
+				float t = TIME * 6.2831853 * f0;
+				float along = cos(t * (1.0 - zeta) + ph) + cos(t * (1.0 + zeta) + 2.1 + ph);
+				float acr = cos(t * (1.0 - 0.7 * zeta) + 1.3 + 1.7 * ph) + cos(t * (1.0 + 0.8 * zeta) + 0.4 + 1.7 * ph);
+				off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * min(res * resp, 0.6);
+			}
+			// Upright parts lean about their base along the push (or the wind). Parts that spread out
+			// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
+			// over: they are laid down by the push's outward share and swung about their base by its
+			// sideways share.
+			float out_share = dot(push, hd);
+			vec2 side = push - out_share * hd;
+			out_share = abs(out_share); // Pressed down and outwards, never folded back over its base.
+			vec2 lean = mix(off, mix(hd * out_share, push, upright), press);
+			float ang = min(length(lean), 1.3) * w;
+			float rest_y = VERTEX.y;
+			if (ang > 1e-4) {
+				vec3 axis = normalize(cross(vec3(0.0, 1.0, 0.0), vec3(lean.x, 0.0, lean.y)));
+				rel = rotate_about(rel, axis, ang);
+				NORMAL = rotate_about(NORMAL, axis, ang);
+			}
+			float swing = press * (1.0 - upright) * dot(side, vec2(-hd.y, hd.x)) * 0.6 * w;
+			if (abs(swing) > 1e-4) {
+				rel = rotate_about(rel, vec3(0.0, -1.0, 0.0), swing);
+				NORMAL = rotate_about(NORMAL, vec3(0.0, -1.0, 0.0), swing);
+			}
+			VERTEX = pivot + rel;
+			// Spreading parts laid down past flat would go under the ground (not in rigid sway: one body, one rotation).
+			if (!rigid_sway) {
+				VERTEX.y = max(VERTEX.y, min(rest_y, 0.01 * w));
+			}
+			// Leaf flutter: a few millimetres along the normal, out of phase across the plant.
+			float ph = dot(rest_world, vec3(7.1, 3.3, 5.7));
+			if (!rigid_sway) {
+				VERTEX += NORMAL * sin(TIME * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
+			}
 		}
-		// Snow (docs/ideas/world-links.md): a settled pack's weight bows the plant down and out, each part
-		// over its own side, till it lies under the snow; it rises again as the pack melts.
-		float snow_p = snow_press(snow_pack_at(root), stiffness);
-		if (snow_p > press) {
-			float ga = plant_rnd * 6.2831853;
-			vec2 own = normalize((to_local * vec3(cos(ga), 0.0, sin(ga))).xz);
-			press = snow_p;
-			push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
+		// Far distance (docs/ideas/plant-generator.md, stage 6): VegetationField3D gives each instance
+		// its blue-noise rank among the plants kept there (x) and its species' range (y). The share
+		// kept falls from 1 at 35% of the range to 0 at the range, or with a far tail (far_reach) from
+		// half the range with the square of the distance; a plant shrinks to nothing as the share
+		// passes its rank, and the survivors grow to hold the cover (Horizon Zero Dawn's thinning by
+		// rank, Ghost of Tsushima's widening). Measured from the main camera, so
+		// shadow and other passes thin the same plants; the ground's colour takes over (vegetation_far()).
+		if (INSTANCE_CUSTOM.y > 0.0) {
+			VERTEX *= vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
 		}
-		// Sway: on top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency
-		// (sway_hz, sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence. Davenport's resonant part, as
-		// GrassField3D's grass_weather_wind(): the Kaimal along-wind spectral density at f0 (integral length 56.7 / U, as
-		// the weather's gust waves) over the oscillator's band pi f0 / (4 zeta), as two waves at f0 (1 -+ zeta) whose
-		// beating is the lightly damped plant's gusty envelope. Turbulence intensity from the weather (0.3 without one:
-		// Finnigan 2000, canopy top). Across the wind about half as much as along it (Moore and Maguire 2004).
-		if (ws > 1e-4) {
-			vec2 wd = wl / ws;
-			vec2 org = (MODEL_MATRIX * vec4(pivot, 1.0)).xz;
-			float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-			float f0 = sway_hz;
-			float zeta = sway_damping;
-			float ti = weather_map_rect.z > 0.0 && weather_wind_info.z > 0.0 ? weather_wind_info.z : 0.3;
-			float sigma = ti * ws;
-			float lu = 56.7 / max(ws, 0.3);
-			float density = sigma * sigma * 4.0 * lu / pow(1.0 + 6.0 * f0 * lu, 5.0 / 3.0);
-			float res = sqrt(density * 3.1416 * f0 / (4.0 * zeta));
-			float t = TIME * 6.2831853 * f0;
-			float along = cos(t * (1.0 - zeta) + ph) + cos(t * (1.0 + zeta) + 2.1 + ph);
-			float acr = cos(t * (1.0 - 0.7 * zeta) + 1.3 + 1.7 * ph) + cos(t * (1.0 + 0.8 * zeta) + 0.4 + 1.7 * ph);
-			off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * min(res * resp, 0.6);
+		// Fire (vegetation_fire.h): a herb under the flame shrivels towards its base as it burns.
+		vec4 fire_v = fire_state_at(MODEL_MATRIX[3].xz);
+		if (fire_v.x > 0.0) {
+			float b = fire_v.x * (1.0 - smoothstep(0.7, 1.3, height / max(fire_v.z, 0.02)));
+			VERTEX *= vec3(mix(1.0, 0.75, b), mix(1.0, 0.3, b), mix(1.0, 0.75, b));
 		}
-		// Upright parts lean about their base along the push (or the wind). Parts that spread out
-		// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
-		// over: they are laid down by the push's outward share and swung about their base by its
-		// sideways share.
-		float out_share = dot(push, hd);
-		vec2 side = push - out_share * hd;
-		out_share = abs(out_share); // Pressed down and outwards, never folded back over its base.
-		vec2 lean = mix(off, mix(hd * out_share, push, upright), press);
-		float ang = min(length(lean), 1.3) * w;
-		float rest_y = VERTEX.y;
-		if (ang > 1e-4) {
-			vec3 axis = normalize(cross(vec3(0.0, 1.0, 0.0), vec3(lean.x, 0.0, lean.y)));
-			rel = rotate_about(rel, axis, ang);
-			NORMAL = rotate_about(NORMAL, axis, ang);
-		}
-		float swing = press * (1.0 - upright) * dot(side, vec2(-hd.y, hd.x)) * 0.6 * w;
-		if (abs(swing) > 1e-4) {
-			rel = rotate_about(rel, vec3(0.0, -1.0, 0.0), swing);
-			NORMAL = rotate_about(NORMAL, vec3(0.0, -1.0, 0.0), swing);
-		}
-		VERTEX = pivot + rel;
-		// Spreading parts laid down past flat would go under the ground (not in rigid sway: one body, one rotation).
-		if (!rigid_sway) {
-			VERTEX.y = max(VERTEX.y, min(rest_y, 0.01 * w));
-		}
-		// Leaf flutter: a few millimetres along the normal, out of phase across the plant.
-		float ph = dot(rest_world, vec3(7.1, 3.3, 5.7));
-		if (!rigid_sway) {
-			VERTEX += NORMAL * sin(TIME * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
-		}
-	}
-	// Far distance (docs/ideas/plant-generator.md, stage 6): VegetationField3D gives each instance
-	// its blue-noise rank among the plants kept there (x) and its species' range (y). The share
-	// kept falls from 1 at 35% of the range to 0 at the range, or with a far tail (far_reach) from
-	// half the range with the square of the distance; a plant shrinks to nothing as the share
-	// passes its rank, and the survivors grow to hold the cover (Horizon Zero Dawn's thinning by
-	// rank, Ghost of Tsushima's widening). Measured from the main camera, so
-	// shadow and other passes thin the same plants; the ground's colour takes over (vegetation_far()).
-	v_light = vegetation_light_of(INSTANCE_CUSTOM.y);
-	if (INSTANCE_CUSTOM.y > 0.0) {
-		VERTEX *= vegetation_far_scale(INSTANCE_CUSTOM, length(MODEL_MATRIX[3].xyz - MAIN_CAM_INV_VIEW_MATRIX[3].xyz));
-	}
-	// Fire (vegetation_fire.h): a herb under the flame shrivels towards its base as it burns.
-	vec4 fire_v = fire_state_at(MODEL_MATRIX[3].xz);
-	if (fire_v.x > 0.0) {
-		float b = fire_v.x * (1.0 - smoothstep(0.7, 1.3, height / max(fire_v.z, 0.02)));
-		VERTEX *= vec3(mix(1.0, 0.75, b), mix(1.0, 0.3, b), mix(1.0, 0.75, b));
-	}
-	// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
-	VERTEX *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
-	VERTEX -= to_local * vec3(0.0, go.z, 0.0);
-	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	v_geo_n = normalize(mat3(MODEL_MATRIX) * NORMAL);
+		// Torn out where the soil opened (a dither by the plant, so a rut's edge thins), and standing on the dented ground.
+		VERTEX *= 1.0 - step(plant_rnd, 0.97 * go.y + 0.02) * step(1e-3, go.y);
+		VERTEX -= to_local * vec3(0.0, go.z, 0.0);
+		v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		v_geo_n = normalize(mat3(MODEL_MATRIX) * NORMAL);
+	} // !IN_ANY_HIT
 }
 
 void fragment() {
+	// In the any-hit, the hit itself: where raster's v_world is, with no vertex() shape run for it.
+	vec3 leaf_w = IN_ANY_HIT ? (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz : v_world;
 	vec3 albedo = base_color * COLOR.rgb;
 	vec3 back = backlight_color;
 #ifdef PLANT_TEXTURED
 	albedo *= texture(albedo_tex, UV).rgb;
 	back = texture(backlight_tex, UV).rgb;
-	NORMAL_MAP = texture(normal_tex, UV).rgb;
+	if (!IN_ANY_HIT) {
+		NORMAL_MAP = texture(normal_tex, UV).rgb;
+	}
 #endif
 	// Wear (vertex alpha): the blade yellows, then browns; dead tissue keeps the veins' pattern
 	// (the texture's brightness), lets less light through and turns matte.
@@ -8211,14 +8267,14 @@ void fragment() {
 		if (tile > 0.0) {
 			// Two placements turned against each other, as the ground's ff_scan(), offset so a leaf does not repeat
 			// the floor just under it.
-			vec2 q = v_world.xz / tile + vec2(0.23, 0.61);
+			vec2 q = leaf_w.xz / tile + vec2(0.23, 0.61);
 			vec2 q2 = mat2(vec2(0.6, 0.8), vec2(-0.8, 0.6)) * q + vec2(0.37, 0.71);
-			float w = step(0.5, fract(sin(dot(floor(v_world.xz * 0.25), vec2(12.9898, 78.233))) * 43758.5453));
+			float w = step(0.5, fract(sin(dot(floor(leaf_w.xz * 0.25), vec2(12.9898, 78.233))) * 43758.5453));
 			float d = needle ? mix(texture(forest_scan_needles, q).r, texture(forest_scan_needles, q2).r, w)
 							 : mix(texture(forest_scan_leaves, q).r, texture(forest_scan_leaves, q2).r, w);
 			albedo *= mix(1.0, 2.0 * d, 0.7);
 			// And seven times larger, as the ground under it: metre-scale drifts of damp, darker and drier, paler litter.
-			vec2 m = v_world.xz / (tile * 7.0) + vec2(0.11, 0.43);
+			vec2 m = leaf_w.xz / (tile * 7.0) + vec2(0.11, 0.43);
 			float dm = needle ? texture(forest_scan_needles, m).r : texture(forest_scan_leaves, m).r;
 			albedo *= mix(1.0, 2.0 * dm, 0.55);
 		}
@@ -8237,7 +8293,9 @@ void fragment() {
 	float fire_n = fract(sin(dot(floor(fire_w * 25.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 	float burnt = fire_foliage_apply(fire_s, clamp(fire_w.y - MODEL_MATRIX[3].y, 0.0, height), fire_n, albedo, rough);
 	back *= 1.0 - burnt;
-	EMISSION = fire_glow_color(fire_s.y) * 4.0 * burnt;
+	if (!IN_ANY_HIT) {
+		EMISSION = fire_glow_color(fire_s.y) * 4.0 * burnt;
+	}
 	// Mud thrown or splashed onto it (mud round 7), thickest low down.
 	float mud_c = grass_mud_apply(grass_ground_mud(fire_w.xz), fire_w, clamp(fire_w.y - MODEL_MATRIX[3].y, 0.0, height), albedo);
 	rough = mix(rough, 0.85, mud_c);
@@ -8246,15 +8304,15 @@ void fragment() {
 	// water (WeatherMap3D, Rutter's interception store) is held on them, after the ground has begun to dry, and the water
 	// stands on them as beads (rain_surface_beads(); upward faces hold them, undersides shed them).
 	{
-		float leaf_wet = max(weather_wetness_at(v_world), weather_canopy_wetness_at(v_world));
+		float leaf_wet = max(weather_wetness_at(leaf_w), weather_canopy_wetness_at(leaf_w));
 		weather_wetness_apply(leaf_wet, n_world.y, metallic, 0.15, albedo, rough);
 #if defined(RT)
 		float bead_fp = 0.0;
 #else
-		vec3 bead_fw = fwidth(v_world);
+		vec3 bead_fw = fwidth(leaf_w);
 		float bead_fp = max(max(bead_fw.x, bead_fw.y), bead_fw.z);
 #endif
-		vec4 bead = rain_surface_beads(v_world, n_world, leaf_wet * smoothstep(-0.2, 0.6, n_world.y), bead_fp);
+		vec4 bead = rain_surface_beads(leaf_w, n_world, leaf_wet * smoothstep(-0.2, 0.6, n_world.y), bead_fp);
 		if (bead.w > 0.0) {
 			NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(bead.xyz, 0.0)).xyz);
 			rough = mix(rough, 0.05, bead.w);
@@ -8262,22 +8320,22 @@ void fragment() {
 			albedo *= 1.0 - 0.5 * bead.w;
 		}
 	}
-	weather_frost_apply(weather_frost_at(v_world), n_world.y, albedo, rough);
-	weather_rime_apply(weather_rime_at(v_world), n_world, v_world, albedo, rough);
+	weather_frost_apply(weather_frost_at(leaf_w), n_world.y, albedo, rough);
+	weather_rime_apply(weather_rime_at(leaf_w), n_world, leaf_w, albedo, rough);
 	// Salt spray burns the leaves near the sea (WeatherMap3D sea_spray), leaf by leaf.
-	weather_salt_burn_apply(weather_salt_at(v_world), fract(sin(dot(floor(v_world * 6.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453), albedo);
+	weather_salt_burn_apply(weather_salt_at(leaf_w), fract(sin(dot(floor(leaf_w * 6.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453), albedo);
 	// Snow lies on the faces that look up.
-	vec4 snow_s = snow_cover_at(v_world);
+	vec4 snow_s = snow_cover_at(leaf_w);
 	float snow = snow_cover_weight(snow_s.x, 60.0, n_world, n_world);
 	snow_cover_apply(snow, snow_s.y, snow_s.z, albedo, rough, metallic, specular);
 #ifdef PLANT_SILK
 	{
 		// Dew (the weather's surface water) and hoarfrost bead the silk; dry, it is all but unseen.
-		float frost_k = smoothstep(0.0, 0.05, weather_frost_at(v_world));
-		float dew = silk_dew >= 0.0 ? silk_dew : smoothstep(0.03, 0.4, weather_wetness_at(v_world));
+		float frost_k = smoothstep(0.0, 0.05, weather_frost_at(leaf_w));
+		float dew = silk_dew >= 0.0 ? silk_dew : smoothstep(0.03, 0.4, weather_wetness_at(leaf_w));
 		dew = max(dew, frost_k);
 #if defined(RT)
-		float fp = length(v_world - CAMERA_POSITION_WORLD) * 0.0011 / max(abs(dot(n_world, normalize(CAMERA_POSITION_WORLD - v_world))), 0.2);
+		float fp = length(leaf_w - CAMERA_POSITION_WORLD) * 0.0011 / max(abs(dot(n_world, normalize(CAMERA_POSITION_WORLD - leaf_w))), 0.2);
 #else
 		float fp = max(length(fwidth(UV)) * 0.7, 1e-5);
 #endif
@@ -8292,10 +8350,13 @@ void fragment() {
 	}
 #endif
 	ALBEDO = albedo;
-	ROUGHNESS = rough;
-	METALLIC = metallic;
-	SPECULAR = specular;
 	BACKLIGHT = back * (1.0 - snow);
+	// The any-hit passes a shadow ray on by the colour and the back light alone (rt_shadow_transmittance()).
+	if (!IN_ANY_HIT) {
+		ROUGHNESS = rough;
+		METALLIC = metallic;
+		SPECULAR = specular;
+	}
 }
 )";
 	sh.instantiate();
@@ -10052,6 +10113,31 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 }
 
 TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
+	// The world cache (docs/ideas/scene-cache.md): the variants are a pure function of this generator's stored
+	// properties (generate() reads nothing else; the season's bloom values are derived from the stored season) and of
+	// the code, so a later launch loads the same meshes and textures instead of growing them again.
+	String cache_name;
+	if (!in_set_job && p_count > 0 && WorldCache::is_enabled()) {
+		WorldCacheKey key(VARIANTS_STAGE);
+		if (key.object(this)) {
+			key.value(int32_t(p_count));
+			cache_name = key.finish();
+		}
+	}
+	if (!cache_name.is_empty()) {
+		Variant loaded;
+		if (set_load(cache_name, loaded, VARIANTS_STAGE) && loaded.get_type() == Variant::ARRAY && Array(loaded).size() == p_count) {
+			// Its materials take the live plant shaders (one compile per shader code), as cached sets do.
+			_plant_shader(false);
+			_plant_shader(true);
+			_plant_shader(false, true);
+			_impostor_shader();
+			share_live_shaders(loaded, shaders, impostor_shader);
+			TypedArray<ArrayMesh> out;
+			out.assign(Array(loaded));
+			return out;
+		}
+	}
 	TypedArray<ArrayMesh> res;
 	const int base = seed;
 	for (int i = 0; i < p_count; i++) {
@@ -10059,6 +10145,9 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 		res.push_back(generate());
 	}
 	seed = base;
+	if (!cache_name.is_empty()) {
+		set_store(cache_name, res, VARIANTS_STAGE);
+	}
 	return res;
 }
 

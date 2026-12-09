@@ -33,6 +33,7 @@ extends Node3D
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
 #   --no-cell-mask   the weather sky's cloud search walks every neighbouring cell
+#   --cell-table     the weather sky's cloud cells read from a table baked once a frame (WeatherMap3D.cloud_cell_table)
 #   --sky-vis        the weather sky's cloud sky light probes baked round the camera (WeatherMap3D.cloud_sky_vis)
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
@@ -283,7 +284,7 @@ var t_frames := 0
 # --time-frames=N, --sr-preset=X / --rr-preset=X (back to the launch's, or the driver's default '?'),
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
@@ -396,7 +397,45 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	get_tree().quit(code)
 	return true
 
+# Launch timeline (scene cache, docs/ideas/scene-cache.md): GRASS_T <what> t=<s since the engine started> frame=<n>, at
+# the scene's setup, its first frames, every 10th frame until the shot, the path tracer's and the sky's readiness and
+# the first saved frame, so a launch's minutes split into engine start, scene build, first frames and settling.
+var _t_phase := 0 # 0 until the shot is ready, 1 until it is saved, 2 after
+func _t(what: String) -> void:
+	print("GRASS_T %s t=%.2f frame=%d" % [what, Time.get_ticks_msec() / 1000.0, n])
+
+func _t_cache(what: String) -> void:
+	if ClassDB.class_has_method("TerrainGenerator3D", "get_world_cache_stats"):
+		print("GRASS_WORLD_CACHE %s %s" % [what, JSON.stringify(TerrainGenerator3D.get_world_cache_stats())])
+
+# GRASS_HASH_SPECIES=1: an MD5 over every plant mesh of the cover's species (surface arrays, LOD index arrays, the
+# materials' textures), so a launch that loads them from the world cache can be checked against one that grew them.
+func _species_hash() -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_MD5)
+	var seen := {}
+	var meshes := []
+	if cover and cover.biome:
+		for sp in cover.biome.species:
+			meshes.append_array(sp.meshes)
+	for m in meshes:
+		if not (m is ArrayMesh) or seen.has(m):
+			continue
+		seen[m] = true
+		for si in m.get_surface_count():
+			ctx.update(var_to_bytes(m.surface_get_arrays(si)))
+			var mat: Material = m.surface_get_material(si)
+			if mat is ShaderMaterial:
+				for u in (mat as ShaderMaterial).shader.get_shader_uniform_list():
+					var v = (mat as ShaderMaterial).get_shader_parameter(u.name)
+					if v is Texture2D:
+						ctx.update((v as Texture2D).get_image().get_data())
+					elif not (v is Object):
+						ctx.update(var_to_bytes(v))
+	return "%d meshes %s" % [seen.size(), ctx.finish().hex_encode()]
+
 func _ready() -> void:
+	_t("ready")
 	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_cmdline_user_args().has("--tet-cages"):
@@ -917,6 +956,7 @@ func _ready() -> void:
 		wm.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 		wm.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
 		wm.cloud_sky_vis = OS.get_cmdline_user_args().has("--sky-vis")
+		wm.cloud_cell_table = OS.get_cmdline_user_args().has("--cell-table")
 		_shot_wm = wm
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
@@ -1326,6 +1366,10 @@ void fragment() {
 		cam.position = Vector3(eye.x, height(eye.x, eye.y) + 1.6, eye.y)
 		cam.look_at(Vector3(best.x - away.x * 0.3, height(best.x, best.y), best.y - away.y * 0.3))
 		print("GRASS_DEER_BED at ", best, " day ", day, " ", GrassField3D.get_deer_bed_at(Vector3(best.x, 0, best.y), day))
+	_t("ready_done")
+	_t_cache("after setup")
+	if OS.get_environment("GRASS_HASH_SPECIES") == "1":
+		print("GRASS_SPECIES_HASH ", _species_hash())
 
 # A closed wood (no tree patches) and, with the mask, an irregular clearing about 22 m across:
 # the trees read the mask's red channel, so they stay out where it is 0, and the meadow, the
@@ -3658,6 +3702,8 @@ func _region_mean() -> Color:
 
 func _process(dt: float) -> void:
 	n += 1
+	if _t_phase == 0 and (n <= 3 or n % 10 == 0):
+		_t("frame")
 	if OS.get_environment("GRASS_MEM_EVERY") != "" and n % int(OS.get_environment("GRASS_MEM_EVERY")) == 0:
 		# Memory and the path tracer's upkeep through the run (issue 430 hunts).
 		var vp0 := get_viewport()
@@ -4396,6 +4442,10 @@ func _process(dt: float) -> void:
 		return
 	if not raster and n > frames:
 		print("GRASS_PT_READY after %d frames" % n)
+	if _t_phase == 0:
+		_t("shot_ready")
+		_t_cache("at the shot")
+		_t_phase = 1
 	if not raster:
 		# The path tracer's upkeep in the last frame (issue 430): acceleration structures built and refit, vertices
 		# captured, dynamic surfaces updated or held by the budget.
@@ -4460,6 +4510,9 @@ func _process(dt: float) -> void:
 				await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
+		if _t_phase == 1:
+			_t("saved")
+			_t_phase = 2
 		if burn_age >= 0.0 and OS.get_environment("GRASS_NO_FLUSH") == "ab":
 			# The same frame again with the regrowth flush off: out_noflush.png.
 			(grass.get_material() as ShaderMaterial).set_shader_parameter("burn_flush_rect", Vector4())
@@ -4694,6 +4747,7 @@ func _apply_shot_scene(p_shot: Dictionary) -> void:
 		_shot_wm.sky_view_table = not (p_shot.has("no-sky-view-table") or args.has("--no-sky-view-table"))
 		_shot_wm.cloud_cell_mask = not (p_shot.has("no-cell-mask") or args.has("--no-cell-mask"))
 		_shot_wm.cloud_sky_vis = p_shot.has("sky-vis") or args.has("--sky-vis")
+		_shot_wm.cloud_cell_table = p_shot.has("cell-table") or args.has("--cell-table")
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
@@ -4730,6 +4784,7 @@ func _time_realtime() -> void:
 			for i in 64:
 				await RenderingServer.frame_post_draw
 		print("GRASS_SKY_READY waited=%d settle=%d not_ready=%s" % [waited, 64 if waited > 0 or not _sky_settled else 0, str(reasons)])
+		_t("sky_ready")
 		_sky_settled = true
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
