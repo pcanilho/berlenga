@@ -1112,6 +1112,9 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 	// Reuse passes are settings, not scene content: compiled in only while on (a toggle recompiles once).
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse")) {
 		flags |= RT_FLAG_INDIRECT_REUSE_ENABLED;
+		if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced")) {
+			flags |= RT_FLAG_IR_ENHANCED;
+		}
 	}
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse")) {
 		flags |= RT_FLAG_LIGHT_REUSE_ENABLED;
@@ -2646,6 +2649,9 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			}
 			if (bool(GLOBAL_GET("rendering/pathtracing/indirect_reuse"))) {
 				predicted |= RT_FLAG_INDIRECT_REUSE_ENABLED;
+				if (bool(GLOBAL_GET("rendering/pathtracing/indirect_reuse_enhanced"))) {
+					predicted |= RT_FLAG_IR_ENHANCED;
+				}
 			}
 			if (bool(GLOBAL_GET("rendering/pathtracing/light_reuse"))) {
 				predicted |= RT_FLAG_LIGHT_REUSE_ENABLED;

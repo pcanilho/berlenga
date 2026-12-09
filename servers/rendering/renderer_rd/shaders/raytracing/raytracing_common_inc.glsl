@@ -63,6 +63,8 @@ rt_launch_band;
 // The reuse passes' own variant (render_forward_clustered_pt.cpp): the trace's variant (this bit clear) folds the passes
 // and the hit shaders' replay out, and this one folds the trace out, so neither carries the other's code and registers.
 #define RT_FLAG_IR_PASSES (1u << 19)
+// rendering/pathtracing/indirect_reuse_enhanced (rt_ir_enhanced()): the Enhanced rules and hybrids compiled in.
+#define RT_FLAG_IR_ENHANCED (1u << 24)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera

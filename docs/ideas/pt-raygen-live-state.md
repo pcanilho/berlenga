@@ -133,6 +133,38 @@ pipeline fail to link (VkResult -13). Every such macro is one comparison of a ma
 Checks (lavapipe, 480x270): reuse off byte-identical; night 28.13 dB, canopy 25.55, metal Enhanced with hybrids
 24.71, night at 2 samples a pixel 26.86 (26.88 before).
 
+## Enhanced folded out of the trace when it is off (9 Dec)
+
+4090 meadow on a8a59ab5 (RR 0.333): trace pass 8.53 ms with reuse off, 9.30 with it on (+0.77). After the raygen cuts
+above, the hit shader was the larger growth: 208k RADV instructions with reuse off, 273k with it on, spills 12.3k to
+17.6k. Folding each piece out in turn (throwaway spec-constant bits, RT_FLAGS of the trace with reuse on):
+
+| Folded out | Closest hit instructions | Spilled VGPRs |
+| --- | --- | --- |
+| nothing (reuse on) | 274 k | 17.9 k |
+| Enhanced rules and hybrid shift (off at runtime by default) | 230 k | 14.9 k |
+| the camera hit's record (rt_pt_x1_record) | 262 k | 15.1 k |
+| path guiding (off by default) | 274 k | 17.9 k |
+| the camera hit's light deferral | 274 k | 17.9 k |
+| reuse off, for scale | 208 k | 12.3 k |
+
+A merged light-sampling function (one inlined copy for the camera hit's two-group sampling and the usual one) changed
+nothing: the compiler already shared it, so it was dropped.
+
+indirect_reuse_enhanced now also keys the pipeline variant (RT_FLAG_IR_ENHANCED, bit 24), and rt_ir_enhanced() tests
+it first, so with Enhanced off (the default) everything behind it folds away in the trace and in the reuse passes:
+
+| Variant | Closest hit | Spills | Raygen | VGPRs before scheduling |
+| --- | --- | --- | --- | --- |
+| trace, reuse on, before | 273 k | 17.6 k | 322 k | 375 |
+| trace, reuse on, now | 229 k | 14.6 k | 321 k | 375 |
+| trace, reuse off | 208 k | 12.3 k | 296 k | 363 |
+| reuse passes, before | 268 k | 17.1 k | 538 k | 368 |
+| reuse passes, now | 224 k | 14.1 k | 521 k | 340 |
+
+Checks (lavapipe, 480x270): reuse off byte-identical; night 28.13 dB (28.14 before), canopy 25.55 (25.56), metal
+room with Enhanced on 24.67 (24.70); reuse-on runs differ run to run by about that much.
+
 ## Next
 
 - Done above as a variant. The throwaway build is no longer needed: the meadow A/B times the trace pass on the split
