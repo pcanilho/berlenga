@@ -174,6 +174,8 @@ public:
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
+				uint32_t shadow_views : 1; // A light's cascades in one pass (ShadowViews; docs/ideas/shadow-caching.md).
+				uint32_t reserved_17 : 1; // dither_fade (HLOD impostors, PR 447).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
 			};
 		};
