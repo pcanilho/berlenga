@@ -3609,6 +3609,9 @@
 		<member name="rendering/pathtracing/raygen_inline_shadows" type="bool" setter="" getter="" default="false">
 			If [code]true[/code] and [member rendering/pathtracing/inline_shadow_rays] is on, the shadow rays the path tracer casts outside surface shading (light scattered in haze, water and simulated gas, the transparent pass's light cache, light leaving subsurface scattering) are inline ray queries as well, decided exactly as the traced ones. The image is the same, but each of those places gets its own copy of the shadow query, which makes the ray generation shader much larger (off by default until measured on hardware). Changing this setting requires a restart.
 		</member>
+		<member name="rendering/pathtracing/raygen_single_volume_light" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the path tracer's light sample for a point in a participating medium (simulated gas, the aerosol haze, water) is taken from one place in its ray generation shader, which only one medium per ray segment uses. If [code]false[/code], each medium has its own copy of it (more code: in one scene 17% more instructions and 31% more spilled registers). The image is the same. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/scene_feature_elision" type="bool" setter="" getter="" default="true">
 			Compiles the path tracer's code for a [BaseMaterial3D] feature (snow, glaze, ground deform, mud, canopy and moving wetness, hair) out of its hit shaders while no material holds that feature. A branch no surface takes still reserves its registers on the GPU, so leaving it out lets more rays run at once. The image is the same: a frame never traces with a shader that leaves out a feature the scene uses, and while the matching shader builds the frame is traced with the full one when it is ready.
 		</member>

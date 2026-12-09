@@ -678,6 +678,12 @@ bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out
 // to the sky. The air leg is traced as a bounce that left a diffuse vertex, so the miss shader gives the sky exactly
 // as a path's escape gets it (clouds, fog, ambient light off). The path's own escape straight after this scattering
 // event is dropped in raygen (rt_sky_nee_open), so the sky is not counted twice.
+// The path loop's media light sample with rendering/pathtracing/raygen_single_volume_light: which medium states the
+// segment's point for the one rt_volume_direct() call.
+#define RT_VD_GAS 1u
+#define RT_VD_HAZE 2u
+#define RT_VD_WATER 3u
+
 vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint rng) {
 	if ((scene_data_block.data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT) == 0u) {
 		return vec3(0.0);
@@ -1912,6 +1918,204 @@ void main() {
 				rt_medium_set(medium_code, medium_scatter_word, in_medium, medium_sigma_t, medium_albedo, medium_g);
 			}
 
+#ifdef RT_RAYGEN_SINGLE_VOLUME_LIGHT
+			// The media's light sample (rt_volume_direct(): the lights' shadow rays through the media) has one call site
+			// for the segment (rendering/pathtracing/raygen_single_volume_light): the gas, the haze and the water each
+			// light at most one point of a segment, and only one of them does (a gas collision ends the segment, haze
+			// and water exclude each other), so each states its point here and the call below lights it. The driver
+			// inlines every call: three call sites were three copies of the light loop and its shadow traces in the
+			// raygen. The random numbers are drawn in the same order as with a call at each site
+			// (#else: the call at each site).
+			uint vd_kind = 0u; // RT_VD_*: which medium lights a point on this segment
+			vec3 vd_x = vec3(0.0);
+			float vd_g = 0.0;
+			vec3 vd_light = vec3(0.0);
+
+			// Simulated gas on this segment (raytracing_volume_inc.glsl). Delta tracking up to the
+			// surface the segment reached: a real collision before it replaces the surface (its
+			// shading is dropped) with a scattering event in the gas.
+			float t_vol = -1.0;
+			vec3 vol_emitted = vec3(0.0);
+			if (rt_volume_enabled()) {
+				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_trace;
+				t_vol = rt_volume_free_flight(ray_origin, ray_dir, seg_len, ps.rng_state, vol_emitted);
+				if (rt_volume.emission.z > 1.5 && bounce > 0u && (flags_entry & LAST_BOUNCE_DIFFUSE_FLAG) != 0u) {
+					vol_emitted = vec3(0.0); // a proxy light (Flow's fire light) already lit this vertex by next event estimation
+				}
+				if (t_vol > 0.0) {
+					vd_kind = RT_VD_GAS;
+					vd_x = ray_origin + ray_dir * t_vol;
+					vd_g = rt_volume.medium.z;
+				}
+			}
+
+			// The open air's aerosol haze (WeatherMap3D traced_haze; docs/ideas/weather.md, godrays stage 3), in place of
+			// its froxels: a free flight drawn exactly against its extinction, up to the surface, or to the sky's own
+			// aerosol for a ray that reaches the sky. A collision replaces the surface with a scattering event lit by
+			// the sun's beam through the clouds and through any shadow (pixel-sharp shafts, on every bounce), then the
+			// path goes on along the phase function (the sky's and the ground's light on the haze, multiple scattering).
+			// The sun's light scattered on the segment is estimated on every segment (next event at a distance drawn in
+			// proportion to sigma T over the segment, weighted by its scattering probability 1 - T); the path's own
+			// collision, drawn independently, only decides whether it scatters there and goes on, so that light is not
+			// counted twice. Far less noise than lighting only the collisions, for the same expectation.
+			// A bounce that leaves for the sky takes no haze here: the radiance map it reads holds the aerosol along the
+			// whole ray from its start (atmo_scatter with aerosol_from 0, only the camera's own sky starts at the reach),
+			// and with the ambient light off the sky lights nothing, as in raster. Before, its first reach was counted
+			// twice under the weather sky, and lit the ground under any other sky (a sun-only scene 17% over at a 30
+			// degree sun, more as the sun sank).
+			bool haze_sky_ray = bounce > 0u && ps.hit_t <= 0.0;
+			bool haze_on = false;
+			float haze_seg_len = 0.0;
+			float h_a = 0.0, h_k = 0.0;
+			float p_scatter = 0.0;
+			if (!(t_vol > 0.0) && !in_medium && !haze_sky_ray && get_rt_param(RT_PARAM_HAZE_SIGMA) > 0.0) {
+				haze_seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : min(t_far, get_rt_param(RT_PARAM_HAZE_REACH));
+				if (haze_seg_len > 0.0) {
+					haze_on = true;
+					rt_haze_ray(ray_origin, ray_dir, h_a, h_k);
+					p_scatter = 1.0 - exp(-rt_haze_depth(h_a, h_k, haze_seg_len));
+					if (p_scatter > 1e-6) {
+						float t_ne = rt_haze_distance(h_a, h_k, -log(max(1.0 - rand(ps.rng_state) * p_scatter, 1e-30)), haze_seg_len);
+						t_ne = t_ne < 0.0 ? haze_seg_len : min(t_ne, haze_seg_len);
+						vd_kind = RT_VD_HAZE;
+						vd_x = ray_origin + ray_dir * t_ne;
+						vd_g = 0.6;
+					}
+				}
+			}
+
+			// A segment inside a medium (refraction into RT_MAT_FLAG_VOLUME surfaces). Without scattering,
+			// Beer-Lambert absorption: the surface it reached, and all it sends back, is seen through it.
+			// With scattering, a free flight is drawn on one colour channel picked at random and weighed
+			// over all three (spectral MIS, Wilkie et al. 2014; Miller, Georgiev and Jarosz 2019): a
+			// collision before the surface replaces it with a scattering event in the water.
+			float medium_seg_len = 0.0;
+			bool medium_scatters = false;
+			float t_coll = 1e30;
+			if (!(t_vol > 0.0) && in_medium) {
+				medium_seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
+				medium_scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
+#ifdef RT_MEDIUM_FREE_FLIGHT_FIRST
+				if (medium_scatters && pre_t_coll >= 0.0) {
+					t_coll = pre_t_coll; // drawn before the trace, which stopped there (a miss short of t_far)
+				} else
+#endif
+				if (medium_scatters) {
+					float u_channel = rand(ps.rng_state);
+					float sigma_c = u_channel < 1.0 / 3.0 ? medium_sigma_t.r : (u_channel < 2.0 / 3.0 ? medium_sigma_t.g : medium_sigma_t.b);
+					if (sigma_c > 0.0) {
+						t_coll = -log(max(1.0 - rand(ps.rng_state), 1e-30)) / sigma_c;
+					}
+				}
+				if (t_coll < medium_seg_len) {
+					vd_kind = RT_VD_WATER;
+					vd_x = ray_origin + ray_dir * t_coll;
+					vd_g = medium_g;
+				}
+			}
+
+			if (vd_kind != 0u) {
+				vd_light = rt_volume_direct(vd_x, ray_dir, vd_g, vd_kind == RT_VD_HAZE, vd_kind == RT_VD_WATER, ps.rng_state);
+			}
+
+			if (t_vol > 0.0) {
+				vec3 x = vd_x;
+				vec3 albedo = rt_volume.smoke_color.rgb * rt_volume.medium.y;
+				ps.radiance = radiance_pre + throughput_entry * vol_emitted;
+				sky_weight = sky_weight_pre;
+				ps.throughput = throughput_entry * albedo;
+				ps.radiance += ps.throughput * vd_light;
+				// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
+				// primary ray), so the surfaces the path meets later still get their max_bounces.
+				uint vol_flags = flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG);
+				bool vol_free = volume_scatters < RT_VOLUME_MAX_SCATTERS;
+				if (vol_free) {
+					volume_scatters++;
+				}
+				ps.packed_bounces_flags = ((vol_free && get_total_bounces(vol_flags) > 0u) ? vol_flags : inc_total_bounce(vol_flags)) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
+				ps.hit_t = t_vol;
+				cone_width += rt_cone_spread_angle() * t_vol;
+				if (bounce == 0u) {
+					// The gas is the primary surface: Ray Reconstruction guides at the scattering point.
+					imageStore(rt_depth_image, ivec2(pixel), vec4(rt_ndc_depth(x)));
+					imageStore(rt_velocity_image, ivec2(pixel), vec4(rt_motion_vector(x, x), 0.0, 0.0));
+#ifdef DLSS_RR_ENABLED
+					replace_pending = false;
+					dlss_rr_write_albedo_guides(albedo, vec3(0.0));
+					imageStore(dlss_rr_normal_roughness, ivec2(pixel), vec4(-ray_dir, 1.0));
+					dlss_rr_write_specular_motion_vector(rt_motion_vector(x, x));
+#endif
+				}
+				if (!russian_roulette_survives(bounce + 1u, ps)) {
+					break;
+				}
+				ray_origin = x;
+				ray_dir = rt_volume_sample_hg(ray_dir, rt_volume.medium.z, rand2(ps.rng_state));
+				continue;
+			}
+			if (rt_volume_enabled()) {
+				ps.radiance += throughput_entry * vol_emitted;
+			}
+
+			if (haze_on) {
+				vec3 haze_light = p_scatter > 1e-6 ? throughput_entry * (get_rt_param(RT_PARAM_HAZE_ALBEDO) * p_scatter) * vd_light : vec3(0.0);
+				float t_haze = rt_haze_distance(h_a, h_k, -log(max(1.0 - rand(ps.rng_state), 1e-30)), haze_seg_len);
+				if (t_haze > 0.0 && t_haze < haze_seg_len) {
+					vec3 x = ray_origin + ray_dir * t_haze;
+					ps.radiance = radiance_pre + haze_light;
+					sky_weight = sky_weight_pre;
+					ps.throughput = throughput_entry * get_rt_param(RT_PARAM_HAZE_ALBEDO);
+					ps.packed_bounces_flags = inc_total_bounce(flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG | MEDIUM_CHANGE_FLAG)) |
+							NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
+					ps.hit_t = t_haze;
+					ps.bsdf_pdf = 0.0;
+					cone_width += rt_cone_spread_angle() * t_haze;
+					if (!russian_roulette_survives(bounce + 1u, ps)) {
+						break;
+					}
+					ray_origin = x;
+					ray_dir = rt_volume_sample_hg(ray_dir, 0.6, rand2(ps.rng_state));
+					continue;
+				}
+				ps.radiance += haze_light;
+			}
+
+			vec3 medium_transmittance = vec3(1.0);
+			if (in_medium) {
+				if (t_coll < medium_seg_len) {
+					vec3 tr = exp(-medium_sigma_t * t_coll);
+					float pdf = dot(medium_sigma_t * tr, vec3(1.0 / 3.0));
+					vec3 x = vd_x;
+					ps.radiance = radiance_pre;
+					sky_weight = sky_weight_pre;
+					ps.throughput = throughput_entry * medium_albedo * medium_sigma_t * tr / max(pdf, 1e-30);
+					ps.radiance += ps.throughput * vd_light;
+					ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, medium_g, medium_sigma_t, ps.rng_state);
+					rt_sky_nee_open = true;
+					ps.packed_bounces_flags = inc_total_bounce(flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG | MEDIUM_CHANGE_FLAG)) |
+							NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
+					ps.hit_t = t_coll;
+					ps.bsdf_pdf = 0.0;
+					cone_width += rt_cone_spread_angle() * t_coll;
+					if (!russian_roulette_survives(bounce + 1u, ps)) {
+						break;
+					}
+					ray_origin = x;
+					ray_dir = rt_volume_sample_hg(ray_dir, medium_g, rand2(ps.rng_state));
+					continue;
+				}
+				// A miss in the water is absorbed over the whole far distance too (black in clear water).
+				{
+					medium_transmittance = exp(-medium_sigma_t * medium_seg_len);
+					// Probability of no collision over the segment, averaged over the channels it was drawn on.
+					float p_pass = medium_scatters ? dot(medium_transmittance, vec3(1.0 / 3.0)) : 1.0;
+					medium_transmittance /= max(p_pass, 1e-30);
+					ps.radiance = radiance_pre + (ps.radiance - radiance_pre) * medium_transmittance;
+					sky_weight = sky_weight_pre + (sky_weight - sky_weight_pre) * medium_transmittance;
+					ps.throughput *= medium_transmittance;
+				}
+			}
+#else
 			// Simulated gas on this segment (raytracing_volume_inc.glsl). Delta tracking up to the
 			// surface the segment reached: a real collision before it replaces the surface (its
 			// shading is dropped) with a scattering event in the gas.
@@ -2080,6 +2284,7 @@ void main() {
 					ps.throughput *= medium_transmittance;
 				}
 			}
+#endif
 			// The next segment starts in the medium the hit's continuation crossed into.
 			if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
 				medium_code = floatBitsToUint(ps.bsdf_pdf);
