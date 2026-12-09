@@ -136,6 +136,7 @@ void RenderRaytracing::_omm_initialize() {
 	omm_scale = CLAMP(float(GLOBAL_GET("rendering/pathtracing/opacity_micromap_scale")), 0.25f, 64.0f);
 	omm_max_level = uint32_t(CLAMP(int(GLOBAL_GET("rendering/pathtracing/opacity_micromap_max_level")), 1, 12));
 	omm_max_level = MIN(omm_max_level, caps.max_4_state_subdivision_level);
+	omm_budget_bytes = uint64_t(MAX(int(GLOBAL_GET("rendering/pathtracing/opacity_micromap_budget_mb")), 0)) * 1024 * 1024;
 	if (omm_max_level == 0 || caps.triangle_entry_size != 8) {
 		WARN_PRINT("RT: the device's opacity micromaps take no subdivision or an unexpected triangle entry; opacity micromaps are off.");
 		return;
@@ -163,7 +164,7 @@ void RenderRaytracing::_omm_initialize() {
 	_rt_omm_owner = this;
 	omm_enabled = true;
 
-	print_line(vformat("RT: opacity micromaps: exact 4-state micromaps baked from alpha-tested standard materials, a micro-triangle about %.2f texels, levels up to %d.", omm_scale, omm_max_level));
+	print_line(vformat("RT: opacity micromaps: exact 4-state micromaps baked from alpha-tested standard materials, a micro-triangle about %.2f texels, levels up to %d, budget %d MB (0 = none).", omm_scale, omm_max_level, omm_budget_bytes / (1024 * 1024)));
 }
 
 void RenderRaytracing::_omm_finalize() {
@@ -409,7 +410,7 @@ void RenderRaytracing::_omm_process() {
 
 	if (OS::get_singleton()->is_stdout_verbose() && frames_drawn % 300 == 0 && !omm_entries.is_empty()) {
 		const double coverage = omm_stats.known + omm_stats.unknown > 0 ? double(omm_stats.known) / double(omm_stats.known + omm_stats.unknown) : 0.0;
-		print_line(vformat("RT: opacity micromaps: %d live, %d baked and %d failed over the run, %d queued, %d in flight; %d KB of micromaps, %d descriptors for %d primitives (%d special); %d BLASes made; micro-triangles %d known and %d unknown (coverage %.4f).", omm_entries.size(), omm_stats.baked, omm_stats.failed, omm_queue.size(), omm_pending.size(), omm_stats.micromap_bytes / 1024, omm_stats.descriptors, omm_stats.primitives, omm_stats.special_primitives, omm_stats.blases, omm_stats.known, omm_stats.unknown, coverage));
+		print_line(vformat("RT: opacity micromaps: %d live, %d baked and %d failed over the run, %d queued, %d in flight; %d KB of micromaps (%d KB live, %d over budget), %d descriptors for %d primitives (%d special); %d BLASes made; micro-triangles %d known and %d unknown (coverage %.4f).", omm_entries.size(), omm_stats.baked, omm_stats.failed, omm_queue.size(), omm_pending.size(), omm_stats.micromap_bytes / 1024, omm_live_bytes / 1024, omm_stats.over_budget, omm_stats.descriptors, omm_stats.primitives, omm_stats.special_primitives, omm_stats.blases, omm_stats.known, omm_stats.unknown, coverage));
 	}
 }
 
@@ -666,6 +667,13 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 		fail("its states exceed the budget at level 1");
 		return;
 	}
+	// Within the scene's budget: past it the surface keeps the any-hit alone, which is exact.
+	const uint64_t estimate_bytes = state_words * sizeof(uint32_t) + uint64_t(descriptor_source.size()) * 8;
+	if (omm_budget_bytes > 0 && omm_live_bytes + estimate_bytes > omm_budget_bytes) {
+		omm_stats.over_budget++;
+		fail("the scene's micromap budget (rendering/pathtracing/opacity_micromap_budget_mb) is full");
+		return;
+	}
 
 	// The descriptors (VkMicromapTriangleEXT: byte offset, level, format), the bake's list and the usages.
 	const uint32_t descriptor_count = descriptor_source.size();
@@ -801,6 +809,7 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 	omm_version++; // Persistent slots are written again, now with the micromap.
 	omm_stats.baked++;
 	omm_stats.micromap_bytes += p_entry->micromap_bytes;
+	omm_live_bytes += p_entry->micromap_bytes;
 	omm_stats.descriptors += p_entry->descriptors;
 	omm_stats.primitives += primitive_count;
 	omm_stats.special_primitives += special;
@@ -816,6 +825,7 @@ void RenderRaytracing::_omm_release_entry(RTOmmEntry *p_entry) {
 	clusters.forget_micromap(p_entry->serial);
 	if (p_entry->state == RTOmmEntry::STATE_BUILT) {
 		omm_version++; // Persistent slots are written again, without it.
+		omm_live_bytes -= MIN(omm_live_bytes, p_entry->micromap_bytes);
 	}
 	if (p_entry->micromap.is_valid()) {
 		rd->free_rid(p_entry->micromap);
