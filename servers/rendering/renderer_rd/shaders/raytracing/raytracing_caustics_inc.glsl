@@ -11,7 +11,7 @@
 // straight count is how much the surface focuses the sun there: 1 under flat water, above 1 in the
 // bright lines, below 1 between them. The sun's shadow ray already crosses the water straight
 // (Fresnel and absorption, raytracing_shadow_query_inc.glsl), so the sun light at a point under
-// water is multiplied by that ratio (lights_evaluate_directional). Points whose texel saw no
+// water is multiplied by that ratio (lights_evaluate_light, sun). Points whose texel saw no
 // straight photon, or one landing at another depth, keep the plain sun.
 //
 // Cascades, as shadow cascades and as the chapter extends it to oceans: square c is 4^c times the
@@ -267,7 +267,7 @@ bool rt_caustics_covers(vec3 p) {
 // view (texel = the direction from the lamp, over the tangent plane of its axis), depth = the distance from the lamp.
 // Photons go out evenly over that plane, each weighted by the lamp's intensity in its direction (the spot's cone) and
 // the solid angle of its texel (cos^3 off the axis), so a bent photon landing in another texel brings its own power.
-// The shadow ray already crosses the surface straight (Fresnel and absorption): lights_evaluate_positional multiplies
+// The shadow ray already crosses the surface straight (Fresnel and absorption): lights_evaluate_light (lamp) multiplies
 // by the ratio at the point. Four lamps, the brightest by the inverse square of their distance to the area's centre,
 // each its own map of RT_CAUSTICS_LAMP_RES texels.
 

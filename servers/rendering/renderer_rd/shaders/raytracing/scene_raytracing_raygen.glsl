@@ -1042,7 +1042,7 @@ void rt_caustics_lamp_photon(RTLightData p_light, CausticsLampFrame f, uint p_wr
 	vec2 t = (uv * 2.0 - 1.0) * f.ext;
 	vec3 dir = normalize(f.axis + t.x * f.r + t.y * f.u);
 	float c = dot(dir, f.axis);
-	// The lamp's intensity that way (the spot's cone and rim, as lights_evaluate_positional) and the solid angle of
+	// The lamp's intensity that way (the spot's cone and rim, as lights_evaluate_light for a lamp) and the solid angle of
 	// an even step over the tangent plane (cos^3).
 	float weight = c * c * c;
 	if (p_light.type == RT_LIGHT_TYPE_SPOT) {
