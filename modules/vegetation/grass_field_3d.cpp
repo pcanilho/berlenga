@@ -4851,8 +4851,14 @@ bool GrassField3D::_ray_shells_wanted() const {
 }
 
 float GrassField3D::_ray_shell_size() const {
-	// The sward's mean standing height: how far the shell's top may be from any blade's.
-	return MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
+	// The sward's mean standing height: how far the shell's top may be from any blade's. The renderer hands every ray to
+	// the shell where a camera pixel times rendering/pathtracing/ray_proxy_camera_pixels reaches the size given here, so
+	// the height is scaled to switch where the sward stands ray_shell_pixels tall on screen instead: NVIDIA's foliage path
+	// tracer merges and swaps instances at 4 px of screen-space error (van Antwerpen et al., "Real-time Path Tracing of
+	// Massive Dynamic Foliage", HPG 2026), about 60 m at 1080p and a 60 degree view for a 0.26 m sward.
+	const float height = MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
+	const float band = float(GLOBAL_GET("rendering/pathtracing/ray_proxy_camera_pixels"));
+	return height * (band > 0.0f ? band : 1.0f) / MAX(ray_shell_pixels, 0.05f);
 }
 
 void GrassField3D::_link_ray_shell(MultiMeshInstance3D *p_target, MeshInstance3D *p_shell) {
@@ -4954,6 +4960,17 @@ void GrassField3D::_count_ray_shell_free(MultiMeshInstance3D *p_mmi) {
 		ray_shell_triangles -= mi->get_mesh()->surface_get_array_index_len(0) / 3;
 	}
 	_detach_ray_shell(p_mmi);
+}
+
+void GrassField3D::set_ray_shell_pixels(float p_pixels) {
+	p_pixels = MAX(p_pixels, 0.05f);
+	if (ray_shell_pixels == p_pixels) {
+		return;
+	}
+	ray_shell_pixels = p_pixels;
+	if (ray_shells) {
+		rebuild(); // The shells link again with the new size.
+	}
 }
 
 void GrassField3D::set_ray_shells(bool p_enabled) {
@@ -5179,10 +5196,66 @@ Ref<ArrayMesh> GrassField3D::_shell_mesh(const Vector2i &p_key, float p_tile, in
 			idx.append_array(PackedInt32Array({ first_v, first_v + 1, first_v + 2, first_v, first_v + 2, first_v + 3 }));
 		}
 	};
+	if (p_ray) {
+		// The path tracing stand-in is one sheet over the sward, not columns: the columns' walls and steps, fine where a
+		// pixel is wider than the sward is tall, showed as dark blocks once the stand-in took the camera's rays nearer
+		// (60 m at 1080p). Each corner stands at the mean height of the four cells round it, so the sheet follows the
+		// sward's top and slopes to the ground at its edges; cells with no sward are left out, so paths, water and bare
+		// patches stay open (cut out as geometry, so the stand-in stays opaque with no any-hit). NVIDIA's foliage path
+		// tracer stands distant small plants in as a surface over the terrain the same way (van Antwerpen et al., HPG 2026).
+		LocalVector<int> vid;
+		vid.resize(m * m);
+		for (int j = 0; j < m; j++) {
+			for (int i = 0; i < m; i++) {
+				vid[j * m + i] = -1;
+			}
+		}
+		auto corner_h = [&](int p_i, int p_j) -> float {
+			return 0.25f * (hgt[p_j * n + p_i] + hgt[p_j * n + p_i + 1] + hgt[(p_j + 1) * n + p_i] + hgt[(p_j + 1) * n + p_i + 1]);
+		};
+		auto top = [&](int p_i, int p_j) -> Vector3 {
+			p_i = CLAMP(p_i, 0, m - 1);
+			p_j = CLAMP(p_j, 0, m - 1);
+			return corner[p_j * m + p_i] + Vector3(0.0f, corner_h(p_i, p_j), 0.0f);
+		};
+		auto vertex_of = [&](int p_i, int p_j) -> int {
+			int &v = vid[p_j * m + p_i];
+			if (v < 0) {
+				v = verts.size();
+				const float ch = corner_h(p_i, p_j);
+				Vector3 nn = (top(p_i, p_j + 1) - top(p_i, p_j - 1)).cross(top(p_i + 1, p_j) - top(p_i - 1, p_j));
+				if (nn.y < 0.0f) {
+					nn = -nn;
+				}
+				nn = nn.length_squared() > 1e-12f ? nn.normalized() : Vector3(0, 1, 0);
+				verts.push_back(to_local.xform(top(p_i, p_j)));
+				normals.push_back(to_local.basis.xform(nn).normalized());
+				colors.push_back(Color(1.0f, 1.0f, 1.0f, 1.0f));
+				uv2s.push_back(Vector2(ch, 0.0f));
+			}
+			return v;
+		};
+		for (int j = 0; j < p_cells; j++) {
+			for (int i = 0; i < p_cells; i++) {
+				if (hgt[(j + 1) * n + i + 1] <= 0.0f) {
+					continue;
+				}
+				columns++;
+				const int q[4] = { vertex_of(i, j), vertex_of(i + 1, j), vertex_of(i + 1, j + 1), vertex_of(i, j + 1) };
+				// Facing up (front faces wind clockwise seen from their front in Godot).
+				const Vector3 a0 = top(i, j), a1 = top(i + 1, j), a2 = top(i + 1, j + 1);
+				if ((a1 - a0).cross(a2 - a0).y > 0.0f) {
+					idx.append_array(PackedInt32Array({ q[0], q[2], q[1], q[0], q[3], q[2] }));
+				} else {
+					idx.append_array(PackedInt32Array({ q[0], q[1], q[2], q[0], q[2], q[3] }));
+				}
+			}
+		}
+	}
 	// The four sides: neighbour offset, and the two corners (in the corner grid) of the shared edge.
 	const int side_d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 	const int side_c[4][4] = { { 1, 0, 1, 1 }, { 0, 1, 0, 0 }, { 1, 1, 0, 1 }, { 0, 0, 1, 0 } };
-	for (int j = 0; j < p_cells; j++) {
+	for (int j = 0; j < (p_ray ? 0 : p_cells); j++) {
 		for (int i = 0; i < p_cells; i++) {
 			const float h = hgt[(j + 1) * n + i + 1];
 			if (h <= 0.0f) {
@@ -9669,6 +9742,9 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_rings"), "set_far_rings", "is_far_rings");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_ring_range", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_far_ring_range", "get_far_ring_range");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_shells"), "set_ray_shells", "is_ray_shells");
+	ClassDB::bind_method(D_METHOD("set_ray_shell_pixels", "pixels"), &GrassField3D::set_ray_shell_pixels);
+	ClassDB::bind_method(D_METHOD("get_ray_shell_pixels"), &GrassField3D::get_ray_shell_pixels);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_shell_pixels", PROPERTY_HINT_RANGE, "0.25,16,0.25"), "set_ray_shell_pixels", "get_ray_shell_pixels");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_shell"), "set_far_shell", "is_far_shell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_bake"), "set_far_bake", "is_far_bake");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_shell_range", PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m"), "set_far_shell_range", "get_far_shell_range");

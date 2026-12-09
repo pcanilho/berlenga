@@ -384,6 +384,9 @@
 		<member name="far_rings" type="bool" setter="set_far_rings" getter="is_far_rings" default="true">
 			Past the near tiles, one set of wider blades with fewer vertices out to [member far_ring_range], thinned with the square of the distance by each blade's own rank and widened to keep the sward's cover (Ghost of Tsushima, Wohllaib GDC 2021). They fade in over the near tiles' outer band, so no ring or seam shows. Only the widest meadow field (not a crop) grows them.
 		</member>
+		<member name="ray_shell_pixels" type="float" setter="set_ray_shell_pixels" getter="get_ray_shell_pixels" default="4.0">
+			How tall the sward stands on screen, in pixels, where its tiles' blades leave the path tracer and their [member ray_shells] take every ray: 4 is the screen-space error NVIDIA's foliage path tracer swaps instances at (HPG 2026), about 60 m at 1080p for a 0.26 m sward. Acts with [member ProjectSettings.rendering/pathtracing/ray_proxy_camera_pixels] above 0. Smaller keeps the blades in the path tracer further out.
+		</member>
 		<member name="ray_shells" type="bool" setter="set_ray_shells" getter="is_ray_shells" default="true">
 			If [code]true[/code], each blade tile gets a static sward shell (the far shell's columns at the blades' mean height and colour) as its path tracing stand-in, through [method RenderingServer.instance_set_ray_proxy_instance] when the renderer has it: diffuse bounces trace the shell, and far enough out (a camera pixel as wide as the sward is tall) every ray does while the tile's blades leave the path tracer. Only acts with [member ProjectSettings.rendering/pathtracing/ray_proxies] on. Raster never draws the shells.
 		</member>

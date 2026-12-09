@@ -547,6 +547,7 @@ private:
 	// Path tracing stand-ins (docs/ideas/grass-ray-standin.md): each blade tile gets a static sward shell, handed to
 	// RenderingServer.instance_set_ray_proxy_instance (called by name; acts with rendering/pathtracing/ray_proxies).
 	bool ray_shells = true;
+	float ray_shell_pixels = 4.0f; // The sward's height on screen (px) below which the shell takes every ray.
 	Ref<ShaderMaterial> ray_shell_material;
 	int ray_shell_triangles = 0;
 	struct RayShellArea {
@@ -558,6 +559,11 @@ private:
 	static HashMap<Vector2i, RayShellArea> ray_shell_areas;
 	static LocalVector<GrassField3D *> meadow_nodes; // Meadow (not crop) fields in the tree: the shells' layers.
 	bool _ray_shells_wanted() const;
+public:
+	void set_ray_shell_pixels(float p_pixels);
+	float get_ray_shell_pixels() const { return ray_shell_pixels; }
+
+private:
 	float _ray_shell_size() const;
 	void _link_ray_shell(MultiMeshInstance3D *p_target, MeshInstance3D *p_shell);
 	MeshInstance3D *_make_ray_shell(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, int &r_tris);
