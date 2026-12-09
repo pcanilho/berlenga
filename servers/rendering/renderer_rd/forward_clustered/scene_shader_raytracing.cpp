@@ -1044,6 +1044,10 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	traced_rt_flags = p_rt_flags;
 	_count_traced_variant(p_rt_flags);
+	if (p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) {
+		// The reuse passes' own variant runs with it every frame (render_forward_clustered_pt.cpp): precompiled with it.
+		_count_traced_variant(p_rt_flags | RT_FLAG_IR_PASSES);
+	}
 }
 
 RSE::PathtracingDenoiser SceneShaderRaytracing::get_effective_denoiser(RID p_environment) {
@@ -1103,6 +1107,9 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 	}
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse")) {
 		flags |= RT_FLAG_LIGHT_REUSE_ENABLED;
+	}
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_light_sampling")) {
+		flags |= RT_FLAG_SKY_NEE_ENABLED;
 	}
 
 	// Only where the device has shader execution reordering: the SER pipeline does not build on one that
@@ -2635,8 +2642,16 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			if (bool(GLOBAL_GET("rendering/pathtracing/light_reuse"))) {
 				predicted |= RT_FLAG_LIGHT_REUSE_ENABLED;
 			}
+			if (bool(GLOBAL_GET("rendering/pathtracing/sky_light_sampling"))) {
+				predicted |= RT_FLAG_SKY_NEE_ENABLED;
+			}
 			_start_variant_task(predicted, true);
 			_start_variant_task(predicted | RT_FLAG_DLSS_RR_ENABLED, true);
+			if (predicted & RT_FLAG_INDIRECT_REUSE_ENABLED) {
+				// The reuse passes' own variant, which every frame traced with reuse also uses.
+				_start_variant_task(predicted | RT_FLAG_IR_PASSES, true);
+				_start_variant_task(predicted | RT_FLAG_IR_PASSES | RT_FLAG_DLSS_RR_ENABLED, true);
+			}
 		} else if (!async_compilation_enabled) {
 			const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);
 			if (!b.pipeline.is_valid()) {
