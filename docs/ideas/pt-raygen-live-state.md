@@ -165,6 +165,23 @@ it first, so with Enhanced off (the default) everything behind it folds away in 
 Checks (lavapipe, 480x270): reuse off byte-identical; night 28.13 dB (28.14 before), canopy 25.55 (25.56), metal
 room with Enhanced on 24.67 (24.70); reuse-on runs differ run to run by about that much.
 
+## Reservoirs and records word-major (9 Dec)
+
+4090 meadow d5117884 (RR 0.333): trace pass 8.24 / 7.97 ms with reuse off, 9.22 ms with it on, after 663ac462. Each
+pixel's trace writes about 50 words of reservoir and record, each a separate scalar store. With the words of one pixel
+side by side (13 and 43 uints), the 32 lanes of a store land 52 or 172 bytes apart: one memory sector a lane where a
+contiguous store needs four. RTXDI keeps one reservoir per pixel in screen-sized arrays (block-linear) for this
+(NVIDIA-RTX/RTXDI Doc/Integration.md). The per-pixel words are now word-major: word k of every pixel side by side.
+
+The code keeps addressing them as before through virtual bases (rt_ir_base(), rt_ir_record_base(): a bit tag and a
+power-of-two stride), and every access goes through rt_ir_phys(), which maps the reservoir and record regions and leaves
+the header, pair visibility, tables and remap words where they were. The buffer's size does not change.
+
+RADV (trace with reuse, 0x40606): raygen 321k -> 359k instructions (the address multiply-adds in each resume segment),
+VGPRs 375 (unchanged), spills 16.8k -> 17.5k; closest hit unchanged. Lavapipe can not time a memory layout (CPU
+caches, 4 profile blocks a run vary by 15%), so the 4090 trace pass decides; revert if it is not faster.
+Checks: reuse off byte-identical; night 28.11 / 28.13 dB (28.15 before), canopy 25.55, metal Enhanced 24.70.
+
 ## Next
 
 - Done above as a variant. The throwaway build is no longer needed: the meadow A/B times the trace pass on the split

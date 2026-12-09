@@ -1202,10 +1202,10 @@ bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_d
 	r_dir = r.dir;
 	r_dist = 0.0;
 	uint b = rt_ir_record_base(p_pixel);
-	float eye = uintBitsToFloat(rt_ir.data[b + 8u]);
-	vec3 V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
+	float eye = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 8u)]);
+	vec3 V = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 7u)]);
 	uint own = rt_ir_base(rt_ir_state() & 1u, p_pixel); // x1 is the pixel's in every slot of this frame
-	vec3 x1 = uintBitsToFloat(uvec3(rt_ir.data[own], rt_ir.data[own + 1u], rt_ir.data[own + 2u]));
+	vec3 x1 = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(own)], rt_ir.data[rt_ir_phys(own + 1u)], rt_ir.data[rt_ir_phys(own + 2u)]));
 	bool sky = !(r.dist > 0.0);
 	vec3 x3 = r.x1 + r.dir * r.dist;
 	if (!sky) {

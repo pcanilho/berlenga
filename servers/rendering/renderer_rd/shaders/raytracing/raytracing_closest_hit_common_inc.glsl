@@ -1885,7 +1885,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 				ps.packed_bounces_flags &= ~RT_IR_DIFFUSE_FLAG;
 			} else if (enhanced && !ir_x3) {
 				// Raygen decides with the footprint test (rt_ir_reconnectable()).
-				rt_ir.data[rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 6u] = floatBitsToUint(m.roughness);
+				rt_ir.data[rt_ir_phys(rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 6u)] = floatBitsToUint(m.roughness);
 			}
 		}
 
