@@ -68,6 +68,33 @@ Stubbing parts out (3 bounces, all features elided, 66.8k / 3680 spills) shows w
 - The emissive triangle sample alone: without it 47k instructions and 1.9k spills.
 - Ground and mud blocks: about 30k instructions each when the scene has them.
 
+## Cut 3: the vehicle mud's four taps in one loop
+
+`vmud_at()` takes the mud's gradient by finite differences: the field at the point and at three neighbours, each
+through four calls of `vmud_all()`, `vmud_streaked()`, `vmud_height()` and `vmud_crack()`, so sixteen copies of
+the mud noise. Each is now one call in a four-step loop over the same points, as the water surface's normal and
+foam gradient (above, in `optimisation.md`). The early outs and the order of arithmetic are kept.
+
+| Base closest hit on PR 463 (RADV) | Instructions | Spilled VGPRs |
+|---|---|---|
+| All features, before / after | 116000 / 98238 (-15%) | 8149 / 6543 (-20%) |
+| Mud on, other features elided (`0x3003b904`) | 62296 / 44814 (-28%) | 4332 / 2782 (-36%) |
+
+Image: a scratch scene with a wet and a dry mud-coated box (cracks on the dry one) is bit-identical to main.
+The materials bench is unaffected (no mud).
+
+## What did not pay
+
+- Emissive triangle sample: stubbing its emitter lookup (`material_emission()` on the light's material) removes 29%
+  of the forest spills, but that is the emitter's own texture and UV work, needed for the image. Reordering it after
+  the BSDF raised spills, one UV path for both channels saved 0.2%, and its BSDF copy is only 1 to 2.5%. Sharing a
+  light list with the sun and lamps (one sample from analytic lights and emissive triangles together, as RTXDI's
+  polymorphic lights) would remove it, but changes the sampling and so the image; not done here.
+- Ground: no heavy function is called from several places any more. The scan projections in a loop and stubbing the
+  repeated helpers (dune tone, ripple sort tint, crack height) changed nothing; the ground's cost is many distinct
+  small functions.
+- A loop around the triplanar texture sample: no change.
+
 ## Cut 2: one light and BSDF evaluation for sun and lamp samples
 
 Stacked on the inline shadow rays work (#457), which edits the same functions. `lights_evaluate_light()` replaces

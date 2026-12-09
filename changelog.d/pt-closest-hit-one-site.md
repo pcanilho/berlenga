@@ -1,2 +1,2 @@
 ### Changed
-- Path tracer: the closest hit evaluates hair, the specular lobe and the bounce densities once per call, so its compiled code is up to a fifth smaller with fewer spilled registers and the same image.
+- Path tracer: the closest hit evaluates hair, the specular lobe, the bounce densities and the vehicle mud's gradient through one call each, so its compiled code is up to a fifth smaller (more with vehicle mud) with fewer spilled registers and the same image.
