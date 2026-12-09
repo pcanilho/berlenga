@@ -148,6 +148,10 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.frame_number = frame_number;
 	ubo.fog_height_falloff = 0.0f;
 	ubo.fog_height_start = 0.0f;
+	ubo.shadow_texel = shadow_pass ? shadow_texel : 0.0f;
+	ubo.shadow_texel_pad[0] = 0.0f;
+	ubo.shadow_texel_pad[1] = 0.0f;
+	ubo.shadow_texel_pad[2] = 0.0f;
 
 	ubo.shadow_atlas_pixel_size[0] = shadow_atlas_pixel_size.x;
 	ubo.shadow_atlas_pixel_size[1] = shadow_atlas_pixel_size.y;
@@ -322,6 +326,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 
 	uniform_buffer = p_uniform_buffer;
 	RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	if (scene_data_out) {
+		memcpy(scene_data_out, &ubo, sizeof(UBO));
+	}
 }
 
 RID RenderSceneDataRD::get_uniform_buffer() const {

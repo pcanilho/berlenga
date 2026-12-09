@@ -73,6 +73,9 @@ public:
 	// the camera's LOD and the one whose error fits a texel (as a shadow map's own resolution picks the LOD for virtual
 	// shadow maps). 0: the camera's LOD only.
 	float shadow_lod_floor = 0.0;
+	// SHADOW_TEXEL (docs/ideas/grass-shadow-lod.md): the world size of one texel of the directional cascade this shadow
+	// pass draws (2 / (projection x scale * drawn width)); 0 outside directional shadow passes.
+	float shadow_texel = 0.0;
 
 	uint32_t directional_light_count = 0;
 	float dual_paraboloid_side = 0.0;
@@ -110,6 +113,10 @@ public:
 	virtual RID get_uniform_buffer() const override;
 
 	static uint32_t get_uniform_buffer_size_bytes() { return sizeof(UBODATA); }
+	// One frame's scene data alone (no previous frame), as the shader's SceneData struct.
+	static uint32_t get_scene_data_size_bytes() { return sizeof(UBO); }
+	// When set, update_ubo() also copies the frame's scene data there (single-pass cascades gather each cascade's).
+	void *scene_data_out = nullptr;
 
 private:
 	RID uniform_buffer; // loaded into this uniform buffer (supplied externally)
@@ -214,6 +221,9 @@ private:
 		uint32_t frame_number;
 		float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
 		float fog_height_start; // m; the exponential height fog starts this far along the ray.
+
+		float shadow_texel; // SHADOW_TEXEL: a directional shadow pass's texel in world units; 0 in other passes.
+		float shadow_texel_pad[3];
 	};
 
 	struct UBODATA {
