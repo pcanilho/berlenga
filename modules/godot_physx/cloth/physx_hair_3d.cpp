@@ -58,7 +58,7 @@ namespace {
 // Unreal Engine evaluates it (Karis 2016), see light(). Off, Godot's standard anisotropic lighting.
 const char *HAIR_RENDER_HEAD = R"(
 shader_type spatial;
-render_mode cull_disabled, rt_vertex_dynamic, rt_force_opaque, hair_strands, alpha_motion_vectors;
+render_mode cull_disabled, rt_vertex_dynamic, rt_force_opaque, hair_strands, alpha_motion_vectors, rt_position_raster_only;
 )";
 
 const char *HAIR_RENDER_SHADER = R"(

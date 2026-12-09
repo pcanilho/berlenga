@@ -343,7 +343,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		LocalVector<GeometryInstanceSurfaceDataCache *> &alpha = render_list[RENDER_LIST_ALPHA].elements;
 		uint32_t kept = 0;
 		for (uint32_t i = 0; i < alpha.size(); i++) {
-			if (alpha[i]->shader && alpha[i]->shader->uses_position) {
+			if (alpha[i]->shader && alpha[i]->shader->is_screen_overlay()) {
 				alpha[kept++] = alpha[i];
 			}
 		}
