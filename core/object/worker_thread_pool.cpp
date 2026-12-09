@@ -89,6 +89,8 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 #ifdef THREADS_ENABLED
 	bool low_priority = p_task->low_priority;
 #endif
+	const uint64_t slow_begin = unlikely(slow_task_usec != 0) ? OS::get_singleton()->get_ticks_usec() : 0;
+	void *slow_func = p_task->native_group_func ? (void *)p_task->native_group_func : (void *)p_task->native_func;
 
 	if (p_task->group) {
 		// Handling a group
@@ -113,6 +115,13 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 
 			if (completed_amount == p_task->group->max) {
 				do_post = true;
+			}
+		}
+
+		if (unlikely(slow_begin != 0)) {
+			const uint64_t took = OS::get_singleton()->get_ticks_usec() - slow_begin;
+			if (took >= slow_task_usec) {
+				_slow_task_report(p_task, slow_func, slow_begin, took, p_task->low_priority, p_task->pool_thread_index);
 			}
 		}
 
@@ -143,8 +152,15 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		} else if (p_task->template_userdata) {
 			p_task->template_userdata->callback();
 			memdelete(p_task->template_userdata);
+			p_task->template_userdata = nullptr;
 		} else {
 			p_task->callable.call();
+		}
+		if (unlikely(slow_begin != 0)) {
+			const uint64_t took = OS::get_singleton()->get_ticks_usec() - slow_begin;
+			if (took >= slow_task_usec) {
+				_slow_task_report(p_task, slow_func, slow_begin, took, p_task->low_priority, p_task->pool_thread_index);
+			}
 		}
 
 		task_mutex.lock();
@@ -181,6 +197,17 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 	set_current_thread_safe_for_nodes(safe_for_nodes_backup);
 	MessageQueue::set_thread_singleton_override(call_queue_backup);
 #endif
+}
+
+void WorkerThreadPool::_slow_task_report(const Task *p_task, void *p_func, uint64_t p_begin, uint64_t p_usec, bool p_low_priority, int p_thread) {
+	String name = p_task->description;
+	if (name.is_empty() && p_task->callable.is_valid()) {
+		const Object *o = p_task->callable.get_object();
+		name = vformat("%s::%s", o ? String(o->get_class_name()) : String("?"), String(p_task->callable.get_method()));
+	}
+	print_line(vformat("SLOW POOL TASK %.1f ms at %.3f s: %s%s, added at 0x%x%s, %s priority, thread %d", p_usec / 1000.0, p_begin / 1000000.0,
+			name.is_empty() ? String("(no description)") : name, p_task->group ? " (group share)" : "", (uint64_t)p_task->origin,
+			p_func ? vformat(", func 0x%x", (uint64_t)p_func) : String(), p_low_priority ? "low" : "high", p_thread));
 }
 
 void WorkerThreadPool::_thread_function(void *p_user) {
@@ -357,6 +384,7 @@ WorkerThreadPool::TaskID WorkerThreadPool::_add_task(const Callable &p_callable,
 	task->description = p_description;
 	task->template_userdata = p_template_userdata;
 	task->is_pump_task = p_pump_task;
+	task->origin = slow_task_usec != 0 ? __builtin_return_address(0) : nullptr;
 	tasks.insert(id, task);
 
 #ifdef THREADS_ENABLED
@@ -687,6 +715,7 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 			task->group = group;
 			task->callable = p_callable;
 			task->template_userdata = p_template_userdata;
+			task->origin = slow_task_usec != 0 ? __builtin_return_address(0) : nullptr;
 			tasks_posted[i] = task;
 			// No task ID is used.
 		}
@@ -809,6 +838,9 @@ void WorkerThreadPool::thread_exit_unlock_allowance_zone(uint32_t p_zone_id) {
 #endif
 
 void WorkerThreadPool::init(int p_thread_count, float p_low_priority_task_ratio) {
+	if (OS::get_singleton() && OS::get_singleton()->has_environment("BERLENGA_SLOW_POOL_MS")) {
+		slow_task_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_POOL_MS").to_float() * 1000.0, 1.0);
+	}
 	ERR_FAIL_COND(threads.size() > 0);
 
 	runlevel = RUNLEVEL_NORMAL;

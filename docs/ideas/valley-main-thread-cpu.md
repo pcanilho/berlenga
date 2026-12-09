@@ -192,3 +192,14 @@ Headless S1 with the trace at 15 ms (12 min): neither shows any more; the worst 
 FallVeil, Snow together). Median 7.6 ms.
 Left: FallVeil (PhysXWaterMist3D of the waterfalls) 6-12 ms in a quarter of the over-15 ms steps; Prints up to 20 ms;
 WeatherMap3D's cell update (about 20% of the main thread, rain_update, valley fog, drainage, foehn) at update_rate.
+
+Worker pool (9 Dec, main 6016130e). BERLENGA_SLOW_POOL_MS=N prints every pool task, or group share, that ran longer
+than N ms: its description (or Callable method), the code address that added it (PIE: subtract the load base from
+/proc/PID/maps), priority and worker thread. Headless S1 at 30 ms, measured window (about 5 min, 4 cores, 4 workers,
+1 low-priority slot):
+- No high-priority task over 30 ms except one WeatherMap3D cells share (50 ms, the 74 ms Weather step).
+- The one low-priority slot is busy all the time with a back-to-back chain repeating every 7-8 s: Sky cloud shadow
+  2.8-3.4 s, Cloud shadow 1.6-2.4 s, Cloud light grid 0.4-0.7 s, VegetationField3D tiles 0.1-1 s each, WaterMistStep
+  70-100 ms. A low-priority group runs all its items in one share (only one low slot), so a cloud shadow bake holds
+  the slot for seconds, and every other low task waits behind it: the waterfall mist steps run about once per cycle,
+  and vegetation tiles wait up to 3 s.
