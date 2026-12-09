@@ -229,7 +229,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// none of their code or registers. Until it is built, trace without reuse when that variant is ready (the
 		// passes shade the reused light, so a trace with reuse and no passes would leave it out), otherwise raster.
 		if (use_rt && (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED)) {
-			if (!rt_shader->request_pipeline_bundle(rt_flags | SceneShaderRaytracing::RT_FLAG_IR_PASSES)) {
+			if (!rt_shader->request_pipeline_bundle(SceneShaderRaytracing::ir_pass_flags(rt_flags))) {
 				const uint32_t no_reuse = rt_flags & ~uint32_t(SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED);
 				if (rt_shader->request_pipeline_bundle(no_reuse)) {
 					rt_flags = no_reuse;
@@ -717,7 +717,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// pass resamples with this frame's partners' and shades. Each is one dispatch over the whole frame of the passes'
 		// own variant (RT_FLAG_IR_PASSES, made ready above), raygen branching on the pass, in a list of its own so it
 		// runs after the last.
-		const uint32_t ir_pass_flags = rt_flags | SceneShaderRaytracing::RT_FLAG_IR_PASSES;
+		const uint32_t ir_pass_flags = SceneShaderRaytracing::ir_pass_flags(rt_flags);
 		const RID ir_pipeline = (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) ? raytracing->get_shader()->get_raytracing_pipeline(ir_pass_flags) : RID();
 		if (ir_pipeline.is_valid()) {
 			const RID ir_hit_sbt = raytracing->get_shader()->get_hit_sbt(ir_pass_flags);

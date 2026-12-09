@@ -109,6 +109,30 @@ Two cuts in the trace variant (reuse on, one sample a pixel), RADV null device, 
 Checks (lavapipe, 480x270): reuse off byte-identical; with reuse, night 28.12 dB (28.14 before), canopy 25.55
 (25.55), metal room 21.74 (21.75), Enhanced with hybrids 24.71 (24.71), swaying backlit canopy floor 60 (60).
 
+## The pass variant without hybrid replay (9 Dec)
+
+The reuse passes' variant compiled the hybrid shift's replay (hit shaders that shade x2 again from the segment
+stream) whether or not anything could use it. Hybrids only exist with Enhanced reuse on and path guiding off
+(default off), so the pass variant now takes a second flag, bit 27 (RT_IR_PASS_HYBRID, a sample-mode bit the pass
+variant never reads), set by SceneShaderRaytracing::ir_pass_flags() only then. Without it rt_pt_replaying() and the
+hybrid branches of the shift fold out.
+
+| Pass variant | Instructions | VGPRs before scheduling | Scratch (B) |
+| --- | --- | --- | --- |
+| before (replay always in) | 808 k | 370 | 62 k |
+| no hybrid (default) | 538 k | 368 | 61 k |
+| with hybrid (Enhanced on) | 808 k | 370 | 62 k |
+
+Registers already match the reuse-off trace (363); what is left on RDNA is mostly traversal, which RADV inlines at
+every traceRay call site of the temporal combine (visibility, probes, shifts). NVIDIA keeps one traversal, so the
+RADV instruction count overstates the 4090's cost here; the meadow per-pass timestamps decide whether more is needed.
+
+Lavapipe note: a specialization-constant expression joining two tests with || (or a ternary) made the ray tracing
+pipeline fail to link (VkResult -13). Every such macro is one comparison of a masked value.
+
+Checks (lavapipe, 480x270): reuse off byte-identical; night 28.13 dB, canopy 25.55, metal Enhanced with hybrids
+24.71, night at 2 samples a pixel 26.86 (26.88 before).
+
 ## Next
 
 - Done above as a variant. The throwaway build is no longer needed: the meadow A/B times the trace pass on the split

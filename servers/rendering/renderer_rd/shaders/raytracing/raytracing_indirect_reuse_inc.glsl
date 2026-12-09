@@ -1143,7 +1143,8 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 			return 0.0;
 		}
 		vec3 F = r.F;
-		if (p_at != RT_IR_NOWHERE && !rt_ir_shift_hybrid(p_at, r, F, r_dir, r_dist)) {
+		// Without hybrid shifts compiled (a hybrid sample kept from before the settings changed), the shift fails.
+		if (p_at != RT_IR_NOWHERE && (!RT_IR_HYBRID_COMPILED || !rt_ir_shift_hybrid(p_at, r, F, r_dir, r_dist))) {
 			return 0.0;
 		}
 		r_vis = min(F / own, vec3(65000.0));
@@ -1437,7 +1438,7 @@ void rt_ir_build_deferred() {
 		rt_ir_kept_x2(x2, n2);
 	}
 	bool hybrid_added = false;
-	if ((fl & RT_IR_DEFER_HYBRID) != 0u) {
+	if (RT_IR_HYBRID_COMPILED && (fl & RT_IR_DEFER_HYBRID) != 0u) {
 		vec3 E2, x3, n3, dir2, L3, unused;
 		rt_ir_hybrid_kept(E2, x3, n3, dir2, L3, unused);
 		vec3 eye, eye_dir, eye_start;
@@ -1488,9 +1489,8 @@ void rt_ir_temporal_pass() {
 		rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, none);
 		return;
 	}
-	if (RT_IR_DEFERRED) {
-		rt_ir_build_deferred(); // this pixel's initial reservoir, from the sample the trace left
-	}
+	// One sample a pixel: this pixel's initial reservoir, from the sample the trace left (its flags are 0 otherwise).
+	rt_ir_build_deferred();
 	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 130363u);
 	IRReservoir fresh = rt_ir_load(state & 1u, pixel);
 	vec3 x1 = fresh.x1;

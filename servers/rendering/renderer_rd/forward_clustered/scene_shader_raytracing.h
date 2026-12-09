@@ -128,6 +128,12 @@ public:
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
 	static_assert(uint32_t(RT_FLAG_IR_PASSES) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 
+	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp). The passes read no
+	// sample count, so its sample mode field holds instead whether a hybrid shift can arise (bit 27: ReSTIR PT Enhanced
+	// without guiding); without it the path replay compiles out of the passes (raytracing_common_inc.glsl).
+	constexpr static uint32_t RT_IR_PASS_HYBRID = 1u << 27;
+	static uint32_t ir_pass_flags(uint32_t p_rt_flags);
+
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
 	// 2: shadow ray from closest_hit (NEE)

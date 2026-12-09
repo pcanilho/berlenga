@@ -1041,12 +1041,20 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
 }
 
+uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
+	uint32_t flags = (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") && !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding")) {
+		flags |= RT_IR_PASS_HYBRID;
+	}
+	return flags;
+}
+
 void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	traced_rt_flags = p_rt_flags;
 	_count_traced_variant(p_rt_flags);
 	if (p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) {
 		// The reuse passes' own variant runs with it every frame (render_forward_clustered_pt.cpp): precompiled with it.
-		_count_traced_variant(p_rt_flags | RT_FLAG_IR_PASSES);
+		_count_traced_variant(ir_pass_flags(p_rt_flags));
 	}
 }
 
@@ -2649,8 +2657,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			_start_variant_task(predicted | RT_FLAG_DLSS_RR_ENABLED, true);
 			if (predicted & RT_FLAG_INDIRECT_REUSE_ENABLED) {
 				// The reuse passes' own variant, which every frame traced with reuse also uses.
-				_start_variant_task(predicted | RT_FLAG_IR_PASSES, true);
-				_start_variant_task(predicted | RT_FLAG_IR_PASSES | RT_FLAG_DLSS_RR_ENABLED, true);
+				_start_variant_task(ir_pass_flags(predicted), true);
+				_start_variant_task(ir_pass_flags(predicted | RT_FLAG_DLSS_RR_ENABLED), true);
 			}
 		} else if (!async_compilation_enabled) {
 			const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);

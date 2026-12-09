@@ -22,3 +22,4 @@
 - The Enhanced duplication cap counts copies of a sample by its identity, as the paper does, instead of counting every
   sample of one point light as a copy (#439).
 - Motion vectors of still geometry no longer depend on the driver's world-to-object matrix (#439).
+- The path tracer's trace with indirect light reuse on uses about as many registers as with reuse off, and the reuse passes leave out the hybrid shift's replay unless Enhanced reuse is on (#439).

@@ -31,6 +31,13 @@ rt_launch_band;
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
+// In the passes' variant the sample mode field (no use there) holds instead whether a hybrid shift can arise (bit 27:
+// ReSTIR PT Enhanced without guiding; SceneShaderRaytracing::ir_pass_flags()); without it the path replay compiles
+// out of the passes and their hit shaders. The trace's variant keeps the hybrid path (decided per frame there).
+#define RT_IR_PASS_HYBRID (1u << 27)
+// One comparison, not || of two: lavapipe fails to link a pipeline whose specialization constant expression joins
+// two tests with a logical operator (9 Dec).
+#define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID)) != RT_FLAG_IR_PASSES)
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
 #define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 

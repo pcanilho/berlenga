@@ -2191,7 +2191,7 @@ void main() {
 		// samples (rt_ir_temporal_pass(), rt_ir_spatial_pass()).
 		vec3 eye, eye_dir, eye_start;
 		rt_camera_ray(pixel, eye, eye_dir, eye_start);
-		if (RT_IR_DEFERRED && ir_diffuse_samples == 0u) {
+		if (!RT_IR_DEFERRED || ir_diffuse_samples == 0u) {
 			rt_ir_defer(0u, vec3(0.0), 1.0); // no sample for the temporal pass to make candidates from
 		}
 		vec3 ir_px_x1 = ir_any_surface ? rt_ir_kept_x1() : vec3(0.0);
