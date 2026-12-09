@@ -5345,6 +5345,11 @@ void Main::cleanup(bool p_force) {
 		ERR_FAIL_COND(!_start_success);
 	}
 
+	// The boot image is kept from setup2() for the splash with progress, and dropped once the main scene loads. A run
+	// that never loads one (--import, --export, a script with -s, the editor) still holds it: release it while the
+	// object database is alive, or the static Ref frees the Image after ObjectDB::cleanup() and the memory teardown.
+	boot_splash_image.unref();
+
 	// Printing in the usual way can become problematic during/after cleanup.
 	CoreGlobals::print_ready = false;
 
