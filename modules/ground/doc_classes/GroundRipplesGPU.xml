@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GroundRipplesGPU" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		The sand ripple automaton as a compute pass.
+	</brief_description>
+	<description>
+		Runs [GroundSurface3D]'s wind ripple automaton (saltation hops gathered by the cell they land on, creep, avalanching) on the GPU. [GroundSurface3D] uses it when [code]ground/ripples/step_mode[/code] is 2. Scripts can use it to compare the GPU pass with the CPU one.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="compare_with_cpu">
+			<return type="Dictionary" />
+			<param index="0" name="n" type="int" />
+			<param index="1" name="grow" type="int" />
+			<param index="2" name="steps" type="int" />
+			<param index="3" name="seed" type="int" />
+			<description>
+				Grows an [param n] x [param n] ripple field on the CPU from [param seed] over [param grow] steps, then runs [param steps] more steps over patchy sand both on the CPU and on the GPU. Returns [code]rms_diff[/code] and [code]max_diff[/code] (m), [code]rms_cpu[/code] (m), [code]wavelength_cpu[/code] and [code]wavelength_gpu[/code] (m), [code]cpu_ms[/code] and [code]gpu_ms[/code], and the images [code]cpu_image[/code], [code]gpu_image[/code] and [code]diff_image[/code] on one scale. Needs a [RenderingDevice] (not headless).
+			</description>
+		</method>
+		<method name="is_available" qualifiers="static">
+			<return type="bool" />
+			<description>
+				Whether a [RenderingDevice] is there to run the pass.
+			</description>
+		</method>
+	</methods>
+</class>
