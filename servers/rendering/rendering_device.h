@@ -2164,6 +2164,9 @@ public:
 	void compute_list_dispatch_threads(ComputeListID p_list, uint32_t p_x_threads, uint32_t p_y_threads, uint32_t p_z_threads);
 	void compute_list_dispatch_indirect(ComputeListID p_list, RID p_buffer, uint32_t p_offset);
 	void compute_list_add_barrier(ComputeListID p_list);
+	// A storage buffer the bound pipeline reaches by device address (GL_EXT_buffer_reference) rather than through a
+	// uniform set: declared so the frame graph orders and synchronises it like a bound one.
+	void compute_list_add_buffer_usage(ComputeListID p_list, RID p_buffer, bool p_write);
 
 	void compute_list_end();
 

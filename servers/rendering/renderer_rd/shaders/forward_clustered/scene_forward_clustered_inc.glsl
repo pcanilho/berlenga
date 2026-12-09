@@ -178,9 +178,17 @@ bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
 }
 
-// The normal-roughness prepass also writes a triangle ID per pixel (docs/ideas/visibility-buffer.md).
+// Set in the normal-roughness prepass that writes triangle IDs (docs/ideas/visibility-buffer.md); the output itself is
+// its own shader version (MODE_VISIBILITY_IDS), so this only keeps those pipelines apart in the key.
 bool sc_visibility_ids() {
 	return ((sc_packed_1() >> 15) & 1U) != 0;
+}
+
+// Colour pass (depth EQUAL, no depth writes) of a surface the depth prepass drew with the same cut-outs: its alpha test
+// and record crossfade already decided which pixels hold its depth, so the colour pass skips them (UE 5.8's "masked
+// materials only in early Z" default). docs/ideas/gpu-driven-plants.md, step 5l.
+bool sc_color_after_prepass() {
+	return ((sc_packed_1() >> 18) & 1U) != 0; // 16, 17: reserved (shadow_views, dither_fade on their branches)
 }
 
 float sc_luminance_multiplier() {

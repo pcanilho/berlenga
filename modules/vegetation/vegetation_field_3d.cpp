@@ -765,9 +765,12 @@ Array VegetationField3D::get_instances_near(int p_species, const Vector3 &p_posi
 			continue;
 		}
 		const Transform3D xf = mmi->get_global_transform();
-		const int n = mm->get_visible_instance_count() >= 0 ? mm->get_visible_instance_count() : mm->get_instance_count();
+		LocalVector<Transform3D> block_xforms;
+		LocalVector<Color> block_customs;
+		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
+		const int n = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() >= 0 ? mm->get_visible_instance_count() : mm->get_instance_count());
 		for (int k = 0; k < n; k++) {
-			const Transform3D t = xf * mm->get_instance_transform(k);
+			const Transform3D t = xf * (block ? block_xforms[k] : mm->get_instance_transform(k));
 			if (Vector2(t.origin.x, t.origin.z).distance_squared_to(c) > r2) {
 				continue;
 			}
@@ -3831,6 +3834,45 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 
 // A cell's MultiMesh: one record per plant, or for a rigged tree one per bone, which TreeWind3D
 // (target: this field) poses each frame.
+// Records 16 floats each (TRANSFORM_3D and custom data, multimesh_set_buffer()'s layout).
+static constexpr int DRAW_BLOCK_STRIDE = 16;
+
+// An unused slot: no extent, far outside every view's box and every record's visibility range (multimesh_cull.glsl
+// drops it before any LOD or draw).
+static void _draw_block_hidden_records(float *r_out, uint32_t p_count) {
+	memset(r_out, 0, sizeof(float) * DRAW_BLOCK_STRIDE * p_count);
+	for (uint32_t i = 0; i < p_count; i++) {
+		float *d = r_out + i * DRAW_BLOCK_STRIDE;
+		d[3] = 1.0e7f;
+		d[7] = -1.0e7f;
+		d[11] = 1.0e7f;
+	}
+}
+
+static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, float *r_out) {
+	for (uint32_t i = 0; i < p_xforms.size(); i++) {
+		const Transform3D &t = p_xforms[i];
+		float *d = r_out + i * DRAW_BLOCK_STRIDE;
+		d[0] = t.basis.rows[0][0];
+		d[1] = t.basis.rows[0][1];
+		d[2] = t.basis.rows[0][2];
+		d[3] = t.origin.x;
+		d[4] = t.basis.rows[1][0];
+		d[5] = t.basis.rows[1][1];
+		d[6] = t.basis.rows[1][2];
+		d[7] = t.origin.y;
+		d[8] = t.basis.rows[2][0];
+		d[9] = t.basis.rows[2][1];
+		d[10] = t.basis.rows[2][2];
+		d[11] = t.origin.z;
+		const Color &c = p_customs[i];
+		d[12] = c.r;
+		d[13] = c.g;
+		d[14] = c.b;
+		d[15] = c.a;
+	}
+}
+
 void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
 #ifdef VEGETATION_HAS_TREE_WIND
 	if (TreeWind3D::get_mesh_bone_count(p_mesh) > 0) {
@@ -4024,7 +4066,689 @@ float VegetationField3D::_far_keep(float p_range, float p_reach, float p_distanc
 	return tail * CLAMP((p_reach - p_distance) / (p_reach * 0.25f), 0.0f, 1.0f);
 }
 
-void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species, LocalVector<MultiMeshInstance3D *> &r_nodes, float p_max_rank) {
+MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, int p_species, int p_variant, int p_pass, const Ref<Mesh> &p_draw_mesh, bool p_near_swap, bool p_hull, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_name) {
+	const PlaceSpecies &ps = p_setup.species[p_species];
+	const float range = ps.range;
+	const float reach = MAX(ps.reach, range);
+	const float near_range = ps.sp->get_near_range();
+	const bool near_pass = p_pass == 1;
+	const bool hull_pass = p_pass == 2;
+	Ref<MultiMesh> mm;
+	mm.instantiate();
+	mm->set_transform_format(MultiMesh::TRANSFORM_3D);
+	mm->set_use_custom_data(true);
+	mm->set_mesh(p_draw_mesh);
+	_fill_cell(mm, p_draw_mesh, p_xforms, p_customs);
+	if (ps.sp->get_detail_size() > 0.0f) {
+		// Small items (PlantSpecies.detail_size): the path tracer instances their shared shapes (vegetation_detail.h).
+		VegetationDetail::trace_instanced(mm);
+	}
+	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
+	mmi->set_lod_bias(_lod_scale(p_xforms));
+	mmi->set_name(p_name);
+	mmi->set_multimesh(mm);
+	if (p_near_swap && !hull_pass) {
+		// Crossfade: both draw over the margin, each dithered in or out
+		// (GeometryInstance3D fade mode Self), so the swap never pops.
+		// No margin under path tracing: the TLAS takes both cells inside it (no dither
+		// there), so plants in the band would be traced twice (_set_swap_margins()).
+		const float margin = impostors_traced ? 0.0f : MAX(near_range * 0.1f, 1.0f);
+		has_near_swap = true;
+		mmi->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
+		if (near_pass) {
+			mmi->set_visibility_range_end(near_range);
+			mmi->set_visibility_range_end_margin(margin);
+		} else {
+			mmi->set_visibility_range_begin(near_range);
+			mmi->set_visibility_range_begin_margin(margin);
+		}
+	}
+	if (range > 0.0f && !near_pass) {
+		// Ground cover too small to see far away. The plant shader thins the instances
+		// by rank and shrinks them out before the range (docs/ideas/plant-generator.md,
+		// "Far distance"), so the tile is cut only once every plant in it is gone.
+		// Godot measures to the cell's centre: a plant can be up to its half diagonal nearer.
+		mmi->set_visibility_range_end(reach * 1.05f + 0.75f * p_span);
+	}
+	if (p_hull && !near_pass) {
+		// The tree to far_hull_range, its hull past it (dithered over the margin; none under path tracing,
+		// where the TLAS would take both).
+		const float hull_margin = impostors_traced ? 0.0f : ps.far_hull_range * 0.05f;
+		mmi->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
+		if (hull_pass) {
+			mmi->set_visibility_range_begin(ps.far_hull_range);
+			mmi->set_visibility_range_begin_margin(hull_margin);
+		} else if (mmi->get_visibility_range_end() <= 0.0f || ps.far_hull_range < mmi->get_visibility_range_end()) {
+			// Never later than the tile's own reach (a hull range past it would draw the trees further).
+			mmi->set_visibility_range_end(ps.far_hull_range);
+			mmi->set_visibility_range_end_margin(hull_margin);
+		}
+	}
+	return mmi;
+}
+
+bool VegetationField3D::_draw_blocks_wanted() const {
+	// Only where the renderer takes ranges, LOD and culling per record (RenderForwardClustered, steps 2, 3b and 4);
+	// the path tracer keeps the tiles' cells (its merged BLASes are sized by them). Required, not an optimisation: a
+	// block's node range ends at its centre + 0.75 x its span (_cell_node()), so only the per-record range test
+	// (multimesh_cull.glsl, step 4) ends each plant at its own reach, as its tile's cell did. A MultiMesh under 64
+	// records is not tested per record: the plant shader still shrinks each plant out by its own distance before
+	// reach, so its node end (centre + 0.75 x span) only has to lie past every plant's reach, which it does.
+	return draw_block_size > 0.0f && !impostors_traced && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_culling")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_visibility_range")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_lod"));
+}
+
+void VegetationField3D::_draw_blocks_release(LocalVector<BlockRef> &r_refs) {
+	for (const BlockRef &r : r_refs) {
+		DrawBlock *blk = draw_blocks.getptr(r.key);
+		if (!blk) {
+			continue;
+		}
+		const DrawBlock::Member *m = blk->members.getptr(r.member);
+		if (m) {
+			// Hidden and freed at the flush, in the frame the tile's new records are placed: never a hole between.
+			if (m->slot != UINT32_MAX) {
+				blk->released.push_back(Vector2i(m->slot, m->cap));
+			}
+			if (m->overflow) {
+				blk->released_nodes.push_back(m->overflow);
+			}
+		}
+		blk->members.erase(r.member);
+		if (!blk->dirty) {
+			blk->dirty = true;
+			draw_blocks_dirty.push_back(r.key);
+		}
+	}
+	r_refs.clear();
+}
+
+static AABB _draw_block_member_aabb(const AABB &p_mesh_aabb, const LocalVector<Transform3D> &p_xforms) {
+	AABB box;
+	for (uint32_t i = 0; i < p_xforms.size(); i++) {
+		const AABB b = p_xforms[i].xform(p_mesh_aabb);
+		box = i == 0 ? b : box.merge(b);
+	}
+	return box;
+}
+
+// Room a member's range keeps past its records: a tile commits again with more of its tail's plants as the camera
+// nears (_stream_update(): from 1.3 x its kept rank), so its next commit usually fits its own range.
+static uint32_t _draw_block_member_cap(uint32_t p_records) {
+	return p_records + p_records / 2 + 4;
+}
+
+void VegetationField3D::_draw_block_prepare(const DrawBlock &p_blk, DrawBlock::Member &r_member) {
+	if (r_member.packed.size() == int(r_member.xforms.size() * DRAW_BLOCK_STRIDE)) {
+		return;
+	}
+	r_member.packed.resize(r_member.xforms.size() * DRAW_BLOCK_STRIDE);
+	_draw_block_member_records(r_member.xforms, r_member.customs, r_member.packed.ptrw());
+	r_member.box = _draw_block_member_aabb(p_blk.draw_mesh->get_aabb(), r_member.xforms);
+	r_member.bias = _lod_scale(r_member.xforms);
+}
+
+bool VegetationField3D::_draw_block_records(const MultiMeshInstance3D *p_node, LocalVector<Transform3D> &r_xforms, LocalVector<Color> &r_customs) const {
+	if (!p_node->has_meta(SNAME("draw_block"))) {
+		return false;
+	}
+	r_xforms.clear();
+	r_customs.clear();
+	const DrawBlock *blk = draw_blocks.getptr(Vector4i(p_node->get_meta(SNAME("draw_block"))));
+	if (!blk) {
+		return true;
+	}
+	for (const KeyValue<uint32_t, DrawBlock::Member> &kv : blk->members) {
+		if (kv.value.slot == UINT32_MAX) {
+			continue; // In its own cell meanwhile (read there).
+		}
+		for (uint32_t i = 0; i < kv.value.xforms.size(); i++) {
+			r_xforms.push_back(kv.value.xforms[i]);
+			r_customs.push_back(kv.value.customs[i]);
+		}
+	}
+	return true;
+}
+
+void VegetationField3D::_draw_block_free_nodes(DrawBlock &r_blk) {
+	for (MultiMeshInstance3D *mmi : r_blk.nodes) {
+		_draw_block_node_free(mmi);
+	}
+	r_blk.nodes.clear();
+	for (KeyValue<uint32_t, DrawBlock::Member> &kv : r_blk.members) {
+		if (kv.value.overflow) {
+			_draw_block_node_free(kv.value.overflow);
+			kv.value.overflow = nullptr;
+		}
+		kv.value.slot = UINT32_MAX;
+		kv.value.cap = 0;
+	}
+	for (MultiMeshInstance3D *mmi : r_blk.released_nodes) {
+		_draw_block_node_free(mmi);
+	}
+	r_blk.released_nodes.clear();
+	r_blk.released.clear();
+	r_blk.free_ranges.clear();
+	r_blk.mm.unref();
+	r_blk.capacity = 0;
+}
+
+void VegetationField3D::_draw_block_hide(DrawBlock &r_blk, const Vector2i &p_range) {
+	if (p_range.y <= 0) {
+		return;
+	}
+	Vector<float> hidden;
+	hidden.resize(p_range.y * DRAW_BLOCK_STRIDE);
+	_draw_block_hidden_records(hidden.ptrw(), p_range.y);
+	RS::get_singleton()->multimesh_set_buffer_range(r_blk.mm->get_rid(), p_range.x, hidden);
+	// Back into the free list, kept sorted and merged with its neighbours.
+	uint32_t at = 0;
+	while (at < r_blk.free_ranges.size() && r_blk.free_ranges[at].x < p_range.x) {
+		at++;
+	}
+	r_blk.free_ranges.insert(at, p_range);
+	if (at + 1 < r_blk.free_ranges.size() && r_blk.free_ranges[at].x + r_blk.free_ranges[at].y == r_blk.free_ranges[at + 1].x) {
+		r_blk.free_ranges[at].y += r_blk.free_ranges[at + 1].y;
+		r_blk.free_ranges.remove_at(at + 1);
+	}
+	if (at > 0 && r_blk.free_ranges[at - 1].x + r_blk.free_ranges[at - 1].y == r_blk.free_ranges[at].x) {
+		r_blk.free_ranges[at - 1].y += r_blk.free_ranges[at].y;
+		r_blk.free_ranges.remove_at(at);
+	}
+}
+
+bool VegetationField3D::_draw_block_place(DrawBlock &r_blk, DrawBlock::Member &r_member) {
+	const uint32_t n = r_member.xforms.size();
+	const uint32_t want = _draw_block_member_cap(n);
+	// First fit, with its room to grow where the range has it, else just its records.
+	int fit = -1;
+	for (uint32_t i = 0; i < r_blk.free_ranges.size(); i++) {
+		if (uint32_t(r_blk.free_ranges[i].y) >= want) {
+			fit = i;
+			break;
+		}
+		if (fit < 0 && uint32_t(r_blk.free_ranges[i].y) >= n) {
+			fit = i;
+		}
+	}
+	if (fit < 0) {
+		return false;
+	}
+	Vector2i &range = r_blk.free_ranges[fit];
+	const uint32_t cap = MIN(want, uint32_t(range.y));
+	r_member.slot = range.x;
+	r_member.cap = cap;
+	range.x += cap;
+	range.y -= cap;
+	if (range.y == 0) {
+		r_blk.free_ranges.remove_at(fit);
+	}
+	// Its records only: the rest of its range is hidden already (free ranges are: spare as built, freed as hidden).
+	if (n > 0) {
+		_draw_block_prepare(r_blk, r_member);
+		RS::get_singleton()->multimesh_set_buffer_range(r_blk.mm->get_rid(), r_member.slot, r_member.packed);
+		if (!r_blk.aabb.encloses(r_member.box)) {
+			r_blk.aabb = r_blk.aabb.merge(r_member.box);
+			r_blk.mm->set_custom_aabb(r_blk.aabb);
+		}
+		if (r_member.bias > r_blk.lod_bias && !r_blk.nodes.is_empty()) {
+			r_blk.lod_bias = r_member.bias;
+			r_blk.nodes[0]->set_lod_bias(r_member.bias);
+		}
+	}
+	return true;
+}
+
+void VegetationField3D::_draw_block_build_slotted(const PlaceSetup &p_setup, DrawBlock &r_blk, const Vector4i &p_key, float p_span) {
+	_draw_block_free_nodes(r_blk);
+	const int s = p_key.x & 0xFFF;
+	const int v = (p_key.x >> 12) & 0x3FF;
+	const int pass = (p_key.x >> 22) & 3;
+	uint32_t used = 0;
+	for (KeyValue<uint32_t, DrawBlock::Member> &kv : r_blk.members) {
+		kv.value.slot = used;
+		kv.value.cap = _draw_block_member_cap(kv.value.xforms.size());
+		used += kv.value.cap;
+	}
+	// Spare for tiles that join (a tile fits about as many records as a member already holds).
+	const uint32_t capacity = used + MAX(used / 4, 64u);
+	Vector<float> data;
+	data.resize(capacity * DRAW_BLOCK_STRIDE);
+	float *w = data.ptrw();
+	_draw_block_hidden_records(w + used * DRAW_BLOCK_STRIDE, capacity - used);
+	for (const KeyValue<uint32_t, DrawBlock::Member> &kv : r_blk.members) {
+		// The room each member's range keeps past its records.
+		_draw_block_hidden_records(w + (kv.value.slot + kv.value.xforms.size()) * DRAW_BLOCK_STRIDE, kv.value.cap - kv.value.xforms.size());
+	}
+	bool first = true;
+	r_blk.lod_bias = 0.0;
+	for (KeyValue<uint32_t, DrawBlock::Member> &kv : r_blk.members) {
+		if (kv.value.xforms.is_empty()) {
+			continue;
+		}
+		_draw_block_prepare(r_blk, kv.value);
+		memcpy(w + kv.value.slot * DRAW_BLOCK_STRIDE, kv.value.packed.ptr(), kv.value.packed.size() * sizeof(float));
+		r_blk.aabb = first ? kv.value.box : r_blk.aabb.merge(kv.value.box);
+		r_blk.lod_bias = MAX(r_blk.lod_bias, kv.value.bias);
+		first = false;
+	}
+	const String name = vformat("%s_%d_%d_b%s%d_%d", pass == 1 ? "PlantsNear" : "Plants", s, v, (p_key.x & DRAW_BLOCK_PARENT) ? "p" : "", p_key.y, p_key.z);
+	// The node and its ranges as a cell's (_cell_node()), its MultiMesh then sized to the slots.
+	MultiMeshInstance3D *mmi = _cell_node(p_setup, s, v, pass, r_blk.draw_mesh, false, false, p_span, LocalVector<Transform3D>(), LocalVector<Color>(), name);
+	r_blk.mm = mmi->get_multimesh();
+	r_blk.mm->set_instance_count(capacity);
+	r_blk.mm->set_custom_aabb(r_blk.aabb);
+	RS::get_singleton()->multimesh_set_buffer(r_blk.mm->get_rid(), data);
+	r_blk.capacity = capacity;
+	r_blk.free_ranges.clear();
+	r_blk.free_ranges.push_back(Vector2i(used, capacity - used));
+	mmi->set_lod_bias(r_blk.lod_bias);
+	// Its records live on the GPU only (no CPU copy, which reading one would fetch back with a stall): queries read
+	// the members (_draw_block_records()).
+	mmi->set_meta(SNAME("draw_block"), p_key);
+	add_child(mmi, false, INTERNAL_MODE_BACK);
+	r_blk.nodes.push_back(mmi);
+	_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
+	draw_block_nodes_built++;
+	block_frame_rebuilds++;
+}
+
+void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
+	const PlaceSetup &setup = p_setup ? *p_setup : stream_setup;
+	if ((draw_blocks_dirty.is_empty() && draw_blocks_rebuild.is_empty()) || (!p_setup && !stream_setup_valid)) {
+		return;
+	}
+	const float ts = setup.tile_size;
+	const int n = MAX(1, int(Math::round(draw_block_size / ts)));
+	// Streaming keeps rebuilds within a budget a frame; populate() (p_setup) and still shots build everything at once
+	// (a still is taken from the blocks, never from members waiting in cells).
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const bool budgeted = p_setup == nullptr && !still_shot;
+	auto over_budget = [&]() {
+		return budgeted && OS::get_singleton()->get_ticks_usec() - t0 > DRAW_BLOCK_BUDGET_USEC;
+	};
+	// Builds one node of p_records (or, a fading form under 64 records, a node per member: the renderer fades a
+	// MultiMesh of fewer as a whole, by its centre, so a block would swap forms all at once).
+	auto build = [&](DrawBlock &r_blk, const Vector4i &p_key, const LocalVector<const DrawBlock::Member *> &p_members, uint32_t p_total, float p_span) {
+		const int s = p_key.x & 0xFFF;
+		const int v = (p_key.x >> 12) & 0x3FF;
+		const int pass = (p_key.x >> 22) & 3;
+		const String name = vformat("%s_%d_%d_b%s%d_%d", pass == 1 ? "PlantsNear" : "Plants", s, v, (p_key.x & DRAW_BLOCK_PARENT) ? "p" : "", p_key.y, p_key.z);
+		LocalVector<Transform3D> xforms;
+		LocalVector<Color> customs;
+		xforms.reserve(p_total);
+		customs.reserve(p_total);
+		for (const DrawBlock::Member *m : p_members) {
+			for (uint32_t i = 0; i < m->xforms.size(); i++) {
+				xforms.push_back(m->xforms[i]);
+				customs.push_back(m->customs[i]);
+			}
+		}
+		// No near/far swap or hull species here (_commit_species()'s to_block): the block's ranges are its tiles' own.
+		MultiMeshInstance3D *mmi = _cell_node(setup, s, v, pass, r_blk.draw_mesh, false, false, p_span, xforms, customs, name);
+		add_child(mmi, false, INTERNAL_MODE_BACK);
+		r_blk.nodes.push_back(mmi);
+		_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
+		draw_block_nodes_built++;
+	};
+	// A member drawn in a cell of its own (as before blocks) until its block is rebuilt with it.
+	auto overflow = [&](DrawBlock &r_blk, const Vector4i &p_key, DrawBlock::Member &r_member, float p_span) {
+		const int s = p_key.x & 0xFFF;
+		const int v = (p_key.x >> 12) & 0x3FF;
+		const int pass = (p_key.x >> 22) & 3;
+		const String name = vformat("%s_%d_%d_o%d_%d", pass == 1 ? "PlantsNear" : "Plants", s, v, p_key.y, p_key.z);
+		MultiMeshInstance3D *mmi = _cell_node(setup, s, v, pass, r_blk.draw_mesh, false, false, p_span, r_member.xforms, r_member.customs, name);
+		add_child(mmi, false, INTERNAL_MODE_BACK);
+		_draw_block_node_added(mmi, pass, r_blk.draw_mesh);
+		r_member.overflow = mmi;
+		block_frame_overflow++;
+		if (!r_blk.rebuild_queued) {
+			r_blk.rebuild_queued = true;
+			draw_blocks_rebuild.push_back(p_key);
+		}
+	};
+	auto slotted_ok = [&](const DrawBlock &p_blk) {
+#ifdef VEGETATION_HAS_TREE_WIND
+		if (TreeWind3D::get_mesh_bone_count(p_blk.draw_mesh) > 0) {
+			return false; // Rest records with bones (TreeWind3D::fill_rest()): built whole.
+		}
+#endif
+		return true;
+	};
+	auto parent_of = [](const Vector4i &p_key) {
+		return Vector4i(p_key.x | DRAW_BLOCK_PARENT, int(Math::floor(double(p_key.y) / DRAW_BLOCK_FAN)), int(Math::floor(double(p_key.z) / DRAW_BLOCK_FAN)), 0);
+	};
+	LocalVector<Vector4i> parents;
+	HashMap<Vector4i, LocalVector<uint32_t>> parent_children; // the children of each parent whose records changed
+	// Blocks first: one with enough records for per-record fades and culling is drawn on its own; a sparse one (a
+	// species a few plants a block) joins its parent, DRAW_BLOCK_FAN blocks a side, drawn as one.
+	for (const Vector4i &key : draw_blocks_dirty) {
+		DrawBlock *blk = draw_blocks.getptr(key);
+		if (!blk || (key.x & DRAW_BLOCK_PARENT)) {
+			continue;
+		}
+		blk->dirty = false;
+		const bool was_sparse = blk->sparse;
+		blk->total = 0;
+		for (const KeyValue<uint32_t, DrawBlock::Member> &kv : blk->members) {
+			blk->total += kv.value.xforms.size();
+		}
+		const int s = key.x & 0xFFF;
+		const bool gone = blk->total == 0 || s >= int(setup.species.size()) || setup.species[s].sp.is_null();
+		blk->sparse = !gone && blk->total < MM_RECORDS_PER_RECORD_FADE;
+		if (was_sparse || blk->sparse) {
+			const Vector4i p = parent_of(key);
+			if (!parents.has(p)) {
+				parents.push_back(p);
+				parent_children.insert(p, LocalVector<uint32_t>());
+			}
+			// The child's index in its parent: its member key there.
+			const int cx = key.y - p.y * DRAW_BLOCK_FAN;
+			const int cz = key.z - p.z * DRAW_BLOCK_FAN;
+			parent_children[p].push_back(uint32_t(cx + cz * DRAW_BLOCK_FAN));
+		}
+		if (gone || blk->sparse || !slotted_ok(*blk)) {
+			_draw_block_free_nodes(*blk);
+			if (gone) {
+				blk->rebuild_queued = false; // Dropped from draw_blocks_rebuild below (its key no longer found).
+				draw_blocks.erase(key);
+				continue;
+			}
+			if (blk->sparse) {
+				continue;
+			}
+			LocalVector<const DrawBlock::Member *> members;
+			for (const KeyValue<uint32_t, DrawBlock::Member> &kv : blk->members) {
+				members.push_back(&kv.value);
+			}
+			build(*blk, key, members, blk->total, ts * n);
+			continue;
+		}
+		if (blk->mm.is_null()) {
+			for (MultiMeshInstance3D *mmi : blk->released_nodes) {
+				_draw_block_node_free(mmi); // Members gone while all waited in cells.
+			}
+			blk->released_nodes.clear();
+			blk->released.clear();
+			// First drawn as a block (or back from its parent): built now unless the budget is spent, its members in
+			// cells meanwhile. Back from its parent it must be built now: the parent drops it this flush.
+			if (!over_budget() || was_sparse) {
+				_draw_block_build_slotted(setup, *blk, key, ts * n);
+			} else {
+				for (KeyValue<uint32_t, DrawBlock::Member> &kv : blk->members) {
+					if (!kv.value.overflow) {
+						overflow(*blk, key, kv.value, ts);
+					}
+				}
+			}
+			continue;
+		}
+		// The members gone: their ranges hidden, their cells freed; the new ones into free ranges.
+		for (const Vector2i &r : blk->released) {
+			_draw_block_hide(*blk, r);
+		}
+		blk->released.clear();
+		for (MultiMeshInstance3D *mmi : blk->released_nodes) {
+			_draw_block_node_free(mmi);
+		}
+		blk->released_nodes.clear();
+		LocalVector<DrawBlock::Member *> unplaced;
+		for (KeyValue<uint32_t, DrawBlock::Member> &kv : blk->members) {
+			if (kv.value.slot != UINT32_MAX || kv.value.overflow) {
+				continue;
+			}
+			if (_draw_block_place(*blk, kv.value)) {
+				block_frame_patches++;
+			} else {
+				unplaced.push_back(&kv.value);
+			}
+		}
+		if (unplaced.is_empty()) {
+			continue;
+		}
+		if (!over_budget()) {
+			_draw_block_build_slotted(setup, *blk, key, ts * n); // Packed again, with spare.
+		} else {
+			for (DrawBlock::Member *m : unplaced) {
+				overflow(*blk, key, *m, ts);
+			}
+		}
+	}
+	draw_blocks_dirty.clear();
+	// Blocks waiting with members in cells, oldest first, as the budget allows.
+	uint32_t done = 0;
+	while (done < draw_blocks_rebuild.size() && !over_budget()) {
+		const Vector4i key = draw_blocks_rebuild[done++];
+		DrawBlock *blk = draw_blocks.getptr(key);
+		if (!blk || !blk->rebuild_queued) {
+			continue;
+		}
+		blk->rebuild_queued = false;
+		if (blk->sparse || blk->members.is_empty()) {
+			continue;
+		}
+		_draw_block_build_slotted(setup, *blk, key, (key.x & DRAW_BLOCK_PARENT) ? ts * n * DRAW_BLOCK_FAN : ts * n);
+	}
+	if (done > 0) {
+		LocalVector<Vector4i> rest;
+		for (uint32_t i = done; i < draw_blocks_rebuild.size(); i++) {
+			rest.push_back(draw_blocks_rebuild[i]);
+		}
+		draw_blocks_rebuild = rest;
+	}
+	// Parents: a sparse child's records are one member of its parent's slotted MultiMesh, rewritten when it changes.
+	for (const Vector4i &p : parents) {
+		DrawBlock *par = draw_blocks.getptr(p);
+		if (!par) {
+			par = &draw_blocks.insert(p, DrawBlock())->value;
+		}
+		par->dirty = false;
+		const Vector4i base(p.x & ~DRAW_BLOCK_PARENT, p.y * DRAW_BLOCK_FAN, p.z * DRAW_BLOCK_FAN, 0);
+		for (int dz = 0; dz < DRAW_BLOCK_FAN && par->draw_mesh.is_null(); dz++) {
+			for (int dx = 0; dx < DRAW_BLOCK_FAN; dx++) {
+				const DrawBlock *child = draw_blocks.getptr(Vector4i(base.x, base.y + dx, base.z + dz, 0));
+				if (child && child->draw_mesh.is_valid()) {
+					par->draw_mesh = child->draw_mesh;
+					break;
+				}
+			}
+		}
+		const float span = ts * n * DRAW_BLOCK_FAN;
+		if (par->draw_mesh.is_null() || !slotted_ok(*par)) {
+			// Built whole from every sparse child.
+			_draw_block_free_nodes(*par);
+			par->members.clear();
+			LocalVector<const DrawBlock::Member *> members;
+			uint32_t total = 0;
+			for (int dz = 0; dz < DRAW_BLOCK_FAN; dz++) {
+				for (int dx = 0; dx < DRAW_BLOCK_FAN; dx++) {
+					const DrawBlock *child = draw_blocks.getptr(Vector4i(base.x, base.y + dx, base.z + dz, 0));
+					if (!child || !child->sparse) {
+						continue;
+					}
+					for (const KeyValue<uint32_t, DrawBlock::Member> &kv : child->members) {
+						members.push_back(&kv.value);
+					}
+					total += child->total;
+				}
+			}
+			if (total == 0) {
+				draw_blocks.erase(p);
+				continue;
+			}
+			build(*par, p, members, total, span);
+			continue;
+		}
+		for (uint32_t idx : parent_children[p]) {
+			DrawBlock::Member *old_member = par->members.getptr(idx);
+			if (old_member) {
+				if (old_member->slot != UINT32_MAX && par->mm.is_valid()) {
+					_draw_block_hide(*par, Vector2i(old_member->slot, old_member->cap));
+				}
+				if (old_member->overflow) {
+					_draw_block_node_free(old_member->overflow);
+				}
+				par->members.erase(idx);
+			}
+			const DrawBlock *child = draw_blocks.getptr(Vector4i(base.x, base.y + int(idx % DRAW_BLOCK_FAN), base.z + int(idx / DRAW_BLOCK_FAN), 0));
+			if (!child || !child->sparse || child->total == 0) {
+				continue;
+			}
+			DrawBlock::Member &m = par->members.insert(idx, DrawBlock::Member())->value;
+			m.xforms.reserve(child->total);
+			m.customs.reserve(child->total);
+			for (const KeyValue<uint32_t, DrawBlock::Member> &kv : child->members) {
+				for (uint32_t i = 0; i < kv.value.xforms.size(); i++) {
+					m.xforms.push_back(kv.value.xforms[i]);
+					m.customs.push_back(kv.value.customs[i]);
+				}
+			}
+		}
+		if (par->members.is_empty()) {
+			_draw_block_free_nodes(*par);
+			par->rebuild_queued = false;
+			draw_blocks.erase(p);
+			continue;
+		}
+		par->total = 0;
+		for (const KeyValue<uint32_t, DrawBlock::Member> &kv : par->members) {
+			par->total += kv.value.xforms.size();
+		}
+		if (par->mm.is_null()) {
+			if (!over_budget()) {
+				_draw_block_build_slotted(setup, *par, p, span);
+			} else {
+				for (KeyValue<uint32_t, DrawBlock::Member> &kv : par->members) {
+					if (!kv.value.overflow) {
+						overflow(*par, p, kv.value, ts * n);
+					}
+				}
+			}
+			continue;
+		}
+		LocalVector<DrawBlock::Member *> unplaced;
+		for (KeyValue<uint32_t, DrawBlock::Member> &kv : par->members) {
+			if (kv.value.slot != UINT32_MAX || kv.value.overflow) {
+				continue;
+			}
+			if (_draw_block_place(*par, kv.value)) {
+				block_frame_patches++;
+			} else {
+				unplaced.push_back(&kv.value);
+			}
+		}
+		if (unplaced.is_empty()) {
+			continue;
+		}
+		if (!over_budget()) {
+			_draw_block_build_slotted(setup, *par, p, span);
+		} else {
+			for (DrawBlock::Member *m : unplaced) {
+				overflow(*par, p, *m, ts * n);
+			}
+		}
+	}
+}
+
+void VegetationField3D::_draw_block_node_added(MultiMeshInstance3D *p_node, int p_pass, const Ref<Mesh> &p_draw_mesh) {
+	if (p_pass == 0 && p_draw_mesh->has_meta(SNAME("impostor_of"))) {
+		impostor_cells.push_back(p_node);
+		impostor_meshes.push_back(p_draw_mesh);
+		if (impostors_traced) {
+			p_node->get_multimesh()->set_mesh(p_draw_mesh->get_meta(SNAME("impostor_of")));
+		}
+	}
+}
+
+void VegetationField3D::_draw_block_node_free(MultiMeshInstance3D *p_node) {
+	const int64_t idx = impostor_cells.find(p_node);
+	if (idx >= 0) {
+		impostor_cells.remove_at_unordered(idx);
+		impostor_meshes.remove_at_unordered(idx); // Same swap: the lists stay paired.
+	}
+	if (p_node->get_parent()) {
+		p_node->get_parent()->remove_child(p_node);
+	}
+	memdelete(p_node);
+}
+
+void VegetationField3D::_draw_blocks_clear() {
+	for (KeyValue<Vector4i, DrawBlock> &kv : draw_blocks) {
+		_draw_block_free_nodes(kv.value);
+	}
+	draw_blocks.clear();
+	draw_blocks_dirty.clear();
+	draw_blocks_rebuild.clear();
+	for (KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
+		for (LocalVector<BlockRef> &refs : kv.value->blocks) {
+			refs.clear();
+		}
+	}
+}
+
+void VegetationField3D::_draw_blocks_recommit() {
+	const bool want = _draw_blocks_wanted();
+	if (want == draw_blocks_active) {
+		return;
+	}
+	if (!streaming) {
+		return; // Placed once (populate()): its blocks stay.
+	}
+	draw_blocks_active = want;
+	if (!stream_setup_valid) {
+		return;
+	}
+	// Every committed species of every tile again, the new nodes before the old go, in one frame.
+	for (KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
+		StreamTile *t = kv.value;
+		for (uint32_t s = 0; s < t->nodes.size(); s++) {
+			if (!t->committed[s]) {
+				continue;
+			}
+			LocalVector<MultiMeshInstance3D *> fresh;
+			LocalVector<BlockRef> fresh_blocks;
+			_commit_species(stream_setup, t->out, s, fresh, t->committed_keep[s], &fresh_blocks);
+			const float keep = t->committed_keep[s];
+			const Vector3 eye = t->committed_eye[s];
+			const float cell = t->committed_cell[s];
+			_stream_free_species(t, s);
+			t->nodes[s] = fresh;
+			t->blocks[s] = fresh_blocks;
+			t->committed[s] = true;
+			t->committed_keep[s] = keep;
+			t->committed_eye[s] = eye;
+			t->committed_cell[s] = cell;
+		}
+	}
+	_draw_blocks_flush();
+}
+
+Dictionary VegetationField3D::get_stream_frame_stats() const {
+	// The last streamed frame's main-thread cost: tile placement and commits, then the draw blocks rebuilt.
+	Dictionary d;
+	d["stream_ms"] = double(stream_frame_usec) / 1000.0;
+	d["blocks_ms"] = double(block_frame_usec) / 1000.0;
+	d["block_nodes"] = block_frame_nodes;
+	d["block_patches"] = block_frame_patches;
+	d["block_overflow"] = block_frame_overflow;
+	d["block_rebuilds"] = block_frame_rebuilds;
+	d["block_waiting"] = draw_blocks_rebuild.size();
+	return d;
+}
+
+void VegetationField3D::set_draw_block_size(float p_size) {
+	const float old = draw_block_size;
+	draw_block_size = MAX(p_size, 0.0f);
+	// Blocks of another size: the old blocks go and every committed tile joins the new ones in the same call
+	// (_draw_blocks_recommit() recommits and flushes), so block-only species never wait for a restream. Size 0: the
+	// recommit returns the tiles to their cells. populate() fields keep their blocks until they populate again.
+	if (streaming && draw_blocks_active && draw_block_size > 0.0f && draw_block_size != old) {
+		_draw_blocks_clear();
+		draw_blocks_active = false;
+	}
+	_draw_blocks_recommit();
+}
+
+void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species, LocalVector<MultiMeshInstance3D *> &r_nodes, float p_max_rank, LocalVector<BlockRef> *r_blocks) {
 	const PlaceSpecies &ps = p_setup.species[p_species];
 	if (ps.sp.is_null() || ps.meshes.is_empty()) {
 		return;
@@ -4122,6 +4846,12 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 			// A kept skyline tree is marked (top bit): it stands as it is, not widened for the tail it is not part of.
 			buckets[cz * cells + cx].push_back(extra ? (i | 0x80000000u) : i);
 		}
+		// Draw blocks (raster): a tile that would be one cell joins its block's MultiMesh instead, when nothing about it
+		// needs the cell itself: no near/far swap (as blocks, the bamboo shot's near shrubs moved off the full-detail
+		// frame: 20.0 dB worst tile against the cells' 24.4; not understood yet), no near mesh on demand (built by the
+		// far cell's centre), no crown hulls and no heavy mesh (cells pick its LOD by their nearest point).
+		const bool hull_species = ps.far_hull_range > 0.0f && mesh->has_meta(SNAME("tree_far_hull"));
+		const bool to_block = r_blocks && draw_blocks_active && cells == 1 && near_mesh.is_null() && !near_source && heavy_cell <= 0.0f && !hull_species;
 		for (int b = 0; b < cells * cells; b++) {
 			if (buckets[b].is_empty()) {
 				continue;
@@ -4131,74 +4861,45 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 			// draw: 700 such cells in a valley of 18 m willows, hulls from 1446 m in tiles ending at 709 m).
 			const bool hull_reached = range <= 0.0f || ps.far_hull_range < reach * 1.05f + 0.75f * ts / cells;
 			const Ref<Mesh> hull_mesh = ps.far_hull_range > 0.0f && hull_reached && mesh->has_meta(SNAME("tree_far_hull")) ? Ref<Mesh>(mesh->get_meta(SNAME("tree_far_hull"))) : Ref<Mesh>();
-			const float hull_margin = impostors_traced ? 0.0f : ps.far_hull_range * 0.05f;
+			LocalVector<Transform3D> bx;
+			LocalVector<Color> bc;
+			for (uint32_t bi : buckets[b]) {
+				const uint32_t i = bi & 0x7fffffffu;
+				Transform3D x = so.xforms[v][i];
+				if (!(bi & 0x80000000u)) {
+					x.basis = x.basis * widen;
+				}
+				bx.push_back(x);
+				bc.push_back(so.customs[v][i]);
+			}
 			for (int pass = 0; pass < 3; pass++) {
 				const bool near_pass = pass == 1;
 				const bool hull_pass = pass == 2;
 				if ((near_pass && near_mesh.is_null()) || (hull_pass && hull_mesh.is_null())) {
 					continue;
 				}
-				Ref<MultiMesh> mm;
-				mm.instantiate();
-				mm->set_transform_format(MultiMesh::TRANSFORM_3D);
-				mm->set_use_custom_data(true);
 				const Ref<Mesh> draw_mesh = hull_pass ? hull_mesh : (near_pass ? near_mesh : mesh);
-				mm->set_mesh(draw_mesh);
-				LocalVector<Transform3D> bx;
-				LocalVector<Color> bc;
-				for (uint32_t bi : buckets[b]) {
-					const uint32_t i = bi & 0x7fffffffu;
-					Transform3D x = so.xforms[v][i];
-					if (!(bi & 0x80000000u)) {
-						x.basis = x.basis * widen;
+				if (to_block) {
+					const int n = MAX(1, int(Math::round(draw_block_size / ts)));
+					const Vector4i key(s | (v << 12) | (pass << 22), int(Math::floor(double(tx) / n)), int(Math::floor(double(tz) / n)), 0);
+					DrawBlock *blk = draw_blocks.getptr(key);
+					if (!blk) {
+						blk = &draw_blocks.insert(key, DrawBlock())->value;
 					}
-					bx.push_back(x);
-					bc.push_back(so.customs[v][i]);
-				}
-				_fill_cell(mm, draw_mesh, bx, bc);
-				if (detail) {
-					VegetationDetail::trace_instanced(mm);
-				}
-				MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-				mmi->set_lod_bias(_lod_scale(bx));
-				mmi->set_name(cells > 1 || hull_pass ? vformat("Plants%s_%d_%d_%d_%d_%d", near_pass ? "Near" : (hull_pass ? "Hull" : ""), s, v, tx, tz, b) : vformat("Plants_%d_%d_%d_%d", s, v, tx, tz));
-				mmi->set_multimesh(mm);
-				if (near_mesh.is_valid() && !hull_pass) {
-					// Crossfade: both draw over the margin, each dithered in or out
-					// (GeometryInstance3D fade mode Self), so the swap never pops.
-					// No margin under path tracing: the TLAS takes both cells inside it (no dither
-					// there), so plants in the band would be traced twice (_set_swap_margins()).
-					const float margin = impostors_traced ? 0.0f : MAX(near_range * 0.1f, 1.0f);
-					has_near_swap = true;
-					mmi->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
-					if (near_pass) {
-						mmi->set_visibility_range_end(near_range);
-						mmi->set_visibility_range_end_margin(margin);
-					} else {
-						mmi->set_visibility_range_begin(near_range);
-						mmi->set_visibility_range_begin_margin(margin);
+					blk->draw_mesh = draw_mesh;
+					const uint32_t member = ++draw_block_serial;
+					DrawBlock::Member &m = blk->members.insert(member, DrawBlock::Member())->value;
+					m.xforms = bx;
+					m.customs = bc;
+					if (!blk->dirty) {
+						blk->dirty = true;
+						draw_blocks_dirty.push_back(key);
 					}
+					r_blocks->push_back({ key, member });
+					continue;
 				}
-				if (range > 0.0f && !near_pass) {
-					// Ground cover too small to see far away. The plant shader thins the instances
-					// by rank and shrinks them out before the range (docs/ideas/plant-generator.md,
-					// "Far distance"), so the tile is cut only once every plant in it is gone.
-					// Godot measures to the cell's centre: a plant can be up to its half diagonal nearer.
-					mmi->set_visibility_range_end(reach * 1.05f + 0.75f * ts / cells);
-				}
-				if (hull_mesh.is_valid() && !near_pass) {
-					// The tree to far_hull_range, its hull past it (dithered over the margin; none under path tracing,
-					// where the TLAS would take both).
-					mmi->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
-					if (hull_pass) {
-						mmi->set_visibility_range_begin(ps.far_hull_range);
-						mmi->set_visibility_range_begin_margin(hull_margin);
-					} else if (mmi->get_visibility_range_end() <= 0.0f || ps.far_hull_range < mmi->get_visibility_range_end()) {
-						// Never later than the tile's own reach (a hull range past it would draw the trees further).
-						mmi->set_visibility_range_end(ps.far_hull_range);
-						mmi->set_visibility_range_end_margin(hull_margin);
-					}
-				}
+				const String name = cells > 1 || hull_pass ? vformat("Plants%s_%d_%d_%d_%d_%d", near_pass ? "Near" : (hull_pass ? "Hull" : ""), s, v, tx, tz, b) : vformat("Plants_%d_%d_%d_%d", s, v, tx, tz);
+				MultiMeshInstance3D *mmi = _cell_node(p_setup, s, v, pass, draw_mesh, near_mesh.is_valid(), hull_mesh.is_valid(), ts / cells, bx, bc, name);
 				add_child(mmi, false, INTERNAL_MODE_BACK);
 				r_nodes.push_back(mmi);
 				if (hull_pass) {
@@ -4224,7 +4925,7 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 					impostor_cells.push_back(mmi);
 					impostor_meshes.push_back(draw_mesh);
 					if (impostors_traced) {
-						mm->set_mesh(draw_mesh->get_meta(SNAME("impostor_of")));
+						mmi->get_multimesh()->set_mesh(draw_mesh->get_meta(SNAME("impostor_of")));
 					}
 				}
 			}
@@ -6837,6 +7538,8 @@ Error VegetationField3D::populate() {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	_clear_generated();
 	impostors_traced = is_inside_tree() && _path_traced(); // Cells start with the right mesh.
+	draw_blocks_active = _draw_blocks_wanted();
+	LocalVector<BlockRef> populate_blocks;
 	PlaceSetup setup;
 	if (!_make_setup(setup)) {
 		return ERR_UNCONFIGURED;
@@ -6861,9 +7564,17 @@ Error VegetationField3D::populate() {
 			for (const Vector3 &p : t.species[s].positions) {
 				placements[s].push_back(p);
 			}
-			_commit_species(setup, t, s, generated);
+			_commit_species(setup, t, s, generated, 1.0f, &populate_blocks);
 		}
 	}
+	// Placed once: the blocks' nodes are the field's like the cells' (a path tracing switch later keeps them).
+	_draw_blocks_flush(&setup);
+	for (KeyValue<Vector4i, DrawBlock> &kv : draw_blocks) {
+		for (MultiMeshInstance3D *mmi : kv.value.nodes) {
+			generated.push_back(mmi);
+		}
+	}
+	draw_blocks.clear();
 	LocalVector<const LocalVector<Deadwood> *> deadwood_lists;
 	for (const TileOut &t : outs) {
 		plant_count += t.count;
@@ -7870,9 +8581,12 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 		}
 		const Transform3D gx = mmi->get_global_transform();
 		const bool custom = mm->is_using_custom_data();
-		const int count = mm->get_visible_instance_count() < 0 ? mm->get_instance_count() : mm->get_visible_instance_count();
+		LocalVector<Transform3D> block_xforms;
+		LocalVector<Color> block_customs;
+		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
+		const int count = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() < 0 ? mm->get_instance_count() : mm->get_visible_instance_count());
 		for (int i = 0; i < count; i++) {
-			const Transform3D t = gx * mm->get_instance_transform(i);
+			const Transform3D t = gx * (block ? block_xforms[i] : mm->get_instance_transform(i));
 			if (t.origin.distance_squared_to(p_center) > r2) {
 				continue;
 			}
@@ -7920,7 +8634,7 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 			d["species"] = sv ? sv->x : -1;
 			d["variant"] = sv ? sv->y : -1;
 			d["basis"] = t.basis;
-			d["custom"] = custom ? mm->get_instance_custom_data(i) : Color();
+			d["custom"] = custom ? (block ? block_customs[i] : mm->get_instance_custom_data(i)) : Color();
 			// A seed from where it stands: the same tree gives the same number whichever cell draws it.
 			d["seed"] = int(hash_murmur3_one_32(uint32_t(key.x), hash_murmur3_one_32(uint32_t(key.z))) & 0x7fffffff);
 			res.push_back(d);
@@ -8019,6 +8733,9 @@ void VegetationField3D::_stream_free_species(StreamTile *p_tile, int p_species) 
 		memdelete(mmi);
 	}
 	p_tile->nodes[p_species].clear();
+	if (uint32_t(p_species) < p_tile->blocks.size()) {
+		_draw_blocks_release(p_tile->blocks[p_species]);
+	}
 	p_tile->committed[p_species] = false;
 }
 
@@ -8040,6 +8757,7 @@ void VegetationField3D::_stream_clear() {
 		memdelete(kv.value);
 	}
 	stream_tiles.clear();
+	_draw_blocks_clear();
 	stream_setup = PlaceSetup();
 	stream_setup_valid = false;
 	stream_maps_dirty = false;
@@ -8067,6 +8785,8 @@ void VegetationField3D::_stream_update(double p_delta) {
 		}
 		stream_setup_valid = true;
 		impostors_traced = _path_traced();
+		_draw_blocks_clear();
+		draw_blocks_active = _draw_blocks_wanted();
 		_copy_context(stream_setup);
 		_build_cover(stream_setup);
 		_build_canopy(stream_setup, true);
@@ -8104,6 +8824,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			StreamTile *t = memnew(StreamTile);
 			t->out = job->out[0];
 			t->nodes.resize(species_count);
+			t->blocks.resize(species_count);
 			t->committed.resize(species_count);
 			t->committed_keep.resize(species_count);
 			t->committed_eye.resize(species_count);
@@ -8119,10 +8840,11 @@ void VegetationField3D::_stream_update(double p_delta) {
 				// the old instances go in the same frame, so no plant pops out and back in.
 				for (int s = 0; s < species_count; s++) {
 					if (old_tile->committed[s]) {
-						_commit_species(stream_setup, t->out, s, t->nodes[s], old_tile->committed_keep[s]);
+						_commit_species(stream_setup, t->out, s, t->nodes[s], old_tile->committed_keep[s], &t->blocks[s]);
 						t->committed[s] = true;
 						t->committed_keep[s] = old_tile->committed_keep[s];
-						t->committed_cell[s] = _heavy_cell(stream_setup.species[s], job->tile, ts);
+						// In draw blocks the GPU picks each record's LOD: no cells to recut.
+						t->committed_cell[s] = t->nodes[s].is_empty() && !t->blocks[s].is_empty() ? 0.0f : _heavy_cell(stream_setup.species[s], job->tile, ts);
 					}
 					_stream_free_species(old_tile, s);
 				}
@@ -8371,16 +9093,18 @@ void VegetationField3D::_stream_update(double p_delta) {
 				}
 				// The tail's plants for the nearer distance: the new cells first, then the old go, in one frame.
 				LocalVector<MultiMeshInstance3D *> fresh;
-				_commit_species(stream_setup, t->out, s, fresh, rank);
+				LocalVector<BlockRef> fresh_blocks;
+				_commit_species(stream_setup, t->out, s, fresh, rank, &fresh_blocks);
 				_stream_free_species(t, s);
 				t->nodes[s] = fresh;
+				t->blocks[s] = fresh_blocks;
 			} else {
-				_commit_species(stream_setup, t->out, s, t->nodes[s], rank);
+				_commit_species(stream_setup, t->out, s, t->nodes[s], rank, &t->blocks[s]);
 			}
 			t->committed[s] = true;
 			t->committed_keep[s] = rank;
 			t->committed_eye[s] = eye;
-			t->committed_cell[s] = _heavy_cell(stream_setup.species[s], p.tile, ts);
+			t->committed_cell[s] = t->nodes[s].is_empty() && !t->blocks[s].is_empty() ? 0.0f : _heavy_cell(stream_setup.species[s], p.tile, ts);
 		}
 		if (OS::get_singleton()->get_ticks_usec() - t0 > budget) {
 			busy = true;
@@ -8472,7 +9196,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 	}
 	stream_frame_max_msec = MAX(stream_frame_max_msec, (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0);
 	const bool was_idle = stream_idle;
-	stream_idle = !busy && !stream_maps_dirty && !stream_maps_job;
+	stream_idle = !busy && !stream_maps_dirty && !stream_maps_job && draw_blocks_rebuild.is_empty(); // Blocks waiting in cells: not settled yet.
 	stream_busy_why = why | (stream_maps_dirty ? 16 : 0) | (stream_maps_job ? 32 : 0);
 	if (stream_idle && !was_idle) {
 		emit_signal(SNAME("populated"));
@@ -8737,6 +9461,7 @@ void VegetationField3D::_set_swap_margins(bool p_traced) {
 
 void VegetationField3D::_update_impostors(bool p_traced) {
 	impostors_traced = p_traced;
+	_draw_blocks_recommit();
 	if (has_near_swap) {
 		_set_swap_margins(p_traced);
 	}
@@ -9027,6 +9752,7 @@ void VegetationField3D::_notification(int p_what) {
 				// Editor preview: streaming round the editor's view only; no trampling, fire, floods or far views.
 				if (editor_preview && streaming) {
 					_stream_update(get_process_delta_time());
+					_draw_blocks_flush();
 				}
 				break;
 			}
@@ -9039,6 +9765,8 @@ void VegetationField3D::_notification(int p_what) {
 				const bool traced = _path_traced();
 				if (traced != impostors_traced) {
 					_update_impostors(traced);
+				} else if (streaming && _draw_blocks_wanted() != draw_blocks_active) {
+					_draw_blocks_recommit(); // A gpu_driven setting changed.
 				}
 			}
 			_follow_burns(get_process_delta_time());
@@ -9090,8 +9818,18 @@ void VegetationField3D::_notification(int p_what) {
 					still_frozen = false;
 				}
 				if (!(still_shot && still_frozen)) {
+					const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 					_stream_update(get_process_delta_time());
-					if (still_shot && stream_idle && stream_setup_valid) {
+					const uint64_t t1 = OS::get_singleton()->get_ticks_usec();
+					const uint32_t nodes_before = draw_block_nodes_built;
+					block_frame_patches = 0;
+					block_frame_overflow = 0;
+					block_frame_rebuilds = 0;
+					_draw_blocks_flush();
+					stream_frame_usec = t1 - t0;
+					block_frame_usec = OS::get_singleton()->get_ticks_usec() - t1;
+					block_frame_nodes = draw_block_nodes_built - nodes_before;
+					if (still_shot && stream_idle && stream_setup_valid && draw_blocks_rebuild.is_empty()) {
 						// Settled: freeze, and drop the placement patterns (rebuilt if it moves on).
 						still_frozen = true;
 						still_at = _stream_centre();
@@ -9151,7 +9889,29 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		}
 		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
 		if (!offset) {
-			offset = &motion_offsets.insert(mesh->get_instance_id(), float(PlantGenerator::get_bend_bounds(mesh, speed)["offset"]))->value;
+			// Crown hulls (TreeGenerator's hull_material, a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
+			// would give them the defaults' bend (no ShaderMaterial to read), larger than needed but never too small.
+			// Impostor cells lean (below).
+			const bool still = name.begins_with("PlantsHull");
+			float bound = 0.0f;
+			if (mesh->has_meta(SNAME("impostor_of"))) {
+				// Impostor cells (plant_impostor.cpp): one view-facing quad that leans as a whole, p.xz += sin(angle) * 0.5 * p.y
+				// with angle = min(u x 0.12 / stiffness, 1.1). get_bend_bounds() reads bend weights from UV2, which the quad
+				// has none of, so it gave 0: too small for a moving impostor. Its own lean instead (the cap: 1.1 rad).
+				const Ref<ShaderMaterial> mat = mesh->surface_get_material(0);
+				float stiffness = 1.0f;
+				if (mat.is_valid()) {
+					const Variant st = mat->get_shader_parameter(SNAME("stiffness"));
+					if (st.get_type() == Variant::FLOAT || st.get_type() == Variant::INT) {
+						stiffness = st;
+					}
+				}
+				const float angle = speed <= 0.0f ? 1.1f : MIN(speed * 0.12f / MAX(stiffness, 0.05f), 1.1f);
+				bound = Math::sin(angle) * 0.5f * MAX(mesh->get_aabb().get_end().y, 0.0f);
+			} else if (!still) {
+				bound = PlantGenerator::get_bend_bounds(mesh, speed)["offset"];
+			}
+			offset = &motion_offsets.insert(mesh->get_instance_id(), bound)->value;
 		}
 		// The cell's largest record scale: its LOD bias is set to it when the cell is made (_lod_scale()).
 		const float scale = mmi->get_lod_bias();
@@ -9459,6 +10219,9 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_stream_radius", "radius"), &VegetationField3D::set_stream_radius);
 	ClassDB::bind_method(D_METHOD("get_stream_radius"), &VegetationField3D::get_stream_radius);
 	ClassDB::bind_method(D_METHOD("set_stream_budget_msec", "msec"), &VegetationField3D::set_stream_budget_msec);
+	ClassDB::bind_method(D_METHOD("set_draw_block_size", "size"), &VegetationField3D::set_draw_block_size);
+	ClassDB::bind_method(D_METHOD("get_stream_frame_stats"), &VegetationField3D::get_stream_frame_stats);
+	ClassDB::bind_method(D_METHOD("get_draw_block_size"), &VegetationField3D::get_draw_block_size);
 	ClassDB::bind_method(D_METHOD("get_stream_budget_msec"), &VegetationField3D::get_stream_budget_msec);
 	ClassDB::bind_method(D_METHOD("set_stream_maps_radius", "radius"), &VegetationField3D::set_stream_maps_radius);
 	ClassDB::bind_method(D_METHOD("get_stream_maps_radius"), &VegetationField3D::get_stream_maps_radius);
@@ -9526,6 +10289,7 @@ void VegetationField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "stream_target", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node3D"), "set_stream_target", "get_stream_target");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "stream_radius", PROPERTY_HINT_RANGE, "16,4096,1,or_greater,suffix:m"), "set_stream_radius", "get_stream_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "stream_budget_msec", PROPERTY_HINT_RANGE, "0.1,16,0.1,suffix:ms"), "set_stream_budget_msec", "get_stream_budget_msec");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "draw_block_size", PROPERTY_HINT_RANGE, "0,256,1,or_greater,suffix:m"), "set_draw_block_size", "get_draw_block_size");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "stream_maps_radius", PROPERTY_HINT_RANGE, "8,1024,1,or_greater,suffix:m"), "set_stream_maps_radius", "get_stream_maps_radius");
 
 	ADD_SIGNAL(MethodInfo("populated"));
