@@ -25,6 +25,8 @@ extends Node3D
 #     --node-cells      fast_geometry off: static actors stay nodes
 #     --resident-stand-ins  stream_stand_ins off: every stand-in level stays loaded
 #     --no-occluders    HLOD3D.occluders off (no baked occluder cells)
+#     --trimesh         houses collide with their own mesh (ConcavePolygonShape3D) instead of a box
+#   Physics engine: the project's default; to run on PhysX put [physics] 3d/physics_engine="PhysX" in override.cfg
 #     --occluder-distance=M  WorldPartition3D.occluder_distance (2048); 0 keeps every occluder loaded
 
 var args := {}
@@ -169,6 +171,8 @@ func _build_town() -> void:
 	add_child(wp)
 	var box := BoxShape3D.new()
 	box.size = Vector3(10, 8, 10)
+	var trimesh := args.has("trimesh") # mesh collision (ConcavePolygonShape3D) from each house's own mesh
+	var kind_shapes := {}
 	for i in n:
 		var house := Node3D.new()
 		house.name = "House%d" % i
@@ -180,8 +184,16 @@ func _build_town() -> void:
 		house.add_child(m)
 		var body := StaticBody3D.new()
 		var shape := CollisionShape3D.new()
-		shape.shape = box
-		shape.position.y = 4.0
+		if trimesh:
+			if args.has("unique"):
+				shape.shape = m.mesh.create_trimesh_shape()
+			else:
+				if not kind_shapes.has(k):
+					kind_shapes[k] = kinds[k].create_trimesh_shape()
+				shape.shape = kind_shapes[k]
+		else:
+			shape.shape = box
+			shape.position.y = 4.0
 		body.add_child(shape)
 		house.add_child(body)
 		wp.add_child(house)
@@ -292,6 +304,7 @@ func _run() -> void:
 	var usec: PackedInt64Array = []
 	var cpu_usec: PackedInt64Array = []
 	var proc: PackedFloat64Array = []
+	var phys: PackedFloat64Array = []
 	var unsettled_shots := 0
 	var frame_ms: PackedFloat64Array = []
 	var blas_builds: PackedInt64Array = []
@@ -314,6 +327,7 @@ func _run() -> void:
 			usec.append(int(stt["last_usec"]))
 			cpu_usec.append(int(stt.get("last_cpu_usec", 0)))
 		proc.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
+		phys.append(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 		if f % every == 0:
 			await RenderingServer.frame_post_draw
 			var out := "%s_%s_%05d.png" % [args.get("out", "wp"), mode, f]
@@ -339,6 +353,9 @@ func _run() -> void:
 	var p := proc.duplicate()
 	p.sort()
 	_log("process ms: p50 %.2f, p99 %.2f, max %.2f" % [p[p.size() / 2], p[int(p.size() * 0.99)], p[p.size() - 1]])
+	var ph := phys.duplicate()
+	ph.sort()
+	_log("physics ms: p50 %.2f, p99 %.2f, max %.2f (%s)" % [ph[ph.size() / 2], ph[int(ph.size() * 0.99)], ph[ph.size() - 1], ProjectSettings.get_setting("physics/3d/physics_engine")])
 	if blas_builds.size() > 0:
 		var tb := tris_built.duplicate()
 		tb.sort()
