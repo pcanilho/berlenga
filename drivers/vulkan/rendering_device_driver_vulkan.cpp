@@ -1277,7 +1277,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 					ptlas_features.partitionedAccelerationStructure;
 		}
 		if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && !opacity_micromap_capabilities.supported) {
-			WARN_PRINT("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
+			// On by default, so a device without them is ordinary: verbose only.
+			print_verbose("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
 		}
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
 		shader_capabilities.compute_derivative_quads_is_supported = compute_derivatives_features.computeDerivativeGroupQuads;

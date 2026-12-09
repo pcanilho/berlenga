@@ -2092,6 +2092,8 @@ class RenderRaytracing {
 	uint64_t omm_processed_frame = UINT64_MAX;
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
+	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
+	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
 	RID omm_sampler;
 	// MultiMesh records near enough to dice on their own, per surface this view: the merged capture collapses them
 	// (capture_skip_records) and each traces its own dice mesh as a TLAS instance of its own.
@@ -2129,6 +2131,7 @@ class RenderRaytracing {
 	struct OmmStats {
 		uint32_t baked = 0;
 		uint32_t failed = 0;
+		uint32_t over_budget = 0; // Surfaces the scene budget left without a micromap.
 		uint64_t micromap_bytes = 0;
 		uint64_t descriptors = 0;
 		uint64_t primitives = 0;
