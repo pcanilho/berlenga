@@ -18,6 +18,10 @@
 
 #include "grass_field_3d.h"
 
+#ifdef __linux__
+#include <time.h>
+#endif
+
 #include "core/templates/hash_set.h"
 #include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
@@ -5061,6 +5065,18 @@ Vector3 GrassField3D::get_snowmelt_at(const Vector3 &p_position, int p_day) cons
 // same water before (several fields, four ground reads a cell), now the first field to step in a process frame moves
 // the shared map on and the rest show its texture (the flyweight pattern: shared state held once, Gamma et al. 1994).
 namespace {
+// The calling thread's CPU time (Linux; 0 elsewhere): a slow step whose CPU time is far below its wall time waited
+// (a lock, or the thread was not scheduled) rather than worked.
+uint64_t thread_cpu_usec() {
+#ifdef __linux__
+	timespec t;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+	return uint64_t(t.tv_sec) * 1000000 + uint64_t(t.tv_nsec) / 1000;
+#else
+	return 0;
+#endif
+}
+
 struct FloodShared {
 	int users = 0;
 	uint64_t frame = UINT64_MAX; // the process frame the map last moved on
@@ -5149,17 +5165,21 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			// BERLENGA_SLOW_TICK_MS: the slowest single water read of a step over a fifth of it is printed with its cell.
 			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
 			uint64_t slow_us = 0;
+			uint64_t slow_cpu_us = 0;
 			Vector3 slow_pos;
+			const uint64_t cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
 			while (fs.row < FLOOD_N) {
 				const int x = fs.col;
 				const int y = fs.row;
 				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
 				const uint64_t read_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+				const uint64_t read_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
 				const Vector4 hw = water->high_water_at(pos);
 				if (slow_ms > 0.0f) {
 					const uint64_t read_us = OS::get_singleton()->get_ticks_usec() - read_t;
 					if (read_us > slow_us) {
 						slow_us = read_us;
+						slow_cpu_us = thread_cpu_usec() - read_cpu_t;
 						slow_pos = pos;
 					}
 				}
@@ -5192,7 +5212,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			if (slow_ms > 0.0f) {
 				const uint64_t end_t = OS::get_singleton()->get_ticks_usec();
 				if (float(end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f > 0.2f * slow_ms) {
-					print_line(vformat("GRASS_FLOOD_SLOW frame %d: %.1f ms, %d cells, slowest read %.1f ms at %s, finish %.1f ms", int64_t(frame), (end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f, done, slow_us * 0.001f, slow_pos, (end_t - finish_t) * 0.001f));
+					print_line(vformat("GRASS_FLOOD_SLOW frame %d: %.1f ms (cpu %.1f), %d cells, slowest read %.1f ms (cpu %.1f) at %s, finish %.1f ms", int64_t(frame), (end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f, (thread_cpu_usec() - cpu_t) * 0.001f, done, slow_us * 0.001f, slow_cpu_us * 0.001f, slow_pos, (end_t - finish_t) * 0.001f));
 				}
 			}
 		}
@@ -8082,6 +8102,7 @@ void GrassField3D::_notification(int p_what) {
 			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
 			uint64_t phase_us[8] = {};
 			uint64_t phase_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+			const uint64_t step_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
 			auto phase = [&](int p_i) {
 				if (slow_ms > 0.0f) {
 					const uint64_t now = OS::get_singleton()->get_ticks_usec();
@@ -8134,7 +8155,7 @@ void GrassField3D::_notification(int p_what) {
 					total += phase_us[i];
 				}
 				if (total * 0.001f > slow_ms) {
-					print_line(vformat("GRASS_SLOW %s frame %d: %.1f ms (update_at %.1f, sun %.1f, far_view %.1f, trample %.1f, lodge %.1f, flood %.1f, season %.1f, far_bake %.1f)", get_name(), int64_t(Engine::get_singleton()->get_process_frames()), total * 0.001f,
+					print_line(vformat("GRASS_SLOW %s frame %d: %.1f ms, cpu %.1f (update_at %.1f, sun %.1f, far_view %.1f, trample %.1f, lodge %.1f, flood %.1f, season %.1f, far_bake %.1f)", get_name(), int64_t(Engine::get_singleton()->get_process_frames()), total * 0.001f, (thread_cpu_usec() - step_cpu_t) * 0.001f,
 							phase_us[0] * 0.001f, phase_us[1] * 0.001f, phase_us[2] * 0.001f, phase_us[3] * 0.001f, phase_us[4] * 0.001f, phase_us[5] * 0.001f, phase_us[6] * 0.001f, phase_us[7] * 0.001f));
 				}
 			}
