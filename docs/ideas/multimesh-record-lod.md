@@ -36,7 +36,7 @@ builds and caches each level once per surface for static meshes.
   (`RTPersistentInstances::lod_keep`, checked in `can_keep`). Still cameras keep every slot; a moving camera
   rewrites the slots whose records cross a switch. Threshold, multiplier and projection are in the global key.
   LOD BLASes referenced by kept slots are not evicted.
-- `BERLENGA_PERSISTENT_STATS=1` prints kept/written instances per frame.
+- `BERLENGA_PERSISTENT_STATS=N` prints kept/written instances averaged over N frames (1 = every frame; a line a frame can cost milliseconds on a Windows redirect and only while slots are on, so timed A/Bs use N >= 60).
 
 ## Lavapipe (docs/bench/record_lod, 320x180, 40 rows x 8 rocks, 4.1k tris each, --fixed-fps 30)
 
