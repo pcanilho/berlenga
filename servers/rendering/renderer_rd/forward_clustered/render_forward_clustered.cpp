@@ -4400,6 +4400,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 	scene_state.used_uniform_buffer_count = 0;
+	// Page feedback: last frame's requests go back to the CPU, this frame writes a cleared buffer (once a frame).
+	page_feedback.begin_scene(RD::get_singleton()->get_frames_drawn());
 
 	_update_instance_states(p_render_data);
 	_mm_cull_begin(p_render_data);
@@ -6374,6 +6376,7 @@ void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_cam_transform;
+	scene_data.bake_pass = material_bake_pass;
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -7324,6 +7327,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		v.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		v.append_id(shadow_views_bind.is_valid() ? shadow_views_bind : _shadow_views_buffer(0));
 		uniforms.push_back(v);
+	}
+	{
+		// Page feedback: the page each pixel's material wants (PAGE_FEEDBACK, PageFeedbackRD).
+		RD::Uniform u;
+		u.binding = 47; // 43 is PR 441's cull lists, 44-46 Mega Geometry
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(page_feedback.get_uniform_rid());
+		uniforms.push_back(u);
 	}
 	for (int i = 0; i < 2; i++) {
 		// The path tracer's light cache for transparents (#72).
