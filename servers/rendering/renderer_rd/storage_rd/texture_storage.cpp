@@ -4683,10 +4683,20 @@ bool TextureStorage::render_target_frame_generation_capture_hudless(RID p_render
 	// an 8-bit render target blitted 1:1 to the window. HDR 2D (a linear target converted at the blit), 2D MSAA
 	// (the canvas draws into another buffer), a transparent window, overrides and stereo are left untagged, which
 	// frame generation also accepts (it then works from the backbuffer alone, as before).
-	if (rt->use_hdr || rt->msaa != RSE::VIEWPORT_MSAA_DISABLED || rt->is_transparent || rt->overridden.color.is_valid() || rt->view_count != 1 || !rt->color.is_valid() || rt->color_format != RD::DATA_FORMAT_R8G8B8A8_UNORM) {
-		return false;
+	const char *skip = nullptr;
+	if (rt->use_hdr) {
+		skip = "HDR 2D";
+	} else if (rt->msaa != RSE::VIEWPORT_MSAA_DISABLED) {
+		skip = "2D MSAA";
+	} else if (rt->is_transparent) {
+		skip = "transparent background";
+	} else if (rt->overridden.color.is_valid() || rt->view_count != 1 || !rt->color.is_valid() || rt->color_format != RD::DATA_FORMAT_R8G8B8A8_UNORM) {
+		skip = "render target override, stereo or not 8-bit";
+	} else if (RD::get_singleton()->screen_get_width(p_screen) != rt->size.width || RD::get_singleton()->screen_get_height(p_screen) != rt->size.height) {
+		skip = "viewport size differs from the window's";
 	}
-	if (RD::get_singleton()->screen_get_width(p_screen) != rt->size.width || RD::get_singleton()->screen_get_height(p_screen) != rt->size.height) {
+	if (skip) {
+		DLSSEffect::frame_generation_ui_skipped(skip);
 		return false;
 	}
 
@@ -4711,6 +4721,12 @@ bool TextureStorage::render_target_frame_generation_capture_hudless(RID p_render
 	frame_generation_ui->capture_hudless(rt->color, rt->fg_hudless, rt->size);
 	rt->fg_captured = true;
 	return true;
+}
+
+void TextureStorage::render_target_frame_generation_skip_ui(const char *p_reason) {
+	if (DLSSEffect::frame_generation_ui_wanted()) {
+		DLSSEffect::frame_generation_ui_skipped(p_reason);
+	}
 }
 
 void TextureStorage::render_target_frame_generation_tag_ui(RID p_render_target) {

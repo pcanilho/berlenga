@@ -4757,6 +4757,7 @@ func _time_realtime() -> void:
 				await RenderingServer.frame_post_draw
 		print("GRASS_SKY_READY waited=%d settle=%d not_ready=%s" % [waited, 64 if waited > 0 or not _sky_settled else 0, str(reasons)])
 		_sky_settled = true
+	var fg_start := _frame_gen_totals()
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
 	for i in time_frames:
@@ -4774,7 +4775,7 @@ func _time_realtime() -> void:
 	var vp := get_viewport()
 	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
-	print(_frame_gen_report(frame_gen, mean))
+	print(_frame_gen_report(frame_gen, mean, fg_start))
 
 # --fg[=N]: DLSS frame generation at N x (2, 3 or 4 frames shown per rendered frame; 0 = the most the GPU allows; plain
 # --fg is 2x). --reflex=M sets Reflex (0 off, 1 low latency, 2 low latency + boost) so a frame generation off run has
@@ -4791,25 +4792,39 @@ static func _frame_gen_params(multiplier: int, reflex: int) -> void:
 # FG_REPORT, after the timed frames: rendered fps from the wall times, frames shown per rendered frame from DLSS-G
 # (numFramesActuallyPresented), and Reflex's latency report (mean of its last 64 frames: simulation start to the GPU
 # finishing the frame, and to the present returning). PC latency to the display needs FrameView on top.
-static func _frame_gen_report(frame_gen: bool, mean_ms: float) -> String:
+# Running totals of frames DLSS-G presented and rendered frames (x, y), read before the timed frames.
+static func _frame_gen_totals() -> Vector2i:
+	if not Engine.has_singleton("Streamline"):
+		return Vector2i()
+	var st: Dictionary = Engine.get_singleton("Streamline").get_frame_generation_state()
+	return Vector2i(int(st.get("presented_total", 0)), int(st.get("rendered_total", 0)))
+
+static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
 	var multiplier := 1
-	var presented := 1
+	var presented := 1.0
 	var status := -1
 	var ui_tagged := false
+	var ui_skip := ""
 	var lat := {}
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
-			presented = maxi(1, int(st.get("presented", 1)))
 			status = int(st.get("status", -1))
 			ui_tagged = bool(st.get("ui_tagged", false))
+			ui_skip = String(st.get("ui_skip", ""))
+			# Shown frames per rendered frame over the timed span (running totals), not one poll's count.
+			var rendered := int(st.get("rendered_total", 0)) - start.y
+			if rendered > 0:
+				presented = float(int(st.get("presented_total", 0)) - start.x) / rendered
+			else:
+				presented = maxf(1.0, float(st.get("presented", 1)))
 		if sl.has_method("get_latency_report"):
 			lat = sl.get_latency_report()
-	return "FG_REPORT fg=%s multiplier=%d presented=%d status=%d ui_tagged=%s rendered_fps=%.1f shown_fps=%.1f latency_valid=%s sim_to_render_end_ms=%.2f sim_to_present_end_ms=%.2f reflex_gpu_frame_ms=%.2f" % [
-			frame_gen, multiplier, presented, status, ui_tagged, rendered_fps, rendered_fps * presented, lat.get("valid", false),
+	return "FG_REPORT fg=%s multiplier=%d presented_per_frame=%.2f status=%d ui_tagged=%s ui_skip='%s' rendered_fps=%.1f shown_fps=%.1f latency_valid=%s sim_to_render_end_ms=%.2f sim_to_present_end_ms=%.2f reflex_gpu_frame_ms=%.2f" % [
+			frame_gen, multiplier, presented, status, ui_tagged, ui_skip, rendered_fps, rendered_fps * presented, lat.get("valid", false),
 			float(lat.get("sim_to_render_end_us", 0.0)) / 1000.0, float(lat.get("sim_to_present_end_us", 0.0)) / 1000.0, float(lat.get("gpu_frame_us", 0.0)) / 1000.0]
 
 # --sr-preset=X / --rr-preset=X: the DLSS Super Resolution / Ray Reconstruction model preset ('?' = the driver's

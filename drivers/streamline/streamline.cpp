@@ -309,6 +309,11 @@ Dictionary Streamline::get_frame_generation_state() {
 	state["generated"] = (int)ctx.dlssg_frames_active;
 	state["multiplier"] = (int)ctx.dlssg_frames_active + 1;
 	state["ui_tagged"] = ctx.dlssg_ui_tagged;
+	state["ui_skip"] = String(ctx.dlssg_ui_skip);
+	// Running totals (frames presented by DLSS-G, rendered frames): the difference of two reads over a span gives
+	// shown frames per rendered frame, which "presented" (since the previous poll) cannot.
+	state["presented_total"] = (int64_t)ctx.dlssg_presented_total;
+	state["rendered_total"] = (int64_t)ctx.dlssg_polled_total;
 #endif
 	return state;
 }
