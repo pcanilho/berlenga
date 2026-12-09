@@ -1404,12 +1404,13 @@ void rt_hgi_fold_last_frame(uint p_thread, uint p_threads) {
 	if (rt_rc_enabled()) {
 		rt_rc_resolve(p_thread, p_threads);
 	}
+	lights_vis_fold(p_thread, p_threads);
 }
 
 // The tier's one radiance cache write. Main writes by position and normal; ReSTIR (PR 439) writes by key,
 // rt_rc_write_key(rt_rc_key(p, n), ...): whichever merges second changes this line alone.
 void rt_hgi_rc_write(vec3 p_pos, vec3 p_normal, vec3 p_radiance, inout uint r_rng) {
-	rt_rc_write(p_pos, p_normal, p_radiance, r_rng);
+	rt_rc_write_key(rt_rc_key(p_pos, p_normal), p_radiance, r_rng);
 }
 
 // One gather ray through the path loop from bounce 1 (the start's own shading is the raster frame's): the light it
@@ -2039,6 +2040,7 @@ void main() {
 				ps.radiance = radiance_pre + throughput_entry * vol_emitted;
 				sky_weight = sky_weight_pre;
 				ps.throughput = throughput_entry * albedo;
+				ps.bsdf_pdf = 0.0; // the phase function's direction: no light sample weighs it
 				ps.radiance += ps.throughput * vd_light;
 				// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
 				// primary ray), so the surfaces the path meets later still get their max_bounces.
