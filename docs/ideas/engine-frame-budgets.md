@@ -99,7 +99,7 @@ while it runs (+24.5 ms a frame in the raster capture); the boot splash 3D view 
 
 ## Item 1 design: raster first hit for the path tracer (prototype, switch, off by default)
 
-Written 9 Dec, before code; waits on Paulo's card and the bounce0 sizing line.
+Written 9 Dec, before code. Paulo picked "prototype as a switch" (13:34Z); form A is built (below).
 
 **What shipped engines do.** Hybrid pipelines rasterise primary visibility and start rays from it (SEED PICA PICA,
 Ray Tracing Gems ch. 25, 2019, as background; Lumen and MegaLights trace from Nanite's G-buffer; AC Shadows and
@@ -135,6 +135,29 @@ closest hit) first, then build A if traversal dominates, B if shading does.
 **Allocations needed for A:** one RT_FLAG bit (raygen variant) and one set-0 binding (raster depth), from the
 coordinator. Setting `rendering/pathtracing/raster_first_hit` (bool, off). Bench switch `--set raster_first_hit`.
 Proof: lavapipe frames identical where bounded rays hit (count fallbacks per frame), then the PC A/B on meadow 0.75.
+
+**Built (form A, 9 Dec, switch off by default).** `rendering/pathtracing/raster_first_hit` (`RT_RASTER_FIRST_HIT=0/1`
+overrides it) and `raster_first_hit_margin` (0.02). rt_param 124 `RT_PARAM_RASTER_FIRST_HIT` carries the margin (0 =
+off), so no new RT_FLAG bit or binding (binding 29, the depth composite's pre-pass depth, is reused); the coordinator
+released bit 24 and binding 60. In PT mode the alpha-only fill also collects the surfaces the raster depth pre-pass draws
+(`fill_first_hit_depth`), drawn into the render buffers' depth before the trace (the trace's own depth replaces it after).
+Raygen: the camera ray's t_min becomes the nearest pre-pass depth in the pixel's 3x3 neighbourhood (reverse Z max) as a
+distance, times (1 - margin), less 2 cm, measured along the sample's own ray from its origin. Not bounded: any sky in the
+3x3, camera cut-out probe rays, a camera in a medium, gas volumes, orthographic cameras, depth composite, MSAA, multiview.
+A bounded ray that misses traces again from the camera. Transparent peels use their own TLAS from t 0.001, unchanged.
+Guard: a surface traced as opaque that the raster pre-pass leaves out (raster puts it in the alpha pass: screen or depth
+texture reads, depth_draw_never, a visibility fade, `#if defined(RT)` overrides) turns the bound off for that frame and
+prints `PT raster first hit: off this frame` once. Known gaps the PC crop must check: raster HLOD impostors or grass
+density fall-off that differ from the traced geometry by more than the margin, and vertex animation that differs
+between the raster and the BVH captures.
+
+Lavapipe (foliage bench, 300 trees of alpha-cut cards, 4000 grass cards, 480x270): on vs off 251-281 px differ, off vs
+off 262 px (the bench is not repeatable launch to launch, mean within 0.03 of 255); a test margin of -0.3 (rays starting
+past the surface) changes 10,474 px, so the bound is live. Pre-pass 7-11 ms on lavapipe (CPU, no meaning for the 4090).
+
+PC A/B (meadow PT, RR 0.75 default): `RT_RASTER_FIRST_HIT=0` vs `=1`, interleaved twice, Nsight trace of the `=1` launch
+for the trace pass and the new "Render Depth Pre-Pass (Raster First Hit)" range, plus a 100% crop still pair. Gate: trace
+pass saving larger than the pre-pass cost, crops identical within the run-to-run noise.
 
 Sources for this section: SEED, Hybrid Rendering for Real-Time Ray Tracing, Ray Tracing Gems ch. 25 (2019)
 https://media.contentapi.ea.com/content/dam/ea/seed/presentations/2019-ray-tracing-gems-chapter-25-barre-brisebois-et-al.pdf ;

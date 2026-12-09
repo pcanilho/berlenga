@@ -341,12 +341,18 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// Raster first hit (docs/ideas/engine-frame-budgets.md, "Item 1 design", form A): a depth pre-pass of the opaque
 	// list bounds the camera rays from the front. One view without MSAA (the trace reads the single-sample depth), and
 	// not under a depth composite, whose co-tenant's depth binding 29 already carries.
-	const bool pt_raster_first_hit = rb_data.is_valid() && raytracing && raytracing->get_shader() &&
+	// The fill below adds the pre-pass's surfaces to the opaque list beside the alpha-only lists, which stay as they
+	// were. A surface the camera rays meet as opaque that the pre-pass leaves out (raster classes it as alpha: a shader
+	// that reads the screen or depth, depth_draw_never, a fade, `#if defined(RT)` overrides) would be stepped past, so
+	// with any in view the bound is off for the frame.
+	bool pt_raster_first_hit = rb_data.is_valid() && raytracing && raytracing->get_shader() &&
 			RenderRaytracing::raster_first_hit_margin() > 0.0f && p_render_data->scene_data->view_count == 1 &&
 			rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && rb_data->get_depth_fb().is_valid() &&
 			(rt_flags & SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED) == 0;
+	fill_first_hit_depth = pt_raster_first_hit;
+	first_hit_depth_missing = 0;
 	if (pt_transparency) {
-		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, !pt_raster_first_hit);
+		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
 		LocalVector<GeometryInstanceSurfaceDataCache *> &alpha = render_list[RENDER_LIST_ALPHA].elements;
 		uint32_t kept = 0;
 		for (uint32_t i = 0; i < alpha.size(); i++) {
@@ -367,7 +373,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	} else {
 		// TLAS is built from rt_instances and the path tracer writes velocity itself,
 		// so this collapses to populating the ALPHA (transparent) list only (and the opaque one for the raster first hit).
-		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, !pt_raster_first_hit);
+		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
 
 		int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 
@@ -375,6 +381,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		_fill_instance_data(RENDER_LIST_ALPHA, render_info);
 	}
 
+	fill_first_hit_depth = false;
+	if (pt_raster_first_hit && first_hit_depth_missing > 0) {
+		static bool missing_reported = false;
+		if (!missing_reported || OS::get_singleton()->is_stdout_verbose()) {
+			print_line(vformat("PT raster first hit: off this frame, %d surface(s) traced as opaque have no raster depth (shown once; --verbose: every frame).", first_hit_depth_missing));
+			missing_reported = true;
+		}
+		pt_raster_first_hit = false;
+	}
 	if (pt_raster_first_hit) {
 		render_list[RENDER_LIST_OPAQUE].sort_by_key();
 		_fill_instance_data(RENDER_LIST_OPAQUE, nullptr);

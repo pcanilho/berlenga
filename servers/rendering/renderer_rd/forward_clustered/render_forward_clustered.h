@@ -580,6 +580,11 @@ protected:
 
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_alpha_only = false);
+	// Path tracer's raster first hit (render_forward_clustered_pt.cpp): an alpha-only fill also puts every surface
+	// the raster depth pre-pass draws into the opaque list, and counts the surfaces the path tracer's camera rays
+	// see as opaque that the pre-pass leaves out (their depth would be missing, so the bound is off that frame).
+	bool fill_first_hit_depth = false;
+	uint32_t first_hit_depth_missing = 0;
 
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 
