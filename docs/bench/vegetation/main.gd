@@ -395,6 +395,13 @@ func _far_trees_run() -> void:
 		if String(ch.name).begins_with("FarTrees"):
 			for mmi in ch.get_children():
 				looks[mmi.multimesh.mesh.get_instance_id()] = looks.get(mmi.multimesh.mesh.get_instance_id(), 0) + mmi.multimesh.instance_count
+	# The motion bounds the field gave its cells (cached sun shadows, PR 448): impostor cells lean by their own bound.
+	var bounds := {}
+	for ch in field.get_children(true):
+		if ch is MultiMeshInstance3D and ch.multimesh and ch.multimesh.mesh and "vertex_motion_bound" in ch:
+			var kind: String = "impostor" if ch.multimesh.mesh.has_meta("impostor_of") else ("hull" if String(ch.name).begins_with("PlantsHull") else "plant")
+			bounds[kind] = maxf(bounds.get(kind, 0.0), ch.vertex_motion_bound)
+	print("VEG_FAR_BOUNDS %s" % str(bounds))
 	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames, str(looks.values())])
 	if out.is_empty():
 		get_tree().quit(0 if field.far_trees == (field.get_far_tree_count() > 0) else 1)

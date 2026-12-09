@@ -702,6 +702,50 @@ Implementation:
 Limits: one view, no MSAA, not with the VoxelGI prepass or MetalFX (its own velocity store). Setting
 `rendering/gpu_driven/prepass_motion_vectors` (on), bench `--no-prepass-motion`.
 
+### Batched compute: one dispatch per pass (built, 9 Dec)
+
+The 4090 meadow profile showed about 1,110 Instance State dispatches and about 420 MultiMesh cull dispatches per pass,
+each about 2 us with a few hundred records, the GPU mostly idle between them. The fix is the job table the Vulkanised
+2026 GPU-driven talks describe: one dispatch over all jobs, each job starting on its own 64-thread workgroup, a
+workgroup finding its job by a binary search over the jobs' first workgroups, and each MultiMesh's records and states
+reached by buffer device address instead of a descriptor set bound per job. The frame graph still sees those buffers:
+`RD::compute_list_add_buffer_usage()` declares each buffer the dispatch reaches by address.
+
+- Instance State: one dispatch per material (`rendering/gpu_driven/instance_state_batched`, bench
+  `--no-instance-state-batched`). Cloud bamboo: 605 jobs in 53 dispatches, frame byte-identical.
+- MultiMesh culls: every run (a view's first cull, the colour pass's re-cull, both prepass phases, all shadow views) in
+  one dispatch (`rendering/gpu_driven/multimesh_cull_batched`, bench `--no-mm-cull-batched`; `multimesh_cull.glsl`
+  variant `MM_CULL_BATCHED`, table at set 0 binding 13). Cloud bamboo: 942 jobs in 4 dispatches (was 942), frame
+  byte-identical. `BERLENGA_MM_CULL_STATS=1` prints `MM_CULL_DISPATCH jobs= dispatches= batch_entries=`.
+
+Both fall back to one dispatch per job without buffer device addresses.
+
+Loads through a device address have no robust access, and a compiler may run a load ahead of the branch that guards
+it: llvmpipe did, and read a MultiMesh without instance state at address 0 (a crash in the vegetation bench's first
+3D frame). So the cull never gets a null address (a small dummy buffer stands in), and every index it loads through
+an address is clamped to the buffer's size, which the job table carries.
+
+### Draw blocks: per-tile slot ranges (built, 9 Dec)
+
+Walking at 0.3 m a frame, draw blocks rebuilt about 77 block MultiMeshes a frame. A tile commits again whenever the
+camera nears it enough to need more of a species' tail (its kept rank grows by 1.3), and each commit rebuilt its whole
+32 m block. That cost the main thread +1.8 ms on average over cells.
+
+Each block's MultiMesh now holds a fixed slot range per member (one tile's records of the species, variant and form),
+the way Unreal's GPU Scene and Frostbite keep per-primitive slots:
+- A member gets 1.5 x its records, so the tile's next, larger commit usually fits its own range.
+- The block keeps a quarter spare, at least 64 slots, so a block is always culled, faded and LODed per record.
+- A tile that commits again or leaves rewrites only its range, through the new `RenderingServer.multimesh_set_buffer_range()`.
+  The range writes both motion-vector halves, so a slot reused by another plant shows no motion, and instance state's
+  previous pose reads the same record.
+- Unused slots hold hidden records: no extent, placed 10,000 km away, so every view's box and range test drops them.
+- A sparse block (under 64 records) is one member of its parent's slotted MultiMesh in the same way.
+- A member that fits no free range is drawn in a cell of its own, exactly as before blocks, until its block is rebuilt
+  packed again. Rebuilds run within 1 ms of main-thread time per frame, oldest first, so there is never a hole.
+- Still shots wait until no block is waiting.
+
+Boned meshes (TreeWind3D rest records) are still built whole.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom

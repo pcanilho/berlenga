@@ -480,10 +480,21 @@ private:
 	void _commit_species(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species, LocalVector<MultiMeshInstance3D *> &r_nodes, float p_max_rank = 1.0f, LocalVector<BlockRef> *r_blocks = nullptr);
 	// A cell's node for p_pass (0 far, 1 near, 2 hull) over p_span metres, its ranges set as _commit_species() sets them.
 	MultiMeshInstance3D *_cell_node(const PlaceSetup &p_setup, int p_species, int p_variant, int p_pass, const Ref<Mesh> &p_draw_mesh, bool p_near_swap, bool p_hull, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_name);
+	// A block's MultiMesh holds a slot range per member (a tile's records of the species, variant and form), so a tile
+	// committed again or dropped rewrites only its own range (multimesh_set_buffer_range(); Unreal's GPU Scene and
+	// Frostbite keep fixed per-primitive slots the same way); unused slots hold hidden records (no box any view keeps).
+	// A member that fits no free range waits in a cell of its own until the block is rebuilt, within a per-frame budget.
 	struct DrawBlock {
 		struct Member {
 			LocalVector<Transform3D> xforms;
 			LocalVector<Color> customs;
+			uint32_t slot = UINT32_MAX; // first record of its range in the block's MultiMesh, UINT32_MAX: none
+			uint32_t cap = 0; // records the range holds (more than xforms: room for the tile's next, larger commit)
+			MultiMeshInstance3D *overflow = nullptr; // its own cell until the block is rebuilt with it
+			// Made once (_draw_block_prepare()): its records in multimesh_set_buffer()'s layout, its box, its lod_bias.
+			Vector<float> packed;
+			AABB box;
+			real_t bias = 0.0;
 		};
 		HashMap<uint32_t, Member> members;
 		LocalVector<MultiMeshInstance3D *> nodes;
@@ -491,6 +502,14 @@ private:
 		uint32_t total = 0; // records, as last flushed
 		bool dirty = false;
 		bool sparse = false; // fewer than MM_RECORDS_PER_RECORD_FADE: drawn in its parent
+		bool rebuild_queued = false; // in draw_blocks_rebuild
+		Ref<MultiMesh> mm; // the slotted MultiMesh nodes[0] draws; null: built whole (parents, boned meshes, none yet)
+		uint32_t capacity = 0;
+		LocalVector<Vector2i> free_ranges; // x: first slot, y: count; sorted, merged
+		LocalVector<Vector2i> released; // ranges of members gone since the last flush (hidden at the flush)
+		LocalVector<MultiMeshInstance3D *> released_nodes; // overflow cells of members gone (freed at the flush)
+		AABB aabb; // the records' (the MultiMesh's custom AABB: hidden records lie far outside it)
+		real_t lod_bias = 0.0;
 	};
 	// Key bit of a parent (DRAW_BLOCK_FAN x DRAW_BLOCK_FAN blocks), which draws its sparse blocks as one.
 	static constexpr int DRAW_BLOCK_PARENT = 1 << 30;
@@ -500,6 +519,21 @@ private:
 	static constexpr uint32_t MM_RECORDS_PER_RECORD_FADE = 64;
 	HashMap<Vector4i, DrawBlock> draw_blocks;
 	LocalVector<Vector4i> draw_blocks_dirty;
+	LocalVector<Vector4i> draw_blocks_rebuild; // blocks with overflow cells, rebuilt as the budget allows
+	// Main-thread time a streamed frame's block rebuilds may take; a block past it keeps its members in cells (no hole).
+	static constexpr uint64_t DRAW_BLOCK_BUDGET_USEC = 1000;
+	uint32_t block_frame_patches = 0; // get_stream_frame_stats(): members written into a range
+	uint32_t block_frame_overflow = 0; // members put in cells of their own
+	uint32_t block_frame_rebuilds = 0;
+	void _draw_block_free_nodes(DrawBlock &r_blk);
+	// The block's slotted MultiMesh rebuilt with every member: each one's range with room to grow, spare after.
+	void _draw_block_build_slotted(const PlaceSetup &p_setup, DrawBlock &r_blk, const Vector4i &p_key, float p_span);
+	// A member written into a free range of the block's MultiMesh; false when none fits.
+	bool _draw_block_place(DrawBlock &r_blk, DrawBlock::Member &r_member);
+	void _draw_block_hide(DrawBlock &r_blk, const Vector2i &p_range);
+	static void _draw_block_prepare(const DrawBlock &p_blk, DrawBlock::Member &r_member);
+	// A slotted block node's records, from its members (true), for queries that would read the MultiMesh.
+	bool _draw_block_records(const MultiMeshInstance3D *p_node, LocalVector<Transform3D> &r_xforms, LocalVector<Color> &r_customs) const;
 	uint64_t stream_frame_usec = 0; // get_stream_frame_stats()
 	uint64_t block_frame_usec = 0;
 	uint32_t block_frame_nodes = 0;

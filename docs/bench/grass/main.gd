@@ -427,6 +427,7 @@ func _ready() -> void:
 		elif a == "--raster": raster = true
 		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 		elif a == "--no-instance-state-batched": ProjectSettings.set_setting("rendering/gpu_driven/instance_state_batched", false)
+		elif a == "--no-mm-cull-batched": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_cull_batched", false)
 		elif a == "--no-color-skip-cutout": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_skip_cutout", false)
 		elif a == "--no-prepass-motion": ProjectSettings.set_setting("rendering/gpu_driven/prepass_motion_vectors", false)
 		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
@@ -4275,7 +4276,7 @@ func _process(dt: float) -> void:
 			if cover and cover.streaming:
 				# VegetationField3D's own main-thread share (tile commits, then draw blocks rebuilt; --no-draw-blocks A/B).
 				var vs: Dictionary = cover.get_stream_frame_stats()
-				print("VEG_DOLLY n=%d stream_ms=%.2f blocks_ms=%.2f block_nodes=%d" % [n, vs["stream_ms"], vs["blocks_ms"], vs["block_nodes"]])
+				print("VEG_DOLLY n=%d stream_ms=%.2f blocks_ms=%.2f block_nodes=%d patches=%d overflow=%d rebuilds=%d waiting=%d" % [n, vs["stream_ms"], vs["blocks_ms"], vs["block_nodes"], vs.get("block_patches", 0), vs.get("block_overflow", 0), vs.get("block_rebuilds", 0), vs.get("block_waiting", 0)])
 		dolly_last_us = now_us
 		dolly_builds = tb
 		# Walk into the land: plants grow in one by one as they come into range.
