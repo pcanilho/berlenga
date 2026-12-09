@@ -69,6 +69,8 @@ layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 #include "brdf_inc.glsl"
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
 #include "raytracing_lights_inc.glsl"
+#include "raytracing_radiance_octmap_inc.glsl"
+#include "raytracing_env_fog_inc.glsl"
 
 struct ContinuationReservoir {
 	PathState selected;
@@ -1188,7 +1190,147 @@ float rt_cutout_tmin(vec3 p_origin, vec3 p_dir, inout uint r_rng) {
 	return max(hi, 0.001);
 }
 
+// ReSTIR PT hybrid shift (docs/ideas/restir-pt.md, step 3b-2): reservoir sample r moved to p_pixel's camera hit. Its
+// camera ray again, the hit sampling its BSDF with r's lobe numbers (random replay, shade_and_bounce()), the bounce, and
+// at x2 the hit shading its own light with r's stream for that segment and reporting its BSDF towards x3
+// (rt_pt_x2_eval()); then x2 reconnects to x3. In r's domain (x1's lobe numbers times the area at x3) the shift's
+// Jacobian is one, and the shifted path's contribution is r_F = f1 / p1 * V(x2, x3) G(x2, x3) (E2 p2 + f2 L3). It fails
+// where the shifted path is not of r's kind: x2 reconnectable from here (then it is a plain reconnection's sample), not
+// rough, or the edge to x3 not reconnectable. r_dir and r_dist: from p_pixel's x1 to x3.
+bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_dir, out float r_dist) {
+	r_F = vec3(0.0);
+	r_dir = r.dir;
+	r_dist = 0.0;
+	uint b = rt_ir_record_base(p_pixel);
+	float eye = uintBitsToFloat(rt_ir.data[b + 8u]);
+	vec3 V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
+	uint own = rt_ir_base(rt_ir_state() & 1u, p_pixel); // x1 is the pixel's in every slot of this frame
+	vec3 x1 = uintBitsToFloat(uvec3(rt_ir.data[own], rt_ir.data[own + 1u], rt_ir.data[own + 2u]));
+	bool sky = !(r.dist > 0.0);
+	vec3 x3 = r.x1 + r.dir * r.dist;
+	if (!sky) {
+		vec3 d = x3 - x1;
+		r_dist = length(d);
+		r_dir = d / max(r_dist, 1e-8);
+	}
+	vec3 o = x1 + V * eye;
+	PathState ps;
+	ps.bsdf_pdf = 0.0;
+	ps.radiance = vec3(0.0);
+	ps.throughput = vec3(1.0);
+	ps.packed_bounces_flags = 0u;
+	ps.rng_state = r.lobe_rng;
+	ps.hit_t = -1.0;
+	ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	ps.next_ray_dir = -V;
+	path_pack(payload, ps);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, o, max(eye * 0.99 - 0.01, 0.0), -V, eye * 1.01 + 0.01, 0);
+	ps = path_unpack(payload);
+	if (!(ps.hit_t > 0.0) || is_path_terminated(ps.packed_bounces_flags) || !(ps.bsdf_pdf > 0.0)) {
+		return false;
+	}
+	vec3 w1 = ps.next_ray_dir;
+	float p1 = ps.bsdf_pdf;
+	vec3 T1 = rt_ir_f(rt_ir_surface(p_pixel), w1) / p1;
+	if (!(luminance(T1) > 0.0)) {
+		return false;
+	}
+	vec3 x1r = o - V * ps.hit_t;
+	vec3 ro = offset_ray_origin(x1r, ps.offset_normal, ps.hit_t);
+	// x2, as the trace met it: its segment's stream, and x1's density for weighing emission it finds.
+	ps.rng_state = rt_ir_path_stream(r.seed, 1u);
+	ps.bsdf_pdf = ps.radiance.x > 0.5 ? p1 : 0.0;
+	ps.radiance = vec3(0.0);
+	ps.throughput = vec3(1.0);
+	// The way to x3 from the ray's origin (the payload keeps a unit direction and a full distance), or the sky's.
+	ps.hit_t = sky ? -1.0 : distance(x3, ro);
+	ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
+	ps.next_ray_dir = sky ? r.dir : normalize(x3 - ro);
+	path_pack(payload, ps);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ro, 0.001, w1, 10000.0, 0);
+	ps = path_unpack(payload);
+	if (!(ps.hit_t > 0.0) || (ps.packed_bounces_flags & RT_IR_SURFACE_FLAG) == 0u) {
+		return false;
+	}
+	vec3 x2 = ro + w1 * ps.hit_t;
+	vec3 n2 = ps.offset_normal;
+	if (rt_ir_reconnectable_at(p_pixel, o, x1r, x2, n2, ps.next_ray_dir.x) || !rt_ir_edge_reconnectable(p_pixel, o, x1r, x2, n2, !sky, x3, r.n2)) {
+		return false;
+	}
+	vec3 w2 = r.dir;
+	float reach = 10000.0;
+	float g = 1.0;
+	if (!sky) {
+		vec3 d = x3 - x2;
+		float dist = length(d);
+		w2 = d / dist;
+		reach = max(dist * 0.999 - 0.01, 0.001);
+		g = abs(dot(r.n2, w2)) / (dist * dist);
+	}
+	vec3 value = T1 * g * (ps.radiance * ps.bsdf_pdf + ps.throughput * r.L);
+	if (!(luminance(value) > 0.0)) {
+		return false;
+	}
+	uint vis_rng = rt_ir_hash32(r.seed ^ 0x6a09e667u);
+	vec3 vis = lights_trace_shadow_ray(offset_ray_origin(x2, dot(n2, w2) >= 0.0 ? n2 : -n2, ps.hit_t), w2, reach, RT_BOUNCE_MASK, vis_rng);
+	r_F = value * vis;
+	return luminance(r_F) > 0.0;
+}
+
+// Throughputs held across traces in fp16, two words for three (NVIDIA, Indiana Jones live state cuts, 2025: throughput
+// in half3; SHaRC's SHARC_USE_FP16 sample weights).
+#define RT_FP16_MIN_NORMAL 6.1035e-5
+uvec2 rt_fp16_pack(vec3 v) {
+	return uvec2(packHalf2x16(v.rg), packHalf2x16(vec2(v.b, 0.0)));
+}
+
+vec3 rt_fp16_unpack(uvec2 p) {
+	return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
+}
+
+// The view's inverse and the pixel centre's camera ray, rebuilt from the scene data wherever the trace needs them:
+// held in variables they stayed live across every trace of the pixel's paths, values the raygen saved and restored
+// around each ray (docs/ideas/pt-register-survey.md; NVIDIA's Indiana Jones live state cuts, 2025).
+mat4 rt_inv_view() {
+	return transpose(mat4(scene_data_block.data.inv_view_matrix[0],
+			scene_data_block.data.inv_view_matrix[1],
+			scene_data_block.data.inv_view_matrix[2],
+			vec4(0.0, 0.0, 0.0, 1.0)));
+}
+
+// r_origin, r_direction: the camera ray through the pixel's centre; r_ray_origin: where a camera ray starts (on the
+// near plane when a material may put the camera in a medium, as main() sets camera_ray_origin).
+void rt_camera_ray(uvec2 p_pixel, out vec3 r_origin, out vec3 r_direction, out vec3 r_ray_origin) {
+	const vec2 in_uv = (vec2(p_pixel) + vec2(0.5)) / vec2(RT_LAUNCH_SIZE.xy);
+	vec2 d = in_uv * 2.0 - 1.0;
+	mat4 inv_view = rt_inv_view();
+	const bool orthogonal = scene_data_block.data.projection_matrix[3][3] != 0.0;
+	vec4 target = scene_data_block.data.inv_projection_matrix * vec4(d.x, d.y, 1.0, 1.0);
+	vec3 view_origin = orthogonal ? vec3(target.xy / target.w, 0.0) : vec3(0.0);
+	vec3 view_direction = orthogonal ? vec3(0.0, 0.0, -1.0) : normalize(target.xyz);
+	r_origin = (inv_view * vec4(view_origin, 1.0)).xyz;
+	r_direction = (inv_view * vec4(view_direction, 0.0)).xyz;
+	r_ray_origin = r_origin;
+	if (rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !orthogonal) {
+		vec3 near_view = target.xyz / target.w;
+		r_ray_origin = r_origin + r_direction * length(near_view);
+	}
+}
+
 void main() {
+	// The reuse passes after the trace (render_forward_clustered_pt.cpp), in their own variant (RT_FLAG_IR_PASSES).
+	if (!RT_IN_TRACE) {
+		if (rt_ir_enabled()) {
+			if (rt_launch_band.pass == RT_PASS_IR_TEMPORAL) {
+				rt_ir_temporal_pass();
+			} else if (rt_launch_band.pass == RT_PASS_IR_PAIR) {
+				rt_ir_pair_pass();
+			} else if (rt_launch_band.pass == RT_PASS_IR_SPATIAL) {
+				rt_ir_spatial_pass();
+			}
+		}
+		return;
+	}
 #ifdef RT_TIMING_ENABLED
 	uvec2 start_clock = clockRealtime2x32EXT();
 #endif
@@ -1277,19 +1419,26 @@ void main() {
 	}
 
 	// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): off where the first bounce segment
-	// can scatter, since a reconnection would skip what lies on it.
-	const bool ir_allowed = rt_ir_enabled() && !rt_volume_enabled() && camera_medium == 0u && (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u;
+	// can scatter (gas volumes, a camera in a medium), since a reconnection would skip what lies on it.
+	// Environment fog does not scatter on the segment: the fork fogs a segment by Godot's analytic fog
+	// from the camera to its end (apply_segment_fog()), a function of x2 alone (of the direction for the
+	// sky), so it is part of the light x2 sends and a reconnection to x2 carries it unchanged; the
+	// camera segment's fog is in the pixel's throughput before x1 (docs/ideas/restir-pt.md, "Reuse under
+	// environment fog").
+	const bool ir_allowed = rt_ir_enabled() && !rt_volume_enabled() && camera_medium == 0u;
 	// The samples' first bounces through the diffuse lobe are candidates for this frame's reservoir,
 	// and every one of them is shaded with the reservoir's result once the pixel's samples are done.
 	IRFresh ir_fresh = rt_ir_fresh_init();
-	bool ir_any_surface = false;
-	vec3 ir_px_x1 = vec3(0.0);
+	bool ir_any_surface = false; // the pixel's last x1 waits in the record (rt_ir_keep_x1())
 	uint ir_diffuse_samples = 0u;
 	uint ir_rng = init_rng(pixel, frame_index, 104729u);
 
 	// TODO: when we have a spp > 0 the first raycast is always identical,
 	// we should move it out of the loop
 
+	// Variable rate ray tracing (rt_ir_rate()): with one sample a pixel and the reuse on, the camera hit sets the chance
+	// the diffuse bounce is traced (ir_fresh.rate).
+	const bool vr_on = ir_allowed && rt_ir_variable_rate() && samples_per_pixel == 1u && sample_begin == 0u && sample_end == 1u;
 	[[dont_unroll]] for (uint sample_idx = sample_begin; sample_idx < sample_end; sample_idx++) {
 		// Every field must be defined: path_pack branches on the octahedral encodes,
 		// and branching on an undefined value lets the driver drop the whole path.
@@ -1305,8 +1454,10 @@ void main() {
 		ps.offset_normal = vec3(0.0, 0.0, 1.0);
 		ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 
-		vec3 ray_origin = camera_ray_origin;
-		vec3 ray_dir = direction.xyz;
+		vec3 cam_origin;
+		vec3 ray_dir;
+		vec3 ray_origin;
+		rt_camera_ray(pixel, cam_origin, ray_dir, ray_origin);
 		// Without Ray Reconstruction nothing antialiases the image (its jittered camera does that
 		// over frames), so geometry finer than a pixel, such as hair strands, would alias to
 		// sparkle: the samples after the first spread over the pixel (box filter, R2 sequence,
@@ -1317,8 +1468,8 @@ void main() {
 			vec4 target_j = scene_data_block.data.inv_projection_matrix * vec4(dj.x, dj.y, 1.0, 1.0);
 			vec3 view_origin_j = orthogonal ? vec3(target_j.xy / target_j.w, 0.0) : vec3(0.0);
 			vec3 view_direction_j = orthogonal ? vec3(0.0, 0.0, -1.0) : normalize(target_j.xyz);
-			ray_dir = (inv_view * vec4(view_direction_j, 0.0)).xyz;
-			ray_origin = (inv_view * vec4(view_origin_j, 1.0)).xyz;
+			ray_dir = (rt_inv_view() * vec4(view_direction_j, 0.0)).xyz;
+			ray_origin = (rt_inv_view() * vec4(view_origin_j, 1.0)).xyz;
 			if (rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !orthogonal) {
 				ray_origin += ray_dir * length(target_j.xyz / target_j.w);
 			}
@@ -1342,25 +1493,32 @@ void main() {
 		uint rc_count = 0u;
 		// The first bounce's surface, or with every bounce (rt_rc_every_bounce()) up to RT_RC_MAX_RECORDS rough vertices.
 		uint rc_records = rt_rc_every_bounce() ? RT_RC_MAX_RECORDS : 1u;
-		vec3 rc_pos[RT_RC_MAX_RECORDS];
-		vec3 rc_normal[RT_RC_MAX_RECORDS];
+		// Each record keeps its cell's key, as SHaRC keeps a cache index per vertex (SharcState), rather than the
+		// position and normal the key comes from: these arrays stay live across every trace of the path. 0: a vertex
+		// too fogged to train, which still takes its record.
+		uint rc_key[RT_RC_MAX_RECORDS];
 		vec3 rc_radiance[RT_RC_MAX_RECORDS];
-		vec3 rc_throughput[RT_RC_MAX_RECORDS];
+		uvec2 rc_throughput[RT_RC_MAX_RECORDS]; // fp16 (rt_fp16_pack()), as SHaRC keeps its sample weights
 
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
 		const bool ir_on = ir_allowed;
+		const uint ir_path_seed = pcg_hash(init_rng(pixel, frame_index, sample_idx) ^ 0x2545f491u) | 1u; // per-segment streams; never 0, the duplicate count's "no identity"
 		bool ir_surface = false;
 		bool ir_active = false;
 		bool ir_traced = false;
 		bool ir_has_x2 = false;
 		bool ir_rough = false;
-		vec3 ir_x1 = vec3(0.0);
-		vec3 ir_dir = vec3(0.0, 0.0, 1.0);
-		vec3 ir_radiance = vec3(0.0);
-		vec3 ir_throughput = vec3(1.0);
-		vec3 ir_x2 = vec3(0.0);
-		vec3 ir_n2 = vec3(0.0, 0.0, 1.0);
+		// x1, the light and throughput after it, the bounce's direction, x2 and its normal wait in the pixel's record
+		// until the sample ends (rt_ir_keep_x1(), rt_ir_keep_bounce(), rt_ir_keep_x2()), not in registers live across
+		// the path's later traces.
+		// Step 3b-2: a sample whose x2 may start a hybrid shift (rt_ir_fresh_add_hybrid()): x2's own light, then x3 and
+		// the radiance and throughput where the second bounce began.
+		// The values themselves wait in the pixel's temporal slot (rt_ir_hybrid_keep_E2(), rt_ir_hybrid_keep_x3()), not in
+		// registers live across the path's later traces.
+		bool ir_hybrid = false;
+		bool ir_x3_seen = false;
+		bool ir_x3_hit = false;
 
 		// Transmission past the first bounce does not count toward max_bounces (see the transmission lobe in
 		// sample_surface_continuation()); the extra segments it may take are capped here.
@@ -1376,6 +1534,7 @@ void main() {
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
+		bool vr_stop = false; // variable rate: this sample's diffuse bounce is skipped
 		[[dont_unroll]] for (uint bounce = 0u; bounce <= segment_limit + volume_scatters; bounce++) {
 			vec3 throughput_entry = ps.throughput;
 			vec3 radiance_pre = ps.radiance;
@@ -1384,6 +1543,12 @@ void main() {
 			if (bounce == 0u) {
 				// Heat shimmer: the camera ray bends through the gas's hot air (raytracing_volume_inc.glsl).
 				rt_volume_bend(ray_origin, ray_dir, camera_t_far, ps.rng_state);
+			}
+			if (ir_active && bounce > 0u) {
+				// ReSTIR PT, step 3 (docs/ideas/restir-pt.md): past the reused camera hit each segment draws from its
+				// own stream, hash(path seed, segment), so a replay of the path from another surface stays in step
+				// however many numbers a vertex takes.
+				ps.rng_state = rt_ir_path_stream(ir_path_seed, bounce);
 			}
 			float t_far = (bounce == 0u) ? camera_t_far : 10000.0;
 			// The camera cut-out round the player (rt_cutout_tmin()): a camera ray passes the surfaces that open in
@@ -1497,6 +1662,7 @@ void main() {
 					ps.radiance = radiance_pre + throughput_entry * vol_emitted;
 					sky_weight = sky_weight_pre;
 					ps.throughput = throughput_entry * albedo;
+					ps.bsdf_pdf = 0.0; // the phase function's direction: no light sample weighs it
 					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, rt_volume.medium.z, false, false, ps.rng_state);
 					// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
 					// primary ray), so the surfaces the path meets later still get their max_bounces.
@@ -1664,16 +1830,20 @@ void main() {
 				uint f = ps.packed_bounces_flags;
 				ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
 				ir_surface = (f & RT_IR_SURFACE_FLAG) != 0u && ps.hit_t > 0.0;
+				vec3 ir_x1 = ray_origin + ray_dir * ps.hit_t;
 				if (ir_surface) {
-					ir_x1 = ray_origin + ray_dir * ps.hit_t;
+					rt_ir_keep_x1(ir_x1);
 					ir_any_surface = true;
-					ir_px_x1 = ir_x1;
 				}
 				ir_active = ir_surface && (f & RT_IR_DIFFUSE_FLAG) != 0u && !is_path_terminated(f);
+				if (vr_on && ir_active) {
+					vec3 eye, eye_dir, eye_start;
+					rt_camera_ray(pixel, eye, eye_dir, eye_start);
+					ir_fresh.rate = rt_ir_rate(ir_x1, max(distance(eye, ir_x1), 0.01));
+					vr_stop = rt_ir_rate_noise(pixel) >= ir_fresh.rate; // not traced: a null candidate, the reuse fills it in
+				}
 				if (ir_active) {
-					ir_radiance = ps.radiance;
-					ir_throughput = ps.throughput;
-					ir_dir = ps.next_ray_dir;
+					rt_ir_keep_bounce(ps.radiance, ps.throughput, ps.next_ray_dir);
 					// The first bounce's hit reports its normal and roughness under this flag.
 					ps.packed_bounces_flags |= RT_IR_DIFFUSE_FLAG;
 				}
@@ -1682,11 +1852,30 @@ void main() {
 				ir_has_x2 = ps.hit_t > 0.0;
 				ir_rough = !ir_has_x2 || (ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) != 0u;
 				if (ir_has_x2) {
-					ir_x2 = ray_origin + ray_dir * ps.hit_t;
-					ir_n2 = ps.offset_normal;
+					vec3 ir_x2 = ray_origin + ray_dir * ps.hit_t;
+					rt_ir_keep_x2(ir_x2, ps.offset_normal);
 					if (ir_rough && rt_ir_enhanced()) {
-						ir_rough = rt_ir_reconnectable(origin.xyz, ir_x1, ir_x2, ir_n2);
+						vec3 eye, eye_dir, eye_start;
+						rt_camera_ray(pixel, eye, eye_dir, eye_start);
+						ir_rough = rt_ir_reconnectable(eye, rt_ir_kept_x1(), ir_x2, ps.offset_normal);
 					}
+				}
+				// Not reconnectable, but the hit says x2 may start a hybrid shift (rt_pt_x2_eval()): keep x2's own light,
+				// and have the next hit report whether x3 is rough.
+				ir_hybrid = ir_has_x2 && !ir_rough && (ps.packed_bounces_flags & RT_IR_SURFACE_FLAG) != 0u && !is_path_terminated(ps.packed_bounces_flags);
+				ps.packed_bounces_flags &= ~(RT_IR_DIFFUSE_FLAG | RT_IR_SURFACE_FLAG);
+				if (ir_hybrid) {
+					vec3 e = ps.radiance - radiance_pre;
+					vec3 t = throughput_entry;
+					rt_ir_hybrid_keep_E2(vec3(t.r > 1e-6 ? e.r / t.r : 0.0, t.g > 1e-6 ? e.g / t.g : 0.0, t.b > 1e-6 ? e.b / t.b : 0.0));
+					ps.packed_bounces_flags |= RT_IR_DIFFUSE_FLAG;
+				}
+			} else if (ir_active && bounce == 2u) {
+				if (ir_hybrid) {
+					ir_x3_seen = true;
+					ir_x3_hit = ps.hit_t > 0.0;
+					ir_hybrid = !ir_x3_hit || (ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) != 0u;
+					rt_ir_hybrid_keep_x3(ray_origin + ray_dir * max(ps.hit_t, 0.0), ps.offset_normal, ray_dir, radiance_pre, throughput_entry);
 				}
 				ps.packed_bounces_flags &= ~RT_IR_DIFFUSE_FLAG;
 			}
@@ -1695,11 +1884,23 @@ void main() {
 			if ((ps.packed_bounces_flags & RT_RC_ELIGIBLE_FLAG) != 0u) {
 				ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
 				if (rc_count < rc_records && ps.hit_t > 0.0) {
-					rc_pos[rc_count] = ray_origin + ray_dir * ps.hit_t;
-					rc_normal[rc_count] = ps.offset_normal;
+					vec3 rc_p = ray_origin + ray_dir * ps.hit_t;
+					rc_key[rc_count] = rt_rc_key(rc_p, ps.offset_normal);
 					rc_radiance[rc_count] = radiance_pre;
 					// The light it sent back reached the path through the medium, so it is read before that.
-					rc_throughput[rc_count] = throughput_entry * medium_transmittance;
+					vec3 rc_t = throughput_entry * medium_transmittance;
+					if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+						// The cell keeps the surface's light without the fog the bounce segment laid over it, l = (L - fog) / a:
+						// folded into the record now (the radiance before it gains throughput * fog, the throughput takes a).
+						vec4 fog = rt_env_fog_at(rc_p);
+						rc_key[rc_count] = fog.a < RT_RC_FOG_MIN_TRANSMITTANCE ? 0u : rc_key[rc_count];
+						rc_radiance[rc_count] += rc_t * fog.rgb;
+						rc_t *= fog.a;
+					}
+					// A path too faint for fp16 (under its smallest normal value) does not train: the division below would
+					// amplify the rounding.
+					rc_key[rc_count] = max(rc_t.r, max(rc_t.g, rc_t.b)) < RT_FP16_MIN_NORMAL ? 0u : rc_key[rc_count];
+					rc_throughput[rc_count] = rt_fp16_pack(rc_t);
 					rc_count++;
 					rc_recorded = true;
 				}
@@ -1754,9 +1955,9 @@ void main() {
 				}
 				uint peel_hits = 0u;
 				vec3 throughput_after_opaque = ps.throughput;
-				if (ir_active && bounce <= 1u) {
+				if (ir_active && (bounce <= 1u || (bounce == 2u && ir_hybrid))) {
 					// Layers in front of x1 or x2: x1's light is not the opaque surface's alone, and x2
-					// is seen through them, so the pixel keeps its own path this frame.
+					// is seen through them, so the pixel keeps its own path this frame. In front of x3: no hybrid shift.
 					peel_seen = true;
 				}
 				vec3 radiance_after_opaque = ps.radiance;
@@ -1814,7 +2015,8 @@ void main() {
 					if (bounce == 0u) {
 						ir_active = false;
 					} else {
-						ir_rough = false;
+						ir_rough = ir_rough && bounce != 1u;
+						ir_hybrid = false;
 					}
 				}
 				peel_seen = false;
@@ -1874,7 +2076,9 @@ void main() {
 #endif
 			}
 
-			if (opaque_terminated || !russian_roulette_survives(bounce + 1u, ps)) {
+			// A path that may take a hybrid shift goes on past x2 without Russian roulette, so the density it reached x3
+			// with is x2's BSDF sampling alone (rt_ir_fresh_add_hybrid()).
+			if (opaque_terminated || vr_stop || (!(ir_hybrid && bounce == 1u) && !russian_roulette_survives(bounce + 1u, ps))) {
 				break;
 			}
 			// Reconstruct the next ray origin from the current ray + hit distance, apply bias
@@ -1927,29 +2131,75 @@ void main() {
 		}
 #ifdef DLSS_RR_ENABLED
 		if (replace_pending) {
-			dlss_rr_replace_primary_surface(camera_ray_origin, direction.xyz, replace_hit_t);
+			vec3 eye, eye_dir, eye_start;
+			rt_camera_ray(pixel, eye, eye_dir, eye_start);
+			dlss_rr_replace_primary_surface(eye_start, eye_dir, replace_hit_t);
 		}
 #endif
 
 		if (rc_count > 0u) {
 			uint rc_rng = init_rng(pixel, frame_index, 7919u + sample_idx);
 			for (uint i = 0u; i < rc_count; i++) {
-				vec3 t = rc_throughput[i];
+				if (rc_key[i] == 0u) {
+					continue;
+				}
+				vec3 t = rt_fp16_unpack(rc_throughput[i]);
 				vec3 past = ps.radiance - rc_radiance[i];
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
-				rt_rc_write(rc_pos[i], rc_normal[i], l, rc_rng);
+				rt_rc_write_key(rc_key[i], max(l, vec3(0.0)), rc_rng);
 			}
 		}
 
 		if (ir_on && ir_active) {
 			// The diffuse lobe's light is added from the reservoir after the samples; this sample's
 			// own first bounce becomes a candidate for it.
+			vec3 ir_radiance, t, ir_dir;
+			rt_ir_kept_bounce(ir_radiance, t, ir_dir);
 			vec3 past = ps.radiance - ir_radiance;
-			vec3 t = ir_throughput;
 			vec3 L = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 			L = clamp(L, vec3(0.0), vec3(60000.0));
-			rt_ir_fresh_add(ir_fresh, ir_x1, ir_traced, ir_dir, ir_has_x2, ir_x2, ir_n2, ir_rough, L, ir_rng);
-			ps.radiance = ir_radiance;
+			bool hybrid_added = false;
+			if (RT_IR_DEFERRED) {
+				// One sample a pixel: the temporal pass makes its candidates (rt_ir_build_deferred()).
+				uint fl = RT_IR_DEFER_ACTIVE | (ir_traced ? RT_IR_DEFER_TRACED : 0u) | (ir_has_x2 ? RT_IR_DEFER_HAS_X2 : 0u) |
+						(ir_rough ? RT_IR_DEFER_ROUGH : 0u);
+				if (ir_hybrid && ir_x3_seen) {
+					vec3 ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3;
+					rt_ir_hybrid_kept(ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3);
+					vec3 past3 = ps.radiance - ir_radiance3;
+					vec3 t3 = ir_throughput3;
+					vec3 L3 = vec3(t3.r > 1e-6 ? past3.r / t3.r : 0.0, t3.g > 1e-6 ? past3.g / t3.g : 0.0, t3.b > 1e-6 ? past3.b / t3.b : 0.0);
+					rt_ir_defer_L3(max(L3, vec3(0.0)));
+					fl |= RT_IR_DEFER_HYBRID | (ir_x3_hit ? RT_IR_DEFER_X3_HIT : 0u);
+				}
+				rt_ir_defer(fl, L, ir_fresh.rate);
+				ps.radiance = ir_radiance;
+				rt_ir_take_light(ps.radiance);
+			} else {
+				vec3 ir_x1 = rt_ir_kept_x1();
+				vec3 ir_x2 = vec3(0.0);
+				vec3 ir_n2 = vec3(0.0, 0.0, 1.0);
+				if (ir_has_x2) {
+					rt_ir_kept_x2(ir_x2, ir_n2);
+				}
+				if (ir_hybrid && ir_x3_seen) {
+					vec3 ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3;
+					rt_ir_hybrid_kept(ir_E2, ir_x3, ir_n3, ir_dir2, ir_radiance3, ir_throughput3);
+					vec3 past3 = ps.radiance - ir_radiance3;
+					vec3 t3 = ir_throughput3;
+					vec3 L3 = vec3(t3.r > 1e-6 ? past3.r / t3.r : 0.0, t3.g > 1e-6 ? past3.g / t3.g : 0.0, t3.b > 1e-6 ? past3.b / t3.b : 0.0);
+					vec3 eye, eye_dir, eye_start;
+					rt_camera_ray(pixel, eye, eye_dir, eye_start);
+					hybrid_added = rt_ir_fresh_add_hybrid(ir_fresh, eye, ir_x1, ir_dir, ir_x2, ir_n2, ir_x3_hit, ir_x3, ir_n3, ir_dir2, ir_E2,
+							max(L3, vec3(0.0)), ir_path_seed, ir_rng);
+				}
+				if (!hybrid_added) {
+					rt_ir_fresh_add(ir_fresh, ir_x1, ir_traced, ir_dir, ir_has_x2, ir_x2, ir_n2, ir_rough, L, ir_rng);
+				}
+				ps.radiance = ir_radiance;
+				// Its positional light sample too, where the hit deferred it (raytracing_restir_pt_inc.glsl).
+				rt_ir_fresh_add_light(ir_fresh, ir_x1, ps.radiance, ir_rng);
+			}
 			ir_diffuse_samples++;
 		}
 
@@ -1958,10 +2208,17 @@ void main() {
 		composite_passthrough = composite_passthrough || (composite_enabled && is_primary_miss(ps.packed_bounces_flags));
 	}
 
-	if (ir_any_surface) {
-		// Indirect light reuse: resample, store this frame's reservoir, shade the diffuse samples.
-		vec3 reused = rt_ir_resolve(ir_diffuse_samples > 0u, ir_px_x1, -direction.xyz, max(distance(origin.xyz, ir_px_x1), 0.01), ir_fresh, ir_rng);
-		total_radiance += float(ir_diffuse_samples) * reused;
+	if (rt_ir_enabled()) {
+		// Indirect light reuse: this frame's initial reservoir; the reuse passes resample it and shade the diffuse
+		// samples (rt_ir_temporal_pass(), rt_ir_spatial_pass()).
+		vec3 eye, eye_dir, eye_start;
+		rt_camera_ray(pixel, eye, eye_dir, eye_start);
+		if (!RT_IR_DEFERRED || ir_diffuse_samples == 0u) {
+			rt_ir_defer(0u, vec3(0.0), 1.0); // no sample for the temporal pass to make candidates from
+		}
+		vec3 ir_px_x1 = ir_any_surface ? rt_ir_kept_x1() : vec3(0.0);
+		rt_ir_write_initial(ir_px_x1, -eye_dir, max(distance(eye, ir_px_x1), 0.01), ir_fresh,
+				ir_any_surface ? float(ir_diffuse_samples) / float(samples_per_pixel) : -1.0);
 	}
 
 #ifdef RT_DEBUG_ENABLED
@@ -2015,7 +2272,7 @@ void main() {
 	}
 
 	if (last_run && get_rt_param(RT_PARAM_PLIGHT_ENABLED) > 0.5) {
-		plight_update(pixel, inv_view, frame_index);
+		plight_update(pixel, rt_inv_view(), frame_index);
 	}
 #ifdef RT_TIMING_ENABLED
 	store_path_timing(ivec2(pixel), start_clock);
@@ -2051,48 +2308,9 @@ layout(set = 0, binding = 33) uniform texture2D sky_screen_texture;
 
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 
-// The share of the clear sky's diffuse light reaching p (relative to rt_origin) through the clouds, from WeatherMap3D's
-// cloud sky map (a cloud ambient occlusion map: red its hemisphere visibility, blue the clouds' height), eased to 1
-// from p_ground (the height it is for: the camera's, which the map follows) up to the clouds' (raster's
-// cloud_sky_visibility()).
-float rt_cloud_sky_visibility(uint p_map, vec3 p, float p_ground) {
-	vec3 w = p + rt_origin.xyz;
-	vec2 uv = (w.xz - vec2(get_rt_param(RT_PARAM_CLOUD_SKY_X), get_rt_param(RT_PARAM_CLOUD_SKY_Z))) / RT_CLOUD_SKY_EXTENT;
-	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-		return 1.0;
-	}
-	vec4 m = textureLod(sampler2D(bindless_textures[p_map], SAMPLER_LINEAR_CLAMP), uv, 0.0);
-	return mix(1.0, m.r, clamp((m.b - w.y) / max(m.b - p_ground, 1.0), 0.0, 1.0));
-}
+#include "raytracing_radiance_octmap_inc.glsl"
 
-#ifdef USE_RADIANCE_OCTMAP_ARRAY
-
-layout(set = 0, binding = 7) uniform texture2DArray radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Array-backed octahedral radiance: roughness selects the prefiltered array
-// layer (with a blend between adjacent layers). Ray/hit stages have no
-// screen-space derivatives, so the intra-layer mip is fixed at 0.0; roughness is
-// represented entirely by the layer selection.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	float layer;
-	float blend = modf(clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD, layer);
-	vec3 a = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer), 0.0).rgb;
-	vec3 b = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer + 1.0), 0.0).rgb;
-	return mix(a, b, blend);
-}
-
-#else
-
-layout(set = 0, binding = 7) uniform texture2D radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Single-texture octahedral radiance: roughness maps to the mip LOD.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	return textureLod(sampler2D(radiance_octmap, radiance_sampler), p_oct_uv, clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD).rgb;
-}
-
-#endif // USE_RADIANCE_OCTMAP_ARRAY
+#include "raytracing_sky_nee_inc.glsl"
 
 void main() {
 	if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) != 0u) {
@@ -2181,41 +2399,42 @@ void main() {
 	} else {
 		vec2 sky_uv = rt_sky_oct_uv(gl_WorldRayDirectionEXT);
 
-		if (get_rt_param(RT_PARAM_BG_COLOR_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
-			// A color background, as the raster clear; bounces keep the radiance map.
-			sky_color = vec3(get_rt_param(RT_PARAM_BG_COLOR_R), get_rt_param(RT_PARAM_BG_COLOR_G), get_rt_param(RT_PARAM_BG_COLOR_B));
+		if (get_total_bounces(ps.packed_bounces_flags) > 0u) {
+			// A bounce: the same sky the sky's light sample reads (rt_sky_bounce_radiance()).
+			sky_color = rt_sky_bounce_radiance(gl_WorldRayOriginEXT, gl_WorldRayDirectionEXT);
+			// Found by the bounce ray at a point that also drew a direction from the sky: weighed against that draw
+			// (power heuristic). bsdf_pdf is the bounce's density there (sample_surface_continuation()); 0, or a
+			// medium or walk code under their flags, where the ray left a lobe no light sample draws.
+			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active()) {
+				float a = ps.bsdf_pdf * ps.bsdf_pdf;
+				float pl = rt_sky_pdf(gl_WorldRayDirectionEXT);
+				sky_color *= a / (a + pl * pl);
+			}
 		} else {
-			sky_color = radiance_octmap_sample(sky_uv, 0.0);
-			sky_color *= scene_data_block.data.IBL_exposure_normalization;
-		}
-
-		if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
-			vec3 fog_color = scene_data_block.data.fog_light_color;
-
-			if (scene_data_block.data.fog_aerial_perspective > 0.0) {
-				vec3 sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
-				sky_fog *= scene_data_block.data.IBL_exposure_normalization;
-				fog_color = mix(fog_color, sky_fog, scene_data_block.data.fog_aerial_perspective);
+			if (get_rt_param(RT_PARAM_BG_COLOR_ENABLED) > 0.5) {
+				// A color background, as the raster clear; bounces keep the radiance map.
+				sky_color = vec3(get_rt_param(RT_PARAM_BG_COLOR_R), get_rt_param(RT_PARAM_BG_COLOR_G), get_rt_param(RT_PARAM_BG_COLOR_B));
+			} else {
+				sky_color = radiance_octmap_sample(sky_uv, 0.0);
+				sky_color *= scene_data_block.data.IBL_exposure_normalization;
 			}
 
-			sky_color = mix(sky_color, fog_color, scene_data_block.data.fog_sky_affect);
-		}
+			if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+				vec3 fog_color = scene_data_block.data.fog_light_color;
 
-		if (get_total_bounces(ps.packed_bounces_flags) == 0u && rt_volumetric_fog_enabled()) {
-			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
-			sky_color = rt_volumetric_fog_apply_sky(sky_color, project_uv(far_world, curr_vp_unjittered));
-		}
+				if (scene_data_block.data.fog_aerial_perspective > 0.0) {
+					vec3 sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
+					sky_fog *= scene_data_block.data.IBL_exposure_normalization;
+					fog_color = mix(fog_color, sky_fog, scene_data_block.data.fog_aerial_perspective);
+				}
 
-		// A bounce's sky through the clouds over its start: the radiance map is the sky the camera sees, clouds and
-		// all, so the ray takes its start's visibility against the camera's (at most 1: a clear spot seen from under a
-		// cloud keeps the map's light), as raster's cloud_sky_light(). Per direction (the cloud along the ray against
-		// the camera's) the capped ratio biased the mean dark, and uncapped it lit single rays by the map's bright
-		// cloud fifty times over.
-		uint cloud_sky_map = uint(get_rt_param(RT_PARAM_CLOUD_SKY_MAP));
-		if (get_total_bounces(ps.packed_bounces_flags) > 0u && cloud_sky_map != 0u) {
-			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
-			float ground = cam.y + rt_origin.y;
-			sky_color *= min(rt_cloud_sky_visibility(cloud_sky_map, gl_WorldRayOriginEXT, ground) / max(rt_cloud_sky_visibility(cloud_sky_map, cam, ground), 0.02), 1.0);
+				sky_color = mix(sky_color, fog_color, scene_data_block.data.fog_sky_affect);
+			}
+
+			if (rt_volumetric_fog_enabled()) {
+				vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
+				sky_color = rt_volumetric_fog_apply_sky(sky_color, project_uv(far_world, curr_vp_unjittered));
+			}
 		}
 
 		// The environment's ambient light switched off (ambient_light_source DISABLED): raster's ambient term is
@@ -2340,34 +2559,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 };
 // clang-format on
 
-#ifdef USE_RADIANCE_OCTMAP_ARRAY
-
-layout(set = 0, binding = 7) uniform texture2DArray radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Array-backed octahedral radiance: roughness selects the prefiltered array
-// layer (with a blend between adjacent layers). Ray/hit stages have no
-// screen-space derivatives, so the intra-layer mip is fixed at 0.0; roughness is
-// represented entirely by the layer selection.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	float layer;
-	float blend = modf(clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD, layer);
-	vec3 a = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer), 0.0).rgb;
-	vec3 b = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer + 1.0), 0.0).rgb;
-	return mix(a, b, blend);
-}
-
-#else
-
-layout(set = 0, binding = 7) uniform texture2D radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Single-texture octahedral radiance: roughness maps to the mip LOD.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	return textureLod(sampler2D(radiance_octmap, radiance_sampler), p_oct_uv, clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD).rgb;
-}
-
-#endif // USE_RADIANCE_OCTMAP_ARRAY
+#include "raytracing_radiance_octmap_inc.glsl"
 
 layout(set = 0, binding = 39) uniform texture2D rt_dfg;
 
@@ -2375,6 +2567,8 @@ layout(set = 0, binding = 39) uniform texture2D rt_dfg;
 vec2 rt_prefiltered_dfg(float p_roughness, float p_NdotV) {
 	return textureLod(sampler2D(rt_dfg, SAMPLER_LINEAR_CLAMP), vec2(p_NdotV, 1.0 - p_roughness), 0.0).xy;
 }
+
+#include "raytracing_sky_nee_inc.glsl"
 
 // clang-format off
 #include "raytracing_material_eval_inc.glsl"
@@ -5348,7 +5542,10 @@ void main() {
 	// Thin glass lets shadow rays through; other rays hit it as an opaque surface.
 	bool shadow_transmission = rt_material_feature(RT_MATERIAL_FEATURE_TRANSMISSION);
 	bool shadow_back_lighting = rt_material_feature(RT_MATERIAL_FEATURE_BACK_LIGHTING);
-	bool transmissive_shadow = !transparent && !alpha_scissor && is_shadow_ray(payload.packed_bounces_flags) &&
+	// The sky's visibility ray (SKY_SHADOW_FLAG) passes nothing a bounce ray would stop at: no light through glass,
+	// back-lit leaves or blended surfaces, which the bounce finds the sky past as vertices of their own.
+	bool light_shadow = is_shadow_ray(payload.packed_bounces_flags) && (payload.packed_bounces_flags & SKY_SHADOW_FLAG) == 0u;
+	bool transmissive_shadow = !transparent && !alpha_scissor && light_shadow &&
 			(((entry_flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u && shadow_transmission) || ((entry_flags & RT_MAT_FLAG_BACKLIT) != 0u && shadow_back_lighting) ||
 					((entry_flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && (shadow_transmission || shadow_back_lighting)));
 	if (!transparent && !alpha_scissor && !transmissive_shadow) {
@@ -5360,7 +5557,7 @@ void main() {
 	// shoreline): decided once its fragment has run (below), where it passes the light through its medium as an
 	// unscissored one does. Taken as an opaque scissored caster, the sun reached a bed under water only past the
 	// water's own TLAS mask (water casts no raster shadows), with none of the water's absorption on the way down.
-	bool scissored_medium_candidate = alpha_scissor && !transparent && is_shadow_ray(payload.packed_bounces_flags) &&
+	bool scissored_medium_candidate = alpha_scissor && !transparent && light_shadow &&
 			(mat.flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && shadow_transmission;
 
 	uint i0, i1, i2;
@@ -5491,7 +5688,7 @@ void main() {
 	// (1 - alpha) of it, tinted, in the throughput payload, the expected value of a
 	// coverage coin flip without its noise. Clear glass casts an even, light shadow.
 	// Geometries are built without duplicate any-hit calls, so each surface counts once.
-	if (transparent && is_shadow_ray(payload.packed_bounces_flags)) {
+	if (transparent && light_shadow) {
 		float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
 		if (shadow_alpha < 0.999) {
 			PathState shadow_ps = path_unpack(payload);
