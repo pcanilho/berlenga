@@ -110,9 +110,14 @@ public:
 		// The ray-traced GI tier's gather (docs/ideas/raster-selective-rt-tier.md): raygen traces one diffuse ray per
 		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
 		RT_FLAG_HYBRID_GI = (1 << 23),
+		// Not material features: no simulated or dense gas volume was published lately (RTVolumes::seen_recently()), and
+		// caustics are off or find no medium to refract into (RenderRaytracing::scene_elision_flags()). Their code is
+		// the raygen's two largest optional blocks (docs/ideas/pt-raygen-scene-elision.md).
+		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
+		RT_FLAG_SCENE_NO_CAUSTICS = (1 << 22),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
-				RT_FLAG_SCENE_NO_SHADOW_FALLBACK,
+				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_CAUSTICS,
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
@@ -134,7 +139,7 @@ public:
 
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
-	static_assert(uint32_t(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	static_assert(uint32_t(RT_FLAG_HYBRID_GI) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 
 	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp). The passes read no
 	// sample count, so its sample mode field holds instead whether a hybrid shift can arise (bit 27: ReSTIR PT Enhanced
