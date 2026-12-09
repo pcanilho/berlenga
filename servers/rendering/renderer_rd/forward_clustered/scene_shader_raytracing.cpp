@@ -2730,7 +2730,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
 	// At most this many scattering events in water a path (-1: no limit); past them the water attenuates by similarity.
-	const int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
+	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an
+	// override.cfg being read (9 Dec: a batch runner's launch traced the setting's default).
+	int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
+	if (OS::get_singleton()->has_environment("BERLENGA_MEDIUM_MAX_SCATTER")) {
+		medium_max_scatter = OS::get_singleton()->get_environment("BERLENGA_MEDIUM_MAX_SCATTER").to_int();
+	}
+	print_line(vformat("Path tracing: at most %d scattering events in a medium a path (-1: no limit).", medium_max_scatter));
 	if (medium_max_scatter >= 0) {
 		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
 	}

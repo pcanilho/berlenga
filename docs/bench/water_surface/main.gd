@@ -85,6 +85,9 @@ extends Node3D
 #                   the shader reads every frame are timed against each other in one launch (e.g. rt_full_anyhit:false,true)
 #   --still-spp=N1,N2,...  path traced: at --frames the scene stops (time scale 0) and one still is traced at each
 #                   sample count, saved as <out>_N.png (the moment is reached at --spp, typically 1)
+#   --still-frames=M  trace each still M times and also save their mean as <out>_NxM.png (a reference in short frames)
+#                   (--perf and --ab also print the wall time per frame: frames are GPU-bound with vsync off, and the
+#                   viewport's GPU timer read 0 at 2560x1440 on the 4090 on 9 Dec)
 #   --lip-debug     draw the breaking lips opaque red (to see their shape)
 #   --breakers      print the breaking lips' size and cost each frame (crest points, vertices, spray rate, CPU ms)
 #   --splash=Z[,S]  drop a mound of water at (-4..4, Z) every 2 s, to watch it run up the sand (--view=runup --splash=6)
@@ -149,7 +152,12 @@ var ab_vals: Array = []
 var ab_frames := 120
 var ab_gpu := 0.0
 var ab_n := 0
+var ab_wall := 0.0
+var perf_wall := 0.0
+var _frame_us := 0
+var _frame_dt := 0.0 # ms, wall time since the last _process
 var still_spps: Array = []
+var still_frames := 1
 var breakers := false
 var lip_debug := false
 var hide_lips := false
@@ -265,6 +273,8 @@ func _ready() -> void:
 				ab_vals.append(str_to_var(v))
 		elif a.begins_with("--ab-frames="):
 			ab_frames = int(a.substr(12))
+		elif a.begins_with("--still-frames="):
+			still_frames = maxi(int(a.substr(15)), 1)
 		elif a.begins_with("--still-spp="):
 			for v in a.substr(12).split(","):
 				still_spps.append(int(v))
@@ -848,6 +858,9 @@ func _tracers_step(p_dt: float) -> void:
 
 func _process(_delta: float) -> void:
 	n += 1
+	var now_us := Time.get_ticks_usec()
+	_frame_dt = 0.0 if _frame_us == 0 else (now_us - _frame_us) / 1000.0
+	_frame_us = now_us
 	if not ab_key.is_empty() and perf and n >= 60 and n < frames:
 		_ab_step()
 	if not still_spps.is_empty() and out != "" and n >= frames:
@@ -931,13 +944,14 @@ func _process(_delta: float) -> void:
 		perf_proc += Performance.get_monitor(Performance.TIME_PROCESS)
 		perf_phys += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
 		perf_gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+		perf_wall += _frame_dt
 		perf_n += 1
 	if perf and n == frames - 1:
 		var t0 := Time.get_ticks_usec()
 		for i in 2000:
 			water.call("sample_height", Vector3(-10.0 + 0.01 * i, 0.0, -5.0 + 0.005 * i))
 		var per_call := float(Time.get_ticks_usec() - t0) / 2000.0
-		print("PERF process %.3f ms, physics %.3f ms per frame, sample_height %.2f us per call, gpu %.3f ms per frame" % [1000.0 * perf_proc / maxi(perf_n, 1), 1000.0 * perf_phys / maxi(perf_n, 1), per_call, perf_gpu / maxi(perf_n, 1)])
+		print("PERF process %.3f ms, physics %.3f ms per frame, sample_height %.2f us per call, gpu %.3f ms per frame, wall %.3f ms per frame" % [1000.0 * perf_proc / maxi(perf_n, 1), 1000.0 * perf_phys / maxi(perf_n, 1), per_call, perf_gpu / maxi(perf_n, 1), perf_wall / maxi(perf_n, 1)])
 	if splash_z < 1e8 and n % 60 == 10:
 		for sx in [-4.0, 0.0, 4.0]:
 			water.call("submit_impulse", Vector3(sx, 0.0, splash_z), 2.0, splash_strength)
@@ -1031,36 +1045,67 @@ func _ab_step() -> void:
 	var wm: ShaderMaterial = water.call("get_water_material")
 	if within == 0:
 		if phase > 0 and ab_n > 0:
-			print("PERF_AB %s=%s phase %d gpu %.3f ms per frame over %d frames" % [ab_key, str(ab_vals[(phase - 1) % ab_vals.size()]), phase - 1, ab_gpu / ab_n, ab_n])
+			print("PERF_AB %s=%s phase %d gpu %.3f ms, wall %.3f ms per frame over %d frames" % [ab_key, str(ab_vals[(phase - 1) % ab_vals.size()]), phase - 1, ab_gpu / ab_n, ab_wall / ab_n, ab_n])
 		ab_gpu = 0.0
+		ab_wall = 0.0
 		ab_n = 0
 		if wm:
 			wm.set_shader_parameter(ab_key, ab_vals[phase % ab_vals.size()])
 	elif within >= 10:
 		ab_gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+		ab_wall += _frame_dt
 		ab_n += 1
 
 
-# --still-spp: the scene stops at --frames; each sample count is set, given two frames to take, and saved.
+# --still-spp: the scene stops at --frames; each sample count is set, given two frames to take, then --still-frames
+# frames are traced at it (each its own random numbers): the first is saved as <out>_N.png and their mean as
+# <out>_NxM.png (M frames; a reference without one long dispatch: a frame past about 2 s risks the driver's timeout).
+# One frame at a time: _still_busy keeps the next _process out while a capture waits for the frame to be drawn.
 var _still_i := 0
 var _still_wait := 0
+var _still_busy := false
+var _still_sum := PackedFloat32Array()
+var _still_k := 0
 func _still_step() -> void:
-	if _still_i == 0 and _still_wait == 0:
+	if _still_busy or _still_i >= still_spps.size():
+		return
+	if _still_i == 0 and _still_wait == 0 and _still_k == 0:
 		Engine.time_scale = 0.0
 		for b in get_children():
 			if b is RigidBody3D:
 				b.freeze = true
-	if _still_wait == 0:
+	if _still_wait == 0 and _still_k == 0:
 		bench_env.pathtracing_samples_per_pixel = still_spps[_still_i]
-	_still_wait += 1
-	if _still_wait < 3:
+	if _still_wait < 2:
+		_still_wait += 1
 		return
+	_still_busy = true
 	await RenderingServer.frame_post_draw
-	var path := out.get_basename() + "_%d.png" % still_spps[_still_i]
-	get_viewport().get_texture().get_image().save_png(path)
-	print("STILL %d spp saved %s" % [still_spps[_still_i], path])
-	_still_i += 1
-	_still_wait = 0
+	var img := get_viewport().get_texture().get_image()
+	img.convert(Image.FORMAT_RGBF)
+	var px := img.get_data().to_float32_array()
+	if _still_k == 0:
+		var path := out.get_basename() + "_%d.png" % still_spps[_still_i]
+		get_viewport().get_texture().get_image().save_png(path)
+		print("STILL %d spp saved %s" % [still_spps[_still_i], path])
+		_still_sum = px
+	else:
+		for j in px.size():
+			_still_sum[j] += px[j]
+	_still_k += 1
+	if _still_k >= still_frames:
+		if still_frames > 1:
+			for j in _still_sum.size():
+				_still_sum[j] /= float(still_frames)
+			var mean := Image.create_from_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBF, _still_sum.to_byte_array())
+			mean.convert(Image.FORMAT_RGB8)
+			var mpath := out.get_basename() + "_%dx%d.png" % [still_spps[_still_i], still_frames]
+			mean.save_png(mpath)
+			print("STILL %d spp x %d frames mean saved %s" % [still_spps[_still_i], still_frames, mpath])
+		_still_i += 1
+		_still_wait = 0
+		_still_k = 0
+	_still_busy = false
 	if _still_i >= still_spps.size():
 		get_tree().quit()
 
