@@ -439,6 +439,15 @@ uber-shader, simpler shading for secondary hits. Its ray tracing pipelines appea
 register count (Nsight shows the same #Reg for raygen and hits), so the gain is in spill traffic more than occupancy:
 the PC measures it before a primary-hit split (the blend as a callable with its own allocation) is built.
 
+Measured with PR 454 merged (9 Dec, local tree, grass bench with the ground VT-driven, RADV navi31, the bounce group
+by setting RT_BOUNCE_HIT_GROUP (spec constant 1) true with spirv-opt): terrain closest hit, primary group 273.8 k
+instructions, 25.1 k spilled VGPRs, 1.53 MB; bounce group 175.9 k, 17.9 k, 0.99 MB (-36% code, -29% spills). The
+remaining bounce spills are the post-blend overlays and the path tracer's own state, not the blend. The primary group
+keeps the blend (pixels the pages refuse: not resident, >8:1 footprints, depth refusals, near scree); cutting it there
+means either a coarser page instead of the blend (a visible loss while pages stream, so not without Paulo's pick) or
+the blend as a callable with its own allocation (path tracer core). PC line: next-batch-terrain-vt.md, bounce hit
+groups on for the s1_pt launches.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
