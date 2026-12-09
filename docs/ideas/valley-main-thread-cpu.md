@@ -120,6 +120,10 @@ measured window. Headless S1 frame (A/B pairs, same session): old 13.9 / 22.2 ms
 old run 9.7), new 10.2 / 10.4 ms (p90 14.5 / 14.9). The cloud's frame times swing run to run; the step cost is the
 firm number.
 
-Next on the main thread: the sea's depth reads behind WorldWater::heights_at (PhysXWaterSurface3D::sample_depth, its
-_origin_y reads the global transform per point; about 2 us a point with workers), the ripples, and the ground's
-per-tick water grid (it could ask the water in one batch).
+The sea's depth reads (PhysXWaterSurface3D::contract_water_height_at), timed in the measured window: about 44,000 a
+second at 0.10 us each, 4.6 ms a second, about 0.05 ms a frame (most points are dry and leave at the wet test). Each
+read worked out the surface height twice (once inside sample_depth, once for the answer); it now reads it once, same
+answers. No gain shows here (the second read was on wet points only); a coast view with most points wet pays half.
+Nothing more to take from the sea's reads on this view; the "2 us a point" above was heights_at over all producers.
+
+Next on the main thread: the ripples and the ground's per-tick water grid (world streaming thread).
