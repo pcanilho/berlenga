@@ -1,5 +1,6 @@
 extends Node3D
 # Run: godot --path docs/bench/hair_binding [-- --nobind]; prints BIND lines (any GPU, lavapipe too, about 3 s).
+# -- --head=HEAD.glb --groom=DIR: a real head and its grooms, see head.gd.
 # Skinning binding check: a skinned patch with one blend shape; hair grown on it; the patch morphs
 # and a bone turns; the strands' roots and second points read back and compared with the deformed
 # triangles. --nobind: the hair follows its node (the control).
@@ -17,6 +18,11 @@ var idx := PackedInt32Array()
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
+	for a in args:
+		if a.begins_with("--head="): # a real head and its grooms: head.gd
+			var hm: Node3D = load("res://head.gd").new()
+			add_child(hm)
+			return
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 0.3, 0.4), Vector3(0, 0, 0))

@@ -1265,6 +1265,17 @@ deformed triangles computed in the script: roots 0.000 mm off (mean and worst), 
 degrees off their groomed angle to the skin. Without the binding (the node's transform) the same
 frame is 9.2 mm off on average, 39.6 mm at worst, and 59 degrees.
 
+Real head (9 Dec; docs/bench/hair_binding/head.gd, --head=HEAD.glb --groom=DIR): a MetaHuman head,
+skinned, 52 ARKit morphs, with four grooms on its triangles (scalp 129,309 strands simulated; stubble
+29,570, moustache 3,446, brows 3,002 riding the skin). --check reads every strand back at rest, talk
+(jawOpen 0.6, smile 0.5), blink (eyes shut, browInnerUp 1) and a 20 degree head bone turn: brows,
+moustache and stubble roots 0.001 mm or less off, second points 0.06 degrees or less on average.
+Scalp: 25 to 52 strands over 2 mm (followers placed from their guides; the 2 mm search cannot tell
+them from neighbours) against 49,744 unbound after the turn. Found on the way: short facial hair left
+with gravity, volume pressure and strand-strand collision on splays 15 to 40 degrees off its groom
+(dense stubble pushes itself apart), so hair that only rides the skin turns those off (the bench does;
+the face pipeline's loader should too). A later saving: such hair needs no solver step at all.
+
 ## Options for scope
 
 - **A. Stage 1 only, now.** Hair BCSDF on mesh and card hair, PT and raster, one setting.
