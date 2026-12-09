@@ -46,6 +46,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -604,9 +605,22 @@ enum {
 	RT_LIGHT_REUSE_STRIDE = 6,
 	// Indirect light reuse (binding 52): a header of 4 uints, then per pixel two frames of
 	// reservoirs and one surface record. Must match raytracing_indirect_reuse_inc.glsl.
-	RT_INDIRECT_REUSE_HEADER = 4,
-	RT_INDIRECT_REUSE_STRIDE = 10,
-	RT_INDIRECT_REUSE_RECORD = 7,
+	RT_INDIRECT_REUSE_HEADER = 12, // words 4-9: the variable rate's request counters (raytracing_indirect_reuse_inc.glsl)
+	RT_INDIRECT_REUSE_STRIDE = 13,
+	RT_INDIRECT_REUSE_RECORD = 43,
+	RT_INDIRECT_REUSE_SLOTS = 3, // two frames of reservoirs and the temporal pass's
+	RT_INDIRECT_REUSE_PAIR_VIS = 6, // uints a pixel: the paired shifts' transmittance, half RGB, per pairing table
+	RT_INDIRECT_REUSE_PAIR_SIZE = 254, // pairing tables' side (texels); even, offsets fit in int8
+	RT_INDIRECT_REUSE_PAIR_VIS_SELECT = 17, // with neighbour selection: every table's transmittance, then the tables chosen
+	RT_INDIRECT_REUSE_PAIR_TABLES = 8, // 3 used without neighbour selection (rendering/pathtracing/indirect_reuse_neighbor_selection)
+	RT_INDIRECT_REUSE_PAIR_UINTS = 4, // uints a texel: the tables' (dx, dy) as int8, two tables a uint
+	RT_INDIRECT_REUSE_GUIDE_ENTRIES = 32768, // path guiding cells after the light remap (rendering/pathtracing/indirect_reuse_guiding)
+	RT_INDIRECT_REUSE_GUIDE_UINTS = 36,
+	// The sky's importance map (binding 55; raytracing_sky_nee_inc.glsl, sky_importance.glsl): a header of 4 floats,
+	// then the levels of an equal-area octahedral grid from RT_SKY_IMPORTANCE_SIZE square down to one texel.
+	RT_SKY_IMPORTANCE_SIZE = 128,
+	RT_SKY_IMPORTANCE_LEVELS = 8,
+	RT_SKY_IMPORTANCE_FLOATS = 4 + (RT_SKY_IMPORTANCE_SIZE * RT_SKY_IMPORTANCE_SIZE * 4) / 3,
 	// The light grid (binding 42): cells at most, and list entries at most (the cell
 	// size grows until the lists fit).
 	RT_LIGHT_GRID_MAX_CELLS = 32768,
@@ -1481,9 +1495,13 @@ struct RTViewportState {
 	// reservoirs for two frames and surface records, made at the internal size while enabled.
 	RID indirect_reuse_buffer;
 	Size2i indirect_reuse_size;
+	uint32_t indirect_reuse_pair_vis = 0; // uints a pixel of the paired shifts' transmittances the buffer holds
 	uint32_t indirect_reuse_slot = 0; // written this frame
 	bool indirect_reuse_history = false; // last frame wrote a slot at this size and anchor
 	Vector3 indirect_reuse_origin;
+	LocalVector<RID> indirect_reuse_lights; // light instances by index, last frame
+	// The sky's importance map (binding 55; rendering/pathtracing/sky_light_sampling), rebuilt each traced frame.
+	RID sky_importance_buffer;
 	uint32_t light_grid_buffer_capacity = 0; // uints.
 	RID volume_params_buffer; // RTVolumeParams (raytracing_volume_inc.glsl), binding 49.
 	RID params_buffer;
@@ -1805,6 +1823,15 @@ class RenderRaytracing {
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	bool _write_cage_transforms(RTViewportState *p_state);
+	// The sky's importance map for its light sample (sky_importance.glsl). Variant 1 reads an array radiance map.
+	struct SkyImportanceShader {
+		SkyImportanceShaderRD shader;
+		RID version;
+		RID version_shader[2];
+		RID pipeline[2];
+	} sky_importance_shader;
+	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
+	static void _rt_ir_pairing_tables(uint32_t *r_dst);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
 	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
