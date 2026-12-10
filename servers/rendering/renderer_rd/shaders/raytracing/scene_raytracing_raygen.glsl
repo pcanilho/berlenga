@@ -2927,22 +2927,34 @@ vec4 vmud_at(vec3 p_world, float p_fw, vec4 p_frame0, vec4 p_frame1, vec4 p_fram
 		p_splat = vec4(0.0);
 	}
 	vec3 p = vec3(dot(p_frame0.xyz, p_world) + p_frame0.w, dot(p_frame1.xyz, p_world) + p_frame1.w, dot(p_frame2.xyz, p_world) + p_frame2.w);
-	float lvl = vmud_all(p, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat);
-	if (lvl <= 0.0) {
-		return vec4(0.0);
-	}
 	float fw = max(p_fw, 1e-4);
 	// The differences' step follows the footprint, fine enough near to hold the grit.
 	float e = clamp(1.5 * fw, 0.0008, 0.003);
-	vec3 flow = legs ? vec3(0.0, -1.0, 0.0) : vmud_flow(p, p_w0, p_w1, p_w2, p_w3);
-	float s = vmud_streaked(p, flow, fw);
-	float f = s + 1.2 * lvl;
 	vec3 px = p + vec3(e, 0.0, 0.0);
 	vec3 py = p + vec3(0.0, e, 0.0);
 	vec3 pz = p + vec3(0.0, 0.0, e);
-	vec3 ls = vec3(vmud_all(px, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat), vmud_all(py, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat),
-			vmud_all(pz, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat));
-	vec3 ss = vec3(vmud_streaked(px, flow, fw), vmud_streaked(py, flow, fw), vmud_streaked(pz, flow, fw));
+	// The point and its three neighbours (k = 0 to 3) go through one call of each field function in a four-step
+	// loop: drivers inline every call site, so four calls were four copies of the mud's noise in the hit shader. A
+	// body this size is never unrolled. Same points, same order of arithmetic.
+	vec4 lv;
+	for (int k = 0; k < 4; k++) {
+		vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+		lv[k] = vmud_all(pk, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat);
+		if (k == 0 && lv[0] <= 0.0) {
+			return vec4(0.0);
+		}
+	}
+	float lvl = lv.x;
+	vec3 ls = lv.yzw;
+	vec3 flow = legs ? vec3(0.0, -1.0, 0.0) : vmud_flow(p, p_w0, p_w1, p_w2, p_w3);
+	vec4 sv;
+	for (int k = 0; k < 4; k++) {
+		vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+		sv[k] = vmud_streaked(pk, flow, fw);
+	}
+	float s = sv.x;
+	vec3 ss = sv.yzw;
+	float f = s + 1.2 * lvl;
 	vec3 fs = ss + 1.2 * ls;
 	// The edge's ramp: as wide as the field changes over one and a half footprints, and no softer: clay is there or
 	// not, so where the field rises slowly its edge stays crisp rather than fading over centimetres.
@@ -2951,22 +2963,33 @@ vec4 vmud_at(vec3 p_world, float p_fw, vec4 p_frame0, vec4 p_frame1, vec4 p_fram
 	if (c <= 0.0) {
 		return vec4(0.0);
 	}
-	float h0 = vmud_height(f, w, lvl, s, p, fw);
-	vec3 hs = vec3(vmud_height(fs.x, w, ls.x, ss.x, px, fw), vmud_height(fs.y, w, ls.y, ss.y, py, fw), vmud_height(fs.z, w, ls.z, ss.z, pz, fw));
+	vec4 fv = vec4(f, fs);
+	vec4 hv;
+	for (int k = 0; k < 4; k++) {
+		vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+		hv[k] = vmud_height(fv[k], w, lv[k], sv[k], pk, fw);
+	}
+	float h0 = hv.x;
+	vec3 hs = hv.yzw;
 	// Drying cracks (round 11): the cake's dryness here, its thick middle drying last (as vmud_apply() tones it).
 	float t0 = smoothstep(0.85, 1.2, lvl);
 	float dry = 1.0 - clamp(p_body.z + 0.6 * t0 * (1.0 - p_body.z) + 0.25 * t0, 0.0, 1.0);
 	if (dry > 0.45 && !legs) {
 		vec3 ts = smoothstep(vec3(0.85), vec3(1.2), ls);
 		vec3 drys = 1.0 - clamp(p_body.z + 0.6 * ts * (1.0 - p_body.z) + 0.25 * ts, 0.0, 1.0);
-		vec2 k0 = vmud_crack(p, h0, dry, fw);
-		vec2 kx = vmud_crack(px, hs.x, drys.x, fw);
-		vec2 ky = vmud_crack(py, hs.y, drys.y, fw);
-		vec2 kz = vmud_crack(pz, hs.z, drys.z, fw);
-		h0 = (h0 + k0.y) * (1.0 - k0.x);
-		hs = (hs + vec3(kx.y, ky.y, kz.y)) * (1.0 - vec3(kx.x, ky.x, kz.x));
+		vec4 dv = vec4(dry, drys);
+		vec4 kc;
+		vec4 kh;
+		for (int k = 0; k < 4; k++) {
+			vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+			vec2 kk = vmud_crack(pk, hv[k], dv[k], fw);
+			kc[k] = kk.x;
+			kh[k] = kk.y;
+		}
+		h0 = (h0 + kh.x) * (1.0 - kc.x);
+		hs = (hs + kh.yzw) * (1.0 - kc.yzw);
 		// The panel shows in the crack.
-		c *= 1.0 - k0.x;
+		c *= 1.0 - kc.x;
 	}
 	vec3 g = hs - h0;
 	g *= (1.0 - smoothstep(0.004, 0.02, fw)) / e;
