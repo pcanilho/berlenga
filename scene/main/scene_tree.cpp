@@ -2252,6 +2252,11 @@ SceneTree::SceneTree() {
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shadow_only_meshes", true); // Read by the Forward+ shadow passes.
 	root->set_mesh_lod_threshold(mesh_lod_threshold);
 
+	// DLSS Frame Generation for the window's own viewport only (Streamline, Windows). Off is upstream behaviour.
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		root->set_frame_generation((int)GLOBAL_GET("rendering/streamline/frame_generation") > 0);
+	}
+
 	bool snap_2d_transforms = GLOBAL_DEF_BASIC("rendering/2d/snap/snap_2d_transforms_to_pixel", false);
 	root->set_snap_2d_transforms_to_pixel(snap_2d_transforms);
 
