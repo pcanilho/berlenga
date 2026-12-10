@@ -10,6 +10,7 @@ extends Node3D
 #   --test            run the link checks, print PASS/FAIL/GAP, quit
 #   --out=path.png    render a view (path traced unless --raster)
 #   --raster          raster only (TAA + SMAA; --aa=0 without)
+#   --shadow-cache=0  the sun's cascades drawn whole every frame (near_cascades_cached and far_cascades_cached off)
 #   --shots=FILE      several shots of one built world in one launch: each line of FILE holds one shot's --cam, --look,
 #                     --time, --raster, --frames, --out, --set=<setting>:<value>... (SHOT_KEYS, see _load_shots); the
 #                     world args stay on the command line
@@ -3873,6 +3874,11 @@ func _build_weather() -> void:
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
 	if args.has("pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if args.has("shadow-cache"):
+		# The sun's cascades kept in two parts, still casters cached (docs/ideas/shadow-caching.md); =0 draws every
+		# caster every frame, for a before/after.
+		for k in ["near_cascades_cached", "far_cascades_cached"]:
+			ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/" + k, args["shadow-cache"] != "0")
 	if args.has("no-rc-before-material"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
 	if args.has("rc-every-bounce"):
