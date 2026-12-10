@@ -51,6 +51,14 @@ occluders. Those are general: any large place needs them, so they belong in the 
    pixel subtends there at the reference view (`error_pixels`, 1, at 2160 lines through 60 degrees: 0.46 mm per
    metre of distance, 0.37 m at 800 m), `Permissive` with seams protected, `Prune` for parts below it. A material
    with transparency or a shader stays as it is (its own group, simplified the same).
+   **Reduce each source first** (9 Dec): each mesh is reduced once per level to half that error (in its own units, by
+   its largest instance scale), and the merged cell spends the other half, so the total stays under the pixel. Cells
+   are appended and built one at a time and freed after. Before this, a dense mesh placed many times (a forest merged
+   without impostors: 1,500 trees of 5 M triangles) brought every source triangle into memory at once and the bake
+   ran out of memory on a 96 GB PC. Unreal does the same two things: each HLOD actor is built from its own children
+   alone (the World Partition builder builds one actor, one layer, or splits the build across machines), and merged
+   layers take a source's reduced LOD rather than its full mesh; Simplygon's "reduce, then aggregate" is this order.
+   Cloud forest (300 trees, 1.48 G source triangles): bake 45 s at 4.3 GB peak, where it was killed past 14 GB.
 3. **Far shadows by hull** (the game's, after its measurement): from `shadow_hull_distance` a cell casts through the
    convex hulls of its originals instead (shadow-only, `ConvexHullComputer`), since a shadow texel there is a metre
    or more. Inside a level the stand-in casts through a shadow-only copy up to that distance and the hulls after it

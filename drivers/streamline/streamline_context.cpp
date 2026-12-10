@@ -65,6 +65,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 
 StreamlineContext &StreamlineContext::get() {
 	static StreamlineContext _context;
@@ -265,6 +266,7 @@ void StreamlineContext::dlssg_disable() {
 		slDLSSGSetOptions(dlssg_viewport, dlssGOptions);
 
 		dlssg_viewport = sl::ViewportHandle(-1);
+		dlssg_frames_active = 0;
 	}
 }
 
@@ -332,6 +334,10 @@ void StreamlineContext::dlssg_report_status(const sl::ViewportHandle &p_viewport
 	if (slDLSSGGetState(p_viewport, state, nullptr) != sl::Result::eOk) {
 		return;
 	}
+	// numFramesActuallyPresented counts presents since the previous call (2.10 headers), and this runs once a
+	// rendered frame: the running totals give shown frames per rendered frame over any span.
+	dlssg_presented_total += state.numFramesActuallyPresented;
+	dlssg_polled_total++;
 
 	uint32_t status = (uint32_t)state.status;
 	if (status == dlssg_last_status) {
@@ -553,8 +559,11 @@ void StreamlineContext::initialize(bool d3d12) {
 	// Bundled plugins only: OTA plugins can mismatch the interposer.
 	pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 
-	if (bool(GLOBAL_GET("rendering/streamline/streamline_log"))) {
-		pref.logLevel = sl::LogLevel::eVerbose;
+	// BERLENGA_SL_LOG=1 logs Streamline's info, warnings and errors without the project setting (PC runs of a bench);
+	// 2 is verbose, as the setting.
+	const String sl_log_env = OS::get_singleton()->get_environment("BERLENGA_SL_LOG");
+	if (bool(GLOBAL_GET("rendering/streamline/streamline_log")) || sl_log_env.to_int() > 0) {
+		pref.logLevel = sl_log_env.to_int() == 1 ? sl::LogLevel::eDefault : sl::LogLevel::eVerbose;
 		pref.showConsole = false;
 		pref.logMessageCallback = [](sl::LogType type, const char *msg) { fprintf(stderr, "[sl] %s", msg); };
 	} else {

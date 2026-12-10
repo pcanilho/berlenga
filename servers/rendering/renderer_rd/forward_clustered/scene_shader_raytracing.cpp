@@ -44,6 +44,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/shader_types.h"
@@ -975,6 +976,7 @@ void SceneShaderRaytracing::_precompile_recorded_variants() {
 		const uint32_t key = _compile_context_key(flags);
 		if (context_keys.has(key) && !variant_compile_contexts.has(key)) {
 			pending_precompiles.push_back(flags);
+			rendering_rt_compiles_in_flight.increment(); // Waiting for its context; counts as queued.
 			continue;
 		}
 		context_keys.insert(key);
@@ -1000,6 +1002,9 @@ void SceneShaderRaytracing::poll_precompiles() {
 			continue;
 		}
 		pending_precompiles.remove_at(i);
+		if (rendering_rt_compiles_in_flight.get() > 0) {
+			rendering_rt_compiles_in_flight.decrement(); // Its own task, if any, counts from its start.
+		}
 		bool asked = pipeline_bundles.has(flags);
 		for (const VariantBuildTask *task : variant_tasks) {
 			asked = asked || (task->rt_flags == flags && !task->ctx_only);
@@ -1203,6 +1208,11 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
 }
 
+uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
+	// The passes read no sample count; hybrids follow RT_FLAG_IR_ENHANCED, which p_rt_flags already carries.
+	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
+}
+
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
 
 static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest);
@@ -1319,6 +1329,10 @@ uint32_t SceneShaderRaytracing::predict_loading_variant(uint32_t p_rt_flags) {
 void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	traced_rt_flags = p_rt_flags;
 	_count_traced_variant(p_rt_flags);
+	if (p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) {
+		// The reuse passes' own variant runs with it every frame (render_forward_clustered_pt.cpp): precompiled with it.
+		_count_traced_variant(ir_pass_flags(p_rt_flags));
+	}
 }
 
 RSE::PathtracingDenoiser SceneShaderRaytracing::get_effective_denoiser(RID p_environment) {
@@ -1375,9 +1389,15 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 	// Reuse passes are settings, not scene content: compiled in only while on (a toggle recompiles once).
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse")) {
 		flags |= RT_FLAG_INDIRECT_REUSE_ENABLED;
+		if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced")) {
+			flags |= RT_FLAG_IR_ENHANCED;
+		}
 	}
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse")) {
 		flags |= RT_FLAG_LIGHT_REUSE_ENABLED;
+	}
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_light_sampling")) {
+		flags |= RT_FLAG_SKY_NEE_ENABLED;
 	}
 
 	// Only where the device has shader execution reordering: the SER pipeline does not build on one that
@@ -2028,6 +2048,13 @@ bool SceneShaderRaytracing::_compile_variant_context(const Vector<String> &p_sou
 //   PT_PIPELINE built|rebuilt|failed variant 0x<flags> <ms> ms [shaders]
 static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest) {
 	print_line(vformat("PT_PIPELINE %s variant 0x%x %s", p_what, p_rt_flags, p_rest));
+	// The same start and landing points feed the warm-up progress (rendering_compile_counters.h).
+	if (strcmp(p_what, "compiling") == 0 || strcmp(p_what, "rebuilding") == 0) {
+		rendering_rt_compiles_in_flight.increment();
+	} else if (rendering_rt_compiles_in_flight.get() > 0) {
+		rendering_rt_compiles_in_flight.decrement(); // built, rebuilt, failed
+		rendering_compiles_finished.increment();
+	}
 }
 
 void SceneShaderRaytracing::_variant_build_worker_static(void *p_userdata) {
@@ -3298,12 +3325,23 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			}
 			if (bool(GLOBAL_GET("rendering/pathtracing/indirect_reuse"))) {
 				predicted |= RT_FLAG_INDIRECT_REUSE_ENABLED;
+				if (bool(GLOBAL_GET("rendering/pathtracing/indirect_reuse_enhanced"))) {
+					predicted |= RT_FLAG_IR_ENHANCED;
+				}
 			}
 			if (bool(GLOBAL_GET("rendering/pathtracing/light_reuse"))) {
 				predicted |= RT_FLAG_LIGHT_REUSE_ENABLED;
 			}
+			if (bool(GLOBAL_GET("rendering/pathtracing/sky_light_sampling"))) {
+				predicted |= RT_FLAG_SKY_NEE_ENABLED;
+			}
 			_start_variant_task(predicted, true);
 			_start_variant_task(predicted | RT_FLAG_DLSS_RR_ENABLED, true);
+			if (predicted & RT_FLAG_INDIRECT_REUSE_ENABLED) {
+				// The reuse passes' own variant, which every frame traced with reuse also uses.
+				_start_variant_task(ir_pass_flags(predicted), true);
+				_start_variant_task(ir_pass_flags(predicted | RT_FLAG_DLSS_RR_ENABLED), true);
+			}
 		} else if (!async_compilation_enabled) {
 			// Built here, on the render thread, before the first frame. The variant the last launch traced most when
 			// there is one (it is the one the frames will ask for, on the 4090 an 18 s build each way); else a guess.
@@ -3441,6 +3479,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["CUSTOM3"] = "custom3_attrib";
 		actions.renames["LIGHT_VERTEX"] = "light_vertex";
 		actions.renames["DIRECTIONAL_SHADOW_OFFSET"] = "directional_shadow_offset";
+		actions.renames["STREAMING_UV"] = "streaming_uv";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["sun_direction"] = "sun_direction";
