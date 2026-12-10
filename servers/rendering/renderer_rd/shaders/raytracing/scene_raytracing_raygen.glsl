@@ -1523,16 +1523,16 @@ void rt_hybrid_gi_main() {
 
 	// Variable rate (COD MW4's VRRT, Olejnik, SIGGRAPH 2026 Advances: undersample once the history is full, each pixel
 	// traced with a probability). A diffuse block whose history was full last frame traces with the probability the
-	// launch band carries (word 6, float bits, which the path tracer's ORCA passes use as orca_width_seed; pad2 is the
-	// full length; word 5 is ORCA's phase, 0 here), so its history carries on in the frames between.
+	// launch band carries (word 6, float bits, which the path tracer's ORCA passes use as orca_width_seed; hgi_full_len
+	// is the full length; word 5 is ORCA's phase, 0 here), so its history carries on in the frames between.
 	// The test is a per-block hash, not MW4's blue noise; reflections always trace (their history follows the hit).
-	if (!specular && rt_launch_band.pad2 > 0u) {
+	if (!specular && rt_launch_band.hgi_full_len > 0u) {
 		const float prev_len = imageLoad(hgi_raw_radiance, ivec2(launch)).a;
 		const float rate = uintBitsToFloat(rt_launch_band.orca_width_seed);
 		uint hv = (block.x * 0x8da6b343u) ^ (block.y * 0xd8163841u) ^ (frame_index * 0x9e3779b9u);
 		hv = (hv ^ (hv >> 16u)) * 0x7feb352du;
 		hv ^= hv >> 15u;
-		if (prev_len >= float(rt_launch_band.pad2) && float(hv >> 8u) * (1.0 / 16777216.0) >= rate) {
+		if (prev_len >= float(rt_launch_band.hgi_full_len) && float(hv >> 8u) * (1.0 / 16777216.0) >= rate) {
 			imageStore(hgi_raw_radiance, ivec2(launch), vec4(0.0, 0.0, 0.0, -1.0));
 			return;
 		}

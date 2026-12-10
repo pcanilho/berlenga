@@ -22,9 +22,11 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// pixel per 4x4 tile traces full paths and fills the cache), 2 the reconstruction pass (the other pixels read it).
 	uint orca_phase;
 	// ORCA: the frame's columns (the sparse pass launches one thread a tile) in the low 16 bits, the frame's draw of
-	// each tile's sparse pixel in the high 16.
+	// each tile's sparse pixel in the high 16. Read only while orca_phase != 0: the RT GI tier's launch (RT_HYBRID_GI,
+	// always orca_phase 0) carries its variable rate's ray rate here instead, as float bits.
 	uint orca_width_seed;
-	uint pad2; // the RT GI tier's variable-rate length (integration trees)
+	// The RT GI tier's variable rate: the history length at which a block counts as full (0: variable rate off).
+	uint hgi_full_len;
 }
 rt_launch_band;
 // sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
