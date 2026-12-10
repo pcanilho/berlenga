@@ -62,6 +62,7 @@ extends Node3D
 #   --sun-off             no sun at all: what the sky alone lights
 #   --ground-scans=0      plain ground layers instead of the CC0 scans in art/terrain_layers (fetch_art.sh);
 #                         --ground-scans=rock,scree scans on those layers only
+#   --dump-ground-shader=PATH   write the ground material's generated shader code there after setup
 #   --tex-report[=N]      after each memory line, the N (25) largest textures the renderer holds (size, format, path)
 #   --tree-report[=N]     every N (10) capture frames: memory and the generated forest's near meshes (held, building, waiting)
 #   --rt-report[=N]       every N (10) capture frames and while the path tracer settles: resident memory and its counters
@@ -274,6 +275,7 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
@@ -832,6 +834,12 @@ func _ready() -> void:
 			await _forest_settle()
 			_log("foot cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [fp.x, fp.y, fp.z, near.x, near.y + 0.35, near.z])
 	_log("setup done in %d ms" % (Time.get_ticks_msec() - t_start))
+	if args.has("dump-ground-shader") and terrain_mat is ShaderMaterial and terrain_mat.shader != null:
+		# --dump-ground-shader=PATH: the ground material's generated shader code as set up (compile-time work).
+		var df := FileAccess.open(String(args["dump-ground-shader"]), FileAccess.WRITE)
+		if df != null:
+			df.store_string(terrain_mat.shader.code)
+			_log("ground shader: %d bytes to %s" % [terrain_mat.shader.code.length(), args["dump-ground-shader"]])
 	_mem_log("after setup")
 	if args.has("sun-off"):
 		sun.visible = false # an A/B frame: what the sky alone lights
@@ -11486,3 +11494,10 @@ static func _dlss_presets(user_args: PackedStringArray) -> void:
 			if a.begins_with(kv[0]):
 				sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), a.substr(kv[0].length()))
 				print("DLSS_PRESET %s%s" % [kv[0], a.substr(kv[0].length())])
+
+
+# Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,
+# sky) then matches from launch to launch however many frames loading took. Older engines without it keep engine time.
+static func _bench_time(p_seconds: float) -> void:
+	if RenderingServer.has_method(&"set_shader_time"):
+		RenderingServer.call(&"set_shader_time", p_seconds)

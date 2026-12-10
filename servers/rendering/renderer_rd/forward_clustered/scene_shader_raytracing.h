@@ -127,6 +127,10 @@ public:
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
 	static_assert(uint32_t(RT_FLAG_SCENE_NO_HAIR) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
+	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
+	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
+	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT);
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
@@ -175,6 +179,14 @@ public:
 	// camera medium probe and the caustic photons are skipped; they could find nothing.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_MEDIA = 64;
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_HINTS = 128; // rendering/pathtracing/ser_coherence_hints: material bits for reordering.
+	// rendering/pathtracing/bounce_hit_groups: rays past the camera's hit take each material's bounce hit group.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS = 256;
+	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
+	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
+	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;
+	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
+	// Specialization constant RT_BOUNCE_HIT_GROUP (raytracing_common_inc.glsl): true in the bounce hit groups.
+	static constexpr uint32_t RT_BOUNCE_HIT_GROUP_CONSTANT_ID = 1;
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
@@ -705,11 +717,24 @@ public:
 
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
 	uint32_t get_ready_version() const { return ready_version; }
+	// A variant a traced view needs is building (RENDERING_NOT_READY_RT_SHADER_COMPILATION).
 	bool is_compiling();
+	// A recorded variant is building at start-up before any view asked for it (RENDERING_NOT_READY_PIPELINE_PRECOMPILE).
+	bool is_precompiling() const;
+	// Each rendered frame, traced or not: installs finished precompiles and starts the ones that waited for a shared
+	// compile context.
+	void poll_precompiles();
+	// The project traced in an earlier launch on this device and precompiling is on: the renderer sets path tracing up
+	// on its first frame (a loading screen), not on the first traced frame.
+	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
+	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with
+	// is the one built, not one per step of its loading (rendering/pathtracing/precompile/predict_scene_features).
+	// p_rt_flags carries this frame's elision; returns it as is once the materials have settled.
+	uint32_t predict_loading_variant(uint32_t p_rt_flags);
 	void drain_completed_compiles();
 	void finalize_custom_shaders();
 
@@ -739,6 +764,43 @@ private:
 	void _load_slot_order();
 	void _save_slot_order();
 	bool _has_filled_slots() const;
+
+	// Recorded variants (docs/ideas/pipeline-precompilation.md): the variants the last launches traced, most
+	// traced first, kept beside the slot order and keyed by engine build and device. At start-up the first few
+	// are built on workers before any frame asks for them, as Unreal's bundled PSO cache does for its pipelines.
+	struct RecordedVariant {
+		uint32_t rt_flags = 0;
+		uint64_t traced_frames = 0; // This launch's count (0 for a variant only read from the file).
+	};
+	LocalVector<RecordedVariant> recorded_variants;
+	bool recorded_variants_dirty = false;
+	static constexpr uint64_t RECORD_AFTER_TRACED_FRAMES = 8; // A variant traced only while a scene loads in stays out.
+	static constexpr uint32_t RECORDED_VARIANTS_KEPT = 8;
+	String _recorded_variants_path() const;
+	String _recorded_variants_header() const;
+	void _load_recorded_variants();
+	void _save_recorded_variants();
+	void _count_traced_variant(uint32_t p_rt_flags);
+
+	// Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once"): the elided features
+	// (RT_FLAG_SCENE_NO_* bits) the scene used, by name, so a flag renumbered by a new build still reads right.
+	uint32_t predicted_present_features = 0; // The last launch's.
+	uint32_t seen_present_features = 0; // This launch's.
+	uint32_t saved_present_features = 0;
+	bool scene_features_settled = false;
+	uint64_t prediction_start_usec = 0;
+	uint64_t last_slot_fill_usec = 0;
+	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
+	uint32_t frames_since_slot_fill = 0;
+	static constexpr uint64_t SCENE_FEATURES_SETTLE_USEC = 5000000; // No material arrived for this long: loaded.
+	static constexpr uint32_t SCENE_FEATURES_SETTLE_FRAMES = 120; // ... and for this many frames.
+	static constexpr uint64_t SCENE_FEATURES_GIVE_UP_USEC = 120000000; // Settle regardless (a build that never lands).
+	String _scene_features_path() const;
+	void _load_scene_features();
+	void _save_scene_features();
+	void _precompile_recorded_variants();
+	LocalVector<uint32_t> pending_precompiles; // Recorded variants waiting for a compile context another one is building.
+	static bool _precompile_allowed_on_device();
 	bool _preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry);
 	void _strip_texture_globals(String &r_globals, const String &p_tex_name);
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
@@ -757,6 +819,8 @@ private:
 	void _drain_lane_inline_main_thread();
 	void _join_lane_for_shutdown();
 	PipelineBuildTask *_make_pipeline_build_task(uint32_t p_rt_flags, PipelineBundle &p_bundle);
+	// BERLENGA_SHADER_CHECK provider (ShaderRD::check_all_variants()): the variant contexts and live hit groups.
+	static void _add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_jobs);
 
 	// Eager/late stage assembly bits cached per variant for compile workers.
 	struct VariantCompileContext {
@@ -782,6 +846,7 @@ private:
 		uint32_t rt_flags = 0;
 		bool need_ctx = false; // Compile the GLSL; otherwise base_binary is given.
 		bool ctx_only = false; // Warm-up: compile the context, no pipeline.
+		bool speculative = false; // A recorded variant built before any view asked for it.
 		Vector<String> sources;
 		VariantCompileContext ctx;
 		Vector<uint8_t> base_binary;
@@ -797,15 +862,34 @@ private:
 	HashSet<uint32_t> failed_async_variants;
 	static void _variant_build_worker_static(void *p_userdata);
 	void _variant_build_worker(VariantBuildTask *p_task);
-	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only);
+	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, bool p_speculative = false);
 	void _poll_variant_tasks(bool p_wait);
 	static uint32_t _compile_context_key(uint32_t p_rt_flags);
 	// GLSL to SPIR-V through a disk cache in the shader cache's user dir. Locks spirv_compile_mutex on a miss.
-	Vector<uint8_t> _compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error);
+	Vector<uint8_t> _compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error, bool p_serialize = true);
 	Vector<RD::ShaderStageSPIRVData> _compile_stages_cached(const Vector<String> &p_stage_sources);
 
 	bool async_compilation_enabled = true;
+	bool parallel_builds = false; // rendering/pathtracing/precompile/parallel_hit_groups on a device that allows it.
 	Mutex spirv_compile_mutex; // Serialize glslang calls (RD::shader_compile_spirv_from_source).
+	// Hit group and base shaders shared by the variants that compile them from the same SPIR-V (variants that differ
+	// only in what the stages read as specialization constants), so the driver's per hit group libraries, keyed on
+	// the shader and its specialization constants, are reused instead of compiled again for every variant. Counted:
+	// a bundle releases its shaders with _shader_release(). Any thread.
+	struct SharedShader {
+		RID rid;
+		uint32_t refs = 0;
+	};
+	HashMap<uint64_t, SharedShader> shared_shaders;
+	HashMap<RID, uint64_t> shared_shader_keys;
+	Mutex shared_shaders_mutex;
+	static uint64_t _shader_key(const Vector<RD::ShaderStageSPIRVData> &p_stages);
+	static uint64_t _shader_key(const Vector<uint8_t> &p_binary);
+	RID _shader_acquire(uint64_t p_key);
+	RID _shader_share(uint64_t p_key, RID p_new);
+	RID _shader_from_bytecode_shared(const Vector<uint8_t> &p_binary);
+	void _shader_release(RID p_shader);
+	static Vector<RD::PipelineSpecializationConstant> _hit_stage_spec_constants(uint32_t p_rt_flags);
 	CompileLane compile_lane;
 	uint32_t ready_version = 0;
 

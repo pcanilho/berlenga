@@ -449,7 +449,10 @@ private:
 	bool flood_any = false; // This field's material shows a flood map.
 	// One flood map per viewport, shared by every grass field in it (they all build it round the same camera from the
 	// same water): FloodShared in grass_field_3d.cpp. A field shows the shared map's latest serial.
-	static constexpr int FLOOD_ROWS_PER_FRAME = 4; // rows a frame of a map in the making (the shown map stays until the new one is whole)
+	// A map in the making takes FLOOD_BUDGET_USEC of a frame, checked every FLOOD_MIN_CELLS cells (at least that
+	// many a frame); the shown map stays until the new one is whole.
+	static constexpr uint64_t FLOOD_BUDGET_USEC = 2000;
+	static constexpr int FLOOD_MIN_CELLS = 16;
 	// The map again with the camera still: the high water moves with the tide and the sea state (minutes), so every
 	// 30 s (each cell may read the ground four times for the beach's slope).
 	static constexpr uint64_t FLOOD_REFRESH_USEC = 30000000;
@@ -549,7 +552,9 @@ private:
 	MultiMeshInstance3D *far_bake_blades = nullptr;
 	Ref<StandardMaterial3D> far_bake_ground_mat;
 	int far_bake_state = -1;
-	int far_bake_wait = 0;
+	int far_bake_wait = 0; // Frames the view has drawn.
+	int far_bake_landed = 0; // Views whose readback has landed.
+	uint32_t far_bake_serial = 0; // Bumped when a bake is freed, so a readback of it landing late is dropped.
 	float far_bake_sun_energy = 1.0f; // The scene sun's energy the far colour was baked under.
 	bool far_bake_queued = false;
 	bool far_baked = false;
@@ -614,6 +619,9 @@ private:
 	void _far_view_step(class Camera3D *p_cam);
 	void _far_view_start(int p_wait);
 	void _far_view_issue(RID p_viewport_texture);
+	void _far_bake_issue(RID p_viewport_texture, uint32_t p_serial, int p_view);
+	void _far_bake_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format, uint32_t p_serial, int p_view);
+	void _far_bake_take(const Ref<Image> &p_img, uint32_t p_serial, int p_view);
 	void _far_view_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format);
 	void _far_view_apply(const Color &p_ratio, int p_pairs);
 	Color _far_color_hand() const;

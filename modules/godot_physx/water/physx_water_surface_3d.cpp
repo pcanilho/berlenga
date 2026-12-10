@@ -961,6 +961,7 @@ float fade_r(vec2 world_xz, vec2 cuv_r) {
 // origin): the still-water depth over it, so the waterline follows the real shore and not the solver's coarse cells
 // (a 16 m cell whose centre stood on a bar drew a whole shallow bay as dry sand).
 uniform bool shore_ground_on = false;
+uniform bool rt_full_anyhit = false; // the path tracer's any-hit runs the whole shoreline test everywhere (timing only)
 uniform sampler2D shore_ground_tex : filter_linear, repeat_disable;
 uniform vec4 shore_ground_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
@@ -2059,10 +2060,26 @@ void fragment() {
 #if defined(UNDERWATER_SURFACE)
 		ALPHA = 0.0; // the path tracer has the real surface
 		ALPHA_SCISSOR_THRESHOLD = 0.5;
-#elif !defined(BREAKER_LIP)
-		float ah_shore = v_lip > 0.5 ? 1.0 : shore_signal(v_rest_xz, water_time);
+#elif !defined(BREAKER_LIP) && !defined(WATER_RT_OPAQUE)
 		vec2 ah_cuv = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-		float ah_soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, depth_r(v_rest_xz, ah_cuv)));
+		float ah_depth = depth_r(v_rest_xz, ah_cuv);
+		float ah_shore = 1.0;
+		if (v_lip <= 0.5) {
+#if !defined(WATER_RT_FULL_ANYHIT)
+			// (rt_full_anyhit: the whole test everywhere, for timing the early out against it in one run.)
+			// Water deeper than the edge can ever be pulled back (shore_signal()'s lowest value is the depth less
+			// the swash's whole reach and edge jitter; its run-up only adds water) is whole here, exactly: the
+			// open sea, which is nearly every candidate a ray meets, skips the waves, the noise and the swash.
+			// The cut-out is the any-hit's only job, so the result is the same to the bit.
+			if (!rt_full_anyhit && ah_depth >= shore_wave_activity * (swash_reach + swash_edge_breakup) + max(shore_edge_softness, 1e-3)) {
+				ah_shore = 1.0e3;
+			} else
+#endif
+			{
+				ah_shore = shore_signal(v_rest_xz, water_time);
+			}
+		}
+		float ah_soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, ah_depth));
 		ALPHA = clipped ? 0.0 : smoothstep(0.0, ah_soft, ah_shore);
 		ALPHA_SCISSOR_THRESHOLD = 0.5;
 #endif
@@ -2534,7 +2551,7 @@ void fragment() {
 	ABSORPTION = (pathtraced_absorption + sediment_absorption);
 	SCATTERING = water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy) + vec3(bubble_scattering * bubbles * bubble_strength);
 	SCATTERING_ANISOTROPY = water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
-#if !defined(BREAKER_LIP)
+#if !defined(BREAKER_LIP) && !defined(WATER_RT_OPAQUE)
 	// A lip is water wherever it is (the shore cut-out belongs to the swash film). It writes no alpha at
 	// all: an alpha-tested material is also cut by the any-hit pass, which does not see the lip's varyings.
 	ALPHA = clipped ? 0.0 : smoothstep(0.0, soft, shore);
@@ -3588,13 +3605,19 @@ void PhysXWaterSurface3D::_sediment_update(double p_delta) {
 }
 
 float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) const {
-	if (sample_depth(p_position) <= 0.0f) {
+	// sample_depth()'s test with the surface height read once (it was read again for the answer): the depth is the
+	// rest depth plus the surface's rise over rest. Before the solver's first height field (or with none, headless) the
+	// surface is at rest, as sample_depth() takes it: a NaN here dropped the body from the water contract, so its
+	// depth, flow and load read as no water at all.
+	const float rest_y = _origin_y() + _level();
+	float h = sample_height(p_position);
+	if (!Math::is_finite(h)) {
+		h = rest_y;
+	}
+	if (_rest_depth_at(p_position.x - grid_center.x, p_position.z - grid_center.y) + (h - rest_y) <= 0.0f) {
 		return -Math::INF;
 	}
-	// Before the solver's first height field (or with none, headless) the surface is at rest, as sample_depth() takes
-	// it: a NaN here dropped the body from the water contract, so its depth, flow and load read as no water at all.
-	const float h = sample_height(p_position);
-	return Math::is_finite(h) ? h : _origin_y() + _level();
+	return h;
 }
 
 float PhysXWaterSurface3D::contract_water_breaking_at(const Vector3 &p_position) const {
@@ -4115,6 +4138,42 @@ static float _shore_front_warp(float p_u, float p_back, float &r_dps) {
 }
 
 // The material's shore_wave_set(): this wave's height over the train's (rms) height.
+// One grid cell's lookup (indices and weights), shared by every grid read at the same point.
+struct _BilinearCell {
+	int i00, i10, i01, i11;
+	float fx, fz;
+};
+
+static _FORCE_INLINE_ _BilinearCell _bilinear_cell(int p_n, Vector2 p_domain, float p_world_x, float p_world_z, bool p_repeat) {
+	const float gx = (p_world_x / (p_domain.x * 0.5f) + 1.0f) * 0.5f * p_n - 0.5f;
+	const float gz = (p_world_z / (p_domain.y * 0.5f) + 1.0f) * 0.5f * p_n - 0.5f;
+	int x0, z0, x1, z1;
+	float fx, fz;
+	if (p_repeat) {
+		const float flx = floorf(gx);
+		const float flz = floorf(gz);
+		x0 = (((int)flx % p_n) + p_n) % p_n;
+		z0 = (((int)flz % p_n) + p_n) % p_n;
+		// The next cell, wrapped: the same as wrapping floor + 1.
+		x1 = x0 + 1 == p_n ? 0 : x0 + 1;
+		z1 = z0 + 1 == p_n ? 0 : z0 + 1;
+		fx = gx - flx;
+		fz = gz - flz;
+	} else {
+		x0 = CLAMP((int)floorf(gx), 0, p_n - 1);
+		z0 = CLAMP((int)floorf(gz), 0, p_n - 1);
+		x1 = CLAMP(x0 + 1, 0, p_n - 1);
+		z1 = CLAMP(z0 + 1, 0, p_n - 1);
+		fx = CLAMP(gx - x0, 0.0f, 1.0f);
+		fz = CLAMP(gz - z0, 0.0f, 1.0f);
+	}
+	return { z0 * p_n + x0, z0 * p_n + x1, z1 * p_n + x0, z1 * p_n + x1, fx, fz };
+}
+
+static _FORCE_INLINE_ float _bilinear_read(const float *p_grid, const _BilinearCell &p_c) {
+	return Math::lerp(Math::lerp(p_grid[p_c.i00], p_grid[p_c.i10], p_c.fx), Math::lerp(p_grid[p_c.i01], p_grid[p_c.i11], p_c.fx), p_c.fz);
+}
+
 float PhysXWaterSurface3D::_shore_wave_set(float p_theta, int p_train) const {
 	static const float freq[5] = { -0.446f, -0.207f, 0.025f, 0.295f, 0.490f };
 	static const float phase[5] = { 0.0f, 2.1f, 4.4f, 1.3f, 5.6f };
@@ -4150,22 +4209,28 @@ float PhysXWaterSurface3D::_shore_eta_at(float p_x, float p_z, float *r_rate) co
 	if (inside <= 0.0f) {
 		return 0.0f;
 	}
-	const float depth = MAX(_bilinear_sample(cell_depth, n, active_domain_size, p_x, p_z), 0.0f);
+	// Every grid read here is n x n over the same square at the same point: one cell lookup serves them all (the
+	// same values as reading each, an empty grid reading 0).
+	const _BilinearCell cell = _bilinear_cell(n, active_domain_size, p_x, p_z, false);
+	auto read = [&cell](const Vector<float> &p_grid) {
+		return p_grid.is_empty() ? 0.0f : _bilinear_read(p_grid.ptr(), cell);
+	};
+	const float depth = MAX(read(cell_depth), 0.0f);
 	const float wx = p_x + grid_center.x, wz = p_z + grid_center.y;
 	const float time = (float)Math::fmod(water_time, 3600.0);
 	const float vary = 0.55f + 0.45f * _flow_value_noise(wx * 0.04f + time * 0.03f, wz * 0.04f);
 	float eta = 0.0f;
 	float rate = 0.0f;
 	for (int t = 0; t < SHORE_TRAINS; t++) {
-		float height = _bilinear_sample(shore_height[t], n, active_domain_size, p_x, p_z);
+		float height = read(shore_height[t]);
 		if (height <= 1e-4f) {
 			continue;
 		}
-		const float phi = _bilinear_sample(shore_phase[t], n, active_domain_size, p_x, p_z);
+		const float phi = read(shore_phase[t]);
 		const float th = phi - shore_omega[t] * time;
 		const float r = _shore_wave_set(th, t);
 		const bool staged = shore_stage[t].size() == n * n && shore_iribarren.size() == n * n;
-		float stage_raw = staged ? _bilinear_sample(shore_stage[t], n, active_domain_size, p_x, p_z) : 0.0f;
+		float stage_raw = staged ? read(shore_stage[t]) : 0.0f;
 		_shore_per_wave(r, height, stage_raw);
 		const float brk = Math::smoothstep(0.8f, 0.98f, height / MAX(BREAKER_INDEX * depth, 1e-3f));
 		const float amp = 0.5f * height * vary * inside;
@@ -4173,14 +4238,14 @@ float PhysXWaterSurface3D::_shore_eta_at(float p_x, float p_z, float *r_rate) co
 		float drop_w = 0.0f;
 		float front = 0.5f;
 		if (staged) {
-			const float xi = _bilinear_sample(shore_iribarren, n, active_domain_size, p_x, p_z) / Math::sqrt(MAX(r, 0.05f));
+			const float xi = read(shore_iribarren) / Math::sqrt(MAX(r, 0.05f));
 			const float plunging = Math::smoothstep(0.35f, 0.6f, xi) * (1.0f - Math::smoothstep(2.6f, 3.3f, xi)) * shore_wave_curl;
 			const float stage = CLAMP((stage_raw - 0.95f) / 1.0f, 0.0f, 1.0f);
 			const float throw_w = plunging * vary * Math::smoothstep(0.0f, 0.45f, stage) * (1.0f - Math::smoothstep(0.7f, 1.0f, stage));
 			drop_w = plunging * vary * Math::smoothstep(0.3f, 0.75f, stage) * (1.0f - Math::smoothstep(0.8f, 1.0f, stage));
 			skew = MIN(skew + 0.3f * throw_w, 0.92f);
 			const float steep = plunging * vary * Math::smoothstep(0.0f, 0.3f, stage) * (1.0f - 0.5f * Math::smoothstep(0.8f, 1.0f, stage));
-			front = Math::lerp(0.5f, float(CLAMP(Vector2(_bilinear_sample(shore_grad_x[t], n, active_domain_size, p_x, p_z), _bilinear_sample(shore_grad_z[t], n, active_domain_size, p_x, p_z)).length() * 3.0f * amp / (float)Math::TAU, 0.02f, 0.5f)), CLAMP(steep, 0.0f, 1.0f));
+			front = Math::lerp(0.5f, float(CLAMP(Vector2(read(shore_grad_x[t]), read(shore_grad_z[t])).length() * 3.0f * amp / (float)Math::TAU, 0.02f, 0.5f)), CLAMP(steep, 0.0f, 1.0f));
 		}
 		float dps;
 		const float ps = _shore_front_warp(th - skew * Math::cos(th), 1.0f - front, dps);
@@ -4274,13 +4339,6 @@ void PhysXWaterSurface3D::_hide_breakers() {
 	breaker_stat_spray_rate = 0.0f;
 }
 
-// Runs a lambda over a WorkerThreadPool group (the pool calls a member function).
-template <typename F>
-struct _LipJob {
-	F *fn = nullptr;
-	void run(uint32_t p_index, void *p_unused) { (*fn)(p_index); }
-};
-
 // Appends into a slice of a mesh array that a lip piece owns.
 template <typename T>
 struct _LipSlice {
@@ -4325,9 +4383,8 @@ void PhysXWaterSurface3D::_update_breakers() {
 		return _bilinear_sample(p_grid, n, dom, p_rel.x, p_rel.y);
 	};
 
-	// Each piece of crest builds its own rings on a worker thread (they only read the surface), straight into its
-	// own slice of the mesh arrays; the spray is joined in order after, so the mesh and the spray are the same as
-	// one thread building them all.
+	// Each piece of crest builds its own rings straight into its own slice of the mesh arrays; the spray is joined
+	// in order after.
 	struct LipOut {
 		_LipSlice<Vector3> verts;
 		_LipSlice<Vector3> normals;
@@ -4359,18 +4416,22 @@ void PhysXWaterSurface3D::_update_breakers() {
 
 	// This wave's height, stage and surf similarity at grid-relative p for train t (the material's
 	// shore_per_wave()): each wave breaks at its own place.
-	auto wave_at = [&](int p_t, const Vector2 &p_rel, float &r_height, float &r_stage, float &r_xi) {
-		const float r = _shore_wave_set(sample(shore_phase[p_t], p_rel) - shore_omega[p_t] * time, p_t);
-		r_height = sample(shore_height[p_t], p_rel);
-		r_stage = sample(shore_stage[p_t], p_rel);
+	// The grids are all n x n over the same square (checked above): a point's cell lookup serves every one of them.
+	auto cell_at = [&](const Vector2 &p_rel) {
+		return _bilinear_cell(n, dom, p_rel.x, p_rel.y, false);
+	};
+	auto wave_at = [&](int p_t, const _BilinearCell &p_cell, float &r_height, float &r_stage, float &r_xi) {
+		const float r = _shore_wave_set(_bilinear_read(shore_phase[p_t].ptr(), p_cell) - shore_omega[p_t] * time, p_t);
+		r_height = _bilinear_read(shore_height[p_t].ptr(), p_cell);
+		r_stage = _bilinear_read(shore_stage[p_t].ptr(), p_cell);
 		_shore_per_wave(r, r_height, r_stage);
-		r_xi = sample(shore_iribarren, p_rel) / Math::sqrt(MAX(r, 0.05f));
+		r_xi = _bilinear_read(shore_iribarren.ptr(), p_cell) / Math::sqrt(MAX(r, 0.05f));
 	};
 	// How much lip there is at grid-relative p for train t (add_ring's own measure), without the surface.
 	auto alive_at = [&](int p_t, const Vector2 &p_rel) {
 		const float inside = 1.0f - Math::smoothstep(0.46f, 0.5f, float(MAX(Math::abs(p_rel.x / dom.x), Math::abs(p_rel.y / dom.y))));
 		float height, stage, xi_w;
-		wave_at(p_t, p_rel, height, stage, xi_w);
+		wave_at(p_t, cell_at(p_rel), height, stage, xi_w);
 		const float s = CLAMP(stage - 0.95f, 0.0f, 1.0f);
 		const float w = plunge_of(xi_w) * vary_at(p_rel.x + grid_center.x, p_rel.y + grid_center.y) * inside;
 		return w * Math::smoothstep(0.0f, 0.45f, s) * (1.0f - Math::smoothstep(0.75f, 1.0f, s));
@@ -4380,8 +4441,9 @@ void PhysXWaterSurface3D::_update_breakers() {
 	auto add_ring = [&](LipOut &o, int p_t, const Vector2 &p_rel, float p_piece, Vector3 &r_dir, Vector3 &r_tangent) {
 		const float wx = p_rel.x + grid_center.x;
 		const float wz = p_rel.y + grid_center.y;
+		const _BilinearCell cell = cell_at(p_rel);
 		float height, stage, xi_w;
-		wave_at(p_t, p_rel, height, stage, xi_w);
+		wave_at(p_t, cell, height, stage, xi_w);
 		const float inside = 1.0f - Math::smoothstep(0.46f, 0.5f, float(MAX(Math::abs(p_rel.x / dom.x), Math::abs(p_rel.y / dom.y))));
 		const float vary = vary_at(wx, wz);
 		const float s = CLAMP(stage - 0.95f, 0.0f, 1.0f);
@@ -4389,7 +4451,7 @@ void PhysXWaterSurface3D::_update_breakers() {
 		const float grow = Math::smoothstep(0.0f, 0.45f, s);
 		const float sink = Math::smoothstep(0.5f, 0.85f, s);
 		const float alive = w * grow * (1.0f - Math::smoothstep(0.75f, 1.0f, s));
-		Vector2 gv(sample(shore_grad_x[p_t], p_rel), sample(shore_grad_z[p_t], p_rel));
+		Vector2 gv(_bilinear_read(shore_grad_x[p_t].ptr(), cell), _bilinear_read(shore_grad_z[p_t].ptr(), cell));
 		const float k = gv.length();
 		const Vector3 dir = k > 1e-5f ? Vector3(gv.x / k, 0, gv.y / k) : Vector3(1, 0, 0);
 		r_dir = dir;
@@ -4442,7 +4504,7 @@ void PhysXWaterSurface3D::_update_breakers() {
 		const float c_phase = shore_omega[p_t] / k;
 		// The material's face: its front takes 3 amp k / 2 pi of the period (shore_wave), sharpened by q.
 		const float face_w = MAX((float)Math::TAU * CLAMP(k * 1.5f * hc / (float)Math::TAU, 0.02f, 0.5f) / k, 0.05f);
-		const float face_q = 1.0f + 1.5f * Math::smoothstep(0.8f, 0.98f, height / MAX(BREAKER_INDEX * MAX(sample(cell_depth, p_rel), 0.0f), 1e-3f));
+		const float face_q = 1.0f + 1.5f * Math::smoothstep(0.8f, 0.98f, height / MAX(BREAKER_INDEX * MAX(_bilinear_read(cell_depth.ptr(), cell), 0.0f), 1e-3f));
 		Vector3 outer[K + 1];
 		Vector3 nrm[K + 1];
 		float th[K + 1];
@@ -4523,6 +4585,7 @@ void PhysXWaterSurface3D::_update_breakers() {
 	// Height and stage change only with a bake, so the nodes that can break are listed once per bake: a train (or a
 	// whole lake) with none costs nothing a frame, and the rest walk only their list and the cells beside it.
 	const float r_max = MAX(Math::lerp(1.0f, 2.2360680f, shore_wave_groups), Math::lerp(1.0f, 0.0f, shore_wave_groups)) * 1.001f;
+	const float r_min = MIN(Math::lerp(1.0f, 2.2360680f, shore_wave_groups), Math::lerp(1.0f, 0.0f, shore_wave_groups)) * 0.999f;
 	static_assert(SHORE_TRAINS == 2, "breaker_candidates holds one list per train");
 	if (breaker_candidates_serial != shore_bake_serial || breaker_candidates_groups != shore_wave_groups || breaker_candidates_n != n) {
 		breaker_candidates_serial = shore_bake_serial;
@@ -4532,10 +4595,23 @@ void PhysXWaterSurface3D::_update_breakers() {
 			breaker_candidates[t].clear();
 			const float *hh = shore_height[t].ptr();
 			const float *st = shore_stage[t].ptr();
+			const float *xb = shore_iribarren.ptr();
 			for (int i = 0; i < n * n; i++) {
-				if (!(hh[i] <= 1e-3f || (st[i] < 2.99f && st[i] * r_max < 0.95f))) {
-					breaker_candidates[t].push_back(i);
+				// A node is active only while its stage, r st, lies in (0.95, 1.95) (s strictly between 0 and 1); a
+				// stage past 2.99 is left as it is by the groups (and is past the lip), and a stage that even the
+				// lowest group factor lifts to 1.95 or more has always landed. Such nodes are filled when a
+				// neighbour's crest needs them (level_at()), as before.
+				if (hh[i] <= 1e-3f || st[i] >= 2.99f || st[i] * r_max < 0.95f || st[i] * r_min >= 1.95f) {
+					continue;
 				}
+				// Nor does a node plunge whose surf similarity, xi / sqrt(r), stays at or below 0.35 or at or above
+				// 3.3 for every group factor (plunge_of() is 0 there).
+				const float xi_hi = r_min > 0.0f ? xb[i] / Math::sqrt(r_min) : Math::INF;
+				const float xi_lo = xb[i] / Math::sqrt(r_max);
+				if (xi_hi <= 0.35f || xi_lo >= 3.3f) {
+					continue;
+				}
+				breaker_candidates[t].push_back(i);
 			}
 		}
 	}
@@ -4549,15 +4625,15 @@ void PhysXWaterSurface3D::_update_breakers() {
 		return;
 	}
 
-	LocalVector<float> level;
-	LocalVector<uint8_t> active;
-	LocalVector<uint8_t> known;
-	LocalVector<uint8_t> filled;
-	LocalVector<float> node_height;
-	LocalVector<float> node_stage;
-	LocalVector<float> node_xi;
-	LocalVector<int> cells;
-	LocalVector<uint8_t> cell_listed;
+	LocalVector<float> &level = breaker_scratch.level;
+	LocalVector<uint8_t> &active = breaker_scratch.active;
+	LocalVector<uint8_t> &known = breaker_scratch.known;
+	LocalVector<uint8_t> &filled = breaker_scratch.filled;
+	LocalVector<float> &node_height = breaker_scratch.node_height;
+	LocalVector<float> &node_stage = breaker_scratch.node_stage;
+	LocalVector<float> &node_xi = breaker_scratch.node_xi;
+	LocalVector<int> &cells = breaker_scratch.cells;
+	LocalVector<uint8_t> &cell_listed = breaker_scratch.cell_listed;
 	cell_listed.resize(n * n);
 	node_height.resize(n * n);
 	node_stage.resize(n * n);
@@ -4724,12 +4800,12 @@ void PhysXWaterSurface3D::_update_breakers() {
 		}
 	}
 
-	PackedVector3Array verts;
-	PackedVector3Array normals;
-	PackedFloat32Array tangents;
-	PackedColorArray colors;
-	PackedVector2Array uvs;
-	PackedInt32Array indices;
+	PackedVector3Array &verts = breaker_scratch.verts;
+	PackedVector3Array &normals = breaker_scratch.normals;
+	PackedFloat32Array &tangents = breaker_scratch.tangents;
+	PackedColorArray &colors = breaker_scratch.colors;
+	PackedVector2Array &uvs = breaker_scratch.uvs;
+	PackedInt32Array &indices = breaker_scratch.indices;
 	verts.resize(vert_count);
 	normals.resize(vert_count);
 	tangents.resize(vert_count * 4);
@@ -4782,16 +4858,10 @@ void PhysXWaterSurface3D::_update_breakers() {
 				}
 			}
 		};
-		if (segments.size() > 8) {
-			_LipJob<decltype(build_segment)> job;
-			job.fn = &build_segment;
-			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-			const WorkerThreadPool::GroupID gid = pool->add_template_group_task(&job, &_LipJob<decltype(build_segment)>::run, (void *)nullptr, (int)segments.size(), -1, true, SNAME("BreakerLips"));
-			pool->wait_for_group_task_completion(gid);
-		} else {
-			for (uint32_t i = 0; i < segments.size(); i++) {
-				build_segment(i);
-			}
+		// On this thread: the pieces take 2-4 ms in all on a busy valley (cloud, 15-26 pieces), but a worker group
+		// waited for here queued behind the pool's long jobs and the tick stalled 95-160 ms every few seconds.
+		for (uint32_t i = 0; i < segments.size(); i++) {
+			build_segment(i);
 		}
 	}
 	// The spray, joined in order.
@@ -7016,6 +7086,52 @@ float PhysXWaterSurface3D::_ocean_flow_sample(const Vector<float> &p_grid, float
 	return a * p_weight + _tile_blend_sample(p_grid, n, domain, wx - p_offset_b.x, wz - p_offset_b.y) * (1.0f - p_weight);
 }
 
+Vector2 PhysXWaterSurface3D::_tile_blend_sample2(const float *p_a, const float *p_b, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
+	if (!wave_tile_breakup || p_domain.x > cached_ocean_domain.x * 1.01f) {
+		const _BilinearCell c = _bilinear_cell(p_n, p_domain, p_world_x, p_world_z, true);
+		return Vector2(_bilinear_read(p_a, c), _bilinear_read(p_b, c));
+	}
+	// As _tile_blend_sample(), term by term.
+	const float px = (p_world_x / p_domain.x + 0.5f) * 2.0f;
+	const float py = (p_world_z / p_domain.y + 0.5f) * 2.0f;
+	const float skx = px - py * 0.57735027f;
+	const float sky = py * 1.15470054f;
+	const int bx = (int)Math::floor(skx);
+	const int by = (int)Math::floor(sky);
+	const float fx = skx - bx;
+	const float fy = sky - by;
+	const float z = 1.0f - fx - fy;
+	int vx[3], vy[3];
+	float w[3];
+	if (z > 0.0f) {
+		w[0] = z, w[1] = fy, w[2] = fx;
+		vx[0] = bx, vy[0] = by, vx[1] = bx, vy[1] = by + 1, vx[2] = bx + 1, vy[2] = by;
+	} else {
+		w[0] = -z, w[1] = 1.0f - fy, w[2] = 1.0f - fx;
+		vx[0] = bx + 1, vy[0] = by + 1, vx[1] = bx + 1, vy[1] = by, vx[2] = bx, vy[2] = by + 1;
+	}
+	float sum_a = 0.0f;
+	float sum_b = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		const Vector2 o = _tb_offset(vx[i], vy[i]) * p_domain;
+		const _BilinearCell c = _bilinear_cell(p_n, p_domain, p_world_x + o.x, p_world_z + o.y, true);
+		sum_a += w[i] * _bilinear_read(p_a, c);
+		sum_b += w[i] * _bilinear_read(p_b, c);
+	}
+	const float norm = Math::sqrt(MAX(w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 1e-6f));
+	return Vector2(sum_a / norm, sum_b / norm);
+}
+
+Vector2 PhysXWaterSurface3D::_ocean_flow_sample2(const float *p_a, const float *p_b, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const {
+	const float wx = p_x + grid_center.x, wz = p_z + grid_center.y;
+	const Vector2 a = _tile_blend_sample2(p_a, p_b, p_n, p_domain, wx - p_offset_a.x, wz - p_offset_a.y);
+	if (p_weight >= 1.0f) {
+		return a;
+	}
+	const Vector2 b = _tile_blend_sample2(p_a, p_b, p_n, p_domain, wx - p_offset_b.x, wz - p_offset_b.y);
+	return Vector2(a.x * p_weight + b.x * (1.0f - p_weight), a.y * p_weight + b.y * (1.0f - p_weight));
+}
+
 Vector3 PhysXWaterSurface3D::sample_flow(Vector3 p_world_pos) const {
 	if (!is_wet(p_world_pos)) {
 		return Vector3();
@@ -9080,33 +9196,8 @@ float PhysXWaterSurface3D::_bilinear_sample(const Vector<float> &p_grid, int p_n
 	if (p_grid.is_empty() || p_n <= 0) {
 		return 0.0f;
 	}
-	const float gx = (p_world_x / (p_domain.x * 0.5f) + 1.0f) * 0.5f * p_n - 0.5f;
-	const float gz = (p_world_z / (p_domain.y * 0.5f) + 1.0f) * 0.5f * p_n - 0.5f;
-	int x0, z0, x1, z1;
-	float fx, fz;
-	if (p_repeat) {
-		const float flx = floorf(gx);
-		const float flz = floorf(gz);
-		auto wrap = [p_n](int p_i) { return ((p_i % p_n) + p_n) % p_n; };
-		x0 = wrap((int)flx);
-		z0 = wrap((int)flz);
-		x1 = wrap((int)flx + 1);
-		z1 = wrap((int)flz + 1);
-		fx = gx - flx;
-		fz = gz - flz;
-	} else {
-		x0 = CLAMP((int)floorf(gx), 0, p_n - 1);
-		z0 = CLAMP((int)floorf(gz), 0, p_n - 1);
-		x1 = CLAMP(x0 + 1, 0, p_n - 1);
-		z1 = CLAMP(z0 + 1, 0, p_n - 1);
-		fx = CLAMP(gx - x0, 0.0f, 1.0f);
-		fz = CLAMP(gz - z0, 0.0f, 1.0f);
-	}
-	const float h00 = p_grid[z0 * p_n + x0];
-	const float h10 = p_grid[z0 * p_n + x1];
-	const float h01 = p_grid[z1 * p_n + x0];
-	const float h11 = p_grid[z1 * p_n + x1];
-	return Math::lerp(Math::lerp(h00, h10, fx), Math::lerp(h01, h11, fx), fz);
+	DEV_ASSERT(p_grid.size() >= p_n * p_n);
+	return _bilinear_read(p_grid.ptr(), _bilinear_cell(p_n, p_domain, p_world_x, p_world_z, p_repeat));
 }
 
 float PhysXWaterSurface3D::sample_height(Vector3 p_world_pos) const {
@@ -9168,7 +9259,7 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 			for (int l = 0; l < count; l++) {
 				const Layer &L = layers[l];
 				if (L.dx->size() == L.height->size() && L.dz->size() == L.height->size() && !L.height->is_empty()) {
-					d += Vector2(_ocean_flow_sample(*L.dx, p0.x, p0.y, w, oa, ob, L.n, L.domain), _ocean_flow_sample(*L.dz, p0.x, p0.y, w, oa, ob, L.n, L.domain));
+					d += _ocean_flow_sample2(L.dx->ptr(), L.dz->ptr(), p0.x, p0.y, w, oa, ob, L.n, L.domain);
 				}
 			}
 			p0 = Vector2(p_x, p_z) - d * s;
@@ -9732,8 +9823,25 @@ bool PhysXWaterSurface3D::submit_wave(Vector3 p_world_pos, Vector3 p_direction, 
 	return solver.submit_wave(p_world_pos, Vector2(p_direction.x, p_direction.z), MIN(p_height, 0.78f * h), wavelength, c, MAX(p_width, 2.0f * cell));
 }
 
+// Measurement switches for the path tracer's cost of the sea (docs/ideas/water.md "The sea's trace cost"), read
+// once: WATER_RT_ANYHIT=full runs the whole shoreline test on every candidate (as before the deep-water early out),
+// =opaque traces the surface with no any-hit at all (the shoreline cut-out is lost: for timing only).
+static String _water_rt_debug_defines() {
+	static const String defines = []() {
+		const String mode = OS::get_singleton()->get_environment("WATER_RT_ANYHIT");
+		if (mode == "full") {
+			return String("#define WATER_RT_FULL_ANYHIT\n");
+		}
+		if (mode == "opaque") {
+			return String("#define WATER_RT_OPAQUE\n");
+		}
+		return String();
+	}();
+	return defines;
+}
+
 String PhysXWaterSurface3D::_water_src() const {
-	return water_variant_defines(shader_features) + water_shader_src();
+	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
 }
 
 // A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It

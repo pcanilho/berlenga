@@ -54,9 +54,18 @@
 // hide; on lavapipe each one cost seconds to tens of seconds and the driver kept 1-3 GB of memory per large material
 // (four compiled at once, one per worker thread, took a landscape still past the cloud's 15 GB). The picture is the
 // same: the specialised pipeline is what the ubershader stands in for.
+// PIPELINE_CPU_UBERSHADERS=1 in the environment keeps them on a CPU device, as on a GPU: with PIPELINE_STALL_LOG it
+// finds the draws whose pipelines were not precompiled (docs/ideas/pipeline-precompilation.md), on small scenes.
 static bool _ubershaders_skipped() {
-	static const bool skip = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	static const bool skip = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !OS::get_singleton()->has_environment("PIPELINE_CPU_UBERSHADERS");
 	return skip;
+}
+
+// PIPELINE_STALL_LOG=1 in the environment: one line for each draw that waited for its pipeline (a pipeline nothing
+// precompiled, or one still compiling), with its pass, flags and shader, to find the hitches precompilation misses.
+static bool _pipeline_stall_log() {
+	static const bool log = OS::get_singleton()->has_environment("PIPELINE_STALL_LOG");
+	return log;
 }
 
 using namespace RendererSceneRenderImplementation;
@@ -451,7 +460,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if ((shadow_pass || (p_pass_mode == PASS_MODE_DEPTH && !(surf->shader->discard_only_camera_cutout && surf->owner->in_camera_cutout))) && !peel_front_pass) { //regular depth pass can use these too
 			material_uniform_set = surf->material_uniform_set_shadow;
 			shader = surf->shader_shadow;
-			mesh_surface = surf->surface_shadow;
+			mesh_surface = (shadow_pass && surf->surface_shadow_only) ? surf->surface_shadow_only : surf->surface_shadow;
 
 		} else {
 #ifdef DEBUG_ENABLED
@@ -632,7 +641,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
+				const uint64_t stall_t0 = _pipeline_stall_log() ? OS::get_singleton()->get_ticks_usec() : 0;
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader || _ubershaders_skipped(), pipeline_source);
+				if (_pipeline_stall_log() && pipeline_key.ubershader) {
+					const uint64_t stall_usec = OS::get_singleton()->get_ticks_usec() - stall_t0;
+					if (stall_usec > 100) {
+						print_line(vformat("PIPELINE_STALL %.1f ms version %d color_pass_flags %d framebuffer_format %d pass_mode %d screen_readers_only %d peel_front %d shader '%s'", stall_usec / 1000.0, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), shader->path));
+					}
+				}
 
 				if (pipeline_rd.is_valid()) {
 					pipeline_valid = true;
@@ -1432,9 +1448,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			surf->sort.uses_lightmap = 0;
 
 			// LOD
-			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			// Shadow passes pick from the shadow-only surface's own LOD list when it has one.
+			void *lod_surface = (p_render_data->scene_data->shadow_pass && surf->surface_shadow_only) ? surf->surface_shadow_only : surf->surface;
+			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -2130,6 +2148,8 @@ RenderForwardClustered::Scale3DMode RenderForwardClustered::_resolve_scale_3d_mo
 }
 
 void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr) {
+	// The frame's tail: the next frame's async work may start beside it (async-frame-overlap.md).
+	RD::get_singleton()->mark_frame_tail();
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
@@ -3520,18 +3540,53 @@ void RenderForwardClustered::_render_shadow_process() {
 
 	RD::get_singleton()->draw_command_end_label();
 }
+bool RenderForwardClustered::shadow_copies_grouped() {
+	static const String env = OS::get_singleton()->get_environment("RD_SHADOW_COPIES_GROUPED");
+	return env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/group_shadow_cache_copies") : env.to_int() != 0;
+}
+
 void RenderForwardClustered::_render_shadow_end() {
 	RD::get_singleton()->draw_command_begin_label("Shadow Render");
 
-	for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
-		if (shadow_pass.copy_from.is_valid()) {
-			RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, Vector3(), shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
-			if (shadow_pass.element_count == 0) {
-				continue;
-			}
-		}
+	// Grouped (group_shadow_cache_copies): the passes that take no copy first (cached layers redrawn with their still
+	// casters, uncached cascades), then every copy of a cached layer into its atlas rect, then the passes drawn over
+	// those copies. Each copy fills its own rect, which only its own pass draws over, and reads a layer that only the
+	// first group writes. Interleaved, the atlas turned from depth attachment to copy destination and back once per
+	// cascade, a wait for idle each time (4090 meadow capture: 76-94% of each copy's time); grouped, twice a frame.
+	const bool group_copies = shadow_copies_grouped();
+	const auto draw_pass = [&](SceneState::ShadowPass &shadow_pass) {
 		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, 0, true, false, shadow_pass.rp_uniform_set, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
 		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, shadow_pass.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect);
+	};
+	const auto copy_pass = [&](SceneState::ShadowPass &shadow_pass) {
+		RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, Vector3(), shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
+	};
+	if (group_copies) {
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (!shadow_pass.copy_from.is_valid()) {
+				draw_pass(shadow_pass);
+			}
+		}
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (shadow_pass.copy_from.is_valid()) {
+				copy_pass(shadow_pass);
+			}
+		}
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (shadow_pass.copy_from.is_valid() && shadow_pass.element_count > 0) {
+				draw_pass(shadow_pass);
+			}
+		}
+	} else {
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (shadow_pass.copy_from.is_valid()) {
+				copy_pass(shadow_pass);
+				if (shadow_pass.element_count == 0) {
+					continue;
+				}
+			}
+			draw_pass(shadow_pass);
+		}
 	}
 
 	RD::get_singleton()->draw_command_end_label();
@@ -4871,6 +4926,8 @@ void RenderForwardClustered::_update_global_pipeline_data_requirements_from_proj
 	global_pipeline_data_required.use_16_bit_shadows = directional_shadow_16_bits || positional_shadow_16_bits;
 	global_pipeline_data_required.use_32_bit_shadows = !directional_shadow_16_bits || !positional_shadow_16_bits;
 	global_pipeline_data_required.texture_samples = RenderSceneBuffersRD::msaa_to_samples(RSE::ViewportMSAA(msaa_3d_mode));
+	global_pipeline_data_required.use_extra_passes = GLOBAL_GET_CACHED(bool, "rendering/shader_compiler/precompile_extra_passes");
+	global_pipeline_data_required.use_refraction_second_layer = GLOBAL_GET_CACHED(bool, "rendering/transparency/refraction_second_layer");
 }
 
 void RenderForwardClustered::_update_global_pipeline_data_requirements_from_light_storage() {
@@ -4913,6 +4970,11 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 
 	if (p_material->shader_data->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_OIT) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_OIT;
+		if (global_pipeline_data_required.use_extra_passes) {
+			// At load rather than on the first frame that draws it: the group compiles in the background and the
+			// surface's OIT pipelines are precompiled with its others (_mesh_compile_pipelines_for_surface).
+			scene_shader.enable_oit_shader_group();
+		}
 	}
 
 	if (p_material->shader_data->uses_alpha_motion_vectors) {
@@ -4979,6 +5041,20 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	} else {
 		material_shadow = p_material;
 	}
+	// A shadow mesh in the surface's own vertex format (not the importer's position-only one) holds shadow-only levels
+	// for its own material: shadow passes draw it instead (RenderForwardClustered::_fill_render_list picks its LOD).
+	void *surface_shadow_only = nullptr;
+	static const bool shadow_only_meshes = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
+	if (shadow_only_meshes && material_shadow == p_material) {
+		RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
+		if (shadow_mesh.is_valid() && p_surface < mesh_storage->mesh_get_surface_count(shadow_mesh)) {
+			void *s = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			void *own = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+			if (s && own && mesh_storage->mesh_surface_get_format(s) == mesh_storage->mesh_surface_get_format(own) && mesh_storage->mesh_surface_get_primitive(s) == mesh_storage->mesh_surface_get_primitive(own)) {
+				surface_shadow_only = s;
+			}
+		}
+	}
 
 	GeometryInstanceSurfaceDataCache *sdcache = geometry_instance_surface_alloc.alloc();
 
@@ -5001,6 +5077,7 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	sdcache->material_uniform_set_shadow = material_shadow->uniform_set;
 
 	sdcache->surface_shadow = surface_shadow ? surface_shadow : sdcache->surface;
+	sdcache->surface_shadow_only = surface_shadow_only;
 
 	sdcache->owner = ginstance;
 
@@ -5046,9 +5123,9 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material_chain(
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
 	_geometry_instance_add_surface_with_material(ginstance, p_surface, material, p_mat_src.get_local_index(), material_storage->material_get_shader_id(p_mat_src), p_mesh);
-	// A screen-space overlay (its shader writes POSITION) is no world geometry: the path tracer leaves it out of the
-	// TLAS and draws it over the traced frame (render_forward_clustered_pt.cpp).
-	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(material->shader_data && material->shader_data->uses_position);
+	// A screen-space overlay (its shader writes POSITION, unless only for raster) is no world geometry: the path tracer
+	// leaves it out of the TLAS and draws it over the traced frame (render_forward_clustered_pt.cpp).
+	ginstance->surface_caches->rt_base_pass = p_rt_base_pass && !(material->shader_data && material->shader_data->is_screen_overlay());
 	ginstance->surface_caches->rt_material = p_mat_src;
 
 	while (material->next_pass.is_valid()) {
@@ -5381,6 +5458,39 @@ static RD::FramebufferFormatID _get_depth_framebuffer_format_for_pipeline(bool p
 	return RD::get_singleton()->framebuffer_format_create_multipass(Vector<RD::AttachmentFormat>(attachments), passes);
 }
 
+// The weighted blended OIT pass's framebuffer (RenderBufferDataForwardClustered::get_oit_fb): accumulation,
+// revealage and the scene depth, single-sampled.
+static RD::FramebufferFormatID _get_oit_framebuffer_format_for_pipeline(bool p_can_be_storage) {
+	thread_local Vector<RD::AttachmentFormat> attachments;
+	attachments.clear();
+
+	RD::AttachmentFormat attachment;
+	attachment.usage_flags = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+	attachment.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	attachments.push_back(attachment);
+	attachment.format = RD::DATA_FORMAT_R8_UNORM;
+	attachments.push_back(attachment);
+
+	attachment.format = RenderSceneBuffersRD::get_depth_format(false, false, p_can_be_storage);
+	attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(false, false, p_can_be_storage);
+	attachments.push_back(attachment);
+
+	return RD::get_singleton()->framebuffer_format_create(attachments);
+}
+
+// The refraction second layer's depth-only peel passes (_render_refraction_second_layer).
+static RD::FramebufferFormatID _get_peel_depth_framebuffer_format_for_pipeline() {
+	thread_local Vector<RD::AttachmentFormat> attachments;
+	attachments.clear();
+
+	RD::AttachmentFormat attachment;
+	attachment.format = RenderSceneBuffersRD::get_depth_format(false, false, false);
+	attachment.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	attachments.push_back(attachment);
+
+	return RD::get_singleton()->framebuffer_format_create(attachments);
+}
+
 static RD::FramebufferFormatID _get_shadow_cubemap_framebuffer_format_for_pipeline() {
 	thread_local LocalVector<RD::AttachmentFormat> attachments;
 	attachments.clear();
@@ -5511,6 +5621,44 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		}
 	}
 
+	if (p_global.use_extra_passes && !multiview_enabled) {
+		// The passes the fork draws besides Godot's, which would otherwise compile their ubershader pipeline on the
+		// first frame a surface reaches them: a hitch of up to a second each on a cold driver cache.
+		const bool single_sample = RD::TextureSamples(p_global.texture_samples) == RD::TEXTURE_SAMPLES_1;
+		if (p_surface.uses_oit && single_sample && scene_shader.is_oit_shader_group_enabled()) {
+			// Weighted blended OIT (the OIT pass only runs without MSAA and with one view).
+			pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
+			pipeline_key.framebuffer_format_id = _get_oit_framebuffer_format_for_pipeline(buffers_can_be_storage);
+			for (uint32_t lightmap = 0; lightmap < lightmap_iterations; lightmap++) {
+				pipeline_key.color_pass_flags = SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT | SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_OIT;
+				if (lightmap) {
+					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
+				}
+				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+			}
+		}
+		if (p_surface.uses_screen_texture && p_global.use_refraction_second_layer) {
+			// The refraction second layer draws screen-reading surfaces depth-only with their own material.
+			pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+			pipeline_key.color_pass_flags = 0;
+			pipeline_key.framebuffer_format_id = _get_peel_depth_framebuffer_format_for_pipeline();
+			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		}
+		if (p_surface.uses_transparent && p_global.use_transparency_layer && single_sample) {
+			// Path tracing with DLSS Ray Reconstruction draws the transparent pass into its own layer, with the
+			// colour framebuffer's format.
+			pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
+			pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TEXTURE_SAMPLES_1, false, false, 1);
+			for (uint32_t lightmap = 0; lightmap < lightmap_iterations; lightmap++) {
+				pipeline_key.color_pass_flags = SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT | SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENCY_LAYER;
+				if (lightmap) {
+					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
+				}
+				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+			}
+		}
+	}
+
 	if (!p_surface.uses_depth) {
 		return;
 	}
@@ -5602,6 +5750,8 @@ void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(Geom
 	surface.uses_transparent = uses_alpha_pass || uses_fade;
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
+	surface.uses_oit = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_OIT) != 0;
+	surface.uses_screen_texture = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) != 0;
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 	_mesh_generate_extra_pipelines_for_surface_cache(p_surface_cache);
 }
@@ -5912,6 +6062,11 @@ void RenderForwardClustered::mesh_generate_pipelines(RID p_mesh, bool p_backgrou
 		surface.uses_transparent = material->shader_data->uses_alpha_pass();
 		surface.uses_depth = surface.uses_opaque || (surface.uses_transparent && material->shader_data->uses_depth_in_alpha_pass());
 		surface.can_use_lightmap = mesh_storage->mesh_surface_get_format(mesh_surface) & RSE::ARRAY_FORMAT_TEX_UV2;
+		surface.uses_oit = material->shader_data->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_OIT;
+		surface.uses_screen_texture = material->shader_data->uses_screen_texture;
+		if (surface.uses_oit && global_pipeline_data_required.use_extra_passes) {
+			scene_shader.enable_oit_shader_group();
+		}
 		_mesh_compile_pipelines_for_surface(surface, global_pipeline_data_required, RSE::PIPELINE_SOURCE_MESH, &pipeline_pairs);
 	}
 

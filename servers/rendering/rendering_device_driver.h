@@ -1096,6 +1096,14 @@ public:
 		r_budget = 0;
 		r_usage = 0;
 	}
+	// Device-local heaps as the allocator sees them: the bytes of its live allocations and of the memory blocks it holds
+	// them in (blocks minus allocations = free space inside blocks). 0 when the driver can't tell.
+	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) {
+		r_allocation_bytes = 0;
+		r_allocation_count = 0;
+		r_block_bytes = 0;
+		r_block_count = 0;
+	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);
 	virtual bool has_feature(Features p_feature) = 0;

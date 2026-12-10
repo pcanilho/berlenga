@@ -19,6 +19,7 @@
 #include "register_types.h"
 
 #include "hlod_3d.h"
+#include "world_cell.h"
 #include "world_partition_3d.h"
 
 #include "core/object/class_db.h"
@@ -28,6 +29,7 @@ void initialize_hlod_module(ModuleInitializationLevel p_level) {
 		return;
 	}
 	GDREGISTER_CLASS(HLOD3D);
+	GDREGISTER_CLASS(WorldCell);
 	GDREGISTER_CLASS(WorldPartition3D);
 }
 

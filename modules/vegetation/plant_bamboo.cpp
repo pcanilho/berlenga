@@ -294,7 +294,40 @@ void PlantGenerator::_build_bamboo() {
 	}
 }
 
+// Both sets go through the world cache when called on their own (_set_cached; make_sets keeps them already).
 TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range, float p_crown_base) {
+	struct Call {
+		int variants;
+		bool textures;
+		Dictionary season;
+		float impostor_range, crown_base;
+		static Variant make(void *p_call) {
+			const Call *c = static_cast<Call *>(p_call);
+			return _make_bamboo(c->variants, c->textures, c->season, c->impostor_range, c->crown_base);
+		}
+	} call = { p_variants, p_textures, p_season, p_impostor_range, p_crown_base };
+	TypedArray<Resource> out;
+	out.assign(Array(_set_cached("make_bamboo", Array{ p_variants, p_textures, p_season, p_impostor_range, p_crown_base }, &Call::make, &call)));
+	return out;
+}
+
+TypedArray<Resource> PlantGenerator::make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants, bool p_textures, const Dictionary &p_season) {
+	struct Call {
+		Ref<PlantSpecies> grove;
+		int variants;
+		bool textures;
+		Dictionary season;
+		static Variant make(void *p_call) {
+			const Call *c = static_cast<Call *>(p_call);
+			return _make_bamboo_edge(c->grove, c->variants, c->textures, c->season);
+		}
+	} call = { p_grove, p_variants, p_textures, p_season };
+	TypedArray<Resource> out;
+	out.assign(Array(_set_cached("make_bamboo_edge", Array{ p_grove, p_variants, p_textures, p_season }, &Call::make, &call)));
+	return out;
+}
+
+TypedArray<Resource> PlantGenerator::_make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range, float p_crown_base) {
 	Ref<PlantGenerator> gen;
 	gen.instantiate();
 	if (p_crown_base > 0.0f) {
@@ -374,7 +407,7 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 // 19:768, Appendix 1). So the band follows p_grove's patches (scale, cover, seed and anchors, copied now: set the
 // grove's patches first) out to about 5 m either side of its edge. Spacing and density are not measured: the band is
 // drawn closed, as the edge "mantle" of the phytosociologists.
-TypedArray<Resource> PlantGenerator::make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants, bool p_textures, const Dictionary &p_season) {
+TypedArray<Resource> PlantGenerator::_make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants, bool p_textures, const Dictionary &p_season) {
 	ERR_FAIL_COND_V(p_grove.is_null(), TypedArray<Resource>());
 	TypedArray<Resource> out;
 	// Each shrub at its share of the understory's importance values (Fu et al. 2026, Table 1, averages): tea 26.3,

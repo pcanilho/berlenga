@@ -13550,6 +13550,8 @@ Dictionary TerrainGenerator3D::get_world_cache_stats() {
 	d["stored"] = int64_t(WorldCache::get_stored());
 	d["evicted"] = int64_t(WorldCache::get_evicted());
 	d["budget_mb"] = int64_t(WorldCache::get_budget() / (1024 * 1024));
+	d["code"] = WorldCache::get_code_key();
+	d["stages"] = WorldCache::get_stage_report();
 	return d;
 }
 

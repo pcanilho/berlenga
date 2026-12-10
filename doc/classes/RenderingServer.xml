@@ -3843,6 +3843,14 @@
 				Sets the default clear color which is used when a specific clear color has not been selected. See also [method get_default_clear_color].
 			</description>
 		</method>
+		<method name="set_shader_time">
+			<return type="void" />
+			<param index="0" name="seconds" type="float" />
+			<description>
+				Sets the shader [code]TIME[/code] the next drawn frame uses, in seconds; later frames advance from it by their frame step as usual. Benchmarks call it every frame with their own frame count divided by their fixed frame rate (see [code]--fixed-fps[/code]), so wind, water and other [code]TIME[/code]-driven animation match from launch to launch, however many frames loading took.
+				[b]Note:[/b] Only shader [code]TIME[/code] changes. Animation that scripts or physics advance on the CPU is not affected.
+			</description>
+		</method>
 		<method name="shader_create">
 			<return type="RID" />
 			<description>
@@ -6641,6 +6649,9 @@
 		</constant>
 		<constant name="RENDERING_NOT_READY_RT_STALE_GEOMETRY" value="8" enum="RenderingNotReadyReason" is_bitfield="true">
 			The last frame path traced some dynamic geometry (particles, billboards) at an older state because of the dynamic update budgets.
+		</constant>
+		<constant name="RENDERING_NOT_READY_PIPELINE_PRECOMPILE" value="16" enum="RenderingNotReadyReason" is_bitfield="true">
+			Path tracing pipelines that earlier launches used are compiling in the background before any view asked for them (see [member ProjectSettings.rendering/pathtracing/precompile/recorded_variants]). Nothing drawn now waits for them; a loading screen can wait for this reason to clear so the first traced frames do not.
 		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.

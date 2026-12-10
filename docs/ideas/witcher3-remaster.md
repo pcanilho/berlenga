@@ -63,6 +63,14 @@ same design.
 3. DLSS 4.5 RR check.
 4. Exposure handling for bounce-lifted dark scenes.
 
+## Update, 9 Dec 2026
+
+Still no CD Projekt Red talk on the remaster's renderer. What changed around it: NVIDIA's GDC 2026 page puts RTX Mega
+Geometry's foliage LOD into The Witcher 4 (Unreal 5) for path traced forests, and lists ReSTIR PT in RTX Kit. For
+our budget, the documented sibling stays Cyberpunk: a raster G-buffer, ReSTIR DI and two bounces, about 62 ms a frame
+at native 4K on a 4090 (7.5 ms per million pixels), playable only through DLSS Performance and frame generation.
+Pass-by-pass comparison with our frames: [engine-frame-budgets.md](engine-frame-budgets.md).
+
 ## Sources
 
 - NVIDIA, The Witcher 3: Wild Hunt Remastered path tracing and DLSS 4.5:

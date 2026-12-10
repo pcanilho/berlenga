@@ -174,6 +174,109 @@ Town of 4,000 houses, each its own mesh (`--unique`) with a static body, and 256
   small builds ahead rather than remove a stall; whether that pays is for the PC (frame time p99). Shots cannot be
   compared on the cloud: 1 spp path tracing there differs run to run by as much (7,800 px) as on vs off.
 
+### Round 3 (8 Dec): data cells, after Unreal's Fast Geometry Streaming
+
+Source: Epic, "FastGeo Documentation 5.8" (licensee reference PDF linked from the Fast Geometry Streaming Guide on
+dev.epicgames.com, state of UE5 Main in May 2026; plugin experimental, first shipped in 5.6 for the Witcher 4 demo).
+What it does: static, immutable actors are converted at cook time by a cell transformer into compact data
+(`FFastGeoComponent` clusters instead of actor and `UPrimitiveComponent` objects). At run time their render state
+(scene proxy, `Scene->AddPrimitive`) is created on worker pipes under a per-frame budget, their physics bodies by
+the async physics state queue on a worker (`p.Chaos.EnableAsyncInitBody`), and hits go through one surrogate
+component per cell and collision profile. Anything with scripts, overlap events, animation, child actors, editor-only
+parts or collision without async support is left as an actor. Epic's measured result in the document: budgeted PSO
+completion removed 20 to 30 ms game-thread spikes. No newer engine source on this was found (5.7 notes only add PCG
+interop and async PSO precaching for it).
+
+Ours, `WorldCell` (on by default, `fast_geometry`):
+- At partition, an actor made only of plain `Node3D`, `MeshInstance3D`, `MultiMeshInstance3D`, `StaticBody3D` and
+  `CollisionShape3D`, with no script, group, saved connection, skin or blend shapes, hidden node, moving body, and
+  whose visibility parents are stand-ins, is written as data: per render instance every setting a
+  `GeometryInstance3D` gives the renderer (base, materials, ranges, shadows, GI flags, layers, sorting, custom AABB,
+  instance shader parameters, its stand-in), per body layer, mask, priority, friction, bounce and its shapes. The
+  actor's nodes are kept beside it for `restore()` only. One `.res` per cell holds the data, the node actors and
+  that copy, so resources inside a cell are written once.
+- At run time the worker that used to instantiate the cell also makes the render instances (`RenderingServer` queues
+  calls from workers) and the bodies, out of any space, as Godot makes a `CollisionObject3D`'s body when a scene is
+  instantiated on a worker. The main thread only lets bodies join the physics space, 32 a step, within the frame
+  budget. A hit on a data body reports the `WorldPartition3D` node as the collider (Unreal's surrogate);
+  `get_body_actor()` names the actor. Transforms and visibility of the node are followed.
+- Limits, as in Unreal: no per-actor node for scripts to find; runtime navigation mesh baking from nodes does not see
+  data bodies (bake before partitioning or mark the actor `fast_geometry = false`).
+
+Results (cloud, lavapipe):
+- 1,000 unique houses over 2 km: 4 shots byte-identical across data cells, node cells, every cell resident and never
+  partitioned.
+- 4,000 unique houses, everything loaded at once (where each part of the work lands): node cells instantiate in
+  65 ms (worker) and add to the tree in 15.2 ms (main); data cells take 22.6 ms on the worker and 4.1 ms on the main
+  thread. Nodes 22,754 -> 5,730, static memory 275 -> 238 MB.
+- 4 km town drive: 13 shots byte-identical to resident; streaming update mean 0.12 -> 0.08 ms, p99 1.5 -> 0.9 ms.
+  The worst teleport frame stays about 2.3 ms: with the renderer on the main thread ("Safe" thread model, every
+  project here), the instances the workers queued run on the main thread at its next renderer call, which can fall
+  inside the activation step. With rendering on its own thread that work leaves the main thread.
+- 44 km bowl (30,000 houses, 1,936 cells), against round 2 node cells: partition 37 -> 29 s; update p99 0.8 ->
+  0.31 ms (max 0.49 ms over 1,501 frames); teleport 1.5 km settles in 5 frames; peak memory unchanged (3.5 GB). The
+  worst teleport frame read 4.8 ms (round 2: 1.8 ms), split between claiming reads and the view pass, which does no
+  more work after a teleport; on the cloud lavapipe renders on the same 4 cores, so single-frame phase times there are
+  noisy. PC job 4 in next-batch-world-partition.md times it on real hardware.
+
+### Round 4 (9 Dec): stand-ins streamed by their parent's grid, after Unreal's HLOD runtime partitions
+
+What stayed: every stand-in level was in memory for the whole world, all the time. At 44 km with 6,000 unique houses
+that is 5,866 level-0 cells and 5,423 level-1 cells, 1.9 M stand-in triangles, the larger part of the video memory.
+Deeper levels alone do not fix it (4 levels instead of 2: draws 2,977 -> 2,616, memory up).
+
+Newest source: Unreal 5.7 to 5.9 (World Partition HLOD page, read 9 Dec) puts the actors of each HLOD layer in a
+runtime grid of their own ("Is Spatially Loaded", Cell Size, Loading Range; on Runtime Hash Set worlds each HLOD setup
+doubles the cell size and loading range of the one below), chains layers with "Parent Layer", and keeps the top
+layer loaded or adds it to the ray tracing far field ("Force Ray Tracing Far Field"). 5.7 also added Custom HLOD
+actors injected into the HLOD partition. No newer engine source on HLOD streaming was found.
+
+Here: `WorldPartition3D.stream_stand_ins` (on). partition() groups every stand-in hung on a coarser one by that
+parent and saves its meshes in a stand-in cell (a WorldCell with `stand_in_nodes` and `stand_in_meshes`) on the
+parent's level grid. A child is drawn only while a view is inside its parent's switch distance, so the cell's reach
+is that distance plus the parent's distance to the cell (and, for actor holds, the child's own switch distance plus
+its distance to the cell). Out, the node keeps a shared empty mesh with the same custom box: switch distances,
+visibility parents, hold indices and data-cell parents are all unchanged. A needed stand-in cell not in yet holds its
+parent (the same hold as actor cells), so a missing level always shows the next coarser one. The top level stays in.
+Stand-in cells load four times as many at once as actor cells (they hold a few meshes each); far grids are walked
+again only after a view moves half the hysteresis of their nearest cell (they were found with that padding).
+
+Two renderer fixes it needed (servers/rendering/renderer_scene_cull.cpp), both stock Godot behaviour:
+- Freeing an instance left it in its visibility parent's dependency set (a dangling pointer), read by the next base
+  change of that parent. free() now unhangs it both ways.
+- A parent whose last dependency left kept its stale "check inline" flag at depth 0, so its own distance check was
+  skipped and it drew at every distance (seen as 7,475 objects instead of 2,977). Hanging and unhanging now refresh
+  the parent's flags.
+- And the "dependency not indexed" error on a parent's base change is now a plain skip (hidden or pending
+  dependencies are linked when they are indexed).
+
+Results (cloud, lavapipe, `--fixed-fps 30`; update times are now also measured as thread CPU time, since lavapipe
+shares the 4 cores and wall-clock phase times there include preemption):
+- 44 km, 6,000 unique houses, 2 levels: shots byte-identical to the build before; video memory 224 -> 128 MB, static
+  540 -> 473 MB, peak RSS 1.91 -> 1.86 GB; update CPU p50 59 -> 76 us, p99 399 -> 289 us; teleport 1.5 km settles in
+  7 frames (6 before).
+- 8 km town, 3,000 unique houses, 3 levels (1,220 stand-in cells, 8,178 stand-in nodes): 16 shots byte-identical
+  across streamed stand-ins, everything loaded, and stand-ins kept loaded; video memory 180 -> 155 MB (most stand-ins
+  are inside reach in a town this size); teleport settles in 23 frames either way. Cost: update CPU mean 64 -> 215 us,
+  p99 0.43 -> 1.45 ms at 120 m/s (stand-in swaps run inside the 1.5 ms activation budget).
+- Before the second renderer fix, a build without stand-in streaming differed by up to 14 of 57,600 pixels at the
+  horizon: those were stand-ins drawn past their own switch distance, now gone.
+
+Occluders by distance (same round). The baked occluder cells (HLOD3D.occluders) were all loaded too: at 44 km with
+30,000 houses, 10.6 M occluder triangles in 26,500 nodes cost 607 MB of static memory (1,322 vs 715 MB without) and
+culled nothing on the town path (same object count with and without). Godot's occlusion buffer (raycast module,
+renderer_viewport.cpp) casts occlusion_rays_per_thread (512) x worker threads rays, one per buffer pixel: about 96
+rows at 16:9 with 32 threads, so with a 75 degree view one row is about 0.0136 rad and an occluder farther than ~73
+times its size covers no ray. `WorldPartition3D.occluder_distance` (2,048 m: a 28 m building) puts the occluders in
+1 km cells loaded within that distance; leaving an occluder out can only draw more, never less.
+- 44 km, 30,000 houses: static memory after the path 1,322 -> 786 MB; shots byte-identical to every occluder loaded.
+- 4 km town, 4,000 unique houses (where occluders do cull): shots byte-identical to every occluder loaded.
+
+Cloud timing caveat: on this sandbox even thread CPU time jumps by up to 1.9 ms in a plain arithmetic loop (measured
+9 Dec: 20 M clock reads, minimum step 173 ns, maximum 1.87 ms), so per-frame maxima and p99 of sub-millisecond
+phases are not trustworthy there; the bench now also sums thread CPU time per phase (`phase_cpu_total`), whose means
+are. PC jobs judge the worst frames.
+
 ## Sources
 
 - World Partition, https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine
@@ -184,3 +287,5 @@ Town of 4,000 houses, each its own mesh (`--unique`) with a static body, and 256
 - Unreal Engine 5.6 release, https://www.unrealengine.com/news/unreal-engine-5-6-is-now-available ; Fast Geometry Streaming guide, https://dev.epicgames.com/community/learning/knowledge-base/zqzP/unreal-engine-fast-geometry-streaming-guide ; its setup quoted in https://forums.unrealengine.com/t/how-to-properly-enable-asyncinitbody-to-be-able-to-use-fast-geo-streaming-ue-5-6/2613667
 - Guerrilla, Streaming the World of Horizon Zero Dawn, https://www.guerrilla-games.com/read/Streaming-the-World-of-Horizon-Zero-Dawn
 - Godot, Thread-safe APIs, https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html
+- World Partition HLOD (5.7 to 5.9), HLOD layer settings, https://dev.epicgames.com/documentation/unreal-engine/world-partition---hierarchical-level-of-detail-in-unreal-engine?application_version=5.7
+- Unreal Engine 5.7 release notes (Custom HLOD actors, FastGeo PSO precaching, PCG FastGeometry), https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-7-release-notes

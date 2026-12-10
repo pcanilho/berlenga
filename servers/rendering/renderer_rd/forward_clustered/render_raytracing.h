@@ -628,11 +628,12 @@ enum {
 	// past it are also listed for the points outside it.
 	RT_LIGHT_GRID_HALF_EXTENT = 256,
 	// The light visibility memory (binding 44): (place, light) pairs of two uints, then
-	// per-place lists of recently visible lights (a key and 8 entries). Must match
-	// RT_LIGHT_VIS_PAIRS / RT_LIGHT_VIS_LISTS in raytracing_lights_inc.glsl. 4.25 MiB.
+	// per-place lists of recently visible lights (a key and 8 entries), then the frame's pending
+	// outcomes (two uints a pair, 8 a list) that the fold before the next trace merges. Must match
+	// RT_LIGHT_VIS_PAIRS / RT_LIGHT_VIS_LISTS / RT_LIGHT_VIS_UINTS in raytracing_lights_inc.glsl. 8.25 MiB.
 	RT_LIGHT_VISIBILITY_PAIRS = 1 << 18,
 	RT_LIGHT_VISIBILITY_LISTS = 1 << 16,
-	RT_LIGHT_VISIBILITY_UINTS = RT_LIGHT_VISIBILITY_PAIRS * 2 + RT_LIGHT_VISIBILITY_LISTS * 9,
+	RT_LIGHT_VISIBILITY_UINTS = RT_LIGHT_VISIBILITY_PAIRS * 4 + RT_LIGHT_VISIBILITY_LISTS * 17,
 	// Radiance cache (binding 45, raytracing_radiance_cache_inc.glsl): 16 uints an entry.
 	RT_RADIANCE_CACHE_ENTRIES = 1 << 18,
 	RT_RADIANCE_CACHE_UINTS = RT_RADIANCE_CACHE_ENTRIES * 16,
@@ -1174,6 +1175,7 @@ struct RTMergedMMEntry {
 	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
 	uint64_t cached_mm_last_change = 0;
+	uint64_t source_id = 0; // Full RID id of the MultiMesh or particles it was built from: freed with them (prepare_frame).
 	bool blas_built_once = false;
 	bool indexed = false; // selects MODE_INDEXED vs MODE_NON_INDEXED variant
 	RTSurfaceData surface; // Traced geometry over the merged buffers, without motion vectors or BLAS.
@@ -1844,6 +1846,15 @@ class RenderRaytracing {
 	void _free_merged_mm_entry(RID p_handle);
 	void _print_mem_stats(uint32_t p_frame);
 	uint32_t mem_stats_pending_surfaces = 0; // Summed over the frame's views for RT_MEM_STATS.
+	uint64_t trace_primitives = 0; // Primitives in this frame's TLAS (largest view), for the trace's dispatch sizing.
+
+public:
+	// Primitives the last TLAS build put in the trace: the path tracer's dispatch sizing treats a sharp rise (hair or a
+	// dense mesh joining the trace) as a new, unmeasured cost.
+	uint64_t get_trace_primitives() const { return trace_primitives; }
+	void note_trace_primitives(uint64_t p_count) { trace_primitives = p_count; }
+
+private:
 	RID &_shared_merged_mm_handle(const RTInstanceSource &p_source, uint32_t p_surface_key);
 
 	// Dynamic BLAS scheduling (particles, camera-dependent MultiMesh, vertex captures). Budgets are shared by all viewports of a frame.
@@ -2331,6 +2342,8 @@ public:
 	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)
 	// rejects every other pixel before shading, as the raster sky's test against scene depth does.
 	static bool sky_after_trace_mask_wanted();
+	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
+	static bool sky_band_beside_trace_wanted();
 	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
 	RID rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // The mask alone.
 	RID rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const; // Sky colour + the mask.

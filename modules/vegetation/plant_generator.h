@@ -25,6 +25,8 @@
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 
+class ImporterMesh;
+
 class PlantSpecies;
 
 // Small plants for ground cover (docs/ideas/plant-generator.md), after Prusinkiewicz et al.,
@@ -273,6 +275,8 @@ private:
 		int last_card_indices = 0;
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
+	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
+	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
 		SURFACE_LEAF,
 		SURFACE_STEM,
@@ -672,6 +676,12 @@ public:
 	static int get_last_sets_cached() { return last_sets_cached; }
 	static bool parallel_sets;
 	static void _make_set_job(void *p_jobs, uint32_t p_index);
+	// A make_ method called on its own (not through make_sets) keeps its set in the world cache under the key make_sets
+	// gives the same call (docs/ideas/scene-cache.md): _set_cached(name, args, ...) returns the set, made by p_make
+	// (with p_user) only when the cache does not have it.
+	static Variant _set_cached(const char *p_method, const Array &p_args, Variant (*p_make)(void *), void *p_user);
+	static TypedArray<Resource> _make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range, float p_crown_base);
+	static TypedArray<Resource> _make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants, bool p_textures, const Dictionary &p_season);
 	static void _make_set_job_run(void *p_job);
 	static inline int last_sets_cached = 0;
 	static TypedArray<Resource> make_floor(FloorStand p_stand, int p_variants = 3, bool p_textures = true, float p_impostor_range = 15.0f, const Dictionary &p_season = Dictionary());

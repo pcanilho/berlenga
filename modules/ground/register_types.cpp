@@ -23,10 +23,12 @@
 #include "ground_debris_flow_3d.h"
 #include "ground_dust_3d.h"
 #include "ground_leg_mud_3d.h"
+#include "ground_ripples_gpu.h"
 #include "ground_surface_3d.h"
 #include "road_relief_3d.h"
 #include "street_water_3d.h"
 
+#include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 
 void initialize_ground_module(ModuleInitializationLevel p_level) {
@@ -42,6 +44,11 @@ void initialize_ground_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(GroundDebrisFlow3D);
 	GDREGISTER_CLASS(RoadRelief3D);
 	GDREGISTER_CLASS(StreetWater3D);
+	GDREGISTER_CLASS(GroundRipplesGPU);
+	// Where the wind ripples' steps run (GroundSurface3D): on the main thread (exact, the default), on a worker over
+	// a copy (the same steps a tick or more later), or as a compute pass (GroundRipplesGPU; the same rules, sums in
+	// another order). Read when a GroundSurface3D enters the tree.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "ground/ripples/step_mode", PROPERTY_HINT_ENUM, "Main Thread,Worker,GPU Compute"), 0);
 }
 
 void uninitialize_ground_module(ModuleInitializationLevel p_level) {

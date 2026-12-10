@@ -450,6 +450,7 @@ Patches:
 
 - `0001-apple-disable-absolute-paths.patch` ([GH-92010](https://github.com/godotengine/godot/pull/92010))
 - `0002-apple-m1-msaa-fix.patch` ([GH-115893](https://github.com/godotengine/godot/issues/115893))
+- `0004-preprocessor-token-name-memcpy.patch` ([GH-123319](https://github.com/godotengine/godot/pull/123319))
 
 
 ## graphite
@@ -975,6 +976,18 @@ Files extracted from upstream source:
 - `re-spirv.h`
 - `LICENSE`
 
+Patches:
+
+- `0001-forward-pointer-inlined-parameter-decorations.patch` (Berlenga, 8 Dec 2026): parse
+  `OpTypeForwardPointer` (PhysicalStorageBuffer pointers, GL_EXT_buffer_reference), and drop the words
+  reserved for decorations of inlined function parameters (glslang decorates a parameter pointing to a
+  PhysicalStorageBuffer pointer with `AliasedPointer`), which left zero words in the inlined module
+  ("Invalid instruction word count"). Neither is in upstream re-spirv or Godot master as of this date.
+  Also kept: a guard skipping results with no instruction in `Optimizer` (local, unnumbered).
+- `0002-unsupported-opcode-prescan.patch` (Berlenga, 8 Dec 2026): `Shader::parse` scans the module's opcodes
+  before inlining and rejects one holding an unsupported instruction (mesh/task stages, ray queries) at once,
+  reporting each opcode once per process instead of once per shader.
+
 
 ## rvo2
 
@@ -1082,6 +1095,7 @@ Patches:
 
 - `0001-zero-size-for-sc-sized-arrays.patch` ([GH-94985](https://github.com/godotengine/godot/pull/94985))
 - `0002-spirv-headers.patch` ([GH-111452](https://github.com/godotengine/godot/pull/111452))
+- `0004-findnode-lookup-table.patch` ([GH-121835](https://github.com/godotengine/godot/pull/121835))
 
 
 ## swappy-frame-pacing

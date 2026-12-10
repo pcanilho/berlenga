@@ -18,6 +18,10 @@
 
 #include "grass_field_3d.h"
 
+#ifdef __linux__
+#include <time.h>
+#endif
+
 #include "core/templates/hash_set.h"
 #include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
@@ -1403,36 +1407,44 @@ void vertex() {
 		ring_s = smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank);
 	}
 
-	// Wind at two thirds of the blade, in the blade's frame.
-	// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
-	// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
-	float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-	vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
-	vec2 wl = wind_l.xz;
-	float ws = length(wl);
-	// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
-	// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
-	// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
-	// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
-	// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
-	// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
-	float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
-	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
-	// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
-	if (trample_rect.z > 0.0) {
-		vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
-		if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
-			vec2 b = textureLod(trample_map, tuv, 0.0).rg;
-			float bl = length(b);
-			if (bl > 1e-3) {
-				vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
-				off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+	vec2 snow_pk = snow_pack_at(base_w);
+	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the sward, which it lets through by the blade's colour
+	// and back light) needs the varyings, not the blade's shape: the hit is already where raster draws it. Only a
+	// blade under a snow surface needs its shape there (v_snow, by its height under the pack). The sea's minimal
+	// any-hit pass; NVIDIA's ray tracing best practices.
+	bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
+	vec2 off = vec2(0.0, rest_lean);
+	if (shape) {
+		// Wind at two thirds of the blade, in the blade's frame.
+		// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
+		// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
+		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
+		vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
+		vec2 wl = wind_l.xz;
+		float ws = length(wl);
+		// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
+		// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
+		// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
+		// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
+		// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
+		// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
+		float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
+		off += (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
+		// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
+		if (trample_rect.z > 0.0) {
+			vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
+			if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
+				vec2 b = textureLod(trample_map, tuv, 0.0).rg;
+				float bl = length(b);
+				if (bl > 1e-3) {
+					vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
+					off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+				}
 			}
 		}
 	}
 	// Snow (docs/ideas/world-links.md): a settled pack's weight presses the sward flat, each blade its own way (the
 	// snow press, Koerner 2003); it stands again as the pack melts.
-	vec2 snow_pk = snow_pack_at(base_w);
 	float snow_p = snow_press(snow_pk, 1.0);
 	if (snow_p > 0.0) {
 		float sa = fract(rnd * 61.7) * 6.2832;
@@ -1560,71 +1572,76 @@ void vertex() {
 	if (v_hay >= 0.0) {
 		off = hay_lay * (1.42 + 0.06 * fract(rnd * 9.7)); // Cut: lying, not standing.
 	}
-	// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
-	float ang = min(length(off), 1.45);
-	vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
-	vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
-	vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
-	vec3 p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
-	vec3 tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
-	// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
-	// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
-	// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
-	// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
-	// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
-	// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
-	if (blade_arch > 0.0 && v_hay < 0.0) {
-		float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
-		float b0 = ang * 0.3;
-		float b1 = min(ang + arch, 2.5);
-		float db = b1 - b0;
-		float bt = b0 + db * t;
-		vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
-		p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
-		tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+	vec3 p = vec3(0.0);
+	vec3 across = vec3(1.0, 0.0, 0.0);
+	vec3 tangent = vec3(0.0, 1.0, 0.0);
+	if (shape) {
+		// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
+		float ang = min(length(off), 1.45);
+		vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
+		vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
+		vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
+		p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
+		tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
+		// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
+		// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
+		// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
+		// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
+		// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
+		// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
+		if (blade_arch > 0.0 && v_hay < 0.0) {
+			float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
+			float b0 = ang * 0.3;
+			float b1 = min(ang + arch, 2.5);
+			float db = b1 - b0;
+			float bt = b0 + db * t;
+			vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
+			p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
+			tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+		}
+		across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
+		if (blade_arch > 0.0 && v_hay < 0.0) {
+			across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
+		}
+		// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
+		// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
+		float tl = t * crop;
+		float taper = 1.0 - 0.9 * tl * tl;
+		p += across * side * w * taper;
+		// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
+		// view-space thickening), so the field stays full from every side. Always towards the main
+		// camera: in a shadow pass the light's camera would widen every blade across the sun and the
+		// sward would cast about twice the shadow it has.
+		vec3 cam_l = to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w);
+		vec2 to_cam = cam_l.xz - p.xz;
+		float cam_d = length(to_cam);
+		if (cam_d > 1e-3) {
+			to_cam /= cam_d;
+			float edge = 1.0 - abs(to_cam.y);
+			p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+		}
+		// Rounded across its width, as a real blade.
+		vec3 n = normalize(cross(across, tangent));
+		// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
+		// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
+		// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
+		// where the last blade is gone, the width of the band.
+		if (ring_blade) {
+			p *= ring_s;
+		} else if (fade_band.w > 0.0) {
+			float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
+			float order = floor(INSTANCE_CUSTOM.w) / 256.0;
+			p *= smoothstep(order, order + 0.15, keep_b * 1.15);
+		}
+		p -= to_local * vec3(0.0, go.z, 0.0);
+		if (v_hay >= 0.0) {
+			p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
+		}
+		// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
+		p += to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
+		VERTEX = p;
+		NORMAL = normalize(n + across * side * 0.9);
 	}
-	vec3 across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
-	if (blade_arch > 0.0 && v_hay < 0.0) {
-		across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
-	}
-	// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
-	// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
-	float tl = t * crop;
-	float taper = 1.0 - 0.9 * tl * tl;
-	p += across * side * w * taper;
-	// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
-	// view-space thickening), so the field stays full from every side. Always towards the main
-	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
-	// sward would cast about twice the shadow it has.
-	vec3 cam_l = to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w);
-	vec2 to_cam = cam_l.xz - p.xz;
-	float cam_d = length(to_cam);
-	if (cam_d > 1e-3) {
-		to_cam /= cam_d;
-		float edge = 1.0 - abs(to_cam.y);
-		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
-	}
-	// Rounded across its width, as a real blade.
-	vec3 n = normalize(cross(across, tangent));
-	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
-	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
-	// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
-	// where the last blade is gone, the width of the band.
-	if (ring_blade) {
-		p *= ring_s;
-	} else if (fade_band.w > 0.0) {
-		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
-		float order = floor(INSTANCE_CUSTOM.w) / 256.0;
-		p *= smoothstep(order, order + 0.15, keep_b * 1.15);
-	}
-	p -= to_local * vec3(0.0, go.z, 0.0);
-	if (v_hay >= 0.0) {
-		p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
-	}
-	// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
-	p += to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
-	VERTEX = p;
-	NORMAL = normalize(n + across * side * 0.9);
 
 	v_t = t;
 	v_dry = rnd;
@@ -1647,7 +1664,7 @@ void vertex() {
 		// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
 		// over the far rings, where a blade is a pixel or less and its own facing only flickers.
 		vec3 ground_n = vec3(0.0, 1.0, 0.0);
-		if (ground_data_rect.z > 0.0) {
+		if (shape && ground_data_rect.z > 0.0) {
 			vec2 ts = vec2(textureSize(ground_data_map, 0));
 			vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
 			vec2 du = vec2(1.0 / ts.x, 0.0);
@@ -1668,9 +1685,11 @@ void vertex() {
 	// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
 	// across the blades, as on hair. Tangent across the blade, square to the normal, so raster and the path
 	// tracer (which squares it) agree.
-	vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
-	TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
-	BINORMAL = normalize(cross(NORMAL, TANGENT));
+	if (shape) {
+		vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
+		TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
+		BINORMAL = normalize(cross(NORMAL, TANGENT));
+	}
 	// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
 	// post-fire green flush), fading over a year and a half; the plants' shader does the same.
 	v_flush = 0.0;
@@ -5046,6 +5065,18 @@ Vector3 GrassField3D::get_snowmelt_at(const Vector3 &p_position, int p_day) cons
 // same water before (several fields, four ground reads a cell), now the first field to step in a process frame moves
 // the shared map on and the rest show its texture (the flyweight pattern: shared state held once, Gamma et al. 1994).
 namespace {
+// The calling thread's CPU time (Linux; 0 elsewhere): a slow step whose CPU time is far below its wall time waited
+// (a lock, or the thread was not scheduled) rather than worked.
+uint64_t thread_cpu_usec() {
+#ifdef __linux__
+	timespec t;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+	return uint64_t(t.tv_sec) * 1000000 + uint64_t(t.tv_nsec) / 1000;
+#else
+	return 0;
+#endif
+}
+
 struct FloodShared {
 	int users = 0;
 	uint64_t frame = UINT64_MAX; // the process frame the map last moved on
@@ -5057,6 +5088,7 @@ struct FloodShared {
 	// The map in the making.
 	LocalVector<Color> cells;
 	int row = -1; // -1: none in the making
+	int col = 0; // the next cell of that row
 	bool pending_any = false;
 	Vector2i pending_origin;
 	float pending_y = 0.0f;
@@ -5123,25 +5155,51 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			fs.cells.resize(FLOOD_N * FLOOD_N);
 			fs.pending_any = false;
 			fs.row = 0;
+			fs.col = 0;
 		}
 		if (fs.row >= 0) {
-			// A forced map is made whole at once; the rest a few rows a frame.
-			const int rows_end = p_force ? FLOOD_N : MIN(fs.row + FLOOD_ROWS_PER_FRAME, FLOOD_N);
-			for (int y = fs.row; y < rows_end; y++) {
-				for (int x = 0; x < FLOOD_N; x++) {
-					const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
-					const Vector4 hw = water->high_water_at(pos);
-					Color &c = fs.cells[y * FLOOD_N + x];
-					if (hw.x > -1e20f && hw.y >= 0.0f) {
-						const Vector2 d(hw.z, hw.w);
-						c = Color(hw.x, hw.y, d.length_squared() > 1e-6f ? Math::atan2(d.y, d.x) : 100.0f, 1.0f);
-						fs.pending_any = true;
-					} else {
-						c = Color(0.0f, -1.0f, 100.0f, 0.0f);
+			// A forced map is made whole at once; the rest within a time budget a frame (a cell can cost some 80 us
+			// where the sea reads the ground four times for the beach's slope: four rows a frame were 20 ms frames).
+			const uint64_t budget_end = OS::get_singleton()->get_ticks_usec() + FLOOD_BUDGET_USEC;
+			int done = 0;
+			// BERLENGA_SLOW_TICK_MS: the slowest single water read of a step over a fifth of it is printed with its cell.
+			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+			uint64_t slow_us = 0;
+			uint64_t slow_cpu_us = 0;
+			Vector3 slow_pos;
+			const uint64_t cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			while (fs.row < FLOOD_N) {
+				const int x = fs.col;
+				const int y = fs.row;
+				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
+				const uint64_t read_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+				const uint64_t read_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+				const Vector4 hw = water->high_water_at(pos);
+				if (slow_ms > 0.0f) {
+					const uint64_t read_us = OS::get_singleton()->get_ticks_usec() - read_t;
+					if (read_us > slow_us) {
+						slow_us = read_us;
+						slow_cpu_us = thread_cpu_usec() - read_cpu_t;
+						slow_pos = pos;
 					}
 				}
+				Color &c = fs.cells[y * FLOOD_N + x];
+				if (hw.x > -1e20f && hw.y >= 0.0f) {
+					const Vector2 d(hw.z, hw.w);
+					c = Color(hw.x, hw.y, d.length_squared() > 1e-6f ? Math::atan2(d.y, d.x) : 100.0f, 1.0f);
+					fs.pending_any = true;
+				} else {
+					c = Color(0.0f, -1.0f, 100.0f, 0.0f);
+				}
+				if (++fs.col >= FLOOD_N) {
+					fs.col = 0;
+					fs.row++;
+				}
+				if (!p_force && (++done % FLOOD_MIN_CELLS) == 0 && OS::get_singleton()->get_ticks_usec() >= budget_end) {
+					break;
+				}
 			}
-			fs.row = rows_end;
+			const uint64_t finish_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
 			if (fs.row >= FLOOD_N) {
 				fs.row = -1;
 				fs.origin = fs.pending_origin;
@@ -5149,6 +5207,12 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 				fs.serial++;
 				if (fs.any) {
 					_flood_finish(fs.cells, fs.texture);
+				}
+			}
+			if (slow_ms > 0.0f) {
+				const uint64_t end_t = OS::get_singleton()->get_ticks_usec();
+				if (float(end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f > 0.2f * slow_ms) {
+					print_line(vformat("GRASS_FLOOD_SLOW frame %d: %.1f ms (cpu %.1f), %d cells, slowest read %.1f ms (cpu %.1f) at %s, finish %.1f ms", int64_t(frame), (end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f, (thread_cpu_usec() - cpu_t) * 0.001f, done, slow_us * 0.001f, slow_cpu_us * 0.001f, slow_pos, (end_t - finish_t) * 0.001f));
 				}
 			}
 		}
@@ -5688,6 +5752,7 @@ void GrassField3D::_far_bake_free() {
 	far_bake_blades = nullptr;
 	far_bake_ground_mat.unref();
 	far_bake_state = -1;
+	far_bake_serial++; // A readback under way is of this bake: dropped when it lands.
 }
 
 void GrassField3D::_far_bake_start() {
@@ -5794,19 +5859,31 @@ void GrassField3D::_far_bake_start() {
 	Ref<Material> sky_mat;
 	if (scene_env.is_valid() && scene_env->get_sky().is_valid()) {
 		sky_mat = scene_env->get_sky()->get_material();
-		sky->set_radiance_size(scene_env->get_sky()->get_radiance_size());
 	}
 	if (sky_mat.is_null()) {
 		sky_mat = Ref<Material>(memnew(ProceduralSkyMaterial));
 	}
 	sky->set_material(sky_mat);
 	sky->set_process_mode(Sky::PROCESS_MODE_QUALITY);
-	env->set_background(Environment::BG_SKY);
+	// Only the sky's light reaches the bake: the ground fills the view (the patch every view ray crosses), so no sky
+	// is drawn behind it, and the blades and ground are rough (roughness 0.55 and up, the ground 0.95), so they read
+	// only the radiance's blurred levels. A sky with TIME (the weather's clouds) redraws its radiance and background
+	// every frame the bake renders, at the scene's radiance size: 24.5 ms a bake frame on a 4090 under the cloud sky.
+	// The smallest radiance holds the same blurred light; a sky light capture's resolution follows what reads it
+	// (Unreal's SkyLight cubemap resolution, 128 by default).
+	sky->set_radiance_size(Sky::RADIANCE_SIZE_32);
+	env->set_background(Environment::BG_COLOR);
+	env->set_bg_color(Color(0, 0, 0));
 	env->set_sky(sky);
 	env->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
+	env->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
 	if (scene_env.is_valid()) {
 		env->set_sky_rotation(scene_env->get_sky_rotation());
-		env->set_ambient_source(scene_env->get_ambient_source());
+		// The scene's light from its background is its sky's here (the bake draws no background).
+		const bool scene_sky = scene_env->get_background() == Environment::BG_SKY;
+		const Environment::AmbientSource ambient_source = scene_env->get_ambient_source();
+		env->set_ambient_source(scene_sky && ambient_source == Environment::AMBIENT_SOURCE_BG ? Environment::AMBIENT_SOURCE_SKY : ambient_source);
+		env->set_reflection_source(scene_sky ? Environment::REFLECTION_SOURCE_SKY : Environment::REFLECTION_SOURCE_BG);
 		env->set_ambient_light_color(scene_env->get_ambient_light_color());
 		env->set_ambient_light_energy(scene_env->get_ambient_light_energy());
 		env->set_ambient_light_sky_contribution(scene_env->get_ambient_light_sky_contribution());
@@ -5862,6 +5939,7 @@ void GrassField3D::_far_bake_start() {
 	far_bake_blades = mmi;
 	far_bake_state = 0;
 	far_bake_wait = 0;
+	far_bake_landed = 0;
 	_far_bake_step(); // Sets up the first view.
 }
 
@@ -5875,8 +5953,10 @@ void GrassField3D::_far_bake_start() {
 void GrassField3D::_far_bake_step() {
 	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
 	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
-	constexpr int VIEWS = PER_ELEVATION * FAR_ELEVATIONS;
 	static_assert(sizeof(FAR_BAKE_ELEVATIONS_DEG) / sizeof(float) == FAR_ELEVATIONS);
+	if (far_bake_state >= PER_ELEVATION * FAR_ELEVATIONS) {
+		return; // Every view drawn: waiting for the last readbacks (_far_bake_take()).
+	}
 	if (far_bake_wait == 0) {
 		const int sub = far_bake_state % PER_ELEVATION;
 		const float elev = FAR_BAKE_ELEVATIONS_DEG[far_bake_state / PER_ELEVATION];
@@ -5892,8 +5972,63 @@ void GrassField3D::_far_bake_step() {
 	if (++far_bake_wait <= FAR_BAKE_FRAMES + (far_bake_state == 0 ? 2 : 0)) {
 		return;
 	}
-	far_bake_wait = 0;
-	Ref<Image> img = far_bake_vp->get_texture()->get_image();
+	// Read back without waiting: a synchronous get_image() stalls the main thread until the GPU has drawn the frame
+	// (a hitch of a frame's GPU time, or far more on a software device). The copy is issued on the render thread and
+	// lands a frame or two later (RenderingDevice::texture_get_data_async, the deferred readback every engine uses for
+	// GPU-to-CPU data: Unreal's FRHIGPUTextureReadback, Unity's AsyncGPUReadback). The copy is queued on the render
+	// thread ahead of the next view's changes and the next draw, so it holds the frame get_image() read, and the next
+	// view starts on the same frame as before: the bake is unchanged, frame for frame.
+	RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &GrassField3D::_far_bake_issue).bind(far_bake_vp->get_texture()->get_rid(), far_bake_serial, far_bake_state));
+	far_bake_state++;
+	far_bake_wait = 0; // The next process frame sets up the next view.
+}
+
+// On the render thread: copy the bake's frame as it stands and hand it back later.
+void GrassField3D::_far_bake_issue(RID p_viewport_texture, uint32_t p_serial, int p_view) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingDevice *rd = rs->get_rendering_device();
+	const RID tex = rd ? rs->texture_get_rd_texture(p_viewport_texture) : RID();
+	if (!tex.is_valid() || !rd->texture_is_valid(tex)) {
+		callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(Ref<Image>(), p_serial, p_view);
+		return;
+	}
+	const RD::TextureFormat tf = rd->texture_get_format(tex);
+	const Error err = rd->texture_get_data_async(tex, 0, callable_mp(this, &GrassField3D::_far_bake_on_data).bind(int(tf.width), int(tf.height), int(tf.format), p_serial, p_view));
+	if (err != OK) {
+		callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(Ref<Image>(), p_serial, p_view);
+	}
+}
+
+// When the copy lands: the image get_image() made of it (the same formats), for the main thread.
+void GrassField3D::_far_bake_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format, uint32_t p_serial, int p_view) {
+	Image::Format format = Image::FORMAT_MAX;
+	switch (p_format) {
+		case RD::DATA_FORMAT_R16G16B16A16_SFLOAT:
+			format = Image::FORMAT_RGBAH; // HDR 2D: linear.
+			break;
+		case RD::DATA_FORMAT_R8G8B8A8_UNORM:
+		case RD::DATA_FORMAT_R8G8B8A8_SRGB:
+			format = Image::FORMAT_RGBA8;
+			break;
+		default:
+			break;
+	}
+	Ref<Image> img;
+	if (format != Image::FORMAT_MAX && p_width > 0 && p_height > 0 && p_data.size() == Image::get_image_data_size(p_width, p_height, format, false)) {
+		img = Image::create_from_data(p_width, p_height, false, format, p_data);
+	}
+	callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(img, p_serial, p_view);
+}
+
+// On the main thread: the view's mean, then the next view, or the bake's result after the last.
+void GrassField3D::_far_bake_take(const Ref<Image> &p_img, uint32_t p_serial, int p_view) {
+	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
+	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
+	constexpr int VIEWS = PER_ELEVATION * FAR_ELEVATIONS;
+	if (p_serial != far_bake_serial || !far_bake_vp || p_view < 0 || p_view >= VIEWS) {
+		return; // A bake since freed or started again.
+	}
+	Ref<Image> img = p_img;
 	if (img.is_null() || img->is_empty()) {
 		_far_bake_free();
 		return;
@@ -5907,9 +6042,9 @@ void GrassField3D::_far_bake_step() {
 			sum += img->get_pixel(x, y);
 		}
 	}
-	far_bake_view[far_bake_state] = sum / float(img->get_width() * img->get_height());
-	if (++far_bake_state < VIEWS) {
-		return;
+	far_bake_view[p_view] = sum / float(img->get_width() * img->get_height());
+	if (++far_bake_landed < VIEWS) {
+		return; // More views to draw or land.
 	}
 	_far_bake_free();
 	// Per elevation: the albedo each azimuth needs. The white's diffuse light does not turn with the
@@ -7740,7 +7875,11 @@ void GrassField3D::_trample_step(double p_delta) {
 	trample_last = seen;
 	// The current in any water over the sward lays it downstream (WaterCurrentBend, Luhar and Nepf 2011).
 	if ((int)trample.size() == trample_resolution * trample_resolution) {
-		water_current.update(trample_origin, trample_resolution, trample_size / trample_resolution, p_delta, [&](const Vector3 &p) { return map ? map->get_height_at(p) : ground_y; });
+		// The ground the samples stand on: the data map's, or this field's flat height (its key for sharing).
+		uint32_t gy_bits;
+		memcpy(&gy_bits, &ground_y, sizeof(gy_bits));
+		const uint64_t ground_key = map ? (uint64_t(map->get_instance_id()) | 1) : ((uint64_t(gy_bits) << 1) | (uint64_t(1) << 63));
+		water_current.update(trample_origin, trample_resolution, trample_size / trample_resolution, p_delta, [&](const Vector3 &p) { return map ? map->get_height_at(p) : ground_y; }, ground_key);
 		trample_active = water_current.apply(trample, trample_resolution) || trample_active;
 	}
 	if (trample_active) {
@@ -7962,20 +8101,37 @@ void GrassField3D::_notification(int p_what) {
 				_season_step();
 				break;
 			}
+			// BERLENGA_SLOW_TICK_MS=N (the tree's slow step trace): a step of this field longer than N ms prints its
+			// phases, so a rare long step names its part.
+			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+			uint64_t phase_us[8] = {};
+			uint64_t phase_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+			const uint64_t step_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			auto phase = [&](int p_i) {
+				if (slow_ms > 0.0f) {
+					const uint64_t now = OS::get_singleton()->get_ticks_usec();
+					phase_us[p_i] += now - phase_t;
+					phase_t = now;
+				}
+			};
 			Viewport *vp = get_viewport();
 			Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
 			if (cam) {
 				update_at(cam->get_global_position());
+				phase(0);
 				if (fade_owner == this) {
 					_publish_sun_view(cam->get_global_position());
+					phase(1);
 					_far_view_step(cam);
 				} else if (_is_crop_view()) {
 					_far_view_step(cam);
 				}
+				phase(2);
 			}
 			if (trample_enabled && !trample.is_empty() && !still_frozen) {
 				_trample_step(get_process_delta_time());
 			}
+			phase(3);
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
 				if (wm->has_provider()) {
@@ -7984,14 +8140,28 @@ void GrassField3D::_notification(int p_what) {
 					_lodge_rows(LODGE_ROWS_PER_FRAME, cam->get_global_position());
 				}
 			}
+			phase(4);
 			if (flood_wash && cam) {
 				_flood_step(cam->get_global_position(), false);
 			}
+			phase(5);
 			_season_step();
+			phase(6);
 			if (far_bake_vp) {
 				_far_bake_step();
 			} else if (far_bake_queued && far_bake) {
 				_far_bake_start();
+			}
+			phase(7);
+			if (slow_ms > 0.0f) {
+				uint64_t total = 0;
+				for (int i = 0; i < 8; i++) {
+					total += phase_us[i];
+				}
+				if (total * 0.001f > slow_ms) {
+					print_line(vformat("GRASS_SLOW %s frame %d: %.1f ms, cpu %.1f (update_at %.1f, sun %.1f, far_view %.1f, trample %.1f, lodge %.1f, flood %.1f, season %.1f, far_bake %.1f)", get_name(), int64_t(Engine::get_singleton()->get_process_frames()), total * 0.001f, (thread_cpu_usec() - step_cpu_t) * 0.001f,
+							phase_us[0] * 0.001f, phase_us[1] * 0.001f, phase_us[2] * 0.001f, phase_us[3] * 0.001f, phase_us[4] * 0.001f, phase_us[5] * 0.001f, phase_us[6] * 0.001f, phase_us[7] * 0.001f));
+				}
 			}
 		} break;
 	}

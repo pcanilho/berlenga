@@ -23,6 +23,8 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint pad2;
 }
 rt_launch_band;
+// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
+#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
 #define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
@@ -55,6 +57,8 @@ rt_launch_band;
 #define RT_BOUNCE_MASK (RT_VIS_MASK | RT_SHADOW_GROUPS_MASK)
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
+// Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
+// scene_shader_raytracing.h), so a sample count change keeps every hit group. Read them in raygen alone.
 #define RT_SAMPLE_MODE_SHIFT 26u
 #define RT_SAMPLE_MODE_MASK 0x3u
 #define RT_SAMPLE_MODE_DYNAMIC 3u
