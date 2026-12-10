@@ -1950,8 +1950,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// cache (raygen, rt_orca_insert()). Surfaces too shiny for a direction bin are left out, so a lookup there
 		// falls to a coarser cell or misses and traces in full.
 		// Under fog the record keeps the surface's light without the segment's fog (raygen), as the history cache's.
-		rc_training = rc_training || (rt_orca_phase() == 1u && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS &&
-												((RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u));
+		bool orca_fog_ok = (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u;
+		rc_training = rc_training || (rt_orca_phase() == 1u && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && orca_fog_ok);
 		// A surface too shiny to cache keeps its cell from being read before the material for a while
 		// (rt_rc_end_before_material(), which looked the cell up). Only a cell that has an entry can be marked: a shiny
 		// surface in a cell no path has made yet goes unmarked until its first shiny hit after the entry exists, but
