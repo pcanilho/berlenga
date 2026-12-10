@@ -61,3 +61,17 @@ receivers with fog). Orthographic cameras get no masks with fog.
   and on against off (byte-identical expected), then a moving clip through perf_gate's tile test.
 - Census: triangles per cascade before and after.
 - 4090: meadow raster A/B, shadow pass ms.
+
+## Results (lavapipe, meadow, 10 Dec)
+
+- Why nothing was culled before: the fog switched the masks off; a `shadows_disabled` weather overlay with a 10,000 km
+  box marked every cell; and the fog variant of the mask shader declared a binding its layout did not provide, so the
+  fog pass never ran (fixed: the boxes buffer only in `MODE_BOXES`, the columns buffer in every variant).
+- GPU MultiMesh shadow triangles per cascade, cull off vs on: 1782/2258/2199/591 k vs 1438/1559/1211/396 k (-32%).
+- On vs off, per cascade masked alone: the far three are byte-identical; the nearest left 20 px at most 4/255. Wider
+  receivers (4x) and a deeper transmittance reach did not remove them; a 16x margin (which culls nothing in that
+  cascade) did. Cause: the GPU cull grew each plant's box by a third of its mesh's longest side, while the plants
+  declare (`vertex_motion_bound`) up to twice that (0.58 m guessed, 1.16 m declared). The margin is now never less than
+  the declared bound, as UE grows the bounds its instance and shadow culling test by `MaxWorldPositionOffsetDisplacement`.
+- Bench pitfall: after a rebuild that changes the world cache code, two launches at once race the plant cache and render
+  different scenes. Run one launch first.
