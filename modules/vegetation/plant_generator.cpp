@@ -7970,7 +7970,49 @@ bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET
 	return true;
 }
 
+// A set whose species hold live generators the saver cannot keep: TreeGenerator's near mesh source (the species'
+// near_mesh_source, not stored: a copy of the generator's internal state that builds a tree's full leaves or needles
+// when a field asks) and its deferred variant source. Loaded back, such a species has neither, so near shrubs and
+// trees drew their far leaves and fewer variants, unlike the launch that computed the set (meadow bamboo shot: 11%
+// of the pixels, the grove-edge shrubs). A cache must return what the computation returned or not be used.
+bool set_holds_live_sources(const Variant &p_value, HashSet<ObjectID> &r_seen) {
+	switch (p_value.get_type()) {
+		case Variant::ARRAY: {
+			const Array a = p_value;
+			for (int i = 0; i < a.size(); i++) {
+				if (set_holds_live_sources(a[i], r_seen)) {
+					return true;
+				}
+			}
+		} break;
+		case Variant::DICTIONARY: {
+			const Dictionary d = p_value;
+			for (const KeyValue<Variant, Variant> &kv : d) {
+				if (set_holds_live_sources(kv.value, r_seen)) {
+					return true;
+				}
+			}
+		} break;
+		case Variant::OBJECT: {
+			const PlantSpecies *sp = Object::cast_to<PlantSpecies>(p_value.get_validated_object());
+			if (!sp || r_seen.has(sp->get_instance_id())) {
+				return false;
+			}
+			r_seen.insert(sp->get_instance_id());
+			return sp->get_near_mesh_source() != nullptr || sp->has_meta(SNAME("_tree_variant_source"));
+		}
+		default:
+			break;
+	}
+	return false;
+}
+
 void set_store(const String &p_name, const Variant &p_result, const char *p_stage = SET_STAGE) {
+	HashSet<ObjectID> seen;
+	if (set_holds_live_sources(p_result, seen)) {
+		print_verbose(vformat("PlantGenerator: set %s holds live tree sources; not cached.", p_name));
+		return;
+	}
 	Ref<Resource> holder;
 	holder.instantiate();
 	holder->set_meta(SNAME("set"), p_result);
