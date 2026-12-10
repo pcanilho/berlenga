@@ -932,6 +932,7 @@ private:
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
 	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	static void _declare_vertex_bound(const Ref<Mesh> &p_mesh);
 	bool impostors_traced = false;
 	double impostor_check = 0.0;
 	// Live fires (WorldFire.burn_changed): checked twice a second; streamed tiles over the changed area are placed

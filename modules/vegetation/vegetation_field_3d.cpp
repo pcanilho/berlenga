@@ -3900,6 +3900,51 @@ static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms,
 	}
 }
 
+// The plant shader moves vertices well past the rest pose (PlantGenerator::get_displacement_bound(): a press lays a part
+// down, far cards grow, the far scale), with no wind too. Culling trusts a mesh's AABB, so each plant mesh drawn here
+// declares a box that holds every pose as its custom AABB (Godot's contract for vertex-moving shaders; Unreal's Max
+// World Position Offset Displacement, by which Nanite grows its instance and cluster bounds): the CPU culler and the
+// GPU-driven cull (which also grows each cluster's sphere by it) then never drop a plant whose leaves still show.
+// Impostor quads lean as a whole (plant_impostor.cpp, at most 1.1 rad) and take the far scale. Meshes that already
+// carry a custom AABB keep their producer's.
+void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
+	Ref<ArrayMesh> am = p_mesh;
+	if (am.is_null() || am->get_custom_aabb() != AABB() || am->get_surface_count() == 0) {
+		return;
+	}
+	static Mutex mutex;
+	static HashSet<ObjectID> declared;
+	{
+		MutexLock lock(mutex);
+		if (declared.has(am->get_instance_id())) {
+			return;
+		}
+		declared.insert(am->get_instance_id());
+	}
+	const Ref<ShaderMaterial> mat = am->surface_get_material(0);
+	if (mat.is_null()) {
+		return; // Crown hulls (StandardMaterial3D) do not move.
+	}
+	const AABB rest = am->get_aabb();
+	float bound = 0.0f;
+	if (am->has_meta(SNAME("impostor_of"))) {
+		const float top = MAX(rest.get_end().y, 0.0f);
+		const float reach = MAX(rest.position.abs().length(), rest.get_end().abs().length());
+		const float lean = Math::sin(1.1f) * 0.5f * top;
+		bound = lean + 0.6f * (reach + lean);
+	} else {
+		if (mat->get_shader().is_null() || !mat->get_shader()->get_code().contains("plant_pose(")) {
+			return; // Not PlantGenerator's plant shader (trees sway by their own bones).
+		}
+		bound = PlantGenerator::get_displacement_bound(am);
+	}
+	if (bound <= 0.0f) {
+		return;
+	}
+	// The root too: the shrinking effects (fire, the far fade, torn out) pull vertices towards it.
+	am->set_custom_aabb(rest.merge(AABB(Vector3(), Vector3())).grow(bound));
+}
+
 void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
 #ifdef VEGETATION_HAS_TREE_WIND
 	if (TreeWind3D::get_mesh_bone_count(p_mesh) > 0) {
@@ -3907,6 +3952,7 @@ void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &
 		return;
 	}
 #endif
+	_declare_vertex_bound(p_mesh);
 	p_mm->set_instance_count(p_xforms.size());
 	for (uint32_t i = 0; i < p_xforms.size(); i++) {
 		p_mm->set_instance_transform(i, p_xforms[i]);
@@ -4210,6 +4256,7 @@ void VegetationField3D::_draw_block_prepare(const DrawBlock &p_blk, DrawBlock::M
 	}
 	r_member.packed.resize(r_member.xforms.size() * DRAW_BLOCK_STRIDE);
 	_draw_block_member_records(r_member.xforms, r_member.customs, r_member.packed.ptrw());
+	_declare_vertex_bound(p_blk.draw_mesh);
 	r_member.box = _draw_block_member_aabb(p_blk.draw_mesh->get_aabb(), r_member.xforms);
 	r_member.bias = _lod_scale(r_member.xforms);
 }

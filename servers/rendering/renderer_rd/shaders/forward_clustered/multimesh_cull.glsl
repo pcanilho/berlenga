@@ -249,7 +249,7 @@ struct ClusterJob {
 	// Two-phase prepass occlusion (flag 4 jobs): first uint in the list buffer of a bit per record slot x cluster, set
 	// when phase 1 drew the pair; 0xFFFFFFFF: none.
 	uint drawn_bits;
-	uint pad_c0;
+	float displacement; // how far the shader can move a vertex past the rest pose (the mesh's custom AABB), mesh units
 	uint pad_c1;
 	uint pad_c2;
 };
@@ -608,7 +608,7 @@ void main() {
 		}
 	}
 	vec3 centre = (m * vec4(c.sphere.xyz, 1.0)).xyz;
-	float radius = c.sphere.w * scale + cj.eye.w;
+	float radius = (c.sphere.w + cj.displacement) * scale + cj.eye.w;
 	bool visible = true;
 	for (uint p = 0u; p < cj.plane_count; p++) {
 		if (dot(cj.planes[p].xyz, centre) - cj.planes[p].w > radius) {

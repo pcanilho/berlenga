@@ -1295,7 +1295,8 @@ protected:
 			float lod_floor;
 			float lod_eye[4]; // xyz: the main camera, w: the LOD distance multiplier
 			uint32_t drawn_bits; // two-phase prepass (flag 4): a bit per record slot x cluster phase 1 drew; 0xFFFFFFFF: none
-			uint32_t pad_c[3];
+			float displacement; // how far a vertex can move past the rest box (the mesh's custom AABB), mesh units
+			uint32_t pad_c[2];
 		};
 		static_assert(sizeof(ClusterJob) == 240);
 		RID pipeline_cluster;

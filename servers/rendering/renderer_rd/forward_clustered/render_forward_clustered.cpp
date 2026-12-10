@@ -3368,13 +3368,26 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// A vertex() that moves the vertices (wind, relief) can carry triangles out of their cluster's bounds: the same
 	// margin the instance cull grows its boxes by, and no backface cones (the normals move too).
 	const bool moves = p_surface->shader && p_surface->shader->uses_vertex;
+	RID moved_mesh = inst->data->base;
+	if (multimesh) {
+		RendererRD::MeshStorage::MultiMeshCullLayout layout;
+		moved_mesh = mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) ? layout.mesh : RID();
+	}
 	if (moves) {
-		RID mesh = inst->data->base;
-		if (multimesh) {
-			RendererRD::MeshStorage::MultiMeshCullLayout layout;
-			mesh = mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) ? layout.mesh : RID();
-		}
-		job.eye[3] = mesh.is_valid() ? 0.33f * float(mesh_storage->mesh_get_aabb(mesh, RID()).get_longest_axis_size()) : 0.0f;
+		job.eye[3] = moved_mesh.is_valid() ? 0.33f * float(mesh_storage->mesh_get_aabb(moved_mesh, RID()).get_longest_axis_size()) : 0.0f;
+	}
+	// A custom AABB is the box its owner declares for every pose the shader gives the mesh (plants:
+	// PlantGenerator::get_displacement_bound()): no vertex moves farther than it reaches past the rest box, so each
+	// cluster's sphere grows by that, in the mesh's units (Unreal's Max World Position Offset Displacement grows Nanite's
+	// cluster bounds the same way). Without it a cluster whose leaves a press laid outside its rest sphere was culled
+	// while they still showed.
+	job.displacement = 0.0f;
+	if (moved_mesh.is_valid() && mesh_storage->mesh_get_custom_aabb(moved_mesh) != AABB()) {
+		const AABB rest = mesh_storage->mesh_get_rest_aabb(moved_mesh);
+		const AABB bound = mesh_storage->mesh_get_custom_aabb(moved_mesh);
+		const Vector3 below = rest.position - bound.position;
+		const Vector3 above = bound.get_end() - rest.get_end();
+		job.displacement = MAX(0.0f, float(MAX(MAX(MAX(below.x, below.y), below.z), MAX(MAX(above.x, above.y), above.z))));
 	}
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
 	job.record_count = record_count;
