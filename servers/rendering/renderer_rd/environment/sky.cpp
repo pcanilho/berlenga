@@ -37,6 +37,7 @@
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -345,6 +346,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	ERR_FAIL_COND(!scene_singleton->sky.sky_shader.shader.version_is_valid(version));
 
 	// The compute variants of the lower resolution passes (async-sky.md), single view only.
+	wait_compute_pipelines();
 	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
 		compute_shaders[i] = RID();
 		compute_pipelines[i] = RID(); // Freed with their shader.
@@ -359,16 +361,10 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 		compute_uniforms = gen_code.uniforms;
 		compute_globals = SkyComputeShaderRD::convert_code(gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 		// A shader that marches by REPROJECTION_SEGMENT gets several invocations per pixel in its compute passes,
-		// composited front to back (rendering/environment/sky/march_segments).
+		// composited front to back (rendering/environment/sky/march_segments, compiled in compile_compute()).
 		compute_defines = gen_code.defines;
-		const int segments = scene_singleton->sky.sky_compute.segments;
-		if (uses_segments && segments > 1) {
-			compute_defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", segments));
-			if (scene_singleton->sky.sky_compute.segment_share) {
-				compute_defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
-			}
-		}
-		compile_compute(scene_singleton->sky._compute_group());
+		compute_uses_segments = uses_segments;
+		compile_compute(scene_singleton->sky._compute_group(), scene_singleton->sky._compute_segments());
 	}
 
 	ubo_size = gen_code.uniform_total_size;
@@ -394,14 +390,16 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	valid = true;
 }
 
-void SkyRD::SkyShaderData::compile_compute(int p_group) {
+void SkyRD::SkyShaderData::compile_compute(int p_group, int p_segments) {
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 	SkyComputeShaderRD &compute_shader = scene_singleton->sky.sky_compute.shader;
+	wait_compute_pipelines(); // their shaders are about to be freed
 	for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
 		compute_shaders[i] = RID();
 		compute_pipelines[i] = RID(); // Freed with their shader.
 	}
 	compute_group = p_group;
+	compute_segments = p_segments;
 	if (compute_code.is_empty()) {
 		return;
 	}
@@ -411,6 +409,12 @@ void SkyRD::SkyShaderData::compile_compute(int p_group) {
 	// The workgroup (rendering/environment/sky/compute_group): 8 x 8 by default; 8 x 4 or 4 x 4 make 2 or 4 times
 	// the workgroups of the same pixels, so a small pass (the radiance map's band) reaches more SMs.
 	Vector<String> defines = compute_defines;
+	if (compute_uses_segments && p_segments > 1) {
+		defines.push_back(vformat("\n#define SKY_SEGMENTED\n#define SKY_SEGMENT_COUNT %d\n", p_segments));
+		if (scene_singleton->sky.sky_compute.segment_share) {
+			defines.push_back("\n#define SKY_SEGMENT_SHARE\n");
+		}
+	}
 	if (p_group == 1) {
 		defines.push_back("\n#define SKY_GROUP_X 8\n#define SKY_GROUP_Y 4\n");
 	} else if (p_group == 2) {
@@ -418,13 +422,51 @@ void SkyRD::SkyShaderData::compile_compute(int p_group) {
 	}
 	compute_shader.version_set_compute_code(compute_version, compute_code, compute_uniforms, compute_globals, defines);
 	if (compute_shader.version_is_valid(compute_version)) {
-		// The pipelines are made on first use (SkyRD::_compute_sky), as the raster ones are on first draw.
 		for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
 			compute_shaders[i] = compute_shader.version_get_shader(compute_version, i);
+		}
+		// The pipelines are made on a worker now (is_compute_ready()), or on first use (SkyRD::_compute_sky) with
+		// rendering/environment/sky/async_compute_pipelines off.
+		if (GLOBAL_GET_CACHED(bool, "rendering/environment/sky/async_compute_pipelines")) {
+			// One per variant, side by side (each is a whole driver compile); reported meanwhile by
+			// get_rendering_not_ready_reasons() as a pipeline compilation.
+			for (int i = 0; i < SKY_COMPUTE_VERSION_MAX; i++) {
+				pipeline_hash_map_rd_compilations_in_flight.increment();
+			}
+			compute_task = WorkerThreadPool::get_singleton()->add_native_group_task(
+					[](void *p_data, uint32_t p_index) { static_cast<SkyShaderData *>(p_data)->_make_compute_pipeline(SkyComputeVersion(p_index)); },
+					this, SKY_COMPUTE_VERSION_MAX, -1, true, "Sky compute pipelines");
 		}
 	} else {
 		WARN_PRINT_ONCE("A sky shader's compute variant failed to compile: its lower resolution passes stay raster.");
 	}
+}
+
+void SkyRD::SkyShaderData::_make_compute_pipeline(SkyComputeVersion p_version) {
+	if (compute_shaders[p_version].is_valid()) {
+		const uint64_t start = OS::get_singleton()->get_ticks_usec();
+		compute_pipelines[p_version] = RD::get_singleton()->compute_pipeline_create(compute_shaders[p_version]);
+		if (compute_pipelines[p_version].is_valid()) {
+			compute_ready_mask.fetch_or(1u << p_version, std::memory_order_release);
+		}
+		print_verbose(vformat("Sky: compute pipeline %d made on a worker in %d ms.", p_version, int((OS::get_singleton()->get_ticks_usec() - start) / 1000)));
+	}
+	pipeline_hash_map_rd_compilations_in_flight.decrement();
+}
+
+void SkyRD::SkyShaderData::wait_compute_pipelines() {
+	if (compute_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(compute_task);
+		compute_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	compute_ready_mask.store(0, std::memory_order_relaxed);
+}
+
+bool SkyRD::SkyShaderData::is_compute_ready(SkyComputeVersion p_version) const {
+	if (!GLOBAL_GET_CACHED(bool, "rendering/environment/sky/async_compute_pipelines")) {
+		return true; // made on first use
+	}
+	return compute_ready_mask.load(std::memory_order_acquire) & (1u << p_version);
 }
 
 int SkyRD::_compute_group() const {
@@ -434,13 +476,26 @@ int SkyRD::_compute_group() const {
 	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/compute_group"), 0, 2); // 4x4 by default: on the 4090, 3.6 ms off the reprojected pass and 1.6 ms off the radiance band (8 Dec)
 }
 
+int SkyRD::_compute_segments() const {
+	if (sky_compute.segments_env > 0) {
+		return sky_compute.segments_env;
+	}
+	return CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/march_segments"), 1, 8);
+}
+
 void SkyRD::_sync_compute_group(SkyShaderData *p_shader_data) {
 	if (p_shader_data && !p_shader_data->compute_code.is_empty()) {
 		const int group = _compute_group();
+		const int segments = p_shader_data->compute_uses_segments ? _compute_segments() : p_shader_data->compute_segments;
 		if (group != p_shader_data->compute_group) {
 			static const char *names[3] = { "8x8", "8x4", "4x4" };
 			print_line(vformat("Sky: the compute passes' workgroup is now %s (rendering/environment/sky/compute_group).", names[group]));
-			p_shader_data->compile_compute(group);
+		}
+		if (segments != p_shader_data->compute_segments) {
+			print_line(vformat("Sky: the compute passes now march each pixel with %d invocations (rendering/environment/sky/march_segments).", segments));
+		}
+		if (group != p_shader_data->compute_group || segments != p_shader_data->compute_segments) {
+			p_shader_data->compile_compute(group, segments);
 		}
 	}
 }
@@ -465,6 +520,7 @@ Pair<ShaderRD *, RID> SkyRD::SkyShaderData::get_native_shader_and_version() cons
 }
 
 SkyRD::SkyShaderData::~SkyShaderData() {
+	wait_compute_pipelines(); // the worker writes into this
 	RendererSceneRenderRD *scene_singleton = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton);
 	ERR_FAIL_NULL(scene_singleton);
 	//pipeline variants will clear themselves if shader is gone
@@ -1100,12 +1156,8 @@ void SkyRD::init() {
 				sky_compute.shader.initialize(compute_modes, defines);
 				sky_compute.supported = true;
 				sky_compute.main_queue = env == "compute";
-				sky_compute.segments = GLOBAL_GET("rendering/environment/sky/march_segments");
 				const String env_segments = OS::get_singleton()->get_environment("RD_SKY_SEGMENTS");
-				if (!env_segments.is_empty()) {
-					sky_compute.segments = env_segments.to_int();
-				}
-				sky_compute.segments = CLAMP(sky_compute.segments, 1, 8);
+				sky_compute.segments_env = env_segments.is_empty() ? 0 : CLAMP(env_segments.to_int(), 1, 8);
 				// RD_SKY_GROUP=8x8|8x4|4x4: the compute passes' workgroup for the whole run, over the per-frame
 				// rendering/environment/sky/compute_group (an A/B switch, issue 435).
 				const String env_group = OS::get_singleton()->get_environment("RD_SKY_GROUP");
@@ -1978,6 +2030,10 @@ SkyRD::SkyResMode SkyRD::_res_mode(const SkyShaderData *p_shader_data) const {
 	if ((p_shader_data->uses_half_res && p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_HALF_RES].is_null()) || (p_shader_data->uses_quarter_res && p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_QUARTER_RES].is_null())) {
 		return SKY_RES_RASTER;
 	}
+	// Raster until the worker has made the compute pipelines (the same image; the sky's textures start again once).
+	if ((p_shader_data->uses_half_res && !p_shader_data->is_compute_ready(SKY_COMPUTE_VERSION_HALF_RES)) || (p_shader_data->uses_quarter_res && !p_shader_data->is_compute_ready(SKY_COMPUTE_VERSION_QUARTER_RES))) {
+		return SKY_RES_RASTER;
+	}
 	if (sky_compute.main_queue) {
 		return SKY_RES_COMPUTE;
 	}
@@ -2000,7 +2056,7 @@ bool SkyRD::screen_scope_available() {
 }
 
 SkyRD::SkyResMode SkyRD::_octmap_band_mode(const SkyShaderData *p_shader_data) const {
-	if (!sky_compute.supported || texture_format != RD::DATA_FORMAT_R16G16B16A16_SFLOAT || p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES].is_null()) {
+	if (!sky_compute.supported || texture_format != RD::DATA_FORMAT_R16G16B16A16_SFLOAT || p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_OCTMAP_HALF_RES].is_null() || !p_shader_data->is_compute_ready(SKY_COMPUTE_VERSION_OCTMAP_HALF_RES)) {
 		return SKY_RES_RASTER;
 	}
 	if (sky_compute.main_queue) {

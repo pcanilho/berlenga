@@ -3832,9 +3832,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/camera/auto_exposure/local_shadow_contrast", PROPERTY_HINT_RANGE, "0,1,0.01"), 1.0);
 
 	GLOBAL_DEF_RST("rendering/environment/sky/async_compute", true);
+	GLOBAL_DEF_RST("rendering/environment/sky/async_compute_pipelines", true);
 	GLOBAL_DEF("rendering/environment/sky/async_radiance_filter", true);
 	GLOBAL_DEF("rendering/lights_and_shadows/group_shadow_cache_copies", true);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/environment/sky/march_segments", PROPERTY_HINT_RANGE, "1,8,1"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/march_segments", PROPERTY_HINT_RANGE, "1,8,1"), 1);
 	GLOBAL_DEF_RST("rendering/environment/sky/march_segments_share", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/compute_group", PROPERTY_HINT_ENUM, "8x8,8x4,4x4"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
@@ -3922,6 +3923,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
+	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
@@ -3936,6 +3938,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/caustics", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/medium_max_scatter_events", PROPERTY_HINT_RANGE, "-1,16,1"), -1);
 	GLOBAL_DEF("rendering/pathtracing/subsurface_scattering", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/subsurface_scattering_scale", PROPERTY_HINT_RANGE, "0.0001,1,0.0001,or_greater,suffix:m"), 0.01);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/caustics_area", PROPERTY_HINT_RANGE, "4,512,0.1,or_greater,suffix:m"), 16.0);
@@ -3968,6 +3971,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/precompile/max_variants", PROPERTY_HINT_RANGE, "0,8,1"), 4);
 	GLOBAL_DEF("rendering/pathtracing/precompile/parallel_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/on_cpu_device", false);
+	GLOBAL_DEF("rendering/pathtracing/precompile/general_shader_library", true);
+	GLOBAL_DEF("rendering/pathtracing/precompile/predict_scene_features", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_max_ticks", PROPERTY_HINT_RANGE, "1,10000000,1,or_greater"), 100000.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_opacity", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.35);
 	// Transparency budgets are live UBO parameters.

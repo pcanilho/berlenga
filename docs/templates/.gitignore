@@ -1,0 +1,2 @@
+# Each template builds its scene with build.gd; the generated scene is not kept.
+*/main.tscn

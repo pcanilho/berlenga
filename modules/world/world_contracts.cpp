@@ -442,7 +442,7 @@ float WorldWater::height_at(const Vector3 &p_position) const {
 	return r;
 }
 
-void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const {
+void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_heights, bool p_workers) const {
 	if (p_count <= 0) {
 		return;
 	}
@@ -500,9 +500,15 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 			}
 		}
 	};
-	auto run = [](void *p_job, uint32_t p_chunk) { (*static_cast<decltype(job) *>(p_job))(p_chunk); };
-	WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(run, &job, chunks, -1, true, "WorldWater heights");
-	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	if (p_workers) {
+		auto run = [](void *p_job, uint32_t p_chunk) { (*static_cast<decltype(job) *>(p_job))(p_chunk); };
+		WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(run, &job, chunks, -1, true, "WorldWater heights");
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	} else {
+		for (int c = 0; c < chunks; c++) {
+			job(uint32_t(c));
+		}
+	}
 	for (int i = 0; i < p_count; i++) {
 		r_heights[i] = Math::is_finite(above[i]) ? above[i] : below[i];
 	}

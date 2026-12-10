@@ -460,7 +460,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if ((shadow_pass || (p_pass_mode == PASS_MODE_DEPTH && !(surf->shader->discard_only_camera_cutout && surf->owner->in_camera_cutout))) && !peel_front_pass) { //regular depth pass can use these too
 			material_uniform_set = surf->material_uniform_set_shadow;
 			shader = surf->shader_shadow;
-			mesh_surface = surf->surface_shadow;
+			mesh_surface = (shadow_pass && surf->surface_shadow_only) ? surf->surface_shadow_only : surf->surface_shadow;
 
 		} else {
 #ifdef DEBUG_ENABLED
@@ -1448,9 +1448,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			surf->sort.uses_lightmap = 0;
 
 			// LOD
-			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			// Shadow passes pick from the shadow-only surface's own LOD list when it has one.
+			void *lod_surface = (p_render_data->scene_data->shadow_pass && surf->surface_shadow_only) ? surf->surface_shadow_only : surf->surface;
+			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -5027,6 +5029,20 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	} else {
 		material_shadow = p_material;
 	}
+	// A shadow mesh in the surface's own vertex format (not the importer's position-only one) holds shadow-only levels
+	// for its own material: shadow passes draw it instead (RenderForwardClustered::_fill_render_list picks its LOD).
+	void *surface_shadow_only = nullptr;
+	static const bool shadow_only_meshes = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
+	if (shadow_only_meshes && material_shadow == p_material) {
+		RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
+		if (shadow_mesh.is_valid() && p_surface < mesh_storage->mesh_get_surface_count(shadow_mesh)) {
+			void *s = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			void *own = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+			if (s && own && mesh_storage->mesh_surface_get_format(s) == mesh_storage->mesh_surface_get_format(own) && mesh_storage->mesh_surface_get_primitive(s) == mesh_storage->mesh_surface_get_primitive(own)) {
+				surface_shadow_only = s;
+			}
+		}
+	}
 
 	GeometryInstanceSurfaceDataCache *sdcache = geometry_instance_surface_alloc.alloc();
 
@@ -5049,6 +5065,7 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	sdcache->material_uniform_set_shadow = material_shadow->uniform_set;
 
 	sdcache->surface_shadow = surface_shadow ? surface_shadow : sdcache->surface;
+	sdcache->surface_shadow_only = surface_shadow_only;
 
 	sdcache->owner = ginstance;
 

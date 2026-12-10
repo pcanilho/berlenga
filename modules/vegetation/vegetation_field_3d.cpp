@@ -2599,41 +2599,52 @@ void VegetationField3D::_publish_deadwood(const LocalVector<const LocalVector<De
 }
 
 void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks) const {
+	PlaceRun run;
+	_place_run(p_setup, p_tiles, p_halo, r_tiles, p_rocks, run, 0);
+}
+
+// _place() in slices: species after species, halo tile after halo tile, until p_deadline_usec (0: none) has passed,
+// then false with where it stopped kept in r_run, which holds everything one species leaves to the next. Called again with the same r_run it
+// goes on where it stopped, so the tiles come out as one call makes them.
+bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const {
 	const VegetationObstacles &rocks = p_rocks ? *p_rocks : p_setup.obstacles;
-	// The climate's bare share (WorldContracts::climate_bare_share_at) on 32 m cells: it follows the climate map's
-	// slow change, the patches themselves come from bare_patch at each plant.
-	HashMap<Vector2i, float> bare_cells;
-	// The July mean on the same cells (WorldContracts::climate_july_at at the cell's ground), for the cover's cold stature.
-	HashMap<Vector2i, float> july_cells;
-	// Frost-sorted ground's producer (RockField3D), when one is registered.
-	const WorldGround *frost_ground = nullptr;
-	if (const LocalVector<WorldFrostSortedProvider *> *fl = WorldContracts::frost_sorted_providers_list(); fl && !fl->is_empty()) {
-		frost_ground = WorldContracts::ground();
-	}
-	const WorldFrostSortedBatch frost_batch; // (the producer keeps the climate and fall lines over this placement)
 	const int species_count = p_setup.species.size();
 	const float ts = p_setup.tile_size;
 	const Rect2 &rect = p_setup.rect;
 	TerrainDataMap3D *map = p_setup.map;
-	r_tiles.resize(p_tiles.size.x * p_tiles.size.y);
-	for (int i = 0; i < int(r_tiles.size()); i++) {
-		TileOut &t = r_tiles[i];
-		t.tile = p_tiles.position + Vector2i(i % p_tiles.size.x, i / p_tiles.size.x);
-		t.species.resize(species_count);
+	if (!r_run.started) {
+		r_run.started = true;
+		r_tiles.resize(p_tiles.size.x * p_tiles.size.y);
+		for (int i = 0; i < int(r_tiles.size()); i++) {
+			TileOut &t = r_tiles[i];
+			t.tile = p_tiles.position + Vector2i(i % p_tiles.size.x, i / p_tiles.size.x);
+			t.species.resize(species_count);
+		}
+		// Frost-sorted ground's producer (RockField3D), when one is registered.
+		if (const LocalVector<WorldFrostSortedProvider *> *fl = WorldContracts::frost_sorted_providers_list(); fl && !fl->is_empty()) {
+			r_run.frost_ground = WorldContracts::ground();
+		}
 	}
+	// The climate's bare share (WorldContracts::climate_bare_share_at) on 32 m cells: it follows the climate map's
+	// slow change, the patches themselves come from bare_patch at each plant.
+	HashMap<Vector2i, float> &bare_cells = r_run.bare_cells;
+	// The July mean on the same cells (WorldContracts::climate_july_at at the cell's ground), for the cover's cold stature.
+	HashMap<Vector2i, float> &july_cells = r_run.july_cells;
+	const WorldGround *frost_ground = r_run.frost_ground;
+	const WorldFrostSortedBatch frost_batch; // (the producer keeps the climate and fall lines over this placement)
 	const Rect2 core(Vector2(p_tiles.position) * ts, Vector2(p_tiles.size) * ts);
 	// Footprints of placed plants and the crowns placed so far, in hash grids.
 	const float grid_cell = p_setup.grid_cell;
-	HashMap<Vector2i, LocalVector<int>> grid;
-	LocalVector<Placed> placed;
-	LocalVector<Crown> local_crowns;
-	HashMap<Vector2i, LocalVector<int>> local_crown_grid;
-	LocalVector<Deadwood> local_deadwood; // Logs placed so far (and the canopy field's, through _deadwood_at()).
-	HashMap<Vector2i, LocalVector<int>> local_deadwood_grid;
+	HashMap<Vector2i, LocalVector<int>> &grid = r_run.grid;
+	LocalVector<Placed> &placed = r_run.placed;
+	LocalVector<Crown> &local_crowns = r_run.local_crowns;
+	HashMap<Vector2i, LocalVector<int>> &local_crown_grid = r_run.local_crown_grid;
+	LocalVector<Deadwood> &local_deadwood = r_run.local_deadwood; // Logs placed so far (and the canopy field's, through _deadwood_at()).
+	HashMap<Vector2i, LocalVector<int>> &local_deadwood_grid = r_run.local_deadwood_grid;
 	const float crown_reach = p_setup.crown_max * 1.4f;
 	// Leaf drift (_litter_drift), cached on DRIFT_CELL cells as the litter species ask for it (they come after the trees
 	// and logs, so those are placed by then).
-	HashMap<Vector2i, float> drift_cache;
+	HashMap<Vector2i, float> &drift_cache = r_run.drift_cache;
 	auto drift_at = [&](const Vector2 &p_xz) -> float {
 		const Vector2i k(int(Math::floor(p_xz.x / DRIFT_CELL)), int(Math::floor(p_xz.y / DRIFT_CELL)));
 		if (const float *c = drift_cache.getptr(k)) {
@@ -2666,7 +2677,9 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 	const int map_tx1 = int(Math::ceil((rect.position.x + rect.size.x) / ts));
 	const int map_tz1 = int(Math::ceil((rect.position.y + rect.size.y) / ts));
 
-	for (int s = 0; s < species_count; s++) {
+	const int first_species = r_run.next_species;
+	const int first_tile = r_run.next_tile;
+	for (int s = first_species; s < species_count; s++) {
 		const PlaceSpecies &ps = p_setup.species[s];
 		const Ref<PlantSpecies> &sp = ps.sp;
 		if (sp.is_null()) {
@@ -2763,8 +2776,20 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		LocalVector<float> row_rank;
 		LocalVector<uint32_t> row_key;
 
-		for (int tz = tz0; tz < tz1; tz++) {
-			for (int tx = tx0; tx < tx1; tx++) {
+		// The halo's tiles in rows; a slice can stop before any of them (each tile starts its mounds and rows afresh,
+		// and all a tile leaves to the next is in r_run).
+		const int tiles_w = MAX(tx1 - tx0, 0);
+		const int tiles_n = tiles_w * MAX(tz1 - tz0, 0);
+		const int tile_from = s == first_species ? first_tile : 0;
+		for (int tile_k = tile_from; tile_k < tiles_n; tile_k++) {
+			if (p_deadline_usec && (s > first_species || tile_k > first_tile) && OS::get_singleton()->get_ticks_usec() >= p_deadline_usec) {
+				r_run.next_species = s;
+				r_run.next_tile = tile_k;
+				return false;
+			}
+			{
+				const int tz = tz0 + tile_k / tiles_w;
+				const int tx = tx0 + tile_k % tiles_w;
 				const Vector2i tile(tx, tz);
 				const bool in_core = p_tiles.has_point(tile);
 				TileOut *out = in_core ? &r_tiles[(tz - p_tiles.position.y) * p_tiles.size.x + (tx - p_tiles.position.x)] : nullptr;
@@ -3826,6 +3851,8 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 			}
 		}
 	}
+	r_run.next_species = species_count;
+	return true;
 }
 
 // A cell's MultiMesh: one record per plant, or for a rigged tree one per bone, which TreeWind3D
@@ -7933,10 +7960,49 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 // The main thread adds a placed tile's species to the scene within stream_budget_msec a frame,
 // only out to each species' visibility range, and frees tiles once they are past the radius.
 
+// A tile is placed in slices of about STREAM_SLICE_USEC (_place_run(), a halo tile at a time), each its own
+// low-priority task that queues the next as it ends: other low-priority work (the mist's steps, other fields' tiles)
+// takes its turn between them instead of waiting behind a whole tile (up to 2.3 s in the valley). Cooperative time
+// slicing of long jobs, as a job system wants them (Gyrling, "Parallelizing the Naughty Dog Engine Using Fibers",
+// GDC 2015: keep jobs short so none holds a worker; Unreal's UE::Tasks and Unity's jobs say the same). Each slice
+// waits for the one that queued it, so every task is waited for once; the main thread waits for the last.
 void VegetationField3D::_stream_job(void *p_job) {
 	StreamJob *job = static_cast<StreamJob *>(p_job);
-	job->field->_place(job->field->stream_setup, Rect2i(job->tile, Vector2i(1, 1)), true, job->out, job->own_rocks ? &job->rocks : nullptr);
+	WorkerThreadPool::TaskID prev;
+	{
+		MutexLock lock(job->mutex);
+		prev = job->prev_task;
+		job->prev_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	if (prev != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(prev); // Has queued this one and is returning.
+	}
+	if (!job->cancel.is_set()) {
+		const uint64_t deadline = OS::get_singleton()->get_ticks_usec() + STREAM_SLICE_USEC;
+		if (!job->field->_place_run(job->field->stream_setup, Rect2i(job->tile, Vector2i(1, 1)), true, job->out, job->own_rocks ? &job->rocks : nullptr, job->run, deadline)) {
+			MutexLock lock(job->mutex);
+			job->prev_task = job->task;
+			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
+			return;
+		}
+	}
 	job->done.set();
+}
+
+// Ends a tile's job: a slice under way finishes, the rest are not run (cancel), then the last one is waited for.
+void VegetationField3D::_stream_job_finish(StreamJob *p_job, bool p_cancel) {
+	if (p_cancel) {
+		p_job->cancel.set();
+		while (!p_job->done.is_set()) {
+			OS::get_singleton()->delay_usec(100);
+		}
+	}
+	WorkerThreadPool::TaskID last;
+	{
+		MutexLock lock(p_job->mutex);
+		last = p_job->task;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(last);
 }
 
 // Skyline trees (trees.md 9c; silhouettes kept in simplification as Luebke and Erikson 1997 and Sander et al. 2000
@@ -8028,7 +8094,7 @@ void VegetationField3D::_stream_clear() {
 	stream_setup_valid = false; // The maps job's result is dropped.
 	_stream_maps_finish();
 	for (StreamJob *job : stream_jobs) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		_stream_job_finish(job, true);
 		memdelete(job);
 	}
 	stream_jobs.clear();
@@ -8096,7 +8162,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			i++;
 			continue;
 		}
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		_stream_job_finish(job, false);
 		StreamTile **existing = stream_tiles.getptr(job->tile);
 		StreamTile *old_tile = (existing && (*existing)->stale) ? *existing : nullptr;
 		if (stream_views.margin_xz(tile_rect(job->tile)) <= ts * 1.5f && (!existing || old_tile)) {
@@ -8438,7 +8504,10 @@ void VegetationField3D::_stream_update(double p_delta) {
 			job->density = stream_setup.preview_density;
 			// A rock_field's stones round the tile, fetched here on the main thread (RockField3D places its cells here).
 			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(job->tile) * ts, Vector2(ts, ts)), job->rocks);
-			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
+			{
+				MutexLock lock(job->mutex); // Its first slice reads job->task once this is stored.
+				job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
+			}
 			stream_jobs.push_back(job);
 		}
 	}

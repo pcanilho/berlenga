@@ -5,6 +5,7 @@ extends Node3D
 # godot --path docs/bench/hair_binding -- --head=HEAD.glb --groom=DIR [options]
 #   --mesh=NAME       the head's MeshInstance3D (default: the first whose name contains "head")
 #   --surface=N       its surface the roots index (default 0)
+#   --meshes=a,b      draw only these meshes of the head file (by node name; the rest hidden, as when isolating a PT fault)
 #   --sim=a,b         grooms that simulate (default scalp,forelock); the rest ride the skin in their groomed shape
 #   --hat             load <name>_hat.hair in place of <name>.hair where there is one (same roots); <name>_hat
 #                     files are never loaded as grooms of their own
@@ -57,6 +58,8 @@ func _ready() -> void:
 		if a.begins_with("--set="):
 			var kv := a.substr(6).split(":", true, 1)
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
+			# What the engine will read, so a log shows the override took (a typo'd key or value would not).
+			print("SET %s = %s" % [kv[0], var_to_str(ProjectSettings.get_setting(kv[0]))])
 		elif a.begins_with("--"):
 			var kv := a.substr(2).split("=", true, 1)
 			args[kv[0]] = kv[1] if kv.size() > 1 else ""
@@ -80,6 +83,12 @@ func _ready() -> void:
 	var scene := doc.generate_scene(state)
 	add_child(scene)
 	_hide_helper_meshes(scene)
+	if args.has("meshes"): # only these meshes of the head file are drawn and traced (isolates a mesh in a PT fault)
+		var keep: PackedStringArray = args["meshes"].split(",")
+		for n in scene.find_children("*", "MeshInstance3D", true, false):
+			if not keep.has(String(n.name)):
+				n.visible = false
+				print("HIDE %s (--meshes)" % n.name)
 	head = _find_head(scene, args.get("mesh", ""))
 	if head == null:
 		push_error("no head mesh")
@@ -104,6 +113,8 @@ func _ready() -> void:
 	env.pathtracing_enabled = not raster and not check
 	env.pathtracing_samples_per_pixel = int(args.get("spp", "64"))
 	env.pathtracing_max_bounces = int(args.get("bounces", "12"))
+	if env.pathtracing_enabled:
+		print("PT %d spp, %d bounces, %s, max_samples_per_dispatch %d, max_dispatch_time_ms %s" % [env.pathtracing_samples_per_pixel, env.pathtracing_max_bounces, args.get("res", "1920x1080"), ProjectSettings.get_setting("rendering/pathtracing/max_samples_per_dispatch"), ProjectSettings.get_setting("rendering/pathtracing/max_dispatch_time_ms")])
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)

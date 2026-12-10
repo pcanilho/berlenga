@@ -651,6 +651,10 @@ protected:
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
+		// The mesh's shadow mesh surface when it has this surface's own vertex format: shadow passes (not the camera's
+		// depth prepass) draw it with the surface's own material and pick its LOD from its own list. Lets a mesh carry
+		// cheaper shadow-only levels, such as foliage merged to the shadow texel (coverage kept).
+		void *surface_shadow_only = nullptr;
 
 		// Set on the surface's own material pass. next_pass and overlay passes reuse the surface but are not traced.
 		bool rt_base_pass = false;

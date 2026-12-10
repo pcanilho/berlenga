@@ -27,7 +27,8 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint pad_reserved; // the RT GI tier's variable-rate length (integration trees)
 }
 rt_launch_band;
-
+// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
+#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
 // ORCA: the tile's sparse pixel, drawn per frame (stratified, as SHaRC's 5x5 block; ORCA uses blue or FAST noise).
 uint rt_orca_tile_slot(uvec2 p_tile) {
 	uint h = (p_tile.x * 0x8da6b343u) ^ (p_tile.y * 0xd8163841u) ^ ((rt_launch_band.orca_width_seed >> 16u) * 0xcb1ab31fu);
@@ -80,6 +81,8 @@ uvec2 rt_launch_pixel() {
 #define RT_BOUNCE_MASK (RT_VIS_MASK | RT_SHADOW_GROUPS_MASK)
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
+// Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
+// scene_shader_raytracing.h), so a sample count change keeps every hit group. Read them in raygen alone.
 #define RT_SAMPLE_MODE_SHIFT 26u
 #define RT_SAMPLE_MODE_MASK 0x3u
 #define RT_SAMPLE_MODE_DYNAMIC 3u

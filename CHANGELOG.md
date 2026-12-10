@@ -6,6 +6,61 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-6e91a9bb (2026-12-09)
+
+### Added
+- `RD_PROFILE_ASYNC=1` with `--gpu-profile` times async compute passes on their own queue (`[lane] pass` lines), so profiles keep the async overlap.
+- `rendering/rendering_device/async_compute_frame_overlap` (on): async compute work that needs nothing from the rest of its frame, such as the sky's screen passes, starts beside the previous frame's upscaling, Ray Reconstruction and post-processing instead of after them. `RD_FRAME_OVERLAP=0/1` overrides it.
+- RenderingDevice: the volumetric fog update and the screen-space effects (SSAO, SSIL, SSR) run on async compute queues of their own beside the shadow maps and depth pre-pass, and main queue work with slack moves beside async work (rendering/rendering_device/async_compute_lighting, async_compute_fill).
+- Compute lists recorded outside any label are named after their shader in GPU markers and the pass census ("Unlabelled compute (shader)"). NVIDIA Flow names each pass ("Flow <pass>"). `RenderingDevice::compute_list_set_debug_name()` (C++) names a list explicitly.
+- Compile gate `tools/precheck.sh`: compiles every shader variant offline, including variants this device would not build, runs spirv-val and clang in float and double, checks flag bits and records, and runs a lavapipe smoke. Also runs as CI and pre-commit hooks (#464).
+- PhysXFlow3D `auto_cell_size` (on by default): when the gas needs more blocks than `max_blocks`, NVIDIA Flow coarsens the cells until it fits and refines them again once there is room, instead of cutting the gas off.
+- RenderingDevice: `RD_GRAPH_STATS=3` prints the chain of commands the first ray trace and the frame's last pass wait for, to find false dependencies.
+- PhysXHair3D `binding_mesh` and `binding_surface`: strand roots bound to their triangles on a deforming mesh (blend shapes and skinning, as Unreal's groom binding "Skinning"), each strand carried by its triangle's frame so facial hair keeps its angle to the skin.
+- Forward+: debug setting rendering/forward_clustered/debug/motion_pass_diagnostic (Off, Vertex Only, Skip) and a "Render Motion Pass End" timestamp, to split the motion vector pass's vertex and fragment cost in GPU profiles.
+- `RD_PASS_CENSUS=N` prints draws, indirect calls, dispatches, pipeline binds and barrier calls per pass, averaged over N frames.
+- RenderingDevice: RD_PIPELINE_STATS=1 with --gpu-profile prints vertex and fragment shader invocations, primitives and compute invocations per profiled pass (Vulkan pipeline statistics queries).
+- Path tracing: the pipelines a project traced are recorded and built during the next launch's first frames, so the first traced frame is traced instead of drawn raster while they compile (rendering/pathtracing/precompile/recorded_variants, on; RenderingServer.RENDERING_NOT_READY_PIPELINE_PRECOMPILE while they build) (#442).
+- Path tracing: new materials' hit groups compile in parallel, so they are traced sooner after they appear (rendering/pathtracing/precompile/parallel_hit_groups, on) (#442).
+- Raster: surfaces also precompile the pipelines of the OIT pass, the refraction second layer and the path-traced transparency layer, and blend_oit shaders compile when such a material loads, so these passes no longer stall the first frame that draws them (rendering/shader_compiler/precompile_extra_passes, on) (#442).
+- 2D: canvas shaders compile their pipelines in the background before their first draw, for every target format and draw kind already in use, so a menu, HUD element or SubViewport bake no longer hitches when first shown (rendering/shader_compiler/precompile_canvas_pipelines, on) (#442).
+- Spatial render mode `rt_position_raster_only`: a shader that writes POSITION only outside the path tracer (camera-facing strand ribbons) is traced as world geometry instead of drawn over the traced frame as a screen overlay. Strand hair uses it, so bound and simulated hair shows in path-traced frames again.
+- `RD_FULL_BARRIERS=1` makes every render graph level wait for all earlier GPU work, to test whether a rendering difference comes from a missing dependency.
+- Path tracing: plants traced through tetrahedral cages use the coarsest cage level whose sway stays within a pixel of the finest one, down to one rigid instance, so far copies put far fewer instances in the TLAS (rendering/pathtracing/tet_cage_lod, tet_cage_lod_pixel_error).
+- Plants built on their own (`PlantGenerator.generate_variants`, `make_bamboo`, `make_bamboo_edge`) load from the world cache on later launches (#458).
+- Shading language: `[[dont_unroll]]` before `for`, `while` or `do` keeps the loop a loop in the compiled shader (Forward+ and sky shaders), so a large body run a few times is not copied once per iteration.
+- Rendering: a frame stall no longer passes in silence. When no frame is drawn for 20 s (BERLENGA_STALL_REPORT_S, 0 off; off in the editor) a warning says whether the render thread waits on the GPU or is stuck on the CPU, and the last pass it recorded. A wait for the GPU past 10 s (BERLENGA_GPU_WAIT_REPORT_S) prints the GPU's breadcrumbs while the device is still alive (a queue waiting on a signal that never comes is never reset by the system's watchdog).
+- With GPU markers on, compute lists and buffer copies recorded outside any label are named after their shader or buffer, and `RD_GRAPH_STATS=1` also prints graph levels, full barriers and copy/compute ping-pongs per frame.
+
+### Changed
+- `rendering/rendering_device/async_compute_quiet_main_queue` is off by default. On the RTX 4090 meadow raster it removed the main queue's 24 ms wait at frame start, but the wait moved to the next main queue dispatch beside the long async sky passes (median 39.0 off vs 39.6 ms on). It waits for the sky passes to be split into short dispatches.
+- Main queue copies and compute dispatches stay out of async compute windows: the async fill moves only draws beside async work, and async groups start after the copies and dispatches that open the frame. On NVIDIA, a main queue copy or dispatch beside async compute waits for the async dispatch in flight. Setting `rendering/rendering_device/async_compute_quiet_main_queue` (on), env `RD_ASYNC_QUIET`.
+- The sky's async group gets its own compute queue, apart from acceleration structure builds, where the queue family has one to spare. `RD_ASYNC_COMPUTE_QUEUES=N` caps the async queue count for A/B runs.
+- Path tracing: inside scattering water a path draws where it scatters before tracing, so surfaces beyond that point are no longer shaded and dropped (rendering/pathtracing/medium_free_flight_first), and light reaching points in the water finds the surface above with the water material's light any-hit path, its way out to the sky a visibility ray (rendering/pathtracing/medium_probe_light_path).
+- Cached shadow cascades draw first, then copy all cached cascades together, then draw the dynamic part, so the copies share one barrier instead of one each. Setting `rendering/lights_and_shadows/group_shadow_cache_copies` (on).
+- PhysX: concave and convex collision meshes are cooked on the thread that loads them (a streamed cell, a threaded scene load) instead of on the main thread, shared by content, and kept cooked on disk (`physics/physx_3d/cooking/cook_on_loading_threads`, `physics/physx_3d/cooking/disk_cache`). `PhysX.get_cooking_stats()` reports cooks, disk loads and main-thread cooks.
+- Shaders: cold shader compiles are faster, with SPIR-V reflection about 6x faster on large scene shaders and glslang about 10% faster (from upstream Godot) (#442).
+- Terrain: TerrainMaterial3D's repeated height evaluations for its rock detail and cliff relief normals compile as loops, so its pipelines build in about half the time on software drivers, with an identical image (rendering/terrain/material/compact_shader_loops, on) (#442).
+- Path tracing: the sky the camera sees is drawn after the trace, which no longer waits for the sky's passes; they run beside it on a compute queue of their own (rendering/pathtracing/sky_after_trace, on; same image).
+- Rendering: the sky's half and quarter resolution passes run on an async queue of their own beside the depth pre-pass and the opaque pass, and only the sky's draw waits for them (rendering/rendering_device/async_compute_sky_screen, on; same image).
+- Path tracer: the sky drawn after the trace shades only where camera rays reached it (depth mask from the sky weight), `rendering/pathtracing/sky_after_trace_mask`.
+- The world cache keeps its pieces across rebuilds that leave the generators alone (its key is the generator source code, not the executable), evicts least recently used pieces first, and reports per-stage hits, misses and compute time in `TerrainGenerator3D.get_world_cache_stats()` (#458).
+- Sky: a real-time sky's radiance filtering runs on the lighting async compute queue beside the depth pre-pass and shadows (or the path tracer's acceleration structure builds) (rendering/environment/sky/async_radiance_filter, on; same image).
+- Path tracing: the time-sliced band of the sky's radiance map runs beside the trace on its async queue instead of ahead of it (rendering/pathtracing/sky_band_beside_trace, on; same image).
+- Weather sea spray: sources are swept once per 4 s of weather time instead of a band every physics tick, the steady transport is solved again only when its sources, ground or wind change, and a moving view reads only the cells new to the spray square. The spray step falls from about 2.8 ms to a few microseconds a tick when nothing changes.
+- PhysXWaterSurface3D's per-stage ocean FFT takes its pass on a push constant and runs with the spectrum's evolution in one compute list, so no buffer copy sits between its passes. The water solver's shaders and pipelines carry names for GPU captures.
+- PhysXWaterMist3D steps on a worker between physics ticks and updates its density texture in place from the render thread: the main thread no longer repacks the grid or waits on the solver (one tick of latency at the 15 Hz update rate).
+- Water ripples: each tick's dt, body counts and pass go in push constants and all of a step's passes record in one compute list, so the params buffer is no longer rewritten between dispatches.
+
+### Fixed
+- Multiview depth shader variants failed to compile (#464).
+- Forward+: `blend_oit` surfaces sum their optical depth into a float revealage target with additive blending, so they show on devices that applied the first target's blend to both, and keep precision under many layers (rendering/oit/extinction_revealage).
+- Path tracing: the trace's first dispatches, before their cost is measured, hold 16,384 samples (was 262,144), and a sharp rise in traced geometry (a surface leaving its pending state, dense hair coming into view) counts as unmeasured again, so a dispatch sized at an old, cheaper cost no longer runs past the GPU watchdog.
+- Path tracing: the transparent pass's light cache no longer reads the camera's screen sky for its sky probe.
+- A path tracing variant freed before its first trace (dropped after a worker build, or still building at exit) no longer releases its shader binding table while the transfer copy into it is pending; this crashed the device at exit.
+- Sky: a time-sliced real-time radiance map no longer overwrites a roughness level with the raw quarter resolution sky between compositions.
+- Water breakers: the plunging lips are built on the physics thread instead of a worker group it waited on, which stalled the tick 95-160 ms every few seconds behind other worker jobs.
+
 ## build-9efdd6eb (2026-12-07)
 
 ### Added

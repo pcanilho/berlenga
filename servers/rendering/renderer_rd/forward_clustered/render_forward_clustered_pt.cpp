@@ -94,6 +94,7 @@
 #include "render_forward_clustered_pt.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -105,8 +106,6 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
-
-#include "core/os/os.h"
 
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -185,6 +184,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
 		rt_flags |= SceneShaderRaytracing::compute_scene_elision_flags();
+		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
+		// step of the loading.
+		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
 
 		// A variant's first build runs on a worker thread instead of stalling this
 		// frame (seconds on a desktop GPU). Meanwhile trace with the variant that
@@ -193,8 +195,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// otherwise draw this frame raster.
 		SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 		const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
+		// The last variant stands in only for a subset of this frame's features: one switched off since has had its
+		// resources released this frame (light reuse's reservoirs, the timing image, ...; render_raytracing.cpp frees
+		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
+		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
+		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
+		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
 		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
-				(!(last_traced_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) || scale_is_dlss) &&
+				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
 				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
 			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
@@ -211,9 +219,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// snowy area streamed in) is traced with it at once, not drawn raster while it builds. Not on a CPU device:
 			// its driver keeps every hit group's compiled code in system memory and links the whole pipeline into one
 			// program, so this standby set doubles the memory and its link alone needs gigabytes; a variant takes it
-			// minutes to build in any case. The frames traced are the same (this variant only stands by).
+			// minutes to build in any case. The frames traced are the same (this variant only stands by). Only once the
+			// traced variant holds every material that has arrived: built beside it while the scene loads, it doubled
+			// each rebuild and kept the traced one waiting for the single build lane.
 			static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
-			if (rt_flags != full_rt_flags && !cpu_device) {
+			// Not without async compilation either: there each build holds the frame (the standby alone held one
+			// 25 s on the 4090), and a returning feature builds its variant then.
+			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
+			if (rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {
@@ -642,6 +655,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		static const uint64_t max_samples = MAX((uint64_t)(int64_t)GLOBAL_GET("rendering/pathtracing/max_samples_per_dispatch"), (uint64_t)65536);
 		static const double max_dispatch_ns = MAX((double)GLOBAL_GET("rendering/pathtracing/max_dispatch_time_ms"), 1.0) * 1.0e6;
 		static const String trace_begin_name = "PT Trace Begin";
+		// sample_end of the radiance cache's resolve dispatch (RT_LAUNCH_RC_RESOLVE, raytracing_common_inc.glsl).
+		static constexpr uint32_t RT_LAUNCH_RC_RESOLVE = 0xfffffffeu;
 		static const String trace_end_name = "PT Trace End "; // followed by the samples traced
 		// Cost per sample (ns) measured on an earlier frame; 0 until one is.
 		static double ns_per_sample = 0.0;
@@ -651,17 +666,27 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made after it has
 		// been timed (timestamps come back up to the frames in flight late: 8 traces later is safe), as Cycles'
 		// scheduler restarts small after a scene change.
+		// A new pipeline counts the same: a variant swap (flags) or a background rebuild that brings custom hit
+		// groups in (water, terrain: several times the standard group's cost a hit) changes the cost a sample at
+		// once, and a cap sized on the standard group ran a valley trace past the watchdog the frame the custom
+		// variant landed. Cycles' RenderScheduler::reset() drops its measured path trace time on every session
+		// reset (scene or shader change) the same way.
 		static uint64_t traces = 0;
 		static uint64_t content_change_trace = 0;
 		static uint64_t content_primitives = 0;
+		static RID content_pipeline;
+		static uint32_t content_flags = 0;
 		traces++;
 		{
 			const uint64_t primitives = raytracing->get_trace_primitives();
-			if (primitives > content_primitives + content_primitives / 4 + 1024) {
+			const bool pipeline_changed = rt_pipeline != content_pipeline || rt_flags != content_flags;
+			if (pipeline_changed || primitives > content_primitives + content_primitives / 4 + 1024) {
 				content_change_trace = traces;
 				ns_per_sample = 0.0;
 			}
 			content_primitives = primitives;
+			content_pipeline = rt_pipeline;
+			content_flags = rt_flags;
 		}
 		const bool measured_after_change = traces > content_change_trace + 8;
 		{
@@ -701,7 +726,39 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
+		// BERLENGA_PT_DISPATCH_LOG=1: how each trace was cut into dispatches and the cost it was sized at, to tell a
+		// dispatch that ran past the GPU watchdog from a hang or fault inside a short one.
+		static const bool dispatch_log = OS::get_singleton()->get_environment("BERLENGA_PT_DISPATCH_LOG") == "1";
+		if (dispatch_log) {
+			const uint64_t runs = (spp + run_samples - 1) / run_samples;
+			const uint64_t bands = (height + band_rows - 1) / band_rows;
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
+					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
+		}
 
+		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as
+		// SHaRC resolves between its update and query passes: folded inside the trace, a path could read a cell before
+		// or after its thread had resolved it, and the image changed with the GPU's thread order. The light visibility
+		// memory folds the last trace's outcomes in the same dispatch (lights_vis_fold(), raytracing_lights_inc.glsl),
+		// for the same reason. A thread per slot stripe; each part returns at once when its feature is off.
+		{
+			static constexpr uint32_t RC_RESOLVE_SIDE = 256;
+			// Its own entry in the GPU profile (--gpu-profile): the time up to "PT Trace Begin".
+			RD::get_singleton()->capture_timestamp("PT Cache Resolve");
+			RD::RaytracingListID resolve_list = RD::get_singleton()->raytracing_list_begin();
+			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(resolve_list, rt_pipeline);
+			RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, rt_uniform_set, 0);
+			if (bindless_set.is_valid()) {
+				RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, bindless_set, 1);
+			}
+			const uint32_t band[8] = { 0u, RC_RESOLVE_SIDE, 0u, RT_LAUNCH_RC_RESOLVE, 0u, 0u, 0u, 0u };
+			RD::get_singleton()->raytracing_list_set_push_constant(resolve_list, band, sizeof(band));
+			RD::get_singleton()->raytracing_list_trace_rays(resolve_list, 0, hit_sbt, RC_RESOLVE_SIDE, RC_RESOLVE_SIDE, 1);
+			RD::get_singleton()->raytracing_list_end();
+		}
+		// ORCA (RenderRaytracing::orca_wanted()): the map, after the history cells (which the resolve above serves), is
+		// cleared before the sparse pass.
 		if (orca) {
 			RD::get_singleton()->buffer_clear(rt_state->radiance_cache_buffer, RT_RADIANCE_CACHE_UINTS * sizeof(uint32_t), RT_ORCA_UINTS * sizeof(uint32_t));
 		}
