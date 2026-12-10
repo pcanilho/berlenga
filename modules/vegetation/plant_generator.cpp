@@ -7913,11 +7913,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v3"; // v3: shadow texel levels (v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v4"; // v4: stored tree sources (v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v2"; // v2: shadow texel levels.
+const char *VARIANTS_STAGE = "plant_variants_v3"; // v3: stored tree sources (v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -7970,49 +7970,9 @@ bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET
 	return true;
 }
 
-// A set whose species hold live generators the saver cannot keep: TreeGenerator's near mesh source (the species'
-// near_mesh_source, not stored: a copy of the generator's internal state that builds a tree's full leaves or needles
-// when a field asks) and its deferred variant source. Loaded back, such a species has neither, so near shrubs and
-// trees drew their far leaves and fewer variants, unlike the launch that computed the set (meadow bamboo shot: 11%
-// of the pixels, the grove-edge shrubs). A cache must return what the computation returned or not be used.
-bool set_holds_live_sources(const Variant &p_value, HashSet<ObjectID> &r_seen) {
-	switch (p_value.get_type()) {
-		case Variant::ARRAY: {
-			const Array a = p_value;
-			for (int i = 0; i < a.size(); i++) {
-				if (set_holds_live_sources(a[i], r_seen)) {
-					return true;
-				}
-			}
-		} break;
-		case Variant::DICTIONARY: {
-			const Dictionary d = p_value;
-			for (const KeyValue<Variant, Variant> &kv : d) {
-				if (set_holds_live_sources(kv.value, r_seen)) {
-					return true;
-				}
-			}
-		} break;
-		case Variant::OBJECT: {
-			const PlantSpecies *sp = Object::cast_to<PlantSpecies>(p_value.get_validated_object());
-			if (!sp || r_seen.has(sp->get_instance_id())) {
-				return false;
-			}
-			r_seen.insert(sp->get_instance_id());
-			return sp->get_near_mesh_source() != nullptr || sp->has_meta(SNAME("_tree_variant_source"));
-		}
-		default:
-			break;
-	}
-	return false;
-}
-
 void set_store(const String &p_name, const Variant &p_result, const char *p_stage = SET_STAGE) {
-	HashSet<ObjectID> seen;
-	if (set_holds_live_sources(p_result, seen)) {
-		print_verbose(vformat("PlantGenerator: set %s holds live tree sources; not cached.", p_name));
-		return;
-	}
+	// Species holding TreeGenerator near and variant sources are stored with them: a source stores its state (trees.md
+	// 8j), so the set loads back growing the same near meshes and variants as the launch that computed it.
 	Ref<Resource> holder;
 	holder.instantiate();
 	holder->set_meta(SNAME("set"), p_result);
