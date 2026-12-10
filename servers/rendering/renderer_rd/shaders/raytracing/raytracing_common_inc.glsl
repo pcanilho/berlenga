@@ -17,10 +17,27 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// its kernel launches in samples): each run adds its share to the running mean in the output image.
 	uint sample_begin;
 	uint sample_end;
+	uint pass; // RT_PASS_*: the trace, or a reuse pass after it (one dispatch over the whole frame)
+	uint pad0;
+	uint pad1;
+	uint pad2;
 }
 rt_launch_band;
 // sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
 #define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
+#define RT_PASS_TRACE 0u
+#define RT_PASS_IR_TEMPORAL 1u // indirect light reuse, temporal (raytracing_indirect_reuse_inc.glsl)
+#define RT_PASS_IR_PAIR 2u // indirect light reuse, the paired spatial shifts
+#define RT_PASS_IR_SPATIAL 3u // indirect light reuse, spatial and shading
+#define RT_PASS_IR_REPLAY 4u // ReSTIR PT random replay: hit shaders sample the BSDF only (raytracing_restir_pt_inc.glsl)
+// Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
+// (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
+#define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
+// A hybrid shift can only arise with ReSTIR PT Enhanced (RT_FLAG_IR_ENHANCED): without it the path replay compiles out
+// of the passes and their hit shaders. (Not a sample mode bit: hit stages are specialized with those cleared.)
+// One comparison, not || of two: lavapipe fails to link a pipeline whose specialization constant expression joins
+// two tests with a logical operator (9 Dec).
+#define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED)) != RT_FLAG_IR_PASSES)
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
 #define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
@@ -41,6 +58,13 @@ rt_launch_band;
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
 #define RT_FLAG_SCENE_NO_HAIR (1u << 17)
+// rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
+#define RT_FLAG_SKY_NEE_ENABLED (1u << 18)
+// The reuse passes' own variant (render_forward_clustered_pt.cpp): the trace's variant (this bit clear) folds the passes
+// and the hit shaders' replay out, and this one folds the trace out, so neither carries the other's code and registers.
+#define RT_FLAG_IR_PASSES (1u << 19)
+// rendering/pathtracing/indirect_reuse_enhanced (rt_ir_enhanced()): the Enhanced rules and hybrids compiled in.
+#define RT_FLAG_IR_ENHANCED (1u << 24)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
@@ -235,4 +259,10 @@ struct HitAttribs {
 #endif
 };
 hitAttributeEXT HitAttribs hit_attribs;
+#endif
+
+// The hit record a trace takes (traceRayEXT's sbtRecordOffset): bounce hit groups (rt_sbt_ray_type() in
+// raytracing_inc.glsl, PR 454) give rays past the camera's hit a smaller record. Without them, one record a slot.
+#ifndef rt_sbt_ray_type
+#define rt_sbt_ray_type(m_packed) 0u
 #endif
