@@ -79,7 +79,7 @@ rt_front_facing = rt_front_face;
 rt_screen_uv = vec2(RT_LAUNCH_ID.xy) / vec2(RT_LAUNCH_SIZE.xy);
 rt_frag_coord = vec4(RT_LAUNCH_ID.xy, 0.0, 1.0);
 // IN_SHADOW_PASS: true for every ray but the camera's.
-rt_in_shadow_pass = is_shadow_ray(payload.packed_bounces_flags) || get_total_bounces(payload.packed_bounces_flags) != 0u;
+rt_in_shadow_pass = !rt_ray_is_primary(payload.packed_bounces_flags); // a shadow ray or past a bounce (constant in bounce hit groups)
 
 // Both relative to rt_origin, so the product stays precise far from the world origin.
 mat4 rt_default_modelview_matrix = rt_view_matrix * mat4(RT_OBJECT_TO_WORLD);

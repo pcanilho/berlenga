@@ -487,7 +487,8 @@ static void _rt_set_entry_material(RT_GeometryData &r_geometry, const RTMaterial
 	r_geometry.material_flags = p_material_flags;
 }
 
-// One TLAS instance for RenderingDevice, relative to the trace origin; hit group p_sbt_offset of the pipeline.
+// One TLAS instance for RenderingDevice, relative to the trace origin; hit group slot p_sbt_offset of the pipeline
+// (its records start at RT_SBT_RAY_TYPES * slot).
 static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_transform, const Vector3 &p_origin, RID p_blas, uint32_t p_custom_index, uint32_t p_flags, uint8_t p_mask, uint32_t p_sbt_offset) {
 	RD::AccelerationStructureInstance inst;
 	inst.id = p_custom_index;
@@ -496,7 +497,7 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 	inst.blas = p_blas;
 	inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	inst.mask = p_mask;
-	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset));
+	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	return inst;
 }
 
@@ -1614,9 +1615,74 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		}
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
-	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d",
-			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces));
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d budget_evicted=%d",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted));
 	mem_stats_pending_surfaces = 0;
+	merged_mm_budget_evicted = 0;
+}
+
+// rendering/pathtracing/multimesh_capture_resident_budget_mb (docs/ideas/multimesh-capture-residency.md): the merged
+// and captured MultiMesh entries are a resident pool with a soft budget, as Unreal keeps ray tracing geometry
+// (r.RayTracing.UseReferenceBasedResidency with r.RayTracing.ResidentGeometryMemoryPoolSizeInMB): over the budget,
+// entries no TLAS has referenced for RESIDENT_MIN_IDLE frames go, least recently traced first, until the pool fits.
+// Streamed plant cells that stay alive but out of every ray's reach (a camera that moved on) no longer wait out the
+// TTL (multimesh_blas_cache_ttl_frames, an hour at 60 fps) holding their buffers and BLASes. Entries traced in the
+// last RESIDENT_MIN_IDLE frames are never evicted, so a pool whose traced set alone passes the budget only stops
+// growing (soft limit, as Unreal's). Measured every RESIDENT_MEASURE_FRAMES frames: one walk of the pool.
+void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
+	// RT_MM_RESIDENT_IDLE_FRAMES: test override of the idle age (lavapipe draws a frame in tens of seconds).
+	static const int idle_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_IDLE_FRAMES").to_int();
+	static const uint32_t RESIDENT_MIN_IDLE = idle_env > 0 ? uint32_t(idle_env) : 30u;
+	static const uint32_t RESIDENT_MEASURE_FRAMES = MIN(16u, RESIDENT_MIN_IDLE);
+	if (p_frame % RESIDENT_MEASURE_FRAMES != 0) {
+		return;
+	}
+	int64_t budget_mb = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/multimesh_capture_resident_budget_mb");
+	static const String budget_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_BUDGET_MB"); // A/B override.
+	if (!budget_env.is_empty()) {
+		budget_mb = budget_env.to_int();
+	}
+	struct Idle {
+		uint32_t last_used_frame = 0;
+		uint64_t bytes = 0;
+		RID handle;
+		bool operator<(const Idle &p_other) const { return last_used_frame < p_other.last_used_frame; }
+	};
+	LocalVector<Idle> idle;
+	uint64_t total = 0;
+	for (const RID &rid : merged_mm_pool.get_owned_list()) {
+		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		if (!e) {
+			continue;
+		}
+		// Buffers as allocated, and the BLAS at about 64 bytes a triangle (a compacted triangle BLAS; NVIDIA's best
+		// practices put builds at 50-100 B a triangle), as the capture budget estimates it.
+		const uint64_t triangles = e->idx_capacity > 0 ? e->idx_capacity / 3 : e->vtx_capacity_bytes / (12 * 3);
+		const uint64_t bytes = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 +
+				e->prev_pos_capacity_bytes + (e->blas.is_valid() ? triangles * 64 : 0);
+		total += bytes;
+		if (e->last_used_frame != 0 && p_frame - e->last_used_frame > RESIDENT_MIN_IDLE) {
+			idle.push_back({ e->last_used_frame, bytes, rid });
+		}
+	}
+	merged_mm_resident_bytes = total;
+	if (budget_mb < 0) {
+		return; // -1: TTL only.
+	}
+	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
+	if (total <= budget || idle.is_empty()) {
+		return;
+	}
+	idle.sort();
+	for (const Idle &i : idle) {
+		if (total <= budget) {
+			break;
+		}
+		_free_merged_mm_entry(i.handle);
+		total -= MIN(total, i.bytes);
+		merged_mm_budget_evicted++;
+	}
+	merged_mm_resident_bytes = total;
 }
 
 void RenderRaytracing::prepare_frame() {
@@ -1647,6 +1713,7 @@ void RenderRaytracing::prepare_frame() {
 			_free_merged_mm_entry(p_handle);
 		}
 	});
+	_evict_merged_mm_over_budget(current_frame);
 	_rt_prune_handle_map(particle_mm_entries, particle_mm_prune, merged_mm_pool);
 	_rt_prune_handle_map(shared_captured_mm_entries, shared_captured_mm_prune, merged_mm_pool);
 
@@ -3015,7 +3082,7 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	RD::AccelerationStructureInstance instance;
 	instance.blas = p_cage.tet_blas[0];
 	instance.mask = p_mask;
-	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset));
+	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	uint32_t words[16] = {};
 	RD::get_singleton()->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
@@ -5818,7 +5885,7 @@ void RenderRaytracing::_prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, con
 		inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_instances.flags[i]);
 		inst.mask = p_instances.masks[i];
 		uint32_t sbt_off = p_instances.sbt_offsets[i];
-		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off));
+		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	}
 }
 
@@ -9283,7 +9350,19 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(p_state->shadow_groups.self_shadow_bit) : 0.0f;
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] = (p_state && p_state->light_visibility_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_visibility_memory")) ? 1.0f : 0.0f;
+		// The light visibility memory only weighs positional lights against each other and against the directional group
+		// (raytracing_lights_inc.glsl): with directional lights alone it can change no choice, so it is off and the hit
+		// shaders skip its region lookup. Directional lights come first in the list (gather_lights()).
+		uint32_t rt_directional_count = 0;
+		while (rt_directional_count < rt_light_count && rt_light_data[rt_directional_count].masks.type == RT_LIGHT_TYPE_DIRECTIONAL) {
+			rt_directional_count++;
+		}
+		const bool rt_positional_lights = rt_light_count > rt_directional_count;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] = (p_state && p_state->light_visibility_buffer.is_valid() && rt_positional_lights && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_visibility_memory")) ? 1.0f : 0.0f;
+		static const bool light_stats = OS::get_singleton()->get_environment("BERLENGA_RT_LIGHT_STATS") == "1";
+		if (light_stats && p_state && (p_state->frame_counter % 16) == 0) {
+			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
+		}
 		const bool scene_media = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |
@@ -9293,7 +9372,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SUBSURFACE : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/hair") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_HAIR : 0u) |
 				(scene_media ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_MEDIA : 0u) |
-				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_coherence_hints") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_HINTS : 0u));
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_coherence_hints") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_HINTS : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS : 0u));
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {

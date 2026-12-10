@@ -143,7 +143,7 @@ extends Node3D
 #                    thins under it (GrassField3D.undergrowth_field), unless --sward-shade=0
 #   --far=0          without the plants' colour on the ground beyond their range (before/after)
 #   --far            a high view over the land, to see plants thin out and the ground take over
-#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames)
+#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames); --dolly=M walks M m a frame
 #   --terrain-material  the ground drawn with TerrainMaterial3D (its grass tint calls grass_ground())
 #   --clearing       a closed wood with a clearing opened by VegetationField3D.density_mask, seen
 #                    from 40 m up across its edge; --clearing=0 the same wood and camera, no mask
@@ -258,6 +258,7 @@ var no_impostors := false
 var clearing := -1 # -1 off, 0 the wood without its mask, 1 with it.
 const CLEARING_C := Vector2(0.0, 24.0)
 var dolly := false
+var dolly_step := 0.3
 var swamp := false
 var swamp_close := false
 var ground_mat: ShaderMaterial
@@ -548,9 +549,11 @@ func _ready() -> void:
 		elif a == "--clearing" or a == "--clearing=0":
 			forest = true
 			clearing = 0 if a.ends_with("=0") else 1
-		elif a == "--dolly":
+		elif a == "--dolly" or a.begins_with("--dolly="):
 			far_view = true
 			dolly = true
+			if a.contains("="):
+				dolly_step = float(a.get_slice("=", 1))
 		elif a == "--terrain-material": terrain_mat = true
 		elif a == "--far-cover": far_cover = true
 		elif a == "--forest=in":
@@ -4298,7 +4301,7 @@ func _process(dt: float) -> void:
 		# Walk into the land: plants grow in one by one as they come into range.
 		var fwd := -cam.global_transform.basis.z
 		fwd.y = 0.0
-		var p := cam.position + fwd.normalized() * 0.3
+		var p := cam.position + fwd.normalized() * dolly_step
 		cam.position = Vector3(p.x, height(p.x, p.z) + 2.0, p.z)
 	# Before/after of the far colour bake: the earlier hand-matched far colour, set over the baked one.
 	if OS.get_environment("GRASS_DIAG").contains("handfar") and n == frames - 5:
@@ -4455,6 +4458,9 @@ func _process(dt: float) -> void:
 		for kv in [["tlas_instances", Viewport.RENDER_INFO_RT_TLAS_INSTANCES], ["blas_builds", Viewport.RENDER_INFO_RT_BLAS_BUILDS], ["blas_refits", Viewport.RENDER_INFO_RT_BLAS_REFITS], ["tris_built", Viewport.RENDER_INFO_RT_TRIANGLES_BUILT], ["tris_refit", Viewport.RENDER_INFO_RT_TRIANGLES_REFIT], ["captured_meshes", Viewport.RENDER_INFO_RT_CAPTURED_MESHES], ["captured_vertices", Viewport.RENDER_INFO_RT_CAPTURED_VERTICES], ["dynamic_updated", Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED], ["dynamic_held", Viewport.RENDER_INFO_RT_DYNAMIC_HELD], ["budget_limited", Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED]]:
 			rti.append("%s=%d" % [kv[0], vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, kv[1])])
 		print("GRASS_RT ", " ".join(rti))
+	# Shadow pass primitives and draws of the last frame (all cascades), beside the camera's.
+	var svp := get_viewport()
+	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)])
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)

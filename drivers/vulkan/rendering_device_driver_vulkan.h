@@ -841,6 +841,7 @@ private:
 			bool operator==(const Sub &p_rhs) const {
 				return shader_id == p_rhs.shader_id && specialization_constants == p_rhs.specialization_constants;
 			}
+			bool operator!=(const Sub &p_rhs) const { return !(*this == p_rhs); }
 		};
 		Sub closest_hit, any_hit, intersection;
 		Sub callable; // Set only in a callable shader's own library (no hit group then).
@@ -871,13 +872,35 @@ private:
 		}
 	};
 	HashMap<RTHitGroupLibraryKey, RaytracingPipelineID> rt_hit_group_library_cache;
+	// The raygen and miss shaders as one library too, so a relink (a material added) only links: compiled in the link
+	// they cost each rebuild seconds (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
+	struct RTGeneralLibraryKey {
+		Vector<RTHitGroupLibraryKey::Sub> shaders; // Raygen shaders, then miss shaders.
+		uint32_t raygen_count = 0;
+		uint32_t max_trace_recursion_depth = 0;
+
+		uint32_t hash() const {
+			uint32_t h = hash_murmur3_one_32(raygen_count);
+			for (int i = 0; i < shaders.size(); i++) {
+				h = RTHitGroupLibraryKey::_hash_sub(shaders[i], h);
+			}
+			h = hash_murmur3_one_32(max_trace_recursion_depth, h);
+			return hash_fmix32(h);
+		}
+		bool operator==(const RTGeneralLibraryKey &p_rhs) const {
+			return raygen_count == p_rhs.raygen_count && max_trace_recursion_depth == p_rhs.max_trace_recursion_depth && shaders == p_rhs.shaders;
+		}
+	};
+	HashMap<RTGeneralLibraryKey, RaytracingPipelineID> rt_general_library_cache; // Under rt_hit_group_library_cache_mutex.
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
 
 	bool _rt_parallel_library_builds() const;
 	template <typename F>
 	static void _rt_parallel_for(uint32_t p_count, F &p_fn);
 	RaytracingPipelineID _rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_callable_shader_index, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
-	RaytracingPipelineID _rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
+	RaytracingPipelineID _rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader, VectorView<uint32_t> p_general_shader_indices = VectorView<uint32_t>());
+	bool _rt_general_library_enabled() const;
+	RaytracingPipelineID _rt_get_or_build_general_library(VectorView<PipelineShader> p_shaders, uint32_t p_raygen_count, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
 	RaytracingPipelineID _rt_pipeline_link(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_own_hit_groups, VectorView<RaytracingPipelineID> p_libraries, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
 
 public:
