@@ -487,7 +487,8 @@ static void _rt_set_entry_material(RT_GeometryData &r_geometry, const RTMaterial
 	r_geometry.material_flags = p_material_flags;
 }
 
-// One TLAS instance for RenderingDevice, relative to the trace origin; hit group p_sbt_offset of the pipeline.
+// One TLAS instance for RenderingDevice, relative to the trace origin; hit group slot p_sbt_offset of the pipeline
+// (its records start at RT_SBT_RAY_TYPES * slot).
 static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_transform, const Vector3 &p_origin, RID p_blas, uint32_t p_custom_index, uint32_t p_flags, uint8_t p_mask, uint32_t p_sbt_offset) {
 	RD::AccelerationStructureInstance inst;
 	inst.id = p_custom_index;
@@ -496,7 +497,7 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 	inst.blas = p_blas;
 	inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	inst.mask = p_mask;
-	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset));
+	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	return inst;
 }
 
@@ -3000,7 +3001,7 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	RD::AccelerationStructureInstance instance;
 	instance.blas = p_cage.tet_blas[0];
 	instance.mask = p_mask;
-	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset));
+	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	uint32_t words[16] = {};
 	RD::get_singleton()->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
@@ -5796,7 +5797,7 @@ void RenderRaytracing::_prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, con
 		inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_instances.flags[i]);
 		inst.mask = p_instances.masks[i];
 		uint32_t sbt_off = p_instances.sbt_offsets[i];
-		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off));
+		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	}
 }
 
@@ -9282,7 +9283,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SUBSURFACE : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/hair") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_HAIR : 0u) |
 				(scene_media ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_MEDIA : 0u) |
-				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_coherence_hints") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_HINTS : 0u));
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_coherence_hints") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_HINTS : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS : 0u));
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {
