@@ -297,6 +297,10 @@ vec3 rt_pt_x1_lights(vec3 p_origin, vec3 N, vec3 V, MaterialProperties p_materia
 	rt_pt_cap_light = 0u;
 	rt_pt_cap_u = vec2(0.0);
 	rt_pt_cap_vis = vec3(-1.0);
+	rt_pt_cap_added = vec3(0.0);
+#ifdef RT_SHADOW_DEFER_NEE
+	rt_pt_cap_req = RT_PT_CAP_NONE;
+#endif
 	vec3 lit = lights_evaluate_direct_lighting_per_group(p_origin, N, V, p_material, rng_state, false, p_light_count, p_layers, p_shadow_mask);
 	rt_pt_capture = false;
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
@@ -311,4 +315,22 @@ vec3 rt_pt_x1_lights(vec3 p_origin, vec3 N, vec3 V, MaterialProperties p_materia
 	rt_ir.data[rt_ir_phys(b + 22u)] = (rt_ir.data[rt_ir_phys(b + 22u)] & 0xFFFF0000u) | (packHalf2x16(vec2(rt_pt_cap_vis.b, 0.0)) & 0xFFFFu);
 	return lit;
 }
+
+#ifdef RT_SHADOW_DEFER_NEE
+// After rt_shadow_resolve(): a captured positional sample whose shadow ray was queued (shadow_single_site) gets the
+// transmittance and light rt_pt_x1_lights() could not know yet (it wrote none, -1: no candidate until now).
+void rt_pt_x1_light_resolved() {
+	if (rt_pt_cap_req != RT_PT_CAP_RESOLVED) {
+		rt_pt_cap_req = RT_PT_CAP_NONE;
+		return;
+	}
+	rt_pt_cap_req = RT_PT_CAP_NONE;
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
+	rt_ir.data[rt_ir_phys(b + 18u)] = floatBitsToUint(rt_pt_cap_added.r);
+	rt_ir.data[rt_ir_phys(b + 19u)] = floatBitsToUint(rt_pt_cap_added.g);
+	rt_ir.data[rt_ir_phys(b + 20u)] = floatBitsToUint(rt_pt_cap_added.b);
+	rt_ir.data[rt_ir_phys(b + 21u)] = packHalf2x16(rt_pt_cap_vis.rg);
+	rt_ir.data[rt_ir_phys(b + 22u)] = (rt_ir.data[rt_ir_phys(b + 22u)] & 0xFFFF0000u) | (packHalf2x16(vec2(rt_pt_cap_vis.b, 0.0)) & 0xFFFFu);
+}
+#endif
 #endif

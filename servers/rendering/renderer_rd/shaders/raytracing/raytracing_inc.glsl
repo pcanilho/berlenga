@@ -8,7 +8,63 @@
 
 // Per-geometry entry (geometries, materials, motion) of a hit. A TLAS instance's custom index is its
 // first entry; multi-geometry BLASes store one entry per geometry, in geometry order.
+// A shadow ray query candidate handed to its hit group's shadow callable (scene_raytracing_raygen.glsl #[callable]).
+// It is live across the call in the caller's stack, so it stays small (NVIDIA's path tracing best practices: small
+// payloads, little live state across calls). With RT_SHADOW_CALL_COMPACT (rendering/pathtracing/shadow_call_compact)
+// the callable inverts the instance transform itself instead of receiving it (48 B), and the flags word carries the
+// result back: 112 B instead of 164.
+struct RTShadowCallData {
+	mat4x3 object_to_world;
+#ifndef RT_SHADOW_CALL_COMPACT
+	mat4x3 world_to_object;
+#endif
+	vec3 ray_origin;
+	float hit_t;
+	vec3 ray_direction;
+	uint geometry_idx;
+	vec3 throughput; // In: the light let through so far. Out: after this candidate.
+	uint primitive;
+	vec2 bary;
+	int instance_id;
+	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING. Out, with RT_SHADOW_CALL_COMPACT: RT_SHADOW_CALL_*.
+#ifndef RT_SHADOW_CALL_COMPACT
+	uint result; // Out: RT_SHADOW_CALL_*.
+#endif
+};
+#define RT_SHADOW_CALL_FRONT_FACING 1u
+#define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
+#define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
+
+#ifdef RT_STAGE_CALLABLE
+// The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
+// the hit's built-ins come from its callable data, copied into these by its main().
+uint rt_call_geometry_idx = 0u;
+uint rt_call_primitive = 0u;
+int rt_call_instance_id = 0;
+float rt_call_hit_t = 0.0;
+vec3 rt_call_ray_origin = vec3(0.0);
+vec3 rt_call_ray_direction = vec3(0.0, 0.0, 1.0);
+mat4x3 rt_call_object_to_world = mat4x3(1.0);
+mat4x3 rt_call_world_to_object = mat4x3(1.0);
+bool rt_call_front_facing = true;
+#define RT_HIT_GEOMETRY_IDX rt_call_geometry_idx
+#define RT_HIT_PRIMITIVE_ID rt_call_primitive
+#define RT_OBJECT_TO_WORLD rt_call_object_to_world
+#define RT_WORLD_TO_OBJECT rt_call_world_to_object
+#define RT_WORLD_RAY_ORIGIN rt_call_ray_origin
+#define RT_WORLD_RAY_DIRECTION rt_call_ray_direction
+#define RT_HIT_T rt_call_hit_t
+#define RT_INSTANCE_ID rt_call_instance_id
+#else
 #define RT_HIT_GEOMETRY_IDX (gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT)
+// Hit built-ins, which the shadow callable replaces with its own (above).
+#define RT_OBJECT_TO_WORLD gl_ObjectToWorldEXT
+#define RT_WORLD_TO_OBJECT gl_WorldToObjectEXT
+#define RT_WORLD_RAY_ORIGIN gl_WorldRayOriginEXT
+#define RT_WORLD_RAY_DIRECTION gl_WorldRayDirectionEXT
+#define RT_HIT_T gl_HitTEXT
+#define RT_INSTANCE_ID gl_InstanceID
+#endif
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
 
 #ifdef RT_LSS
@@ -263,6 +319,13 @@ void path_pack(inout PathPayload p, PathState s) {
 	p.oct_offset_nrm = packUnorm2x16(vec3_to_oct(s.offset_normal));
 	p.oct_next_dir = packUnorm2x16(vec3_to_oct(s.next_ray_dir));
 	p.bsdf_pdf = s.bsdf_pdf;
+}
+
+// Replaces the radiance path_pack() stored, with the same clamp and rounding, and keeps the throughput beside it.
+void payload_set_radiance(inout PathPayload p, vec3 p_radiance) {
+	vec3 r = clamp(p_radiance, vec3(0.0), vec3(65504.0));
+	p.packed_rt[0] = packHalf2x16(vec2(r.r, r.g));
+	p.packed_rt[1] = (p.packed_rt[1] & 0xffff0000u) | (packHalf2x16(vec2(r.b, 0.0)) & 0xffffu);
 }
 
 // Peel ray setup. p_scene_depth: NDC depth of the segment's opaque hit, 0.0 = far.

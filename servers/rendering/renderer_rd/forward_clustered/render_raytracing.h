@@ -321,8 +321,17 @@ struct alignas(16) RT_MaterialData {
 		uint32_t snow_amount : 8; // unorm8 BaseMaterial3D snow_amount.
 		uint32_t snow_max_slope : 8; // unorm8 of snow_max_slope / 90 degrees.
 	} hair_crown_z;
+	// How shadow rays decide a custom shader's surface without running it (GLSL rt_material_albedo_opacity()).
+	struct {
+		uint32_t threshold : 16; // fp16 alpha_scissor_threshold.
+		// render_mode rt_opacity_albedo with alpha scissor and nothing else that lets light through or cuts: the
+		// shadow is hit group 0's alpha test (texture_albedo.a * albedo.a at UV1) against the threshold.
+		uint32_t albedo : 1;
+		uint32_t unused : 15;
+	} shadow_opacity;
+	uint32_t reserved[3]; // std430 rounds the struct to its vec4 alignment.
 };
-static_assert(sizeof(RT_MaterialData) == 176, "RT_MaterialData must be 176 bytes for std430, with every bitfield struct in one uint");
+static_assert(sizeof(RT_MaterialData) == 192, "RT_MaterialData must be 192 bytes for std430, with every bitfield struct in one uint");
 static_assert(BindlessBlock::MAX_BINDLESS_TEXTURES <= (1u << RT_MaterialData::TEXTURE_INDEX_BITS), "Bindless texture indices must fit RT_MaterialData textures");
 
 // p_value clamped to [0, 1] as GLSL unpackUnorm4x8() reads one byte.
