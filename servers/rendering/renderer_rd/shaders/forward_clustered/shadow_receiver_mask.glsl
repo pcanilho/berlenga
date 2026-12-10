@@ -24,7 +24,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 struct Mask {
 	vec4 to_light[3]; // rows of the world to light 3x4 (the light looks down its -z)
 	vec4 extent; // half_x, half_y (the cascade's window), grow_x, grow_y
-	vec4 range; // receiver_near, receiver_far (view depths this cascade serves), 0, 0
+	vec4 range; // receiver_near, receiver_far (view depths this cascade serves), how far behind a seen surface it receives (transmittance), 0
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Masks {
@@ -47,7 +47,7 @@ layout(set = 0, binding = 2, std140) uniform Camera {
 	vec4 up; // xyz: camera y (world), w: the frustum's slope up
 	vec4 fog_extents; // the fog's frustum half extents: at its start (x, y) and at its length (z, w)
 	vec4 fog; // x: length, y: detail spread, z: columns either way the screen reads, w: slices past the depth
-	ivec4 fog_size; // froxels across, down, deep; 0: no fog
+	ivec4 fog_size; // froxels across, down, deep (0: no fog); w: transparent boxes count past the fog's length only
 }
 camera;
 
@@ -60,7 +60,7 @@ columns;
 
 #ifdef MODE_DEPTH
 layout(set = 0, binding = 3) uniform texture2D depth_buffer;
-#else
+#elif defined(MODE_BOXES)
 // Transparent receivers: centre and half extents, world space.
 layout(set = 0, binding = 3, std430) restrict readonly buffer Boxes {
 	vec4 data[];
@@ -197,7 +197,10 @@ void main() {
 		if (view_depth < masks.data[i].range.x || view_depth > masks.data[i].range.y) {
 			continue;
 		}
-		mark(uint(i), pos, vec3(0.0), ivec2(-1));
+		// Deeper by the transmittance's reach: a point that far behind the surface along the light.
+		vec3 lc = to_light_point(uint(i), pos);
+		lc.z -= masks.data[i].range.z;
+		mark_light(uint(i), lc, vec3(0.0), ivec2(-1));
 	}
 #elif defined(MODE_FOG)
 	// One thread per froxel. The screen reads a froxel up to the farthest depth seen in the columns around it (fog.z:
@@ -267,7 +270,7 @@ void main() {
 	// With fog, everything the camera sees in front of the depth up to the fog's length is marked already (MODE_FOG),
 	// a transparent surface's visible part with it: the box counts past that only.
 	float near = masks.data[mask].range.x;
-	if (camera.fog_size.x > 0) {
+	if (camera.fog_size.w != 0) {
 		near = max(near, camera.fog.x);
 	}
 	vec3 vc;

@@ -4415,6 +4415,16 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 			return;
 		}
 	}
+	// Transmittance (SSS_TRANSMITTANCE_DEPTH) reads the distance to the nearest caster at the surface's shadow texel,
+	// even one behind the surface (scene_forward_lights_inc.glsl's SSS() takes its abs()): with such a material in
+	// view, the surfaces seen receive that far behind them (transmittance_reach, where the profile has faded out).
+	float transmittance_reach = 0.0f;
+	for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_OPAQUE].elements) {
+		if (surf->shader && surf->shader->uses_transmittance) {
+			transmittance_reach = GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_transmittance_reach");
+			break;
+		}
+	}
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	float masks[MultiMeshCull::RECEIVER_MASK_MAX][20] = {};
 	for (int i = 0; i < p_render_data->render_shadow_count && c.receiver_mask_owner.size() < MultiMeshCull::RECEIVER_MASK_MAX; i++) {
@@ -4441,6 +4451,7 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 		m[15] = rsd.soft_expand + half_y * 2.0 / 64.0;
 		m[16] = rsd.receiver_near;
 		m[17] = rsd.receiver_far;
+		m[18] = transmittance_reach;
 		c.receiver_mask_owner.push_back(&rsd);
 	}
 	if (c.receiver_mask_owner.is_empty()) {
@@ -4471,6 +4482,17 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 			boxes.push_back(extent.y);
 			boxes.push_back(extent.z);
 			boxes.push_back(0.0);
+		}
+	}
+	// With fog, what the camera sees in front of the depth up to the fog's length is marked already (MODE_FOG), the
+	// transparent surfaces' visible parts with it: their boxes count only for cascades reaching past it.
+	if (fog) {
+		float farthest = 0.0f;
+		for (uint32_t i = 0; i < c.receiver_mask_owner.size(); i++) {
+			farthest = MAX(farthest, static_cast<const RenderShadowData *>(c.receiver_mask_owner[i])->receiver_far);
+		}
+		if (farthest <= environment_get_volumetric_fog_length(p_render_data->environment)) {
+			boxes.clear();
 		}
 	}
 	const uint32_t box_count = boxes.size() / 8;
@@ -4539,7 +4561,7 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 		// Columns either way the screen reads: the bicubic or jittered sampling (2), the fog's blur across (3 more).
 		camera[42] = 2.0f + (get_volumetric_fog_filter_active() ? 3.0f : 0.0f);
 		camera[43] = 2.0f; // slices past the depth: the linear filter and the jitter in depth
-		const int32_t fog_ints[4] = { fog_size.x, fog_size.y, fog_size.z, 0 };
+		const int32_t fog_ints[4] = { fog_size.x, fog_size.y, fog_size.z, 1 };
 		memcpy(camera + 44, fog_ints, sizeof(fog_ints));
 	}
 	rd->buffer_update(c.receiver_camera_buffer, 0, sizeof(camera), camera);
