@@ -4446,11 +4446,16 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 	if (c.receiver_mask_owner.is_empty()) {
 		return;
 	}
-	// Transparent receivers write no depth: their boxes mark the grids too (more than fit: no masks this frame).
+	// Transparent receivers write no depth: their boxes mark the grids too (more than fit: no masks this frame), cut to
+	// the part of the view each cascade serves (shadow_receiver_mask.glsl). Surfaces that take no light or no shadows
+	// (unshaded, shadows_disabled: weather and mist overlays) receive nothing.
 	LocalVector<float> boxes;
 	HashSet<const GeometryInstanceForwardClustered *> seen;
 	for (const RenderListType list : { RENDER_LIST_ALPHA, RENDER_LIST_OIT }) {
 		for (const GeometryInstanceSurfaceDataCache *surf : render_list[list].elements) {
+			if (surf->shader && (surf->shader->unshaded || surf->shader->shadows_disabled)) {
+				continue;
+			}
 			if (seen.has(surf->owner)) {
 				continue;
 			}
@@ -4501,15 +4506,21 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 	camera[22] = forward.z;
 	const int32_t ints[4] = { size.x, size.y, int32_t(count), int32_t(box_count) };
 	memcpy(camera + 24, ints, sizeof(ints));
-	if (fog) {
+	{
+		// The camera's axes, and the frustum's slopes (with an off-centre projection's shift) for cutting boxes to it.
 		const Vector3 right = sd->cam_transform.basis.get_column(0).normalized();
 		const Vector3 up = sd->cam_transform.basis.get_column(1).normalized();
+		const Projection &p = sd->cam_projection;
 		camera[28] = right.x;
 		camera[29] = right.y;
 		camera[30] = right.z;
+		camera[31] = p.is_orthogonal() ? -1.0f : float((1.0 + Math::abs(p.columns[2][0])) / p.columns[0][0]);
 		camera[32] = up.x;
 		camera[33] = up.y;
 		camera[34] = up.z;
+		camera[35] = p.is_orthogonal() ? -1.0f : float((1.0 + Math::abs(p.columns[2][1])) / p.columns[1][1]);
+	}
+	if (fog) {
 		// The fog's frustum, as RendererRD::Fog::volumetric_fog_update() makes it.
 		const Projection &projection = sd->cam_projection;
 		const float fog_length = environment_get_volumetric_fog_length(p_render_data->environment);
@@ -4549,9 +4560,7 @@ void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_rend
 		} else if (mode == 1) {
 			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, c.receiver_box_buffer));
 		}
-		if (mode != 1) {
-			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, c.receiver_column_buffer));
-		}
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, c.receiver_column_buffer));
 		const RID shader = c.receiver_shader.version_get_shader(c.receiver_shader_version, mode);
 		rd->compute_list_bind_compute_pipeline(list, mode == 0 ? c.pipeline_receiver_depth : (mode == 1 ? c.pipeline_receiver_boxes : c.pipeline_receiver_fog));
 		rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);

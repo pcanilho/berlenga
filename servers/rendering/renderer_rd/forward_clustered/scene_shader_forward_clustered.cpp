@@ -87,6 +87,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	wireframe = false;
 
 	unshaded = false;
+	shadows_disabled = false;
 	fog_disabled = false;
 	uses_vertex = false;
 	uses_position = false;
@@ -151,6 +152,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_values["specular_disabled"] = Pair<int *, int>(&specular_modei, SPECULAR_DISABLED);
 
 	actions.render_mode_flags["unshaded"] = &unshaded;
+	actions.render_mode_flags["shadows_disabled"] = &shadows_disabled;
 	actions.render_mode_flags["fog_disabled"] = &fog_disabled;
 	actions.render_mode_flags["wireframe"] = &wireframe;
 	actions.render_mode_flags["particle_trails"] = &uses_particle_trails;

@@ -345,6 +345,7 @@ public:
 		bool wireframe = false;
 
 		bool unshaded = false;
+		bool shadows_disabled = false; // render_mode shadows_disabled: receives no shadows
 		bool fog_disabled = false;
 		DiffuseMode diffuse_mode = DIFFUSE_LAMBERT;
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;

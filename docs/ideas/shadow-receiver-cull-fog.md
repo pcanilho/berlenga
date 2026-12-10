@@ -33,9 +33,15 @@ Here the froxels mark the receiver grids the same way:
 2. A froxel pass (MODE_FOG, one thread per froxel) keeps the froxels up to the farthest depth in the columns
    around it (2 columns, or 5 with the fog's blur) and 2 slices past.
    Each kept froxel marks every mask whose view depths it overlaps, as a box: its 8 corners in world space.
-3. The CPU's instance mask stays off with fog: an instance box can't tell visible air from hidden air.
-   With fog, only the GPU masks (per MultiMesh record) cull. Herbs and grass are MultiMesh.
+3. The CPU's instance mask has no depth: with fog it marks the view frustum's air in each cascade's depths, up to
+   the fog's length (8x8 tiles, 4 geometric slices, each as its box). Conservative; it still drops what can only
+   shade behind the camera's side of a cascade (a low sun in front).
 4. `receiver_near` follows the blend the shaders really use (above).
+5. Receiver boxes (the CPU's instance boxes, the GPU's transparent boxes) are cut to the part of the view the
+   cascade serves: their view-space bounds clipped to its view depths and to the frustum's width there. The meadow
+   showed why: a `shadows_disabled` weather overlay with a 10,000 km box was a transparent receiver and marked every
+   cell of every grid, so nothing was ever culled. Transparent surfaces that take no shadows or no light
+   (`shadows_disabled`, `unshaded`) are no longer receivers at all.
 
 Switch: `directional_shadow/cull_hidden_casters_in_fog` (default on; off = the old behaviour, nothing culled to
 receivers with fog). Orthographic cameras get no masks with fog.

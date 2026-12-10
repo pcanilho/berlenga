@@ -43,21 +43,20 @@ layout(set = 0, binding = 2, std140) uniform Camera {
 	vec4 origin; // xyz: camera position
 	vec4 forward; // xyz: view direction
 	ivec4 size; // depth width, height, mask count, box count
-	vec4 right; // xyz: camera x (world)
-	vec4 up; // xyz: camera y (world)
+	vec4 right; // xyz: camera x (world), w: the frustum's slope across (negative: orthographic)
+	vec4 up; // xyz: camera y (world), w: the frustum's slope up
 	vec4 fog_extents; // the fog's frustum half extents: at its start (x, y) and at its length (z, w)
 	vec4 fog; // x: length, y: detail spread, z: columns either way the screen reads, w: slices past the depth
 	ivec4 fog_size; // froxels across, down, deep; 0: no fog
 }
 camera;
 
-#if defined(MODE_DEPTH) || defined(MODE_FOG)
 // Per fog column, the farthest depth seen through it, inverted (0: none yet; reverse Z, so the largest inverted).
+// Declared in every mode: the variants share one layout.
 layout(set = 0, binding = 4, std430) restrict buffer Columns {
 	uint data[];
 }
 columns;
-#endif
 
 #ifdef MODE_DEPTH
 layout(set = 0, binding = 3) uniform texture2D depth_buffer;
@@ -74,11 +73,9 @@ uint orderable(float p_value) {
 	return (b & 0x80000000u) != 0u ? ~b : (b | 0x80000000u);
 }
 
-void mark(uint p_mask, vec3 p_centre, vec3 p_extent, ivec2 p_cell_only) {
+// Marks the cells under a box in light space (centre, half extents) with its deepest point.
+void mark_light(uint p_mask, vec3 lc, vec3 le, ivec2 p_cell_only) {
 	Mask m = masks.data[p_mask];
-	mat3 rows = mat3(m.to_light[0].xyz, m.to_light[1].xyz, m.to_light[2].xyz); // columns hold the rows
-	vec3 lc = p_centre * rows + vec3(m.to_light[0].w, m.to_light[1].w, m.to_light[2].w);
-	vec3 le = p_extent * mat3(abs(m.to_light[0].xyz), abs(m.to_light[1].xyz), abs(m.to_light[2].xyz));
 	vec2 texel = m.extent.xy * 2.0 / float(GRID);
 	ivec2 c0 = ivec2(floor((lc.xy - le.xy + m.extent.xy) / texel));
 	ivec2 c1 = ivec2(floor((lc.xy + le.xy + m.extent.xy) / texel));
@@ -99,6 +96,54 @@ void mark(uint p_mask, vec3 p_centre, vec3 p_extent, ivec2 p_cell_only) {
 			atomicMax(grids.data[p_mask * GRID * GRID + uint(y) * GRID + uint(x)], deepest);
 		}
 	}
+}
+
+vec3 to_light_point(uint p_mask, vec3 p_world) {
+	Mask m = masks.data[p_mask];
+	return p_world * mat3(m.to_light[0].xyz, m.to_light[1].xyz, m.to_light[2].xyz) + vec3(m.to_light[0].w, m.to_light[1].w, m.to_light[2].w); // columns hold the rows
+}
+
+// A world box (centre, half extents).
+void mark(uint p_mask, vec3 p_centre, vec3 p_extent, ivec2 p_cell_only) {
+	Mask m = masks.data[p_mask];
+	vec3 le = p_extent * mat3(abs(m.to_light[0].xyz), abs(m.to_light[1].xyz), abs(m.to_light[2].xyz));
+	mark_light(p_mask, to_light_point(p_mask, p_centre), le, p_cell_only);
+}
+
+// A box in the camera's view space (x right, y up, z forward from the camera; centre, half extents).
+void mark_view(uint p_mask, vec3 p_centre, vec3 p_extent, ivec2 p_cell_only) {
+	Mask m = masks.data[p_mask];
+	vec3 world = camera.origin.xyz + camera.right.xyz * p_centre.x + camera.up.xyz * p_centre.y + camera.forward.xyz * p_centre.z;
+	mat3 rows = mat3(m.to_light[0].xyz, m.to_light[1].xyz, m.to_light[2].xyz);
+	vec3 le = abs(camera.right.xyz * rows) * p_extent.x + abs(camera.up.xyz * rows) * p_extent.y + abs(camera.forward.xyz * rows) * p_extent.z;
+	mark_light(p_mask, to_light_point(p_mask, world), le, p_cell_only);
+}
+
+// The part of a world box (centre, half extents) the camera sees between view depths p_near and p_far, as a box in
+// view space: its view-space bounds cut to those depths and to the frustum's width at the far one (right.w and up.w:
+// the frustum's slope across and up, negative for an orthographic camera, which is cut in depth only).
+bool clip_to_view(vec3 p_centre, vec3 p_extent, float p_near, float p_far, out vec3 r_centre, out vec3 r_extent) {
+	vec3 rel = p_centre - camera.origin.xyz;
+	vec3 cv = vec3(dot(rel, camera.right.xyz), dot(rel, camera.up.xyz), dot(rel, camera.forward.xyz));
+	vec3 ev = vec3(dot(p_extent, abs(camera.right.xyz)), dot(p_extent, abs(camera.up.xyz)), dot(p_extent, abs(camera.forward.xyz)));
+	float z0 = max(cv.z - ev.z, p_near);
+	float z1 = min(cv.z + ev.z, p_far);
+	if (z0 > z1) {
+		return false;
+	}
+	vec2 lo = cv.xy - ev.xy;
+	vec2 hi = cv.xy + ev.xy;
+	if (camera.right.w >= 0.0) {
+		vec2 reach = vec2(camera.right.w, camera.up.w) * max(z1, 0.0);
+		lo = max(lo, -reach);
+		hi = min(hi, reach);
+		if (any(greaterThan(lo, hi))) {
+			return false;
+		}
+	}
+	r_centre = vec3((lo + hi) * 0.5, (z0 + z1) * 0.5);
+	r_extent = vec3((hi - lo) * 0.5, (z1 - z0) * 0.5);
+	return true;
 }
 
 #ifdef MODE_DEPTH
@@ -217,11 +262,19 @@ void main() {
 	}
 	vec3 centre = boxes.data[box * 2u].xyz;
 	vec3 extent = boxes.data[box * 2u + 1u].xyz;
-	float view = dot(centre - camera.origin.xyz, camera.forward.xyz);
-	float view_extent = dot(extent, abs(camera.forward.xyz));
-	if (view + view_extent < masks.data[mask].range.x || view - view_extent > masks.data[mask].range.y) {
+	// Only the part the camera sees at this cascade's view depths receives: a box far larger than the view (a weather
+	// volume) marks that slab of the view, not the whole grid.
+	// With fog, everything the camera sees in front of the depth up to the fog's length is marked already (MODE_FOG),
+	// a transparent surface's visible part with it: the box counts past that only.
+	float near = masks.data[mask].range.x;
+	if (camera.fog_size.x > 0) {
+		near = max(near, camera.fog.x);
+	}
+	vec3 vc;
+	vec3 ve;
+	if (!clip_to_view(centre, extent, near, masks.data[mask].range.y, vc, ve)) {
 		return;
 	}
-	mark(mask, centre, extent, cell);
+	mark_view(mask, vc, ve, cell);
 #endif
 }
