@@ -68,10 +68,15 @@ receivers with fog). Orthographic cameras get no masks with fog.
   box marked every cell; and the fog variant of the mask shader declared a binding its layout did not provide, so the
   fog pass never ran (fixed: the boxes buffer only in `MODE_BOXES`, the columns buffer in every variant).
 - GPU MultiMesh shadow triangles per cascade, cull off vs on: 1782/2258/2199/591 k vs 1438/1559/1211/396 k (-32%).
-- On vs off, per cascade masked alone: the far three are byte-identical; the nearest left 20 px at most 4/255. Wider
-  receivers (4x) and a deeper transmittance reach did not remove them; a 16x margin (which culls nothing in that
-  cascade) did. Cause: the GPU cull grew each plant's box by a third of its mesh's longest side, while the plants
-  declare (`vertex_motion_bound`) up to twice that (0.58 m guessed, 1.16 m declared). The margin is now never less than
-  the declared bound, as UE grows the bounds its instance and shadow culling test by `MaxWorldPositionOffsetDisplacement`.
+- On vs off, per cascade masked alone: the far three are byte-identical; the nearest leaves 20 px at most 6/255 (green,
+  on lit blade tips). Not the cause: wider receivers (4x), a 50 m transmittance reach, marking all the fog's air,
+  keeping every transparent box, the plants' declared sway (below). With a 50 m reach that cascade still culls, so the
+  miss is sideways in light space, over a 16th of the window (about 1 m); an 8x margin hits the 1024-cell early-out
+  and culls nothing there. Cascades 1-3 masked together: byte-identical, 1808/1572/1212/396 k (-27%; the nearest
+  cascade would add 5 points). So `cull_hidden_casters_gpu_first_cascade` defaults to 1 until the miss is found.
+- Found on the way: the GPU cull grew each plant's box by a third of its mesh's longest side, while the plants declare
+  (`vertex_motion_bound`) up to twice that (0.58 m guessed, 1.16 m declared), so swaying plants at the view's edges
+  were cut (43 px with the cull off). The margin is now never less than the declared bound, as UE grows the bounds its
+  instance and shadow culling test by `MaxWorldPositionOffsetDisplacement`.
 - Bench pitfall: after a rebuild that changes the world cache code, two launches at once race the plant cache and render
   different scenes. Run one launch first.
