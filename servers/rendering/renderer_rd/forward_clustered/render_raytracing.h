@@ -648,6 +648,10 @@ enum {
 	// Radiance cache (binding 45, raytracing_radiance_cache_inc.glsl): 16 uints an entry.
 	RT_RADIANCE_CACHE_ENTRIES = 1 << 18,
 	RT_RADIANCE_CACHE_UINTS = RT_RADIANCE_CACHE_ENTRIES * 16,
+	// ORCA's per-frame map after the cells (RT_ORCA_ENTRIES / RT_ORCA_BASE in raytracing_radiance_cache_inc.glsl):
+	// 8 uints an entry, 8 MiB, made only once ORCA is wanted.
+	RT_ORCA_ENTRIES = 1 << 18,
+	RT_ORCA_UINTS = RT_ORCA_ENTRIES * 8,
 	// Water caustics map (binding 46, raytracing_caustics_inc.glsl): three cascades of three slots,
 	// RES x RES texels for cascade 0 and RES_OUTER x RES_OUTER for the other two, 3 uints a texel,
 	// then 4 uints a slot of header. Must match the shader's. 13.5 MiB, and 9 MiB more for the lamp maps.
@@ -1490,6 +1494,8 @@ struct RTViewportState {
 	// shadow-ray hits and tries, which light selection reads. Kept across frames.
 	RID light_visibility_buffer;
 	RID radiance_cache_buffer;
+	// The buffer also holds ORCA's per-frame map after the cells (RenderRaytracing::orca_wanted()).
+	bool radiance_cache_has_orca = false;
 	// Water caustics map (binding 46): made when first enabled, kept.
 	RID caustics_buffer;
 	uint32_t caustics_slot = 0; // written this frame
@@ -2369,6 +2375,10 @@ public:
 	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)
 	// rejects every other pixel before shading, as the raster sky's test against scene depth does.
 	static bool sky_after_trace_mask_wanted();
+	// ORCA, a radiance cache rebuilt every frame (rendering/pathtracing/radiance_cache_per_frame,
+	// docs/ideas/orca-radiance-cache.md): the trace runs as a sparse pass then a reconstruction pass, the map after the
+	// history cache's cells in its buffer. Not with indirect light reuse or a depth composite.
+	static bool orca_wanted(uint32_t p_rt_flags);
 	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
 	static bool sky_band_beside_trace_wanted();
 	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.

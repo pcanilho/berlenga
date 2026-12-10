@@ -732,7 +732,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		cap = CLAMP(cap, (uint64_t)4096, max_samples);
 		// Runs of samples need the pixel's work around its samples to be its own (raygen): not with indirect light
 		// reuse's reservoir or a co-tenant's depth composite, which traces as bands of whole pixels.
-		const bool split_samples = (rt_flags & (SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == 0;
+		// ORCA (RenderRaytracing::orca_wanted()): the sparse pixels trace first and fill the map, cleared here once a
+		// frame, then the others read it; each pass is its own raytracing list so the second waits for the first.
+		const bool orca = RenderRaytracing::orca_wanted(rt_flags) && rt_state->radiance_cache_has_orca && rt_state->radiance_cache_buffer.is_valid();
+		const bool split_samples = !orca && (rt_flags & (SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == 0;
 		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
@@ -767,25 +770,38 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RD::get_singleton()->raytracing_list_trace_rays(resolve_list, 0, hit_sbt, RC_RESOLVE_SIDE, RC_RESOLVE_SIDE, 1);
 			RD::get_singleton()->raytracing_list_end();
 		}
+		// ORCA (RenderRaytracing::orca_wanted()): the map, after the history cells (which the resolve above serves), is
+		// cleared before the sparse pass.
+		if (orca) {
+			RD::get_singleton()->buffer_clear(rt_state->radiance_cache_buffer, RT_RADIANCE_CACHE_UINTS * sizeof(uint32_t), RT_ORCA_UINTS * sizeof(uint32_t));
+		}
+		// ORCA's per-frame draw of each tile's sparse pixel (rt_orca_tile_slot()).
+		static uint32_t orca_seed = 0;
+		orca_seed += orca ? 1u : 0u;
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
-		for (uint64_t s0 = 0; s0 < spp; s0 += run_samples) {
-			RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
-			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(raytracing_list, rt_pipeline);
-			RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, rt_uniform_set, 0);
-			if (bindless_set.is_valid()) {
-				RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, bindless_set, 1);
+		for (uint32_t phase = orca ? 1u : 0u; phase <= (orca ? 2u : 0u); phase++) {
+			// The sparse pass launches one thread a 4x4 tile, in bands of tile rows (raytracing_common_inc.glsl).
+			const uint32_t launch_w = phase == 1u ? uint32_t((width + 3) / 4) : uint32_t(width);
+			const uint32_t launch_h = phase == 1u ? uint32_t((height + 3) / 4) : uint32_t(height);
+			for (uint64_t s0 = 0; s0 < spp; s0 += run_samples) {
+				RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(raytracing_list, rt_pipeline);
+				RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, rt_uniform_set, 0);
+				if (bindless_set.is_valid()) {
+					RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, bindless_set, 1);
+				}
+				// The whole pixel in one run: sample_end 0. Otherwise the last run ends at UINT32_MAX, which raygen clamps
+				// to its own sample count.
+				const bool whole = run_samples >= spp;
+				const uint32_t sample_begin = whole ? 0u : uint32_t(s0);
+				const uint32_t sample_end = whole ? 0u : (s0 + run_samples >= spp ? UINT32_MAX : uint32_t(s0 + run_samples));
+				for (uint32_t y = 0; y < launch_h; y += band_rows) {
+					const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, phase, ((uint32_t)width & 0xffffu) | (orca_seed << 16), 0u };
+					RD::get_singleton()->raytracing_list_set_push_constant(raytracing_list, band, sizeof(band));
+					RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, hit_sbt, launch_w, MIN(band_rows, launch_h - y), 1);
+				}
+				RD::get_singleton()->raytracing_list_end();
 			}
-			// The whole pixel in one run: sample_end 0. Otherwise the last run ends at UINT32_MAX, which raygen clamps
-			// to its own sample count.
-			const bool whole = run_samples >= spp;
-			const uint32_t sample_begin = whole ? 0u : uint32_t(s0);
-			const uint32_t sample_end = whole ? 0u : (s0 + run_samples >= spp ? UINT32_MAX : uint32_t(s0 + run_samples));
-			for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
-				const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, 0u, 0u, 0u };
-				RD::get_singleton()->raytracing_list_set_push_constant(raytracing_list, band, sizeof(band));
-				RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
-			}
-			RD::get_singleton()->raytracing_list_end();
 		}
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)));
 
