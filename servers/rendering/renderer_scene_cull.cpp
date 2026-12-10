@@ -2897,7 +2897,9 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// A cascade kept for the next frame serves receivers that frame's camera may not see: only what is drawn
 		// for this frame alone is culled to its receivers (a cached cascade's moving casters, not its still layer).
 		cascade.masked = cull.receiver_mask && !(every_other && i >= from);
-		cascade.gpu_masked = cull.receiver_mask_gpu && !(every_other && i >= from);
+		// The nearest cascade unmasked on the GPU by default: in the meadow it still lost a few lit blade tips
+		// (docs/ideas/shadow-receiver-cull-fog.md, results), for a tenth of the cut.
+		cascade.gpu_masked = cull.receiver_mask_gpu && !(every_other && i >= from) && i >= GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_gpu_first_cascade");
 		// PR 443's masked already covers a cached cascade's moving casters (its candidates); no separate pass.
 		cascade.moving_masked = false;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
