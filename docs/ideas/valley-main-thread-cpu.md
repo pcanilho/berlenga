@@ -221,4 +221,4 @@ current's reads 5%), GroundSurface3D 11.5%.
    as with its own sample.
 31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
    only when weather time moves (the steps are the only reader). Same values.
-Headless S1 A/B, same session, 12 min each: median 7.09 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.18 -> 7.08.
+Headless S1 A/B, same session, 12 min each: median 7.04 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.16 -> 7.08 (small; the cloud main thread is near its floor here).
