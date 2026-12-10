@@ -6646,6 +6646,12 @@
 		<constant name="RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION" value="10" enum="RenderingInfo">
 			Number of pipeline compilations that were triggered to optimize the current scene. These compilations are done in the background and should not cause any stutters whatsoever.
 		</constant>
+		<constant name="RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT" value="11" enum="RenderingInfo">
+			Number of raster pipelines and path tracing pipeline variants that are queued or compiling right now. Together with [constant RENDERING_INFO_PIPELINE_COMPILES_FINISHED], this gives the progress of a warm-up, as shown by the boot splash (see [member ProjectSettings.application/boot_splash/show_progress]).
+		</constant>
+		<constant name="RENDERING_INFO_PIPELINE_COMPILES_FINISHED" value="12" enum="RenderingInfo">
+			Number of raster pipelines and path tracing pipeline variants whose background compile has finished since the start, including ones that failed.
+		</constant>
 		<constant name="RENDERING_NOT_READY_PIPELINE_COMPILATION" value="1" enum="RenderingNotReadyReason" is_bitfield="true">
 			Rendering pipelines are compiling in the background. Until they finish, surfaces may be drawn with slower fallback pipelines.
 		</constant>

@@ -36,6 +36,7 @@
 #include "servers/display/display_server.h"
 #include "servers/rendering/renderer_canvas_cull.h"
 #include "servers/rendering/renderer_scene_cull.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -362,6 +363,10 @@ uint64_t RenderingServerDefault::get_rendering_info(RSE::RenderingInfo p_info) {
 		return RSG::canvas_render->get_pipeline_compilations(RSE::PIPELINE_SOURCE_DRAW) + RSG::scene->get_pipeline_compilations(RSE::PIPELINE_SOURCE_DRAW);
 	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION) {
 		return RSG::canvas_render->get_pipeline_compilations(RSE::PIPELINE_SOURCE_SPECIALIZATION) + RSG::scene->get_pipeline_compilations(RSE::PIPELINE_SOURCE_SPECIALIZATION);
+	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT) {
+		return rendering_rt_compiles_in_flight.get() + RSG::utilities->get_rendering_info(p_info);
+	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED) {
+		return rendering_compiles_finished.get();
 	}
 	return RSG::utilities->get_rendering_info(p_info);
 }

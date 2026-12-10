@@ -201,6 +201,7 @@ private:
 	TypedArray<Node> _get_nodes_in_group(const StringName &p_group);
 
 	Node *current_scene = nullptr;
+	ObjectID boot_splash; // Berlenga: BootSplash drawn until the game takes over.
 	ObjectID prev_scene_id;
 	ObjectID pending_new_scene_id;
 
@@ -463,6 +464,13 @@ public:
 
 	//used by Main::start, don't use otherwise
 	void add_current_scene(Node *p_current);
+
+	// Berlenga: the boot splash with loading progress (scene/main/boot_splash.h).
+	void set_boot_splash(Node *p_splash);
+	void _boot_splash_finished(Node *p_splash);
+	void release_boot_splash(bool p_fade = true);
+	void set_boot_splash_progress(double p_fraction, const String &p_text = String());
+	bool is_boot_splash_visible() const;
 
 	static SceneTree *get_singleton() { return singleton; }
 
