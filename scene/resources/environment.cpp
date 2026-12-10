@@ -1542,6 +1542,18 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_pathtracing_sky_shader_enabled", "enabled"), &Environment::set_pathtracing_sky_shader_enabled);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_sky_shader_enabled"), &Environment::is_pathtracing_sky_shader_enabled);
 	GLOBAL_DEF("rendering/pathtracing/use_simple_shadows", false);
+	// Off by default: on the RTX 4090 the meadow traced 11 ms faster (8 Dec), the alpha-tested foliage costing a callable
+	// per candidate inline (docs/ideas/inline-shadow-rays.md).
+	GLOBAL_DEF("rendering/pathtracing/inline_shadow_rays", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/inline_shadow_callables", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/opaque_shadow_traversal", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/ignore_raster_only_discards", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/shadow_ray_skip_unlit", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/raygen_inline_shadows", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/shadow_single_site", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/shadow_resolve_at_end", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/shadow_call_compact", true);
+	GLOBAL_DEF("rendering/pathtracing/shadow_fallback_elision", true);
 
 	ADD_GROUP("Pathtracing", "pathtracing_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pathtracing_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_pathtracing_enabled", "is_pathtracing_enabled");
