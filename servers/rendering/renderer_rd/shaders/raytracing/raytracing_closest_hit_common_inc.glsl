@@ -1836,7 +1836,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// until then the cell has fewer than RT_RC_MIN_SAMPLES and is never read early either, so the gap is small.
 		if (rt_rc_pre_tried && m.roughness < RT_RC_MIN_ROUGHNESS && rt_rc_pre_base != 0xffffffffu &&
 				get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) > 0.5) {
-			rt_rc.data[rt_rc_pre_base + 10u] = rt_rc_frame() + 1u;
+			atomicMax(rt_rc.data[rt_rc_pre_base + 11u], rt_rc_frame() + 1u); // read from the next resolve on
 		}
 		if (rc_eligible && (!rc_training || rc_training_ends) && rt_rc_pre_tried && rt_rc_pre.w > 0.0) {
 			ps.radiance += ps.throughput * rt_rc_pre.rgb;
