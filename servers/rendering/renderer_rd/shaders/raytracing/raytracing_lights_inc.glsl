@@ -1694,7 +1694,7 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 			lights_vis_record(r.region, r.vis_slot, max(tv.r, max(tv.g, tv.b)) > 0.5 && any(notEqual(c, vec3(0.0))));
 		}
 		if (k == rt_pt_cap_req) {
-			// As lights_evaluate_positional() captures it undeferred: the transmittance, and the sample's light.
+			// As lights_evaluate_light() captures it undeferred: the transmittance, and the sample's light.
 			rt_pt_cap_vis = t;
 			rt_pt_cap_added = c;
 			rt_pt_cap_req = RT_PT_CAP_RESOLVED;

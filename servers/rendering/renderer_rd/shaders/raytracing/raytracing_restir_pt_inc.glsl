@@ -11,7 +11,7 @@
 // Slice 4b: a positional light's sample in the unified reservoir is the light's index and the two random numbers u
 // its cone sample took; it moves to another surface by replaying u there (random replay, Jacobian 1 in primary
 // sample space). Its value at a surface: the light's unshadowed contribution through the BSDF, as
-// lights_evaluate_positional() takes it, from p_origin (the surface's shadow ray origin). r_L, r_dist: the shadow ray.
+// lights_evaluate_light() takes it, from p_origin (the surface's shadow ray origin). r_L, r_dist: the shadow ray.
 vec3 rt_pt_light_unshadowed(RTLightData light, vec3 p_origin, vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, vec2 u, uint p_layers,
 		out vec3 r_L, out float r_dist) {
 	r_L = N;
