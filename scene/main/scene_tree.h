@@ -201,6 +201,7 @@ private:
 	TypedArray<Node> _get_nodes_in_group(const StringName &p_group);
 
 	Node *current_scene = nullptr;
+	ObjectID boot_splash; // Berlenga: BootSplash drawn until the game takes over.
 	ObjectID prev_scene_id;
 	ObjectID pending_new_scene_id;
 
@@ -250,6 +251,32 @@ private:
 	void _call_group(const Variant **p_args, int p_argcount, Callable::CallError &r_error);
 
 	void _flush_delete_queue();
+
+	// Slow tick trace (environment BERLENGA_SLOW_TICK_MS): when one physics or process step of the tree takes longer
+	// than the threshold, print where it went (phases and the slowest nodes). Main thread only; off costs a branch.
+	enum SlowTickPhase {
+		SLOW_TICK_SIGNAL,
+		SLOW_TICK_NODES,
+		SLOW_TICK_QUEUE,
+		SLOW_TICK_TIMERS,
+		SLOW_TICK_DELETE,
+		SLOW_TICK_MAX,
+	};
+	static constexpr int SLOW_TICK_TOP = 8;
+	struct SlowTick {
+		uint64_t threshold_usec = 0;
+		uint64_t mark = 0;
+		uint64_t begin = 0;
+		uint64_t phase_usec[SLOW_TICK_MAX] = {};
+		ObjectID top_id[SLOW_TICK_TOP];
+		uint64_t top_usec[SLOW_TICK_TOP] = {};
+		uint32_t reports = 0;
+	} slow_tick;
+	void _slow_tick_begin();
+	void _slow_tick_phase(SlowTickPhase p_phase);
+	void _slow_tick_node(Node *p_node, uint64_t p_usec);
+	void _slow_tick_end(bool p_physics);
+
 	// Optimization.
 	friend class CanvasItem;
 	friend class Node3D;
@@ -437,6 +464,13 @@ public:
 
 	//used by Main::start, don't use otherwise
 	void add_current_scene(Node *p_current);
+
+	// Berlenga: the boot splash with loading progress (scene/main/boot_splash.h).
+	void set_boot_splash(Node *p_splash);
+	void _boot_splash_finished(Node *p_splash);
+	void release_boot_splash(bool p_fade = true);
+	void set_boot_splash_progress(double p_fraction, const String &p_text = String());
+	bool is_boot_splash_visible() const;
 
 	static SceneTree *get_singleton() { return singleton; }
 

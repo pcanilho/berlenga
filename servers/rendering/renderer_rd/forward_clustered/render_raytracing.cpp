@@ -49,6 +49,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_billboard.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -204,6 +205,13 @@ static bool _rt_ensure_prev_pos_buffer(RTMergedMMEntry &r_entry, uint32_t p_byte
 	r_entry.prev_pos_address = RD::get_singleton()->buffer_get_device_address(r_entry.prev_pos_buffer);
 	RD::get_singleton()->set_resource_name(r_entry.prev_pos_buffer, "RT MM merged prev pos");
 	return true;
+}
+
+// Whether the MultiMesh, mesh or particles an entry was built from (its full RID id) still exists.
+static bool _rt_source_alive(uint64_t p_id) {
+	const RID source = RID::from_uint64(p_id);
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	return mesh_storage->owns_multimesh(source) || mesh_storage->owns_mesh(source) || RendererRD::ParticlesStorage::get_singleton()->owns_particles(source);
 }
 
 // prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
@@ -479,7 +487,8 @@ static void _rt_set_entry_material(RT_GeometryData &r_geometry, const RTMaterial
 	r_geometry.material_flags = p_material_flags;
 }
 
-// One TLAS instance for RenderingDevice, relative to the trace origin; hit group p_sbt_offset of the pipeline.
+// One TLAS instance for RenderingDevice, relative to the trace origin; hit group slot p_sbt_offset of the pipeline
+// (its records start at RT_SBT_RAY_TYPES * slot).
 static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_transform, const Vector3 &p_origin, RID p_blas, uint32_t p_custom_index, uint32_t p_flags, uint8_t p_mask, uint32_t p_sbt_offset) {
 	RD::AccelerationStructureInstance inst;
 	inst.id = p_custom_index;
@@ -488,7 +497,7 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 	inst.blas = p_blas;
 	inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	inst.mask = p_mask;
-	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset));
+	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	return inst;
 }
 
@@ -581,6 +590,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		cage_shader.pipeline = RD::get_singleton()->compute_pipeline_create(cage_shader.version_shader);
 	}
 
+	// The screen sky after the trace (docs/ideas/pt-sky-after-trace.md).
+	{
+		Vector<String> sky_modes;
+		sky_modes.push_back("\n");
+		sky_composite_shader.shader.initialize(sky_modes);
+		sky_composite_shader.version = sky_composite_shader.shader.version_create();
+		sky_composite_shader.version_shader = sky_composite_shader.shader.version_get_shader(sky_composite_shader.version, 0);
+		sky_composite_shader.pipeline = RD::get_singleton()->compute_pipeline_create(sky_composite_shader.version_shader);
+	}
+
 	_omm_initialize();
 }
 
@@ -619,6 +638,9 @@ RenderRaytracing::~RenderRaytracing() {
 	_free_cage_buffers();
 	if (cage_shader.version.is_valid()) {
 		cage_shader.shader.version_free(cage_shader.version);
+	}
+	if (sky_composite_shader.version.is_valid()) {
+		sky_composite_shader.shader.version_free(sky_composite_shader.version);
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
@@ -868,6 +890,114 @@ bool RenderRaytracing::rt_has_sky_texture(RenderSceneBuffersRD *p_render_buffers
 RID RenderRaytracing::rt_get_sky_texture(RenderSceneBuffersRD *p_render_buffers) const {
 	ERR_FAIL_NULL_V(p_render_buffers, RID());
 	return p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY);
+}
+
+bool RenderRaytracing::sky_after_trace_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_AFTER_TRACE");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace");
+}
+
+void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used) {
+	ERR_FAIL_NULL(p_render_buffers);
+	// Made on first use; it goes with the render buffers (a resize or the viewport's end).
+	if (p_used && !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT)) {
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1);
+		RD::TextureView view;
+		view.swizzle_r = RD::TEXTURE_SWIZZLE_A;
+		p_render_buffers->create_texture_view(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT, RB_TEX_RT_SKY_MASK_SOURCE, view);
+		p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK, RD::DATA_FORMAT_D16_UNORM, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1);
+	}
+}
+
+bool RenderRaytracing::sky_after_trace_mask_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_MASK");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_after_trace_mask");
+}
+
+bool RenderRaytracing::sky_band_beside_trace_wanted() {
+	static const int env_override = []() {
+		const String value = OS::get_singleton()->get_environment("RT_SKY_BAND_BESIDE_TRACE");
+		return value.is_empty() ? -1 : (value.to_int() != 0 ? 1 : 0);
+	}();
+	if (env_override >= 0) {
+		return env_override == 1;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_band_beside_trace");
+}
+
+RID RenderRaytracing::rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	return p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) ? p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK_SOURCE) : RID();
+}
+
+RID RenderRaytracing::rt_get_sky_mask_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
+}
+
+RID RenderRaytracing::rt_get_sky_masked_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
+	ERR_FAIL_NULL_V(p_render_buffers, RID());
+	if (!rt_has_sky_texture(p_render_buffers) || !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK)) {
+		return RID();
+	}
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(1, rt_get_sky_texture(p_render_buffers), p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_MASK));
+}
+
+void RenderRaytracing::sky_after_trace_composite(RenderSceneBuffersRD *p_render_buffers) {
+	ERR_FAIL_NULL(p_render_buffers);
+	if (!sky_composite_shader.pipeline.is_valid() || !rt_has_texture(p_render_buffers) || !rt_has_sky_texture(p_render_buffers) ||
+			!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT)) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const Size2i size = p_render_buffers->get_internal_size();
+
+	thread_local LocalVector<RD::Uniform> uniforms;
+	uniforms.clear();
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 0;
+	u.append_id(rt_get_texture(p_render_buffers));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 1;
+	u.append_id(p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+	u.binding = 2;
+	u.append_id(RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+	u.append_id(rt_get_sky_texture(p_render_buffers));
+	uniforms.push_back(u);
+	RID set = UniformSetCacheRD::get_singleton()->get_cache_vec(sky_composite_shader.version_shader, 0, uniforms);
+
+	struct {
+		int32_t size[2];
+		uint32_t pad[2];
+	} push = { { size.x, size.y }, { 0, 0 } };
+
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, sky_composite_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+	rd->compute_list_end();
 }
 
 RID RenderRaytracing::rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
@@ -1470,9 +1600,74 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		}
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
-	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d",
-			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces));
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d budget_evicted=%d",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted));
 	mem_stats_pending_surfaces = 0;
+	merged_mm_budget_evicted = 0;
+}
+
+// rendering/pathtracing/multimesh_capture_resident_budget_mb (docs/ideas/multimesh-capture-residency.md): the merged
+// and captured MultiMesh entries are a resident pool with a soft budget, as Unreal keeps ray tracing geometry
+// (r.RayTracing.UseReferenceBasedResidency with r.RayTracing.ResidentGeometryMemoryPoolSizeInMB): over the budget,
+// entries no TLAS has referenced for RESIDENT_MIN_IDLE frames go, least recently traced first, until the pool fits.
+// Streamed plant cells that stay alive but out of every ray's reach (a camera that moved on) no longer wait out the
+// TTL (multimesh_blas_cache_ttl_frames, an hour at 60 fps) holding their buffers and BLASes. Entries traced in the
+// last RESIDENT_MIN_IDLE frames are never evicted, so a pool whose traced set alone passes the budget only stops
+// growing (soft limit, as Unreal's). Measured every RESIDENT_MEASURE_FRAMES frames: one walk of the pool.
+void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
+	// RT_MM_RESIDENT_IDLE_FRAMES: test override of the idle age (lavapipe draws a frame in tens of seconds).
+	static const int idle_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_IDLE_FRAMES").to_int();
+	static const uint32_t RESIDENT_MIN_IDLE = idle_env > 0 ? uint32_t(idle_env) : 30u;
+	static const uint32_t RESIDENT_MEASURE_FRAMES = MIN(16u, RESIDENT_MIN_IDLE);
+	if (p_frame % RESIDENT_MEASURE_FRAMES != 0) {
+		return;
+	}
+	int64_t budget_mb = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/multimesh_capture_resident_budget_mb");
+	static const String budget_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_BUDGET_MB"); // A/B override.
+	if (!budget_env.is_empty()) {
+		budget_mb = budget_env.to_int();
+	}
+	struct Idle {
+		uint32_t last_used_frame = 0;
+		uint64_t bytes = 0;
+		RID handle;
+		bool operator<(const Idle &p_other) const { return last_used_frame < p_other.last_used_frame; }
+	};
+	LocalVector<Idle> idle;
+	uint64_t total = 0;
+	for (const RID &rid : merged_mm_pool.get_owned_list()) {
+		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		if (!e) {
+			continue;
+		}
+		// Buffers as allocated, and the BLAS at about 64 bytes a triangle (a compacted triangle BLAS; NVIDIA's best
+		// practices put builds at 50-100 B a triangle), as the capture budget estimates it.
+		const uint64_t triangles = e->idx_capacity > 0 ? e->idx_capacity / 3 : e->vtx_capacity_bytes / (12 * 3);
+		const uint64_t bytes = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 +
+				e->prev_pos_capacity_bytes + (e->blas.is_valid() ? triangles * 64 : 0);
+		total += bytes;
+		if (e->last_used_frame != 0 && p_frame - e->last_used_frame > RESIDENT_MIN_IDLE) {
+			idle.push_back({ e->last_used_frame, bytes, rid });
+		}
+	}
+	merged_mm_resident_bytes = total;
+	if (budget_mb < 0) {
+		return; // -1: TTL only.
+	}
+	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
+	if (total <= budget || idle.is_empty()) {
+		return;
+	}
+	idle.sort();
+	for (const Idle &i : idle) {
+		if (total <= budget) {
+			break;
+		}
+		_free_merged_mm_entry(i.handle);
+		total -= MIN(total, i.bytes);
+		merged_mm_budget_evicted++;
+	}
+	merged_mm_resident_bytes = total;
 }
 
 void RenderRaytracing::prepare_frame() {
@@ -1495,11 +1690,15 @@ void RenderRaytracing::prepare_frame() {
 
 	_print_mem_stats(current_frame);
 
+	// An entry whose source was freed goes at once, not after the cache's TTL (multimesh_blas_cache_ttl_frames, 3600):
+	// streamed MultiMeshes (grass tiles behind a moving camera, a dozen a frame) left their merged buffers and BLASes
+	// alive by the gigabyte. The handle maps drop the freed handles below (_rt_prune_handle_map).
 	_rt_sweep_pool(merged_mm_sweep, merged_mm_pool, [&](RID p_handle, RTMergedMMEntry &p_entry) {
-		if (_rt_merged_mm_entry_expired(p_entry, current_frame)) {
+		if (_rt_merged_mm_entry_expired(p_entry, current_frame) || (p_entry.source_id != 0 && !_rt_source_alive(p_entry.source_id))) {
 			_free_merged_mm_entry(p_handle);
 		}
 	});
+	_evict_merged_mm_over_budget(current_frame);
 	_rt_prune_handle_map(particle_mm_entries, particle_mm_prune, merged_mm_pool);
 	_rt_prune_handle_map(shared_captured_mm_entries, shared_captured_mm_prune, merged_mm_pool);
 
@@ -2868,7 +3067,7 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	RD::AccelerationStructureInstance instance;
 	instance.blas = p_cage.tet_blas[0];
 	instance.mask = p_mask;
-	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset));
+	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	uint32_t words[16] = {};
 	RD::get_singleton()->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
@@ -2994,14 +3193,16 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
+	// The jobs' entries are per-frame rows, which follow the persistent ones.
+	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	const struct {
 		uint32_t job_count;
 		float growth;
 		int32_t lod_mode;
 		float lod_tolerance;
 		float camera[3];
-		uint32_t pad;
-	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, 0 };
+		uint32_t row_offset;
+	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset };
 	const uint32_t groups_x = MIN(jobs, 65535u);
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
@@ -3643,9 +3844,13 @@ RID RenderRaytracing::_resolve_capture_entry(RTViewportState *p_state, const RTM
 	const bool memo_alive = merged ? merged_mm_pool.owns(r_capture.entry) : deformed_pool.owns(r_capture.entry);
 	RID &handle = memo_alive ? r_capture.entry : entries[p_key];
 	// Resets an expired entry in place, like a handle map access.
-	const bool accessed = merged ? _access_captured_mm_entry(handle) != nullptr : _access_capture_entry(handle) != nullptr;
+	RTMergedMMEntry *merged_entry = merged ? _access_captured_mm_entry(handle) : nullptr;
+	const bool accessed = merged ? merged_entry != nullptr : _access_capture_entry(handle) != nullptr;
 	if (!accessed) {
 		return RID();
+	}
+	if (merged_entry) {
+		merged_entry->source_id = p_key.multimesh_id;
 	}
 	if (memo_alive) {
 		RT_VALIDATE(_rtv_check_capture_memo(entries.getptr(p_key), handle));
@@ -5658,7 +5863,7 @@ void RenderRaytracing::_prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, con
 		inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_instances.flags[i]);
 		inst.mask = p_instances.masks[i];
 		uint32_t sbt_off = p_instances.sbt_offsets[i];
-		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off));
+		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	}
 }
 
@@ -6958,6 +7163,7 @@ void RTTlasBuilder::finish() {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
 	rt.mem_stats_pending_surfaces += pending_surface_count;
+	rt.note_trace_primitives(tlas_primitive_count);
 }
 
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).
@@ -7602,6 +7808,9 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 		const bool camera_dependent = pending.bake.billboard_index != UINT32_MAX;
 		RID &handle = camera_dependent ? state->billboard_mm_entries[pending.billboard_key] : rt._shared_merged_mm_handle(pending.source, pending.surface_key);
 		job.entry = rt._access_merged_mm_slot(handle);
+		if (job.entry) {
+			job.entry->source_id = pending.source.base.get_id();
+		}
 		if (!pending.source.particles && !camera_dependent) {
 			continue;
 		}
@@ -9043,7 +9252,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENT_COUNT] = (float)p_state->transparent_instance_count;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_RANGE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_range");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? 1.0f : 0.0f;
+		// 2: drawn after the trace, misses leave it out (docs/ideas/pt-sky-after-trace.md).
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? (p_state->sky_after_trace ? 2.0f : 1.0f) : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));
@@ -9117,7 +9327,19 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(p_state->shadow_groups.self_shadow_bit) : 0.0f;
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] = (p_state && p_state->light_visibility_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_visibility_memory")) ? 1.0f : 0.0f;
+		// The light visibility memory only weighs positional lights against each other and against the directional group
+		// (raytracing_lights_inc.glsl): with directional lights alone it can change no choice, so it is off and the hit
+		// shaders skip its region lookup. Directional lights come first in the list (gather_lights()).
+		uint32_t rt_directional_count = 0;
+		while (rt_directional_count < rt_light_count && rt_light_data[rt_directional_count].masks.type == RT_LIGHT_TYPE_DIRECTIONAL) {
+			rt_directional_count++;
+		}
+		const bool rt_positional_lights = rt_light_count > rt_directional_count;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] = (p_state && p_state->light_visibility_buffer.is_valid() && rt_positional_lights && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_visibility_memory")) ? 1.0f : 0.0f;
+		static const bool light_stats = OS::get_singleton()->get_environment("BERLENGA_RT_LIGHT_STATS") == "1";
+		if (light_stats && p_state && (p_state->frame_counter % 16) == 0) {
+			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
+		}
 		const bool scene_media = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |
@@ -9127,7 +9349,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SUBSURFACE : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/hair") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_HAIR : 0u) |
 				(scene_media ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_MEDIA : 0u) |
-				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_coherence_hints") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_HINTS : 0u));
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_coherence_hints") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_HINTS : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/bounce_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS : 0u));
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {
@@ -10126,12 +10349,24 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	}
 
 	// Binding 33: screen-space sky drawn before the trace. Primary-ray misses read
-	// this instead of the octmap when RT_PARAM_SKY_SCREEN_ENABLED is set.
+	// this instead of the octmap when RT_PARAM_SKY_SCREEN_ENABLED is set. Drawn after the trace, the trace
+	// must not name it: the graph would order the sky's draw after the trace's read and hold the trace for it.
 	{
 		RD::Uniform u;
 		u.binding = 33;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		u.append_id(rt_has_sky_texture(rb) ? rt_get_sky_texture(rb) : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		u.append_id(rt_has_sky_texture(rb) && !p_state->sky_after_trace ? rt_get_sky_texture(rb) : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+	}
+
+	// Binding 56: the screen sky's weight per pixel, written by raygen when the sky is drawn after the trace. Otherwise
+	// the shader never touches it and the output stands in.
+	{
+		RD::Uniform u;
+		u.binding = 56;
+		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		const bool weight = p_state->sky_after_trace && rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT);
+		u.append_id(weight ? rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY_WEIGHT) : rt_get_texture(rb));
 		uniforms.push_back(u);
 	}
 
@@ -10254,6 +10489,9 @@ BitField<RSE::RenderingNotReadyReason> RenderRaytracing::get_not_ready_reasons()
 	BitField<RSE::RenderingNotReadyReason> reasons = not_ready_frame == RSG::rasterizer->get_frame_number() ? frame_not_ready_reasons : BitField<RSE::RenderingNotReadyReason>(0);
 	if (SceneShaderRaytracing::get_singleton()->is_compiling()) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
+	}
+	if (SceneShaderRaytracing::get_singleton()->is_precompiling()) {
+		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE);
 	}
 	return reasons;
 }

@@ -40,7 +40,7 @@ permissions: {}
 # commit's test (bisects queue several at once). A newer release replacing a waiting one is
 # fine, since the check job builds main as it is when it starts.
 concurrency:
-  group: ${{ inputs.build_only && format('release-test-{0}', inputs.ref) || 'release' }}
+  group: ${{ inputs.build_only && format('release-test-{0}{1}', inputs.ref, inputs.aftermath && '-aftermath' || '') || 'release' }}
   cancel-in-progress: false
 
 env:

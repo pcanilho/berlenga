@@ -222,6 +222,26 @@ static void _dlssg_api_error(const sl::APIError &p_error) {
 	fprintf(stderr, "[dlssg] present thread API error %d\n", (int)p_error.vkRes);
 }
 
+// Frames to generate per rendered frame for the requested multiplier, clamped to what the GPU and the DLSS-G
+// plugin allow (DLSSGState::numFramesToGenerateMax: 1 means no multi frame generation, e.g. RTX 40).
+static uint32_t _dlssg_frames_to_generate(const sl::ViewportHandle &p_viewport) {
+	StreamlineContext &ctx = StreamlineContext::get();
+	// The GPU's limit does not change while running: read it once it is known.
+	static uint32_t known_max_frames = 0;
+	if (known_max_frames == 0 && ctx.slDLSSGGetState != nullptr) {
+		sl::DLSSGState state{};
+		if (ctx.slDLSSGGetState(p_viewport, state, nullptr) == sl::Result::eOk && state.numFramesToGenerateMax > 0) {
+			known_max_frames = state.numFramesToGenerateMax;
+		}
+	}
+	const uint32_t max_frames = known_max_frames > 0 ? known_max_frames : 1;
+	const uint32_t requested = ctx.dlssg_frames_requested == 0 ? max_frames : ctx.dlssg_frames_requested;
+	if (requested > max_frames) {
+		WARN_PRINT_ONCE(vformat("DLSS Frame Generation %dx was requested; this GPU allows up to %dx.", requested + 1, max_frames + 1));
+	}
+	return MIN(requested, max_frames);
+}
+
 static String _dlss_texture_desc(RID p_texture) {
 	if (!p_texture.is_valid()) {
 		return "none";
@@ -556,6 +576,10 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		if (StreamlineContext::get().dlssg_viewport != sl::ViewportHandle(-1) && ((!wantActivateDLSSG && StreamlineContext::get().dlssg_viewport == context->viewport) || (wantActivateDLSSG && StreamlineContext::get().dlssg_viewport != context->viewport))) {
 			WARN_PRINT("Disabling DLSS-G on viewport: " + itos((unsigned int)StreamlineContext::get().dlssg_viewport));
 			dlssGOptions.mode = sl::DLSSGMode::eOff;
+			if (!wantActivateDLSSG) {
+				// Turned off on the same viewport (a menu, a pause): keep the resources for turning it back on.
+				dlssGOptions.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
+			}
 			sl::Result result = StreamlineContext::get().slDLSSGSetOptions(StreamlineContext::get().dlssg_viewport, dlssGOptions);
 			if (result != sl::Result::eOk) {
 				ERR_FAIL_MSG("Failed to call streamline slDLSSGSetOptions. Result: " + String(StreamlineContext::result_to_string(result)));
@@ -563,18 +587,26 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 
 			StreamlineContext::get().dlssg_viewport = sl::ViewportHandle(-1);
 			StreamlineContext::get().dlssg_last_status = 0;
+			StreamlineContext::get().dlssg_frames_active = 0;
 		}
 
 		// Wait for Reflex to be running before starting frame generation, otherwise the first
 		// frames are presented as magenta. This costs at most one frame.
 		canActivateDLSSG = canActivateDLSSG && StreamlineContext::get().reflex_is_running();
 
-		// Enable new DLSS-G context if needed
-		if (canActivateDLSSG && wantActivateDLSSG && StreamlineContext::get().dlssg_viewport != context->viewport) {
-			WARN_PRINT("Enabling DLSS-G on viewport: " + itos((unsigned int)context->viewport));
+		// Enable a new DLSS-G context if needed, or follow a change of multiplier on the running one
+		// (Streamline DLSS-G programming guide: options take effect at the next present).
+		const uint32_t frames_wanted = wantActivateDLSSG ? _dlssg_frames_to_generate(context->viewport) : 0;
+		const bool start = canActivateDLSSG && wantActivateDLSSG && StreamlineContext::get().dlssg_viewport != context->viewport;
+		const bool change = wantActivateDLSSG && StreamlineContext::get().dlssg_viewport == context->viewport && frames_wanted != StreamlineContext::get().dlssg_frames_active;
+		if (start || change) {
+			WARN_PRINT(vformat("%s DLSS-G on viewport %d: %dx (%d generated per rendered frame).", start ? "Enabling" : "Changing", (unsigned int)context->viewport, frames_wanted + 1, frames_wanted));
 
 			dlssGOptions.mode = sl::DLSSGMode::eOn;
-			dlssGOptions.numFramesToGenerate = 1;
+			dlssGOptions.numFramesToGenerate = frames_wanted;
+			// Strongly recommended by the guide: turning frame generation off (a menu, a pause) keeps its
+			// resources, so turning it back on does not stall to reallocate them.
+			dlssGOptions.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
 			dlssGOptions.onErrorCallback = _dlssg_api_error;
 			sl::Result result = StreamlineContext::get().slDLSSGSetOptions(context->viewport, dlssGOptions);
 			if (result != sl::Result::eOk) {
@@ -582,6 +614,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 			}
 
 			StreamlineContext::get().dlssg_viewport = context->viewport;
+			StreamlineContext::get().dlssg_frames_active = frames_wanted;
 		}
 
 		// Report why frame generation is failing instead of silently presenting magenta frames.
@@ -686,6 +719,88 @@ bool DLSSEffect::is_ready(DLSSContext *p_context, bool p_ray_reconstruction) {
 	}
 	return true;
 }
+
+namespace {
+struct FrameGenerationUITags {
+	RID hudless;
+	RID ui;
+};
+FrameGenerationUITags fg_ui_tags; // One swap chain carries frame generation, so one pair a frame.
+} // namespace
+
+bool DLSSEffect::frame_generation_ui_wanted() {
+	StreamlineContext &ctx = StreamlineContext::get();
+	const bool wanted = ctx.is_game && ctx.dlssg_ui && ctx.dlssg_active() && ctx.slSetTag != nullptr && ctx.render_token != nullptr;
+	if (!wanted) {
+		ctx.dlssg_ui_tagged = false;
+	}
+	return wanted;
+}
+
+void DLSSEffect::frame_generation_ui_skipped(const char *p_reason) {
+	StreamlineContext &ctx = StreamlineContext::get();
+	ctx.dlssg_ui_tagged = false;
+	if (strcmp(ctx.dlssg_ui_skip, p_reason) != 0) {
+		print_line(vformat("DLSS Frame Generation UI inputs not taken: %s.", p_reason));
+	}
+	ctx.dlssg_ui_skip = p_reason;
+}
+
+void DLSSEffect::tag_frame_generation_ui(RID p_hudless, RID p_ui) {
+	StreamlineContext::get().dlssg_ui_skip = "";
+	ERR_FAIL_COND(!p_hudless.is_valid() || !p_ui.is_valid());
+	fg_ui_tags.hudless = p_hudless;
+	fg_ui_tags.ui = p_ui;
+	// Declared as sampled, so the graph leaves both in the shader read layout/state the tags name, after the
+	// passes that wrote them.
+	RD::CallbackResource res[2];
+	res[0].rid = p_hudless;
+	res[0].usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE;
+	res[1].rid = p_ui;
+	res[1].usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE;
+	RD::get_singleton()->driver_callback_add((RDD::DriverCallback)DLSSEffect::_tag_frame_generation_ui_graph_callback, &fg_ui_tags, VectorView<RD::CallbackResource>(res, 2));
+}
+
+void DLSSEffect::_tag_frame_generation_ui_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
+	FrameGenerationUITags *tags = (FrameGenerationUITags *)p_userdata;
+	StreamlineContext &ctx = StreamlineContext::get();
+	if (!ctx.dlssg_active()) {
+		return;
+	}
+	const bool is_d3d12 = RD::get_singleton()->get_device_api_name().to_lower() == "d3d12";
+	void *native_cmdlist = p_driver->command_buffer_get_native_handle(p_command_buffer);
+
+	sl::Resource resources[2];
+	sl::ResourceTag resource_tags[2];
+	const RID rids[2] = { tags->hudless, tags->ui };
+	const sl::BufferType types[2] = { sl::kBufferTypeHUDLessColor, sl::kBufferTypeUIColorAndAlpha };
+	for (int i = 0; i < 2; i++) {
+		RD::TextureFormat format = RD::get_singleton()->texture_get_format(rids[i]);
+		uint64_t image = RD::get_singleton()->get_driver_resource(RD::DriverResource::DRIVER_RESOURCE_TEXTURE, rids[i]);
+		uint64_t view = RD::get_singleton()->get_driver_resource(RD::DriverResource::DRIVER_RESOURCE_TEXTURE_VIEW, rids[i]);
+		uint64_t memory = RD::get_singleton()->get_driver_resource(RD::DriverResource::DRIVER_RESOURCE_TEXTURE_DEVICE_MEMORY, rids[i]);
+		uint64_t native_format = RD::get_singleton()->get_driver_resource(RD::DriverResource::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, rids[i]);
+		uint64_t usage = RD::get_singleton()->get_driver_resource(RD::DriverResource::DRIVER_RESOURCE_TEXTURE_USAGE_FLAGS, rids[i]);
+		if (is_d3d12) {
+			resources[i] = sl::Resource(sl::ResourceType::eTex2d, (void *)view, DLSS_D3D12_RESOURCE_STATE_NON_PIXEL_SR);
+		} else {
+			resources[i] = sl::Resource(sl::ResourceType::eTex2d, (void *)image, (void *)memory, (void *)view, DLSS_VK_IMAGE_LAYOUT_SHADER_READ_ONLY);
+		}
+		resources[i].width = format.width;
+		resources[i].height = format.height;
+		resources[i].nativeFormat = native_format;
+		resources[i].arrayLayers = format.array_layers;
+		resources[i].flags = 0;
+		resources[i].mipLevels = format.mipmaps;
+		resources[i].usage = usage;
+		resource_tags[i] = sl::ResourceTag(resources + i, types[i], sl::ResourceLifecycle::eValidUntilPresent, nullptr);
+	}
+	sl::Result result = ctx.set_tags(ctx.dlssg_viewport, resource_tags, 2, native_cmdlist);
+	ctx.dlssg_ui_tagged = result == sl::Result::eOk;
+	if (result != sl::Result::eOk) {
+		ERR_PRINT_ONCE("Failed to tag DLSS Frame Generation HUD-less and UI buffers. Result: " + String(StreamlineContext::result_to_string(result)));
+	}
+}
 #else
 DLSSEffect::DLSSEffect() {}
 DLSSEffect::~DLSSEffect() {}
@@ -698,4 +813,10 @@ bool DLSSEffect::is_ready(DLSSContext *p_context, bool p_ray_reconstruction) {
 }
 void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params) {}
 void DLSSEffect::_upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {}
+bool DLSSEffect::frame_generation_ui_wanted() {
+	return false;
+}
+void DLSSEffect::tag_frame_generation_ui(RID p_hudless, RID p_ui) {}
+void DLSSEffect::frame_generation_ui_skipped(const char *p_reason) {}
+void DLSSEffect::_tag_frame_generation_ui_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {}
 #endif

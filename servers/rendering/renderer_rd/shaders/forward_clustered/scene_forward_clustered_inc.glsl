@@ -1,3 +1,7 @@
+#extension GL_EXT_control_flow_attributes : require
+// Material loops written [[dont_unroll]] (ShaderCompiler, DefaultIdentifierActions::loop_attributes).
+#define SHADER_LOOP_DONT_UNROLL [[dont_unroll]]
+
 #define M_PI 3.14159265359
 #define M_TAU 6.28318530718
 #define ROUGHNESS_MAX_LOD 5
@@ -163,6 +167,12 @@ bool sc_material_feedback() {
 // The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
 bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
+}
+
+// The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
+// so early depth tests stay for every other draw).
+bool sc_dither_fade() {
+	return ((sc_packed_1() >> 17) & 1U) != 0;
 }
 
 float sc_luminance_multiplier() {

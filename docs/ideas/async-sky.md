@@ -149,6 +149,62 @@ pixel, K=4 unshared 47.7 (+26%), K=4 shared 38.0 (lavapipe runs a group's segmen
 front is final: the best case). Images: K=4 shared vs K=1 69.3 dB, unshared 60.5 dB; forced async byte-identical. On a
 GPU the segments run together, so the saving lies between; the 4090 A/B decides.
 
+## Band beside the trace (sky_band_beside_trace)
+
+The band ran on the async queue but the path tracer's trace still waited for it, every frame. Two ties:
+- the full barrier before the fog (render_forward_clustered_pt.cpp's phase barrier) and the rule that every compute
+  list precedes a trace made the band a predecessor of the trace. The band writes only its own texture, which only
+  the map's composition reads, through its own edge; RD::set_async_sky_detached(screen, band) now leaves the sky
+  group out of those, as pt-sky-after-trace.md does for the screen passes;
+- the band read the quarter resolution pass from the radiance map's third mip, a slice. The trace reads the whole
+  map, and the graph's slice tracking made the second reader wait for the first one's layout transition: recorded
+  before the trace, the trace waited for the band; recorded after, the band waited for the trace.
+  A time-sliced map now draws its quarter resolution pass into a texture of its own (like the band's half
+  resolution texture), read by the band and the composition. This also fixes a fault: between compositions the
+  quarter pass overwrote that mip with the raw sky, and the trace and the raster pass sample it as a roughness level.
+  Memory: one quarter-size map (a 256x256 RGBA16F octmap: 512 KB).
+
+Lavapipe (async_sky --pt --ab --ab-setting=rendering/pathtracing/sky_band_beside_trace, RD_GRAPH_STATS=2): with it the
+sky group forks at level 4 and runs beside the TLAS build, the fog and the trace to the frame's end; without it the
+band joins at the barrier before the fog. On vs off 27.00 dB against a 26.90 dB off/off2 floor; no sync hazards (PT
+and raster). Gain on the 4090 = the band's time where it held the trace back (7 Dec meadow: octmap 7.7 ms at RR
+0.333, of which the band is the cloud march); unmeasured until the PC job. Setting
+rendering/pathtracing/sky_band_beside_trace (on, per frame), env RT_SKY_BAND_BESIDE_TRACE.
+
+## Radiance filter on async compute (async_radiance_filter)
+
+A real-time map composes its octmap and filters the roughness levels once per time-slice cycle
+(realtime_filter_per_cycle), all on the main queue ahead of the pre-pass: a spike every 16th frame. On the
+lavapipe bench the filter averages 5.8 ms a frame against 19.5 ms for the every-frame half resolution resolve,
+so a composition frame carries a large lump. The filter is compute (CopyEffects octmap downsample and filter) and
+only the opaque pass and the trace read its output, so it now runs in the lighting async scope (the fog's group and
+queue, async-lighting.md): raster, beside the depth pre-pass and the shadows, joining at the opaque pass; path
+tracer, beside the acceleration structure builds, joining at the barrier before the fog. Engines run the sky
+light's capture and filtering off the critical path the same way (Unreal's real-time sky capture time-slices both;
+async compute for image-based-light filtering is the standard use of the compute queue). Kept on the main queue
+when the sky shader reads RADIANCE (its own screen passes would wait for it) or the octmap effects are raster.
+Setting rendering/environment/sky/async_radiance_filter (on, per frame), env RD_SKY_FILTER_ASYNC.
+
+Lavapipe (async_sky --ab --ab-setting=rendering/environment/sky/async_radiance_filter, still sky,
+RD_ASYNC_COMPUTE=force): on vs off 42.3 dB against an off/off2 floor of 39.3 dB (the raster sky's reprojection
+jitter); the lighting group appears on composition frames only; no sync hazards raster or PT.
+
+## Compute pipelines made ahead (8 Dec 2026)
+
+On the 4090 a cold first frame stalled about 150 s on the render thread: `SkyRD::_compute_sky` made each compute
+pipeline on first use, and each of the three variants (half, quarter, octmap band) took tens of seconds in the NVIDIA
+compiler (sky group logs on build 38918589: a new `compute_group` alone, otherwise warm, stalled ~150 s; 8x8 cached
+was ready in 13.6 s). Unreal's answer to the same problem is PSO precaching: compile when the shader is known and skip
+the work (or draw a fallback) until the PSO is ready, rather than block on it
+([PSO precaching](https://dev.epicgames.com/documentation/unreal-engine/pso-precaching-for-unreal-engine),
+[Epic tech blog on shader stutter](https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem)).
+The fallback here is free: the raster passes draw the same image. So `compile_compute()` starts one worker task per
+variant; `_res_mode()` and `_octmap_band_mode()` stay raster until the variant's ready bit is set (the sky's textures
+start again once, at the switch). The tasks count in `pipeline_hash_map_rd_compilations_in_flight`, so
+`get_rendering_not_ready_reasons()` reports PIPELINE_COMPILATION until they end. Shader changes and the destructor wait
+for the tasks before freeing the shaders. Setting rendering/environment/sky/async_compute_pipelines (restart, on).
+Still open: why one variant costs tens of seconds in the driver (clouds owner: loop unrolling of the march?).
+
 ## Later
 
 - The radiance band in its own scope, joining at the end of the frame on non-compose frames.

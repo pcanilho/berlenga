@@ -25,6 +25,8 @@
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 
+class ImporterMesh;
+
 class PlantSpecies;
 
 // Small plants for ground cover (docs/ideas/plant-generator.md), after Prusinkiewicz et al.,
@@ -38,6 +40,12 @@ public:
 	static void free_shaders();
 	static String shader_common_code(); // Wind, wetness and snow lines shared with the impostor shader.
 	static Ref<ArrayMesh> make_impostor(const Ref<Mesh> &p_mesh, int p_frames = 8, int p_frame_size = 64);
+	// Whether make_impostor() can read every surface's material (no material, BaseMaterial3D, the plant shader, or a
+	// shader converted from BaseMaterial3D); a custom shader's look it cannot rebuild.
+	static bool can_make_impostor(const Ref<Mesh> &p_mesh);
+	// make_impostor() whose light is filtered over the leaves' spread of normals (a crown far off, seen as many
+	// leaves to a pixel), for HLOD's tree impostors; the plain one keeps the vegetation fields' look.
+	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
 	// Single leaves of climbers for TreeGenerator's vines (CLIMBER_* or PRESET_IVY): each lies in
@@ -273,6 +281,8 @@ private:
 		int last_card_indices = 0;
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
+	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
+	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
 		SURFACE_LEAF,
 		SURFACE_STEM,
@@ -526,7 +536,8 @@ private:
 
 	static Ref<Shader> shaders[3]; // Plain, textured and silk, shared by every generated plant.
 	static Ref<Shader> impostor_shader; // plant_impostor.cpp.
-	static Ref<Shader> _impostor_shader();
+	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
+	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
 	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false);
 	Ref<ShaderMaterial> _silk_material() const;
 	Ref<ShaderMaterial> _material(const Color &p_color, float p_roughness, bool p_backlight) const;
@@ -672,6 +683,12 @@ public:
 	static int get_last_sets_cached() { return last_sets_cached; }
 	static bool parallel_sets;
 	static void _make_set_job(void *p_jobs, uint32_t p_index);
+	// A make_ method called on its own (not through make_sets) keeps its set in the world cache under the key make_sets
+	// gives the same call (docs/ideas/scene-cache.md): _set_cached(name, args, ...) returns the set, made by p_make
+	// (with p_user) only when the cache does not have it.
+	static Variant _set_cached(const char *p_method, const Array &p_args, Variant (*p_make)(void *), void *p_user);
+	static TypedArray<Resource> _make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range, float p_crown_base);
+	static TypedArray<Resource> _make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants, bool p_textures, const Dictionary &p_season);
 	static void _make_set_job_run(void *p_job);
 	static inline int last_sets_cached = 0;
 	static TypedArray<Resource> make_floor(FloorStand p_stand, int p_variants = 3, bool p_textures = true, float p_impostor_range = 15.0f, const Dictionary &p_season = Dictionary());

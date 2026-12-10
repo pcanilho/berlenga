@@ -18,7 +18,6 @@
 
 #pragma once
 
-#include "modules/world/world_contracts.h"
 #include "weather_clouds.h"
 #include "weather_contact_wetness.h"
 #include "weather_lake_effect.h"
@@ -27,14 +26,16 @@
 #include "weather_shelter.h"
 #include "weather_terrain_wind.h"
 
-#include "core/os/spin_lock.h"
 #include "core/io/image.h"
 #include "core/object/object_id.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/spin_lock.h"
 #include "core/templates/pair.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
+
+#include "modules/world/world_contracts.h"
 
 // One weather state for a region of the world, after Guerrilla's Nubis weather map
 // (Schneider 2015): a square of cells that follows the camera and holds, per cell, the
@@ -478,6 +479,7 @@ private:
 		Vector2 corner_u;
 		float evolve = 0.0f;
 		Vector2 scales; // the cover and cluster noises' scales it was baked at
+		Vector<float> data; // the bake's RG texels, for the CPU's clouds (WeatherClouds::State::cover_map_a/b)
 		bool valid = false;
 	};
 	static constexpr int kCoverMapResolution = 1024; // texels across
@@ -704,6 +706,13 @@ private:
 	float cell_mask_evolve = 0.0f;
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
+	// The cell table (weather_cloud_cell_mask.cpp): each cell's draw in the mask's window, 7 texels a cell.
+	bool cloud_cell_table = false;
+	class SubViewport *cell_table_viewport = nullptr;
+	Ref<ShaderMaterial> cell_table_material;
+	LocalVector<StringName> cell_table_params;
+	void _update_cloud_cell_table(const Vector2 &p_corner, int p_cells);
+	void _free_cloud_cell_table();
 	// The clouds' sky visibility (weather_cloud_sky_vis.cpp): the sky light probes' optical depths baked round the camera.
 	static constexpr int kSkyVisResolution = 192; // texels across
 	static constexpr int kSkyVisLevels = 32; // texels up
@@ -769,6 +778,7 @@ private:
 	float _storm_weight(const Storm &p_storm) const;
 	void _update_fire_clouds(double p_weather_dt);
 	WeatherClouds::State _cloud_state() const;
+	void _cloud_state_cover_map(WeatherClouds::State &r_st) const;
 	void _start_shadow_bake();
 	void _finish_shadow_bake(bool p_wait);
 	void _apply_shadow();
@@ -844,11 +854,17 @@ private:
 	Vector<float> foehn_crest_heights; // the terrain and the march the crests were found for
 	Vector3 foehn_crest_march; // up.x, up.y, steps
 	float foehn_crest_cell = 0.0f;
+	LocalVector<float> foehn_reach; // per cell, with the crests: the descent's smoothstep and the distance fade (exp)
 	void _update_foehn(float p_dt_h);
 	Vector3 _foehn_at(const Vector2 &p_xz) const;
 	Vector<float> cell_leaf_frost;
 	void _update_leaf_frost();
 	Vector<float> cell_drain;
+	// _update_drainage()'s slope per cell (down x, down z, sin of the slope angle, its smoothstep), kept while the
+	// cells' heights and size are those it was taken from.
+	LocalVector<float> drain_geom;
+	LocalVector<float> drain_geom_height;
+	float drain_geom_cs = 0.0f;
 	void _update_drainage(float p_dt_h);
 	Vector3 _drainage_wind_at(const Vector3 &p_position, float p_height) const;
 	Vector<float> cell_pool_depth; // m, the cell below the mean height round it
@@ -866,6 +882,7 @@ private:
 	float valley_fog_max = 0.0f; // m, the deepest this update (0: none)
 	Vector2 valley_fog_span; // the fog's lowest ground and highest top, m
 	Ref<Image> valley_fog_image;
+	Vector<uint8_t> valley_fog_bytes; // what the texture holds: an update that makes the same bytes uploads nothing
 	Ref<ImageTexture> valley_fog_texture;
 	FogVolume *valley_fog_volume = nullptr;
 	Ref<ShaderMaterial> valley_fog_material;
@@ -922,6 +939,27 @@ private:
 	float _cold_pool_at(const Vector3 &p_position) const;
 	Vector<float> cell_fog; // g/m3 of cloud water at the canopy
 	Vector<float> cell_fog_drip; // mm/h, the fog's share of the drainage
+	// The height each cell's canopy is read at for the fog (ground + 0.7 of the canopy, at least 1 m) and that lift:
+	// both come from the terrain wind's ground and the shelter's canopy, so they are kept until either is baked
+	// again or the map moves (_rain_update read them 16k times every cell update).
+	LocalVector<float> fog_site_y;
+	LocalVector<float> fog_site_above;
+	struct FogSiteKey {
+		uint64_t terrain_serial = 0;
+		uint64_t shelter_serial = 0;
+		Vector2i origin;
+		int n = 0;
+		float cell_size = 0.0f;
+		float ground_height = 0.0f;
+		bool terrain_valid = false;
+		bool shelter_valid = false;
+		bool origin_valid = false;
+		bool operator==(const FogSiteKey &p_o) const {
+			return terrain_serial == p_o.terrain_serial && shelter_serial == p_o.shelter_serial && origin == p_o.origin && n == p_o.n && cell_size == p_o.cell_size && ground_height == p_o.ground_height && terrain_valid == p_o.terrain_valid && shelter_valid == p_o.shelter_valid && origin_valid == p_o.origin_valid;
+		}
+	};
+	FogSiteKey fog_site_key;
+	bool fog_site_built = false;
 	// Freezing rain (weather_rain.cpp, docs/ideas/trees.md 5be): a warm layer aloft (its peak, C above freezing) melts the
 	// snow falling through it; under sub-zero air at the ground the drops arrive supercooled and freeze where they land,
 	// glaze. 0: no warm layer, the phase is rain_fraction()'s.
@@ -957,6 +995,26 @@ private:
 		static constexpr float GROUND_REREAD_S = 600.0f;
 		float ground_age = 0.0f; // weather s since the last full read began
 		bool ground_rereading = false; // this sweep reads the ground everywhere
+		// The sources are swept once per SOURCE_SWEEP_S of weather time (a band of rows each step, owed rows carried in
+		// sweep_rows), not a fixed band per physics tick: what they read (tide, sea state, a river's level) moves with
+		// weather time, and nothing moves while it stands still. The transport's steady state only holds over the air's
+		// transit time across the square (512 m at 4 m/s is about 2 min), far longer than a sweep.
+		static constexpr float SOURCE_SWEEP_S = 4.0f;
+		float sweep_rows = 0.0f;
+		// The steady transport is solved again only when what it reads changes (Nystrom, Game Programming Patterns,
+		// "Dirty Flag"): a finished sweep that changed a source or the ground, cells newly read as the square moves,
+		// the wind past SOLVE_WIND_SPEED (relative) or SOLVE_WIND_TURN (rad) since the last solve.
+		static constexpr float SOLVE_WIND_SPEED = 0.01f;
+		static constexpr float SOLVE_WIND_TURN = 0.01f;
+		bool sources_changed = false; // since the last solve
+		bool solve_now = true; // set by a finished sweep or fresh cells
+		bool solved = false;
+		float solved_u10 = 0.0f;
+		Vector2 solved_dir;
+		bool fresh_pending = false; // the square moved: the cells new to it are read in the next step, all at once
+		bool cell_spray_dirty = true; // the map cells' mean wants taking again (a solve, a move of the map)
+		Vector2i cell_spray_origin;
+		float cell_spray_cs = 0.0f;
 		Vector<float> breaking; // m, WorldWater.breaking_at over water; -1 on land
 		Vector<float> ground; // m; NaN where not read yet
 		Vector<uint8_t> ground_retry; // 1 where the ground had no answer yet (ground holds a stand-in): read again next sweep
@@ -972,10 +1030,13 @@ private:
 	void _spray_step(double p_weather_dt);
 	void _spray_follow(Vector3 p_center);
 	void _spray_sources(int p_rows);
+	void _spray_read_cells(const LocalVector<int> &p_cells, bool p_reread_ground);
+	void _spray_solve();
 	void _spray_upload();
 	float _spray_sample(const Vector<float> &p_field, Vector3 p_position) const;
 	static void _bind_spray_methods();
 	Ref<Image> rain_image;
+	Vector<uint8_t> rain_bytes; // what the rain texture holds: the same bytes upload nothing
 	Ref<ImageTexture> rain_texture;
 	bool rain_global_added = false;
 	void _rain_allocate();
@@ -1456,6 +1517,8 @@ public:
 	bool is_sky_view_table() const { return sky_view_table; }
 	void set_cloud_cell_mask(bool p_enabled);
 	bool is_cloud_cell_mask() const { return cloud_cell_mask; }
+	void set_cloud_cell_table(bool p_enabled);
+	bool is_cloud_cell_table() const { return cloud_cell_table; }
 	void set_cloud_sky_vis(bool p_enabled);
 	bool is_cloud_sky_vis() const { return cloud_sky_vis; }
 	PackedStringArray get_sky_not_ready_reasons() const;

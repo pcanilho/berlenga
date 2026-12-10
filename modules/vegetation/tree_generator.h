@@ -1262,6 +1262,13 @@ private:
 
 protected:
 	static void _bind_methods();
+	// A near or variant source (a copy of the generator as set up for one species key) stores its copied state, so a
+	// species saved with it (the plant set world cache) loads back a source that grows the same meshes.
+	bool _set(const StringName &p_name, const Variant &p_value);
+	bool _get(const StringName &p_name, Variant &r_ret) const;
+	void _get_property_list(List<PropertyInfo> *p_list) const;
+	Dictionary _source_state() const;
+	void _restore_source_state(const Dictionary &p_state);
 
 public:
 	void set_preset(Preset p_preset);

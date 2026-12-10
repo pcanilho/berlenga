@@ -519,6 +519,9 @@ protected:
 			Vector3 copy_size;
 			uint32_t copy_layer = 0;
 			uint32_t copy_from_layer = 0;
+			Vector3 copy_from_pos;
+			// Only the copy: a cached cascade's layer scrolled into the other one before its pages are drawn.
+			bool copy_only = false;
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
@@ -651,6 +654,10 @@ protected:
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
+		// The mesh's shadow mesh surface when it has this surface's own vertex format: shadow passes (not the camera's
+		// depth prepass) draw it with the surface's own material and pick its LOD from its own list. Lets a mesh carry
+		// cheaper shadow-only levels, such as foliage merged to the shadow texel (coverage kept).
+		void *surface_shadow_only = nullptr;
 
 		// Set on the surface's own material pass. next_pass and overlay passes reuse the surface but are not traced.
 		bool rt_base_pass = false;
@@ -694,6 +701,7 @@ protected:
 		// Whether the camera cut-out can reach this instance this frame (its bounds meet the cut): only then does the
 		// camera's depth prepass draw a cut-out material with its own shader (_fill_render_list).
 		bool in_camera_cutout = true;
+		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
 		RID lightmap_instance;
@@ -790,6 +798,8 @@ protected:
 		bool uses_transparent = false;
 		bool uses_depth = false;
 		bool can_use_lightmap = false;
+		bool uses_oit = false; // blend_oit: drawn in the weighted blended OIT pass.
+		bool uses_screen_texture = false; // Drawn depth-only with its own material by the refraction second layer.
 	};
 
 	struct GlobalPipelineData {
@@ -810,6 +820,9 @@ protected:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
+				uint32_t use_extra_passes : 1; // rendering/shader_compiler/precompile_extra_passes
+				uint32_t use_refraction_second_layer : 1;
+				uint32_t use_transparency_layer : 1; // path tracing with DLSS Ray Reconstruction
 			};
 		};
 	};
@@ -931,10 +944,12 @@ protected:
 	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, bool p_open_pass = true, bool p_close_pass = true, bool p_clear_region = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D(), const RendererSceneRender::RenderShadowData *p_shadow_data = nullptr);
 	// The last pass appended copies the still part into its target first.
 	void _render_shadow_set_copy(RID p_from, RID p_to, const Vector3 &p_to_pos, const Vector3 &p_size, uint32_t p_layer, int p_from_layer = -1);
+	void _render_shadow_add_copy(RID p_from, uint32_t p_from_layer, const Vector3 &p_from_pos, RID p_to, uint32_t p_to_layer, const Vector3 &p_to_pos, const Vector3 &p_size);
 	void _render_shadow_begin();
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
 	void _render_shadow_process();
 	void _render_shadow_end();
+	static bool shadow_copies_grouped(); // rendering/lights_and_shadows/group_shadow_cache_copies, env RD_SHADOW_COPIES_GROUPED.
 
 	/* Render Scene */
 	void _process_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections);

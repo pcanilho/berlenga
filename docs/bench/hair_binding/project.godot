@@ -1,0 +1,7 @@
+config_version=5
+[application]
+run/main_scene="res://main.tscn"
+config/name="hair_binding"
+[display]
+window/size/viewport_width=320
+window/size/viewport_height=240

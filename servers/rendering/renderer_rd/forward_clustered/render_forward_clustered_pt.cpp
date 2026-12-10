@@ -94,6 +94,7 @@
 #include "render_forward_clustered_pt.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -105,8 +106,6 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
-
-#include "core/os/os.h"
 
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -149,6 +148,19 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 #endif
 
+	// Pipeline precompilation (docs/ideas/pipeline-precompilation.md): a project that traced in an earlier launch on
+	// this device sets path tracing up on its first rendered frame, usually a loading screen, and builds the variants
+	// it traced most on workers, so its first traced frame is traced rather than drawn raster while they build.
+	if (!rt_startup_precompile_checked) {
+		rt_startup_precompile_checked = true;
+		if (!raytracing && SceneShaderRaytracing::wants_startup_precompile()) {
+			_setup_rt();
+		}
+	}
+	if (raytracing && raytracing->get_shader()) {
+		raytracing->get_shader()->poll_precompiles();
+	}
+
 	bool use_rt = !is_reflection_probe && pathtracing_is_used(p_render_data->environment, p_render_data->viewport) && _setup_rt();
 
 	// RT pipeline flags (packed with sample count / max bounces). Computed once
@@ -172,6 +184,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
 		rt_flags |= SceneShaderRaytracing::compute_scene_elision_flags();
+		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
+		// step of the loading.
+		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
 
 		// A variant's first build runs on a worker thread instead of stalling this
 		// frame (seconds on a desktop GPU). Meanwhile trace with the variant that
@@ -180,8 +195,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// otherwise draw this frame raster.
 		SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 		const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
+		// The last variant stands in only for a subset of this frame's features: one switched off since has had its
+		// resources released this frame (light reuse's reservoirs, the timing image, ...; render_raytracing.cpp frees
+		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
+		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
+		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
+		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
 		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
-				(!(last_traced_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) || scale_is_dlss) &&
+				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
 				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
 			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
@@ -198,9 +219,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			// snowy area streamed in) is traced with it at once, not drawn raster while it builds. Not on a CPU device:
 			// its driver keeps every hit group's compiled code in system memory and links the whole pipeline into one
 			// program, so this standby set doubles the memory and its link alone needs gigabytes; a variant takes it
-			// minutes to build in any case. The frames traced are the same (this variant only stands by).
+			// minutes to build in any case. The frames traced are the same (this variant only stands by). Only once the
+			// traced variant holds every material that has arrived: built beside it while the scene loads, it doubled
+			// each rebuild and kept the traced one waiting for the single build lane.
 			static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
-			if (rt_flags != full_rt_flags && !cpu_device) {
+			// Not without async compilation either: there each build holds the frame (the standby alone held one
+			// 25 s on the 4090), and a returning feature builds its variant then.
+			static const bool async_builds = GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
+			if (rt_flags != full_rt_flags && !cpu_device && async_builds && rt_shader->is_pipeline_bundle_complete(rt_flags)) {
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {
@@ -330,7 +356,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		LocalVector<GeometryInstanceSurfaceDataCache *> &alpha = render_list[RENDER_LIST_ALPHA].elements;
 		uint32_t kept = 0;
 		for (uint32_t i = 0; i < alpha.size(); i++) {
-			if (alpha[i]->shader && alpha[i]->shader->uses_position) {
+			if (alpha[i]->shader && alpha[i]->shader->is_screen_overlay()) {
 				alpha[kept++] = alpha[i];
 			}
 		}
@@ -363,8 +389,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// Set below and consumed by the sky block further down, which draws the real
 	// sky shader into the RT sky texture before the trace dispatch.
 	bool pt_sky_screen = false;
+	// The screen sky drawn after the trace instead (docs/ideas/pt-sky-after-trace.md): misses leave it out and keep a
+	// weight, so the trace no longer waits for the sky's passes, which run beside it on the async queue.
+	bool pt_sky_after_trace = false;
+	bool pt_sky_detached = false; // Sky passes left beside the trace (set_async_sky_detached).
 
 	const bool rt_available = rb_data.is_valid() && raytracing && raytracing->get_shader();
+	// The radiance map's time-sliced band left beside the trace (async-sky.md, "Band beside the trace").
+	const bool pt_sky_band_beside = rt_available && RenderRaytracing::sky_band_beside_trace_wanted();
 	if (rt_available) {
 		RENDER_TIMESTAMP("Build Acceleration Structures");
 		RID rt_environment = p_render_data->environment.is_valid() ? p_render_data->environment : RID();
@@ -390,6 +422,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			raytracing->rt_ensure_sky_texture(rb.ptr());
 			pt_sky_screen = raytracing->rt_has_sky_texture(rb.ptr());
 		}
+		// One view (the composite reads view 0) and no debug view (their misses show the sky itself).
+		pt_sky_after_trace = pt_sky_screen && RenderRaytracing::sky_after_trace_wanted() && rb->get_view_count() == 1 &&
+				environment_get_pathtracing_debug_mode(rt_environment) == 0;
+		raytracing->rt_ensure_sky_weight_texture(rb.ptr(), pt_sky_after_trace);
 
 		_record_rt_captures(p_render_data, rt_flags, samplers, scene_uniform_buffer_index);
 		rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);
@@ -398,6 +434,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				raytracing->build_decal_volumes(rt_state, p_render_data);
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
+			rt_state->sky_after_trace = pt_sky_after_trace;
 			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -479,6 +516,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 			sky_brightness_multiplier *= bg_energy_multiplier;
 
+			// With the screen sky after the trace, its lower resolution passes go on a queue of their own beside it.
+			const bool sky_screen_lane = pt_sky_after_trace && RendererRD::SkyRD::screen_scope_available();
+			sky.set_res_buffers_async_scope(sky_screen_lane ? RD::ASYNC_COMPUTE_SCOPE_SKY_SCREEN : RD::ASYNC_COMPUTE_SCOPE_SKY);
+
 			RID sky_rid = environment_get_sky(p_render_data->environment);
 			if (sky_rid.is_valid()) {
 				sky.update_radiance_buffers(rb, p_render_data->environment, p_render_data->scene_data->cam_transform.origin, time, sky_luminance_multiplier, sky_brightness_multiplier);
@@ -493,6 +534,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				sky.update_res_buffers(rb, p_render_data->environment, time, sky_luminance_multiplier, sky_brightness_multiplier);
 			}
 
+			sky.set_res_buffers_async_scope(RD::ASYNC_COMPUTE_SCOPE_SKY);
 			RD::get_singleton()->draw_command_end_label();
 		}
 
@@ -537,6 +579,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// Pathtraced transparency leaves no raster surface to receive decals.
 		_setup_lights_cluster_decals(p_render_data, pt_directional_light_count, pt_positional_light_count, !pt_transparency);
 
+		const bool band_beside = pt_sky_band_beside;
+		if ((pt_sky_after_trace || band_beside) && (!RSG::utilities->capturing_timestamps || RD::get_singleton()->is_profiling_async())) {
+			// The screen sky's passes run beside the trace: this barrier and the trace's timestamps don't wait for
+			// them, its draw after the trace does (pt-sky-after-trace.md). So does the radiance map's time-sliced band,
+			// which nothing in the trace reads. Per-pass profiling keeps each pass timed (async-aware profiling times
+			// them on their own lane).
+			RD::get_singleton()->set_async_sky_detached(pt_sky_after_trace, band_beside);
+			pt_sky_detached = true;
+		}
 		if (rt_available) {
 			// The fog and the trace read what the batch built. Recorded this late so the work above can overlap the builds.
 			RD::get_singleton()->untracked_barrier();
@@ -554,7 +605,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// it for primary-ray misses, so the background matches the raster sky
 	// exactly (and stays inside the denoiser's input, unlike a post-trace
 	// composite). Indirect rays keep using the octmap.
-	if (pt_sky_screen && draw_sky) {
+	if (pt_sky_screen && !pt_sky_after_trace && draw_sky) {
 		RID sky_fb = raytracing->rt_get_sky_framebuffer(rb.ptr());
 		if (sky_fb.is_valid()) {
 			RENDER_TIMESTAMP("Render Sky (Pathtraced Primary Rays)");
@@ -604,19 +655,50 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		static const uint64_t max_samples = MAX((uint64_t)(int64_t)GLOBAL_GET("rendering/pathtracing/max_samples_per_dispatch"), (uint64_t)65536);
 		static const double max_dispatch_ns = MAX((double)GLOBAL_GET("rendering/pathtracing/max_dispatch_time_ms"), 1.0) * 1.0e6;
 		static const String trace_begin_name = "PT Trace Begin";
+		// sample_end of the radiance cache's resolve dispatch (RT_LAUNCH_RC_RESOLVE, raytracing_common_inc.glsl).
+		static constexpr uint32_t RT_LAUNCH_RC_RESOLVE = 0xfffffffeu;
 		static const String trace_end_name = "PT Trace End "; // followed by the samples traced
 		// Cost per sample (ns) measured on an earlier frame; 0 until one is.
 		static double ns_per_sample = 0.0;
+		// The cost is measured a few frames late, so it cannot see geometry that joins the trace now (a surface leaving
+		// its pending state, hair coming into a close-up): a cost per sample past the cap's 20x margin under the
+		// watchdog makes dispatches sized at the old cost run past 2 s. A sharp rise in
+		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made after it has
+		// been timed (timestamps come back up to the frames in flight late: 8 traces later is safe), as Cycles'
+		// scheduler restarts small after a scene change.
+		// A new pipeline counts the same: a variant swap (flags) or a background rebuild that brings custom hit
+		// groups in (water, terrain: several times the standard group's cost a hit) changes the cost a sample at
+		// once, and a cap sized on the standard group ran a valley trace past the watchdog the frame the custom
+		// variant landed. Cycles' RenderScheduler::reset() drops its measured path trace time on every session
+		// reset (scene or shader change) the same way.
+		static uint64_t traces = 0;
+		static uint64_t content_change_trace = 0;
+		static uint64_t content_primitives = 0;
+		static RID content_pipeline;
+		static uint32_t content_flags = 0;
+		traces++;
+		{
+			const uint64_t primitives = raytracing->get_trace_primitives();
+			const bool pipeline_changed = rt_pipeline != content_pipeline || rt_flags != content_flags;
+			if (pipeline_changed || primitives > content_primitives + content_primitives / 4 + 1024) {
+				content_change_trace = traces;
+				ns_per_sample = 0.0;
+			}
+			content_primitives = primitives;
+			content_pipeline = rt_pipeline;
+			content_flags = rt_flags;
+		}
+		const bool measured_after_change = traces > content_change_trace + 8;
 		{
 			RD *rd = RD::get_singleton();
 			// The last finished frame's trace (its timestamps come back a few frames late), the latest cost rather
-			// than an average: a volume entering the view raises it at once.
+			// than an average: a volume entering the view raises it at once. Not while it may predate a content rise.
 			uint64_t begin_ns = 0;
 			const uint32_t count = rd->get_captured_timestamps_count();
 			for (uint32_t i = 0; i < count; i++) {
 				const String name = rd->get_captured_timestamp_name(i);
 				if (name == trace_begin_name) {
-					begin_ns = rd->get_captured_timestamp_gpu_time(i);
+					begin_ns = measured_after_change ? rd->get_captured_timestamp_gpu_time(i) : 0;
 				} else if (begin_ns > 0 && name.begins_with(trace_end_name)) {
 					const uint64_t end_ns = rd->get_captured_timestamp_gpu_time(i);
 					const int64_t traced = name.substr(trace_end_name.length()).to_int();
@@ -630,7 +712,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t spp = (uint64_t)MAX(p_render_data->environment.is_valid() ? RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_samples_per_pixel(p_render_data->environment) : 1, 1);
 		const uint64_t width = (uint64_t)MAX(rt_size.width, 1);
 		const uint64_t height = (uint64_t)MAX(rt_size.height, 1);
-		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : uint64_t(262144);
+		// Unmeasured: 16384 samples (8.5 rows of a 1080p frame at one sample a pixel; 262144 before 9 Dec, two rows at
+		// 64 samples a pixel), under the watchdog up to 120 us a sample; a few frames of many small dispatches until
+		// the cost is known.
+		uint64_t cap = ns_per_sample > 0.0 ? uint64_t(MAX(max_dispatch_ns / ns_per_sample, 1.0)) : uint64_t(16384);
 		cap = CLAMP(cap, (uint64_t)4096, max_samples);
 		// Runs of samples need the pixel's work around its samples to be its own (raygen): not with indirect light
 		// reuse's reservoir or a co-tenant's depth composite, which traces as bands of whole pixels.
@@ -638,7 +723,37 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
 		const RID hit_sbt = raytracing->get_shader()->get_hit_sbt(rt_flags);
+		// BERLENGA_PT_DISPATCH_LOG=1: how each trace was cut into dispatches and the cost it was sized at, to tell a
+		// dispatch that ran past the GPU watchdog from a hang or fault inside a short one.
+		static const bool dispatch_log = OS::get_singleton()->get_environment("BERLENGA_PT_DISPATCH_LOG") == "1";
+		if (dispatch_log) {
+			const uint64_t runs = (spp + run_samples - 1) / run_samples;
+			const uint64_t bands = (height + band_rows - 1) / band_rows;
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
+					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
+		}
 
+		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as
+		// SHaRC resolves between its update and query passes: folded inside the trace, a path could read a cell before
+		// or after its thread had resolved it, and the image changed with the GPU's thread order. The light visibility
+		// memory folds the last trace's outcomes in the same dispatch (lights_vis_fold(), raytracing_lights_inc.glsl),
+		// for the same reason. A thread per slot stripe; each part returns at once when its feature is off.
+		{
+			static constexpr uint32_t RC_RESOLVE_SIDE = 256;
+			// Its own entry in the GPU profile (--gpu-profile): the time up to "PT Trace Begin".
+			RD::get_singleton()->capture_timestamp("PT Cache Resolve");
+			RD::RaytracingListID resolve_list = RD::get_singleton()->raytracing_list_begin();
+			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(resolve_list, rt_pipeline);
+			RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, rt_uniform_set, 0);
+			if (bindless_set.is_valid()) {
+				RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, bindless_set, 1);
+			}
+			const uint32_t band[4] = { 0u, RC_RESOLVE_SIDE, 0u, RT_LAUNCH_RC_RESOLVE };
+			RD::get_singleton()->raytracing_list_set_push_constant(resolve_list, band, sizeof(band));
+			RD::get_singleton()->raytracing_list_trace_rays(resolve_list, 0, hit_sbt, RC_RESOLVE_SIDE, RC_RESOLVE_SIDE, 1);
+			RD::get_singleton()->raytracing_list_end();
+		}
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		for (uint64_t s0 = 0; s0 < spp; s0 += run_samples) {
 			RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
@@ -663,6 +778,35 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		RD::get_singleton()->draw_command_end_label();
 
+		// The screen sky after the trace: its draw joins the sky's passes, which ran beside the trace, then sky x the
+		// trace's weight goes into the traced colour before anything reads it. Undrawn (draw_sky off), the texture
+		// holds what it held, as the trace would have read it.
+		if (pt_sky_after_trace) {
+			RID sky_fb = raytracing->rt_get_sky_framebuffer(rb.ptr());
+			if (draw_sky && sky_fb.is_valid() && RenderRaytracing::sky_after_trace_mask_wanted()) {
+				// Shade only where camera rays reached the sky: the weight's alpha becomes a depth mask that the sky's
+				// own depth test reads, so the hardware rejects covered pixels before the sky shader runs.
+				const RID mask_source = raytracing->rt_get_sky_mask_source(rb.ptr());
+				const RID mask_fb = raytracing->rt_get_sky_mask_framebuffer(rb.ptr());
+				const RID masked_fb = raytracing->rt_get_sky_masked_framebuffer(rb.ptr());
+				if (mask_source.is_valid() && mask_fb.is_valid() && masked_fb.is_valid()) {
+					RENDER_TIMESTAMP("PT Sky Mask");
+					copy_effects->copy_r32f_to_depth_fb(mask_source, mask_fb, Rect2i(0, 0, rb->get_internal_size().x, rb->get_internal_size().y));
+					sky_fb = masked_fb;
+				}
+			}
+			if (draw_sky && sky_fb.is_valid()) {
+				RENDER_TIMESTAMP("Render Sky (Pathtraced Primary Rays, After Trace)");
+				RD::get_singleton()->draw_command_begin_label("Draw Sky (Pathtraced Primary Rays, After Trace)");
+				RD::DrawListID sky_draw_list = RD::get_singleton()->draw_list_begin(sky_fb, RD::DRAW_IGNORE_COLOR_ALL);
+				sky.draw_sky(sky_draw_list, rb, p_render_data->environment, sky_fb, time, sky_luminance_multiplier, sky_brightness_multiplier);
+				RD::get_singleton()->draw_list_end();
+				RD::get_singleton()->draw_command_end_label();
+			}
+			RENDER_TIMESTAMP("PT Sky Composite");
+			raytracing->sky_after_trace_composite(rb.ptr());
+		}
+
 		// Copy RT depth (R32F storage image) to D32F depth buffer after tracing.
 		if (rb_data.is_valid() && raytracing->rt_has_depth_texture(rb.ptr())) {
 			RENDER_TIMESTAMP("Copy RT Depth (R32F -> D32F)");
@@ -683,6 +827,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 	}
 
+	if (pt_sky_detached) {
+		// The band stays detached for the barrier below too: it writes only its own texture.
+		RD::get_singleton()->set_async_sky_detached(false, pt_sky_band_beside);
+	}
 	if (rt_state) {
 		// The captures and merges of later views, and other systems in later frames (particles, MultiMeshes, mesh
 		// updates), rewrite buffers the fog and the trace read through device addresses.
@@ -756,6 +904,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// input. Effects before the transparent pass lie under the transparents.
 	const bool layer_effects = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data) ||
 			_has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
+	if (raytracing && scale_type == SCALE_3D_DLSS && !use_msaa && raytracing->dlss_rr_has_buffers(rb.ptr())) {
+		// From now on the transparent pass may draw into the transparency layer: its pipelines join every surface's
+		// precompiled ones (rendering/shader_compiler/precompile_extra_passes).
+		global_pipeline_data_required.use_transparency_layer = true;
+	}
 	const bool transparency_layer = !pt_transparency && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr()) && scale_type == SCALE_3D_DLSS && !use_msaa &&
 			rb->get_view_count() == 1 && (!render_list[RENDER_LIST_ALPHA].elements.is_empty() || layer_effects) && transparency_composite.pipeline.is_valid() &&
 			RD::get_singleton()->texture_get_format(rb->get_upscaled_texture()).format == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;

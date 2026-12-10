@@ -148,6 +148,8 @@ public:
 				uint32_t volumetric_fog_sampling : 2; // RSE::EnvironmentVolumetricFogSampling.
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
+				uint32_t reserved_15_16 : 2; // bits 15 and 16: visibility_ids and shadow_views on the cluster-LOD and single-pass shadow branches
+				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 			};
 		};
 
@@ -288,6 +290,9 @@ public:
 		bool rt_force_opaque = false;
 		bool rt_force_transparent = false;
 		bool hair_strands = false; // render_mode hair_strands: the path tracer may trace it as swept spheres.
+		// render_mode rt_position_raster_only: the shader writes POSITION only when !IN_PATH_TRACER (strands expanded
+		// to camera-facing ribbons in clip space), so its geometry is world geometry the path tracer traces.
+		bool rt_position_raster_only = false;
 		bool uses_discard = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
@@ -312,6 +317,9 @@ public:
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;
 		bool uses_vertex = false;
 		bool uses_position = false;
+		// A screen-space overlay: POSITION placed in clip space and not world geometry, so the path tracer leaves it
+		// out of the TLAS and draws it over the traced frame.
+		bool is_screen_overlay() const { return uses_position && !rt_position_raster_only; }
 		bool uses_sss = false;
 		bool uses_transmittance = false;
 		bool uses_screen_texture = false;
@@ -555,6 +563,7 @@ public:
 	static bool oit_extinction_revealage();
 	bool is_multiview_shader_group_enabled() const;
 	bool is_advanced_shader_group_enabled(bool p_multiview) const;
+	bool is_oit_shader_group_enabled() const;
 	uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 };
 

@@ -1384,6 +1384,9 @@
 		<member name="cloud_sky_vis" type="bool" setter="set_cloud_sky_vis" getter="is_cloud_sky_vis" default="false">
 			Bakes, round the camera once per [member cloud_shadow_interval] (64 m voxels, 12.3 km across), the optical depths the sky's cloud march reads for its sky light (straight up, and 35 degrees up toward three azimuths, at the sky occlusion's reach; and 100 m straight up), so each cloud sample reads them from a texture instead of computing the cloud at five points. [code]cloud_sky_vis_grid[/code] 0 on the sky material reads them computed again.
 		</member>
+		<member name="cloud_cell_table" type="bool" setter="set_cloud_cell_table" getter="is_cloud_cell_table" default="false">
+			Bakes each frame, for the cells of [member cloud_cell_mask]'s window, the draw the sky's cloud march makes per cell (each cloud's middle, size, age and bumps, and the cover at the cell's middle), so each cloud sample reads it from a small table instead of drawing it again. The clouds are the same to the table's precision. Needs [member cloud_cell_mask]; [code]cloud_cell_table_on[/code] 0 on the sky material draws them per sample again.
+		</member>
 		<member name="cloud_regime_from_weather" type="bool" setter="set_cloud_regime_from_weather" getter="is_cloud_regime_from_weather" default="true">
 			The low cloud follows the weather: its type eases from stratus (humid, calm, stable air) or stratocumulus (wind or drier air) at night and in the morning to [member cloud_type] as the ground heats, stays stratiform while it rains, and its base follows the condensation level (see [method get_cloud_base_now]). Stratocumulus decks break into closed cells, lined up into rolls along a mixing wind. Off, [member cloud_type] and [member cloud_base_height] are used as set.
 		</member>

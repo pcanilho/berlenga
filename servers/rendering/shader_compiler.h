@@ -114,6 +114,9 @@ public:
 		bool check_multiview_samplers = false;
 		// Wrap screen texture lookups to pick the peeled copy per sample (Forward+ two-layer refraction).
 		bool screen_texture_second_layer = false;
+		// Loops written [[dont_unroll]] are prefixed SHADER_LOOP_DONT_UNROLL, which the backend's template defines
+		// (RD: [[dont_unroll]] with GL_EXT_control_flow_attributes); off, they compile as plain loops.
+		bool loop_attributes = false;
 	};
 
 private:

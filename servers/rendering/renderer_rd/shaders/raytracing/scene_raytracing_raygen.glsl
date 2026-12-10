@@ -38,6 +38,8 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #include "raytracing_samplers_inc.glsl"
 
 layout(set = 0, binding = 0, rgba16f) uniform image2D image; // RB_TEX_RAYTRACING is R16G16B16A16_SFLOAT.
+// The pixel's screen-sky weight when the sky is drawn after the trace (RB_TEX_RT_SKY_WEIGHT; the output itself otherwise, unused).
+layout(set = 0, binding = 56, rgba16f) uniform image2D rt_sky_weight_image;
 layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
 layout(set = 0, binding = 31) uniform accelerationStructureEXT tlas_transparent;
 layout(set = 0, binding = 29) uniform texture2D prepass_depth_texture;
@@ -146,7 +148,7 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 				(mirrors == DLSS_RR_REPLACEMENT_MAX_MIRRORS ? GUIDE_LAST_FLAG : 0u);
 		gs.hit_t = -1.0;
 		path_pack(payload, gs);
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, rt_sbt_ray_type(gs.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
 		if (payload.hit_t < 0.0 || (payload.packed_bounces_flags & GUIDE_RESULT_FLAG) == 0u) {
 			return;
 		}
@@ -613,7 +615,7 @@ bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rn
 	r_ps.next_ray_dir = p_dir;
 	path_pack(payload, r_ps);
 	payload_set_cone_width(payload, p_width);
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(r_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	r_ps = path_unpack(payload);
 	return r_ps.hit_t >= 0.0;
 }
@@ -682,13 +684,13 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 #ifdef RT_MEDIUM_PROBE_LIGHT
 	// Only a miss counts, so the air leg is a visibility ray (NVIDIA's best practices: end on the first hit, no closest
 	// hit): any accepted hit blocks it as the nearest one would, and only the miss shader, which ends the path, runs.
-	traceRayEXT(tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, RT_BOUNCE_MASK, 0, 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
 	sky = path_unpack(payload);
 	if ((sky.packed_bounces_flags & PATH_TERMINATED_FLAG) == 0u) {
 		return vec3(0.0);
 	}
 #else
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(sky.packed_bounces_flags), 0, 0, offset_ray_origin(s, n_out, ps.hit_t), 0.001, t, 10000.0, 0);
 	sky = path_unpack(payload);
 	if (sky.hit_t >= 0.0) {
 		return vec3(0.0);
@@ -724,7 +726,7 @@ vec3 rt_medium_gap_start(vec3 p_hit, vec3 p_start) {
 	// From 2 mm past the start (a surface just beyond it is still skipped by the next trace's 1 mm minimum
 	// distance), back faces too: from a start under the floor the floor is met from behind.
 	const float past = 0.002;
-	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, 0, 0, 0, p_start - g * (past / d), 0.0, g / d, d * 0.98 + past, 0);
+	traceRayEXT(tlas, gl_RayFlagsNoneEXT, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, p_start - g * (past / d), 0.0, g / d, d * 0.98 + past, 0);
 	ps = path_unpack(payload);
 	return ps.hit_t >= 0.0 ? p_hit - g * (0.5 * max(d + past - ps.hit_t, 0.0) / d) : p_start;
 }
@@ -1187,6 +1189,14 @@ float rt_cutout_tmin(vec3 p_origin, vec3 p_dir, inout uint r_rng) {
 }
 
 void main() {
+	// The radiance cache's resolve, its own dispatch before the trace (render_forward_clustered_pt.cpp).
+	if (rt_launch_band.sample_end == RT_LAUNCH_RC_RESOLVE) {
+		if (rt_rc_enabled()) {
+			rt_rc_resolve(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+		}
+		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
+		return;
+	}
 #ifdef RT_TIMING_ENABLED
 	uvec2 start_clock = clockRealtime2x32EXT();
 #endif
@@ -1238,6 +1248,10 @@ void main() {
 
 	// Accumulate multiple samples per pixel
 	vec3 total_radiance = vec3(0.0);
+	vec3 total_sky_weight = vec3(0.0);
+	// The screen sky drawn after the trace (docs/ideas/pt-sky-after-trace.md): misses leave it out, and the pixel's
+	// sky weight (the mean throughput of its camera rays that reached it) goes to rt_sky_weight_image.
+	const bool sky_after_trace = get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 1.5;
 	bool composite_passthrough = false;
 
 #ifdef RT_DEBUG_ENABLED
@@ -1266,9 +1280,6 @@ void main() {
 	}
 
 	const uint max_bounces = RT_GET_MAX_BOUNCES();
-	if (first_run && rt_rc_enabled()) {
-		rt_rc_resolve(pixel.y * RT_LAUNCH_SIZE.x + pixel.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
-	}
 
 	// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): off where the first bounce segment
 	// can scatter, since a reconnection would skip what lies on it.
@@ -1294,6 +1305,8 @@ void main() {
 		ps.packed_bounces_flags = (sample_idx == 0u) ? set_sample_zero(0u) : 0u;
 		ps.rng_state = init_rng(pixel, frame_index, sample_idx);
 		ps.hit_t = -1.0;
+		// The screen sky this sample's camera ray reached, as a weight on it (sky after the trace).
+		vec3 sky_weight = vec3(0.0);
 		ps.offset_normal = vec3(0.0, 0.0, 1.0);
 		ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 
@@ -1361,12 +1374,17 @@ void main() {
 		// cloud (snow powder, steam) keeps most of its light through tens of scatters, and cutting the path after the
 		// surface budget (3 by default) darkened its inside to grey. Russian roulette still ends the paths.
 		uint volume_scatters = 0u;
+#ifdef RT_MEDIUM_MAX_SCATTER
+		// Scattering events in water so far (rendering/pathtracing/medium_max_scatter_events).
+		uint medium_scatters = 0u;
+#endif
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
 		[[dont_unroll]] for (uint bounce = 0u; bounce <= segment_limit + volume_scatters; bounce++) {
 			vec3 throughput_entry = ps.throughput;
 			vec3 radiance_pre = ps.radiance;
+			vec3 sky_weight_pre = sky_weight;
 			uint flags_entry = ps.packed_bounces_flags;
 			if (bounce == 0u) {
 				// Heat shimmer: the camera ray bends through the gas's hot air (raytracing_volume_inc.glsl).
@@ -1397,7 +1415,11 @@ void main() {
 				vec3 pre_albedo;
 				float pre_g;
 				rt_medium_set(medium_code, medium_scatter_word, pre_in, pre_sigma_t, pre_albedo, pre_g);
-				if (max(pre_albedo.r, max(pre_albedo.g, pre_albedo.b)) > 0.0) {
+				bool pre_scatters = max(pre_albedo.r, max(pre_albedo.g, pre_albedo.b)) > 0.0;
+#ifdef RT_MEDIUM_MAX_SCATTER
+				pre_scatters = pre_scatters && medium_scatters < uint(RT_MEDIUM_MAX_SCATTER);
+#endif
+				if (pre_scatters) {
 					pre_t_coll = 1e30;
 					float u_channel = rand(ps.rng_state);
 					float sigma_c = u_channel < 1.0 / 3.0 ? pre_sigma_t.r : (u_channel < 2.0 / 3.0 ? pre_sigma_t.g : pre_sigma_t.b);
@@ -1413,10 +1435,12 @@ void main() {
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
 			// hit_t alone (closest hit), so a further layer reuses the payload as it is, and no copy of the state stays
 			// live across the trace (it was spilled to the ray tracing stack at every bounce).
+			// Camera hits take the full hit groups, later ones the bounce hit groups (rt_sbt_ray_type()).
+			const uint sbt_ray_type = rt_sbt_ray_type(ps.packed_bounces_flags);
 			for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
 				hitObjectEXT hitObject;
-				hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 				// surfaces share the default material's, whose shading then branches on the material. Two bits for
 				// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -1429,7 +1453,7 @@ void main() {
 				reorderThreadEXT(hitObject, ser_hint, 2u);
 				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-				traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 				if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 					break;
@@ -1444,9 +1468,14 @@ void main() {
 			}
 
 			ps = path_unpack(payload);
+			// The miss left the screen sky out (sky after the trace): the path's throughput there is the pixel's sky weight.
+			if (sky_after_trace && get_total_bounces(flags_entry) == 0u && !is_primary_miss(flags_entry) && is_primary_miss(ps.packed_bounces_flags)) {
+				sky_weight += ps.throughput;
+			}
 			if (rt_sky_nee_open) {
 				if (ps.hit_t < 0.0) {
 					ps.radiance = radiance_pre;
+					sky_weight = sky_weight_pre;
 				} else if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u || floatBitsToUint(ps.bsdf_pdf) != 0u) {
 					rt_sky_nee_open = false; // not out of the water into the air
 				}
@@ -1473,6 +1502,7 @@ void main() {
 					vec3 x = ray_origin + ray_dir * t_vol;
 					vec3 albedo = rt_volume.smoke_color.rgb * rt_volume.medium.y;
 					ps.radiance = radiance_pre + throughput_entry * vol_emitted;
+					sky_weight = sky_weight_pre;
 					ps.throughput = throughput_entry * albedo;
 					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, rt_volume.medium.z, false, false, ps.rng_state);
 					// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
@@ -1538,6 +1568,7 @@ void main() {
 					if (t_haze > 0.0 && t_haze < seg_len) {
 						vec3 x = ray_origin + ray_dir * t_haze;
 						ps.radiance = radiance_pre + haze_light;
+						sky_weight = sky_weight_pre;
 						ps.throughput = throughput_entry * get_rt_param(RT_PARAM_HAZE_ALBEDO);
 						ps.packed_bounces_flags = inc_total_bounce(flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG | MEDIUM_CHANGE_FLAG)) |
 								NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
@@ -1564,6 +1595,17 @@ void main() {
 			if (in_medium) {
 				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
 				bool scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
+				// Past rendering/pathtracing/medium_max_scatter_events the water no longer scatters: its strongly
+				// forward scattering (g ~ 0.9) is folded into the extinction by similarity (van de Hulst 1980; Wyman,
+				// Patterson and Bigio 1989): sigma_a + sigma_s (1 - g), the light that keeps going forward counted as
+				// unscattered, the rest lost. An approximation, behind a switch: compared against the full walk.
+				vec3 att_sigma = medium_sigma_t;
+#ifdef RT_MEDIUM_MAX_SCATTER
+				if (scatters && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER)) {
+					scatters = false;
+					att_sigma = medium_sigma_t * (vec3(1.0) - medium_albedo * medium_g);
+				}
+#endif
 				float t_coll = 1e30;
 #ifdef RT_MEDIUM_FREE_FLIGHT_FIRST
 				if (scatters && pre_t_coll >= 0.0) {
@@ -1581,7 +1623,11 @@ void main() {
 					vec3 tr = exp(-medium_sigma_t * t_coll);
 					float pdf = dot(medium_sigma_t * tr, vec3(1.0 / 3.0));
 					vec3 x = ray_origin + ray_dir * t_coll;
+#ifdef RT_MEDIUM_MAX_SCATTER
+					medium_scatters++;
+#endif
 					ps.radiance = radiance_pre;
+					sky_weight = sky_weight_pre;
 					ps.throughput = throughput_entry * medium_albedo * medium_sigma_t * tr / max(pdf, 1e-30);
 					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, medium_g, false, true, ps.rng_state);
 					ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, medium_g, medium_sigma_t, ps.rng_state);
@@ -1600,11 +1646,12 @@ void main() {
 				}
 				// A miss in the water is absorbed over the whole far distance too (black in clear water).
 				{
-					medium_transmittance = exp(-medium_sigma_t * seg_len);
+					medium_transmittance = exp(-att_sigma * seg_len);
 					// Probability of no collision over the segment, averaged over the channels it was drawn on.
 					float p_pass = scatters ? dot(medium_transmittance, vec3(1.0 / 3.0)) : 1.0;
 					medium_transmittance /= max(p_pass, 1e-30);
 					ps.radiance = radiance_pre + (ps.radiance - radiance_pre) * medium_transmittance;
+					sky_weight = sky_weight_pre + (sky_weight - sky_weight_pre) * medium_transmittance;
 					ps.throughput *= medium_transmittance;
 				}
 			}
@@ -1738,7 +1785,7 @@ void main() {
 					vec3 radiance_before_layer = ps.radiance;
 					path_pack_peel(payload, ps, scene_depth);
 					traceRayEXT(tlas_transparent, RT_RAY_FLAGS, RT_TMASK_TRANSPARENT,
-							0, 0, 0, ray_origin, peel_tmin, ray_dir, seg_end, 0);
+							rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, peel_tmin, ray_dir, seg_end, 0);
 					ps = path_unpack(payload);
 					if (ps.hit_t < 0.0) {
 						break;
@@ -1798,6 +1845,10 @@ void main() {
 						segment_radiance = throughput_entry * composite_color;
 					}
 					vec3 resolved_radiance = radiance_pre + segment_radiance * T_total + peel_sum;
+					// The deferred sky is part of the segment's radiance: seen through the layers, or the co-tenant's colour instead.
+					sky_weight = (bounce == 0u && composite_enabled && is_primary_miss(opaque_continuation.packed_bounces_flags))
+							? sky_weight_pre
+							: sky_weight_pre + (sky_weight - sky_weight_pre) * T_total;
 
 					opaque_continuation.throughput = throughput_after_opaque * T_total;
 					opaque_continuation.rng_state = continuation_rng;
@@ -1910,6 +1961,7 @@ void main() {
 		}
 
 		total_radiance += ps.radiance;
+		total_sky_weight += sky_weight;
 		composite_passthrough = composite_passthrough || (composite_enabled && is_primary_miss(ps.packed_bounces_flags));
 	}
 
@@ -1926,6 +1978,9 @@ void main() {
 		vec3 heat = (heat_x < 0.5) ? mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 1.0, 0.0), heat_x * 2.0)
 								   : mix(vec3(1.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), heat_x * 2.0 - 1.0);
 		imageStore(image, ivec2(pixel), vec4(heat, 1.0));
+		if (sky_after_trace) {
+			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0, 0.0, 0.0, 1.0));
+		}
 		return;
 	}
 #endif
@@ -1935,6 +1990,9 @@ void main() {
 		// leave its velocity and DLSS-RR guides untouched.
 		imageStore(image, ivec2(pixel), texelFetch(sampler2D(prepass_color_texture, SAMPLER_NEAREST_CLAMP), ivec2(pixel), 0));
 		imageStore(rt_depth_image, ivec2(pixel), vec4(composite_prepass_depth));
+		if (sky_after_trace) {
+			imageStore(rt_sky_weight_image, ivec2(pixel), vec4(0.0, 0.0, 0.0, 1.0));
+		}
 #ifdef RT_TIMING_ENABLED
 		store_path_timing(ivec2(pixel), start_clock);
 #endif
@@ -1950,6 +2008,18 @@ void main() {
 		final_radiance = total_radiance / float(sample_end);
 	}
 	imageStore(image, ivec2(pixel), vec4(final_radiance, 1.0));
+	if (sky_after_trace) {
+		// The same mean as the radiance, run by run.
+		vec3 final_sky_weight = total_sky_weight / float(samples_per_pixel);
+		if (!first_run) {
+			vec3 earlier = imageLoad(rt_sky_weight_image, ivec2(pixel)).rgb;
+			final_sky_weight = (earlier * float(sample_begin) + total_sky_weight) / float(sample_end);
+		} else if (!last_run) {
+			final_sky_weight = total_sky_weight / float(sample_end);
+		}
+		// Alpha: the after-trace sky's depth mask, 0 where camera rays reached the sky (it is drawn there), 1 elsewhere.
+		imageStore(rt_sky_weight_image, ivec2(pixel), vec4(final_sky_weight, any(greaterThan(final_sky_weight, vec3(0.0))) ? 0.0 : 1.0));
+	}
 
 	if (last_run && get_rt_param(RT_PARAM_PLIGHT_ENABLED) > 0.5) {
 		plight_update(pixel, inv_view, frame_index);
@@ -2041,6 +2111,9 @@ void main() {
 		return;
 	}
 
+	// The path's own segments carry their cone width (payload_set_cone_width()); other rays with no bounce yet (the
+	// light cache's sky probe, plight_update()) leave in any direction and must not read the camera's screen sky.
+	const bool path_segment = (payload.packed_bounces_flags & CONE_WIDTH_FLAG) != 0u;
 	PathState ps = path_unpack(payload);
 
 #if !defined(USE_SER)
@@ -2101,8 +2174,16 @@ void main() {
 	// behind transparency. The screen-space sky is the same shader the rasterizer
 	// runs and comes out of sky.glsl already fogged and in render-buffer
 	// luminance, so it takes neither the IBL normalization nor the fog mix below.
+	// With the sky after the trace (RT_PARAM_SKY_SCREEN_ENABLED 2, docs/ideas/pt-sky-after-trace.md) the screen sky is
+	// not drawn yet: the miss adds nothing, raygen keeps the path's throughput here as the pixel's sky weight, and a
+	// pass after the trace adds sky x weight.
+	const float sky_screen = get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED);
+	const bool screen_sky = sky_screen > 0.5 && path_segment && get_total_bounces(ps.packed_bounces_flags) == 0u;
+	const bool sky_deferred = screen_sky && sky_screen > 1.5;
 	vec3 sky_color;
-	if (get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
+	if (sky_deferred) {
+		sky_color = vec3(0.0);
+	} else if (screen_sky) {
 		sky_color = texelFetch(sampler2D(sky_screen_texture, radiance_sampler), ivec2(RT_LAUNCH_ID.xy), 0).rgb;
 	} else {
 		vec2 sky_uv = rt_sky_oct_uv(gl_WorldRayDirectionEXT);
@@ -2175,13 +2256,17 @@ void main() {
 			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
 			ps.radiance = rt_volumetric_fog_debug(VIS_MODE, rt_volumetric_fog_sky_sample(project_uv(far_world, curr_vp_unjittered)));
 		} else if (VIS_MODE == 0) {
-			ps.radiance += ps.throughput * sky_color;
+			if (!sky_deferred) {
+				ps.radiance += ps.throughput * sky_color;
+			}
 		} else {
 			ps.radiance = sky_color;
 		}
 	}
 #else
-	ps.radiance += ps.throughput * sky_color;
+	if (!sky_deferred) {
+		ps.radiance += ps.throughput * sky_color;
+	}
 #endif // RT_DEBUG_ENABLED
 
 	path_pack(payload, ps);
@@ -2849,22 +2934,34 @@ vec4 vmud_at(vec3 p_world, float p_fw, vec4 p_frame0, vec4 p_frame1, vec4 p_fram
 		p_splat = vec4(0.0);
 	}
 	vec3 p = vec3(dot(p_frame0.xyz, p_world) + p_frame0.w, dot(p_frame1.xyz, p_world) + p_frame1.w, dot(p_frame2.xyz, p_world) + p_frame2.w);
-	float lvl = vmud_all(p, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat);
-	if (lvl <= 0.0) {
-		return vec4(0.0);
-	}
 	float fw = max(p_fw, 1e-4);
 	// The differences' step follows the footprint, fine enough near to hold the grit.
 	float e = clamp(1.5 * fw, 0.0008, 0.003);
-	vec3 flow = legs ? vec3(0.0, -1.0, 0.0) : vmud_flow(p, p_w0, p_w1, p_w2, p_w3);
-	float s = vmud_streaked(p, flow, fw);
-	float f = s + 1.2 * lvl;
 	vec3 px = p + vec3(e, 0.0, 0.0);
 	vec3 py = p + vec3(0.0, e, 0.0);
 	vec3 pz = p + vec3(0.0, 0.0, e);
-	vec3 ls = vec3(vmud_all(px, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat), vmud_all(py, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat),
-			vmud_all(pz, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat));
-	vec3 ss = vec3(vmud_streaked(px, flow, fw), vmud_streaked(py, flow, fw), vmud_streaked(pz, flow, fw));
+	// The point and its three neighbours (k = 0 to 3) go through one call of each field function in a four-step
+	// loop: drivers inline every call site, so four calls were four copies of the mud's noise in the hit shader. A
+	// body this size is never unrolled. Same points, same order of arithmetic.
+	vec4 lv;
+	for (int k = 0; k < 4; k++) {
+		vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+		lv[k] = vmud_all(pk, p_w0, p_w1, p_w2, p_w3, p_fill, p_spray, p_body, p_splat);
+		if (k == 0 && lv[0] <= 0.0) {
+			return vec4(0.0);
+		}
+	}
+	float lvl = lv.x;
+	vec3 ls = lv.yzw;
+	vec3 flow = legs ? vec3(0.0, -1.0, 0.0) : vmud_flow(p, p_w0, p_w1, p_w2, p_w3);
+	vec4 sv;
+	for (int k = 0; k < 4; k++) {
+		vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+		sv[k] = vmud_streaked(pk, flow, fw);
+	}
+	float s = sv.x;
+	vec3 ss = sv.yzw;
+	float f = s + 1.2 * lvl;
 	vec3 fs = ss + 1.2 * ls;
 	// The edge's ramp: as wide as the field changes over one and a half footprints, and no softer: clay is there or
 	// not, so where the field rises slowly its edge stays crisp rather than fading over centimetres.
@@ -2873,22 +2970,33 @@ vec4 vmud_at(vec3 p_world, float p_fw, vec4 p_frame0, vec4 p_frame1, vec4 p_fram
 	if (c <= 0.0) {
 		return vec4(0.0);
 	}
-	float h0 = vmud_height(f, w, lvl, s, p, fw);
-	vec3 hs = vec3(vmud_height(fs.x, w, ls.x, ss.x, px, fw), vmud_height(fs.y, w, ls.y, ss.y, py, fw), vmud_height(fs.z, w, ls.z, ss.z, pz, fw));
+	vec4 fv = vec4(f, fs);
+	vec4 hv;
+	for (int k = 0; k < 4; k++) {
+		vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+		hv[k] = vmud_height(fv[k], w, lv[k], sv[k], pk, fw);
+	}
+	float h0 = hv.x;
+	vec3 hs = hv.yzw;
 	// Drying cracks (round 11): the cake's dryness here, its thick middle drying last (as vmud_apply() tones it).
 	float t0 = smoothstep(0.85, 1.2, lvl);
 	float dry = 1.0 - clamp(p_body.z + 0.6 * t0 * (1.0 - p_body.z) + 0.25 * t0, 0.0, 1.0);
 	if (dry > 0.45 && !legs) {
 		vec3 ts = smoothstep(vec3(0.85), vec3(1.2), ls);
 		vec3 drys = 1.0 - clamp(p_body.z + 0.6 * ts * (1.0 - p_body.z) + 0.25 * ts, 0.0, 1.0);
-		vec2 k0 = vmud_crack(p, h0, dry, fw);
-		vec2 kx = vmud_crack(px, hs.x, drys.x, fw);
-		vec2 ky = vmud_crack(py, hs.y, drys.y, fw);
-		vec2 kz = vmud_crack(pz, hs.z, drys.z, fw);
-		h0 = (h0 + k0.y) * (1.0 - k0.x);
-		hs = (hs + vec3(kx.y, ky.y, kz.y)) * (1.0 - vec3(kx.x, ky.x, kz.x));
+		vec4 dv = vec4(dry, drys);
+		vec4 kc;
+		vec4 kh;
+		for (int k = 0; k < 4; k++) {
+			vec3 pk = k == 0 ? p : (k == 1 ? px : (k == 2 ? py : pz));
+			vec2 kk = vmud_crack(pk, hv[k], dv[k], fw);
+			kc[k] = kk.x;
+			kh[k] = kk.y;
+		}
+		h0 = (h0 + kh.x) * (1.0 - kc.x);
+		hs = (hs + kh.yzw) * (1.0 - kc.yzw);
 		// The panel shows in the crack.
-		c *= 1.0 - k0.x;
+		c *= 1.0 - kc.x;
 	}
 	vec3 g = hs - h0;
 	g *= (1.0 - smoothstep(0.004, 0.02, fw)) / e;
@@ -4157,7 +4265,7 @@ void main() {
 				float gsw = g_sand * (1.0 - gmud);
 				if (gmud > 0.0 || gsw > 0.0) {
 					float mfp;
-					if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+					if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 						vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 								scene_data_block.data.inv_view_matrix[2].w);
 						float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -4283,7 +4391,7 @@ void main() {
 					bool bon = gba0 != 0u && gbs > 0.0;
 					if (sw > 0.0 && (son || bon)) {
 						float sfp;
-						if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+						if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 							vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 									scene_data_block.data.inv_view_matrix[2].w);
 							float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -4312,7 +4420,7 @@ void main() {
 				// The tyre's smear in streaks along the rut (material.cpp ground_tyre_smear(), mud detail step 4).
 				{
 					float tsfp;
-					if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+					if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 						vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 								scene_data_block.data.inv_view_matrix[2].w);
 						float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -4391,7 +4499,7 @@ void main() {
 			// The scan's level from the hit's footprint (as the patch's).
 			vec2 gcsz = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(gca)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
 			float gcfp;
-			if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+			if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 				vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
 				float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
 				gcfp = scene_data_block.data.projection_matrix[3][3] != 0.0 ? pix : distance(h.hit_pos, cam) * pix;
@@ -4798,7 +4906,7 @@ void main() {
 		// cracks take it below.
 		float gffp;
 		vec3 gfp = h.hit_pos + rt_origin.xyz;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -4855,7 +4963,7 @@ void main() {
 	if (g_ice.z > 0.0 || g_ice.w > 0.0) {
 		vec3 gnp = h.hit_pos + rt_origin.xyz;
 		float gnfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -4878,7 +4986,7 @@ void main() {
 	if (g_crack.x > 0.0 && g_crack.y > 0.0) {
 		vec3 gcp = h.hit_pos + rt_origin.xyz;
 		float gcfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -4925,7 +5033,7 @@ void main() {
 	// footprint as the snow's sparkle is (camera rays: pixel angle times distance; others: their ray cone).
 	if (g_grain > 0.0) {
 		float gfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5069,9 +5177,9 @@ void main() {
 			// grains that mirror a light. Melt water films the grains over: the rough lobe comes back.
 			m.specular_normal = snow_grain_facet(h.hit_pos + rt_origin.xyz, h.geometry_normal, snow_hoar);
 			m.roughness = mix(m.roughness, 0.22, glint_dry);
-		} else if (snow >= 0.5 && (get_total_bounces(payload.packed_bounces_flags) == 0u || rt_cone_footprint_log2 > RT_TEXTURE_LOD_BASE)) {
+		} else if (snow >= 0.5 && (rt_hit_bounces(payload.packed_bounces_flags) == 0u || rt_cone_footprint_log2 > RT_TEXTURE_LOD_BASE)) {
 			float fp;
-			if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+			if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 				vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 						scene_data_block.data.inv_view_matrix[2].w);
 				float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
@@ -5095,7 +5203,7 @@ void main() {
 	if (rt_material_mud(mat) && geometries[h.geometry_idx].instance_uniforms_ofs != 0xFFFFFFFFu) {
 		uint vmo = geometries[h.geometry_idx].instance_uniforms_ofs;
 		float vmfp;
-		if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+		if (rt_hit_bounces(payload.packed_bounces_flags) == 0u) {
 			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
 					scene_data_block.data.inv_view_matrix[2].w);
 			float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);

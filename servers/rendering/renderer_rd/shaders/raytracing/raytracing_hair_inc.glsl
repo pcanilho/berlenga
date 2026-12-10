@@ -207,48 +207,75 @@ void hair_ap_pdf(HairFibre f, float sin_theta_o, float cos_theta_o, out float ap
 	}
 }
 
-// wo, wi: unit vectors in the fibre frame (x along the fibre). Returns sum_p M_p A_p N_p.
-vec3 hair_f(HairFibre f, vec3 wo, vec3 wi) {
+// wo, wi: unit vectors in the fibre frame (x along the fibre). Returns sum_p M_p A_p N_p, for wi and, when p_two,
+// plus the same for wi2 (a shell's mirrored direction). The terms of wo alone (attenuation, tilts) are worked out
+// once for both, and the whole model is one call site in the hit shader (drivers inline every call); each
+// direction's sum is formed in the same order as for one, so the result is the same as two calls added.
+vec3 hair_f(HairFibre f, vec3 wo, vec3 wi, vec3 wi2, bool p_two) {
 	float sin_theta_o = clamp(wo.x, -1.0, 1.0);
 	float cos_theta_o = hair_safe_sqrt(1.0 - sin_theta_o * sin_theta_o);
 	float phi_o = atan(wo.z, wo.y);
 	float sin_theta_i = clamp(wi.x, -1.0, 1.0);
 	float cos_theta_i = hair_safe_sqrt(1.0 - sin_theta_i * sin_theta_i);
 	float phi_i = atan(wi.z, wi.y);
+	float sin_theta_i2 = clamp(wi2.x, -1.0, 1.0);
+	float cos_theta_i2 = hair_safe_sqrt(1.0 - sin_theta_i2 * sin_theta_i2);
+	float phi_i2 = atan(wi2.z, wi2.y);
 	float gamma_t = hair_gamma_t(f, sin_theta_o, cos_theta_o);
 	vec3 ap[RT_HAIR_P_MAX + 1];
 	hair_ap(cos_theta_o, f.h, hair_transmittance(f, sin_theta_o, gamma_t), ap);
 	float phi = phi_i - phi_o;
+	float phi2 = phi_i2 - phi_o;
 	vec3 sum = vec3(0.0);
+	vec3 sum2 = vec3(0.0);
 	for (int p = 0; p < RT_HAIR_P_MAX; p++) {
 		float sin_op, cos_op;
 		hair_tilt(f, p, sin_theta_o, cos_theta_o, sin_op, cos_op);
 		sum += hair_mp(cos_theta_i, cos_op, sin_theta_i, sin_op, f.v[p]) * ap[p] * hair_np(phi, p, f.s, f.gamma_o, gamma_t);
+		if (p_two) {
+			sum2 += hair_mp(cos_theta_i2, cos_op, sin_theta_i2, sin_op, f.v[p]) * ap[p] * hair_np(phi2, p, f.s, f.gamma_o, gamma_t);
+		}
 	}
 	sum += hair_mp(cos_theta_i, cos_theta_o, sin_theta_i, sin_theta_o, f.v[RT_HAIR_P_MAX]) * ap[RT_HAIR_P_MAX] / (2.0 * RT_HAIR_PI);
-	return max(sum, vec3(0.0));
+	if (!p_two) {
+		return max(sum, vec3(0.0));
+	}
+	sum2 += hair_mp(cos_theta_i2, cos_theta_o, sin_theta_i2, sin_theta_o, f.v[RT_HAIR_P_MAX]) * ap[RT_HAIR_P_MAX] / (2.0 * RT_HAIR_PI);
+	return max(sum, vec3(0.0)) + max(sum2, vec3(0.0));
 }
 
-// Solid-angle density with which hair_sample() draws wi.
-float hair_pdf(HairFibre f, vec3 wo, vec3 wi) {
+// Solid-angle density with which hair_sample() draws wi; with p_two, plus that of wi2. As hair_f().
+float hair_pdf(HairFibre f, vec3 wo, vec3 wi, vec3 wi2, bool p_two) {
 	float sin_theta_o = clamp(wo.x, -1.0, 1.0);
 	float cos_theta_o = hair_safe_sqrt(1.0 - sin_theta_o * sin_theta_o);
 	float phi_o = atan(wo.z, wo.y);
 	float sin_theta_i = clamp(wi.x, -1.0, 1.0);
 	float cos_theta_i = hair_safe_sqrt(1.0 - sin_theta_i * sin_theta_i);
 	float phi_i = atan(wi.z, wi.y);
+	float sin_theta_i2 = clamp(wi2.x, -1.0, 1.0);
+	float cos_theta_i2 = hair_safe_sqrt(1.0 - sin_theta_i2 * sin_theta_i2);
+	float phi_i2 = atan(wi2.z, wi2.y);
 	float gamma_t = hair_gamma_t(f, sin_theta_o, cos_theta_o);
 	float ap_pdf[RT_HAIR_P_MAX + 1];
 	hair_ap_pdf(f, sin_theta_o, cos_theta_o, ap_pdf);
 	float phi = phi_i - phi_o;
+	float phi2 = phi_i2 - phi_o;
 	float pdf = 0.0;
+	float pdf2 = 0.0;
 	for (int p = 0; p < RT_HAIR_P_MAX; p++) {
 		float sin_op, cos_op;
 		hair_tilt(f, p, sin_theta_o, cos_theta_o, sin_op, cos_op);
 		pdf += hair_mp(cos_theta_i, cos_op, sin_theta_i, sin_op, f.v[p]) * ap_pdf[p] * hair_np(phi, p, f.s, f.gamma_o, gamma_t);
+		if (p_two) {
+			pdf2 += hair_mp(cos_theta_i2, cos_op, sin_theta_i2, sin_op, f.v[p]) * ap_pdf[p] * hair_np(phi2, p, f.s, f.gamma_o, gamma_t);
+		}
 	}
 	pdf += hair_mp(cos_theta_i, cos_theta_o, sin_theta_i, sin_theta_o, f.v[RT_HAIR_P_MAX]) * ap_pdf[RT_HAIR_P_MAX] / (2.0 * RT_HAIR_PI);
-	return pdf;
+	if (!p_two) {
+		return pdf;
+	}
+	pdf2 += hair_mp(cos_theta_i2, cos_theta_o, sin_theta_i2, sin_theta_o, f.v[RT_HAIR_P_MAX]) * ap_pdf[RT_HAIR_P_MAX] / (2.0 * RT_HAIR_PI);
+	return pdf + pdf2;
 }
 
 // Draws wi for wo (fibre frame): a lobe by ap_pdf, the elevation from M_p, the azimuth from N_p.

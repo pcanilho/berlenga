@@ -30,7 +30,6 @@
 
 #pragma once
 
-#include "modules/world/world_contracts.h"
 #include "water_body_contacts.h"
 #include "water_contact_map.h"
 #include "water_raster_reflections.h"
@@ -41,6 +40,8 @@
 #include "core/os/spin_lock.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
+
+#include "modules/world/world_contracts.h"
 
 #include <atomic>
 
@@ -157,7 +158,10 @@ public:
 	void set_catchment_inflow(float p_discharge);
 	float get_catchment_inflow() const { return catchment_inflow; }
 	float get_rain_inflow() const { return rain_inflow; }
-	void set_flood_peak_ratio(float p_ratio) { flood_peak_ratio = MAX(p_ratio, 1.0f); _flood_marks_update(); }
+	void set_flood_peak_ratio(float p_ratio) {
+		flood_peak_ratio = MAX(p_ratio, 1.0f);
+		_flood_marks_update();
+	}
 	float get_flood_peak_ratio() const { return flood_peak_ratio; }
 	void set_flood_peak_day(int p_day) { flood_peak_day = CLAMP(p_day, 0, 364); }
 	int get_flood_peak_day() const { return flood_peak_day; }
@@ -676,6 +680,32 @@ private:
 	// number from the local beach slope, which sets plunging or spilling.
 	Vector<float> shore_stage[SHORE_TRAINS];
 	Vector<float> shore_iribarren;
+	// _bake_shore_waves() runs: the breakers' per-train list of nodes that can break (_update_breakers()) is kept
+	// until the next bake or a change of the wave groups.
+	uint32_t shore_bake_serial = 0;
+	uint32_t breaker_candidates_serial = UINT32_MAX;
+	float breaker_candidates_groups = -1.0f;
+	int breaker_candidates_n = 0;
+	LocalVector<int> breaker_candidates[2];
+	// _update_breakers()'s working arrays, kept between ticks: refilled each tick, never freed and allocated again
+	// (the mesh arrays are over 128 KB, so each tick's free went back to the system and paged back in).
+	struct BreakerScratch {
+		LocalVector<float> level;
+		LocalVector<uint8_t> active;
+		LocalVector<uint8_t> known;
+		LocalVector<uint8_t> filled;
+		LocalVector<float> node_height;
+		LocalVector<float> node_stage;
+		LocalVector<float> node_xi;
+		LocalVector<int> cells;
+		LocalVector<uint8_t> cell_listed;
+		PackedVector3Array verts;
+		PackedVector3Array normals;
+		PackedFloat32Array tangents;
+		PackedColorArray colors;
+		PackedVector2Array uvs;
+		PackedInt32Array indices;
+	} breaker_scratch;
 	Ref<ImageTexture> shore_wave_tex_c;
 	// Plunging lips (docs/ideas/water.md "Step 5e", after Thurey et al. 2007):
 	// a closed sheet swept along each breaking crest, rebuilt every tick from
@@ -1044,6 +1074,10 @@ private:
 	// An ocean grid at grid-relative (x, z), carried by the flow (the shader's ocean_tex()).
 	float _tile_blend_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
 	float _ocean_flow_sample(const Vector<float> &p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n = -1, Vector2 p_domain = Vector2()) const;
+	// Two grids of one layer (the displacements) read at the same point: the same values as two calls, the lattice,
+	// offsets and cell lookups worked out once.
+	Vector2 _tile_blend_sample2(const float *p_a, const float *p_b, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
+	Vector2 _ocean_flow_sample2(const float *p_a, const float *p_b, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const;
 	ObjectID wakes[MAX_WAKES];
 	Vector2 mesh_offset; // see _update_mesh_offset()
 	void _update_mesh_offset();
