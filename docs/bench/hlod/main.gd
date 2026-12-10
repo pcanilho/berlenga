@@ -8,6 +8,10 @@ extends Node3D
 #     --views=D,D,...   camera distances from the town's centre (200,1000,5000), --height=M up (40), looking at the centre
 #     --res=WxH         (960x540)
 #     --frames=N        frames before each shot and measure (60)
+#     --no-stream       HLOD3D's baked impostor atlases stay resident (ImageTexture) instead of streaming
+#     --dlss[=S]        raster through DLSS at scale S (0.667)
+#     --stream-pin      streamed textures keep every mip (streaming max_lod 0), to tell streaming from the rest
+#     --settle=N        frames for texture streaming's feedback before its flush, each shot (60)
 #     --out=prefix      shots: prefix_off_D.png, prefix_on_D.png (hlod)
 #     --cell=M --distance=M --levels=N --hull-distance=M   HLOD3D settings (128, 800, 2, 1100)
 #     --unique          every house its own mesh (as a kit merged per house gives), not one of 8 shared kinds
@@ -18,6 +22,16 @@ extends Node3D
 #     --bake-only       bake and report, no views
 #     --casters         after the bake, each view with cull_hidden_casters off (hc0) then on (hc1), no "off" views
 #     --ground-tiles=M  the ground as M-metre tiles over the town and a margin (as a terrain's chunks), not one plane
+#     --forest=N        a placed forest instead of the town (docs/ideas/impostors-hlod.md): N generated trees of
+#                       --species=a,b,c TreeGenerator presets (0,1,4: oak, beech, spruce; --tree-variants=V each, 2) as
+#                       single meshes, and --rocks=M boulders (400) of 4 generated kinds as MultiMesh tiles of 128 m;
+#                       --tree-mesh=far (default: each species' far meshes, LOD 1 leaves) or full (generate(): LOD 0)
+#     --impostors=0     HLOD3D.impostors off (the forest merged per cell, as before impostors)
+#     --fade=0          HLOD3D.impostor_fade off (originals pop to impostors at the switch; margin only hysteresis)
+#     --dither=0        rendering/visibility_range/dithered_fade off (the fade goes through the transparent pass)
+#     --skip-off        no "off" views (only after the bake)
+#     --no-bake         only the "off" views (for one-config-per-launch A/Bs with tools/perf_gate.py)
+#   Each shot prints "RESULT frame_median_ms=... frame_p95_ms=..." over its measured frames (perf_gate reads the last).
 
 var args := {}
 var town: Node3D
@@ -33,6 +47,12 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	if args.has("no-stream"):
+		# HLOD3D keeps its baked atlases resident (it reads this setting at bake; the streamer itself stays on).
+		ProjectSettings.set_setting("rendering/textures/streaming/enabled", false)
+	if args.has("stream-pin"):
+		# Streamed textures stay whole (texture_budget's --pin): the same files with every mip resident.
+		ProjectSettings.set_setting("rendering/textures/streaming/max_lod", 0)
 	_run.call_deferred()
 
 
@@ -183,14 +203,105 @@ func _build_town() -> void:
 	_log("town: %d houses, %d triangles, %d lamp tiles over %.0f m" % [n, tris, tiles * tiles, side])
 
 
+func _build_forest() -> void:
+	var n := int(args.get("forest", "600"))
+	var side := float(args.get("town", "1500"))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var kinds: Array[Mesh] = []
+	var tris := 0
+	var t0 := Time.get_ticks_msec()
+	for p in args.get("species", "0,1,4").split(","):
+		if args.get("tree-mesh", "far") == "full":
+			for v in int(args.get("tree-variants", "2")):
+				var g := TreeGenerator.new()
+				g.preset = int(p)
+				g.seed = 100 + v * 17 + int(p)
+				kinds.append(g.generate())
+		else:
+			# The species' far meshes (what a field draws past near_leaf_range: LOD 1 leaves, area kept).
+			var g := TreeGenerator.new()
+			g.preset = int(p)
+			g.seed = 100 + int(p)
+			g.near_leaf_range = 30.0
+			var sp: PlantSpecies = g.make_species(false, int(args.get("tree-variants", "2")))
+			for m in TreeGenerator.get_living_meshes(sp):
+				kinds.append(m)
+	var rock_kinds: Array[Mesh] = []
+	for v in 4:
+		var rg := RockGenerator.new()
+		rg.seed = 40 + v * 7
+		rock_kinds.append(rg.generate())
+	_log("forest kinds: %d trees, %d rocks generated in %d ms" % [kinds.size(), rock_kinds.size(), Time.get_ticks_msec() - t0])
+	town = Node3D.new()
+	town.name = "Forest"
+	hlod = HLOD3D.new()
+	hlod.cell_size = float(args.get("cell", "128"))
+	hlod.distance = float(args.get("distance", "800"))
+	hlod.levels = int(args.get("levels", "2"))
+	hlod.shadow_hull_distance = float(args.get("hull-distance", "1100"))
+	hlod.keep_instanced = int(args.get("keep", "16"))
+	hlod.bake_path = args.get("bake-path", "")
+	hlod.impostors = args.get("impostors", "1") != "0"
+	hlod.impostor_fade = args.get("fade", "1") != "0"
+	if args.get("dither", "1") == "0":
+		ProjectSettings.set_setting("rendering/visibility_range/dithered_fade", false)
+	add_child(hlod)
+	hlod.add_child(town)
+	for i in n:
+		var m := MeshInstance3D.new()
+		m.mesh = kinds[rng.randi() % kinds.size()]
+		m.position = Vector3(rng.randf_range(-side * 0.5, side * 0.5), 0.0, rng.randf_range(-side * 0.5, side * 0.5))
+		m.rotation.y = rng.randf() * TAU
+		var sc := rng.randf_range(0.85, 1.15)
+		m.scale = Vector3(sc, sc, sc)
+		town.add_child(m)
+		tris += _tris(m.mesh)
+	var rocks := int(args.get("rocks", "400"))
+	var tiles := int(ceil(side / 128.0))
+	var per_tile := maxi(rocks / maxi(tiles * tiles, 1), 1)
+	for tx in tiles:
+		for tz in tiles:
+			for k in rock_kinds.size():
+				var mm := MultiMesh.new()
+				mm.transform_format = MultiMesh.TRANSFORM_3D
+				mm.mesh = rock_kinds[k]
+				var c := maxi(per_tile / rock_kinds.size(), 1)
+				mm.instance_count = c
+				for j in c:
+					var box: AABB = rock_kinds[k].get_aabb()
+					var size := rng.randf_range(1.5, 5.0) / maxf(box.size.x, box.size.z)
+					var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(size, size, size))
+					mm.set_instance_transform(j, Transform3D(b, Vector3(rng.randf_range(0, 128), -box.position.y * size * 0.7, rng.randf_range(0, 128))))
+				var mmi := MultiMeshInstance3D.new()
+				mmi.multimesh = mm
+				mmi.position = Vector3(-side * 0.5 + tx * 128.0, 0, -side * 0.5 + tz * 128.0)
+				town.add_child(mmi)
+				tris += _tris(rock_kinds[k]) * c
+	_log("forest: %d trees, %d rocks, %d triangles over %.0f m" % [n, rocks, tris, side])
+
+
+func _tris(m: Mesh) -> int:
+	var t := 0
+	for s in m.get_surface_count():
+		var il: int = m.surface_get_array_index_len(s)
+		t += (il if il > 0 else m.surface_get_array_len(s)) / 3
+	return t
+
+
 func _env() -> void:
 	var res: PackedStringArray = args.get("res", "960x540").split("x")
+	var side := float(args.get("town", "1500" if args.has("forest") else "2000"))
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
+	if args.has("dlss"):
+		# DLSS at the given scale (its temporal resolve is what a dithered fade is made for).
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = float(args.get("dlss", "0.667")) if args.get("dlss", "") != "" else 0.667
 	var ground_mat := _mat(Color(0.35, 0.42, 0.28), 10)
 	var tile := float(args.get("ground-tiles", "0"))
 	if tile > 0.0:
 		# Tiles over the town and as much again round it, the rest as four wide strips (a terrain's quadtree nodes).
-		var inner := float(args.get("town", "2000")) * 2.0
+		var inner := side * 2.0
 		var n := int(ceil(inner / tile))
 		var tm := PlaneMesh.new()
 		tm.size = Vector2(tile, tile)
@@ -237,8 +348,11 @@ func _env() -> void:
 			ProjectSettings.set_setting("rendering/pathtracing/samples_per_pixel", int(args["spp"]))
 	env.environment = e
 	add_child(env)
+	if args.has("debug-draw"):
+		# Diagnosis: unshaded (albedo) or normal_buffer, for impostor against mesh.
+		get_viewport().debug_draw = Viewport.DEBUG_DRAW_UNSHADED if args["debug-draw"] == "unshaded" else Viewport.DEBUG_DRAW_NORMAL_BUFFER
 	cam = Camera3D.new()
-	cam.fov = 60.0
+	cam.fov = float(args.get("fov", "60"))
 	cam.far = 30000.0
 	add_child(cam)
 
@@ -254,13 +368,30 @@ func _shot(tag: String, dist: float) -> void:
 	var vp := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp, true)
 	var frames := int(args.get("frames", "60"))
+	# Streamed textures (the baked impostor atlases): let mip feedback arrive and load every texture to its
+	# target before measuring, so a shot shows the settled view (as texture_budget does).
+	var ts: Object = Engine.get_singleton("TextureStreaming") if Engine.has_singleton("TextureStreaming") else null
+	if ts:
+		for i in int(args.get("settle", "60")):
+			await RenderingServer.frame_post_draw
+		for round in 3:
+			ts.call("flush_texture_streaming")
+			await ts.flush_completed
+			for i in 10:
+				await RenderingServer.frame_post_draw
 	var cpu := 0.0
 	var counted := 0
+	var ft: Array[float] = []
+	var last := Time.get_ticks_usec()
 	for i in frames:
 		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
 		if i >= frames / 2:
 			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
 			counted += 1
+			ft.append((now - last) / 1000.0)
+		last = now
+	ft.sort()
 	var w := 0
 	while args.has("pt") and RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
 		await get_tree().process_frame
@@ -274,10 +405,17 @@ func _shot(tag: String, dist: float) -> void:
 		_info(V, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), _info(V, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), _info(V, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		_info(S, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), _info(S, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), _info(S, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		cpu / maxi(counted, 1), out])
+	_log("video memory %.1f MB%s" % [RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1.0e6,
+		(", streamed textures resident %.1f MB" % (float(ts.call("get_memory_budget_bytes_used")) / 1.0e6)) if ts else ""])
+	if not ft.is_empty():
+		print("RESULT frame_median_ms=%.3f frame_p95_ms=%.3f render_cpu_ms=%.3f" % [ft[ft.size() / 2], ft[mini(int(ft.size() * 0.95), ft.size() - 1)], cpu / maxi(counted, 1)])
 
 
 func _run() -> void:
-	_build_town()
+	if args.has("forest"):
+		_build_forest()
+	else:
+		_build_town()
 	if args.has("bake-only"):
 		var st := hlod.bake()
 		_log("bake: %s" % [st])
@@ -290,11 +428,27 @@ func _run() -> void:
 	var views: Array[float] = []
 	for s in args.get("views", "200,1000,5000").split(","):
 		views.append(float(s))
-	if not args.has("casters"):
+	if not args.has("casters") and not args.has("skip-off"):
 		for d in views:
 			await _shot("off", d)
+	if args.has("no-bake"):
+		get_tree().quit()
+		return
 	var st := hlod.bake()
 	_log("bake: %s" % [st])
+	if args.get("imp-shadows", "1") == "0":
+		# Diagnosis: impostors cast no shadow.
+		for c in hlod.get_node("HLODCells").get_children():
+			if c is MultiMeshInstance3D and c.name.contains("_imp"):
+				c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if args.has("imp-albedo"):
+		# Diagnosis: replace the impostor shader's final albedo with a GLSL expression.
+		for c in hlod.get_node("HLODCells").get_children():
+			if c is MultiMeshInstance3D and c.name.contains("_imp"):
+				var sm: ShaderMaterial = c.multimesh.mesh.surface_get_material(0)
+				var sh := sm.shader
+				sh.code = sh.code.replace("\tALBEDO = albedo;", "\tALBEDO = %s;" % args["imp-albedo"])
+				break
 	get_viewport().use_occlusion_culling = args.has("occlusion")
 	for d in views:
 		if args.has("casters"):

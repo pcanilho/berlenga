@@ -3630,6 +3630,8 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE);
 	BIND_ENUM_CONSTANT(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW);
 	BIND_ENUM_CONSTANT(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION);
+	BIND_ENUM_CONSTANT(RSE::RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT);
+	BIND_ENUM_CONSTANT(RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED);
 
 	ClassDB::bind_method(D_METHOD("get_rendering_not_ready_reasons"), &RenderingServer::get_rendering_not_ready_reasons);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_ready"), &RenderingServer::is_pathtracing_ready);
@@ -3937,6 +3939,15 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_guiding", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_neighbor_selection", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_duplication_cap", true);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_fallback", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_adaptive_neighbors", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_variable_rate", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/indirect_reuse_variable_rate_budget", PROPERTY_HINT_RANGE, "0.5,1.0,0.0625"), 0.75);
+	GLOBAL_DEF("rendering/pathtracing/sky_light_sampling", true);
 	GLOBAL_DEF("rendering/pathtracing/scene_feature_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/back_lighting", true);
 	GLOBAL_DEF("rendering/pathtracing/clearcoat", true);
@@ -3968,6 +3979,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
+	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
+	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);

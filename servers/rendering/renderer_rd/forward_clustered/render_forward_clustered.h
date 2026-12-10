@@ -701,6 +701,7 @@ protected:
 		// Whether the camera cut-out can reach this instance this frame (its bounds meet the cut): only then does the
 		// camera's depth prepass draw a cut-out material with its own shader (_fill_render_list).
 		bool in_camera_cutout = true;
+		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
 		RID lightmap_instance;

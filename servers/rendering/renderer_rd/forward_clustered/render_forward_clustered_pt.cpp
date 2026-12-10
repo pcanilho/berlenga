@@ -238,6 +238,19 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				use_rt = false;
 			}
 		}
+		// Indirect light reuse's passes run in a variant of their own (RT_FLAG_IR_PASSES), so the trace's raygen holds
+		// none of their code or registers. Until it is built, trace without reuse when that variant is ready (the
+		// passes shade the reused light, so a trace with reuse and no passes would leave it out), otherwise raster.
+		if (use_rt && (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED)) {
+			if (!rt_shader->request_pipeline_bundle(SceneShaderRaytracing::ir_pass_flags(rt_flags))) {
+				const uint32_t no_reuse = rt_flags & ~uint32_t(SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_IR_ENHANCED); // the plain variant, not one of its own
+				if (rt_shader->request_pipeline_bundle(no_reuse)) {
+					rt_flags = no_reuse;
+				} else {
+					use_rt = false;
+				}
+			}
+		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
 			rt_shader->set_traced_variant(rt_flags);
@@ -749,7 +762,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			if (bindless_set.is_valid()) {
 				RD::get_singleton()->raytracing_list_bind_uniform_set(resolve_list, bindless_set, 1);
 			}
-			const uint32_t band[8] = { 0u, RC_RESOLVE_SIDE, 0u, RT_LAUNCH_RC_RESOLVE, 0u, 0u, 0u, 0u }; // RTLaunchBand is 8 words on this branch
+			const uint32_t band[8] = { 0u, RC_RESOLVE_SIDE, 0u, RT_LAUNCH_RC_RESOLVE, 0u, 0u, 0u, 0u };
 			RD::get_singleton()->raytracing_list_set_push_constant(resolve_list, band, sizeof(band));
 			RD::get_singleton()->raytracing_list_trace_rays(resolve_list, 0, hit_sbt, RC_RESOLVE_SIDE, RC_RESOLVE_SIDE, 1);
 			RD::get_singleton()->raytracing_list_end();
@@ -775,6 +788,32 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RD::get_singleton()->raytracing_list_end();
 		}
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)));
+
+		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
+		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
+		// pass resamples with this frame's partners' and shades. Each is one dispatch over the whole frame of the passes'
+		// own variant (RT_FLAG_IR_PASSES, made ready above), raygen branching on the pass, in a list of its own so it
+		// runs after the last.
+		const uint32_t ir_pass_flags = SceneShaderRaytracing::ir_pass_flags(rt_flags);
+		const RID ir_pipeline = (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) ? raytracing->get_shader()->get_raytracing_pipeline(ir_pass_flags) : RID();
+		if (ir_pipeline.is_valid()) {
+			const RID ir_hit_sbt = raytracing->get_shader()->get_hit_sbt(ir_pass_flags);
+			// One timestamp a pass, so a GPU profile splits the reuse cost.
+			static const char *pass_names[3] = { "Pathtracer Reuse Temporal", "Pathtracer Reuse Pair", "Pathtracer Reuse Spatial" };
+			for (uint32_t pass = 1; pass <= 3; pass++) {
+				RENDER_TIMESTAMP(pass_names[pass - 1]);
+				RD::RaytracingListID reuse_list = RD::get_singleton()->raytracing_list_begin();
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(reuse_list, ir_pipeline);
+				RD::get_singleton()->raytracing_list_bind_uniform_set(reuse_list, rt_uniform_set, 0);
+				if (bindless_set.is_valid()) {
+					RD::get_singleton()->raytracing_list_bind_uniform_set(reuse_list, bindless_set, 1);
+				}
+				const uint32_t band[8] = { 0u, (uint32_t)height, 0u, 0u, pass, 0u, 0u, 0u };
+				RD::get_singleton()->raytracing_list_set_push_constant(reuse_list, band, sizeof(band));
+				RD::get_singleton()->raytracing_list_trace_rays(reuse_list, 0, ir_hit_sbt, (uint32_t)width, (uint32_t)height, 1);
+				RD::get_singleton()->raytracing_list_end();
+			}
+		}
 
 		RD::get_singleton()->draw_command_end_label();
 
