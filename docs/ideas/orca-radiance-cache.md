@@ -57,11 +57,9 @@ direction-aware answer (view-dependent surfaces), at the price of multi-bounce l
 4. Read (phase 2, closest hit, before the material): a first bounce hit after a diffuse-lobe scatter looks up its
    voxels from small to large (dithered), and the path ends with the mean. A miss, or a glossy-lobe path, traces on in
    full (ORCA's "trace the failing paths"; our stand-in for its specular sparse heuristic).
-5. Environment fog: on main alone ORCA is off under fog (the records would hold the segment's fog). With PR 439, whose
-   cache records strip the segment's fog (rt_env_fog_at()), ORCA runs under fog: the map holds fog-free light and the
-   early end lays the reading ray's segment fog over it; fog-disabled surfaces neither insert nor read. That version
-   is the stacked branch claude/orca-radiance-cache-int-1796771067 (its own commits over the integration tree are the
-   resolution against PR 439 and PR 455), and the meadow, which has distance fog, needs it.
+5. Environment fog: the cache records strip the segment's fog (rt_env_fog_at(), from PR 439), so ORCA runs under fog:
+   the map holds fog-free light and the early end lays the reading ray's segment fog over it; fog-disabled surfaces
+   neither insert nor read. The meadow, which has distance fog, uses this.
 
 Tests: setting off byte-identical; room shot against the 8-bounce reference (as the every-bounce check); a lighting
 change (light toggled) to show the lag our history cache has and ORCA does not; 4090 grass bench nofog A/B and still.

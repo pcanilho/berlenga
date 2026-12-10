@@ -12,8 +12,16 @@
 // runs its threads in (as SHaRC's separate resolve pass): the image repeats exactly. A
 // bounce that reaches a rough surface, after a rough scatter and far enough for the cell to
 // be small beside the ray, reads the mean once the cell has RT_RC_MIN_SAMPLES
-// (shade_and_bounce). Off under environment fog, which lies on bounce segments and would be
-// learned with the surface.
+// (shade_and_bounce).
+//
+// Under environment fog a cell holds the surface's light alone, as Jarosz et al.'s radiance
+// caching for participating media keeps surface radiance apart from the medium along the ray
+// ("Radiance Caching for Participating Media", ACM TOG 27(1), 2008). The fog on the bounce
+// segment that reached the surface is the analytic fog from the camera to the surface
+// (rt_env_fog_at()), so raygen takes it back out of what a training path recorded, and a
+// reader applies its own segment's fog before adding the cell's light, as a full path does.
+// Surfaces fogged to under RT_RC_FOG_MIN_TRANSMITTANCE do not train (the division would raise
+// the half-float payload's rounding), and a fog-disabled material neither reads nor trains.
 //
 // A path the cache will end need not run its surface's material at all: the cell's light is all it adds. So a
 // bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the roughness
@@ -57,14 +65,14 @@ rt_rc;
 #define RT_RC_MIN_ROUGHNESS 0.4 // shinier surfaces trace on: the cache holds no view direction
 #define RT_RC_SHINY_HOLD 64u // frames a shiny surface keeps its cell from being read before the material
 
+#define RT_RC_FOG_MIN_TRANSMITTANCE 0.25 // more fogged surfaces do not train
 #define RT_RC_TRAIN_EVERY_ALL 16u // every bounce: one pixel in this many trains (each path records several vertices)
 #define RT_RC_MAX_RECORDS 4u // every bounce: vertices a training path records (SHARC_PROPOGATION_DEPTH)
 
 #define RT_RC_ELIGIBLE_FLAG (1u << 16) // hit output: raygen records this surface for training
 
 bool rt_rc_enabled() {
-	// Environment fog lies on bounce segments, and the cache would learn it with the surface.
-	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 && (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u &&
+	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 &&
 			uint(rt_rc.data.length()) >= RT_RC_ENTRIES * RT_RC_ENTRY_UINTS;
 }
 
@@ -156,13 +164,12 @@ vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
 	return vec4(0.0);
 }
 
-// Adds one sample of the radiance leaving p.
-void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
+// Adds one sample of the radiance leaving the cell with key p_key (rt_rc_key()).
+void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 	if (any(isnan(p_radiance)) || any(isinf(p_radiance))) {
 		return;
 	}
 	uint frame = rt_rc_frame();
-	uint key = rt_rc_key(p, N);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
@@ -239,6 +246,8 @@ void rt_rc_resolve(uint p_thread, uint p_threads) {
 // As F1 pairs ORCA with SHaRC, the history cache runs beside it: the sparse pixels are its training pixels, their
 // tails end in it (so the map holds light past the bounce limit), and the paths ORCA misses read it at any bounce.
 // The map lies after the history cells in the same buffer (RT_ORCA_BASE), made that large only while ORCA is on.
+// Under environment fog the records hold the surface's light with the segment's fog taken out (raygen), and a lookup
+// lays the reading ray's own segment fog over it (rt_rc_end_before_material()).
 //
 // Entry, 8 uints: checksum, R, G, B sums (fixed point, RT_ORCA_SCALE >> 2 a size), count, three free.
 

@@ -1,17 +1,21 @@
 extends Node3D
 # Neutral showcase scenes for the README. Args after --:
-# --shot=city|lights|plaza|room|textures|glass|far|night|physx|fluid|tearing|campfire|smokewall|smokelamp --spp=N --rr --out=path.png --frames=N --far=N --raster
+# --shot=city|lights|plaza|room|canopy|textures|glass|far|night|physx|fluid|tearing|campfire|smokewall|smokelamp --spp=N --rr --out=path.png --frames=N --far=N --raster
 # --set=setting:value (project setting, e.g. --set=rendering/camera/auto_exposure/metering:1)
+# --pan=M (camera slides M metres right a frame; --pan-static: still at the end position, the reference)
 # --bounces=N (path tracing bounces after the shot sets its own; 0: direct light only)
 # --flow=property:value (a PhysXFlow3D property in the physx shot, or a PhysXParticleFluid3D one in the fluid shot)
 # --sky (the physx shot under a procedural sky that is also its ambient light)
 # --sun=pitch,yaw (the physx shot's sun, in degrees)
 # --freeze=N (raster until N frames before the end, then time stops and the path tracer accumulates)
+# --fog=D (environment fog of density D per metre over any shot, grey-blue, for the path tracer's fog paths)
 # --gloss=R (the room shot's floor roughness, default 0.7: a polished floor for glossy reuse)
 # --pair (with --freeze: also save the raster frame of the same frozen scene as <out>_raster.png, and with the gas's
 #   surface glow off as <out>_raster_noglow.png, before the path tracer starts) --taa (raster with TAA)
 # --time-glow (raster, with a gas shot such as smokelamp: after --frames, alternates the gas's surface glow off and on
 #   in blocks of 60 frames for 8 blocks and prints the GPU frame time of each state, then quits)
+# --metal=M (room: the floor's metallic)
+# --bulbs=0 (night: the lamps' point lights without their glowing bulbs, so only the lights' own sampling shows)
 # --light-recolor=N (every light turns blue at frame N, 1 = from the start: a cache's lag shows as the old colour lingering)
 var shot := "lights"
 var spp := 16
@@ -26,6 +30,11 @@ var sky := false
 var sun_rotation := Vector3.INF # --sun=pitch,yaw (degrees): the physx shot's sun
 var freeze := 0
 var gloss := 0.7
+var fog := 0.0
+var metal := 0.0 # --metal=M: the room floor's metallic (with --gloss, a polished metal floor)
+var bulbs := true # --bulbs=0: the night shot's lamps without their glowing bulbs (point lights alone)
+var pan := 0.0 # --pan=M: the camera slides M metres to its right every frame (disocclusions for temporal reuse)
+var pan_static := false # --pan-static: the camera starts where --pan would end, still (the moving shot's reference)
 var pair := false
 var capturing := false
 var gas: Node = null # the shot's PhysXFlow3D, for --pair's glow-off frame
@@ -53,6 +62,11 @@ func _ready() -> void:
 			sun_rotation = Vector3(float(sv[0]), float(sv[1]), 0)
 		elif a.begins_with("--freeze="): freeze = int(a.substr(9))
 		elif a.begins_with("--gloss="): gloss = float(a.substr(8))
+		elif a.begins_with("--fog="): fog = float(a.substr(6))
+		elif a.begins_with("--metal="): metal = float(a.substr(8))
+		elif a.begins_with("--bulbs="): bulbs = int(a.substr(8)) != 0
+		elif a.begins_with("--pan="): pan = float(a.substr(6))
+		elif a == "--pan-static": pan_static = true
 		elif a == "--pair": pair = true
 		elif a == "--time-glow": time_glow = true
 		elif a.begins_with("--light-recolor="): light_recolor = int(a.substr(16))
@@ -78,6 +92,10 @@ func _ready() -> void:
 	call("shot_" + shot)
 	if bounces >= 0:
 		env.pathtracing_max_bounces = bounces
+	if fog > 0.0:
+		env.fog_enabled = true
+		env.fog_light_color = Color(0.45, 0.5, 0.58)
+		env.fog_density = fog
 
 func mat(c: Color, r := 0.6) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -134,6 +152,7 @@ func shot_room() -> void:
 	add_child(sun)
 	var wall := mat(Color(0.75, 0.72, 0.66), 0.9)
 	var floor_m := mat(Color(0.55, 0.42, 0.3), gloss)
+	floor_m.metallic = metal
 	var t := 0.3
 	# floor, ceiling, back (-z), left (-x), right (+x) walls of an 8 x 3 x 6 m room
 	box(Vector3(8 + 2 * t, t, 6 + 2 * t), Vector3(0, -t / 2, 0), floor_m)
@@ -170,7 +189,8 @@ func shot_lights() -> void:
 			box(Vector3(0.12, 4.0, 0.12), Vector3(x, 2.0, z), pole)
 			box(Vector3(0.3, 0.12, 0.3), Vector3(x, 4.06, z), bulb)
 			var l := OmniLight3D.new()
-			l.position = Vector3(x, 3.85, z)
+			# Beside the pole, under the bulb: inside the pole every shadow ray would stop on it.
+			l.position = Vector3(x - side * 0.2, 3.9, z)
 			l.omni_range = 10.0
 			l.light_energy = 3.0
 			l.light_color = Color(1.0, 0.78, 0.5)
@@ -210,6 +230,44 @@ func shot_plaza() -> void:
 		l.shadow_enabled = true
 		add_child(l)
 	camera(Vector3(0, 1.8, 26), Vector3(0, 1.5, 0), 60)
+
+# Daylight under a leafy pergola: a procedural sky as the ambient light, the sun through gaps in a canopy of leaf
+# tiles (some back-lit, as leaves are), a glass pane and posts. Most of the ground under it sees the sky only through
+# the gaps, the case where the sky's light is noisiest at low samples per pixel (rendering/pathtracing/sky_light_sampling).
+func shot_canopy() -> void:
+	env.tonemap_exposure = 1.0
+	var s := Sky.new()
+	s.sky_material = ProceduralSkyMaterial.new()
+	env.sky = s
+	env.background_mode = Environment.BG_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-55, 140, 0)
+	sun.light_energy = 1.0
+	sun.shadow_enabled = true
+	add_child(sun)
+	plane(Vector2(80, 80), mat(Color(0.42, 0.4, 0.33), 0.85))
+	var wood := mat(Color(0.45, 0.33, 0.22), 0.7)
+	var leaf := mat(Color(0.18, 0.32, 0.1), 0.6)
+	var leaf_lit := mat(Color(0.2, 0.36, 0.1), 0.55)
+	leaf_lit.backlight_enabled = true
+	leaf_lit.backlight = Color(0.25, 0.4, 0.08)
+	for i in 4:
+		for j in 3:
+			box(Vector3(0.18, 3.0, 0.18), Vector3((i - 1.5) * 3.0, 1.5, (j - 1.0) * 3.0), wood)
+	for i in 12:
+		box(Vector3(10.0, 0.12, 0.1), Vector3(0, 3.05, (i - 5.5) * 0.6), wood)
+	for i in 30:
+		for j in 24:
+			if randf() < 0.62:
+				var t := box(Vector3(0.32, 0.02, 0.3), Vector3((i - 14.5) * 0.33 + randf_range(-0.08, 0.08), 3.2 + randf() * 0.25, (j - 11.5) * 0.3), leaf_lit if randf() < 0.5 else leaf)
+				t.rotation = Vector3(randf_range(-0.5, 0.5), randf() * TAU, randf_range(-0.5, 0.5))
+	var glass := mat(Color(0.9, 0.95, 1.0), 0.05)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.albedo_color.a = 0.25
+	box(Vector3(2.0, 1.6, 0.04), Vector3(1.5, 0.8, -1.2), glass)
+	box(Vector3(1.0, 0.8, 1.0), Vector3(-1.8, 0.4, 0.6), mat(Color(0.7, 0.7, 0.68), 0.5))
+	camera(Vector3(-4.2, 1.4, 5.5), Vector3(0.5, 1.2, -0.5), 65)
 
 # Blocks of a city at night: 1024 street lamps on a 32 x 32 grid, 14 m apart, seen from above.
 func shot_city() -> void:
@@ -1094,9 +1152,11 @@ func shot_night() -> void:
 			s.mesh = sm
 			s.position = Vector3(side * 5.0, 4.6, z)
 			s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(s)
+			if bulbs:
+				add_child(s)
 			var l := OmniLight3D.new()
-			l.position = Vector3(side * 5.0, 4.3, z)
+			# In the bulb (which casts no shadow): at 4.3 it sat inside the pole, which blocked every shadow ray.
+			l.position = Vector3(side * 5.0, 4.6, z)
 			l.light_color = Color(1.0, 0.85, 0.6)
 			l.light_energy = 1.5
 			l.omni_range = 14.0
@@ -1113,6 +1173,13 @@ func _process(_d: float) -> void:
 	if capturing:
 		return
 	n += 1
+	if pan != 0.0:
+		var cam := get_viewport().get_camera_3d()
+		if pan_static:
+			if n == 1:
+				cam.position += cam.global_transform.basis.x * pan * float(frames - 1)
+		elif n < frames:
+			cam.position += cam.global_transform.basis.x * pan
 	if light_recolor > 0 and n == light_recolor:
 		for l in find_children("*", "Light3D", true, false):
 			(l as Light3D).light_color = Color(0.3, 0.5, 1.0)

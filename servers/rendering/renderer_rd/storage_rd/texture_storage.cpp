@@ -35,6 +35,8 @@
 #include "core/config/engine.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
+#include "servers/rendering/renderer_rd/effects/dlss.h"
+#include "servers/rendering/renderer_rd/effects/frame_generation_ui.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -668,6 +670,11 @@ TextureStorage::TextureStorage() {
 
 TextureStorage::~TextureStorage() {
 	rt_sdf.shader.version_free(rt_sdf.shader_version);
+
+	if (frame_generation_ui) {
+		memdelete(frame_generation_ui);
+		frame_generation_ui = nullptr;
+	}
 
 	free_decal_data();
 
@@ -4420,6 +4427,16 @@ void TextureStorage::_clear_render_target(RenderTarget *rt) {
 
 	_render_target_clear_sdf(rt);
 
+	if (rt->fg_hudless.is_valid()) {
+		RD::get_singleton()->free_rid(rt->fg_hudless);
+		rt->fg_hudless = RID();
+	}
+	if (rt->fg_ui.is_valid()) {
+		RD::get_singleton()->free_rid(rt->fg_ui);
+		rt->fg_ui = RID();
+	}
+	rt->fg_captured = false;
+
 	rt->color = RID();
 	rt->color_multisample = RID();
 	if (rt->texture.is_valid()) {
@@ -4650,6 +4667,80 @@ void TextureStorage::render_target_set_override(RID p_render_target, RID p_color
 	rt->overridden.depth = p_depth_texture;
 	rt->overridden.velocity = p_velocity_texture;
 	rt->overridden.velocity_depth = p_velocity_depth_texture;
+}
+
+bool TextureStorage::render_target_frame_generation_capture_hudless(RID p_render_target, DisplayServerEnums::WindowID p_screen) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL_V(rt, false);
+	rt->fg_captured = false;
+	// BERLENGA_FG_UI_TEST=1 runs both passes without frame generation (nothing is tagged), so a machine without
+	// DLSS-G can check that the presented image stays the same.
+	static const bool fg_ui_test = OS::get_singleton()->get_environment("BERLENGA_FG_UI_TEST") == "1";
+	if (!DLSSEffect::frame_generation_ui_wanted() && !fg_ui_test) {
+		return false;
+	}
+	// The HUD-less and UI buffers must match the backbuffer in size and colour space (Streamline DLSS-G guide):
+	// an 8-bit render target blitted 1:1 to the window. HDR 2D (a linear target converted at the blit), 2D MSAA
+	// (the canvas draws into another buffer), a transparent window, overrides and stereo are left untagged, which
+	// frame generation also accepts (it then works from the backbuffer alone, as before).
+	const char *skip = nullptr;
+	if (rt->use_hdr) {
+		skip = "HDR 2D";
+	} else if (rt->msaa != RSE::VIEWPORT_MSAA_DISABLED) {
+		skip = "2D MSAA";
+	} else if (rt->is_transparent) {
+		skip = "transparent background";
+	} else if (rt->overridden.color.is_valid() || rt->view_count != 1 || !rt->color.is_valid() || rt->color_format != RD::DATA_FORMAT_R8G8B8A8_UNORM) {
+		skip = "render target override, stereo or not 8-bit";
+	} else if (RD::get_singleton()->screen_get_width(p_screen) != rt->size.width || RD::get_singleton()->screen_get_height(p_screen) != rt->size.height) {
+		skip = "viewport size differs from the window's";
+	}
+	if (skip) {
+		DLSSEffect::frame_generation_ui_skipped(skip);
+		return false;
+	}
+
+	if (!rt->fg_hudless.is_valid() || !rt->fg_ui.is_valid()) {
+		RD::TextureFormat tf;
+		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+		tf.width = rt->size.width;
+		tf.height = rt->size.height;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+		if (!rt->fg_hudless.is_valid()) {
+			rt->fg_hudless = RD::get_singleton()->texture_create(tf, RD::TextureView());
+			RD::get_singleton()->set_resource_name(rt->fg_hudless, "Frame Generation HUD-less");
+		}
+		if (!rt->fg_ui.is_valid()) {
+			rt->fg_ui = RD::get_singleton()->texture_create(tf, RD::TextureView());
+			RD::get_singleton()->set_resource_name(rt->fg_ui, "Frame Generation UI");
+		}
+	}
+	if (!frame_generation_ui) {
+		frame_generation_ui = memnew(FrameGenerationUI);
+	}
+	frame_generation_ui->capture_hudless(rt->color, rt->fg_hudless, rt->size);
+	rt->fg_captured = true;
+	return true;
+}
+
+void TextureStorage::render_target_frame_generation_skip_ui(const char *p_reason) {
+	if (DLSSEffect::frame_generation_ui_wanted()) {
+		DLSSEffect::frame_generation_ui_skipped(p_reason);
+	}
+}
+
+void TextureStorage::render_target_frame_generation_tag_ui(RID p_render_target) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL(rt);
+	if (!rt->fg_captured) {
+		return;
+	}
+	rt->fg_captured = false;
+	ERR_FAIL_NULL(frame_generation_ui);
+	frame_generation_ui->extract_ui(rt->color, rt->fg_hudless, rt->fg_ui, rt->size);
+	if (DLSSEffect::frame_generation_ui_wanted()) {
+		DLSSEffect::tag_frame_generation_ui(rt->fg_hudless, rt->fg_ui);
+	}
 }
 
 RID TextureStorage::render_target_get_override_color(RID p_render_target) const {
