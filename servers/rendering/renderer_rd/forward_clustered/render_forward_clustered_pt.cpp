@@ -1657,7 +1657,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 			memcpy(&cutoff_bits, &trace_cutoff, sizeof(cutoff_bits));
 		}
 		// The raygen's RTLaunchBand, 8 words as PR 439 (ReSTIR) laid it out: pass 0 is the trace.
-		// Variable rate: pad2 the full history length (0 = off), pad1 the ray rate of a block whose history was full
+		// Variable rate: word 7 (hgi_full_len) the full history length (0 = off), word 6 the ray rate of a block whose history was full
 		// (word 5 is ORCA's phase, PR 461: 0, so the gather's hits never take the per-frame cache).
 		const float converged_rate = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/raytraced_gi/converged_ray_rate"), 0.0f, 1.0f);
 		const uint32_t max_frames = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/temporal_max_frames"), 1, 255);
