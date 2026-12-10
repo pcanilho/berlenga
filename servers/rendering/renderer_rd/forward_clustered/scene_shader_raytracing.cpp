@@ -3181,6 +3181,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["CUSTOM3"] = "custom3_attrib";
 		actions.renames["LIGHT_VERTEX"] = "light_vertex";
 		actions.renames["DIRECTIONAL_SHADOW_OFFSET"] = "directional_shadow_offset";
+		actions.renames["STREAMING_UV"] = "streaming_uv";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
 		actions.renames["sun_direction"] = "sun_direction";
