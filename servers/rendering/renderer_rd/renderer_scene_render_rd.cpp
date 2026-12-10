@@ -946,6 +946,17 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		}
 
 		RD::get_singleton()->draw_command_end_label();
+
+		// Berlenga: adaptive VRS analyses the frame as tonemapped (before SMAA, spatial upscaling and 2D), for next
+		// frame's shading rates (docs/ideas/adaptive-vrs.md). An HDR output or an MSAA 2D target is not analysed, so
+		// the next frame shades at full rate.
+		if (vrs && !using_hdr && !dest_is_msaa_2d && rb->get_view_count() == 1 && texture_storage->render_target_get_vrs_mode(render_target) == RSE::VIEWPORT_VRS_ADAPTIVE) {
+			if (using_scaling_pass || use_smaa) {
+				vrs->adaptive_analyse(rb, rb->get_texture(SNAME("Tonemapper"), SNAME("destination")), rb->get_internal_size(), true);
+			} else {
+				vrs->adaptive_analyse(rb, texture_storage->render_target_get_rd_texture(render_target), texture_storage->render_target_get_size(render_target), true);
+			}
+		}
 	}
 
 	if (use_smaa) {
@@ -1483,7 +1494,7 @@ bool RendererSceneRenderRD::is_using_radiance_octmap_array() const {
 	return sky.sky_use_octmap_array;
 }
 
-void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers) {
+void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_adaptive_full_rate) {
 	if (p_render_buffers.is_null()) {
 		return;
 	}
@@ -1498,7 +1509,11 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
 		RSE::ViewportVRSMode vrs_mode = texture_storage->render_target_get_vrs_mode(render_target);
-		if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
+		if (vrs_mode == RSE::VIEWPORT_VRS_ADAPTIVE) {
+			// Berlenga: a first rate image from last frame's analysis without reprojection, so every draw this frame
+			// reads a written one; a renderer with a depth prepass refines it before its colour pass.
+			vrs->adaptive_rate(p_render_buffers, RID(), Projection(), p_adaptive_full_rate);
+		} else if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
 			RID vrs_texture = p_render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE);
 
 			// We use get_cache_multipass instead of get_cache_multiview because the default behavior is for
@@ -2111,6 +2126,8 @@ void RendererSceneRenderRD::init() {
 	tone_mapper = memnew(RendererRD::ToneMapper(!can_use_storage));
 	if (can_use_vrs) {
 		vrs = memnew(RendererRD::VRS);
+		// Berlenga: adaptive VRS needs compute on storage images (Forward+); the mobile renderer leaves it off.
+		vrs->set_adaptive_available(can_use_storage);
 	}
 	if (can_use_storage) {
 		fsr = memnew(RendererRD::FSR);
