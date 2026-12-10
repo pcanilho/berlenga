@@ -110,6 +110,9 @@ public:
 		// rendering/pathtracing/indirect_reuse_enhanced, with indirect_reuse: the Enhanced rules and the hybrid shift are
 		// compiled in only then (off, the trace's hit shader is about a sixth smaller).
 		RT_FLAG_IR_ENHANCED = (1 << 24),
+		// The ray-traced GI tier's gather (docs/ideas/raster-selective-rt-tier.md): raygen traces one diffuse ray per
+		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
+		RT_FLAG_HYBRID_GI = (1 << 23),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
 				RT_FLAG_SCENE_NO_SHADOW_FALLBACK,

@@ -1688,6 +1688,9 @@ uint32_t SceneShaderRaytracing::_compile_context_key(uint32_t p_rt_flags) {
 	if (p_rt_flags & RT_FLAG_DECALS_ENABLED) {
 		key |= 1u << 29;
 	}
+	if (p_rt_flags & RT_FLAG_HYBRID_GI) {
+		key |= 1u << 28;
+	}
 	return key;
 }
 
@@ -1935,6 +1938,9 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	}
 	if (p_rt_flags & RT_FLAG_DECALS_ENABLED) {
 		inject_define(sources, "#define RT_DECALS_ENABLED\n");
+	}
+	if (p_rt_flags & RT_FLAG_HYBRID_GI) {
+		inject_define(sources, "#define RT_HYBRID_GI\n");
 	}
 	if (opaque_shadow_traversal()) {
 		inject_define(sources, "#define RT_OPAQUE_SHADOW_TRAVERSAL\n");
