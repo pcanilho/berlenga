@@ -6,12 +6,22 @@
 // RT_RC_NEAR, split by the facing axis and side. One pixel in RT_RC_TRAIN_EVERY traces its
 // paths in full and records what the surface its first bounce reached sent back, own light
 // included (raygen). That depth keeps the cache's bounce count equal to the paths it ends.
-// A cell keeps two accumulators: the frame's writers add to one while raygen folds last
-// frame's into the cell's running mean (rt_rc_resolve), so no separate pass is needed. A
+// A cell keeps two accumulators: the frame's writers add to one while a resolve dispatch
+// before the trace folds last frame's into the cell's running mean (rt_rc_resolve(), raygen's
+// RT_LAUNCH_RC_RESOLVE), so every read in a frame sees the same mean whatever order the GPU
+// runs its threads in (as SHaRC's separate resolve pass): the image repeats exactly. A
 // bounce that reaches a rough surface, after a rough scatter and far enough for the cell to
 // be small beside the ray, reads the mean once the cell has RT_RC_MIN_SAMPLES
-// (shade_and_bounce). Off under environment fog, which lies on bounce segments and would be
-// learned with the surface.
+// (shade_and_bounce).
+//
+// Under environment fog a cell holds the surface's light alone, as Jarosz et al.'s radiance
+// caching for participating media keeps surface radiance apart from the medium along the ray
+// ("Radiance Caching for Participating Media", ACM TOG 27(1), 2008). The fog on the bounce
+// segment that reached the surface is the analytic fog from the camera to the surface
+// (rt_env_fog_at()), so raygen takes it back out of what a training path recorded, and a
+// reader applies its own segment's fog before adding the cell's light, as a full path does.
+// Surfaces fogged to under RT_RC_FOG_MIN_TRANSMITTANCE do not train (the division would raise
+// the half-float payload's rounding), and a fog-disabled material neither reads nor trains.
 //
 // A path the cache will end need not run its surface's material at all: the cell's light is all it adds. So a
 // bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the roughness
@@ -30,7 +40,9 @@
 // after a diffuse scatter: Muller et al. 2021's area spread) covers half a cell (SHaRC: the voxel size).
 //
 // Entry, 16 uints: key, frame last written, two accumulators of fixed-point RGB plus a
-// count, the frame (+1) a path last met a shiny surface in the cell (0: never), one free,
+// count, the frame (+1) a path last met a shiny surface in the cell as of the last resolve
+// (0: never; what readers test), the latest such frame this trace marked (atomicMax, folded
+// in by the next resolve, so a mark made during a trace never changes reads in that trace),
 // then the mean RGB and its sample count as floats.
 
 #define RT_RC_BINDING 45
@@ -53,14 +65,14 @@ rt_rc;
 #define RT_RC_MIN_ROUGHNESS 0.4 // shinier surfaces trace on: the cache holds no view direction
 #define RT_RC_SHINY_HOLD 64u // frames a shiny surface keeps its cell from being read before the material
 
+#define RT_RC_FOG_MIN_TRANSMITTANCE 0.25 // more fogged surfaces do not train
 #define RT_RC_TRAIN_EVERY_ALL 16u // every bounce: one pixel in this many trains (each path records several vertices)
 #define RT_RC_MAX_RECORDS 4u // every bounce: vertices a training path records (SHARC_PROPOGATION_DEPTH)
 
 #define RT_RC_ELIGIBLE_FLAG (1u << 16) // hit output: raygen records this surface for training
 
 bool rt_rc_enabled() {
-	// Environment fog lies on bounce segments, and the cache would learn it with the surface.
-	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 && (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u &&
+	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 &&
 			uint(rt_rc.data.length()) >= RT_RC_ENTRIES * RT_RC_ENTRY_UINTS;
 }
 
@@ -146,13 +158,12 @@ vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
 	return vec4(0.0);
 }
 
-// Adds one sample of the radiance leaving p.
-void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
+// Adds one sample of the radiance leaving the cell with key p_key (rt_rc_key()).
+void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 	if (any(isnan(p_radiance)) || any(isinf(p_radiance))) {
 		return;
 	}
 	uint frame = rt_rc_frame();
-	uint key = rt_rc_key(p, N);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
@@ -165,6 +176,7 @@ void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
 			// Unwritten for a while: hand the slot to this cell, from an empty mean.
 			if (atomicCompSwap(rt_rc.data[base], k, key) == k) {
 				rt_rc.data[base + 10u] = 0u;
+				rt_rc.data[base + 11u] = 0u;
 				rt_rc.data[base + 15u] = floatBitsToUint(0.0);
 				ours = true;
 			}
@@ -185,12 +197,18 @@ void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
 	}
 }
 
-// Folds the accumulator last frame wrote into the means of the slots this thread owns.
+// Folds the accumulator last frame wrote, and last frame's shiny marks, into the slots this thread owns. Runs in its
+// own dispatch before the trace (RT_LAUNCH_RC_RESOLVE), never beside the paths that read the means.
 void rt_rc_resolve(uint p_thread, uint p_threads) {
 	uint frame = rt_rc_frame();
 	uint parity = (frame + 1u) & 1u;
 	for (uint s = p_thread; s < RT_RC_ENTRIES; s += p_threads) {
 		uint base = s * RT_RC_ENTRY_UINTS;
+		uint marked = rt_rc.data[base + 11u];
+		if (marked != 0u) {
+			rt_rc.data[base + 10u] = max(rt_rc.data[base + 10u], marked);
+			rt_rc.data[base + 11u] = 0u;
+		}
 		uint acc = base + 2u + 4u * parity;
 		uint n = rt_rc.data[acc + 3u];
 		if (n == 0u) {

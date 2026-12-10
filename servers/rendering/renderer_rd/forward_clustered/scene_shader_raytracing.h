@@ -100,9 +100,16 @@ public:
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
 		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper).
 		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // BaseMaterial3D Hair (shader HAIR is not elided).
+		RT_FLAG_SKY_NEE_ENABLED = (1 << 18), // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
+		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
+		// trace's variant folds the passes and the hit shaders' replay out, so its raygen keeps only the trace's state.
+		RT_FLAG_IR_PASSES = (1 << 19),
 		// Not a material feature: no procedural or swept-sphere caster exists, so an inline shadow ray never needs the
 		// pipeline fallback and the closest hit drops its traced shadow ray (rendering/pathtracing/shadow_fallback_elision).
 		RT_FLAG_SCENE_NO_SHADOW_FALLBACK = (1 << 20),
+		// rendering/pathtracing/indirect_reuse_enhanced, with indirect_reuse: the Enhanced rules and the hybrid shift are
+		// compiled in only then (off, the trace's hit shader is about a sixth smaller).
+		RT_FLAG_IR_ENHANCED = (1 << 24),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
 				RT_FLAG_SCENE_NO_SHADOW_FALLBACK,
@@ -127,11 +134,15 @@ public:
 
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
-	static_assert(uint32_t(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	static_assert(uint32_t(RT_FLAG_IR_ENHANCED) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
 	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
 	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
 	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT);
+
+	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp): sample mode cleared,
+	// RT_FLAG_IR_PASSES set.
+	static uint32_t ir_pass_flags(uint32_t p_rt_flags);
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen

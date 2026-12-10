@@ -139,6 +139,16 @@ uint lights_grid_light(uint i, uint global_start, uint global_count, uint cell_s
 //   lately: half the candidates are drawn from it, so in a place where a few of many
 //   lights in range are visible (a street among lit buildings), selection finds them
 //   rather than hoping a uniform draw does. As MegaLights' visible-light list.
+//
+// A trace only reads what earlier frames learned. Its outcomes go to pending tables
+// (order-free atomic adds and maxes), and lights_vis_fold() merges them into the two
+// tables in its own dispatch before the next trace, as SHaRC's update and resolve
+// passes and MegaLights' visible light hash (written this frame, read as history next
+// frame). Read and written in one trace, a region's weight changed with the GPU's
+// thread order, and so did the image.
+// - pending pairs, per pair slot: tries, hits.
+// - pending lists, per list slot: 8 entries of light index + 1, the largest of the
+//   lights hashed to that entry this frame.
 
 #define RT_LIGHT_VIS_BINDING 44
 layout(set = 0, binding = RT_LIGHT_VIS_BINDING, std430) coherent buffer LightVisibilityBuffer {
@@ -150,6 +160,9 @@ rt_light_vis;
 #define RT_LIGHT_VIS_LISTS 65536u // must match RT_LIGHT_VISIBILITY_LISTS
 #define RT_LIGHT_VIS_LIST_SIZE 8u
 #define RT_LIGHT_VIS_LIST_BASE (2u * RT_LIGHT_VIS_PAIRS)
+#define RT_LIGHT_VIS_PENDING_BASE (RT_LIGHT_VIS_LIST_BASE + 9u * RT_LIGHT_VIS_LISTS)
+#define RT_LIGHT_VIS_PENDING_LIST_BASE (RT_LIGHT_VIS_PENDING_BASE + 2u * RT_LIGHT_VIS_PAIRS)
+#define RT_LIGHT_VIS_UINTS (RT_LIGHT_VIS_PENDING_LIST_BASE + RT_LIGHT_VIS_LIST_SIZE * RT_LIGHT_VIS_LISTS) // must match RT_LIGHT_VISIBILITY_UINTS
 #define RT_LIGHT_VIS_PROBES 4u
 #define RT_LIGHT_VIS_DIRECTIONAL 0xFFFFu // the directional group's entry
 #define RT_LIGHT_VIS_FLOOR 0.02 // share left to a light that looked hidden
@@ -170,7 +183,7 @@ uint lights_vis_hash(uint x) {
 }
 
 bool lights_vis_enabled() {
-	return get_rt_param(RT_PARAM_LIGHT_VISIBILITY) > 0.5 && uint(rt_light_vis.data.length()) >= RT_LIGHT_VIS_LIST_BASE + 9u * RT_LIGHT_VIS_LISTS;
+	return get_rt_param(RT_PARAM_LIGHT_VISIBILITY) > 0.5 && uint(rt_light_vis.data.length()) >= RT_LIGHT_VIS_UINTS;
 }
 
 // The region a shading point falls in: RT_LIGHT_VIS_CELL cells near the camera,
@@ -213,7 +226,14 @@ uvec2 lights_vis_counts(uint value, uint frame) {
 	return uvec2(hits, tries);
 }
 
-// Fraction of recent shadow rays that got through, 0.5 when unknown.
+// Frames since a stamped value (bits 24-31) was written.
+uint lights_vis_age(uint value, uint frame) {
+	return (frame - (value >> 24u)) & 0xFFu;
+}
+
+// Fraction of recent shadow rays that got through, 0.5 when unknown. A pair nobody has
+// fed for RT_LIGHT_VIS_STALE frames reads as unknown: a trace may hand its slot to
+// another key, and the answer must not depend on whether that happened yet.
 float lights_vis_read(uint region, uint light) {
 	if (region == 0u) {
 		return 0.5;
@@ -224,7 +244,12 @@ float lights_vis_read(uint region, uint light) {
 	for (uint i = 0u; i < RT_LIGHT_VIS_PROBES; i++) {
 		uint k = rt_light_vis.data[2u * s];
 		if (k == key) {
-			uvec2 c = lights_vis_counts(rt_light_vis.data[2u * s + 1u], uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 0xFFu);
+			uint value = rt_light_vis.data[2u * s + 1u];
+			uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 0xFFu;
+			if (lights_vis_age(value, frame) >= RT_LIGHT_VIS_STALE) {
+				return 0.5;
+			}
+			uvec2 c = lights_vis_counts(value, frame);
 			return (float(c.x) + 0.5) / (float(c.y) + 1.0);
 		}
 		if (k == 0u) {
@@ -244,12 +269,15 @@ void lights_vis_list_add(uint region, uint light);
 
 // One sample's outcome for a light, from this region: p_lit when it added light.
 void lights_vis_record(uint region, uint light, bool p_lit) {
+	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && !RT_IN_TRACE) {
+		return; // a ReSTIR PT replay (raytracing_restir_pt_inc.glsl) shades without writing
+	}
 	if (region == 0u) {
 		return;
 	}
 	// About RT_LIGHT_VIS_RECORD_PIXELS pixels record each frame, a different set every frame
 	// (at least one in RT_LIGHT_VIS_RECORD_EVERY): a hit rate is a ratio, so a subset learns it
-	// as well, and the compare-and-swap loops on a hot region stop growing with resolution.
+	// as well, and the atomics on a hot region stop growing with resolution.
 	uint every = max(RT_LIGHT_VIS_RECORD_EVERY, (RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y) / RT_LIGHT_VIS_RECORD_PIXELS);
 	uint pick = (RT_LAUNCH_ID.x * 0x8da6b343u) ^ (RT_LAUNCH_ID.y * 0xd8163841u) ^ (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) * 0x9e3779b9u);
 	if (lights_vis_hash(pick) % every != 0u) {
@@ -283,19 +311,10 @@ void lights_vis_record(uint region, uint light, bool p_lit) {
 			}
 		}
 		if (mine) {
-			for (uint attempt = 0u; attempt < 8u; attempt++) {
-				uint old_value = rt_light_vis.data[2u * s + 1u];
-				uvec2 c = lights_vis_counts(old_value, frame);
-				uint hits = c.x + (p_lit ? 1u : 0u);
-				uint tries = c.y + 1u;
-				if (tries >= 0xFFFu) {
-					hits >>= 1u;
-					tries >>= 1u;
-				}
-				uint new_value = tries | (hits << 12u) | (frame << 24u);
-				if (atomicCompSwap(rt_light_vis.data[2u * s + 1u], old_value, new_value) == old_value) {
-					break;
-				}
+			// Counted for lights_vis_fold(): adds land the same in any order.
+			atomicAdd(rt_light_vis.data[RT_LIGHT_VIS_PENDING_BASE + 2u * s], 1u);
+			if (p_lit) {
+				atomicAdd(rt_light_vis.data[RT_LIGHT_VIS_PENDING_BASE + 2u * s + 1u], 1u);
 			}
 			return;
 		}
@@ -324,7 +343,9 @@ uint lights_vis_list_slot(uint region, bool p_claim) {
 				}
 				k = prev;
 			}
-			// A list none of whose entries was refreshed for a while goes to the newcomer.
+			// A list none of whose entries was refreshed for a while goes to the newcomer. Its
+			// entries stay until lights_vis_fold() clears them: readers skip stale entries, so
+			// the list reads empty before and after the hand-over alike.
 			uint newest = 0u;
 			for (uint e = 0u; e < RT_LIGHT_VIS_LIST_SIZE; e++) {
 				uint v = rt_light_vis.data[base + 1u + e];
@@ -333,9 +354,6 @@ uint lights_vis_list_slot(uint region, bool p_claim) {
 				}
 			}
 			if (256u - newest >= RT_LIGHT_VIS_STALE && atomicCompSwap(rt_light_vis.data[base], k, region) == k) {
-				for (uint e = 0u; e < RT_LIGHT_VIS_LIST_SIZE; e++) {
-					atomicExchange(rt_light_vis.data[base + 1u + e], 0u);
-				}
 				return base;
 			}
 		} else if (k == 0u) {
@@ -346,32 +364,78 @@ uint lights_vis_list_slot(uint region, bool p_claim) {
 	return ~0u;
 }
 
-// A light that lit the region joins its list, in place of the entry seen longest ago.
+// A light that lit the region: lights_vis_fold() adds it to the region's list. Lights
+// hashed to the same pending entry keep the largest index, whatever order they come in.
 void lights_vis_list_add(uint region, uint light) {
 	uint base = lights_vis_list_slot(region, true);
 	if (base == ~0u) {
 		return;
 	}
-	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 0xFFu;
-	uint entry = (light + 1u) | (frame << 24u);
-	uint oldest = 0u;
-	uint oldest_age = 0u;
-	for (uint e = 0u; e < RT_LIGHT_VIS_LIST_SIZE; e++) {
-		uint v = rt_light_vis.data[base + 1u + e];
-		if ((v & 0xFFFFu) == light + 1u) {
-			if ((v >> 24u) != frame) {
-				atomicCompSwap(rt_light_vis.data[base + 1u + e], v, entry);
-			}
-			return;
+	uint list = (base - RT_LIGHT_VIS_LIST_BASE) / 9u;
+	uint e = lights_vis_hash(light ^ 0x165667b1u) % RT_LIGHT_VIS_LIST_SIZE;
+	atomicMax(rt_light_vis.data[RT_LIGHT_VIS_PENDING_LIST_BASE + RT_LIGHT_VIS_LIST_SIZE * list + e], light + 1u);
+}
+
+// Merges a frame's pending outcomes into the tables, before the next trace reads them
+// (render_forward_clustered_pt.cpp dispatches it with the radiance cache's resolve).
+// Thread p_thread of p_threads takes every p_threads-th slot. The outcomes are stamped
+// with the frame that traced them, so the counts fade as when they were written in it.
+void lights_vis_fold(uint p_thread, uint p_threads) {
+	if (!lights_vis_enabled()) {
+		return;
+	}
+	uint frame = (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) - 1u) & 0xFFu;
+	for (uint s = p_thread; s < RT_LIGHT_VIS_PAIRS; s += p_threads) {
+		uint tries_add = rt_light_vis.data[RT_LIGHT_VIS_PENDING_BASE + 2u * s];
+		if (tries_add == 0u) {
+			continue;
 		}
-		uint age = v == 0u ? 256u : (frame - (v >> 24u)) & 0xFFu;
-		if (age >= oldest_age) {
-			oldest_age = age;
-			oldest = e;
+		uint hits_add = rt_light_vis.data[RT_LIGHT_VIS_PENDING_BASE + 2u * s + 1u];
+		rt_light_vis.data[RT_LIGHT_VIS_PENDING_BASE + 2u * s] = 0u;
+		rt_light_vis.data[RT_LIGHT_VIS_PENDING_BASE + 2u * s + 1u] = 0u;
+		uvec2 c = lights_vis_counts(rt_light_vis.data[2u * s + 1u], frame);
+		uint hits = c.x + hits_add;
+		uint tries = c.y + tries_add;
+		while (tries >= 0xFFFu) {
+			hits >>= 1u;
+			tries >>= 1u;
+		}
+		rt_light_vis.data[2u * s + 1u] = tries | (min(hits, tries) << 12u) | (frame << 24u);
+	}
+	for (uint l = p_thread; l < RT_LIGHT_VIS_LISTS; l += p_threads) {
+		uint base = RT_LIGHT_VIS_LIST_BASE + 9u * l;
+		uint pending = RT_LIGHT_VIS_PENDING_LIST_BASE + RT_LIGHT_VIS_LIST_SIZE * l;
+		for (uint e = 0u; e < RT_LIGHT_VIS_LIST_SIZE; e++) {
+			uint v = rt_light_vis.data[base + 1u + e];
+			if (v != 0u && lights_vis_age(v, frame) >= RT_LIGHT_VIS_STALE) {
+				rt_light_vis.data[base + 1u + e] = 0u; // seen too long ago, or left by the slot's last region
+			}
+		}
+		for (uint p = 0u; p < RT_LIGHT_VIS_LIST_SIZE; p++) {
+			uint light1 = rt_light_vis.data[pending + p];
+			if (light1 == 0u) {
+				continue;
+			}
+			rt_light_vis.data[pending + p] = 0u;
+			// Refreshes the light's entry, or takes the one seen longest ago.
+			uint entry = light1 | (frame << 24u);
+			uint target = 0u;
+			uint oldest_age = 0u;
+			for (uint e = 0u; e < RT_LIGHT_VIS_LIST_SIZE; e++) {
+				uint v = rt_light_vis.data[base + 1u + e];
+				if ((v & 0xFFFFu) == light1) {
+					target = e;
+					break;
+				}
+				uint age = v == 0u ? 256u : lights_vis_age(v, frame);
+				if (age >= oldest_age) {
+					oldest_age = age;
+					target = e;
+				}
+			}
+			rt_light_vis.data[base + 1u + target] = entry;
 		}
 	}
-	uint v = rt_light_vis.data[base + 1u + oldest];
-	atomicCompSwap(rt_light_vis.data[base + 1u + oldest], v, entry);
 }
 
 uint lights_get_type(uint idx) {
@@ -982,9 +1046,9 @@ bool lights_select_positional(vec3 hit_pos, vec3 N, bool is_indirect_bounce, uin
 		uint base = lights_vis_list_slot(p_region, false);
 		if (base != ~0u) {
 			for (uint e = 0u; e < RT_LIGHT_VIS_LIST_SIZE; e++) {
-				uint v = rt_light_vis.data[base + 1u + e] & 0xFFFFu;
-				if (v != 0u) {
-					list[list_count++] = v - 1u;
+				uint v = rt_light_vis.data[base + 1u + e];
+				if ((v & 0xFFFFu) != 0u && lights_vis_age(v, uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 0xFFu) < RT_LIGHT_VIS_STALE) {
+					list[list_count++] = (v & 0xFFFFu) - 1u;
 				}
 			}
 		}
@@ -1283,6 +1347,24 @@ void lights_reuse_carry(vec3 hit_pos, vec3 N) {
 	light_reuse_store(state & 1u, pixel, r);
 }
 
+// ReSTIR PT (raytracing_restir_pt_inc.glsl, step 2 slice 4b): while rt_pt_capture is set (the camera hit, reuse on),
+// the positional light sample of lights_evaluate_direct_lighting_per_group() is kept here for the reservoirs: the
+// light + 1 (0: none), its selection density, its cone sample's random numbers, the shadow ray's transmittance (-1:
+// none traced) and what it added. Every store sits behind the indirect_reuse specialization constant.
+bool rt_pt_capture = false;
+uint rt_pt_cap_light = 0u;
+float rt_pt_cap_pdf = 0.0;
+vec2 rt_pt_cap_u = vec2(0.0);
+vec3 rt_pt_cap_vis = vec3(-1.0);
+vec3 rt_pt_cap_added = vec3(0.0);
+#ifdef RT_SHADOW_DEFER_NEE
+// The captured sample's shadow ray, when it was queued (rt_shadow_push()): its index in the queue until
+// rt_shadow_resolve() has traced it, then RT_PT_CAP_RESOLVED; rt_pt_x1_light_resolved() writes what it found.
+#define RT_PT_CAP_NONE 0xFFFFFFFFu
+#define RT_PT_CAP_RESOLVED 0xFFFFFFFEu
+uint rt_pt_cap_req = RT_PT_CAP_NONE;
+#endif
+
 // Unweighted contribution of one omni or spot light, one shadow ray. r_visible: the
 // shadow ray's outcome (1 through, 0 blocked), -1 when none was traced.
 vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, MaterialProperties material,
@@ -1308,7 +1390,11 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 		// Sphere light: cone sampling for soft shadows.
 		LightSample ls = lights_prepare_sample(hit_pos, light);
 		float light_pdf;
-		L = lights_sample_cone(ls, rand2(rng_state), light_pdf);
+		vec2 u = rand2(rng_state);
+		if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
+			rt_pt_cap_u = u;
+		}
+		L = lights_sample_cone(ls, u, light_pdf);
 		float t_center = dot(to_light, L);
 		vec3 perp = to_light - t_center * L;
 		float perp_sq = dot(perp, perp);
@@ -1370,9 +1456,15 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 		return vec3(0.0);
 	}
 	r_visible = 1.0; // The path tracer draws no shadow for this light.
+	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
+		rt_pt_cap_vis = vec3(1.0); // as lights_shadow_transmittance() gives it
+	}
 	return queued;
 #else
 	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
+	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
+		rt_pt_cap_vis = shadow_transmittance;
+	}
 	r_visible = max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.5 ? 1.0 : 0.0;
 	if (max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.0 && rt_caustics_enabled()) {
 		// Under water, a lamp's light bent at the surface and gathered by its waves (raytracing_caustics_inc.glsl).
@@ -1565,11 +1657,23 @@ vec3 lights_evaluate_direct_lighting_per_group(
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
 #ifdef RT_SHADOW_DEFER_NEE
 		if (rt_shadow_deferred(visible, 1.0 / max(select_pdf, 1e-10), region, idx)) {
+			if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && rt_pt_capture) {
+				// ReSTIR PT's capture: the light and density now, its transmittance and what it added once the
+				// queue is traced (rt_shadow_resolve()).
+				rt_pt_cap_light = idx + 1u;
+				rt_pt_cap_pdf = select_pdf;
+				rt_pt_cap_req = rt_shadow_req_count - 1u;
+			}
 			return result;
 		}
 #endif
 		if (visible >= 0.0) {
 			lights_vis_record(region, idx, visible > 0.5 && any(notEqual(contribution, vec3(0.0))));
+		}
+		if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && rt_pt_capture) {
+			rt_pt_cap_light = idx + 1u;
+			rt_pt_cap_pdf = select_pdf;
+			rt_pt_cap_added = contribution / max(select_pdf, 1e-10);
 		}
 		result += contribution / max(select_pdf, 1e-10);
 	}
@@ -1597,6 +1701,12 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 		vec3 c = max(tv.r, max(tv.g, tv.b)) > 0.0 ? r.weight * t : vec3(0.0);
 		if (r.vis_slot != 0xFFFFFFFFu) {
 			lights_vis_record(r.region, r.vis_slot, max(tv.r, max(tv.g, tv.b)) > 0.5 && any(notEqual(c, vec3(0.0))));
+		}
+		if (k == rt_pt_cap_req) {
+			// As lights_evaluate_positional() captures it undeferred: the transmittance, and the sample's light.
+			rt_pt_cap_vis = t;
+			rt_pt_cap_added = c;
+			rt_pt_cap_req = RT_PT_CAP_RESOLVED;
 		}
 		sum += c;
 	}

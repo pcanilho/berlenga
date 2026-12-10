@@ -38,6 +38,7 @@
 #include "core/templates/rb_set.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_enums.h"
 
@@ -52,6 +53,7 @@ private:
 	void _compile_task(Key p_key) {
 		(creation_object->*creation_function)(p_key);
 		pipeline_hash_map_rd_compilations_in_flight.decrement();
+		rendering_compiles_finished.increment();
 	}
 
 	CreationClass *creation_object = nullptr;
