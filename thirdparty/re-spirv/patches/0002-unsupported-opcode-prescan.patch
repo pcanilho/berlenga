@@ -1,0 +1,47 @@
+diff --git a/thirdparty/re-spirv/re-spirv.cpp b/thirdparty/re-spirv/re-spirv.cpp
+index f473f69e8b..461197633a 100644
+--- a/thirdparty/re-spirv/re-spirv.cpp
++++ b/thirdparty/re-spirv/re-spirv.cpp
+@@ -11,6 +11,8 @@
+ #include <cassert>
+ #include <cstdio>
+ #include <cstring>
++#include <mutex>
++#include <unordered_set>
+ #include <unordered_map>
+ 
+ #define SPV_ENABLE_UTILITY_CODE
+@@ -2266,6 +2268,33 @@ namespace respv {
+         extSpirvWords = reinterpret_cast<const uint32_t *>(pData);
+         extSpirvWordCount = pSize / sizeof(uint32_t);
+ 
++        // Reject a module holding an instruction that process() would refuse before inlining and parsing it: the
++        // inliner only removes calls, parameters and returns (all supported), so the answer is the same, and a mesh or
++        // task stage (OpEmitMeshTasksEXT, OpSetMeshOutputsEXT) or a ray query costs one pass over its words instead.
++        // Each opcode is reported once per process rather than once per shader.
++        for (size_t wordIndex = SpvStartWordIndex; wordIndex < extSpirvWordCount;) {
++            const uint32_t word = extSpirvWords[wordIndex];
++            const SpvOp opCode = SpvOp(word & 0xFFFFU);
++            const uint32_t wordCount = (word >> 16U) & 0xFFFFU;
++            if (wordCount == 0) {
++                break; // parseData() reports the malformed module
++            }
++
++            if (!SpvIsSupported(opCode)) {
++                static std::mutex reportedMutex;
++                static std::unordered_set<uint32_t> reportedOpCodes;
++                std::lock_guard<std::mutex> lock(reportedMutex);
++                if (reportedOpCodes.insert(uint32_t(opCode)).second) {
++                    fprintf(stderr, "%s is not supported yet (shaders holding it are left to the driver).\n", SpvOpToString(opCode));
++                }
++
++                clear();
++                return false;
++            }
++
++            wordIndex += wordCount;
++        }
++
+         if (pInlineFunctions && !inlineData(pData, pSize)) {
+             clear();
+             return false;

@@ -186,6 +186,14 @@ public:
 	// camera medium probe and the caustic photons are skipped; they could find nothing.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_MEDIA = 64;
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_HINTS = 128; // rendering/pathtracing/ser_coherence_hints: material bits for reordering.
+	// rendering/pathtracing/bounce_hit_groups: rays past the camera's hit take each material's bounce hit group.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS = 256;
+	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
+	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
+	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;
+	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
+	// Specialization constant RT_BOUNCE_HIT_GROUP (raytracing_common_inc.glsl): true in the bounce hit groups.
+	static constexpr uint32_t RT_BOUNCE_HIT_GROUP_CONSTANT_ID = 1;
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
@@ -730,6 +738,10 @@ public:
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
+	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with
+	// is the one built, not one per step of its loading (rendering/pathtracing/precompile/predict_scene_features).
+	// p_rt_flags carries this frame's elision; returns it as is once the materials have settled.
+	uint32_t predict_loading_variant(uint32_t p_rt_flags);
 	void drain_completed_compiles();
 	void finalize_custom_shaders();
 
@@ -776,6 +788,23 @@ private:
 	void _load_recorded_variants();
 	void _save_recorded_variants();
 	void _count_traced_variant(uint32_t p_rt_flags);
+
+	// Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once"): the elided features
+	// (RT_FLAG_SCENE_NO_* bits) the scene used, by name, so a flag renumbered by a new build still reads right.
+	uint32_t predicted_present_features = 0; // The last launch's.
+	uint32_t seen_present_features = 0; // This launch's.
+	uint32_t saved_present_features = 0;
+	bool scene_features_settled = false;
+	uint64_t prediction_start_usec = 0;
+	uint64_t last_slot_fill_usec = 0;
+	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
+	uint32_t frames_since_slot_fill = 0;
+	static constexpr uint64_t SCENE_FEATURES_SETTLE_USEC = 5000000; // No material arrived for this long: loaded.
+	static constexpr uint32_t SCENE_FEATURES_SETTLE_FRAMES = 120; // ... and for this many frames.
+	static constexpr uint64_t SCENE_FEATURES_GIVE_UP_USEC = 120000000; // Settle regardless (a build that never lands).
+	String _scene_features_path() const;
+	void _load_scene_features();
+	void _save_scene_features();
 	void _precompile_recorded_variants();
 	LocalVector<uint32_t> pending_precompiles; // Recorded variants waiting for a compile context another one is building.
 	static bool _precompile_allowed_on_device();

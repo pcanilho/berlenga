@@ -23,6 +23,8 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	uint pad2;
 }
 rt_launch_band;
+// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
+#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
 #define RT_PASS_TRACE 0u
 #define RT_PASS_IR_TEMPORAL 1u // indirect light reuse, temporal (raytracing_indirect_reuse_inc.glsl)
 #define RT_PASS_IR_PAIR 2u // indirect light reuse, the paired spatial shifts

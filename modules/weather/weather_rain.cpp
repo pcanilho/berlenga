@@ -288,16 +288,18 @@ void WeatherMap3D::_rain_update(double p_weather_dt) {
 	for (int i = 0; i < n * n; i++) {
 		const float rain = MAX(cell_rain[i], 0.0f) * share;
 		const Vector2 w(cell_wind.size() == n * n * 2 ? cell_wind[i * 2] : 0.0f, cell_wind.size() == n * n * 2 ? cell_wind[i * 2 + 1] : 0.0f);
+		const float w_len = w.length(); // once a cell (the same value each use below)
 		// Fog deposition, Lovett (1984): LWC x u x a capture efficiency, here 0.003 for short plants up to 0.018 under
 		// a closed forest canopy (deposition velocities of about 1.5 to 9 cm/s in a 5 m/s wind; Gallagher et al. 1988,
 		// Katata et al. 2008). 3.6 mm/h per g/m3 m/s. In the cloud the air is saturated: the canopy does not dry.
 		float fog = 0.0f;
 		if (fg[i] > 0.0f) {
 			const Vector3 at((origin_cell.x + float(i % n) + 0.5f) * cs, 0.0f, (origin_cell.y + float(i / n) + 0.5f) * cs);
-			fog = 3.6f * fg[i] * w.length() * (0.003f + 0.015f * get_canopy_closure_at(at));
+			fog = 3.6f * fg[i] * w_len * (0.003f + 0.015f * get_canopy_closure_at(at));
 		}
 		// Penman's wind function, mm/h (WeatherMap3D's film uses the same, open water).
-		const float e = fg[i] > 0.01f ? 0.0f : CANOPY_EVAPORATION_FACTOR * 0.26f * (1.0f + 0.54f * w.length() * to_2m) * deficit / 24.0f;
+		// (Read only by the steps below: none while weather time stands still.)
+		const float e = (steps == 0 || fg[i] > 0.01f) ? 0.0f : CANOPY_EVAPORATION_FACTOR * 0.26f * (1.0f + 0.54f * w_len * to_2m) * deficit / 24.0f;
 		float held = c[i];
 		float drain = canopy_drainage(held, s);
 		for (int k = 0; k < steps; k++) {
@@ -320,7 +322,7 @@ void WeatherMap3D::_rain_update(double p_weather_dt) {
 				const Vector3 at((origin_cell.x + float(i % n) + 0.5f) * cs, 0.0f, (origin_cell.y + float(i / n) + 0.5f) * cs);
 				const float gy = heights && Math::is_finite(cell_height[i]) ? cell_height[i] : ground_height;
 				const float t = get_air_temperature_at(Vector3(at.x, gy + 2.0f, at.z));
-				const float u = w.length();
+				const float u = w_len;
 				const float grow = rime_accretion_rate(fg[i], u, t) * dt_h;
 				if (grow > 0.0f && u > 0.1f) {
 					rx[i] -= grow * w.x / u; // into the wind: against the way it blows
