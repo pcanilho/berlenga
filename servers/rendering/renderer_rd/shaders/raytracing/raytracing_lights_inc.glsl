@@ -697,7 +697,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
-			p_shadow_mask, 0, 0, 0,
+			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	shadow_ps = path_unpack(payload);
@@ -723,7 +723,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 
 	traceRayEXT(tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_RAY_FLAGS,
-			p_shadow_mask, 0, 0, 0,
+			p_shadow_mask, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	// Unpack the colored visibility written by the miss shader.
@@ -1463,9 +1463,10 @@ vec3 lights_evaluate_direct_lighting(
 	// through the light grid by resampled importance sampling. The directional group
 	// gets half the rays, less where the visibility memory has seen it blocked (under
 	// a roof): down to RT_LIGHT_VIS_FLOOR / (1 + RT_LIGHT_VIS_FLOOR).
-	uint region = lights_vis_region(hit_pos, N);
 	uint directional_count = lights_directional_count(light_count);
 	bool has_positional = light_count > directional_count;
+	// The memory only weighs positional lights (and the directional group against them): no region without them.
+	uint region = has_positional ? lights_vis_region(hit_pos, N) : 0u;
 	float p_directional = 1.0;
 	if (directional_count > 0u && has_positional) {
 		float f = region == 0u ? 1.0 : clamp(2.0 * lights_vis_read(region, RT_LIGHT_VIS_DIRECTIONAL), RT_LIGHT_VIS_FLOOR, 1.0);
@@ -1529,8 +1530,8 @@ vec3 lights_evaluate_direct_lighting_per_group(
 		uint instance_layers,
 		uint p_receiver_shadow_mask) {
 	vec3 result = vec3(0.0);
-	uint region = lights_vis_region(hit_pos, N);
 	uint directional_count = lights_directional_count(light_count);
+	uint region = light_count > directional_count ? lights_vis_region(hit_pos, N) : 0u; // only positional lights use it
 
 	uint idx;
 	float select_pdf;

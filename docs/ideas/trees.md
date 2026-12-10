@@ -4624,6 +4624,20 @@ any-hit on every micro-triangle the cut's edge does not cross (cluster-opacity-m
 BaseMaterial3D's own, untouched by the leaf shader). Added only where the engine lists the mode, so builds without it
 compile the same shaders and draw the same frames; the PC A/B of the micromap work times it.
 
+### 8j. Stored tree sources (10 Dec, setup time)
+
+A species' near mesh source and deferred variant source are copies of the generator as set up for its key: they
+hold no geometry until a field asks. The plant set world cache saved them by their bound properties only, so a
+loaded set's sources had no copied state (near shrubs drew their far leaves, variants were lost) and sets holding
+them were skipped (Vegetation, bb98100c). A procedural asset is kept as its recipe and grown again from it (SpeedTree
+keeps a tree as its generator's parameters and seed; Houdini Engine keeps a digital asset as its parameters): a source
+now stores its copied state (the fields _copy_generation_state copies, the parameters, the season, what the stand set
+on the copy, and references to the species' meshes whose materials the near meshes share) as an internal
+`source_state` property, written after the bound ones. Bark, moss and leaf textures are left out: built again on
+first use, deterministically. PlantSpecies finds a loaded source through the meta that keeps it alive.
+Bamboo edge set, cold vs warm cache: near mesh of variant 0 and the deferred variants match for all four shrubs
+(vertex counts and position sums); setup 25.1 s -> 3.2 s on the cloud. Cache stages plant_sets_v4, plant_variants_v3.
+
 ### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
 
 PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese

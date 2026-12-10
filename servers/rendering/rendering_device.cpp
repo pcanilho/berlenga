@@ -40,6 +40,7 @@
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
+#include "core/version.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
@@ -10588,6 +10589,27 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				device.name.validate_filename().replace_char(' ', '_').to_lower());
 		if (Engine::get_singleton()->is_editor_hint()) {
 			pipeline_cache_file_path += ".editor";
+		}
+		// Keyed by engine build too. A VkPipelineCache is never pruned and its header only names the driver, so a
+		// file carried across builds kept every earlier build's pipelines (each build changes the shaders) until it
+		// reached max_size_mb, after which nothing new was saved. Other builds' files are deleted (one per
+		// method and device), as other engines version their pipeline caches by build.
+		const String build = String(GODOT_VERSION_HASH).substr(0, 12);
+		if (!build.is_empty()) {
+			const String prefix = pipeline_cache_file_path.get_file() + ".";
+			pipeline_cache_file_path += "." + build;
+			Ref<DirAccess> da = DirAccess::open(pipeline_cache_file_path.get_base_dir());
+			if (da.is_valid()) {
+				const String own = pipeline_cache_file_path.get_file() + ".cache";
+				const String unversioned = prefix + "cache";
+				for (const String &f : da->get_files()) {
+					// "<prefix><12 hex>.cache" from another build, or the unversioned file older engines wrote.
+					const bool other_build = f.begins_with(prefix) && f.ends_with(".cache") && f != own && f.length() == prefix.length() + 12 + 6 && f.substr(prefix.length(), 12).is_valid_hex_number(false);
+					if (other_build || f == unversioned) {
+						da->remove(f);
+					}
+				}
+			}
 		}
 		pipeline_cache_file_path += ".cache";
 		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
