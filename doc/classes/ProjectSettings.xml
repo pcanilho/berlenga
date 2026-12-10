@@ -309,17 +309,32 @@
 			[b]Note:[/b] The only supported format is PNG. Using another image format will result in an error.
 			[b]Note:[/b] The image will also show when opening the project in the editor. If you want to display the default splash image in the editor, add an empty override for [code]editor_hint[/code] feature.
 		</member>
+		<member name="application/boot_splash/intro" type="bool" setter="" getter="" default="true">
+			Berlenga: if [code]true[/code], the default splash's silver mark is drawn live for about two seconds, with a light sweeping across it, before it settles into the still image. A key press or click skips it. Only used with the default splash and [member application/boot_splash/show_progress].
+		</member>
 		<member name="application/boot_splash/minimum_display_time" type="int" setter="" getter="" default="0">
 			Minimum boot splash display time (in milliseconds). It is not recommended to set too high values for this setting.
 		</member>
+		<member name="application/boot_splash/ready_frames" type="int" setter="" getter="" default="30">
+			Berlenga: frames in a row with rendering ready (no pipeline or path tracing shader compiles, no pending path tracing surfaces) before the boot splash is released. Two ready frames spanning half a second also count, for scenes whose frames are slow. Only used when [member application/boot_splash/wait_until_ready] is [code]true[/code].
+		</member>
+		<member name="application/boot_splash/ready_timeout" type="float" setter="" getter="" default="120.0">
+			Berlenga: longest time, in seconds, the boot splash waits for rendering to be ready after the main scene is added. Only used when [member application/boot_splash/wait_until_ready] is [code]true[/code].
+		</member>
 		<member name="application/boot_splash/show_image" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], displays the image specified in [member application/boot_splash/image] when the engine starts. If [code]false[/code], only displays the plain color specified in [member application/boot_splash/bg_color].
+		</member>
+		<member name="application/boot_splash/show_progress" type="bool" setter="" getter="" default="true">
+			Berlenga: if [code]true[/code], the boot splash keeps drawing until the game takes over, with a progress line and a phase label under it. The line has two parts: loading, then shader and pipeline compiles (raster and path tracing), each with its percentage. The splash composites over the window in a viewport of its own, so images taken from the root viewport ([method Viewport.get_texture]) never show it. The main scene is loaded on a thread, then the splash waits for [method SceneTree.release_boot_splash], for the game's own progress ([method SceneTree.set_boot_splash_progress]) to reach 1, or for rendering to be ready ([member application/boot_splash/wait_until_ready]). If [code]false[/code], the splash is drawn once and the main scene loads on the main thread, as in Godot. Not used in headless runs, when writing a movie, or with the Compatibility renderer.
 		</member>
 		<member name="application/boot_splash/stretch_mode" type="int" setter="" getter="" default="1" keywords="disabled, keep, keep_width, keep_height, cover, ignore">
 			Specifies how the splash image will be stretched. For the original size without stretching, set to disabled. See [enum RenderingServer.SplashStretchMode] constants for more information.
 		</member>
 		<member name="application/boot_splash/use_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], applies linear filtering when scaling the image (recommended for high-resolution artwork). If [code]false[/code], uses nearest-neighbor interpolation (recommended for pixel art).
+		</member>
+		<member name="application/boot_splash/wait_until_ready" type="bool" setter="" getter="" default="true">
+			Berlenga: if [code]true[/code], the boot splash stays up after the main scene is added until pipelines and path tracing are ready to draw it, so the first frames shown are complete. See [member application/boot_splash/ready_frames] and [member application/boot_splash/ready_timeout].
 		</member>
 		<member name="application/config/auto_accept_quit" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the application automatically accepts quitting requests.
@@ -3211,17 +3226,35 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the directional shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps" type="int" setter="" getter="" default="5">
+			How far a cached cascade's depth range reaches past its receivers, in quarters of that range. The cascade keeps its near plane while the camera moves along the light this far, instead of drawing its layer again whole each quarter range, at the cost of that much less depth precision. [code]1[/code] keeps a quarter range of slack.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames" type="int" setter="" getter="" default="4">
+			With [member rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered], a cached cascade about to follow a turning light keeps its layer this many frames more while the layer for the light's new direction is drawn into a spare one a band of rows per frame, so following the light costs a fraction of a full redraw each frame. Only one cascade of a light is made this way at a time. [code]1[/code] draws the new layer whole in one frame.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_motion_bound" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a caster animated by its material alone (such as wind sway) with a [member GeometryInstance3D.vertex_motion_bound] counts as still in a cached sun cascade whose texel is more than four times that bound: between two frames it moves under half a texel, so the cascade keeps its shadow instead of redrawing it every frame. Nearer cascades, with smaller texels, still draw it every frame.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], cached cascades follow a turning light one at a time: while none has to follow it in a frame, the one that has turned furthest past half of [member rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels] is drawn again, so their full redraws spread over frames instead of landing in one.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels" type="float" setter="" getter="" default="0.35">
+			How far, in texels, a cached cascade lets a shadow move before it follows a turning light: the cascade keeps the light's direction it was drawn with until a shadow across its whole depth range would move this far, so a light turned a little each frame (a clock driving the sun) does not redraw every cascade every frame. Shading always takes the light's true direction. [code]0[/code] redraws on any turn.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades leave out the casters whose shadows can only fall where the camera sees nothing: behind what the occlusion culling hid, or nearer or farther than the view depths the cascade covers (shadow caster culling, Bittner et al. 2011). The shadow is the same as drawing them. Not while the volumetric fog is on, and not for the cascades kept between frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_cached], [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]).
+			If [code]true[/code], a directional light's cascades leave out the casters whose shadows can only fall where the camera sees nothing: behind what the occlusion culling hid, or nearer or farther than the view depths the cascade covers (shadow caster culling, Bittner et al. 2011). The shadow is the same as drawing them. Not while the volumetric fog is on, not for the cascades kept between frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]), and for a cached cascade only its moving casters.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_cached" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a copy of their own only when they change (the cascade's window or the light's direction moves, a still caster comes, goes or starts moving, or the camera goes more than 1% of the cascade's reach from where they were drawn), and those that move are drawn over that copy each frame. The shadow is the same as drawing every caster each frame. Forward+ only.
+			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a layer of their own and kept, and those that move (moved lately, skinned, particles, or with a material whose vertices move with [code]TIME[/code]) are drawn over a copy of it each frame. The layer scrolls with the camera by whole texels; only its 128-texel pages that come into view or whose still casters changed are drawn again, and their casters take their mesh LOD from the cascade's texel size. Forward+ only.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are culled and drawn on every other frame only, the last frame's kept between, while the light has not turned (by 0.03 degrees) and the camera has not moved more than 2 m since they were drawn. What moves in them lags a frame. Saves the far cascades' culling and drawing on half the frames.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_from" type="int" setter="" getter="" default="2">
 			The first cascade (from 0) [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame] draws every other frame and [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps in two parts: [code]2[/code] keeps the third and fourth of four splits.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/near_cascades_cached" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+ only.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/size" type="int" setter="" getter="" default="4096">
 			The directional shadow's size in pixels. Higher values will result in sharper shadows, at the cost of performance. The value is rounded up to the nearest power of 2.
@@ -3551,6 +3584,9 @@
 		<member name="rendering/pathtracing/multimesh_blas_cache_ttl_frames" type="int" setter="" getter="" default="3600">
 			Number of frames a merged MultiMesh BLAS is kept alive in the path tracer cache after its last visible frame. At 60 fps, the default of 3600 corresponds to approximately one minute. Once this threshold is exceeded the BLAS and all merged vertex, attribute, and index buffers are freed. Decrease this value to reclaim GPU memory when MultiMeshes disappear from the scene.
 			[b]Note:[/b] Requires a restart to take effect.
+		</member>
+		<member name="rendering/pathtracing/multimesh_capture_resident_budget_mb" type="int" setter="" getter="" default="1024">
+			Soft memory budget, in megabytes, of the path tracer's merged and captured MultiMesh geometry (vertex buffers and BLASes). Over the budget, entries that no ray has reached for 30 frames are freed, least recently traced first, before [member rendering/pathtracing/multimesh_blas_cache_ttl_frames] runs out. Entries traced in the last 30 frames are never freed, so the budget can be passed. [code]-1[/code] keeps entries for the whole TTL.
 		</member>
 		<member name="rendering/pathtracing/multimesh_cache_cpu_transforms" type="bool" setter="" getter="" default="false">
 			When enabled, setting [member MultiMesh.buffer] keeps a CPU-side mirror of the instance transform data in sync with the GPU buffer. This allows the path tracer to read per-instance transforms without performing a GPU-to-CPU readback on first access, eliminating the one-time stall that occurs otherwise.
@@ -3939,6 +3975,14 @@
 		<member name="rendering/streamline/dlss_ray_reconstruction_preset" type="String" setter="" getter="" default="&quot;?&quot;">
 			The default NVIDIA DLSS Ray Reconstruction preset to use.
 		</member>
+		<member name="rendering/streamline/frame_generation" type="int" setter="" getter="" default="0">
+			NVIDIA DLSS Frame Generation for the window's own viewport: [code]0[/code] Off (default), [code]1[/code] 2x, [code]2[/code] 3x, [code]3[/code] 4x (frames shown per rendered frame), [code]4[/code] Max (the most the GPU allows). Any value but Off turns [member Viewport.frame_generation] on for the root viewport; the multiplier can be changed while running with [method Streamline.set_parameter] and [constant Streamline.STREAMLINE_PARAM_DLSSG_MULTIPLIER]. A multiplier above the GPU's limit runs at the limit (RTX 40 series: 2x; 3x and 4x need RTX 50 series).
+			[b]Note:[/b] Frame generation runs only with [member rendering/scaling_3d/mode] set to NVIDIA DLSS (DLAA at scale [code]1.0[/code] counts), on Windows with NVIDIA's DLSS-G, Streamline and Reflex libraries next to the executable, and never in the editor. It turns Reflex on by itself. Turn [member Viewport.frame_generation] off in pause and full-screen menu screens.
+		</member>
+		<member name="rendering/streamline/frame_generation_ui" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], while frame generation runs the window's viewport hands DLSS Frame Generation its frame without the 2D canvas (HUD-less colour) and the canvas' own colour and alpha, so the UI is not warped in generated frames. Costs one copy and two full-screen passes, and two 8-bit textures the size of the window. The presented image is unchanged. Skipped with HDR 2D, 2D MSAA, a transparent window, or a viewport not shown 1:1 in its window.
+			[b]Note:[/b] Between the 3D frame and the end of the canvas, the window's render target holds the UI's coverage in its alpha channel: a canvas shader that reads the alpha of the screen texture sees [code]0[/code] where there is no UI. Turn this setting off for such a UI.
+		</member>
 		<member name="rendering/streamline/reflex_frame_limit_us" type="int" setter="" getter="" default="0">
 			If not [code]0[/code], enables NVIDIA Reflex Frame Rate Limiter, which intelligently reduces framerate whilst keeping latency as low as possible. The expected value is in micro-seconds. Example: 60 FPS = 16667 us (1,000,000 us / 60 FPS)
 		</member>
@@ -4059,6 +4103,9 @@
 		</member>
 		<member name="rendering/viewport/transparent_background" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], enables [member Viewport.transparent_bg] on the root viewport. This allows per-pixel transparency to be effective after also enabling [member display/window/size/transparent] and [member display/window/per_pixel_transparency/allowed].
+		</member>
+		<member name="rendering/visibility_range/dithered_fade" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Forward+ renderer draws a visibility-range fade ([member GeometryInstance3D.visibility_range_fade_mode]) of an opaque surface in the opaque passes, keeping a share of its pixels equal to the fade by a dither that changes each frame for the temporal resolve (TAA, FSR 2, DLSS), as Unreal's dithered LOD transition does. The fading surface keeps its depth, depth prepass and shadows, and costs no blending. If [code]false[/code], it fades through the transparent pass, as in Godot. Surfaces that blend anyway, and [member GeometryInstance3D.transparency], always use the transparent pass.
 		</member>
 		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="0">
 			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values.
