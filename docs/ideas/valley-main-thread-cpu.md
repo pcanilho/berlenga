@@ -211,3 +211,14 @@ main) sums every group's items exactly once and completes every task, 3 runs of 
 length): cloud shadow bakes now run in slices (longest share 63 ms, was 3.4 s), the waterfall mist steps ran 1,015
 times instead of 51, frame median 7.93 -> 7.63 ms, p90 10.75 -> 9.52, worst main step 75 -> 46 ms. Left on the low
 slot: VegetationField3D tiles, single tasks of up to 2.3 s (a single task cannot be sliced; the owner could split it).
+
+Round 12 (10 Dec, main 788a4620). Profile of the measured window (90 s, main thread): PhysXWaterSurface3D breakers
+29% (lips built on the physics thread since 2ef52b3a), WeatherMap3D 17%, GrassField3D trample 12.5% (of it the water
+current's reads 5%), GroundSurface3D 11.5%.
+30. WaterCurrentBend samples shared: the valley's three grass fields trample the same square round the camera and
+   each read the water over it every 0.25 s. A field due to resample now takes a sample another field made over the
+   same grid and ground less than 0.25 s ago (four slots, main thread), so each field's bend is at most 0.25 s old,
+   as with its own sample.
+31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
+   only when weather time moves (the steps are the only reader). Same values.
+Headless S1 A/B, same session, 12 min each: median 7.09 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.18 -> 7.08.

@@ -21,6 +21,8 @@
 #include "core/math/math_funcs.h"
 #include "core/math/vector2.h"
 #include "core/math/vector2i.h"
+#include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/templates/local_vector.h"
 
 #include "modules/world/world_contracts.h"
@@ -51,6 +53,30 @@ class WaterCurrentBend {
 	LocalVector<Vector3> points; // scratch for update()
 	LocalVector<float> surfaces;
 
+	// One sample shared by every field that samples the same grid over the same ground (the valley's grass fields
+	// all trample the same square round the camera): a field due to resample takes a sample another field made less
+	// than PERIOD ago, so each field's bend stays at most PERIOD old, as with its own sample. Main thread only.
+	struct Shared {
+		Vector2i origin;
+		int res = 0;
+		float texel = 0.0f;
+		uint64_t ground_key = 0;
+		uint64_t usec = 0;
+		bool valid = false;
+		bool any = false;
+		LocalVector<Vector2> coarse;
+		LocalVector<uint8_t> cell_wet;
+	};
+	static constexpr int SHARED_SLOTS = 4;
+	static Shared *_shared_slots() {
+		static Shared slots[SHARED_SLOTS];
+		return slots;
+	}
+	static int &_shared_next() {
+		static int next = 0;
+		return next;
+	}
+
 public:
 	static Vector2 bend_for(float p_depth, const Vector3 &p_flow) {
 		const Vector2 u(p_flow.x, p_flow.z);
@@ -64,9 +90,10 @@ public:
 		return u / speed * share;
 	}
 
-	// Resamples when due or when the trample field moved; p_ground(pos) gives the ground height.
+	// Resamples when due or when the trample field moved; p_ground(pos) gives the ground height, and p_ground_key
+	// names that ground (fields with equal keys and grids share samples; 0 shares nothing).
 	template <typename G>
-	void update(const Vector2i &p_origin, int p_res, float p_texel, double p_delta, const G &p_ground) {
+	void update(const Vector2i &p_origin, int p_res, float p_texel, double p_delta, const G &p_ground, uint64_t p_ground_key = 0) {
 		wait -= p_delta;
 		const int n = (p_res + STRIDE - 1) / STRIDE + 1;
 		if (wait > 0.0 && p_origin == origin && n == res && p_texel == texel) {
@@ -76,6 +103,22 @@ public:
 		origin = p_origin;
 		res = n;
 		texel = p_texel;
+		const bool main = Thread::is_main_thread();
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (p_ground_key != 0 && main) {
+			Shared *slots = _shared_slots();
+			for (int k = 0; k < SHARED_SLOTS; k++) {
+				const Shared &sh = slots[k];
+				const uint64_t age = now - sh.usec;
+				if (sh.valid && sh.ground_key == p_ground_key && sh.origin == origin && sh.res == n && sh.texel == texel && age < uint64_t(PERIOD * 1e6f)) {
+					coarse = sh.coarse;
+					cell_wet = sh.cell_wet;
+					any = sh.any;
+					wait = PERIOD - double(age) * 1e-6; // due when that sample turns PERIOD old
+					return;
+				}
+			}
+		}
 		coarse.resize(n * n);
 		any = false;
 		WorldWater *water = WorldContracts::water();
@@ -116,6 +159,19 @@ public:
 				const int i = z * n + x;
 				cell_wet[z * (n - 1) + x] = coarse[i].length_squared() > 0.0f || coarse[i + 1].length_squared() > 0.0f || coarse[i + n].length_squared() > 0.0f || coarse[i + n + 1].length_squared() > 0.0f;
 			}
+		}
+		if (p_ground_key != 0 && main) {
+			Shared &sh = _shared_slots()[_shared_next()];
+			_shared_next() = (_shared_next() + 1) % SHARED_SLOTS;
+			sh.valid = true;
+			sh.origin = origin;
+			sh.res = n;
+			sh.texel = texel;
+			sh.ground_key = p_ground_key;
+			sh.usec = now;
+			sh.any = any;
+			sh.coarse = coarse;
+			sh.cell_wet = cell_wet;
 		}
 	}
 
