@@ -3428,7 +3428,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
 		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
 		const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		const float margin = 0.33f * float(aabb.get_longest_axis_size());
+		// A declared vertex_motion_bound is the most the material moves a vertex (as UE's
+		// MaxWorldPositionOffsetDisplacement grows the bounds its shadow and instance culling test): never less than it.
+		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
 		job.aabb_position[2] = aabb.position.z;
@@ -3669,7 +3671,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	MultiMeshCull::Job job = {};
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 	const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-	const float margin = 0.33f * float(aabb.get_longest_axis_size()); // as _mm_cull_element()
+	const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound); // as _mm_cull_element()
 	job.aabb_position[0] = aabb.position.x;
 	job.aabb_position[1] = aabb.position.y;
 	job.aabb_position[2] = aabb.position.z;

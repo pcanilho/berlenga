@@ -788,6 +788,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_layer_mask(instance->layer_mask);
 				geom->geometry_instance->set_pivot_data(instance->sorting_offset, instance->use_aabb_center);
 				geom->geometry_instance->set_lod_bias(instance->lod_bias);
+				geom->geometry_instance->set_motion_bound(instance->vertex_motion_bound);
 				geom->geometry_instance->set_transparency(instance->transparency);
 				geom->geometry_instance->set_use_baked_light(instance->baked_light);
 				geom->geometry_instance->set_use_dynamic_gi(instance->dynamic_gi);
@@ -1762,6 +1763,12 @@ void RendererSceneCull::instance_geometry_set_motion_bound(RID p_instance, float
 	ERR_FAIL_NULL(instance);
 	instance->vertex_motion_bound = p_metres;
 	instance->version++;
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		if (geom->geometry_instance) {
+			geom->geometry_instance->set_motion_bound(p_metres);
+		}
+	}
 }
 
 void RendererSceneCull::instance_geometry_bump_motion_version(RID p_instance) {
