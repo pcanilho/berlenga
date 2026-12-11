@@ -47,6 +47,7 @@ public:
 	// leaves to a pixel), for HLOD's tree impostors; the plain one keeps the vegetation fields' look.
 	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
+	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
 	// Single leaves of climbers for TreeGenerator's vines (CLIMBER_* or PRESET_IVY): each lies in
 	// local XZ, its base at the origin, pointing +Z, 1 m long, with the plant ShaderMaterial.
@@ -281,6 +282,7 @@ private:
 		int last_card_indices = 0;
 	};
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
+	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
 	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
 	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
@@ -295,6 +297,7 @@ private:
 	int seed = 0;
 	float size = 1.0f;
 	bool lods = true;
+	bool ray_proxies = true;
 	Color leaf_color = Color(0.12f, 0.3f, 0.07f);
 	Color petal_color = Color(1.0f, 0.78f, 0.05f);
 	Color centre_color = Color(0.95f, 0.65f, 0.05f);
@@ -617,6 +620,8 @@ public:
 	Color get_stem_color() const { return stem_color; }
 
 	void set_lods(bool p_lods) { lods = p_lods; }
+	void set_ray_proxies(bool p_enabled) { ray_proxies = p_enabled; }
+	bool get_ray_proxies() const { return ray_proxies; }
 	bool get_lods() const { return lods; }
 	void set_textures(bool p_textures) { textures = p_textures; }
 	bool get_textures() const { return textures; }

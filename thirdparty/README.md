@@ -742,6 +742,7 @@ Files extracted from upstream repository:
 
 - All files in `src/`
 - `LICENSE.md`
+- `demo/clusterlod.h` (cluster LOD hierarchy builder, MIT, same author; Berlenga GPU-driven raster, at the same commit)
 
 
 ## mingw-std-threads

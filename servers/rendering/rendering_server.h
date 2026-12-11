@@ -237,6 +237,7 @@ public:
 	virtual int mesh_get_surface_count(RID p_mesh) const = 0;
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
+	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
@@ -287,6 +288,12 @@ public:
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh) = 0;
+	// Rewrites p_buffer.size() / stride records from p_first_instance, in multimesh_set_buffer()'s layout. For records
+	// that do not move: both motion vector halves take them, so a record slot given to another instance shows no motion.
+	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) = 0;
+	// Coverage-preserving shadow thinning for blade-like records (GPU-driven cull): in a shadow view whose texel is wider
+	// than p_blade_width, a stable share p = max(p_blade_width / texel, p_keep_min) of the records casts.
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;

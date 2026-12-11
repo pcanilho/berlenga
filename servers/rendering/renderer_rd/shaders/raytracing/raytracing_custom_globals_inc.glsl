@@ -51,6 +51,7 @@ vec2 alpha_texture_coordinate = vec2(0.0);
 vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
 float rt_point_size = 1.0;
+vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.
 int rt_instance_id = 0;
 int rt_vertex_id = 0;
 float roughness = 0.5;

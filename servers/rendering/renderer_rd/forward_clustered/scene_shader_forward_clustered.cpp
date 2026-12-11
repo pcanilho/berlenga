@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/shader_types.h"
 
 using namespace RendererSceneRenderImplementation;
@@ -327,6 +328,93 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	}
 
 	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
+
+	_compile_instance_state();
+}
+
+void SceneShaderForwardClustered::ShaderData::_free_instance_state() {
+	if (instance_state.pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state.pipeline);
+	}
+	if (instance_state.pipeline_batched.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state.pipeline_batched);
+	}
+	if (instance_state.version.is_valid() && SceneShaderForwardClustered::singleton) {
+		SceneShaderForwardClustered::singleton->instance_state_shader.version_free(instance_state.version);
+	}
+	instance_state = InstanceState();
+}
+
+// instance_state() (docs/ideas/gpu-driven-plants.md): the same code compiled a second time with only that function as an
+// entry point, into the compute template instance_state.glsl. Uniforms keep the order and offsets of the raster
+// compile, so the material's uniform buffer and textures are shared (MaterialData::get_instance_state_uniform_set()).
+void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
+	_free_instance_state();
+	if (code.is_empty() || !code.contains("instance_state")) {
+		return;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	ERR_FAIL_NULL(ss);
+
+	ShaderCompiler::GeneratedCode gen;
+	ShaderCompiler::IdentifierActions actions;
+	actions.entry_point_stages["instance_state"] = ShaderCompiler::STAGE_COMPUTE;
+	bool writes[4] = {};
+	for (int i = 0; i < 4; i++) {
+		actions.usage_flag_pointers["STATE_" + itos(i)] = &writes[i];
+	}
+	bool writes_cull = false;
+	actions.usage_flag_pointers["CULL"] = &writes_cull;
+	HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> state_uniforms;
+	actions.uniforms = &state_uniforms;
+
+	Error err;
+	{
+		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		err = ss->instance_state_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
+	}
+	if (err != OK || !gen.code.has("instance_state")) {
+		return; // No instance_state() (the word appears elsewhere), or it failed: vertex() works the values out itself.
+	}
+	uint32_t per = 0;
+	for (int i = 0; i < 4; i++) {
+		if (writes[i]) {
+			per = i + 1;
+		}
+	}
+	if (per == 0 && !writes_cull) {
+		return;
+	}
+	if (gen.uniform_total_size != ubo_size || gen.texture_uniforms.size() != texture_uniforms.size()) {
+		ERR_PRINT("instance_state(): the compute compile's uniform layout differs from the raster one; not used.");
+		return;
+	}
+
+	HashMap<String, String> code_map;
+	code_map["INSTANCE_STATE"] = gen.code["instance_state"];
+	instance_state.version = ss->instance_state_shader.version_create();
+	ss->instance_state_shader.version_set_compute_code(instance_state.version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_COMPUTE], gen.defines);
+	if (!ss->instance_state_shader.version_is_valid(instance_state.version)) {
+		_free_instance_state();
+		return;
+	}
+	RID shader_rd = ss->instance_state_shader.version_get_shader(instance_state.version, 0);
+	if (shader_rd.is_null()) {
+		_free_instance_state();
+		return;
+	}
+	instance_state.pipeline = RD::get_singleton()->compute_pipeline_create(shader_rd);
+	if (ss->instance_state_shader.is_variant_enabled(1)) {
+		RID batched_rd = ss->instance_state_shader.version_get_shader(instance_state.version, 1);
+		if (batched_rd.is_valid()) {
+			instance_state.pipeline_batched = RD::get_singleton()->compute_pipeline_create(batched_rd);
+		}
+	}
+	instance_state.per = per;
+	instance_state.cull = writes_cull;
+	instance_state.ubo_size = gen.uniform_total_size;
+	instance_state.texture_uniforms = gen.texture_uniforms;
+	instance_state.valid = instance_state.pipeline.is_valid();
 }
 
 void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_rt) {
@@ -461,7 +549,9 @@ bool SceneShaderForwardClustered::ShaderData::requires_custom_rt_hit_group() con
 }
 
 bool SceneShaderForwardClustered::ShaderData::is_animated() const {
-	return (uses_fragment_time && uses_discard) || (uses_vertex_time && uses_vertex);
+	// instance_state() (docs/ideas/gpu-driven-plants.md) writes a state the vertex() reads every frame, from TIME or
+	// not: such a material moves its vertices like one using TIME in vertex() (cached shadows redraw it).
+	return (uses_fragment_time && uses_discard) || (uses_vertex_time && uses_vertex) || instance_state.valid;
 }
 
 bool SceneShaderForwardClustered::ShaderData::casts_shadows() const {
@@ -492,10 +582,16 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 	uint32_t ubershader_base = p_ubershader ? ShaderVersion::SHADER_VERSION_COLOR_PASS : 0;
 	switch (p_pipeline_version) {
 		case PIPELINE_VERSION_DEPTH_PASS:
+			if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) {
+				return SHADER_VERSION_DEPTH_PASS_MOTION + (p_ubershader ? 1 : 0);
+			}
 			return ShaderVersion::SHADER_VERSION_DEPTH_PASS + ubershader_base;
 		case PIPELINE_VERSION_DEPTH_PASS_DP:
 			return ShaderVersion::SHADER_VERSION_DEPTH_PASS_DP + ubershader_base;
 		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
+			if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) {
+				return SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MOTION + (p_ubershader ? 1 : 0);
+			}
 			return ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS + ubershader_base;
 		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI:
 			return ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI + ubershader_base;
@@ -540,6 +636,11 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 		} break;
 		case PIPELINE_VERSION_RT_CAPTURE:
 			return SHADER_VERSION_RT_CAPTURE;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
+			if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) {
+				return SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + (p_ubershader ? 1 : 0);
+			}
+			return p_ubershader ? SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER : SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS;
 		default: {
 			DEV_ASSERT(false && "Unknown pipeline version.");
 			return 0;
@@ -742,11 +843,28 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 				depth_stencil_state.enable_depth_write = false;
 			}
 		}
+	} else if (p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) {
+		// Prepass with motion vectors (step 3h): the velocity attachment after the version's own outputs.
+		switch (p_pipeline_key.version) {
+			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
+				blend_state = RD::PipelineColorBlendState::create_disabled(2);
+				break;
+			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
+				blend_state = RD::PipelineColorBlendState::create_disabled(3);
+				break;
+			default:
+				blend_state = RD::PipelineColorBlendState::create_disabled(1);
+				break;
+		}
 	} else {
 		switch (p_pipeline_key.version) {
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW:
 				blend_state = blend_state_depth_normal_roughness;
+				break;
+			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
+				// A second attachment holds triangle IDs (docs/ideas/visibility-buffer.md).
+				blend_state = RD::PipelineColorBlendState::create_disabled(2);
 				break;
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW:
@@ -868,6 +986,7 @@ SceneShaderForwardClustered::ShaderData::ShaderData() :
 
 SceneShaderForwardClustered::ShaderData::~ShaderData() {
 	pipeline_hash_map.clear_pipelines();
+	_free_instance_state();
 
 	if (version.is_valid()) {
 		ERR_FAIL_NULL(SceneShaderForwardClustered::singleton);
@@ -900,14 +1019,54 @@ bool SceneShaderForwardClustered::MaterialData::update_parameters(const HashMap<
 		RID shader_rid = SceneShaderForwardClustered::singleton->shader.version_get_shader(shader_data->version, 0);
 
 		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
-		return update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, shader_rid, RenderForwardClustered::MATERIAL_UNIFORM_SET, true, true);
+		const RID old_set = uniform_set;
+		const bool changed = update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, shader_rid, RenderForwardClustered::MATERIAL_UNIFORM_SET, true, true);
+		if ((changed || uniform_set != old_set) && instance_state_uniform_set.is_valid()) {
+			// Made again from the new textures on next use.
+			if (RD::get_singleton()->uniform_set_is_valid(instance_state_uniform_set)) {
+				RD::get_singleton()->free_rid(instance_state_uniform_set);
+			}
+			instance_state_uniform_set = RID();
+		}
+		return changed;
 	} else {
 		return false;
 	}
 }
 
+RID SceneShaderForwardClustered::MaterialData::get_instance_state_uniform_set() {
+	if (!shader_data || !shader_data->instance_state.valid) {
+		return RID();
+	}
+	if (instance_state_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(instance_state_uniform_set)) {
+		return instance_state_uniform_set;
+	}
+	RID shader_rd = SceneShaderForwardClustered::singleton->instance_state_shader.version_get_shader(shader_data->instance_state.version, 0);
+	instance_state_uniform_set = create_sibling_uniform_set(shader_data->instance_state.texture_uniforms, shader_data->instance_state.ubo_size, shader_rd, INSTANCE_STATE_SET_MATERIAL, true);
+	return instance_state_uniform_set;
+}
+
+RID SceneShaderForwardClustered::get_instance_state_base_uniform_set() {
+	if (instance_state_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(instance_state_base_uniform_set)) {
+		return instance_state_base_uniform_set;
+	}
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 2;
+	u.append_id(material_storage->global_shader_uniforms_get_storage_buffer());
+	uniforms.push_back(u);
+	material_storage->samplers_rd_get_default().append_uniforms(uniforms, INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX);
+	instance_state_base_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, instance_state_default_shader_rd, INSTANCE_STATE_SET_BASE);
+	return instance_state_base_uniform_set;
+}
+
 SceneShaderForwardClustered::MaterialData::~MaterialData() {
 	free_parameters_uniform_set(uniform_set);
+	if (instance_state_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(instance_state_uniform_set)) {
+		RD::get_singleton()->free_rid(instance_state_uniform_set);
+	}
 }
 
 RendererRD::MaterialStorage::MaterialData *SceneShaderForwardClustered::_create_material_func(ShaderData *p_shader) {
@@ -941,6 +1100,9 @@ SceneShaderForwardClustered::~SceneShaderForwardClustered() {
 
 	RD::get_singleton()->free_rid(default_vec4_xform_buffer);
 	RD::get_singleton()->free_rid(shadow_sampler);
+	if (instance_state_default_version.is_valid()) {
+		instance_state_shader.version_free(instance_state_default_version);
+	}
 	RD::get_singleton()->free_rid(default_material_feedback_buffer);
 	RD::get_singleton()->free_rid(depth_prepass_material_feedback_buffer);
 
@@ -1014,6 +1176,21 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		// SHADER_VERSION_RT_CAPTURE. Always reads normals and tangents so every mesh format captures a full TBN.
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_RT_CAPTURE, "\n#define MODE_RENDER_DEPTH\n#define MODE_RT_CAPTURE\n#define NORMAL_USED\n#define TANGENT_USED\n", false));
+		// SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS and its ubershader.
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define UBERSHADER\n\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
+		// SHADER_VERSION_DEPTH_PASS_MOTION and the other prepass versions with motion vectors (step 3h), each then its ubershader.
+		{
+			const char *modes[3] = {
+				"\n#define MODE_RENDER_DEPTH\n#define MOTION_VECTORS\n#define MOTION_VECTOR_LOCATION 0\n",
+				"\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MOTION_VECTORS\n#define MOTION_VECTOR_LOCATION 1\n",
+				"\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n#define MOTION_VECTORS\n#define MOTION_VECTOR_LOCATION 2\n",
+			};
+			for (int m = 0; m < 3; m++) {
+				shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_PREPASS_MOTION, modes[m], false));
+				shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_PREPASS_MOTION, String("\n#define UBERSHADER\n") + modes[m], false));
+			}
+		}
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
@@ -1034,6 +1211,10 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				if (i & SHADER_COLOR_PASS_FLAG_UBERSHADER) {
 					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i, false);
 				}
+			}
+			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER, false);
+			for (int m = 0; m < 3; m++) {
+				shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_MOTION + m * 2 + 1, false);
 			}
 		}
 
@@ -1092,6 +1273,19 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_SHADOW_PASS"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_IN_SHADOW_PASS)";
 		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_forward_clustered_inc.glsl
 		actions.renames["PREVIOUS_FRAME"] = "global_previous_frame";
+		// Instance state (scene_forward_clustered.glsl, instance_state_read()).
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "instance_state_read(" + itos(i) + "u)";
+		}
+		actions.renames["INSTANCE_STATE_VALID"] = "instance_state_valid()";
+		// One-call motion vectors (step 3g): last frame's half of the state, camera and position.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "instance_state_read_half(" + itos(i) + "u, true)";
+		}
+		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "instance_state_valid_half(true, global_prev_time)";
+		actions.renames["PREVIOUS_VERTEX"] = "global_previous_vertex";
+		actions.renames["PREVIOUS_VERTEX_WANTED"] = "global_previous_vertex_wanted";
+		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.prev_data.main_cam_inv_view_matrix";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
@@ -1210,6 +1404,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["PREVIOUS_VERTEX"] = "#define PREVIOUS_VERTEX_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -1305,6 +1500,60 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 	}
 
 	{
+		// Instance state pass (docs/ideas/gpu-driven-plants.md, instance_state.glsl).
+		Vector<String> modes;
+		modes.push_back("");
+		modes.push_back("\n#define INSTANCE_STATE_BATCHED\n"); // One dispatch per material, MultiMeshes by device address.
+		instance_state_shader.initialize(modes, "#define SAMPLERS_BINDING_FIRST_INDEX " + itos(INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX) + "\n");
+		if (!RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			instance_state_shader.set_variant_enabled(1, false);
+		}
+
+		ShaderCompiler::DefaultIdentifierActions actions;
+		actions.renames["INDEX"] = "state_index";
+		actions.renames["MODEL_MATRIX"] = "state_model";
+		actions.renames["INSTANCE_CUSTOM"] = "state_custom";
+		actions.renames["INSTANCE_COLOR"] = "state_color";
+		actions.renames["MAIN_CAM_INV_VIEW_MATRIX"] = "state_main_cam";
+		for (int i = 0; i < 4; i++) {
+			actions.renames["STATE_" + itos(i)] = "state_out[" + itos(i) + "]";
+		}
+		actions.renames["TIME"] = "state_time";
+		actions.renames["PREV_TIME"] = "frame.prev_time";
+		actions.renames["CULL"] = "state_cull";
+		actions.renames["PREVIOUS_FRAME"] = "state_previous";
+		actions.renames["EXPOSURE"] = "1.0";
+		actions.renames["IN_SHADOW_PASS"] = "false";
+		actions.renames["IN_PATH_TRACER"] = "false";
+		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
+		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["PI"] = String::num(Math::PI);
+		actions.renames["TAU"] = String::num(Math::TAU);
+		actions.renames["E"] = String::num(Math::E);
+		actions.renames["OUTPUT_IS_SRGB"] = "false";
+		actions.renames["CLIP_SPACE_FAR"] = "0.0";
+		actions.renames["IS_MULTIVIEW"] = "false";
+
+		// The raster compile's layout (above), so the material's uniform buffer and textures are shared.
+		actions.base_texture_binding_index = 1;
+		actions.texture_layout_set = INSTANCE_STATE_SET_MATERIAL;
+		actions.base_uniform_string = "material.";
+		actions.base_varying_index = 15;
+		actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
+		actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;
+		actions.global_buffer_array_variable = "global_shader_uniforms.data";
+		actions.instance_uniform_index_variable = "0u";
+		instance_state_compiler.initialize(actions);
+
+		// For the layouts of the sets shared by every instance_state() version.
+		instance_state_default_version = instance_state_shader.version_create();
+		HashMap<String, String> code_map;
+		code_map["INSTANCE_STATE"] = "state_out[0] = vec4(0.0);\n";
+		instance_state_shader.version_set_compute_code(instance_state_default_version, code_map, String(), String(), Vector<String>());
+		instance_state_default_shader_rd = instance_state_shader.version_get_shader(instance_state_default_version, 0);
+	}
+
+	{
 		//default material and shader
 		default_shader = material_storage->shader_allocate();
 		material_storage->shader_initialize(default_shader);
@@ -1392,6 +1641,11 @@ void fragment() {
 		u.append_id(default_vec4_xform_buffer);
 		u.binding = 0;
 		uniforms.push_back(u);
+		RD::Uniform us;
+		us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		us.binding = 1;
+		us.append_id(RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
+		uniforms.push_back(us);
 
 		default_vec4_xform_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, default_shader_rd, RenderForwardClustered::TRANSFORMS_UNIFORM_SET);
 	}
@@ -1431,6 +1685,14 @@ void SceneShaderForwardClustered::enable_oit_shader_group(bool p_needs_multiview
 		shader.enable_group(SHADER_GROUP_OIT_MULTIVIEW);
 	}
 	shader.enable_group(SHADER_GROUP_OIT);
+}
+
+void SceneShaderForwardClustered::enable_visibility_ids_shader_group() {
+	shader.enable_group(SHADER_GROUP_VISIBILITY_IDS);
+}
+
+void SceneShaderForwardClustered::enable_prepass_motion_shader_group() {
+	shader.enable_group(SHADER_GROUP_PREPASS_MOTION);
 }
 
 void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_multiview) {

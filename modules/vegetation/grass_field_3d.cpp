@@ -27,6 +27,7 @@
 #include "modules/world/world_contracts.h"
 #include "tree_generator.h"
 #include "vegetation_voxel_lod.h"
+#include "vegetation_motion_bound.h"
 #include "deer_beds.h"
 #include "fairy_rings.h"
 #include "vegetation_fire.h"
@@ -36,6 +37,7 @@
 
 #include "core/config/engine.h"
 #include "core/math/geometry_2d.h"
+#include "core/math/geometry_3d.h"
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -51,6 +53,7 @@
 #include "scene/resources/3d/sky_material.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/sky.h"
+#include "servers/rendering/shader_types.h"
 #include "scene/resources/material.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "plant_generator.h"
@@ -155,10 +158,31 @@ const uint16_t *blue_ranks() {
 	return ranks;
 }
 
+// The turn or mirror of the 64-cell block holding cell (x, z) (blue_rank()).
+uint32_t blue_block_sym(int p_x, int p_z) {
+	return cell_hash(p_x >> 6, p_z >> 6, 0x27D4EB2Fu) & 7u;
+}
+
+// blue_rank() with the block's symmetry already known: loops over a tile's cells take it once a block.
+float blue_rank_sym(const uint16_t *p_ranks, int p_x, int p_z, uint32_t p_sym) {
+	int x = p_x & (BLUE_SIZE - 1);
+	int z = p_z & (BLUE_SIZE - 1);
+	if (p_sym & 1u) {
+		x = BLUE_SIZE - 1 - x;
+	}
+	if (p_sym & 2u) {
+		z = BLUE_SIZE - 1 - z;
+	}
+	if (p_sym & 4u) {
+		SWAP(x, z);
+	}
+	return (float(p_ranks[z * BLUE_SIZE + x]) + 0.5f) / float(BLUE_SIZE * BLUE_SIZE);
+}
+
 // A cell's rank in [0, 1): the mask, turned or mirrored per 64-cell block so it does not repeat.
 float blue_rank(int p_x, int p_z) {
 	const uint16_t *ranks = blue_ranks();
-	const uint32_t sym = cell_hash(p_x >> 6, p_z >> 6, 0x27D4EB2Fu) & 7u;
+	const uint32_t sym = blue_block_sym(p_x, p_z);
 	int x = p_x & (BLUE_SIZE - 1);
 	int z = p_z & (BLUE_SIZE - 1);
 	if (sym & 1u) {
@@ -329,6 +353,111 @@ void GrassField3D::_fit_tile_size(int p_cap, int p_tris) {
 	}
 }
 
+// The blade's shadow LODs: rows of the blade_segments strip dropped, each LOD keyed by the largest distance from a full
+// blade's vertex to the coarse blade's matching edge (its silhouette error), so a cascade takes a LOD while that error
+// stays within one texel, the mesh LOD rule the camera uses with pixels (mesh_surface_get_lod(): key / floor <=
+// threshold, the floor one texel at the default threshold). The shape is the vertex shader's: the length-preserving bend
+// (Jahrmann and Wimmer 2017) at every lean up to its 1.45 rad cap (a trampled or lodged blade), the arch when blade_arch
+// is on, the tallest blade (p_height) at its widest (p_width), and the taper to the tip.
+Dictionary GrassField3D::_blade_shadow_lods(int p_segments, float p_height, float p_width, float p_arch) {
+	struct Shape {
+		float ang = 0.0f;
+		float arch = 0.0f; // 0: the plain bend
+	};
+	LocalVector<Shape> shapes;
+	for (int a = 0; a <= 29; a++) {
+		shapes.push_back({ 1.45f * float(a) / 29.0f, 0.0f });
+		if (p_arch > 0.0f) {
+			for (int k = 1; k <= 4; k++) {
+				shapes.push_back({ 1.45f * float(a) / 29.0f, p_arch * 1.5f * 1.6f * float(k) / 4.0f });
+			}
+		}
+	}
+	// A blade point in the bending plane: x along the lean, y up, z across (the width, side -0.5..0.5).
+	auto point = [&](const Shape &p_shape, float p_t, float p_side) {
+		Vector3 c;
+		if (p_shape.arch > 0.0f) {
+			const float b0 = p_shape.ang * 0.3f;
+			const float b1 = MIN(p_shape.ang + p_shape.arch, 2.5f);
+			const float db = b1 - b0;
+			const float bt = b0 + db * p_t;
+			const Vector2 arc = Math::abs(db) > 1e-3f ? Vector2(Math::cos(b0) - Math::cos(bt), Math::sin(bt) - Math::sin(b0)) / db : Vector2(Math::sin(b0), Math::cos(b0)) * p_t;
+			c = Vector3(arc.x, arc.y, 0.0f) * p_height;
+		} else {
+			const float ang = p_shape.ang;
+			const Vector3 tip = Vector3(Math::sin(ang), Math::cos(ang), 0.0f) * p_height;
+			const Vector3 mid = Vector3(0.18f * Math::sin(ang), 0.62f * Math::cos(ang * 0.35f), 0.0f) * p_height;
+			c = 2.0f * p_t * (1.0f - p_t) * mid + p_t * p_t * tip;
+		}
+		const float taper = 1.0f - 0.9f * p_t * p_t;
+		return c + Vector3(0.0f, 0.0f, p_side * p_width * taper);
+	};
+	Dictionary lods;
+	float last = 0.0f;
+	for (int coarse = p_segments - 1; coarse >= 1; coarse--) {
+		LocalVector<int> rows;
+		for (int i = 0; i < coarse; i++) {
+			const int r = int(Math::round(float(i) * float(p_segments) / float(coarse)));
+			if (rows.is_empty() || r > rows[rows.size() - 1]) {
+				rows.push_back(r);
+			}
+		}
+		rows.push_back(p_segments); // The tip.
+		float error = 0.0f;
+		for (const Shape &shape : shapes) {
+			for (uint32_t k = 0; k + 1 < rows.size(); k++) {
+				const int r0 = rows[k];
+				const int r1 = rows[k + 1];
+				for (int j = r0 + 1; j < r1; j++) {
+					for (int e = 0; e < 2; e++) {
+						const float side = e == 0 ? -0.5f : 0.5f;
+						const Vector3 full = point(shape, float(j) / float(p_segments), side);
+						const Vector3 a = point(shape, float(r0) / float(p_segments), side);
+						const Vector3 b = r1 == p_segments ? point(shape, 1.0f, 0.0f) : point(shape, float(r1) / float(p_segments), side);
+						error = MAX(error, full.distance_to(Geometry3D::get_closest_point_to_segment(full, a, b)));
+					}
+				}
+			}
+		}
+		const float key = error;
+		if (key <= last) {
+			continue;
+		}
+		last = key;
+		PackedInt32Array idx;
+		for (uint32_t k = 0; k + 2 < rows.size(); k++) {
+			const int a = rows[k] * 2;
+			const int b = rows[k + 1] * 2;
+			idx.append_array(PackedInt32Array({ a, b, a + 1, a + 1, b, b + 1 }));
+		}
+		const int a = rows[rows.size() - 2] * 2;
+		idx.append_array(PackedInt32Array({ a, p_segments * 2, a + 1 }));
+		lods[key] = idx;
+	}
+	return lods;
+}
+
+// Shadow-only LODs (docs/ideas/gpu-driven-plants.md, step 5h): the blade's own vertices with fewer rows, drawn only into
+// the sun's cascades, each picked by the cascade's texel (rendering/mesh_lod/lod_change/shadow_texel_lod). A shadow
+// caster LOD apart from the visual one, as Horizon's vegetation (Guerrilla, GDC 2018) and Unreal's advice for foliage
+// shadows (LOD clamping in the shadow pass, Fortnite's VSM 2023); the camera, its depth prepass (LOD 0 of the same
+// vertices) and the path tracer keep the full blade.
+void GrassField3D::_update_blade_shadow_mesh() {
+	if (blade_mesh.is_null() || !blade_mesh_plain) {
+		return;
+	}
+	if (!shadow_lods || blade_segments < 2) {
+		blade_mesh->set_shadow_mesh(Ref<ArrayMesh>());
+		return;
+	}
+	const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
+	Ref<ArrayMesh> shadow;
+	shadow.instantiate();
+	shadow->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, blade_mesh->surface_get_arrays(0), TypedArray<Array>(), _blade_shadow_lods(blade_segments, h, blade_width * 2.8f, blade_arch));
+	shadow->set_custom_aabb(blade_mesh->get_custom_aabb());
+	blade_mesh->set_shadow_mesh(shadow);
+}
+
 void GrassField3D::_ensure_resources() {
 	if (blade_mesh.is_null() && crop != CROP_NONE) {
 		blade_mesh = _make_crop_mesh(false);
@@ -375,6 +504,8 @@ void GrassField3D::_ensure_resources() {
 		// Bent and scaled in the shader: bounds for the tallest blade bent any way.
 		const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
 		blade_mesh->set_custom_aabb(AABB(Vector3(-h, -0.05f, -h), Vector3(2.0f * h, h + 0.1f, 2.0f * h)));
+		blade_mesh_plain = true;
+		_update_blade_shadow_mesh();
 		// The path tracer merges a MultiMesh into one BLAS only under a triangle cap; above it every
 		// blade becomes its own TLAS record, far slower to build and trace (grass.md, stage 3).
 		const int tris = 2 * (blade_segments - 1) + 1;
@@ -728,6 +859,26 @@ vec3 grass_wind_ambient(vec3 wp, float h, float time, float omega0, float jitter
 vec3 grass_wind(vec3 wp, float h, float time, float omega0, float jitter) {
 	return grass_wind_ambient(wp, h, time, omega0, jitter) + fire_wind_at(wp.xz);
 }
+
+// For instance_state(), once per blade per frame in compute (docs/ideas/gpu-driven-plants.md): a blade that vertex()
+// shrinks to nothing, past the outer band or thinned out of a far ring, is left out of the culled draws, so none of its
+// vertices run. The same tests as vertex() below, with a margin so only blades certain to be gone are dropped.
+bool grass_blade_gone(vec3 base_w, vec4 custom) {
+	bool gone = false;
+	if (custom.y < 0.0) {
+		float rd = max(length(base_w.xz - fade_band.xy), 1e-3);
+		float rk = min(ring_band.x * ring_band.x / (rd * rd), 1.0);
+		float near_keep = fade_band.w > 0.0 ? clamp((fade_band.z - rd) / fade_band.w, 0.0, 1.0) : 0.0;
+		float far_keep = ring_band.z > 0.0 ? clamp((ring_band.y - rd) / ring_band.z, 0.0, 1.0) : 1.0;
+		float rank = exp2(-floor(custom.w) / 1024.0);
+		gone = rk * (1.0 - near_keep) * far_keep / rank < 0.999;
+	} else if (fade_band.w > 0.0) {
+		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
+		float order = floor(custom.w) / 256.0;
+		gone = keep_b * 1.15 < order - 0.001;
+	}
+	return gone;
+}
 )";
 	if (crop != CROP_NONE) {
 		code += R"(
@@ -810,6 +961,10 @@ void crop_spikelet(float k, float n, vec3 top, vec3 e1, vec3 e2, float ear_len, 
 	r_len = ear_len / n * 2.5 * r_prof;
 	r_dir = normalize(tg + r_out * 0.42);
 	r_base = c + r_out * half_w * 0.2;
+}
+
+void instance_state() {
+	CULL = grass_blade_gone(MODEL_MATRIX[3].xyz, INSTANCE_CUSTOM);
 }
 
 void vertex() {
@@ -1161,6 +1316,12 @@ void fragment() {
 }
 )";
 	} else {
+		if (blade_pose_state) {
+			code += "#define GRASS_BLADE_POSE\n"; // Step 3f: the blade's whole pose per blade (else 3d: its wind only).
+		}
+		if (_shadow_thin_supported()) {
+			code += "#define GRASS_SHADOW_THIN\n"; // The cull thins the blades per cascade; the kept ones widen here.
+		}
 		code += R"(
 varying float v_t;
 varying float v_dry;
@@ -1187,6 +1348,12 @@ varying float v_trod; // Trodden flat on a worn path (its rest lean past any swa
 uniform float color_variation;
 uniform float fibre_shading = 0.8;
 uniform float blade_arch = 0.0;
+uniform bool blade_state = true; // GrassField3D.blade_state: the wind from instance_state() (off: per vertex, A/B).
+#ifdef GRASS_SHADOW_THIN
+// Coverage-preserving shadow thinning (GrassField3D.shadow_thinning; docs/ideas/grass-shadow-lod.md): the blade width
+// and least keep fraction the tiles' MultiMeshes cull by (multimesh_set_shadow_thinning()); x 0: off.
+uniform vec2 shadow_thin;
+#endif
 )";
 		code += GRASS_COLOR_CODE;
 		code += VegetationLight::SHADER_CODE;
@@ -1194,18 +1361,10 @@ uniform float blade_arch = 0.0;
 		code += VegetationFire::ASH_CODE;
 		code += R"(
 
-void vertex() {
-	// The season's standing height (GrassField3D.season_height_for): short in winter, regrown by early summer.
-	float h = INSTANCE_CUSTOM.x * season_height;
-	float w = INSTANCE_CUSTOM.y;
-	float light_q = floor(INSTANCE_CUSTOM.z / 4.0);
-	float rest_lean = INSTANCE_CUSTOM.z - light_q * 4.0;
-	v_trod = smoothstep(1.1, 2.2, rest_lean);
-	v_light = light_q / 100.0 * 1.5;
-	float rnd = fract(INSTANCE_CUSTOM.w);
-	float t = VERTEX.y;
-	float side = VERTEX.x;
-	vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+// The blade's stand before the wind (vertex() and instance_state() share it, so both get the same height for the
+// wind): its season, burn, grazing, climate, mowing, fairy ring and terracette changes to the height h and width w,
+// and what the fragment needs of them (graze, hay, cut, fairy_dead: vertex() passes them on as varyings).
+void grass_blade_stand(vec3 base_w, mat3 to_local, float rnd, inout float h, inout float w, out float graze, out float crop, out float hay, out vec3 cut, out vec3 hay_shift, out float hay_lift, out vec2 hay_lay, out vec3 fairy, out float fairy_dead) {
 	// Regrowth on burnt ground comes up short: a year after a grassland wildfire the sward stands about 40% lower
 	// (visual obstruction -39%, Parker et al. 2024) and is largely back by two and a half. burn_flush_map is
 	// 1 - smoothstep(0, 1.5 yr, age): resprouts a few centimetres high in the first months (a fifth of the height
@@ -1216,16 +1375,15 @@ void vertex() {
 			h *= 1.0 - 0.9 * sqrt(textureLod(burn_flush_map, fuv_h, 0.0).r);
 		}
 	}
-	mat3 to_local = inverse(mat3(MODEL_MATRIX));
 	// Deer lawns (Putman 1986; Kuijper et al. 2009): where deer graze hard the blades are bitten down to about
 	// graze_height, a few new leaves a little over it; the blade keeps its width, so the turf reads dense and even.
-	v_graze = 0.0;
-	float crop = 1.0;
+	graze = 0.0;
+	crop = 1.0;
 	if (graze_rect.z > 0.0) {
 		vec2 guv = (base_w.xz - graze_rect.xy) / graze_rect.zw;
 		if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
 			vec2 gr = textureLod(graze_map, guv, 0.0).rg;
-			v_graze = gr.r;
+			graze = gr.r;
 			// Boar rooting (g: the share torn out): those blades are gone, the rest stand short and thin on the
 			// turned soil.
 			if (fract(rnd * 7.77) < gr.g) {
@@ -1241,13 +1399,13 @@ void vertex() {
 			float bite = fract(rnd * 5.31);
 			float crop_h = graze_height * patch_h * (0.5 + 0.8 * bite * bite + (fract(rnd * 3.17) < 0.12 ? 0.6 : 0.0));
 			float h_full = h;
-			h = mix(h, min(h, crop_h), v_graze);
+			h = mix(h, min(h, crop_h), graze);
 			crop = clamp(h / max(h_full, 1e-4), 0.0, 1.0);
 			// Regrowth after a bite is fine young leaf: narrower blades keep the short turf from reading as teeth. A
 			// grazed sward is mostly perennial ryegrass, leaves 2 to 6 mm wide (Lolium perenne, Flora of China 22): 0.35
 			// to 0.55 of the meadow blade. The turf ground under the sward (get_ground_shader_code()) closes it between
 			// them.
-			w *= 1.0 - v_graze * (0.45 + 0.2 * fract(rnd * 9.13));
+			w *= 1.0 - graze * (0.45 + 0.2 * fract(rnd * 9.13));
 		}
 	}
 	// Drylands (climate_bare, WorldContracts::bare_patch): the sward grows in the clumps of cover, none on the bare soil
@@ -1285,11 +1443,11 @@ void vertex() {
 	// windrows (two swaths to a row, 6 m apart, an estimate) and baled (hay takes about three days of good weather to
 	// cure: UNH; rarely under three in the UK: FAO, Grassland Fodder Conservation); then carted. The gathering moves each
 	// blade across its row, so a windrow holds the grass of its whole strip.
-	v_hay = -1.0;
-	v_cut = vec3(1.0, 0.0, 0.0);
-	vec3 hay_shift = vec3(0.0);
-	float hay_lift = 0.0;
-	vec2 hay_lay = vec2(0.0);
+	hay = -1.0;
+	cut = vec3(1.0, 0.0, 0.0);
+	hay_shift = vec3(0.0);
+	hay_lift = 0.0;
+	hay_lay = vec2(0.0);
 	if (mow_rect.z > 0.0) {
 		vec2 muv = (base_w.xz - mow_rect.xy) / mow_rect.zw;
 		if (all(greaterThanEqual(muv, vec2(0.0))) && all(lessThan(muv, vec2(1.0)))) {
@@ -1303,14 +1461,14 @@ void vertex() {
 					// The canopy over the ground is the stubble's now, not the sward's: the sky reaches down into it,
 					// so the ambient darkening (AO below) takes the leaf area left, about the height left (the
 					// regrowth's leaves fill out its height).
-					v_cut.x = clamp(regrown / max(h, 1e-3), 0.0, 1.0);
+					cut.x = clamp(regrown / max(h, 1e-3), 0.0, 1.0);
 					if (fract(rnd * 13.7) >= 0.6 || md >= 3.5) {
 						h = regrown;
 						// The cut stub keeps the pale of the stem bases and sheaths the cut lays open (turf cut low "turns
 						// yellow or brown", "the stem tissue is exposed": UC IPM, Scalping; K-State, Scalping Turf), under
 						// the green leaves growing back from the base; the stub itself greens a little in the light over
 						// a couple of weeks (an estimate).
-						v_cut.yz = vec2(clamp(stub / max(regrown, 1e-3), 0.0, 1.0), 1.0 - 0.6 * smoothstep(5.0, 21.0, md));
+						cut.yz = vec2(clamp(stub / max(regrown, 1e-3), 0.0, 1.0), 1.0 - 0.6 * smoothstep(5.0, 21.0, md));
 					} else {
 						vec2 rd = vec2(cos(ms.g), sin(ms.g));
 						vec2 rn = vec2(-rd.y, rd.x);
@@ -1336,9 +1494,9 @@ void vertex() {
 						vec2 ll = (to_local * vec3(lw.x, 0.0, lw.y)).xz;
 						hay_lay = length(ll) > 1e-4 ? normalize(ll) : vec2(0.0, 1.0);
 						w *= pitch > 0.0 ? 1.0 : 1.4;
-						v_hay = md;
-						// Rain on it while it lay (mow_state b, mm): v_cut.z carries the dulling (no stub on a lying blade).
-						v_cut.z = smoothstep(2.0, 25.0, ms.b);
+						hay = md;
+						// Rain on it while it lay (mow_state b, mm): cut.z carries the dulling (no stub on a lying blade).
+						cut.z = smoothstep(2.0, 25.0, ms.b);
 					}
 				}
 			}
@@ -1346,8 +1504,8 @@ void vertex() {
 	}
 	// Meadow fairy rings (fairy_rings.h; Shantz and Piemeisel 1917): the dark, lush front stands taller; behind it the
 	// dead band, its blades browned, shorter and some gone to bare soil; then a weaker lush band inside.
-	v_fairy_dead = 0.0;
-	vec3 fairy = vec3(0.0);
+	fairy_dead = 0.0;
+	fairy = vec3(0.0);
 	if (fairy_rings > 0.0) {
 		fairy = fairy_ring_bands(base_w.xz);
 		h *= 1.0 + 0.4 * (fairy.x + fairy.z);
@@ -1357,7 +1515,7 @@ void vertex() {
 				w = 0.0;
 			}
 			h *= 1.0 - 0.35 * fairy.y;
-			v_fairy_dead = step(fract(rnd * 19.1), 0.9 * fairy.y);
+			fairy_dead = step(fract(rnd * 19.1), 0.9 * fairy.y);
 		}
 	}
 	// Terracettes (docs/ideas/vegetation.md, "Terracettes"): on steep grazed hillsides the stock walk the slope across,
@@ -1366,7 +1524,7 @@ void vertex() {
 	// by 40, about 3.4 m apart in their model). The steps themselves are the ground's; here the sward: a worn, short,
 	// thinned band on each tread, combed along it, and the grass on the risers left a little taller. Bands follow the
 	// height with a wander of a few decimetres, so they keep to the contours and drift as real ones do.
-	if (terracettes > 0.0 && ground_data_rect.z > 0.0 && v_hay < 0.0) {
+	if (terracettes > 0.0 && ground_data_rect.z > 0.0 && hay < 0.0) {
 		vec2 tts = vec2(textureSize(ground_data_map, 0));
 		vec2 tuv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
 		vec2 tdu = vec2(1.0 / tts.x, 0.0);
@@ -1389,11 +1547,25 @@ void vertex() {
 			}
 		}
 	}
-	// A far ring blade (negative width; GrassField3D::_build_ring_tile()): one of a set thinned with the square of
-	// the distance from the field's centre, each blade dropping at its own rank (w's integer part: -log2 of it, in
-	// 1/1024ths) and the ones left widened, so coverage holds and no ring shows (Ghost of Tsushima, Wohllaib GDC
-	// 2021). They come in over the near blades' outer band, which they mirror, and go over the rings' own end
-	// band, where the voxel shell takes over. From the field's centre, not the camera: the shadow pass agrees.
+}
+
+// The blade's pose (docs/ideas/gpu-driven-plants.md, step 3f): everything vertex() needs of a blade that is the same
+// for all its vertices, worked out by instance_state() once per blade per frame (each half at its own time) or by
+// vertex() itself without a state. 0: the lean and turn (off), the height, the width. 1: the bitten share (crop), the
+// outer band's or far ring's scale, flags (1 lying face up, 2 a far ring blade), the ground opened's sink (go.z).
+// 2: the hay's gathering shift (x, z) and lift, the terracette step. wind_given: the wind (xyz) and the terracette step
+// (w) come from wind_lift (step 3d's state, when only those are kept per blade). The other outs are what the fragment needs
+// (vertex() passes them on as varyings; a pass that reads none of them leaves their work out).
+void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool wind_given, vec4 wind_lift, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 fairy, out vec3 melt, out vec2 wash, out vec2 snow_pk) {
+	// The season's standing height (GrassField3D.season_height_for): short in winter, regrown by early summer.
+	float h = custom.x * season_height;
+	float w = custom.y;
+	float rest_lean = custom.z - floor(custom.z / 4.0) * 4.0;
+	float rnd = fract(custom.w);
+	float hay_lift;
+	vec3 hay_shift;
+	vec2 hay_lay;
+	grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
 	bool ring_blade = w < 0.0;
 	float ring_s = 1.0;
 	if (ring_blade) {
@@ -1403,15 +1575,13 @@ void vertex() {
 		w *= min(inversesqrt(rk), ring_band.w);
 		float near_keep = fade_band.w > 0.0 ? clamp((fade_band.z - rd) / fade_band.w, 0.0, 1.0) : 0.0;
 		float far_keep = ring_band.z > 0.0 ? clamp((ring_band.y - rd) / ring_band.z, 0.0, 1.0) : 1.0;
-		float rank = exp2(-floor(INSTANCE_CUSTOM.w) / 1024.0);
+		float rank = exp2(-floor(custom.w) / 1024.0);
 		ring_s = smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank);
 	}
 
-	vec2 snow_pk = snow_pack_at(base_w);
-	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the sward, which it lets through by the blade's colour
-	// and back light) needs the varyings, not the blade's shape: the hit is already where raster draws it. Only a
-	// blade under a snow surface needs its shape there (v_snow, by its height under the pack). The sea's minimal
-	// any-hit pass; NVIDIA's ray tracing best practices.
+	snow_pk = snow_pack_at(base_w);
+	// The path tracer's any-hit (IN_ANY_HIT, main's minimal any-hit pass) needs the blade's varyings, not its shape:
+	// no wind or trample there, except under a snow surface, where the shape sets v_snow (vertex()'s `shape`).
 	bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
 	vec2 off = vec2(0.0, rest_lean);
 	if (shape) {
@@ -1419,7 +1589,7 @@ void vertex() {
 		// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
 		// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
 		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-		vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
+		vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h * 0.66, 0.05), time, omega0, rnd);
 		vec2 wl = wind_l.xz;
 		float ws = length(wl);
 		// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
@@ -1456,7 +1626,7 @@ void vertex() {
 	// flat in swirls, pale from the dark, and where it lay 45 to 60 days and more, with patches of grey snow mould
 	// (Typhula; UMass Extension, Penn State turf lab): grey lint-like mycelium at the melt, then straw to grey-brown,
 	// brittle, matted patches. It stands and greens again over about three weeks. Drifts and hollows lie longer.
-	v_melt = vec3(0.0);
+	melt = vec3(0.0);
 	if (snowmelt > 0.0) {
 		float fi = clamp((base_w.y - melt_band0.x) / melt_band0.y, 0.0, 14.999);
 		int bi = int(fi);
@@ -1470,7 +1640,7 @@ void vertex() {
 			off = mix(off, vec2(cos(swirl), sin(swirl)) * 1.35, mat);
 			float spot = smoothstep(0.6, 0.68, grass_noise(base_w.xz * 2.2 + 9.1)) * smoothstep(0.3, 0.5, grass_noise(base_w.xz * 0.15 + 77.0));
 			float mould = spot * smoothstep(45.0, 75.0, lie) * (1.0 - smoothstep(12.0, 40.0, since));
-			v_melt = vec3(mat, mould, since);
+			melt = vec3(mat, mould, since);
 		}
 	}
 	// Ruts and puddles (mud round 5): pressed blades lie flat, each its own way; where the soil is opened they are gone.
@@ -1497,7 +1667,7 @@ void vertex() {
 		vec2 luv = (base_w.xz - lodge_rect.xy) / lodge_rect.zw;
 		if (all(greaterThan(luv, vec2(0.0))) && all(lessThan(luv, vec2(1.0)))) {
 			vec3 lg = textureLod(lodge_map, luv, 0.0).rgb;
-			float la = lg.b * (1.0 - v_graze);
+			float la = lg.b * (1.0 - graze);
 			float lr = fract(rnd * 61.7);
 			if (la > 0.004 && lr < la * 1.6) {
 				vec2 ld = lg.rg * 2.0 - 1.0;
@@ -1516,7 +1686,7 @@ void vertex() {
 	// before lying and pressed out from the middle, standing up again over about ten days. Not in a mown meadow or a
 	// lawn too short to show it.
 	float bed_face_up = 0.0;
-	if (deer_beds > 0.0 && v_hay < 0.0 && h > 0.12) {
+	if (deer_beds > 0.0 && hay < 0.0 && h > 0.12) {
 		vec3 bed = deer_bed(base_w.xz, deer_bed_day);
 		if (bed.x > 0.0) {
 			float bj = (fract(rnd * 23.9) - 0.5) * 0.5;
@@ -1537,7 +1707,7 @@ void vertex() {
 	// Under the last flood's mark (WorldWater.high_water_at): the current combed the blades flat downstream and left
 	// them grey with silt, with a sharp line at the crest (USGS, Koenig et al. 2016: folded-grass wash lines); they
 	// stand again over weeks, the silt washes off over months.
-	v_wash = vec2(0.0);
+	wash = vec2(0.0);
 	if (flood_rect.z > 0.0) {
 		vec2 fuv = (base_w.xz - flood_rect.xy) / flood_rect.zw;
 		if (all(greaterThan(fuv, vec2(0.0))) && all(lessThan(fuv, vec2(1.0)))) {
@@ -1555,7 +1725,7 @@ void vertex() {
 				// Pressed lowest in the strand line's band just under the crest, where the wrack lies on them.
 				float strand = smoothstep(line - 0.12, line - 0.07, base_w.y);
 				h *= mix(1.0, mix(0.9, 0.4, strand), comb);
-				v_wash = vec2(comb, under * (1.0 - smoothstep(20.0, 120.0, fl.g)));
+				wash = vec2(comb, under * (1.0 - smoothstep(20.0, 120.0, fl.g)));
 			}
 		}
 	}
@@ -1569,76 +1739,223 @@ void vertex() {
 		w *= mix(1.0, 0.6, gone);
 		off *= 1.0 - 0.8 * gone;
 	}
-	if (v_hay >= 0.0) {
+	if (hay >= 0.0) {
 		off = hay_lay * (1.42 + 0.06 * fract(rnd * 9.7)); // Cut: lying, not standing.
 	}
+	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
+	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
+	// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
+	// where the last blade is gone, the width of the band.
+	float scale = 1.0;
+	if (ring_blade) {
+		scale = ring_s;
+	} else if (fade_band.w > 0.0) {
+		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
+		float order = floor(custom.w) / 256.0;
+		scale = smoothstep(order, order + 0.15, keep_b * 1.15);
+	}
+	// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
+	r_pose0 = vec4(off, h, w);
+	r_pose1 = vec4(crop, scale, bed_face_up + (ring_blade ? 2.0 : 0.0), go.z);
+	r_pose2 = vec4(hay_shift.x, hay_shift.z, hay_lift, wind_given ? wind_lift.w : grass_terracette_lift(base_w));
+}
+
+// The blade's points from its pose (grass_blade_pose()): the bend, arch, taper, view-facing widening, fade and the
+// steps under it. For this frame's position and, in the motion pass's one call (step 3g), last frame's from last
+// frame's pose and camera.
+vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, float side, float rnd, mat3 to_local, vec3 base_w, vec3 cam_w, out vec3 r_tangent, out vec3 r_across) {
+	vec2 off = pose0.xy;
+	float h = pose0.z;
+	float w = pose0.w;
+	float crop = pose1.x;
+	float bed_face_up = mod(pose1.z, 2.0);
+	bool ring_blade = pose1.z >= 2.0;
+	vec3 hay_shift = vec3(pose2.x, 0.0, pose2.y);
+	float hay_lift = pose2.z;
+	// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
+	float ang = min(length(off), 1.45);
+	vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
+	vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
+	vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
+	vec3 p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
+	vec3 tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
+	// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
+	// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
+	// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
+	// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
+	// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
+	// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
+	if (blade_arch > 0.0 && hay < 0.0) {
+		float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
+		float b0 = ang * 0.3;
+		float b1 = min(ang + arch, 2.5);
+		float db = b1 - b0;
+		float bt = b0 + db * t;
+		vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
+		p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
+		tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+	}
+	vec3 across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
+	if (blade_arch > 0.0 && hay < 0.0) {
+		across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
+	}
+	// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
+	// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
+	float tl = t * crop;
+	float taper = 1.0 - 0.9 * tl * tl;
+	p += across * side * w * taper;
+	// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
+	// view-space thickening), so the field stays full from every side. Always towards the main
+	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
+	// sward would cast about twice the shadow it has.
+	vec3 cam_l = to_local * (cam_w - base_w);
+	vec2 to_cam = cam_l.xz - p.xz;
+	float cam_d = length(to_cam);
+	if (cam_d > 1e-3) {
+		to_cam /= cam_d;
+		float edge = 1.0 - abs(to_cam.y);
+		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+	}
+	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
+	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
+	// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
+	// where the last blade is gone, the width of the band.
+	if (ring_blade || fade_band.w > 0.0) {
+		p *= pose1.y;
+	}
+	p -= to_local * vec3(0.0, pose1.w, 0.0);
+	if (hay >= 0.0) {
+		p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
+	}
+	// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
+	p += to_local * vec3(0.0, pose2.w, 0.0);
+	r_tangent = tangent;
+	r_across = across;
+	return p;
+}
+
+// Once per blade per frame in compute (docs/ideas/gpu-driven-plants.md, steps 3d and 3f): the blade's pose
+// (grass_blade_pose(): its stand, the wind through its oscillator, trampling, snow, lodging and the rest) is per
+// blade, yet vertex() would work it out for each of its vertices in every pass (twice in the motion pass). STATE_0 to
+// STATE_2: the pose. Blades certain to be gone are culled and get no state.
+void instance_state() {
+	bool gone = grass_blade_gone(MODEL_MATRIX[3].xyz, INSTANCE_CUSTOM);
+	CULL = gone;
+	STATE_0 = vec4(0.0);
+#ifdef GRASS_BLADE_POSE
+	STATE_1 = vec4(0.0);
+	STATE_2 = vec4(0.0);
+#endif
+	if (!gone && blade_state) {
+		// As vertex() works them out, so the values are the same to the bit.
+		vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+		mat3 to_local = inverse(mat3(MODEL_MATRIX));
+#ifdef GRASS_BLADE_POSE
+		vec4 s0, s1, s2;
+		float graze, crop, hay, fairy_dead;
+		vec3 cut, fairy, melt;
+		vec2 wash, snow_pk;
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), s0, s1, s2, graze, crop, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+		STATE_0 = s0;
+		STATE_1 = s1;
+		STATE_2 = s2;
+#else
+		// Step 3d: the wind and the terracette step only (one vec4 a blade).
+		float h = INSTANCE_CUSTOM.x * season_height;
+		float w = INSTANCE_CUSTOM.y;
+		float rnd = fract(INSTANCE_CUSTOM.w);
+		float graze, crop, hay, hay_lift, fairy_dead;
+		vec3 cut, hay_shift, fairy;
+		vec2 hay_lay;
+		grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
+		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
+		STATE_0 = vec4(to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd), grass_terracette_lift(base_w));
+#endif
+	}
+}
+
+void vertex() {
+	float light_q = floor(INSTANCE_CUSTOM.z / 4.0);
+	float rest_lean = INSTANCE_CUSTOM.z - light_q * 4.0;
+	v_trod = smoothstep(1.1, 2.2, rest_lean);
+	v_light = light_q / 100.0 * 1.5;
+	float rnd = fract(INSTANCE_CUSTOM.w);
+	float t = VERTEX.y;
+	float side = VERTEX.x;
+	vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	mat3 to_local = inverse(mat3(MODEL_MATRIX));
+	// The blade's pose from the instance state when it is there (once per blade per frame), else worked out here.
+	// The fragment's values come from the same function either way: in the state's branch only they are kept.
+	bool st = INSTANCE_STATE_VALID && blade_state;
+	vec4 pose0, pose1, pose2;
+	float graze, crop_f, hay, fairy_dead;
+	vec3 cut, fairy, melt;
+	vec2 wash, snow_pk;
+#ifdef GRASS_BLADE_POSE
+	if (st) {
+		vec4 unused0, unused1, unused2;
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), unused0, unused1, unused2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+		pose0 = INSTANCE_STATE_0;
+		pose1 = INSTANCE_STATE_1;
+		pose2 = INSTANCE_STATE_2;
+	} else {
+		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+	}
+#else
+	grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+#endif
+	v_graze = graze;
+	v_hay = hay;
+	v_cut = cut;
+	v_fairy_dead = fairy_dead;
+	v_melt = melt;
+	v_wash = wash;
+	float h = pose0.z;
+	float crop = pose1.x;
+	bool ring_blade = pose1.z >= 2.0;
+	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the sward, which it lets through by the blade's colour
+	// and back light) needs the varyings, not the blade's shape: the hit is already where raster draws it. Only a
+	// blade under a snow surface needs its shape there (v_snow, by its height under the pack). The sea's minimal
+	// any-hit pass; NVIDIA's ray tracing best practices.
+	bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
 	vec3 p = vec3(0.0);
 	vec3 across = vec3(1.0, 0.0, 0.0);
 	vec3 tangent = vec3(0.0, 1.0, 0.0);
 	if (shape) {
-		// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
-		float ang = min(length(off), 1.45);
-		vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
-		vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
-		vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
-		p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
-		tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
-		// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
-		// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
-		// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
-		// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
-		// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
-		// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
-		if (blade_arch > 0.0 && v_hay < 0.0) {
-			float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
-			float b0 = ang * 0.3;
-			float b1 = min(ang + arch, 2.5);
-			float db = b1 - b0;
-			float bt = b0 + db * t;
-			vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
-			p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
-			tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+		float side_w = side;
+#ifdef GRASS_SHADOW_THIN
+		// In a cascade whose texel is wider than a blade the cull keeps a share p of the blades (by a hash of each one's
+		// position): each kept blade casts 1 / p as wide, so the shadow's coverage stays (Cook et al. 2007, stochastic
+		// simplification). The same p as the cull's: clamp(width / texel, keep_min, 1).
+		if (SHADOW_TEXEL > 0.0 && shadow_thin.x > 0.0) {
+			side_w = side / clamp(shadow_thin.x / SHADOW_TEXEL, shadow_thin.y, 1.0);
 		}
-		across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
-		if (blade_arch > 0.0 && v_hay < 0.0) {
-			across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
-		}
-		// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
-		// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
-		float tl = t * crop;
-		float taper = 1.0 - 0.9 * tl * tl;
-		p += across * side * w * taper;
-		// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
-		// view-space thickening), so the field stays full from every side. Always towards the main
-		// camera: in a shadow pass the light's camera would widen every blade across the sun and the
-		// sward would cast about twice the shadow it has.
-		vec3 cam_l = to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w);
-		vec2 to_cam = cam_l.xz - p.xz;
-		float cam_d = length(to_cam);
-		if (cam_d > 1e-3) {
-			to_cam /= cam_d;
-			float edge = 1.0 - abs(to_cam.y);
-			p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
-		}
+#endif
+		p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
 		// Rounded across its width, as a real blade.
 		vec3 n = normalize(cross(across, tangent));
-		// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
-		// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
-		// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
-		// where the last blade is gone, the width of the band.
-		if (ring_blade) {
-			p *= ring_s;
-		} else if (fade_band.w > 0.0) {
-			float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
-			float order = floor(INSTANCE_CUSTOM.w) / 256.0;
-			p *= smoothstep(order, order + 0.15, keep_b * 1.15);
+		// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
+		// out at PREV_TIME) through the same points; the rest of the blade's work is shared.
+		if (PREVIOUS_VERTEX_WANTED) {
+			vec4 q0, q1, q2;
+			float q_graze, q_crop, q_hay, q_fairy_dead;
+			vec3 q_cut, q_fairy, q_melt;
+			vec2 q_wash, q_snow;
+			bool stp = INSTANCE_STATE_PREVIOUS_VALID && blade_state;
+#ifdef GRASS_BLADE_POSE
+			if (stp) {
+				q0 = INSTANCE_STATE_PREVIOUS_0;
+				q1 = INSTANCE_STATE_PREVIOUS_1;
+				q2 = INSTANCE_STATE_PREVIOUS_2;
+			} else {
+				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, false, vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+			}
+#else
+			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
+#endif
+			vec3 q_tangent, q_across;
+			PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across);
 		}
-		p -= to_local * vec3(0.0, go.z, 0.0);
-		if (v_hay >= 0.0) {
-			p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
-		}
-		// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
-		p += to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
 		VERTEX = p;
 		NORMAL = normalize(n + across * side * 0.9);
 	}
@@ -1927,8 +2244,10 @@ void fragment() {
 	_publish_graze();
 	_publish_mow();
 	material->set_shader_parameter("view_facing", view_facing);
+	material->set_shader_parameter("shadow_thin", _shadow_thin_params());
 	material->set_shader_parameter("fibre_shading", fibre_shading);
 	material->set_shader_parameter("blade_arch", blade_arch);
+	material->set_shader_parameter("blade_state", blade_state);
 	material->set_shader_parameter("fade_band", fade_band);
 	material->set_shader_parameter("ring_band", ring_band);
 	material->set_shader_parameter("ground_data_map", ground_data_tex);
@@ -2168,6 +2487,7 @@ void GrassField3D::_update_mow_state(int p_day) {
 		meadows[i].rain_sent = meadows[i].rain;
 		img->set_pixel(int(i), 0, Color(meadows[i].current, meadows[i].row_angle, meadows[i].rain, 1.0f));
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (mow_state_texture.is_valid()) {
 		mow_state_texture->update(img);
 	} else {
@@ -2951,6 +3271,7 @@ void GrassField3D::_crop_ground_step() {
 				slot++;
 			}
 		}
+		_motion_bump_tiles();
 		if (crop_plots_texture.is_valid() && crop_plots_texture->get_size() == Vector2(256, 4)) {
 			crop_plots_texture->update(img);
 		} else {
@@ -3232,6 +3553,7 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	for (int i = 0; i < 64; i++) {
 		img->set_pixel(i, 0, Color(i >= 1 && uint32_t(i - 1) < plots.size() && i <= MAX_PLOTS ? plots[i - 1].current : crop_stage, 0, 0));
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (crop_stage_texture.is_valid()) {
 		crop_stage_texture->update(img);
 	} else {
@@ -3250,7 +3572,40 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	p_material->set_shader_parameter("crop_lai", density * 4.0f * cs.leaf_length * leaf_scale * 2.0f * cs.leaf_width * 0.75f);
 }
 
+// BERLENGA_GRASS_TILE_PROF=1: where a near tile's build spends its CPU time (diagnostics, stage sums printed every
+// 32 tiles): light grid, undergrowth and wear grids, candidates, rules grid, heights, MultiMesh setup, fill dispatch
+// queued, node.
+static void tile_prof_mark(int p_stage) {
+	static int enabled = -1;
+	if (enabled < 0) {
+		enabled = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1" ? 1 : 0;
+	}
+	if (!enabled) {
+		return;
+	}
+	static uint64_t last = 0;
+	static double sums[8] = {};
+	static int tiles_seen = 0;
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (p_stage == -1) {
+		last = now;
+		return;
+	}
+	if (p_stage == -2) {
+		if (++tiles_seen % 32 == 0) {
+			print_line(vformat("GRASS_TILE_PROF tiles=%d ms_per_tile light=%.2f grids=%.2f cand=%.2f rules=%.2f heights=%.2f setup=%.2f fill=%.2f node=%.2f", tiles_seen, sums[0] / 32000.0, sums[1] / 32000.0, sums[2] / 32000.0, sums[3] / 32000.0, sums[4] / 32000.0, sums[5] / 32000.0, sums[6] / 32000.0, sums[7] / 32000.0));
+			for (double &v : sums) {
+				v = 0.0;
+			}
+		}
+		return;
+	}
+	sums[p_stage] += double(now - last);
+	last = now;
+}
+
 void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
+	tile_prof_mark(-1);
 	const float keep = 1.0f / float(1 << p_lod);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
 	const float x0 = p_tile.x * tile_size;
@@ -3279,6 +3634,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 			light_grid[gz * lg + gx] = (1.0f - sh) * (p_map ? VegetationLight::exposure(p_map, sun_mean, q.x, q.z) : 1.0f);
 		}
 	}
+	tile_prof_mark(0);
 	// The undergrowth's shade on the sward (bracken, bramble), on the same grid: the blades thin
 	// out under their stands.
 	const VegetationField3D *under = _get_undergrowth();
@@ -3308,6 +3664,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 	const float width = blade_width / Math::sqrt(keep);
 	// Crops are CPU-built for now (farmland stage 1).
 	const bool tile_excluded = !exclusions.is_empty() && exclusions.any_in(Rect2(x0, z0, tile_size, tile_size));
+	tile_prof_mark(1);
 	if (gpu_fill && crop == CROP_NONE && !tile_excluded && is_gpu_fill_available()) {
 		_build_tile_gpu(p_tile, p_lod, p_map, r.ptr(), canopy, light_grid, sward_grid, wear_grid, lg, width);
 		return;
@@ -3522,7 +3879,10 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 		tile.mmi = memnew(MultiMeshInstance3D);
 		tile.mmi->set_multimesh(mm);
 		tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
+		tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+		_shadow_thin_apply(tile.mmi);
 		add_child(tile.mmi, false, INTERNAL_MODE_BACK);
+		_attach_ray_shell(tile.mmi, p_map);
 		blade_count += xforms.size();
 	}
 	tiles.insert(p_tile, tile);
@@ -3548,16 +3908,30 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	LocalVector<float> cand;
 	const bool rocks = _tile_has_obstacles(x0, z0);
 	const bool holed = !holes.is_empty() && holes.any_in(Rect2(x0, z0, tile_size, tile_size).grow(OBSTACLE_MARGIN));
+	// The rocks over the tile's blade cells on a 1 m grid (VegetationObstaclePatch): the same answers as
+	// obstacle_grid.blocks() without its hashed buckets per blade, and the blue-noise block's symmetry taken once a
+	// block. Together they were most of a tile's CPU time (the whole bench field's candidates 153 -> 53 ms).
+	VegetationObstaclePatch rock_patch;
+	if (rocks) {
+		rock_patch.build(obstacle_grid, Rect2(ix0 * cell, iz0 * cell, (ix1 - ix0 + 1) * cell, (iz1 - iz0 + 1) * cell), OBSTACLE_MARGIN);
+	}
+	const uint16_t *ranks = blue_ranks();
 	for (int iz = iz0; iz < iz1; iz++) {
+		int sym_block = INT32_MIN;
+		uint32_t sym = 0;
 		for (int ix = ix0; ix < ix1; ix++) {
-			const float rank = blue_rank(ix, iz);
+			if ((ix >> 6) != sym_block) {
+				sym_block = ix >> 6;
+				sym = blue_block_sym(ix, iz);
+			}
+			const float rank = blue_rank_sym(ranks, ix, iz, sym);
 			if (rank >= keep) {
 				continue;
 			}
 			if (rocks) {
 				// The blade's root as the shader places it (the same hash), kept out of the rocks.
 				const uint32_t hj = cell_hash(ix, iz, 0x85EBCA6Bu);
-				if (obstacle_grid.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell), OBSTACLE_MARGIN)) {
+				if (rock_patch.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell))) {
 					continue;
 				}
 			}
@@ -3579,6 +3953,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 		}
 	}
 	const int count = int(cand.size() / 3);
+	tile_prof_mark(2);
 	Tile tile;
 	tile.lod = p_lod;
 	tile.generation = generation;
@@ -3614,6 +3989,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 				suit[j * sg_n + i] = v;
 			}
 		}
+		tile_prof_mark(3);
 		map_rect = p_map->get_map_rect();
 		if (height_image.is_null() || height_rect != map_rect) {
 			height_image = p_map->get_channel_image(TerrainDataMap3D::CHANNEL_HEIGHT);
@@ -3644,6 +4020,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 			}
 		}
 	}
+	tile_prof_mark(4);
 	if (suit.is_empty()) {
 		suit.push_back(1.0f);
 	}
@@ -3722,13 +4099,20 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	const float reach = 1.0f + _hay_reach(); // Hay is gathered across its rows in the shader.
 	const AABB world_box(Vector3(x0 - reach, y_min - 0.2f, z0 - reach), Vector3(tile_size + 2.0f * reach, y_max - y_min + top + 0.2f, tile_size + 2.0f * reach));
 	mm->set_custom_aabb(to_local.xform(world_box));
+	tile_prof_mark(5);
 	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), in, count));
+	tile_prof_mark(6);
 	tile.mmi = memnew(MultiMeshInstance3D);
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
+	tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+	_shadow_thin_apply(tile.mmi);
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
+	_attach_ray_shell(tile.mmi, p_map);
 	blade_count += count;
 	tiles.insert(p_tile, tile);
+	tile_prof_mark(7);
+	tile_prof_mark(-2);
 }
 
 void GrassField3D::_free_tile(Tile &p_tile) {
@@ -3737,6 +4121,7 @@ void GrassField3D::_free_tile(Tile &p_tile) {
 		if (mm.is_valid()) {
 			blade_count -= mm->get_instance_count();
 		}
+		_count_ray_shell_free(p_tile.mmi);
 		remove_child(p_tile.mmi);
 		memdelete(p_tile.mmi);
 		p_tile.mmi = nullptr;
@@ -3814,6 +4199,7 @@ void GrassField3D::_free_ring_tile(RingTile &p_tile) {
 		if (mm.is_valid()) {
 			ring_blade_count -= mm->get_instance_count();
 		}
+		_count_ray_shell_free(p_tile.mmi);
 		remove_child(p_tile.mmi);
 		memdelete(p_tile.mmi);
 		p_tile.mmi = nullptr;
@@ -3920,6 +4306,7 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 		const float ring_size = RING_TILE * float(1 << w.key.z);
 		_rocks_for(Rect2(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size));
 		// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
+		tile_builds.y++;
 		_build_ring_tile(w.key, MAX(w.d - 0.25f * RING_TILE * float(1 << w.key.z), 0.0f), p_map, tile);
 		ring_tiles.insert(w.key, tile);
 	}
@@ -4168,9 +4555,11 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	r_tile.mmi->set_multimesh(mm);
 	// Shadows from the nearer rings only: past a hundred metres or so a blade's shadow is under a pixel (the near
 	// tiles' self shade in their light term carries the sward's darkening).
-	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
+	_shadow_thin_apply(r_tile.mmi);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
+	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << level), p_map);
 	ring_blade_count += xforms.size();
 }
 
@@ -4286,9 +4675,11 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), in, count));
 	r_tile.mmi = memnew(MultiMeshInstance3D);
 	r_tile.mmi->set_multimesh(mm);
-	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
+	_shadow_thin_apply(r_tile.mmi);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
+	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
 	ring_blade_count += count;
 }
 
@@ -4341,50 +4732,23 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 	return mean * (0.55f + 0.6f * unit(hp, 0)) * (0.85f + 0.3f * unit(hc, 0)) * MIN(suit * 1.25f, 1.0f);
 }
 
-void GrassField3D::_free_shell_tile(ShellTile &p_tile) {
-	if (p_tile.mi) {
-		remove_child(p_tile.mi);
-		memdelete(p_tile.mi);
-		p_tile.mi = nullptr;
-	}
-}
-
-void GrassField3D::_free_shell() {
-	for (KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
-		_free_shell_tile(kv.value);
-	}
-	shell_tiles.clear();
-	shell_column_count = 0;
-}
-
-void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_map) {
-	if (!far_shell || crop != CROP_NONE || !is_inside_tree() || fade_owner != this || radius <= 0.0f) {
-		if (!shell_tiles.is_empty()) {
-			_free_shell();
-		}
-		return;
-	}
-	const bool rings = _rings_active();
-	const float in_end = rings ? far_ring_range : fade_band.z;
-	const float in_band = rings ? far_ring_range * 0.2f : fade_band.w;
-	const float out_end = MAX(far_shell_range, in_end + 1.0f);
-	const float out_band = MIN(out_end * 0.2f, out_end - in_end);
-	if (shell_material.is_null()) {
-		Ref<Shader> sh;
-		sh.instantiate();
-		String code = "shader_type spatial;\nrender_mode cull_disabled;\n\n";
-		code += "// GrassField3D far shell (docs/ideas/grass.md, \"Far grass\"): the sward as voxel columns on the ground.\n";
-		code += "uniform float sward_height = 0.3; // The blades' mean height (m) this season: how thin snow covers the sward.\n";
-		code += "uniform float season_height = 1.0; // The columns' height over their summer height (GrassField3D.season_height_for).\n";
-		code += "uniform vec2 shell_center;\nuniform vec4 shell_band; // x: where it is fully up, y: the band it rises over, z: where it is gone, w: the band it sinks over.\n";
-		// The climate code first: the turf (get_ground_shader_code()) cures by its wc_climate_cured.
-		code += "uniform bool climate_bare = true;\nglobal uniform sampler2D terrain_climate_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_climate_rect;\nglobal uniform vec4 weather_climate;\nglobal uniform sampler2D terrain_frost_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_frost_rect;\n";
-		code += WorldContracts::climate_bare_shader_code();
-		code += get_ground_shader_code();
-		// Thin snow over the far sward, as on the blades (get_snow_sward_shader_code()).
-		code += BaseMaterial3D::get_snow_functions_code(true);
-		code += get_snow_sward_shader_code();
-		code += R"(
+// The shell's shader: the far shell's (cull disabled, rising in and sinking out over its bands) or, for p_ray, the
+// blade tiles' path tracing stand-ins' (_attach_ray_shell(): only their outer faces, so a ray leaving a blade inside
+// the sward passes out through the top).
+String GrassField3D::_shell_shader_code(bool p_ray) const {
+	String code = p_ray ? "shader_type spatial;\nrender_mode cull_back;\n\n" : "shader_type spatial;\nrender_mode cull_disabled;\n\n";
+	code += "// GrassField3D far shell (docs/ideas/grass.md, \"Far grass\"): the sward as voxel columns on the ground.\n";
+	code += "uniform float sward_height = 0.3; // The blades' mean height (m) this season: how thin snow covers the sward.\n";
+	code += "uniform float season_height = 1.0; // The columns' height over their summer height (GrassField3D.season_height_for).\n";
+	code += "uniform vec2 shell_center;\nuniform vec4 shell_band; // x: where it is fully up, y: the band it rises over, z: where it is gone, w: the band it sinks over.\n";
+	// The climate code first: the turf (get_ground_shader_code()) cures by its wc_climate_cured.
+	code += "uniform bool climate_bare = true;\nglobal uniform sampler2D terrain_climate_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_climate_rect;\nglobal uniform vec4 weather_climate;\nglobal uniform sampler2D terrain_frost_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_frost_rect;\n";
+	code += WorldContracts::climate_bare_shader_code();
+	code += get_ground_shader_code();
+	// Thin snow over the far sward, as on the blades (get_snow_sward_shader_code()).
+	code += BaseMaterial3D::get_snow_functions_code(true);
+	code += get_snow_sward_shader_code();
+	code += R"(
 varying vec3 v_wp;
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -4434,13 +4798,222 @@ void fragment() {
 	SPECULAR = grass_ground_specular(v_wp, 0.3);
 }
 )";
-		sh->set_code(add_camera_cutout(code));
-		shell_material.instantiate();
-		shell_material->set_shader(sh);
-		shell_material->set_shader_parameter("climate_bare", climate_bare);
+	return add_camera_cutout(code);
+}
+
+void GrassField3D::_ensure_shell_materials() {
+	for (int k = 0; k < 2; k++) {
+		Ref<ShaderMaterial> &m = k == 0 ? shell_material : ray_shell_material;
+		if (m.is_null()) {
+			Ref<Shader> sh;
+			sh.instantiate();
+			sh->set_code(_shell_shader_code(k == 1));
+			m.instantiate();
+			m->set_shader(sh);
+			m->set_shader_parameter("climate_bare", climate_bare);
+			// The stand-ins stand at full height everywhere: no bands.
+			m->set_shader_parameter("shell_band", Vector4());
+		}
+		m->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
+		m->set_shader_parameter("season_height", season_height);
 	}
-	shell_material->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
-	shell_material->set_shader_parameter("season_height", season_height);
+}
+
+// Path tracing stand-ins for the blade tiles (docs/ideas/grass-ray-standin.md, with the Mega Geometry thread): the
+// blades are shaped in vertex() and never rest, so every tile is a capture of its own. The stand-in is the far shell's
+// sward (_shell_mesh(): columns at the blades' mean height and the far ground's colour; real geometry, as NVIDIA's
+// distant small plants stamped into the terrain, HPG 2026, and Unreal 5.7's Nanite Foliage voxels), static and opaque,
+// facing out. One shell per 16 m area holds every meadow layer (the tallest layer's columns where it grows, the lower
+// layers' where only they do): nested shells per layer would be overlapping BLASes for no visible gain, since a ray
+// stops at the outer one. Each layer's near tiles link to the area shell under their middle (its neighbours' shells
+// cover their edges); the far rings, the widest field's only, each get one of their own. The renderer gives a shell the
+// diffuse bounces and, past where a camera pixel is as wide as the sward is tall (the shell's own error; the raster
+// takes its far shell at about that distance too), every ray, while the linked tiles' blades leave the path tracer.
+namespace {
+constexpr float RAY_SHELL_AREA = 16.0f;
+const StringName &ray_proxy_method() {
+	static const StringName method = "instance_set_ray_proxy_instance";
+	return method;
+}
+bool ray_shell_show() {
+	// BERLENGA_RAY_SHELL_SHOW=1: shells without the renderer's link, so raster draws them (a look at their shape).
+	static const bool show = OS::get_singleton()->get_environment("BERLENGA_RAY_SHELL_SHOW") == "1";
+	return show;
+}
+bool ray_shell_stats() {
+	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_RAY_PROXY_STATS") == "1";
+	return stats;
+}
+} // namespace
+
+HashMap<Vector2i, GrassField3D::RayShellArea> GrassField3D::ray_shell_areas;
+LocalVector<GrassField3D *> GrassField3D::meadow_nodes;
+
+bool GrassField3D::_ray_shells_wanted() const {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	return ray_shells && crop == CROP_NONE && rs && (rs->has_method(ray_proxy_method()) || ray_shell_show());
+}
+
+float GrassField3D::_ray_shell_size() const {
+	// The sward's mean standing height: how far the shell's top may be from any blade's. The renderer hands every ray to
+	// the shell where a camera pixel times rendering/pathtracing/ray_proxy_camera_pixels reaches the size given here, so
+	// the height is scaled to switch where the sward stands ray_shell_pixels tall on screen instead: NVIDIA's foliage path
+	// tracer merges and swaps instances at 4 px of screen-space error (van Antwerpen et al., "Real-time Path Tracing of
+	// Massive Dynamic Foliage", HPG 2026), about 60 m at 1080p and a 60 degree view for a 0.26 m sward.
+	const float height = MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
+	const float band = float(GLOBAL_GET("rendering/pathtracing/ray_proxy_camera_pixels"));
+	return height * (band > 0.0f ? band : 1.0f) / MAX(ray_shell_pixels, 0.05f);
+}
+
+void GrassField3D::_link_ray_shell(MultiMeshInstance3D *p_target, MeshInstance3D *p_shell) {
+	if (!ray_shell_show() && p_target->is_inside_tree() && p_shell->is_inside_tree()) {
+		RenderingServer::get_singleton()->call(ray_proxy_method(), p_target->get_instance(), p_shell->get_instance(), _ray_shell_size());
+	}
+}
+
+MeshInstance3D *GrassField3D::_make_ray_shell(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, int &r_tris) {
+	_ensure_shell_materials();
+	int columns = 0;
+	Ref<ArrayMesh> mesh = _shell_mesh(p_key, p_tile, p_cells, p_map, true, columns);
+	r_tris = 0;
+	if (mesh.is_null()) {
+		return nullptr;
+	}
+	MeshInstance3D *mi = memnew(MeshInstance3D);
+	mi->set_mesh(mesh);
+	mi->set_name("RayShell");
+	r_tris = mesh->surface_get_array_index_len(0) / 3;
+	ray_shell_triangles += r_tris;
+	if (ray_shell_stats()) {
+		print_line(vformat("GRASS_RAY_SHELL area=%d,%d size_m=%.1f columns=%d tris=%d proxy_size=%.3f", p_key.x, p_key.y, p_tile, columns, r_tris, _ray_shell_size()));
+	}
+	return mi;
+}
+
+void GrassField3D::_attach_ray_shell(MultiMeshInstance3D *p_mmi, TerrainDataMap3D *p_map) {
+	if (!p_mmi || !_ray_shells_wanted() || !p_mmi->is_inside_tree()) {
+		return;
+	}
+	const AABB box = p_mmi->get_global_transform().xform(p_mmi->get_aabb());
+	const Vector3 mid = box.get_center();
+	const Vector2i key(int(Math::floor(mid.x / RAY_SHELL_AREA)), int(Math::floor(mid.z / RAY_SHELL_AREA)));
+	RayShellArea *area = ray_shell_areas.getptr(key);
+	if (!area) {
+		RayShellArea a;
+		a.shell = _make_ray_shell(key, RAY_SHELL_AREA, int(RAY_SHELL_AREA), p_map, a.tris); // 1 m columns.
+		if (!a.shell) {
+			return;
+		}
+		// Hosted by a tile linked to it, so it leaves with the last of them (_detach_ray_shell() moves it on).
+		a.world = get_global_transform(); // Its vertices are in this field's space.
+		p_mmi->add_child(a.shell, false, INTERNAL_MODE_BACK);
+		a.shell->set_global_transform(a.world);
+		ray_shell_areas.insert(key, a);
+		area = ray_shell_areas.getptr(key);
+	}
+	area->targets.push_back(p_mmi);
+	_link_ray_shell(p_mmi, area->shell);
+}
+
+void GrassField3D::_detach_ray_shell(MultiMeshInstance3D *p_mmi) {
+	for (KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		RayShellArea &a = kv.value;
+		if (!a.targets.has(p_mmi)) {
+			continue;
+		}
+		a.targets.erase(p_mmi);
+		if (a.shell->get_parent() == p_mmi) {
+			if (a.targets.is_empty()) {
+				ray_shell_triangles -= a.tris;
+				p_mmi->remove_child(a.shell);
+				memdelete(a.shell); // The renderer drops the links.
+				ray_shell_areas.erase(kv.key);
+			} else {
+				// To another tile linked to it, in the same place; its links stay.
+				a.shell->reparent(a.targets[0], false);
+				if (a.shell->is_inside_tree()) {
+					a.shell->set_global_transform(a.world);
+				}
+			}
+		}
+		return;
+	}
+}
+
+void GrassField3D::_attach_ring_ray_shell(MultiMeshInstance3D *p_mmi, const Vector2i &p_key, float p_tile, TerrainDataMap3D *p_map) {
+	if (!p_mmi || !_ray_shells_wanted() || !p_mmi->is_inside_tree()) {
+		return;
+	}
+	// Columns 1.5 m wide, at most 42 a side as the far shell's.
+	int tris = 0;
+	MeshInstance3D *mi = _make_ray_shell(p_key, p_tile, CLAMP(int(Math::round(p_tile / 1.5f)), 1, 42), p_map, tris);
+	if (!mi) {
+		return;
+	}
+	p_mmi->add_child(mi, false, INTERNAL_MODE_BACK); // The ring tile's transform is the field's.
+	_link_ray_shell(p_mmi, mi);
+}
+
+void GrassField3D::_count_ray_shell_free(MultiMeshInstance3D *p_mmi) {
+	MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_mmi->get_node_or_null(NodePath("RayShell")));
+	bool area_hosted = false;
+	for (const KeyValue<Vector2i, RayShellArea> &kv : ray_shell_areas) {
+		area_hosted = area_hosted || kv.value.shell == mi;
+	}
+	if (mi && !area_hosted && mi->get_mesh().is_valid() && mi->get_mesh()->get_surface_count() > 0) {
+		ray_shell_triangles -= mi->get_mesh()->surface_get_array_index_len(0) / 3;
+	}
+	_detach_ray_shell(p_mmi);
+}
+
+void GrassField3D::set_ray_shell_pixels(float p_pixels) {
+	p_pixels = MAX(p_pixels, 0.05f);
+	if (ray_shell_pixels == p_pixels) {
+		return;
+	}
+	ray_shell_pixels = p_pixels;
+	if (ray_shells) {
+		rebuild(); // The shells link again with the new size.
+	}
+}
+
+void GrassField3D::set_ray_shells(bool p_enabled) {
+	if (ray_shells == p_enabled) {
+		return;
+	}
+	ray_shells = p_enabled;
+	rebuild();
+}
+
+void GrassField3D::_free_shell_tile(ShellTile &p_tile) {
+	if (p_tile.mi) {
+		remove_child(p_tile.mi);
+		memdelete(p_tile.mi);
+		p_tile.mi = nullptr;
+	}
+}
+
+void GrassField3D::_free_shell() {
+	for (KeyValue<Vector2i, ShellTile> &kv : shell_tiles) {
+		_free_shell_tile(kv.value);
+	}
+	shell_tiles.clear();
+	shell_column_count = 0;
+}
+
+void GrassField3D::_update_shell(const Vector2 &p_center, TerrainDataMap3D *p_map) {
+	if (!far_shell || crop != CROP_NONE || !is_inside_tree() || fade_owner != this || radius <= 0.0f) {
+		if (!shell_tiles.is_empty()) {
+			_free_shell();
+		}
+		return;
+	}
+	const bool rings = _rings_active();
+	const float in_end = rings ? far_ring_range : fade_band.z;
+	const float in_band = rings ? far_ring_range * 0.2f : fade_band.w;
+	const float out_end = MAX(far_shell_range, in_end + 1.0f);
+	const float out_band = MIN(out_end * 0.2f, out_end - in_end);
+	_ensure_shell_materials();
 	shell_material->set_shader_parameter("shell_center", p_center);
 	shell_material->set_shader_parameter("shell_band", Vector4(in_end, in_band, out_end, out_band));
 	const float start = in_end - in_band;
@@ -4487,6 +5060,7 @@ void fragment() {
 			shell_tiles.erase(w.key);
 		}
 		ShellTile tile;
+		tile_builds.z++;
 		_build_shell_tile(w.key, w.cells, p_map, tile);
 		shell_tiles.insert(w.key, tile);
 	}
@@ -4505,11 +5079,28 @@ void fragment() {
 void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, TerrainDataMap3D *p_map, ShellTile &r_tile) {
 	r_tile.generation = generation;
 	r_tile.cells = p_cells;
+	int columns = 0;
+	Ref<ArrayMesh> mesh = _shell_mesh(p_key, SHELL_TILE, p_cells, p_map, false, columns);
+	if (mesh.is_null()) {
+		return;
+	}
+	r_tile.mi = memnew(MeshInstance3D);
+	r_tile.mi->set_mesh(mesh);
+	// Its shadows are under a pixel this far out; the path tracer traces them anyway.
+	r_tile.mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	r_tile.mi->set_name(vformat("GrassShell_%d_%d", p_key.x, p_key.y));
+	add_child(r_tile.mi, false, INTERNAL_MODE_BACK);
+	shell_column_count += columns;
+}
+
+// The sward's columns over the tile p_key of p_tile metres (p_cells a side), in the field's space: the far shell's
+// mesh and, with p_ray, a blade tile's path tracing stand-in (outward-facing triangles, the stand-in material).
+Ref<ArrayMesh> GrassField3D::_shell_mesh(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, bool p_ray, int &r_columns) {
 	Ref<PlantSpecies> r = rules;
 	if (r.is_null()) {
 		r.instantiate();
 	}
-	const float cell = SHELL_TILE / float(p_cells);
+	const float cell = p_tile / float(p_cells);
 	const int bx = p_key.x * p_cells;
 	const int bz = p_key.y * p_cells;
 	const int n = p_cells + 2;
@@ -4517,9 +5108,18 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 	LocalVector<float> hgt;
 	hgt.resize(n * n);
 	int columns = 0;
+	r_columns = 0;
 	for (int j = 0; j < n; j++) {
 		for (int i = 0; i < n; i++) {
 			hgt[j * n + i] = _shell_column(bx + i - 1, bz + j - 1, cell, r.ptr(), p_map);
+			if (p_ray) {
+				// Every meadow layer: the tallest column where several grow.
+				for (const GrassField3D *g : meadow_nodes) {
+					if (g != this && g->rules.is_valid()) {
+						hgt[j * n + i] = MAX(hgt[j * n + i], g->_shell_column(bx + i - 1, bz + j - 1, cell, g->rules.ptr(), p_map));
+					}
+				}
+			}
 		}
 	}
 	// Corners: jittered by a hash shared with the neighbours, on the ground. With a ring of two more, for the lift below.
@@ -4593,12 +5193,73 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 			colors.push_back(Color(p_shade[c], p_shade[c], p_shade[c], 1.0f));
 			uv2s.push_back(Vector2(p_h[c], 0.0f));
 		}
-		idx.append_array(PackedInt32Array({ first_v, first_v + 1, first_v + 2, first_v, first_v + 2, first_v + 3 }));
+		// A stand-in's faces look out (front faces wind clockwise in Godot: their cross product points away).
+		if (p_ray && (p_v[1] - p_v[0]).cross(p_v[2] - p_v[0]).dot(p_out) > 0.0f) {
+			idx.append_array(PackedInt32Array({ first_v, first_v + 2, first_v + 1, first_v, first_v + 3, first_v + 2 }));
+		} else {
+			idx.append_array(PackedInt32Array({ first_v, first_v + 1, first_v + 2, first_v, first_v + 2, first_v + 3 }));
+		}
 	};
+	if (p_ray) {
+		// The path tracing stand-in is one sheet over the sward, not columns: the columns' walls and steps, fine where a
+		// pixel is wider than the sward is tall, showed as dark blocks once the stand-in took the camera's rays nearer
+		// (60 m at 1080p). Each corner stands at the mean height of the four cells round it, so the sheet follows the
+		// sward's top and slopes to the ground at its edges; cells with no sward are left out, so paths, water and bare
+		// patches stay open (cut out as geometry, so the stand-in stays opaque with no any-hit). NVIDIA's foliage path
+		// tracer stands distant small plants in as a surface over the terrain the same way (van Antwerpen et al., HPG 2026).
+		LocalVector<int> vid;
+		vid.resize(m * m);
+		for (int j = 0; j < m; j++) {
+			for (int i = 0; i < m; i++) {
+				vid[j * m + i] = -1;
+			}
+		}
+		auto corner_h = [&](int p_i, int p_j) -> float {
+			return 0.25f * (hgt[p_j * n + p_i] + hgt[p_j * n + p_i + 1] + hgt[(p_j + 1) * n + p_i] + hgt[(p_j + 1) * n + p_i + 1]);
+		};
+		auto top = [&](int p_i, int p_j) -> Vector3 {
+			p_i = CLAMP(p_i, 0, m - 1);
+			p_j = CLAMP(p_j, 0, m - 1);
+			return corner[p_j * m + p_i] + Vector3(0.0f, corner_h(p_i, p_j), 0.0f);
+		};
+		auto vertex_of = [&](int p_i, int p_j) -> int {
+			int &v = vid[p_j * m + p_i];
+			if (v < 0) {
+				v = verts.size();
+				const float ch = corner_h(p_i, p_j);
+				Vector3 nn = (top(p_i, p_j + 1) - top(p_i, p_j - 1)).cross(top(p_i + 1, p_j) - top(p_i - 1, p_j));
+				if (nn.y < 0.0f) {
+					nn = -nn;
+				}
+				nn = nn.length_squared() > 1e-12f ? nn.normalized() : Vector3(0, 1, 0);
+				verts.push_back(to_local.xform(top(p_i, p_j)));
+				normals.push_back(to_local.basis.xform(nn).normalized());
+				colors.push_back(Color(1.0f, 1.0f, 1.0f, 1.0f));
+				uv2s.push_back(Vector2(ch, 0.0f));
+			}
+			return v;
+		};
+		for (int j = 0; j < p_cells; j++) {
+			for (int i = 0; i < p_cells; i++) {
+				if (hgt[(j + 1) * n + i + 1] <= 0.0f) {
+					continue;
+				}
+				columns++;
+				const int q[4] = { vertex_of(i, j), vertex_of(i + 1, j), vertex_of(i + 1, j + 1), vertex_of(i, j + 1) };
+				// Facing up (front faces wind clockwise seen from their front in Godot).
+				const Vector3 a0 = top(i, j), a1 = top(i + 1, j), a2 = top(i + 1, j + 1);
+				if ((a1 - a0).cross(a2 - a0).y > 0.0f) {
+					idx.append_array(PackedInt32Array({ q[0], q[2], q[1], q[0], q[3], q[2] }));
+				} else {
+					idx.append_array(PackedInt32Array({ q[0], q[1], q[2], q[0], q[2], q[3] }));
+				}
+			}
+		}
+	}
 	// The four sides: neighbour offset, and the two corners (in the corner grid) of the shared edge.
 	const int side_d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 	const int side_c[4][4] = { { 1, 0, 1, 1 }, { 0, 1, 0, 0 }, { 1, 1, 0, 1 }, { 0, 0, 1, 0 } };
-	for (int j = 0; j < p_cells; j++) {
+	for (int j = 0; j < (p_ray ? 0 : p_cells); j++) {
 		for (int i = 0; i < p_cells; i++) {
 			const float h = hgt[(j + 1) * n + i + 1];
 			if (h <= 0.0f) {
@@ -4632,7 +5293,7 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 		}
 	}
 	if (verts.is_empty()) {
-		return;
+		return Ref<ArrayMesh>();
 	}
 	Array arrays;
 	arrays.resize(Mesh::ARRAY_MAX);
@@ -4644,14 +5305,9 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
-	mesh->surface_set_material(0, shell_material);
-	r_tile.mi = memnew(MeshInstance3D);
-	r_tile.mi->set_mesh(mesh);
-	// Its shadows are under a pixel this far out; the path tracer traces them anyway.
-	r_tile.mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-	r_tile.mi->set_name(vformat("GrassShell_%d_%d", p_key.x, p_key.y));
-	add_child(r_tile.mi, false, INTERNAL_MODE_BACK);
-	shell_column_count += columns;
+	mesh->surface_set_material(0, p_ray ? ray_shell_material : shell_material);
+	r_columns = columns;
+	return mesh;
 }
 
 void GrassField3D::set_far_shell(bool p_enabled) {
@@ -4749,6 +5405,7 @@ void GrassField3D::_read_graze(TerrainDataMap3D *p_map) {
 		return;
 	}
 	const Ref<Image> img = Image::create_from_data(nx, ny, false, Image::FORMAT_RG8, data);
+	_motion_bump_tiles();
 	if (graze_texture.is_valid() && graze_nx == nx && graze_ny == ny) {
 		graze_texture->update(img);
 	} else {
@@ -4792,8 +5449,10 @@ void GrassField3D::set_climate_bare(bool p_on) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("climate_bare", climate_bare && crop == CROP_NONE);
 	}
-	if (shell_material.is_valid()) {
-		shell_material->set_shader_parameter("climate_bare", climate_bare);
+	for (Ref<ShaderMaterial> m : { shell_material, ray_shell_material }) {
+		if (m.is_valid()) {
+			m->set_shader_parameter("climate_bare", climate_bare);
+		}
 	}
 }
 
@@ -4965,6 +5624,7 @@ void GrassField3D::_lodge_upload() {
 			img->set_pixel(x, y, Color(d.x * 0.5f + 0.5f, d.y * 0.5f + 0.5f, lodge_amt[i], 1.0f));
 		}
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (lodge_texture.is_valid()) {
 		lodge_texture->update(img);
 	} else {
@@ -5207,6 +5867,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 				fs.serial++;
 				if (fs.any) {
 					_flood_finish(fs.cells, fs.texture);
+					_motion_bump_tiles();
 				}
 			}
 			if (slow_ms > 0.0f) {
@@ -5430,6 +6091,7 @@ void GrassField3D::_publish_burn_flush() {
 		w[i] = uint8_t(CLAMP(a < 0.0f ? 0.0f : 1.0f - Math::smoothstep(0.0f, 1.5f, a), 0.0f, 1.0f) * 255.0f + 0.5f);
 	}
 	const Ref<Image> img = Image::create_from_data(burn_nx, burn_ny, false, Image::FORMAT_R8, data);
+	_motion_bump_tiles();
 	if (burn_flush_texture.is_valid() && burn_flush_texture->get_width() == burn_nx && burn_flush_texture->get_height() == burn_ny) {
 		burn_flush_texture->update(img);
 	} else {
@@ -5950,6 +6612,32 @@ void GrassField3D::_far_bake_start() {
 // blades is (blades - black) / (white - black): at the low angles a far meadow is seen at, the
 // sheen is up to half of what the blades send, and it turns with the sun as the blades do. Each
 // view renders FAR_BAKE_FRAMES frames, then is read.
+// rendering/vegetation/grass_cast_shadows (per frame): off, no blade casts into the shadow maps (the A/B that sizes
+// what the sward's sun shadows cost; the near tiles' self shade in their light term still darkens the sward).
+int GrassField3D::_blade_shadows(int p_level) const {
+	// Shadows from the nearer rings only: past a hundred metres or so a blade's shadow is under a pixel (the near
+	// tiles' self shade in their light term carries the sward's darkening).
+	return blade_shadows_on && p_level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF;
+}
+
+void GrassField3D::_follow_blade_shadows() {
+	const bool on = GLOBAL_GET_CACHED(bool, "rendering/vegetation/grass_cast_shadows");
+	if (on == blade_shadows_on) {
+		return;
+	}
+	blade_shadows_on = on;
+	for (KeyValue<Vector2i, Tile> &E : tiles) {
+		if (E.value.mmi) {
+			E.value.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &E : ring_tiles) {
+		if (E.value.mmi) {
+			E.value.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(E.key.z));
+		}
+	}
+}
+
 void GrassField3D::_far_bake_step() {
 	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
 	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
@@ -6828,19 +7516,30 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		}
 	}
 	want.sort();
+	const uint64_t t_want = OS::get_singleton()->get_ticks_usec();
 	// Replace a tile only once its successor is ready, so no hole flashes; limit the work a frame.
 	int built = 0;
+	uint64_t rocks_usec = 0;
+	uint64_t free_usec = 0;
+	uint64_t build_usec = 0;
 	for (const Want &w : want) {
 		if (max_tiles_per_frame > 0 && built >= max_tiles_per_frame) {
 			break;
 		}
 		Tile *existing = tiles.getptr(w.tile);
+		const uint64_t tf0 = OS::get_singleton()->get_ticks_usec();
 		if (existing) {
 			_free_tile(*existing);
 			tiles.erase(w.tile);
 		}
+		free_usec += OS::get_singleton()->get_ticks_usec() - tf0;
+		const uint64_t tr0 = OS::get_singleton()->get_ticks_usec();
 		_rocks_for(Rect2(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size));
+		rocks_usec += OS::get_singleton()->get_ticks_usec() - tr0;
+		tile_builds.x++;
+		const uint64_t tb0 = OS::get_singleton()->get_ticks_usec();
 		_build_tile(w.tile, _lod_for(w.d), map);
+		build_usec += OS::get_singleton()->get_ticks_usec() - tb0;
 		built++;
 	}
 	for (const Vector2i &t : drop) {
@@ -6857,8 +7556,14 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		build_msec = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	}
 	last_built = int(want.size()); // Anything wanted (built now or left for later frames), with the far rings' and shell's.
+	const uint64_t tu1 = OS::get_singleton()->get_ticks_usec();
 	_update_rings(c, map);
+	const uint64_t tu2 = OS::get_singleton()->get_ticks_usec();
 	_update_shell(c, map);
+	static const bool update_prof = OS::get_singleton()->get_environment("BERLENGA_GRASS_TILE_PROF") == "1";
+	if (update_prof && (built > 0 || tu2 - tu1 > 2000)) {
+		print_line(vformat("GRASS_UPDATE_PROF before_loop=%.1f free=%.1f build=%.1f near=%.1f ms (rocks %.1f) rings=%.1f ms shell=%.1f ms built=%d", (t_want - t0) / 1000.0, free_usec / 1000.0, build_usec / 1000.0, (tu1 - t0) / 1000.0, rocks_usec / 1000.0, (tu2 - tu1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - tu2) / 1000.0, built));
+	}
 }
 
 // Ground tint: where grass grows the ground under it takes the grass's colour, so the gaps
@@ -7692,6 +8397,73 @@ void GrassField3D::set_blade_arch(float p_arch) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("blade_arch", blade_arch);
 	}
+	_update_blade_shadow_mesh(); // The arch bends the blade between rows: the shadow LODs' errors follow it.
+}
+
+void GrassField3D::set_shadow_lods(bool p_enabled) {
+	shadow_lods = p_enabled;
+	_update_blade_shadow_mesh();
+}
+
+void GrassField3D::set_blade_state(bool p_enabled) {
+	blade_state = p_enabled;
+	if (material.is_valid()) {
+		material->set_shader_parameter("blade_state", blade_state);
+	}
+}
+
+// Coverage-preserving grass shadow LOD (docs/ideas/grass-shadow-lod.md; Cook, Halstead, Planck and Ryu 2007,
+// "Stochastic Simplification of Aggregate Detail"): in a cascade whose texel (SHADOW_TEXEL) is wider than a blade, the
+// GPU cull keeps a share p = clamp(blade_width / texel, keep_min, 1) of the blades and the material widens each kept
+// one by 1 / p. Needs the engine's SHADOW_TEXEL; without it the blades stay whole in every cascade.
+bool GrassField3D::_shadow_thin_supported() {
+	static const bool supported = ShaderTypes::get_singleton() && ShaderTypes::get_singleton()->get_functions(RSE::SHADER_SPATIAL).has("global") && ShaderTypes::get_singleton()->get_functions(RSE::SHADER_SPATIAL)["global"].built_ins.has("SHADOW_TEXEL");
+	return supported;
+}
+
+Vector2 GrassField3D::_shadow_thin_params() const {
+	return shadow_thinning && _shadow_thin_supported() ? Vector2(blade_width, shadow_thin_keep_min) : Vector2();
+}
+
+void GrassField3D::_shadow_thin_apply(MultiMeshInstance3D *p_mmi) const {
+	if (p_mmi && p_mmi->get_multimesh().is_valid()) {
+		const Vector2 t = _shadow_thin_params();
+		RenderingServer::get_singleton()->multimesh_set_shadow_thinning(p_mmi->get_multimesh()->get_rid(), t.x, t.y);
+	}
+}
+
+void GrassField3D::_shadow_thin_update() {
+	if (material.is_valid()) {
+		material->set_shader_parameter("shadow_thin", _shadow_thin_params());
+	}
+	for (KeyValue<Vector2i, Tile> &E : tiles) {
+		if (E.value.mmi) {
+			_shadow_thin_apply(E.value.mmi);
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &E : ring_tiles) {
+		if (E.value.mmi) {
+			_shadow_thin_apply(E.value.mmi);
+		}
+	}
+}
+
+void GrassField3D::set_shadow_thinning(bool p_enabled) {
+	shadow_thinning = p_enabled;
+	_shadow_thin_update();
+}
+
+void GrassField3D::set_shadow_thin_keep_min(float p_keep) {
+	shadow_thin_keep_min = CLAMP(p_keep, 0.01f, 1.0f);
+	_shadow_thin_update();
+}
+
+void GrassField3D::set_blade_pose_state(bool p_enabled) {
+	if (blade_pose_state == p_enabled) {
+		return;
+	}
+	blade_pose_state = p_enabled;
+	rebuild(); // The shader's code changes (its state holds the whole pose or the wind only).
 }
 
 void GrassField3D::set_ground_tint(const Color &p_color) {
@@ -7887,6 +8659,63 @@ void GrassField3D::_trample_step(double p_delta) {
 	}
 }
 
+// The bound every swaying tile and ring declares: how far the blade shader moves a blade from rest in the strongest
+// wind the weather can blow here (WeatherMap3D.get_wind_speed_bound()), through get_bend_bounds(). Without a weather
+// map, or with a snowpack (it presses the sward without telling which blades), the hard caps, which hold whatever
+// presses the blades. Checked twice a second; it steps up at once and down only after a real drop.
+void GrassField3D::_motion_bound_step(double p_delta) {
+	motion_bound_clock -= p_delta;
+	if (motion_bound_clock > 0.0) {
+		return;
+	}
+	motion_bound_clock = 0.5;
+	float speed = 0.0f; // the hard caps
+	const WeatherMap3D *wm = WeatherMap3D::get_active();
+	const WorldSnow *snow = WorldContracts::snow();
+	if (wm && !(snow && snow->has_provider())) {
+		speed = MAX(wm->get_wind_speed_bound(), 0.01f);
+	}
+	motion_bound = VegetationMotionBound::settle(motion_bound, float(get_bend_bounds(speed)["offset"]));
+	for (KeyValue<Vector2i, Tile> &kv : tiles) {
+		VegetationMotionBound::set_bound(kv.value.mmi, motion_bound);
+	}
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		VegetationMotionBound::set_bound(kv.value.mmi, motion_bound);
+	}
+}
+
+void GrassField3D::_motion_bump_tiles() const {
+	for (const KeyValue<Vector2i, Tile> &kv : tiles) {
+		VegetationMotionBound::bump(kv.value.mmi);
+	}
+	for (const KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		VegetationMotionBound::bump(kv.value.mmi);
+	}
+}
+
+void GrassField3D::_motion_bump_rect(const Rect2 &p_rect) {
+	const auto meets = [&](GeometryInstance3D *p_gi) {
+		if (!p_gi || !p_gi->is_inside_tree()) {
+			return false;
+		}
+		const AABB box = p_gi->get_global_transform().xform(p_gi->get_aabb());
+		return Rect2(box.position.x, box.position.z, box.size.x, box.size.z).intersects(p_rect, true);
+	};
+	for (KeyValue<Vector2i, Tile> &kv : tiles) {
+		if (meets(kv.value.mmi)) {
+			VegetationMotionBound::bump(kv.value.mmi);
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		if (meets(kv.value.mmi)) {
+			VegetationMotionBound::bump(kv.value.mmi);
+		}
+	}
+	if (is_inside_tree()) {
+		VegetationMotionBound::bump_pressable_in(get_tree(), p_rect);
+	}
+}
+
 void GrassField3D::_trample_upload() {
 	if (material.is_null()) {
 		return;
@@ -7904,6 +8733,15 @@ void GrassField3D::_trample_upload() {
 	for (int i = 0; i < res * res; i++) {
 		w[i * 2 + 0] = Math::make_half_float(trample[i].x);
 		w[i * 2 + 1] = Math::make_half_float(trample[i].y);
+	}
+	{
+		// The texels this upload changes, in the world, redraw the cached shadows of what they bend: the tiles here
+		// and every pressable plant (PlantGenerator's shader reads the same map). A bent blade reaches past its root
+		// by its height.
+		Rect2 dirty;
+		if (VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty)) {
+			_motion_bump_rect(dirty.grow(MAX(blade_height.x, blade_height.y) * 1.2f));
+		}
 	}
 	if (trample_image.is_valid() && trample_image->get_width() == res) {
 		trample_image->set_data(res, res, false, Image::FORMAT_RGH, data);
@@ -7999,6 +8837,7 @@ void GrassField3D::update_at(const Vector3 &p_center) {
 void GrassField3D::rebuild() {
 	generation++;
 	blade_mesh.unref();
+	blade_mesh_plain = false;
 	crop_mesh_far.unref();
 	material.unref();
 	ground_baked = false;
@@ -8041,6 +8880,9 @@ void GrassField3D::_notification(int p_what) {
 			} else {
 				add_to_group(SNAME("vegetation_crop_aware"));
 				crop_mask = get_crop_field_mask();
+				if (!meadow_nodes.has(this)) {
+					meadow_nodes.push_back(this);
+				}
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -8065,6 +8907,13 @@ void GrassField3D::_notification(int p_what) {
 			if (plant_color_registered) {
 				WorldContracts::unregister_plant_color(this);
 				plant_color_registered = false;
+			}
+			meadow_nodes.erase(this);
+			// The tiles stay with the node; their links to shared shells do not (the shells may be hosted elsewhere).
+			for (KeyValue<Vector2i, Tile> &kv : tiles) {
+				if (kv.value.mmi) {
+					_detach_ray_shell(kv.value.mmi);
+				}
 			}
 			if (crop_nodes.has(this)) {
 				crop_nodes.erase(this);
@@ -8092,6 +8941,7 @@ void GrassField3D::_notification(int p_what) {
 			_free_rings();
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			_follow_blade_shadows();
 			if (Engine::get_singleton()->is_editor_hint()) {
 				// Editor preview: the blades round the editor's view, in the season's look; no trampling, lodging,
 				// floods or far bake.
@@ -8131,6 +8981,7 @@ void GrassField3D::_notification(int p_what) {
 			if (trample_enabled && !trample.is_empty() && !still_frozen) {
 				_trample_step(get_process_delta_time());
 			}
+			_motion_bound_step(get_process_delta_time());
 			phase(3);
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
@@ -8594,9 +9445,11 @@ void GrassField3D::_set_season_height(float p_height) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("season_height", season_height);
 	}
-	if (shell_material.is_valid()) {
-		shell_material->set_shader_parameter("season_height", season_height);
-		shell_material->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
+	for (Ref<ShaderMaterial> m : { shell_material, ray_shell_material }) {
+		if (m.is_valid()) {
+			m->set_shader_parameter("season_height", season_height);
+			m->set_shader_parameter("sward_height", 0.5f * (blade_height.x + blade_height.y) * season_height);
+		}
 	}
 }
 
@@ -8777,6 +9630,11 @@ void GrassField3D::_bind_methods() {
 	GRASS_BIND(set_view_facing, get_view_facing, "facing")
 	GRASS_BIND(set_fibre_shading, get_fibre_shading, "amount")
 	GRASS_BIND(set_blade_arch, get_blade_arch, "arch")
+	GRASS_BIND(set_shadow_lods, is_shadow_lods, "enabled")
+	GRASS_BIND(set_blade_state, is_blade_state, "enabled")
+	GRASS_BIND(set_blade_pose_state, is_blade_pose_state, "enabled")
+	GRASS_BIND(set_shadow_thinning, is_shadow_thinning, "enabled")
+	GRASS_BIND(set_shadow_thin_keep_min, get_shadow_thin_keep_min, "keep")
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &GrassField3D::set_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_shot"), &GrassField3D::is_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_frozen"), &GrassField3D::is_still_frozen);
@@ -8805,6 +9663,9 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ring_blade_count"), &GrassField3D::get_ring_blade_count);
 	ClassDB::bind_method(D_METHOD("get_ring_tile_count"), &GrassField3D::get_ring_tile_count);
 	ClassDB::bind_method(D_METHOD("get_ring_build_msec"), &GrassField3D::get_ring_build_msec);
+	ClassDB::bind_method(D_METHOD("set_ray_shells", "enabled"), &GrassField3D::set_ray_shells);
+	ClassDB::bind_method(D_METHOD("is_ray_shells"), &GrassField3D::is_ray_shells);
+	ClassDB::bind_method(D_METHOD("get_ray_shell_triangles"), &GrassField3D::get_ray_shell_triangles);
 	ClassDB::bind_method(D_METHOD("set_far_shell", "enabled"), &GrassField3D::set_far_shell);
 	ClassDB::bind_method(D_METHOD("is_far_shell"), &GrassField3D::is_far_shell);
 	ClassDB::bind_method(D_METHOD("set_far_shell_range", "range"), &GrassField3D::set_far_shell_range);
@@ -8842,6 +9703,7 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_shell_column_count"), &GrassField3D::get_shell_column_count);
 	ClassDB::bind_method(D_METHOD("get_shell_tile_count"), &GrassField3D::get_shell_tile_count);
 	ClassDB::bind_method(D_METHOD("get_build_time_msec"), &GrassField3D::get_build_time_msec);
+	ClassDB::bind_method(D_METHOD("get_tile_builds"), &GrassField3D::get_tile_builds);
 	ClassDB::bind_method(D_METHOD("get_material"), &GrassField3D::get_material);
 
 	ClassDB::bind_method(D_METHOD("set_editor_preview", "enable"), &GrassField3D::set_editor_preview);
@@ -8883,6 +9745,11 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "still_shot"), "set_still_shot", "is_still_shot");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fibre_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_fibre_shading", "get_fibre_shading");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blade_arch", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_blade_arch", "get_blade_arch");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_lods"), "set_shadow_lods", "is_shadow_lods");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_state"), "set_blade_state", "is_blade_state");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_pose_state"), "set_blade_pose_state", "is_blade_pose_state");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_thinning"), "set_shadow_thinning", "is_shadow_thinning");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shadow_thin_keep_min", PROPERTY_HINT_RANGE, "0.01,1,0.01"), "set_shadow_thin_keep_min", "get_shadow_thin_keep_min");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lean", PROPERTY_HINT_RANGE, "0,1.4,0.01,radians_as_degrees"), "set_lean", "get_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "base_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_base_color", "get_base_color");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "tip_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_tip_color", "get_tip_color");
@@ -8899,6 +9766,10 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "radius", PROPERTY_HINT_RANGE, "0,500,0.5,or_greater,suffix:m"), "set_radius", "get_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_rings"), "set_far_rings", "is_far_rings");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_ring_range", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_far_ring_range", "get_far_ring_range");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_shells"), "set_ray_shells", "is_ray_shells");
+	ClassDB::bind_method(D_METHOD("set_ray_shell_pixels", "pixels"), &GrassField3D::set_ray_shell_pixels);
+	ClassDB::bind_method(D_METHOD("get_ray_shell_pixels"), &GrassField3D::get_ray_shell_pixels);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_shell_pixels", PROPERTY_HINT_RANGE, "0.25,16,0.25"), "set_ray_shell_pixels", "get_ray_shell_pixels");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_shell"), "set_far_shell", "is_far_shell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_bake"), "set_far_bake", "is_far_bake");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_shell_range", PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m"), "set_far_shell_range", "get_far_shell_range");

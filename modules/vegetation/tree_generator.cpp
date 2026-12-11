@@ -24185,7 +24185,9 @@ vec3 plant_wind(vec3 wp, float h) {
 	{
 		// Leaf flutter (TreeGenerator::_flutter_material).
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		float fs = length(plant_wind(fw, max(fw.y - MODEL_MATRIX[3].y, 1.0)));
+		float fh = max(fw.y - MODEL_MATRIX[3].y, 1.0);
+		// The wind's speed once per tree per frame (instance_state() below), else worked out here.
+		float fs = INSTANCE_STATE_VALID ? tree_wind_speed(INSTANCE_STATE_0, fh) : length(plant_wind(fw, fh));
 		// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018)
 		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
 		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
@@ -24406,7 +24408,31 @@ float fire_age_years(vec2 xz) {
 	return a > 0.0 ? a * 2.0 : -1.0;
 }
 )";
-	code = code.insert(vx, uniforms + "uniform float leaf_underside = 0.0;\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
+	// The leaves' wind once per tree per frame, in compute (docs/ideas/gpu-driven-plants.md, step 1 for trees): the
+	// speed over the tree's root at four heights a factor 3.3 apart (1 to 36 m), read back by height along the log
+	// profile. As Unreal 5.7's Dynamic Wind samples its wind per bone, not per vertex; a leaf keeps its own phase and
+	// rate. The four samples go in STATE_0.
+	const String state_code = R"(
+const float TREE_WIND_STEP = 3.3;
+void instance_state() {
+	vec3 root = MODEL_MATRIX[3].xyz;
+	vec4 s;
+	float h = 1.0;
+	for (int i = 0; i < 4; i++) {
+		s[i] = length(plant_wind(root + vec3(0.0, h, 0.0), h));
+		h *= TREE_WIND_STEP;
+	}
+	STATE_0 = s;
+}
+
+float tree_wind_speed(vec4 s, float h) {
+	float x = clamp(log(h) / log(TREE_WIND_STEP), 0.0, 3.0);
+	float i = min(floor(x), 2.0);
+	float t = x - i;
+	return i < 0.5 ? mix(s.x, s.y, t) : (i < 1.5 ? mix(s.y, s.z, t) : mix(s.z, s.w, t));
+}
+)";
+	code = code.insert(vx, uniforms + "uniform float leaf_underside = 0.0;\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
 	// The path tracer: flutter is a raster motion of millimetres; the traced leaves keep their
 	// shape and follow the bones. A static tree is traced from its rest mesh (no capture), a
 	// rigged one is captured only when its bones move (as the plain material was), never because

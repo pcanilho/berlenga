@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_state.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_billboard.h"
@@ -54,6 +55,8 @@ public:
 		SHADER_GROUP_OIT_MULTIVIEW,
 		SHADER_GROUP_OIT_UNUSED, // OIT combos that are never requested; never enabled.
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
+		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
+		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -83,6 +86,16 @@ public:
 
 	// Single variant after the color pass combinations; has no ubershader.
 	static constexpr uint16_t SHADER_VERSION_RT_CAPTURE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+	// The normal-roughness prepass that also writes triangle IDs (docs/ideas/visibility-buffer.md), then its ubershader.
+	// A version, not a specialization: its fragment stage has a second output, which only the IDs' framebuffer takes.
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS = SHADER_VERSION_RT_CAPTURE + 1;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER = SHADER_VERSION_RT_CAPTURE + 2;
+	// The prepass's moving surfaces writing their motion vectors too (docs/ideas/gpu-driven-plants.md, step 3h; UE's
+	// r.VelocityOutputPass 0): the depth versions with the color pass key's MOTION_VECTORS flag, then each ubershader.
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_MOTION = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER + 1;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 2;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 4;
+	static constexpr uint16_t SHADER_VERSION_LAST = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + 1;
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -96,6 +109,7 @@ public:
 		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW,
 		PIPELINE_VERSION_COLOR_PASS,
 		PIPELINE_VERSION_RT_CAPTURE,
+		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS,
 		PIPELINE_VERSION_MAX
 	};
 
@@ -148,8 +162,10 @@ public:
 				uint32_t volumetric_fog_sampling : 2; // RSE::EnvironmentVolumetricFogSampling.
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
-				uint32_t reserved_15_16 : 2; // bits 15 and 16: visibility_ids and shadow_views on the cluster-LOD and single-pass shadow branches
+				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
+				uint32_t reserved_shadow_views : 1; // Bit 16: shadow_views on the single-pass cascades branch.
 				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
+				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
 			};
 		};
 
@@ -259,7 +275,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_RT_CAPTURE + 1;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_LAST + 1;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -367,6 +383,21 @@ public:
 			bool fog_disabled = false; // render_mode fog_disabled in the RT variant
 		};
 		RTClassification *rt = nullptr;
+
+		// Instance state (docs/ideas/gpu-driven-plants.md): the shader's instance_state(), compiled for the compute pass
+		// that runs it once per MultiMesh record per frame. Not valid when the shader has none.
+		struct InstanceState {
+			bool valid = false;
+			RID version;
+			RID pipeline;
+			RID pipeline_batched; // INSTANCE_STATE_BATCHED: every MultiMesh of the material in one dispatch.
+			uint32_t per = 0; // STATE_n written: vec4s per record
+			bool cull = false; // writes CULL
+			uint32_t ubo_size = 0;
+			Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
+		} instance_state;
+		void _compile_instance_state();
+		void _free_instance_state();
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -506,6 +537,9 @@ public:
 		virtual void set_render_priority(int p_priority);
 		virtual void set_next_pass(RID p_pass);
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
+		// The material's uniforms and textures for the instance state pass (its set 3), made on first use.
+		RID instance_state_uniform_set;
+		RID get_instance_state_uniform_set();
 		virtual ~MaterialData();
 	};
 
@@ -516,6 +550,21 @@ public:
 
 	SceneForwardClusteredShaderRD shader;
 	ShaderCompiler compiler;
+
+	// Instance state pass (docs/ideas/gpu-driven-plants.md).
+	enum {
+		INSTANCE_STATE_SET_BASE = 0, // samplers, global shader uniforms
+		INSTANCE_STATE_SET_MULTIMESH = 1, // records, state
+		INSTANCE_STATE_SET_FRAME = 2, // dispatch parameters, frame
+		INSTANCE_STATE_SET_MATERIAL = 3,
+		INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX = 3,
+	};
+	InstanceStateShaderRD instance_state_shader;
+	ShaderCompiler instance_state_compiler;
+	RID instance_state_default_version;
+	RID instance_state_default_shader_rd;
+	RID instance_state_base_uniform_set;
+	RID get_instance_state_base_uniform_set();
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
 
@@ -557,6 +606,8 @@ public:
 	void set_default_specialization(const ShaderSpecialization &p_specialization);
 	void enable_multiview_shader_group();
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
+	void enable_visibility_ids_shader_group();
+	void enable_prepass_motion_shader_group();
 	void enable_oit_shader_group(bool p_needs_multiview = false);
 	// rendering/oit/extinction_revealage (restart): the revealage target sums optical depth -ln(1 - alpha) with
 	// additive blending (R16F), resolved as exp(-sum), instead of multiplying (1 - alpha) into an R8 target.

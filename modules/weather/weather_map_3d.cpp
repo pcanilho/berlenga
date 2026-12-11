@@ -6030,6 +6030,27 @@ String WeatherMap3D::get_wind_shader_code() {
 	return c;
 }
 
+// A wind speed (m/s) that nothing the wind bends feels above, for motion bounds (cached sun shadows,
+// GeometryInstance3D.vertex_motion_bound): the fastest cell's mean wind at 10 m (or the set wind before the cells
+// exist), plus three standard deviations of the turbulent gusts (gust_sigma_scale, the shaders' relative sigma) and
+// three of the gust patches (gust_patch_strength), added rather than combined so it holds where both peak together,
+// plus the fastest vortex's swirl.
+float WeatherMap3D::get_wind_speed_bound() const {
+	float top = MAX(cur_wind_speed, wind_speed);
+	if (origin_valid) {
+		const float *w = cell_wind.ptr();
+		const int n = cell_wind.size() / 2;
+		for (int i = 0; i < n; i++) {
+			top = MAX(top, Vector2(w[i * 2 + 0], w[i * 2 + 1]).length());
+		}
+	}
+	float swirl = 0.0f;
+	for (const Vortex &v : vortices) {
+		swirl = MAX(swirl, v.swirl);
+	}
+	return top * (1.0f + 3.0f * (gust_sigma_scale + gust_patch_strength)) + swirl;
+}
+
 void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_extent", "extent"), &WeatherMap3D::set_extent);
 	ClassDB::bind_method(D_METHOD("get_extent"), &WeatherMap3D::get_extent);
@@ -6047,6 +6068,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_height"), &WeatherMap3D::get_ground_height);
 	ClassDB::bind_method(D_METHOD("set_wind_speed", "speed"), &WeatherMap3D::set_wind_speed);
 	ClassDB::bind_method(D_METHOD("get_wind_speed"), &WeatherMap3D::get_wind_speed);
+	ClassDB::bind_method(D_METHOD("get_wind_speed_bound"), &WeatherMap3D::get_wind_speed_bound);
 	ClassDB::bind_method(D_METHOD("set_wind_direction", "direction"), &WeatherMap3D::set_wind_direction);
 	ClassDB::bind_method(D_METHOD("get_wind_direction"), &WeatherMap3D::get_wind_direction);
 	ClassDB::bind_method(D_METHOD("set_roughness_length", "z0"), &WeatherMap3D::set_roughness_length);
