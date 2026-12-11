@@ -6,12 +6,22 @@
 // RT_RC_NEAR, split by the facing axis and side. One pixel in RT_RC_TRAIN_EVERY traces its
 // paths in full and records what the surface its first bounce reached sent back, own light
 // included (raygen). That depth keeps the cache's bounce count equal to the paths it ends.
-// A cell keeps two accumulators: the frame's writers add to one while raygen folds last
-// frame's into the cell's running mean (rt_rc_resolve), so no separate pass is needed. A
+// A cell keeps two accumulators: the frame's writers add to one while a resolve dispatch
+// before the trace folds last frame's into the cell's running mean (rt_rc_resolve(), raygen's
+// RT_LAUNCH_RC_RESOLVE), so every read in a frame sees the same mean whatever order the GPU
+// runs its threads in (as SHaRC's separate resolve pass): the image repeats exactly. A
 // bounce that reaches a rough surface, after a rough scatter and far enough for the cell to
 // be small beside the ray, reads the mean once the cell has RT_RC_MIN_SAMPLES
-// (shade_and_bounce). Off under environment fog, which lies on bounce segments and would be
-// learned with the surface.
+// (shade_and_bounce).
+//
+// Under environment fog a cell holds the surface's light alone, as Jarosz et al.'s radiance
+// caching for participating media keeps surface radiance apart from the medium along the ray
+// ("Radiance Caching for Participating Media", ACM TOG 27(1), 2008). The fog on the bounce
+// segment that reached the surface is the analytic fog from the camera to the surface
+// (rt_env_fog_at()), so raygen takes it back out of what a training path recorded, and a
+// reader applies its own segment's fog before adding the cell's light, as a full path does.
+// Surfaces fogged to under RT_RC_FOG_MIN_TRANSMITTANCE do not train (the division would raise
+// the half-float payload's rounding), and a fog-disabled material neither reads nor trains.
 //
 // A path the cache will end need not run its surface's material at all: the cell's light is all it adds. So a
 // bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the roughness
@@ -30,7 +40,9 @@
 // after a diffuse scatter: Muller et al. 2021's area spread) covers half a cell (SHaRC: the voxel size).
 //
 // Entry, 16 uints: key, frame last written, two accumulators of fixed-point RGB plus a
-// count, the frame (+1) a path last met a shiny surface in the cell (0: never), one free,
+// count, the frame (+1) a path last met a shiny surface in the cell as of the last resolve
+// (0: never; what readers test), the latest such frame this trace marked (atomicMax, folded
+// in by the next resolve, so a mark made during a trace never changes reads in that trace),
 // then the mean RGB and its sample count as floats.
 
 #define RT_RC_BINDING 45
@@ -53,14 +65,14 @@ rt_rc;
 #define RT_RC_MIN_ROUGHNESS 0.4 // shinier surfaces trace on: the cache holds no view direction
 #define RT_RC_SHINY_HOLD 64u // frames a shiny surface keeps its cell from being read before the material
 
+#define RT_RC_FOG_MIN_TRANSMITTANCE 0.25 // more fogged surfaces do not train
 #define RT_RC_TRAIN_EVERY_ALL 16u // every bounce: one pixel in this many trains (each path records several vertices)
 #define RT_RC_MAX_RECORDS 4u // every bounce: vertices a training path records (SHARC_PROPOGATION_DEPTH)
 
 #define RT_RC_ELIGIBLE_FLAG (1u << 16) // hit output: raygen records this surface for training
 
 bool rt_rc_enabled() {
-	// Environment fog lies on bounce segments, and the cache would learn it with the surface.
-	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 && (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u &&
+	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 &&
 			uint(rt_rc.data.length()) >= RT_RC_ENTRIES * RT_RC_ENTRY_UINTS;
 }
 
@@ -72,7 +84,13 @@ uint rt_rc_frame() {
 	return uint(get_rt_param(RT_PARAM_FRAME_INDEX));
 }
 
+bool rt_orca_is_sparse(uvec2 p_pixel);
 bool rt_rc_is_training_pixel(uvec2 p_pixel) {
+	// ORCA: the sparse pixels train the history cache too (F1's SHaRC + ORCA: the sparse paths do double duty, and
+	// their tails end in the history cache), at the same one in sixteen.
+	if (rt_launch_band.orca_phase != 0u) {
+		return rt_launch_band.orca_phase == 1u && rt_orca_is_sparse(p_pixel);
+	}
 	uint h = (p_pixel.x * 0x8da6b343u) ^ (p_pixel.y * 0xd8163841u) ^ (rt_rc_frame() * 0xcb1ab31fu);
 	h ^= h >> 15u;
 	h *= 0x2c1b3c6du;
@@ -146,13 +164,12 @@ vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
 	return vec4(0.0);
 }
 
-// Adds one sample of the radiance leaving p.
-void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
+// Adds one sample of the radiance leaving the cell with key p_key (rt_rc_key()).
+void rt_rc_write_key(uint key, vec3 p_radiance, inout uint rng_state) {
 	if (any(isnan(p_radiance)) || any(isinf(p_radiance))) {
 		return;
 	}
 	uint frame = rt_rc_frame();
-	uint key = rt_rc_key(p, N);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
@@ -165,6 +182,7 @@ void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
 			// Unwritten for a while: hand the slot to this cell, from an empty mean.
 			if (atomicCompSwap(rt_rc.data[base], k, key) == k) {
 				rt_rc.data[base + 10u] = 0u;
+				rt_rc.data[base + 11u] = 0u;
 				rt_rc.data[base + 15u] = floatBitsToUint(0.0);
 				ours = true;
 			}
@@ -185,12 +203,18 @@ void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
 	}
 }
 
-// Folds the accumulator last frame wrote into the means of the slots this thread owns.
+// Folds the accumulator last frame wrote, and last frame's shiny marks, into the slots this thread owns. Runs in its
+// own dispatch before the trace (RT_LAUNCH_RC_RESOLVE), never beside the paths that read the means.
 void rt_rc_resolve(uint p_thread, uint p_threads) {
 	uint frame = rt_rc_frame();
 	uint parity = (frame + 1u) & 1u;
 	for (uint s = p_thread; s < RT_RC_ENTRIES; s += p_threads) {
 		uint base = s * RT_RC_ENTRY_UINTS;
+		uint marked = rt_rc.data[base + 11u];
+		if (marked != 0u) {
+			rt_rc.data[base + 10u] = max(rt_rc.data[base + 10u], marked);
+			rt_rc.data[base + 11u] = 0u;
+		}
 		uint acc = base + 2u + 4u * parity;
 		uint n = rt_rc.data[acc + 3u];
 		if (n == 0u) {
@@ -210,4 +234,103 @@ void rt_rc_resolve(uint p_thread, uint p_threads) {
 		rt_rc.data[base + 14u] = floatBitsToUint(mean.b);
 		rt_rc.data[base + 15u] = floatBitsToUint(total);
 	}
+}
+
+// ORCA: a radiance cache rebuilt every frame (rendering/pathtracing/radiance_cache_per_frame; Greenberg, "Speeding
+// up Path Tracing via ORCA", SIGGRAPH 2026 Advances; docs/ideas/orca-radiance-cache.md). The frame traces in two
+// phases (RTLaunchBand.orca_phase): 1 traces the sparse pixels (one in each 4x4 tile, one thread a tile) in full, and
+// each path puts its first bounce hit into voxels of every size, keyed by position and incoming direction, with the
+// light of the rest of its path; 2 traces the other pixels, whose first bounce hit after a diffuse scatter reads the
+// smallest voxel that holds light and ends there, before its material. The map is cleared before phase 1
+// (render_forward_clustered_pt.cpp), so the first bounce's light and moving objects are right in the frame they change.
+// As F1 pairs ORCA with SHaRC, the history cache runs beside it: the sparse pixels are its training pixels, their
+// tails end in it (so the map holds light past the bounce limit), and the paths ORCA misses read it at any bounce.
+// The map lies after the history cells in the same buffer (RT_ORCA_BASE), made that large only while ORCA is on.
+// Under environment fog the records hold the surface's light with the segment's fog taken out (raygen), and a lookup
+// lays the reading ray's own segment fog over it (rt_rc_end_before_material()).
+//
+// Entry, 8 uints: checksum, R, G, B sums (fixed point, RT_ORCA_SCALE >> 2 a size), count, three free.
+
+#define RT_ORCA_ENTRIES 262144u // must match RT_ORCA_ENTRIES (render_raytracing.h)
+#define RT_ORCA_BASE (RT_RC_ENTRIES * RT_RC_ENTRY_UINTS) // the map's first uint in the buffer
+#define RT_ORCA_ENTRY_UINTS 8u
+#define RT_ORCA_PROBES 8u
+#define RT_ORCA_SIZES 6u // voxel sizes, RT_ORCA_SIZE0 times 8^i (ORCA's range of six: 1.6 cm to 512 m near the camera)
+#define RT_ORCA_SIZE0 0.0625 // the smallest voxel, in history cells (rt_rc_cell_size(): 1.6 cm near the camera, about a pixel)
+#define RT_ORCA_SCALE 4096.0 // fixed-point steps per unit of radiance at the smallest size
+#define RT_ORCA_TILE 4u // one sparse pixel in each RT_ORCA_TILE^2 (6.25%, as ORCA's 1 in 16)
+
+uint rt_orca_phase() {
+	return rt_launch_band.orca_phase;
+}
+
+// The tile's sparse pixel (rt_orca_tile_slot(), raytracing_common_inc.glsl, which the sparse pass launches by).
+bool rt_orca_is_sparse(uvec2 p_pixel) {
+	return (p_pixel.x % RT_ORCA_TILE) + (p_pixel.y % RT_ORCA_TILE) * RT_ORCA_TILE == rt_orca_tile_slot(p_pixel / RT_ORCA_TILE);
+}
+
+// The voxel's two hashes: home slot and checksum, from its cell at size p_size and the direction's octahedral 4x4 bits.
+void rt_orca_hashes(vec3 p, vec3 p_dir, uint p_size, vec3 p_dither, out uint r_home, out uint r_check) {
+	// ORCA starts near a G-buffer pixel's world size and grows by 8; the size follows distance as the history cache's
+	// cells do, so a voxel's size is a function of where it is and insert and lookup agree on it.
+	float s = rt_rc_cell_size(p) * RT_ORCA_SIZE0 * exp2(3.0 * float(p_size));
+	ivec3 c = rt_world_cell(p + p_dither * s, s);
+	vec3 d = p_dir / (abs(p_dir.x) + abs(p_dir.y) + abs(p_dir.z));
+	vec2 o = d.z >= 0.0 ? d.xy : (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
+	uvec2 q = uvec2(clamp((o * 0.5 + 0.5) * 16.0, vec2(0.0), vec2(15.0)));
+	uint dir = q.x | (q.y << 8u) | (floatBitsToUint(s) & 0xffff0000u);
+	uint h = rt_rc_hash(uint(c.x) + 0x632be5abu);
+	h = rt_rc_hash(h ^ uint(c.y));
+	h = rt_rc_hash(h ^ uint(c.z));
+	r_home = rt_rc_hash(h ^ dir) % RT_ORCA_ENTRIES;
+	r_check = max(rt_rc_hash(h ^ (dir * 0x9e3779b9u) ^ 0x5bd1e995u), 1u);
+}
+
+// Phase 1: adds a sparse path's first bounce hit (light p_radiance leaving p back along p_dir) to its voxel of every size.
+void rt_orca_insert(vec3 p, vec3 p_dir, vec3 p_radiance, inout uint rng_state) {
+	if (any(isnan(p_radiance)) || any(isinf(p_radiance))) {
+		return;
+	}
+	vec3 l = min(max(p_radiance, vec3(0.0)), vec3(RT_RC_CLAMP));
+	for (uint z = 0u; z < RT_ORCA_SIZES; z++) {
+		uint s, check;
+		rt_orca_hashes(p, p_dir, z, vec3(0.0), s, check);
+		for (uint i = 0u; i < RT_ORCA_PROBES; i++) {
+			uint base = RT_ORCA_BASE + s * RT_ORCA_ENTRY_UINTS;
+			uint k = atomicCompSwap(rt_rc.data[base], 0u, check);
+			if (k == 0u || k == check) {
+				// Coarser sizes gather more samples: fewer steps a unit there, rounded at random so the mean holds.
+				vec3 f = l * (RT_ORCA_SCALE / exp2(2.0 * float(z)));
+				uvec3 q = uvec3(floor(f + vec3(rand(rng_state), rand(rng_state), rand(rng_state))));
+				atomicAdd(rt_rc.data[base + 1u], q.r);
+				atomicAdd(rt_rc.data[base + 2u], q.g);
+				atomicAdd(rt_rc.data[base + 3u], q.b);
+				atomicAdd(rt_rc.data[base + 4u], 1u);
+				break;
+			}
+			s = (s + 1u) % RT_ORCA_ENTRIES;
+		}
+	}
+}
+
+// Phase 2: the mean of the smallest voxel around p that holds light arriving along p_dir; w = 0 when none does.
+// p_dither (-0.5..0.5, per pixel) jitters the cells looked up, so voxel edges do not show (Binder et al. 2018).
+vec4 rt_orca_lookup(vec3 p, vec3 p_dir, vec3 p_dither) {
+	for (uint z = 0u; z < RT_ORCA_SIZES; z++) {
+		uint s, check;
+		rt_orca_hashes(p, p_dir, z, p_dither, s, check);
+		for (uint i = 0u; i < RT_ORCA_PROBES; i++) {
+			uint base = RT_ORCA_BASE + s * RT_ORCA_ENTRY_UINTS;
+			uint k = rt_rc.data[base];
+			if (k == check) {
+				float n = float(rt_rc.data[base + 4u]);
+				return vec4(vec3(rt_rc.data[base + 1u], rt_rc.data[base + 2u], rt_rc.data[base + 3u]) / (n * RT_ORCA_SCALE / exp2(2.0 * float(z))), 1.0);
+			}
+			if (k == 0u) {
+				break;
+			}
+			s = (s + 1u) % RT_ORCA_ENTRIES;
+		}
+	}
+	return vec4(0.0);
 }

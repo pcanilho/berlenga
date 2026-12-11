@@ -179,7 +179,13 @@ bool sc_visibility_ids() {
 // and record crossfade already decided which pixels hold its depth, so the colour pass skips them (UE 5.8's "masked
 // materials only in early Z" default). docs/ideas/gpu-driven-plants.md, step 5l.
 bool sc_color_after_prepass() {
-	return ((sc_packed_1() >> 18) & 1U) != 0; // 16, 17: reserved (shadow_views, dither_fade on their branches)
+	return ((sc_packed_1() >> 18) & 1U) != 0; // 16: reserved (shadow_views on its branch)
+}
+
+// The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
+// so early depth tests stay for every other draw).
+bool sc_dither_fade() {
+	return ((sc_packed_1() >> 17) & 1U) != 0;
 }
 
 float sc_luminance_multiplier() {

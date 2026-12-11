@@ -8,7 +8,63 @@
 
 // Per-geometry entry (geometries, materials, motion) of a hit. A TLAS instance's custom index is its
 // first entry; multi-geometry BLASes store one entry per geometry, in geometry order.
+// A shadow ray query candidate handed to its hit group's shadow callable (scene_raytracing_raygen.glsl #[callable]).
+// It is live across the call in the caller's stack, so it stays small (NVIDIA's path tracing best practices: small
+// payloads, little live state across calls). With RT_SHADOW_CALL_COMPACT (rendering/pathtracing/shadow_call_compact)
+// the callable inverts the instance transform itself instead of receiving it (48 B), and the flags word carries the
+// result back: 112 B instead of 164.
+struct RTShadowCallData {
+	mat4x3 object_to_world;
+#ifndef RT_SHADOW_CALL_COMPACT
+	mat4x3 world_to_object;
+#endif
+	vec3 ray_origin;
+	float hit_t;
+	vec3 ray_direction;
+	uint geometry_idx;
+	vec3 throughput; // In: the light let through so far. Out: after this candidate.
+	uint primitive;
+	vec2 bary;
+	int instance_id;
+	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING. Out, with RT_SHADOW_CALL_COMPACT: RT_SHADOW_CALL_*.
+#ifndef RT_SHADOW_CALL_COMPACT
+	uint result; // Out: RT_SHADOW_CALL_*.
+#endif
+};
+#define RT_SHADOW_CALL_FRONT_FACING 1u
+#define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
+#define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
+
+#ifdef RT_STAGE_CALLABLE
+// The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
+// the hit's built-ins come from its callable data, copied into these by its main().
+uint rt_call_geometry_idx = 0u;
+uint rt_call_primitive = 0u;
+int rt_call_instance_id = 0;
+float rt_call_hit_t = 0.0;
+vec3 rt_call_ray_origin = vec3(0.0);
+vec3 rt_call_ray_direction = vec3(0.0, 0.0, 1.0);
+mat4x3 rt_call_object_to_world = mat4x3(1.0);
+mat4x3 rt_call_world_to_object = mat4x3(1.0);
+bool rt_call_front_facing = true;
+#define RT_HIT_GEOMETRY_IDX rt_call_geometry_idx
+#define RT_HIT_PRIMITIVE_ID rt_call_primitive
+#define RT_OBJECT_TO_WORLD rt_call_object_to_world
+#define RT_WORLD_TO_OBJECT rt_call_world_to_object
+#define RT_WORLD_RAY_ORIGIN rt_call_ray_origin
+#define RT_WORLD_RAY_DIRECTION rt_call_ray_direction
+#define RT_HIT_T rt_call_hit_t
+#define RT_INSTANCE_ID rt_call_instance_id
+#else
 #define RT_HIT_GEOMETRY_IDX (gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT)
+// Hit built-ins, which the shadow callable replaces with its own (above).
+#define RT_OBJECT_TO_WORLD gl_ObjectToWorldEXT
+#define RT_WORLD_TO_OBJECT gl_WorldToObjectEXT
+#define RT_WORLD_RAY_ORIGIN gl_WorldRayOriginEXT
+#define RT_WORLD_RAY_DIRECTION gl_WorldRayDirectionEXT
+#define RT_HIT_T gl_HitTEXT
+#define RT_INSTANCE_ID gl_InstanceID
+#endif
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
 
 #ifdef RT_LSS
@@ -74,6 +130,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_HAIR 32u // rendering/pathtracing/hair
 #define RT_MATERIAL_FEATURE_MEDIA 64u // some traced material can bound a medium (not a setting)
 #define RT_MATERIAL_FEATURE_SER_HINTS 128u // rendering/pathtracing/ser_coherence_hints
+#define RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS 256u // rendering/pathtracing/bounce_hit_groups
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -264,6 +321,13 @@ void path_pack(inout PathPayload p, PathState s) {
 	p.bsdf_pdf = s.bsdf_pdf;
 }
 
+// Replaces the radiance path_pack() stored, with the same clamp and rounding, and keeps the throughput beside it.
+void payload_set_radiance(inout PathPayload p, vec3 p_radiance) {
+	vec3 r = clamp(p_radiance, vec3(0.0), vec3(65504.0));
+	p.packed_rt[0] = packHalf2x16(vec2(r.r, r.g));
+	p.packed_rt[1] = (p.packed_rt[1] & 0xffff0000u) | (packHalf2x16(vec2(r.b, 0.0)) & 0xffffu);
+}
+
 // Peel ray setup. p_scene_depth: NDC depth of the segment's opaque hit, 0.0 = far.
 void path_pack_peel(inout PathPayload p, PathState s, float p_scene_depth) {
 	path_pack(p, s);
@@ -401,6 +465,10 @@ bool is_sample_zero(uint packed) {
 }
 
 // Shadow ray flag (bit 25) - indicates this ray is a shadow/occlusion test
+// Shadow ray input (with SHADOW_RAY_FLAG only; on peel rays the bit is PEEL_FIRST_LAYER_FLAG): the sky's visibility
+// ray (raytracing_sky_nee_inc.glsl), which stops where a bounce ray would: glass, water, back-lit leaves and blended
+// surfaces block it (a bounce ray finds the sky past them from its own vertex there), only cut-out holes let it through.
+const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
 uint set_shadow_ray(uint packed) {
 	return packed | SHADOW_RAY_FLAG;
@@ -441,11 +509,27 @@ bool is_path_terminated(uint packed) {
 	return (packed & PATH_TERMINATED_FLAG) != 0u;
 }
 
+// Bounce hit groups (rendering/pathtracing/bounce_hit_groups): each hit group is built a second time with this
+// constant true, and the raygen sends every ray that is not primary there (rt_sbt_ray_type()), so in those builds
+// rt_ray_is_primary() is false at compile time and the driver drops every branch for the camera's hit. A ray with
+// an any-hit or closest-hit stage in a bounce group is never primary; a closest hit there is never a shadow ray's
+// either (shadow rays skip closest hits), so it is past at least one bounce (rt_hit_bounces()).
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
+layout(constant_id = 1) const bool RT_BOUNCE_HIT_GROUP = false;
+#else
+const bool RT_BOUNCE_HIT_GROUP = false;
+#endif
+
 // RAY_* shader built-ins. Shadow rays start from zeroed bounce state, so every query but RAY_IS_SHADOW excludes them.
 // Peel rays report the segment they peel: transparent layers seen by the camera are primary.
 bool rt_ray_is_primary(uint packed) {
-	return !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
+	return !RT_BOUNCE_HIT_GROUP && !is_shadow_ray(packed) && get_total_bounces(packed) == 0u;
 }
+
+// The hit SBT holds two records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
+// sbtRecordOffset, with stride 0. Rays that are not primary take the bounce hit groups when the setting is on.
+#define RT_SBT_RAY_TYPE_BOUNCE 1u
+#define rt_sbt_ray_type(m_packed) ((rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS) && !rt_ray_is_primary(m_packed)) ? RT_SBT_RAY_TYPE_BOUNCE : 0u)
 bool rt_ray_is_diffuse(uint packed) {
 	return (packed & LAST_BOUNCE_DIFFUSE_FLAG) != 0u;
 }

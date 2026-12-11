@@ -7911,11 +7911,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v4"; // v4: ray stand-ins (ArrayMesh.ray_proxy_mesh, 7 Dec 2026) and shadow texel levels.
+const char *SET_STAGE = "plant_sets_v4"; // v4: stored tree sources (v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v3"; // v3: ray stand-ins and shadow texel levels.
+const char *VARIANTS_STAGE = "plant_variants_v3"; // v3: stored tree sources (v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -7969,6 +7969,8 @@ bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET
 }
 
 void set_store(const String &p_name, const Variant &p_result, const char *p_stage = SET_STAGE) {
+	// Species holding TreeGenerator near and variant sources are stored with them: a source stores its state (trees.md
+	// 8j), so the set loads back growing the same near meshes and variants as the launch that computed it.
 	Ref<Resource> holder;
 	holder.instantiate();
 	holder->set_meta(SNAME("set"), p_result);
@@ -8788,6 +8790,7 @@ void PlantGenerator::free_shaders() {
 	shaders[1].unref();
 	shaders[2].unref();
 	impostor_shader.unref();
+	impostor_shader_filtered.unref();
 }
 
 // Climber leaves for the trees' vines, one leaf per mesh (docs/ideas/plant-generator.md,

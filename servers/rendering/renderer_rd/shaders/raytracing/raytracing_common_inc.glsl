@@ -1,6 +1,6 @@
 // Shared defines and common bindings for all RT shader stages.
 // Include AFTER raytracing_inc.glsl and scene_data_inc.glsl.
-// The includer must set exactly one of RT_STAGE_{RAYGEN,MISS,CLOSEST_HIT,ANY_HIT,INTERSECTION}.
+// The includer must set exactly one of RT_STAGE_{RAYGEN,MISS,CLOSEST_HIT,ANY_HIT,INTERSECTION,CALLABLE}.
 
 // Specialization constant (bits 0-25: flags, 26-27: sample mode, 28-31: bounces).
 layout(constant_id = 0) const uint RT_FLAGS = 0u;
@@ -17,10 +17,55 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// its kernel launches in samples): each run adds its share to the running mean in the output image.
 	uint sample_begin;
 	uint sample_end;
+	uint pass; // RT_PASS_*: the trace, or a reuse pass after it (one dispatch over the whole frame)
+	// ORCA per-frame radiance cache (rendering/pathtracing/radiance_cache_per_frame): 0 off, 1 the sparse pass (one
+	// pixel per 4x4 tile traces full paths and fills the cache), 2 the reconstruction pass (the other pixels read it).
+	uint orca_phase;
+	// ORCA: the frame's columns (the sparse pass launches one thread a tile) in the low 16 bits, the frame's draw of
+	// each tile's sparse pixel in the high 16. Read only while orca_phase != 0: the RT GI tier's launch (RT_HYBRID_GI,
+	// always orca_phase 0) carries its variable rate's ray rate here instead, as float bits.
+	uint orca_width_seed;
+	// The RT GI tier's variable rate: the history length at which a block counts as full (0: variable rate off).
+	uint hgi_full_len;
 }
 rt_launch_band;
-#define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
-#define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
+#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
+#define RT_PASS_TRACE 0u
+#define RT_PASS_IR_TEMPORAL 1u // indirect light reuse, temporal (raytracing_indirect_reuse_inc.glsl)
+#define RT_PASS_IR_PAIR 2u // indirect light reuse, the paired spatial shifts
+#define RT_PASS_IR_SPATIAL 3u // indirect light reuse, spatial and shading
+#define RT_PASS_IR_REPLAY 4u // ReSTIR PT random replay: hit shaders sample the BSDF only (raytracing_restir_pt_inc.glsl)
+// Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
+// (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
+#define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
+// A hybrid shift can only arise with ReSTIR PT Enhanced (RT_FLAG_IR_ENHANCED): without it the path replay compiles out
+// of the passes and their hit shaders. (Not a sample mode bit: hit stages are specialized with those cleared.)
+// One comparison, not || of two: lavapipe fails to link a pipeline whose specialization constant expression joins
+// two tests with a logical operator (9 Dec).
+#define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED)) != RT_FLAG_IR_PASSES)
+// ORCA: the tile's sparse pixel, drawn per frame (stratified, as SHaRC's 5x5 block; ORCA uses blue or FAST noise).
+uint rt_orca_tile_slot(uvec2 p_tile) {
+	uint h = (p_tile.x * 0x8da6b343u) ^ (p_tile.y * 0xd8163841u) ^ ((rt_launch_band.orca_width_seed >> 16u) * 0xcb1ab31fu);
+	h ^= h >> 16u;
+	h *= 0x7feb352du;
+	h ^= h >> 15u;
+	h *= 0x846ca68bu;
+	h ^= h >> 16u;
+	return h & 15u;
+}
+// The sparse pass launches one thread a 4x4 tile (offset_y in tile rows), so no warp carries 15 idle lanes beside
+// each full path; every stage then sees the tile's sparse pixel as its launch id.
+uvec2 rt_launch_pixel() {
+	uvec2 id = gl_LaunchIDEXT.xy + uvec2(0u, rt_launch_band.offset_y);
+	if (rt_launch_band.orca_phase != 1u) {
+		return id;
+	}
+	uint slot = rt_orca_tile_slot(id);
+	return id * 4u + uvec2(slot & 3u, slot >> 2u);
+}
+#define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
+#define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
 #define SHADER_IS_SRGB false
 
@@ -39,6 +84,14 @@ rt_launch_band;
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
 #define RT_FLAG_SCENE_NO_HAIR (1u << 17)
+// rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
+#define RT_FLAG_SKY_NEE_ENABLED (1u << 18)
+// The reuse passes' own variant (render_forward_clustered_pt.cpp): the trace's variant (this bit clear) folds the passes
+// and the hit shaders' replay out, and this one folds the trace out, so neither carries the other's code and registers.
+#define RT_FLAG_IR_PASSES (1u << 19)
+#define RT_FLAG_SCENE_NO_SHADOW_FALLBACK (1u << 20) // No procedural or swept-sphere caster: no traced shadow fallback.
+// rendering/pathtracing/indirect_reuse_enhanced (rt_ir_enhanced()): the Enhanced rules and hybrids compiled in.
+#define RT_FLAG_IR_ENHANCED (1u << 24)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
@@ -124,7 +177,7 @@ ivec3 rt_world_cell(vec3 p, float p_cell) {
 	return ivec3(a_whole) + ivec3(floor(p / p_cell + (a - a_whole)));
 }
 
-#ifndef RT_STAGE_ANY_HIT
+#if !defined(RT_STAGE_ANY_HIT) && !defined(RT_STAGE_CALLABLE)
 
 // Uses unjittered VP matrices matching the raster motion_vectors_store convention.
 vec2 rt_motion_vector(vec3 p_pos, vec3 p_prev_pos) {
@@ -219,7 +272,7 @@ void dlss_rr_write_replaced_guides(vec3 p_virtual_pos, vec3 p_virtual_motion, ve
 }
 #endif
 
-#endif // !RT_STAGE_ANY_HIT
+#endif // !RT_STAGE_ANY_HIT && !RT_STAGE_CALLABLE
 
 // Shared hitAttributeEXT layout for all hit-group stages.
 // Vulkan requires every shader in a hit group to agree on this layout.
@@ -233,4 +286,10 @@ struct HitAttribs {
 #endif
 };
 hitAttributeEXT HitAttribs hit_attribs;
+#endif
+
+// The hit record a trace takes (traceRayEXT's sbtRecordOffset): bounce hit groups (rt_sbt_ray_type() in
+// raytracing_inc.glsl, PR 454) give rays past the camera's hit a smaller record. Without them, one record a slot.
+#ifndef rt_sbt_ray_type
+#define rt_sbt_ray_type(m_packed) 0u
 #endif

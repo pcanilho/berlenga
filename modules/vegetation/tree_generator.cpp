@@ -26627,6 +26627,297 @@ int TreeGenerator::_windthrow_class(float p_years) {
 }
 
 // Everything generate() reads, so a copy grows the same tree; the textures are shared.
+// Stored sources (trees.md 8j). A procedural asset is kept as its recipe, its generator's inputs and seed, and grown
+// again from them (as SpeedTree and Houdini Engine keep a tree or a digital asset as parameters, not meshes): a near or
+// variant source holds no geometry until asked, so its recipe is the whole of it. The state is what
+// _copy_generation_state copies plus what the stand set on the copy; the bark and moss sets are left out (built again
+// on first use, the same pixels: deterministic, and shared through the process), as are the leaf, leaflet and spray
+// textures for the same reason. The species' meshes it builds against (whose materials the near meshes share) are
+// kept as references, so the saver writes them once with the species.
+// A plain string: a StringName at namespace scope is made before StringName is set up, and comes out empty.
+static const char *TREE_SOURCE_STATE = "source_state";
+
+Dictionary TreeGenerator::_source_state() const {
+	Dictionary s;
+	s["version"] = 1;
+	s["preset"] = int(preset);
+	s["seed"] = int64_t(seed);
+	s["phyllotaxis"] = int(phyllotaxis);
+	s["forest_shade"] = forest_shade;
+	s["forest_spacing"] = forest_spacing;
+	s["crown_room"] = crown_room;
+	s["needle_sprays"] = needle_sprays;
+	s["skip_lods"] = skip_lods;
+	s["bark_relief"] = bark_relief;
+	s["rigged"] = rigged;
+	s["decay_class"] = decay_class;
+	s["fallen"] = fallen;
+	s["fallen_branch"] = fallen_branch;
+	s["envelope"] = envelope;
+	s["envelope_batter"] = envelope_batter;
+	s["envelope_sprouts"] = envelope_sprouts;
+	s["collider_radius"] = collider_radius;
+	s["veteran"] = veteran;
+	s["fire_scars"] = fire_scars;
+	s["kelo"] = kelo;
+	s["boreal_band"] = boreal_band;
+	s["edge_band"] = edge_band;
+	s["wet_band"] = wet_band;
+	s["edge_open"] = edge_open;
+	s["succession_band"] = succession_band;
+	s["bark_color"] = bark_color;
+	s["leaf_color"] = leaf_color;
+	s["junction_weld"] = junction_weld;
+	s["climber_plant_leaves"] = climber_plant_leaves;
+	s["leaf_flutter"] = leaf_flutter;
+	s["crown_occlusion"] = crown_occlusion;
+	s["moss_cover"] = moss_cover;
+	s["lichen_cover"] = lichen_cover;
+	s["bark_peel"] = bark_peel;
+	s["cork_stripped_years"] = cork_stripped_years;
+	s["fire_years"] = fire_years;
+	s["fire_variants"] = fire_variants;
+	s["lightning_variants"] = lightning_variants;
+	s["browse_variants"] = browse_variants;
+	s["defer_variants"] = defer_variants;
+	s["beetle_years"] = beetle_years;
+	s["beetle_outbreak"] = beetle_outbreak;
+	s["beetle_band"] = beetle_band;
+	s["windthrow_years"] = windthrow_years;
+	s["windthrow_storm"] = windthrow_storm;
+	s["windthrow_direction"] = windthrow_direction;
+	s["windthrow_band"] = windthrow_band;
+	s["ice_storm_years"] = ice_storm_years;
+	s["phenology_shift"] = phenology_shift;
+	s["ice_storm"] = ice_storm;
+	s["ice_band"] = ice_band;
+	s["flood_height"] = flood_height;
+	s["glaze_mm"] = glaze_mm;
+	s["flood_years"] = flood_years;
+	s["browse"] = browse;
+	s["browse_height"] = browse_height;
+	s["browse_years"] = browse_years;
+	s["nurse_seedlings"] = nurse_seedlings;
+	s["nurse_stilt"] = nurse_stilt;
+	s["lightning_years"] = lightning_years;
+	s["beaver_cut"] = beaver_cut;
+	s["beaver_years"] = beaver_years;
+	s["beaver_depth"] = beaver_depth;
+	s["beaver_band"] = beaver_band;
+	s["browse_band"] = browse_band;
+	s["nurse_band"] = nurse_band;
+	s["old_growth_band"] = old_growth_band;
+	s["bark_wounds"] = bark_wounds;
+	s["bark_chevrons"] = bark_chevrons;
+	s["wind_exposure"] = wind_exposure;
+	s["ground_slope"] = ground_slope;
+	s["cliff_angle"] = cliff_angle;
+	s["cliff_lean"] = cliff_lean;
+	s["cliff_sweep"] = cliff_sweep;
+	s["avalanche_scars"] = avalanche_scars;
+	s["cliff_dead"] = cliff_dead;
+	s["cliff_dead_az"] = cliff_dead_az;
+	s["root_stone"] = root_stone;
+	s["bank_erosion"] = bank_erosion;
+	s["stilt_height"] = stilt_height;
+	s["krummholz"] = krummholz;
+	s["fungi_cover"] = fungi_cover;
+	s["fruit_cover"] = fruit_cover;
+	s["mistletoe"] = mistletoe;
+	s["witches_brooms"] = witches_brooms;
+	s["limb_breakage"] = limb_breakage;
+	s["stem_girth"] = stem_girth;
+	s["uprooted"] = uprooted;
+	s["cut_height"] = cut_height;
+	s["cut_cycle"] = cut_cycle;
+	s["cut_since"] = cut_since;
+	s["coppice_ages"] = coppice_ages;
+	s["laid_since"] = laid_since;
+	s["grove_vase"] = grove_vase;
+	s["grove_strands"] = grove_strands;
+	s["grove_top"] = grove_top;
+	s["timber_stems"] = timber_stems;
+	s["compress_vertices"] = compress_vertices;
+	s["light_far_meshes"] = light_far_meshes;
+	s["climber"] = int(climber);
+	s["shed_radius_max"] = shed_radius_max;
+	s["climber_cover"] = climber_cover;
+	s["species_leaf_forms"] = species_leaf_forms;
+	PackedFloat32Array pa;
+	pa.resize(PARAM_MAX);
+	for (int i = 0; i < PARAM_MAX; i++) {
+		pa.set(i, params[i]);
+	}
+	s["params"] = pa;
+	s["season"] = season.duplicate(true);
+	s["near_key"] = near_key;
+	s["near_form"] = int(near_form);
+	s["near_needles"] = near_needles;
+	s["near_base_seed"] = near_base_seed;
+	s["near_base_cover"] = near_base_cover;
+	s["near_living"] = near_living;
+	s["near_fire_count"] = near_fire_count;
+	s["near_strike_count"] = near_strike_count;
+	s["near_far_meshes"] = near_far_meshes;
+	s["near_fire_meshes"] = near_fire_meshes;
+	s["near_strike_meshes"] = near_strike_meshes;
+	s["near_browse_meshes"] = near_browse_meshes;
+	s["variant_first_crown"] = variant_first_crown;
+	s["variant_far_leaves"] = variant_far_leaves;
+	s["variant_kinds"] = variant_kinds;
+	return s;
+}
+
+void TreeGenerator::_restore_source_state(const Dictionary &p_state) {
+	ERR_FAIL_COND_MSG(int(p_state.get("version", 0)) != 1, "TreeGenerator: stored source of an unknown version.");
+	preset = Preset(int(p_state.get("preset", int(preset))));
+	seed = uint32_t(int64_t(p_state.get("seed", int64_t(seed))));
+	phyllotaxis = Phyllotaxis(int(p_state.get("phyllotaxis", int(phyllotaxis))));
+	forest_shade = p_state.get("forest_shade", forest_shade);
+	forest_spacing = p_state.get("forest_spacing", forest_spacing);
+	crown_room = p_state.get("crown_room", crown_room);
+	needle_sprays = p_state.get("needle_sprays", needle_sprays);
+	skip_lods = p_state.get("skip_lods", skip_lods);
+	bark_relief = p_state.get("bark_relief", bark_relief);
+	rigged = p_state.get("rigged", rigged);
+	decay_class = p_state.get("decay_class", decay_class);
+	fallen = p_state.get("fallen", fallen);
+	fallen_branch = p_state.get("fallen_branch", fallen_branch);
+	envelope = p_state.get("envelope", envelope);
+	envelope_batter = p_state.get("envelope_batter", envelope_batter);
+	envelope_sprouts = p_state.get("envelope_sprouts", envelope_sprouts);
+	collider_radius = p_state.get("collider_radius", collider_radius);
+	veteran = p_state.get("veteran", veteran);
+	fire_scars = p_state.get("fire_scars", fire_scars);
+	kelo = p_state.get("kelo", kelo);
+	boreal_band = p_state.get("boreal_band", boreal_band);
+	edge_band = p_state.get("edge_band", edge_band);
+	wet_band = p_state.get("wet_band", wet_band);
+	edge_open = p_state.get("edge_open", edge_open);
+	succession_band = p_state.get("succession_band", succession_band);
+	bark_color = p_state.get("bark_color", bark_color);
+	leaf_color = p_state.get("leaf_color", leaf_color);
+	junction_weld = p_state.get("junction_weld", junction_weld);
+	climber_plant_leaves = p_state.get("climber_plant_leaves", climber_plant_leaves);
+	leaf_flutter = p_state.get("leaf_flutter", leaf_flutter);
+	crown_occlusion = p_state.get("crown_occlusion", crown_occlusion);
+	moss_cover = p_state.get("moss_cover", moss_cover);
+	lichen_cover = p_state.get("lichen_cover", lichen_cover);
+	bark_peel = p_state.get("bark_peel", bark_peel);
+	cork_stripped_years = p_state.get("cork_stripped_years", cork_stripped_years);
+	fire_years = p_state.get("fire_years", fire_years);
+	fire_variants = p_state.get("fire_variants", fire_variants);
+	lightning_variants = p_state.get("lightning_variants", lightning_variants);
+	browse_variants = p_state.get("browse_variants", browse_variants);
+	defer_variants = p_state.get("defer_variants", defer_variants);
+	beetle_years = p_state.get("beetle_years", beetle_years);
+	beetle_outbreak = p_state.get("beetle_outbreak", beetle_outbreak);
+	beetle_band = p_state.get("beetle_band", beetle_band);
+	windthrow_years = p_state.get("windthrow_years", windthrow_years);
+	windthrow_storm = p_state.get("windthrow_storm", windthrow_storm);
+	windthrow_direction = p_state.get("windthrow_direction", windthrow_direction);
+	windthrow_band = p_state.get("windthrow_band", windthrow_band);
+	ice_storm_years = p_state.get("ice_storm_years", ice_storm_years);
+	phenology_shift = p_state.get("phenology_shift", phenology_shift);
+	ice_storm = p_state.get("ice_storm", ice_storm);
+	ice_band = p_state.get("ice_band", ice_band);
+	flood_height = p_state.get("flood_height", flood_height);
+	glaze_mm = p_state.get("glaze_mm", glaze_mm);
+	flood_years = p_state.get("flood_years", flood_years);
+	browse = p_state.get("browse", browse);
+	browse_height = p_state.get("browse_height", browse_height);
+	browse_years = p_state.get("browse_years", browse_years);
+	nurse_seedlings = p_state.get("nurse_seedlings", nurse_seedlings);
+	nurse_stilt = p_state.get("nurse_stilt", nurse_stilt);
+	lightning_years = p_state.get("lightning_years", lightning_years);
+	beaver_cut = p_state.get("beaver_cut", beaver_cut);
+	beaver_years = p_state.get("beaver_years", beaver_years);
+	beaver_depth = p_state.get("beaver_depth", beaver_depth);
+	beaver_band = p_state.get("beaver_band", beaver_band);
+	browse_band = p_state.get("browse_band", browse_band);
+	nurse_band = p_state.get("nurse_band", nurse_band);
+	old_growth_band = p_state.get("old_growth_band", old_growth_band);
+	bark_wounds = p_state.get("bark_wounds", bark_wounds);
+	bark_chevrons = p_state.get("bark_chevrons", bark_chevrons);
+	wind_exposure = p_state.get("wind_exposure", wind_exposure);
+	ground_slope = p_state.get("ground_slope", ground_slope);
+	cliff_angle = p_state.get("cliff_angle", cliff_angle);
+	cliff_lean = p_state.get("cliff_lean", cliff_lean);
+	cliff_sweep = p_state.get("cliff_sweep", cliff_sweep);
+	avalanche_scars = p_state.get("avalanche_scars", avalanche_scars);
+	cliff_dead = p_state.get("cliff_dead", cliff_dead);
+	cliff_dead_az = p_state.get("cliff_dead_az", cliff_dead_az);
+	root_stone = p_state.get("root_stone", root_stone);
+	bank_erosion = p_state.get("bank_erosion", bank_erosion);
+	stilt_height = p_state.get("stilt_height", stilt_height);
+	krummholz = p_state.get("krummholz", krummholz);
+	fungi_cover = p_state.get("fungi_cover", fungi_cover);
+	fruit_cover = p_state.get("fruit_cover", fruit_cover);
+	mistletoe = p_state.get("mistletoe", mistletoe);
+	witches_brooms = p_state.get("witches_brooms", witches_brooms);
+	limb_breakage = p_state.get("limb_breakage", limb_breakage);
+	stem_girth = p_state.get("stem_girth", stem_girth);
+	uprooted = p_state.get("uprooted", uprooted);
+	cut_height = p_state.get("cut_height", cut_height);
+	cut_cycle = p_state.get("cut_cycle", cut_cycle);
+	cut_since = p_state.get("cut_since", cut_since);
+	coppice_ages = p_state.get("coppice_ages", coppice_ages);
+	laid_since = p_state.get("laid_since", laid_since);
+	grove_vase = p_state.get("grove_vase", grove_vase);
+	grove_strands = p_state.get("grove_strands", grove_strands);
+	grove_top = p_state.get("grove_top", grove_top);
+	timber_stems = p_state.get("timber_stems", timber_stems);
+	compress_vertices = p_state.get("compress_vertices", compress_vertices);
+	light_far_meshes = p_state.get("light_far_meshes", light_far_meshes);
+	climber = Climber(int(p_state.get("climber", int(climber))));
+	shed_radius_max = p_state.get("shed_radius_max", shed_radius_max);
+	climber_cover = p_state.get("climber_cover", climber_cover);
+	species_leaf_forms = p_state.get("species_leaf_forms", species_leaf_forms);
+	const PackedFloat32Array pa = p_state.get("params", PackedFloat32Array());
+	for (int i = 0; i < MIN(int(PARAM_MAX), pa.size()); i++) {
+		params[i] = pa[i];
+	}
+	season = Dictionary(p_state.get("season", Dictionary())).duplicate(true);
+	near_key = p_state.get("near_key", -1);
+	near_form = Form(int(p_state.get("near_form", int(FORM_OPEN))));
+	near_needles = p_state.get("near_needles", false);
+	near_base_seed = p_state.get("near_base_seed", 0);
+	near_base_cover = p_state.get("near_base_cover", 0.0f);
+	near_living = p_state.get("near_living", 0);
+	near_fire_count = p_state.get("near_fire_count", 0);
+	near_strike_count = p_state.get("near_strike_count", 0);
+	near_far_meshes = TypedArray<Mesh>(Array(p_state.get("near_far_meshes", Array())));
+	near_fire_meshes = TypedArray<Mesh>(Array(p_state.get("near_fire_meshes", Array())));
+	near_strike_meshes = TypedArray<Mesh>(Array(p_state.get("near_strike_meshes", Array())));
+	near_browse_meshes = TypedArray<Mesh>(Array(p_state.get("near_browse_meshes", Array())));
+	variant_first_crown = p_state.get("variant_first_crown", Vector3());
+	variant_far_leaves = p_state.get("variant_far_leaves", false);
+	variant_kinds = p_state.get("variant_kinds", 0);
+}
+
+bool TreeGenerator::_set(const StringName &p_name, const Variant &p_value) {
+	if (p_name == SNAME(TREE_SOURCE_STATE)) {
+		_restore_source_state(p_value);
+		return true;
+	}
+	return false;
+}
+
+bool TreeGenerator::_get(const StringName &p_name, Variant &r_ret) const {
+	if (p_name == SNAME(TREE_SOURCE_STATE) && (near_key >= 0 || variant_kinds != 0)) {
+		r_ret = _source_state();
+		return true;
+	}
+	return false;
+}
+
+void TreeGenerator::_get_property_list(List<PropertyInfo> *p_list) const {
+	// Last, after the bound properties: it sets the copied state over them.
+	if (near_key >= 0 || variant_kinds != 0) {
+		p_list->push_back(PropertyInfo(Variant::DICTIONARY, TREE_SOURCE_STATE, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_INTERNAL));
+	}
+}
+
 void TreeGenerator::_copy_generation_state(const TreeGenerator &p_from) {
 	preset = p_from.preset;
 	seed = p_from.seed;

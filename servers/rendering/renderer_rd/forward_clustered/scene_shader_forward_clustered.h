@@ -164,7 +164,7 @@ public:
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
 				uint32_t reserved_shadow_views : 1; // Bit 16: shadow_views on the single-pass cascades branch.
-				uint32_t reserved_dither_fade : 1; // Bit 17: dither_fade on the impostors branch.
+				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
 			};
 		};

@@ -1993,6 +1993,14 @@
 				Sets the lightmap GI instance to use for the specified 3D geometry instance. The lightmap UV scale for the specified instance (equivalent to [member GeometryInstance3D.gi_lightmap_scale]) and lightmap atlas slice must also be specified.
 			</description>
 		</method>
+		<method name="instance_geometry_set_motion_bound">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="metres" type="float" />
+			<description>
+				Sets the most distance, in metres, that any vertex of the instance moves from rest through its material alone. Negative means unknown. Equivalent to [member GeometryInstance3D.vertex_motion_bound].
+			</description>
+		</method>
 		<method name="instance_geometry_set_lod_bias">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -6655,6 +6663,12 @@
 		</constant>
 		<constant name="RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION" value="10" enum="RenderingInfo">
 			Number of pipeline compilations that were triggered to optimize the current scene. These compilations are done in the background and should not cause any stutters whatsoever.
+		</constant>
+		<constant name="RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT" value="11" enum="RenderingInfo">
+			Number of raster pipelines and path tracing pipeline variants that are queued or compiling right now. Together with [constant RENDERING_INFO_PIPELINE_COMPILES_FINISHED], this gives the progress of a warm-up, as shown by the boot splash (see [member ProjectSettings.application/boot_splash/show_progress]).
+		</constant>
+		<constant name="RENDERING_INFO_PIPELINE_COMPILES_FINISHED" value="12" enum="RenderingInfo">
+			Number of raster pipelines and path tracing pipeline variants whose background compile has finished since the start, including ones that failed.
 		</constant>
 		<constant name="RENDERING_NOT_READY_PIPELINE_COMPILATION" value="1" enum="RenderingNotReadyReason" is_bitfield="true">
 			Rendering pipelines are compiling in the background. Until they finish, surfaces may be drawn with slower fallback pipelines.

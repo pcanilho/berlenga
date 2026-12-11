@@ -687,6 +687,25 @@ private:
 	float breaker_candidates_groups = -1.0f;
 	int breaker_candidates_n = 0;
 	LocalVector<int> breaker_candidates[2];
+	// _update_breakers()'s working arrays, kept between ticks: refilled each tick, never freed and allocated again
+	// (the mesh arrays are over 128 KB, so each tick's free went back to the system and paged back in).
+	struct BreakerScratch {
+		LocalVector<float> level;
+		LocalVector<uint8_t> active;
+		LocalVector<uint8_t> known;
+		LocalVector<uint8_t> filled;
+		LocalVector<float> node_height;
+		LocalVector<float> node_stage;
+		LocalVector<float> node_xi;
+		LocalVector<int> cells;
+		LocalVector<uint8_t> cell_listed;
+		PackedVector3Array verts;
+		PackedVector3Array normals;
+		PackedFloat32Array tangents;
+		PackedColorArray colors;
+		PackedVector2Array uvs;
+		PackedInt32Array indices;
+	} breaker_scratch;
 	Ref<ImageTexture> shore_wave_tex_c;
 	// Plunging lips (docs/ideas/water.md "Step 5e", after Thurey et al. 2007):
 	// a closed sheet swept along each breaking crest, rebuilt every tick from
@@ -1055,6 +1074,10 @@ private:
 	// An ocean grid at grid-relative (x, z), carried by the flow (the shader's ocean_tex()).
 	float _tile_blend_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
 	float _ocean_flow_sample(const Vector<float> &p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n = -1, Vector2 p_domain = Vector2()) const;
+	// Two grids of one layer (the displacements) read at the same point: the same values as two calls, the lattice,
+	// offsets and cell lookups worked out once.
+	Vector2 _tile_blend_sample2(const float *p_a, const float *p_b, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
+	Vector2 _ocean_flow_sample2(const float *p_a, const float *p_b, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const;
 	ObjectID wakes[MAX_WAKES];
 	Vector2 mesh_offset; // see _update_mesh_offset()
 	void _update_mesh_offset();

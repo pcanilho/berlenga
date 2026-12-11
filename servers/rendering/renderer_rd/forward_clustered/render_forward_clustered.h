@@ -536,6 +536,9 @@ protected:
 			Vector3 copy_size;
 			uint32_t copy_layer = 0;
 			uint32_t copy_from_layer = 0;
+			Vector3 copy_from_pos;
+			// Only the copy: a cached cascade's layer scrolled into the other one before its pages are drawn.
+			bool copy_only = false;
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
@@ -722,6 +725,7 @@ protected:
 		bool in_camera_cutout = true;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
 		RID instance_state_material;
+		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
 		RID lightmap_instance;
@@ -964,6 +968,7 @@ protected:
 	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, bool p_open_pass = true, bool p_close_pass = true, bool p_clear_region = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D(), const RendererSceneRender::RenderShadowData *p_shadow_data = nullptr);
 	// The last pass appended copies the still part into its target first.
 	void _render_shadow_set_copy(RID p_from, RID p_to, const Vector3 &p_to_pos, const Vector3 &p_size, uint32_t p_layer, int p_from_layer = -1);
+	void _render_shadow_add_copy(RID p_from, uint32_t p_from_layer, const Vector3 &p_from_pos, RID p_to, uint32_t p_to_layer, const Vector3 &p_to_pos, const Vector3 &p_size);
 	void _render_shadow_begin();
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
 	void _render_shadow_process();
@@ -1383,6 +1388,14 @@ protected:
 	uint32_t _mm_cull_job_views_add(const MultiMeshCull::JobView *p_views, uint32_t p_count);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
+
+	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): a raster frame whose ambient light comes from a
+	// ray-traced diffuse gather, written into the GI buffers SDFGI and VoxelGI write (RB_TEX_AMBIENT). The base
+	// renderer has no ray tracing; the path tracing renderer answers both.
+	virtual bool _rt_gi_wanted(const RenderDataRD *p_render_data) { return false; }
+	// After the depth + normal-roughness prepass and before the opaque pass. False when the gather could not run this
+	// frame (its pipeline still building): the GI buffers then hold alpha 0 and the raster ambient stays.
+	virtual bool _render_rt_gi(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, const Color &p_default_bg_color) { return false; }
 
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.
 	enum Scale3DMode {

@@ -1142,8 +1142,8 @@ layout(location = 2) in vec4 color_interp;
 layout(location = 3) in vec2 uv_interp;
 #endif
 
-#if defined(TEXTURE_STREAMING)
-vec2 streaming_uv;
+#if defined(TEXTURE_STREAMING) || defined(STREAMING_UV_USED)
+vec2 streaming_uv; // STREAMING_UV: written by the shader even with streaming off, read only with it on
 #endif
 
 #if defined(UV2_USED) || defined(USE_LIGHTMAP)
@@ -1948,6 +1948,17 @@ void fragment_shader(in SceneData scene_data) {
 	float ao_light_affect = 0.0;
 
 	float alpha_highp = float(instances.data[instance_index].flags >> INSTANCE_FLAGS_FADE_SHIFT) / float(255.0);
+	if (sc_dither_fade()) {
+		// Dithered visibility-range fade (Unreal's dithered LOD transition): the fading draw stays in the opaque passes
+		// and keeps a share of its pixels equal to its fade, chosen by interleaved gradient noise (Jimenez 2014) that
+		// moves each frame for the temporal resolve; the depth prepass and the colour pass agree pixel for pixel.
+		vec2 p = gl_FragCoord.xy + 5.588238 * float(uint(scene_data.taa_frame_count) & 63U);
+		float noise = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+		if (noise >= alpha_highp) {
+			discard;
+		}
+		alpha_highp = 1.0;
+	}
 
 #ifdef TANGENT_USED
 	vec3 binormal = binormal_interp;
