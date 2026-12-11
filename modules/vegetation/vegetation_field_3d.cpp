@@ -4139,6 +4139,18 @@ float VegetationField3D::_far_keep(float p_range, float p_reach, float p_distanc
 	return tail * CLAMP((p_reach - p_distance) / (p_reach * 0.25f), 0.0f, 1.0f);
 }
 
+// A surface with leaf cards ranked for the plant shader's card reduction (PlantGenerator._card_lods(): CUSTOM0 as four
+// floats, pivot and length + rank).
+static bool _mesh_has_cards(const Ref<Mesh> &p_mesh) {
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		const uint64_t format = p_mesh->surface_get_format(s);
+		if ((format & Mesh::ARRAY_FORMAT_CUSTOM0) && ((format >> Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) & Mesh::ARRAY_FORMAT_CUSTOM_MASK) == Mesh::ARRAY_CUSTOM_RGBA_FLOAT) {
+			return true;
+		}
+	}
+	return false;
+}
+
 MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, int p_species, int p_variant, int p_pass, const Ref<Mesh> &p_draw_mesh, bool p_near_swap, bool p_hull, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_name) {
 	const PlaceSpecies &ps = p_setup.species[p_species];
 	const float range = ps.range;
@@ -4155,6 +4167,16 @@ MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, in
 	if (ps.sp->get_detail_size() > 0.0f) {
 		// Small items (PlantSpecies.detail_size): the path tracer instances their shared shapes (vegetation_detail.h).
 		VegetationDetail::trace_instanced(mm);
+	}
+	if (range > 0.0f || _mesh_has_cards(p_draw_mesh)) {
+		// The plant shader shrinks leaf cards out by rank and grows the survivors to keep the covered area, and past
+		// 35% of the range thins whole plants and grows the rest (plant_pose()); the mesh's own LODs drop only what it
+		// has already shrunk. A cluster LOD hierarchy (Forward+ GPU-driven step 5c) simplifies the rest shape by
+		// edge collapse, which takes area out of the cards the shader keeps and grows: blocks of such plants (more
+		// than 64, so GPU-culled by clusters) drew a sparser, brighter sward than cells at the same distance. Nanite
+		// meets the same loss with Preserve Area (it dilates the open edges of what survives); these meshes already
+		// keep their area through their own LODs, so they keep those.
+		RS::get_singleton()->mesh_set_cluster_lod(p_draw_mesh->get_rid(), false);
 	}
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_lod_bias(_lod_scale(p_xforms));

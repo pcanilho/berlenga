@@ -450,6 +450,7 @@ public:
 	FUNC1RC(int, mesh_get_surface_count, RID)
 
 	FUNC2(mesh_set_custom_aabb, RID, const AABB &)
+	FUNC2(mesh_set_cluster_lod, RID, bool)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
 
 	FUNC2(mesh_set_path, RID, const String &)

@@ -825,7 +825,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 			build->data = new_surface;
 			build->index_16 = is_index_16;
 			build->min_triangles = uint32_t(MAX(cluster_min, 1));
-			build->lod = cluster_lod;
+			build->lod = cluster_lod && !mesh->cluster_lod_off;
 			s->cluster_build = build->id;
 			build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, true, "Mesh clusters");
 			cluster_builds.push_back(build);
@@ -1140,6 +1140,22 @@ void MeshStorage::mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) {
 	mesh->custom_aabb = p_aabb;
 
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->cluster_lod_off = !p_enable;
+	if (p_enable) {
+		return; // Surfaces added from now on; those built without one keep their discrete levels.
+	}
+	// Surfaces already given a hierarchy (or waiting for one) drop it and draw whole by their discrete LODs.
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		Mesh::Surface *s = mesh->surfaces[i];
+		if (s->cluster_dag || s->cluster_build) {
+			_surface_free_clusters(*s);
+		}
+	}
 }
 
 AABB MeshStorage::mesh_get_custom_aabb(RID p_mesh) const {

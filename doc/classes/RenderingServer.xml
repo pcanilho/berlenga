@@ -2691,6 +2691,14 @@
 				Sets a mesh's blend shape mode.
 			</description>
 		</method>
+		<method name="mesh_set_cluster_lod">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it. Default: [code]true[/code].
+			</description>
+		</method>
 		<method name="mesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
