@@ -222,3 +222,44 @@ current's reads 5%), GroundSurface3D 11.5%.
 31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
    only when weather time moves (the steps are the only reader). Same values.
 Headless S1 A/B, same session, 12 min each: median 7.04 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.16 -> 7.08 (small; the cloud main thread is near its floor here).
+
+Worker pool waits (13 Dec, main 5dbfb866). The open question from 2ef52b3a: what the "~100 ms pool job every 3 s"
+was that frame-critical group waits queued behind.
+Trace: BERLENGA_SLOW_POOL_MS now also prints every group (or task) wait longer than the threshold: SLOW GROUP WAIT
+with the group, its items, how many the waiter ran itself, how long its first pool share queued, which thread waited,
+and what every pool thread was running when the wait began (task, running time, priority, adding address).
+Headless S1, 10 min at 30 ms, help off (BERLENGA_POOL_WAIT_HELP=0):
+- After loading, the main thread's WeatherMap3D cells group waited 31-124 ms twelve times in 11 s (first pool share
+  queued 28-121 ms), and TerrainSunHorizon 94 ms. Each time three or four pool threads were running "Cloud light grid"
+  shares of 50-170 ms: WeatherMap3D's first sky light grid, 32 levels of 128 rows, baked at high priority (so the sky
+  does not march without it), which holds every worker for about 4 s. The fourth thread held a low-priority
+  Landscape3D meshes share or Ground ripples. Later bakes (every 4 x cloud_shadow_interval) run at low priority.
+- Steady state (the measured window): no group or task wait over 30 ms. The remaining slow steps are WeatherMap3D's own
+  main-thread work (about 118 ms every ~70 s), not a pool wait (owned by the thread moving Weather off the main thread).
+Research (job systems, latest first):
+- Unreal's Tasks System (5.x): priorities High, Normal, Background High/Normal/Low; busy waiting deprecated in 5.5 for
+  oversubscription (waking another worker during a wait); Epic's guidance: split long tasks rather than wait, run
+  blocking ones elsewhere, and in 5.6 a decompression task runs inline on the waiting thread when every worker is busy
+  (dev.epicgames.com "Tasks Systems in Unreal Engine"; Unreal forums "When and where to allow oversubscription",
+  "GUseNewTaskBackend merges pooled threads").
+- Microsoft GDK, "Game performance in hybrid CPU environments" (2024-26): use work stealing across the whole job system
+  and let frame-critical threads take part in it; keep a job near 2% of the frame; a 10 ms job makes its thread frame
+  critical for that time.
+- CD Projekt RED, "The Job System in Cyberpunk 2077" (GDC 2024): counters for dependencies, how CPU resources are
+  shared between systems.
+- Naughty Dog, "Parallelizing the Naughty Dog engine using fibers" (GDC 2015, background): a wait never blocks a worker,
+  it switches to other work.
+- Parallel-for practice (UE ParallelFor, TBB, OpenMP): the calling thread runs iterations too.
+Godot's pool did none of this for a group: a thread outside the pool (main, physics) waiting on a group only slept on
+its semaphore, and a pool thread waiting on a group did not help either; the group's shares sat in the FIFO behind
+whatever the workers held.
+Fix: the waiting thread runs the group's remaining items itself (the parallel-for calling thread; Microsoft's "let
+frame-critical threads take part"), for native and template groups (Callable groups keep to pool threads, for
+scripting's thread setup). Items already taken by pool threads finish there; whoever completes the last item posts
+the group. A wait now lasts at most the group's own work on one thread, never another system's job. Unlockable
+mutexes are released before helping, as before the wait. BERLENGA_POOL_WAIT_HELP=0 restores the old wait.
+Checked, headless S1, 10 min each at 30 ms (help off / on):
+- WeatherMap3D cells and TerrainSunHorizon waits over 30 ms: 13 (31-124 ms) / 0.
+- Plant impostor bakes (pool threads waiting on their own groups): 18 waits totalling 7.8 s / 4.3 s.
+- Generation output identical (the 58 terrain, water, dune and rock summary lines match); measured window median 7.04 /
+  7.04 ms, p90 7.24 / 7.24 (the steady state had no slow waits to remove).
