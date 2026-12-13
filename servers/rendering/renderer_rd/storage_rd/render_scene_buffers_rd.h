@@ -45,6 +45,7 @@
 #define RB_SCOPE_VRS SNAME("VRS")
 
 #define RB_TEXTURE SNAME("texture")
+#define RB_VRS_ADAPTIVE_TILES SNAME("adaptive_tiles") // Berlenga: adaptive VRS analysis, one texel per rate tile.
 #define RB_TEX_COLOR SNAME("color")
 #define RB_TEX_COLOR_MSAA SNAME("color_msaa")
 #define RB_TEX_COLOR_UPSCALED SNAME("color_upscaled")
@@ -77,6 +78,7 @@ private:
 	RendererRD::VRS *vrs = nullptr;
 	uint64_t auto_exposure_version = 1;
 	RSE::ViewportVRSMode vrs_mode = RSE::VIEWPORT_VRS_DISABLED;
+	uint64_t vrs_adaptive_analysed_frame = UINT64_MAX; // Berlenga: the RD frame whose image RB_VRS_ADAPTIVE_TILES holds.
 
 	// Our render target represents our final destination that we display on screen.
 	RID render_target;
@@ -200,6 +202,8 @@ public:
 	float get_luminance_multiplier() const;
 	void set_vrs(RendererRD::VRS *p_vrs) { vrs = p_vrs; }
 	RSE::ViewportVRSMode get_vrs_mode() { return vrs_mode; }
+	void set_vrs_adaptive_analysed_frame(uint64_t p_frame) { vrs_adaptive_analysed_frame = p_frame; }
+	uint64_t get_vrs_adaptive_analysed_frame() const { return vrs_adaptive_analysed_frame; }
 
 	void cleanup();
 	virtual void configure(const RenderSceneBuffersConfiguration *p_config) override;
