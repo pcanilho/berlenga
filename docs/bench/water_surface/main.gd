@@ -46,6 +46,8 @@ extends Node3D
 #                   waves reflected off it and the lee behind it; --view=stack looks at its face from the side,
 #                   --view=stack_top straight down on it and its lee
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
+#   --dlss=S        path traced through DLSS (Ray Reconstruction) upscaling from S of the output, as a game runs it
+#                   (e.g. 0.75; 1 = DLAA); without it the bench traces at the output size with no denoiser
 #   --frames=N      frames rendered before --out is saved (default 12)
 #   --set=setting:value  any project setting, e.g. --set=rendering/pathtracing/refraction:0
 #   --out=path.png  save the last frame and quit
@@ -104,6 +106,7 @@ extends Node3D
 var view := "beach"
 var raster := false
 var spp := 16
+var dlss_scale := 0.0 # --dlss=S: DLSS upscaling from S of the output under path tracing (0: none)
 var bounces := 3
 var frames := 12
 var out := ""
@@ -233,6 +236,7 @@ func _ready() -> void:
 		elif a == "--contact": contact = true
 		elif a == "--wader-nopush": wader_on = true; wader_push = false
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
+		elif a.begins_with("--dlss="): dlss_scale = float(a.substr(7))
 		elif a.begins_with("--bounces="): bounces = int(a.substr(10))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a.begins_with("--height-out="): height_out = a.substr(13)
@@ -312,6 +316,9 @@ func _ready() -> void:
 	bench_env = env
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = bounces
+	if dlss_scale > 0.0 and not raster:
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = dlss_scale
 	env.pathtracing_debug_mode = debug_mode
 	var we := WorldEnvironment.new()
 	we.environment = env
