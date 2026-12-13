@@ -177,6 +177,13 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	StorageBufferCapabilities storage_buffer_capabilities;
 	RenderingShaderContainerFormatVulkan shader_container_format;
 	bool buffer_device_address_support = false;
+	bool draw_indirect_count_support = false;
+	// Mesa lavapipe (up to at least 25.2 and main, Dec 2026): handle_draw_indirect() in lvp_execute.c never clears the
+	// count buffer the previous vkCmdDraw*IndirectCount left in its pipe_draw_indirect_info, so a plain indirect draw
+	// after a count draw in the same command buffer draws min(that stale count, drawCount) times: none when it is 0.
+	// Plain indirect draws there go through the count path with a count that never limits (lavapipe_count_ones).
+	bool lavapipe_stale_indirect_count = false;
+	BufferID lavapipe_count_ones;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
 	AccelerationStructureCapabilities acceleration_structure_capabilities;

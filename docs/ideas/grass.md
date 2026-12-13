@@ -431,6 +431,32 @@ What stays on the CPU per tile: the candidate list, the rules grid and the Multi
 Moving candidates to the GPU would need compaction and a count the CPU does not have; not worth
 it until the PC shows the remaining cost matters. GPU time per tile needs the PC.
 
+### GPU grass per frame, checked again (6 Dec 2026)
+
+Asked whether to switch to Ghost of Tsushima's scheme (no stored blades, regenerated every frame). Newest sources:
+Ghost of Yotei (Sucker Punch tech deep dive, PlayStation Blog, Oct 2025: the same compute renderer, twice the grass,
+compute jobs cull, allocate and fill draw records), UE 5.7 runtime GPU PCG grass (Epic docs, "Using PCG with GPU
+processing"; a 2025 GPU PCG grass replacement reported 15 to 60 fps). SIGGRAPH 2026 Advances has no grass talk.
+Not adopted: the path tracer needs stored records (regenerating them every frame rebuilds the merged BLAS, and blades
+off screen would leave reflections and shadows), and the per-frame gains are already here: 3a writes blades from the
+ground data on the GPU, `instance_state()` CULL drops the thinned blades, and the GPU MultiMesh cull (frustum,
+occlusion, LOD bands, shadow receiver mask; gpu-driven-plants.md) works per blade every frame.
+
+What remained was the main thread's tile build. Measured on the cloud (bench `--test`, initial build of the whole
+tall field, profile by section): candidate list 153 ms, rules grid 16 ms, GPU dispatch per tile 154 ms (storage
+buffer, uniform set, compute list; lavapipe, which inflates it), node and MultiMesh 6 ms.
+
+- Built: the candidate list 2.9x faster (153 -> 53 ms; undercoat 13.3 -> 7.8 ms), the same blades (634,250 and
+  219,807, the CPU comparison unchanged at 0.984 and 1.000; meadow raster frame bit-identical). A rocky tile tested
+  every blade against the hashed 4 m obstacle grid; `VegetationObstaclePatch` indexes the rocks over the tile on a
+  dense 1 m grid once and gives the same answers (same float steps). The blue-noise block's symmetry hash is taken
+  once a 64-cell block, not per blade.
+- Tried and dropped: the candidate rows and the rules grid on WorkerThreadPool with the main thread waiting
+  (PlaceSetup pattern). Same blades, but slower on the cloud's 4 cores (110 vs 74 ms for the fill test): the pool is
+  shared with the other fields' placement and lavapipe.
+- Next, only if the PC shows tile crossings in the frame time (GRASS_REALTIME 95th percentile): one dispatch for all
+  tiles built in a frame (one input buffer and compute list), the GPU cost lavapipe inflates most.
+
 ## Light inside the sward (raster against the path tracer)
 
 Asked for: raster grass darkening inside the sward the way the path tracer shows it. Measured

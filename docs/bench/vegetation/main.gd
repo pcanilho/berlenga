@@ -31,6 +31,7 @@ extends Node3D
 #   --far-trees[=off]  a 4 km valley of 12 m conifers streamed 150 m round a camera 30 m up looking up the valley, and
 #                    the octahedral impostor trees past them to 2 km (VegetationField3D.far_trees; off: without);
 #                    prints VEG_FAR_TREES and with --out saves the view (path traced unless --raster).
+#                    --weather-wind=U: a U m/s weather wind (the impostors lean); --no-instance-state: per-vertex wind.
 #                    VEG_FAR_BEECH=1: generated beech instead (TreeGenerator.make_species), under a stub season:
 #                    VEG_FAR_SEASON=winter (bare), autumn (turning earlier up the valley sides), else summer
 #   --stand=live     quick check: a streamed field of succession stages (meta succession_age / succession_kind); a
@@ -368,6 +369,15 @@ class FarSeasonStub extends WorldWeather:
 		return {"day_of_year": 190, "forcing": 1500.0, "chilling": 80.0, "senescence": 0.0}
 
 func _far_trees_run() -> void:
+	# --weather-wind=U: a WeatherMap3D wind, so the impostors lean (A/B of the per-plant wind with --no-instance-state).
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--weather-wind="):
+			var wm := WeatherMap3D.new()
+			wm.wind_speed = float(a.substr(15))
+			add_child(wm)
+			wm.snap_to_settings()
+		elif a == "--no-instance-state":
+			ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 	get_viewport().disable_3d = true # placing only
 	field.streaming = true
 	var budget: float = field.stream_budget_msec
@@ -385,6 +395,13 @@ func _far_trees_run() -> void:
 		if String(ch.name).begins_with("FarTrees"):
 			for mmi in ch.get_children():
 				looks[mmi.multimesh.mesh.get_instance_id()] = looks.get(mmi.multimesh.mesh.get_instance_id(), 0) + mmi.multimesh.instance_count
+	# The motion bounds the field gave its cells (cached sun shadows, PR 448): impostor cells lean by their own bound.
+	var bounds := {}
+	for ch in field.get_children(true):
+		if ch is MultiMeshInstance3D and ch.multimesh and ch.multimesh.mesh and "vertex_motion_bound" in ch:
+			var kind: String = "impostor" if ch.multimesh.mesh.has_meta("impostor_of") else ("hull" if String(ch.name).begins_with("PlantsHull") else "plant")
+			bounds[kind] = maxf(bounds.get(kind, 0.0), ch.vertex_motion_bound)
+	print("VEG_FAR_BOUNDS %s" % str(bounds))
 	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames, str(looks.values())])
 	if out.is_empty():
 		get_tree().quit(0 if field.far_trees == (field.get_far_tree_count() > 0) else 1)
