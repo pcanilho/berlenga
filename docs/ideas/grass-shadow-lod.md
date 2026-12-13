@@ -92,3 +92,6 @@ The march darkens the backlit leaves and blades far past what a sharp shadow map
 towards the sun crosses nearer blades in the depth buffer, and the thickness assumption makes each of them a slab. The
 shadow_cache bench (solid casters, sun overhead) was the opposite case and improved (39.06 -> 39.18 dB). As built it is
 a visual loss in vegetation, so it does not go on by default.
+
+Paulo's pick (card, 13 Dec 21:12Z): ship it opt-in. `directional_shadow/screen_space_shadows` now defaults to off; a
+scene of solid casters (stones, buildings) can turn it on, or `BERLENGA_SCREEN_SPACE_SHADOWS=1` for a test.
