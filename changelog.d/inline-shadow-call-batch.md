@@ -1,1 +1,2 @@
-- Path tracing: inline shadow rays gather the surfaces of custom shaders they pass and run each shader's shadow test once after the walk (`rendering/pathtracing/inline_shadow_call_batch`, 2).
+### Added
+- rendering/pathtracing/inline_shadow_call_batch (2): an inline shadow ray gathers the custom-shader surfaces it passes and runs each shader's shadow test once after the walk, none when an opaque caster blocks it. Same image.
