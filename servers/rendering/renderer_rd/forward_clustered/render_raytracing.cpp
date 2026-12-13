@@ -599,6 +599,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		lss_enabled = lss_shader.pipeline.is_valid();
 	}
 
+	// Bounds of captured points, for the scheduler's refit-by-bounds rule.
+	{
+		Vector<String> bounds_modes;
+		bounds_modes.push_back("\n");
+		capture_bounds_shader.shader.initialize(bounds_modes);
+		capture_bounds_shader.version = capture_bounds_shader.shader.version_create();
+		capture_bounds_shader.version_shader = capture_bounds_shader.shader.version_get_shader(capture_bounds_shader.version, 0);
+		capture_bounds_shader.pipeline = RD::get_singleton()->compute_pipeline_create(capture_bounds_shader.version_shader);
+	}
+
 	// Transforms of animated tetrahedral cages.
 	{
 		Vector<String> cage_modes;
@@ -670,6 +680,10 @@ RenderRaytracing::~RenderRaytracing() {
 	_free_cage_buffers();
 	if (cage_shader.version.is_valid()) {
 		cage_shader.shader.version_free(cage_shader.version);
+	}
+	_free_capture_bounds_buffers();
+	if (capture_bounds_shader.version.is_valid()) {
+		capture_bounds_shader.shader.version_free(capture_bounds_shader.version);
 	}
 	if (sky_composite_shader.version.is_valid()) {
 		sky_composite_shader.shader.version_free(sky_composite_shader.version);
@@ -1525,6 +1539,7 @@ void RenderRaytracing::_begin_dynamic_scheduler_frame() {
 		return;
 	}
 	dynamic_scheduler_frame = frame;
+	_apply_capture_bounds_readbacks();
 	RTSchedulerBudgets budgets;
 	budgets.max_operations = GLOBAL_GET_CACHED(uint32_t, "rendering/pathtracing/dynamic_blas_max_operations");
 	budgets.build_triangles = GLOBAL_GET_CACHED(uint64_t, "rendering/pathtracing/dynamic_blas_build_triangle_budget");
@@ -1564,6 +1579,10 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_UPDATED] += stats.get_updated() - stats_before.get_updated();
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_HELD] += stats.held - stats_before.held;
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED] += stats.budget_limited - stats_before.budget_limited;
+	}
+	static const bool refit_log = OS::get_singleton()->get_environment("BERLENGA_PT_REFIT_LOG").to_int() != 0;
+	if (refit_log && stats.measured_rebuilds > stats_before.measured_rebuilds) {
+		print_line(vformat("PT_REFIT frame %d: %d BLASes rebuilt as their measured bounds grew past dynamic_refit_area_ratio", frame_context.frame, stats.measured_rebuilds - stats_before.measured_rebuilds));
 	}
 }
 
@@ -4165,6 +4184,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_requests) {
 	r_requests.clear();
 	capture_params.clear();
+	capture_measure_tags.clear();
 	cage_captures.clear();
 	_clear_capture_bindings();
 	capture_candidates.clear();
@@ -4228,6 +4248,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		candidate.binding.rebuild = candidate.binding.rebuild || dynamic_actions[i] == RT_SCHEDULER_REBUILD;
 		_bind_capture(candidate.surf, candidate.binding);
 		r_requests.push_back(request);
+		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
 		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position));
 		arena_size += candidate.layout.total_bytes();
 	}
@@ -4238,6 +4259,170 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	}
 
 	_rt_update_or_grow_storage(capture_params_buffer, capture_params_capacity, capture_params.ptr(), capture_params.size() * sizeof(RTVertexCapture::DrawParams), "RT vertex capture params");
+}
+
+// ---------------------------------------------------------------------------
+// Measured capture bounds (docs/ideas/dynamic-blas-compaction.md, "Measured bounds")
+// ---------------------------------------------------------------------------
+
+// The view that reads back capture bounds (one RenderRaytracing at a time, as with cage levels).
+static RenderRaytracing *_rt_bounds_owner = nullptr;
+
+// Points per workgroup of capture_bounds.glsl: 16 per invocation.
+static constexpr uint32_t RT_BOUNDS_CHUNK_POINTS = 256 * 16;
+
+// Inverse of order_float in capture_bounds.glsl, which maps floats to uints of the same order for its atomics.
+static float _rt_unorder_float(uint32_t p_ordered) {
+	const uint32_t bits = (p_ordered & 0x80000000u) ? p_ordered & 0x7FFFFFFFu : ~p_ordered;
+	float value;
+	memcpy(&value, &bits, sizeof(value));
+	return value;
+}
+
+void RenderRaytracing::measure_capture_bounds(const LocalVector<RTCaptureRequest> &p_requests) {
+	// BERLENGA_PT_MEASURED_BOUNDS=0: the AABB test alone, as before (the A/B for trace time and rebuild counts).
+	static const bool enabled = OS::get_singleton()->get_environment("BERLENGA_PT_MEASURED_BOUNDS") != "0";
+	if (!enabled || !capture_bounds_shader.pipeline.is_valid() || capture_arena.is_null()) {
+		return;
+	}
+	capture_bounds_jobs.clear();
+	capture_bounds_chunks.clear();
+	LocalVector<RTSchedulerMeasureTag> tags;
+	const uint32_t count = MIN(p_requests.size(), capture_measure_tags.size());
+	for (uint32_t i = 0; i < count; i++) {
+		const RTCaptureRequest &request = p_requests[i];
+		const RTSchedulerMeasureTag &tag = capture_measure_tags[i];
+		const uint64_t points = request.layout.point_count();
+		if (tag.slot == UINT32_MAX || !request.recorded || points == 0 || points > UINT32_MAX) {
+			continue;
+		}
+		CaptureBoundsJob job;
+		job.position_word = request.arena_offset / 4;
+		job.point_count = uint32_t(points);
+		for (int k = 0; k < 3; k++) {
+			job.bounds_min[k] = UINT32_MAX;
+			job.bounds_max[k] = 0;
+		}
+		const uint32_t job_index = capture_bounds_jobs.size();
+		for (uint32_t first = 0; first < job.point_count; first += RT_BOUNDS_CHUNK_POINTS) {
+			CaptureBoundsChunk chunk;
+			chunk.job = job_index;
+			chunk.first_point = first;
+			chunk.point_count = MIN(RT_BOUNDS_CHUNK_POINTS, job.point_count - first);
+			capture_bounds_chunks.push_back(chunk);
+		}
+		capture_bounds_jobs.push_back(job);
+		tags.push_back(tag);
+	}
+	if (capture_bounds_jobs.is_empty()) {
+		return;
+	}
+
+	RD *rd = RD::get_singleton();
+	const uint32_t job_bytes = capture_bounds_jobs.size() * sizeof(CaptureBoundsJob);
+	const uint32_t chunk_bytes = capture_bounds_chunks.size() * sizeof(CaptureBoundsChunk);
+	if (job_bytes > capture_bounds_job_capacity) {
+		_free_rid_if_valid(capture_bounds_job_buffer);
+		capture_bounds_job_capacity = job_bytes + job_bytes / 2;
+		capture_bounds_job_buffer = rd->storage_buffer_create(capture_bounds_job_capacity);
+		rd->set_resource_name(capture_bounds_job_buffer, "RT capture bounds");
+	}
+	if (chunk_bytes > capture_bounds_chunk_capacity) {
+		_free_rid_if_valid(capture_bounds_chunk_buffer);
+		capture_bounds_chunk_capacity = chunk_bytes + chunk_bytes / 2;
+		capture_bounds_chunk_buffer = rd->storage_buffer_create(capture_bounds_chunk_capacity);
+		rd->set_resource_name(capture_bounds_chunk_buffer, "RT capture bounds chunks");
+	}
+	rd->buffer_update(capture_bounds_job_buffer, 0, job_bytes, capture_bounds_jobs.ptr());
+	rd->buffer_update(capture_bounds_chunk_buffer, 0, chunk_bytes, capture_bounds_chunks.ptr());
+
+	Vector<RD::Uniform> uniforms;
+	const RID buffers[] = { capture_arena, capture_bounds_job_buffer, capture_bounds_chunk_buffer };
+	for (int b = 0; b < 3; b++) {
+		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]);
+		uniforms.push_back(u);
+	}
+	RID uniform_set = rd->uniform_set_create(uniforms, capture_bounds_shader.version_shader, 0, /*p_linear_pool=*/true);
+	ERR_FAIL_COND_MSG(!uniform_set.is_valid(), "Couldn't bind the capture bounds pass.");
+	const uint32_t chunks = capture_bounds_chunks.size();
+	const uint32_t push[4] = { chunks, 0, 0, 0 };
+	const uint32_t groups_x = MIN(chunks, 65535u);
+	RD::get_singleton()->draw_command_begin_label("RT Capture Bounds");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, capture_bounds_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+	rd->compute_list_set_push_constant(list, push, sizeof(push));
+	rd->compute_list_dispatch(list, groups_x, (chunks + groups_x - 1) / groups_x, 1);
+	rd->compute_list_end();
+	rd->free_rid(uniform_set);
+	RD::get_singleton()->draw_command_end_label();
+
+	const uint64_t ticket = capture_bounds_next_ticket++;
+	if (rd->buffer_get_data_async(capture_bounds_job_buffer, callable_mp_static(&RenderRaytracing::_on_capture_bounds_read).bind(ticket), 0, job_bytes) == OK) {
+		_rt_bounds_owner = this;
+		capture_bounds_pending[ticket] = tags;
+	}
+}
+
+// Called by RenderingDevice as it begins a later frame: applied before that frame's scheduling.
+void RenderRaytracing::_on_capture_bounds_read(const PackedByteArray &p_data, uint64_t p_ticket) {
+	if (_rt_bounds_owner == nullptr) {
+		return;
+	}
+	CaptureBoundsReadback readback;
+	readback.ticket = p_ticket;
+	readback.data = p_data;
+	_rt_bounds_owner->capture_bounds_readbacks.push_back(readback);
+}
+
+void RenderRaytracing::_apply_capture_bounds_readbacks() {
+	// 1: the bounds of each rebuild; 2: of every measured update too.
+	static const int refit_log = OS::get_singleton()->get_environment("BERLENGA_PT_REFIT_LOG").to_int();
+	for (const CaptureBoundsReadback &readback : capture_bounds_readbacks) {
+		const LocalVector<RTSchedulerMeasureTag> *tags = capture_bounds_pending.getptr(readback.ticket);
+		if (!tags) {
+			continue;
+		}
+		const CaptureBoundsJob *jobs = reinterpret_cast<const CaptureBoundsJob *>(readback.data.ptr());
+		const uint32_t count = MIN(tags->size(), uint32_t(readback.data.size() / sizeof(CaptureBoundsJob)));
+		for (uint32_t j = 0; j < count; j++) {
+			Vector3 size;
+			for (int k = 0; k < 3; k++) {
+				size[k] = MAX(_rt_unorder_float(jobs[j].bounds_max[k]) - _rt_unorder_float(jobs[j].bounds_min[k]), 0.0f);
+			}
+			const float area = float(2.0 * (size.x * size.y + size.y * size.z + size.z * size.x));
+			if (!Math::is_finite(area)) {
+				continue;
+			}
+			const RTSchedulerMeasureTag &tag = (*tags)[j];
+			dynamic_scheduler.apply_measured_area(tag, area);
+			if (refit_log >= (tag.rebuilt ? 1 : 2)) {
+				print_line(vformat("PT_REFIT slot %d %s on bounds of %s m (area %.6f m2, %d points, build %d)", tag.slot, tag.rebuilt ? "built" : "refit", size, area, jobs[j].point_count, tag.build_serial));
+			}
+		}
+		capture_bounds_pending.erase(readback.ticket);
+	}
+	capture_bounds_readbacks.clear();
+	// Tickets whose read-back never came (the buffer was freed).
+	const uint64_t oldest = capture_bounds_next_ticket > 64 ? capture_bounds_next_ticket - 64 : 0;
+	LocalVector<uint64_t> stale;
+	for (const KeyValue<uint64_t, LocalVector<RTSchedulerMeasureTag>> &kv : capture_bounds_pending) {
+		if (kv.key < oldest) {
+			stale.push_back(kv.key);
+		}
+	}
+	for (uint64_t ticket : stale) {
+		capture_bounds_pending.erase(ticket);
+	}
+}
+
+void RenderRaytracing::_free_capture_bounds_buffers() {
+	_free_rid_if_valid(capture_bounds_job_buffer);
+	_free_rid_if_valid(capture_bounds_chunk_buffer);
+	capture_bounds_job_capacity = capture_bounds_chunk_capacity = 0;
+	if (_rt_bounds_owner == this) {
+		_rt_bounds_owner = nullptr;
+	}
 }
 
 // Adds 50% headroom past p_size, at most MAX_HEADROOM, so ramping capture sizes don't reallocate every frame. Never

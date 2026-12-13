@@ -43,6 +43,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
+#include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
@@ -1915,6 +1916,47 @@ private:
 
 	// Dynamic BLAS scheduling (particles, camera-dependent MultiMesh, vertex captures). Budgets are shared by all viewports of a frame.
 	RTDynamicScheduler dynamic_scheduler;
+	// Bounds of the points captured for scheduled items (capture_bounds.glsl), read back a few frames later for the
+	// scheduler's refit-by-bounds rule (RTDynamicScheduler::apply_measured_area).
+	struct CaptureBoundsShader {
+		CaptureBoundsShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} capture_bounds_shader;
+	// Must match Job and Chunk in capture_bounds.glsl (std430).
+	struct CaptureBoundsJob {
+		uint32_t position_word = 0;
+		uint32_t point_count = 0;
+		uint32_t pad[2] = {};
+		uint32_t bounds_min[4] = {};
+		uint32_t bounds_max[4] = {};
+	};
+	static_assert(sizeof(CaptureBoundsJob) == 48, "Must match Job in capture_bounds.glsl.");
+	struct CaptureBoundsChunk {
+		uint32_t job = 0;
+		uint32_t first_point = 0;
+		uint32_t point_count = 0;
+		uint32_t pad = 0;
+	};
+	static_assert(sizeof(CaptureBoundsChunk) == 16, "Must match Chunk in capture_bounds.glsl.");
+	LocalVector<RTSchedulerMeasureTag> capture_measure_tags; // Per capture request of this view.
+	LocalVector<CaptureBoundsJob> capture_bounds_jobs; // Scratch.
+	LocalVector<CaptureBoundsChunk> capture_bounds_chunks; // Scratch.
+	struct CaptureBoundsReadback {
+		uint64_t ticket = 0;
+		PackedByteArray data;
+	};
+	HashMap<uint64_t, LocalVector<RTSchedulerMeasureTag>> capture_bounds_pending; // Per ticket, its jobs' tags.
+	LocalVector<CaptureBoundsReadback> capture_bounds_readbacks;
+	uint64_t capture_bounds_next_ticket = 1;
+	RID capture_bounds_job_buffer;
+	uint32_t capture_bounds_job_capacity = 0; // Bytes.
+	RID capture_bounds_chunk_buffer;
+	uint32_t capture_bounds_chunk_capacity = 0; // Bytes.
+	static void _on_capture_bounds_read(const PackedByteArray &p_data, uint64_t p_ticket);
+	void _apply_capture_bounds_readbacks();
+	void _free_capture_bounds_buffers();
 	RTCpuVisibilityEstimator cpu_visibility_estimator;
 	uint64_t dynamic_scheduler_frame = UINT64_MAX;
 	LocalVector<RTSchedulerItem> dynamic_items; // Per-viewport scratch.
@@ -2358,6 +2400,8 @@ public:
 	// ranges and uploads their draw parameters.
 	// Leaves `r_requests` empty when nothing needs capturing, or capture is disabled or unsupported.
 	void prepare_vertex_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_requests);
+	// After the capture draws: measures the bounds of the recorded captures the scheduler refits by bounds.
+	void measure_capture_bounds(const LocalVector<RTCaptureRequest> &p_requests);
 	// Storage buffer of RTVertexCapture::DrawParams, indexed by the capture draw's instance data index.
 	RID get_capture_params_buffer() const { return capture_params_buffer; }
 	// Storage buffer the capture draws write into.

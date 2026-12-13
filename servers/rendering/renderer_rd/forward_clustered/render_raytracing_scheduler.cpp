@@ -92,9 +92,15 @@ void RTDynamicScheduler::_ensure_slot(uint32_t p_slot) {
 	slot_rebuild_countdown.resize(size);
 	slot_last_center.resize(size);
 	slot_build_area.resize(size);
+	slot_build_serial.resize(size);
+	slot_measured_build_area.resize(size);
+	slot_measured_area.resize(size);
 	for (uint32_t i = old_size; i < size; i++) {
 		slot_gen[i] = 0;
 		slot_build_area[i] = 0.0f;
+		slot_build_serial[i] = 0;
+		slot_measured_build_area[i] = -1.0f;
+		slot_measured_area[i] = -1.0f;
 	}
 }
 
@@ -142,6 +148,39 @@ bool RTDynamicScheduler::_try_refit(const RTSchedulerItem &p_item) {
 	return true;
 }
 
+// Whether the item's bounds grew past refit_area_ratio times their area at its last rebuild: its AABB, or the bounds
+// measured on its captured points. Only the measured bounds see a fixed custom AABB's contents, or a rebuild on points
+// that were all in one place (measured area 0, so any real extent counts as growth).
+bool RTDynamicScheduler::_bounds_grew(const RTSchedulerItem &p_item, bool &r_measured) const {
+	r_measured = false;
+	if (_rt_surface_area(p_item.aabb) > budgets.refit_area_ratio * slot_build_area[p_item.slot]) {
+		return true;
+	}
+	const float built = slot_measured_build_area[p_item.slot];
+	const float now = slot_measured_area[p_item.slot];
+	r_measured = built >= 0.0f && now >= 0.0f && now > budgets.refit_area_ratio * built;
+	return r_measured;
+}
+
+RTSchedulerMeasureTag RTDynamicScheduler::get_measure_tag(const RTSchedulerItem &p_item, RTSchedulerAction p_action) const {
+	RTSchedulerMeasureTag tag;
+	if (budgets.refit_area_ratio <= 0.0f || p_action == RT_SCHEDULER_HOLD || p_item.blas_update != RSE::RT_BLAS_UPDATE_AUTO || !_has_history(p_item)) {
+		return tag;
+	}
+	tag.slot = p_item.slot;
+	tag.gen = p_item.gen;
+	tag.build_serial = slot_build_serial[p_item.slot];
+	tag.rebuilt = p_action == RT_SCHEDULER_REBUILD;
+	return tag;
+}
+
+void RTDynamicScheduler::apply_measured_area(const RTSchedulerMeasureTag &p_tag, float p_area) {
+	if (p_tag.slot >= slot_gen.size() || slot_gen[p_tag.slot] != p_tag.gen || slot_build_serial[p_tag.slot] != p_tag.build_serial) {
+		return;
+	}
+	(p_tag.rebuilt ? slot_measured_build_area : slot_measured_area)[p_tag.slot] = p_area;
+}
+
 RTSchedulerAction RTDynamicScheduler::_try_update(const RTSchedulerItem &p_item, uint32_t p_interval) {
 	switch (p_item.blas_update) {
 		case RSE::RT_BLAS_UPDATE_REBUILD:
@@ -152,7 +191,11 @@ RTSchedulerAction RTDynamicScheduler::_try_update(const RTSchedulerItem &p_item,
 			break;
 	}
 	if (budgets.refit_area_ratio > 0.0f) {
-		if (_rt_surface_area(p_item.aabb) > budgets.refit_area_ratio * slot_build_area[p_item.slot] && _try_rebuild(p_item, false)) {
+		// Taken as the frame's first build even past the triangle budget, as REBUILD items are: a groom of a few
+		// million triangles is larger than the whole budget and would otherwise keep a bad tree for good.
+		bool measured = false;
+		if (_bounds_grew(p_item, measured) && _try_rebuild(p_item, stats.build_triangles == 0)) {
+			stats.measured_rebuilds += measured ? 1 : 0;
 			return RT_SCHEDULER_REBUILD;
 		}
 	} else if (slot_rebuild_countdown[p_item.slot] <= 1 && _try_rebuild(p_item, false)) {
@@ -165,6 +208,9 @@ void RTDynamicScheduler::_record(const RTSchedulerItem &p_item, uint16_t p_rebui
 	slot_gen[p_item.slot] = p_item.gen;
 	if (p_rebuilt) {
 		slot_build_area[p_item.slot] = _rt_surface_area(p_item.aabb);
+		slot_build_serial[p_item.slot]++;
+		slot_measured_build_area[p_item.slot] = -1.0f;
+		slot_measured_area[p_item.slot] = -1.0f;
 	}
 	slot_last_update[p_item.slot] = frame;
 	slot_last_center[p_item.slot] = p_item.aabb.get_center();
