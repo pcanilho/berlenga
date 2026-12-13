@@ -222,3 +222,19 @@ current's reads 5%), GroundSurface3D 11.5%.
 31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
    only when weather time moves (the steps are the only reader). Same values.
 Headless S1 A/B, same session, 12 min each: median 7.04 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.16 -> 7.08 (small; the cloud main thread is near its floor here).
+
+Cloud light grid finish (13 Dec). With BERLENGA_SLOW_TICK_MS set, WeatherMap3D now prints "WEATHER SLOW STEP" with
+each part of a slow physics step. Headless S1 (12 min): every slow Weather step (37, 82-93 ms) was the light grid
+bake's finish, about every 10 s: after the bottom level, the main thread ran the grid's 3 by 3 by 3 min and box
+blurs, the empty-space grid's Chebyshev distances and the cloud sky map (128 x 128 x 32 voxels, 32 directions a
+column). These now run on the pool as the bake's last stage (three independent items, LightGridBake::post), the same
+job-then-commit pattern as the levels themselves (Nubis amortises its grid over frames; Unity schedules a job and
+completes it on a later frame; Unreal's async tasks hand results back to the game thread). The main thread only
+creates or updates the textures (WeatherMap3D::_publish_light_grid). The compute bodies moved unchanged, so the
+images are the same; the grid lands a few frames later, well inside the empty-space grid's 30 s window.
+Headless S1, same session and length: worst physics step 98.8 -> 28.3 ms, Weather's worst part of a slow step
+93 -> 11 ms; median 6.94 ms both (the steps were rare). The last stage takes 60-73 ms of pool time every ~20 s.
+Left: the FIRST bake runs its levels at high priority on every worker for about 4 s, and WeatherMap3D's cell update
+then takes 35-115 ms a tick. Leaving one worker free (oneTBB task_arena reserved slots) changed nothing on 4 cloud
+cores (cell steps 35-115 vs 27-98 ms), so it was not kept: there the main thread competes for the cores themselves.
+PR 483 (the waiter runs its group's items) and PR 484's SLOW GROUP WAIT trace cover the rest.
