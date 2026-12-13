@@ -87,8 +87,19 @@ void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::
 		image_size = p_image->get_size();
 	}
 	wait_until_ready = GLOBAL_GET("application/boot_splash/wait_until_ready");
+	for (const String &arg : OS::get_singleton()->get_cmdline_args()) {
+		if (arg.begins_with("--boot-splash-from=")) {
+			page_share = CLAMP(arg.get_slicec('=', 1).to_float(), 0.0, 0.99);
+			shown = page_share;
+			target = page_share;
+			phase_time = 1.0;
+		}
+	}
 #ifndef _3D_DISABLED
-	intro = default_image && image_texture.is_valid() && (bool)GLOBAL_GET("application/boot_splash/intro");
+	// Not with the Compatibility renderer: its sky radiance does not blur the reflection card into the approved
+	// gradient (the silver renders dark), so the still mark shows from the start there.
+	intro = default_image && image_texture.is_valid() && (bool)GLOBAL_GET("application/boot_splash/intro") &&
+			OS::get_singleton()->get_current_rendering_method() != "gl_compatibility";
 #endif
 	ready_timeout = GLOBAL_GET("application/boot_splash/ready_timeout");
 	ready_frames = MAX(1, (int)GLOBAL_GET("application/boot_splash/ready_frames"));
@@ -259,7 +270,7 @@ void BootSplash::_scene_loaded() {
 		return;
 	}
 	state = STATE_SCENE;
-	target = MAX(target, GAME_START);
+	target = MAX(target, _after_page(GAME_START));
 	// Runs the scene's _ready(). Work done there blocks the main thread, and the line waits for it.
 	get_tree()->add_current_scene(scene);
 }
@@ -296,7 +307,7 @@ void BootSplash::_step(double p_delta) {
 			float progress = 0.0;
 			ResourceLoader::ThreadLoadStatus status = ResourceLoader::load_threaded_get_status(scene_path, &progress);
 			if (status == ResourceLoader::THREAD_LOAD_IN_PROGRESS) {
-				target = MAX(target, GAME_START * progress);
+				target = MAX(target, _after_page(GAME_START * progress));
 			} else if (status == ResourceLoader::THREAD_LOAD_LOADED) {
 				_scene_loaded();
 			} else {
@@ -309,7 +320,7 @@ void BootSplash::_step(double p_delta) {
 			if (released) {
 				state = STATE_FADING;
 			} else if (game_progress >= 0.0 && game_progress < 1.0) {
-				target = MAX(target, GAME_START + (1.0 - GAME_START) * game_progress);
+				target = MAX(target, _after_page(GAME_START + (1.0 - GAME_START) * game_progress));
 				_set_phase(game_text.is_empty() ? String("Loading") : game_text);
 			} else if (wait_until_ready) {
 				state = STATE_WARMING;
@@ -515,7 +526,7 @@ void BootSplash::_redraw() {
 	// No line for short waits: a progress indicator under a second reads as a flicker (Nielsen, "Response Times:
 	// The 3 Important Limits"). It fades in after LINE_DELAY.
 	const double elapsed = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000.0;
-	const float line_alpha = alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
+	const float line_alpha = page_share > 0.0 ? alpha : alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
 	if (line_alpha <= 0.0f) {
 		return;
 	}
