@@ -73,3 +73,10 @@ branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it befo
   process (cloth_pt on lavapipe, 9 Dec).
 - Benches that live on a feature branch (rt_gi, mesh_shading, shadow_rays) show as SKIP on trees without them;
   the integration tree has them all.
+- Lavapipe from Mesa 26.0 and 26.1 crashes the path tracer (SIGSEGV in JIT code, then the crash handler's
+  `propagate_notification()` thread error on /root): llvmpipe takes a divergent storage buffer descriptor from lane 0
+  when a branch runs with no invocation active, and lane 0's descriptor is null there. The light visibility memory's
+  list claim (`lights_vis_list_slot()`) hits it with any positional light, so the shadow_rays bench crashed on main
+  (13 Dec, Mesa 26.0.8 at /opt/lavapipe). Fixed upstream in Mesa 26.2 (gallivm 63b89856, "don't deref a NULL buffer
+  descriptor with an empty exec mask"). The precheck refuses those versions and takes the distribution's lavapipe
+  (Mesa 25.2 on Ubuntu 24.04) or `PRECHECK_ICD`.
