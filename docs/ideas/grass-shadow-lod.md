@@ -74,3 +74,21 @@ Paulo picked the grass shadow LOD (card, 9 Dec 13:34Z). Its first part, the scre
   22.2 to 20.3). It only darkens; off is the frame without it.
 - Pitfalls: `texelFetch` on a texture needs `GL_EXT_samplerless_texture_functions`; reading the 1x1 stand-in at
   `gl_FragCoord` is out of bounds (0, black), so the fetch is clamped to its size.
+
+## Meadow check against a ground truth (13 Dec): fails
+
+Grass bench `--bamboo-shot --weather --wind=0,0 --day=200 --raster` at 1280x720 on lavapipe (sun low in front, backlit
+foliage), main 7eff3197 + this branch. Ground truth: the same frame with a 16384 px 32-bit shadow map, screen-space
+shadows off. PSNR of the whole frame against it:
+
+| screen-space shadows | PSNR | pixels changed | their mean error off -> on |
+|---|---|---|---|
+| off | 35.77 dB | - | - |
+| on, thickness 0.005 (default) | 28.72 dB | 70,797 | 7.21 -> 20.17 |
+| on, thickness 0.001 | 28.72 dB | 105,749 | 4.81 -> 14.34 |
+| on, thickness 0.0002 | 28.60 dB | 137,494 | 4.45 -> 12.53 |
+
+The march darkens the backlit leaves and blades far past what a sharp shadow map shows: in a layered sward every ray
+towards the sun crosses nearer blades in the depth buffer, and the thickness assumption makes each of them a slab. The
+shadow_cache bench (solid casters, sun overhead) was the opposite case and improved (39.06 -> 39.18 dB). As built it is
+a visual loss in vegetation, so it does not go on by default.
