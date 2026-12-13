@@ -10,6 +10,12 @@
 		<link title="Visibility ranges (HLOD)">$DOCS_URL/tutorials/3d/visibility_ranges.html</link>
 	</tutorials>
 	<methods>
+		<method name="bump_motion_version">
+			<return type="void" />
+			<description>
+				Tells cached shadows that this instance's shape changed in a way its own properties do not show, such as a state texture its material reads being rewritten. The cached shadow pages it covers redraw. See [member vertex_motion_bound].
+			</description>
+		</method>
 		<method name="get_instance_shader_parameter" qualifiers="const">
 			<return type="Variant" />
 			<param index="0" name="name" type="StringName" />
@@ -77,6 +83,9 @@
 			In spatial shaders, [code]1.0 - transparency[/code] is set as the default value of the [code]ALPHA[/code] built-in.
 			[b]Note:[/b] [member transparency] is clamped between [code]0.0[/code] and [code]1.0[/code], so this property cannot be used to make transparent materials more opaque than they originally are.
 			[b]Note:[/b] Only supported when using the Forward+ rendering method. When using the Mobile or Compatibility rendering method, [member transparency] is ignored and is considered as always being [code]0.0[/code].
+		</member>
+		<member name="vertex_motion_bound" type="float" setter="set_vertex_motion_bound" getter="get_vertex_motion_bound" default="-1.0">
+			The most distance, in metres, that any vertex moves from rest through its material alone, such as wind sway. A negative value means unknown. With [member ProjectSettings.rendering/lights_and_shadows/directional_shadow/cached_motion_bound], a caster whose material animates it counts as still in a cached sun cascade whose texel is more than four times this distance, so that cascade keeps its shadow instead of redrawing it every frame. Setting it redraws the cached shadow pages it covers.
 		</member>
 		<member name="visibility_range_begin" type="float" setter="set_visibility_range_begin" getter="get_visibility_range_begin" default="0.0" keywords="lod_begin, hlod_begin">
 			Starting distance from which the GeometryInstance3D will be visible, taking [member visibility_range_begin_margin] into account as well. The default value of 0 is used to disable the range check.

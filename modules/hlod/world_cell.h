@@ -95,6 +95,10 @@ public:
 	PackedInt32Array shape_index; // per body shape: into shapes
 	Array shape_xforms; // per body shape, in the body's space
 	PackedStringArray body_actors; // the actor each body came from (what a hit reports)
+	// A stand-in cell (Unreal's spatially loaded HLOD layers): HLOD root child indices and the meshes they draw while
+	// the cell is in. Out, the nodes keep an empty mesh with the same box, so their switch distances stay the same.
+	PackedInt32Array stand_in_nodes;
+	Array stand_in_meshes;
 
 	int get_instance_count() const { return inst_ints.size() / I_COUNT; }
 	int get_body_count() const { return body_ints.size() / B_COUNT; }
@@ -145,6 +149,8 @@ public:
 	WORLD_CELL_PROP(PackedInt32Array, shape_index)
 	WORLD_CELL_PROP(Array, shape_xforms)
 	WORLD_CELL_PROP(PackedStringArray, body_actors)
+	WORLD_CELL_PROP(PackedInt32Array, stand_in_nodes)
+	WORLD_CELL_PROP(Array, stand_in_meshes)
 #undef WORLD_CELL_PROP
 
 protected:

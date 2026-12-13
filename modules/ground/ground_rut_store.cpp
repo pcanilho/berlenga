@@ -114,6 +114,7 @@ bool GroundRutStore::pack(const GroundDeformField &p_field, int p_tx, int p_tz, 
 }
 
 void GroundRutStore::unpack(GroundDeformField &r_field, int p_tx, int p_tz, const LocalVector<uint32_t> &p_data) {
+	r_field.writes++;
 	const int T = GroundDeformField::TILE;
 	const int n = r_field.resolution;
 	const int nt = r_field.tiles();

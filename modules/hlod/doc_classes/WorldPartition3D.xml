@@ -98,6 +98,9 @@
 		<member name="max_loading_cells" type="int" setter="set_max_loading_cells" getter="get_max_loading_cells" default="4">
 			Cells loading on workers at once, nearest and highest priority first.
 		</member>
+		<member name="occluder_distance" type="float" setter="set_occluder_distance" getter="get_occluder_distance" default="2048.0">
+			[method partition] saves the baked occluders in cells loaded only within this distance of a view. Godot's occlusion buffer casts about one ray per pixel of a small buffer ([code]rendering/occlusion_culling/occlusion_rays_per_thread[/code] times the worker threads, about 96 rows at 16:9 with 32 threads), so an occluder much farther than its size times about 73 covers no ray and culls nothing; leaving it out can only draw more, never less. [code]0[/code] keeps every occluder loaded. Read when partitioning.
+		</member>
 		<member name="partition_button" type="Callable" setter="" getter="_get_partition_button" default="Callable()">
 			Editor button: [method partition].
 		</member>
@@ -106,6 +109,9 @@
 		</member>
 		<member name="restore_button" type="Callable" setter="" getter="_get_restore_button" default="Callable()">
 			Editor button: [method restore].
+		</member>
+		<member name="stream_stand_ins" type="bool" setter="set_stream_stand_ins" getter="is_stream_stand_ins" default="true">
+			If [code]true[/code], [method partition] also streams the stand-ins: every stand-in hung on a coarser one is drawn only inside that parent's switch distance, so its mesh is saved in a cell of the parent's grid and loaded only there (after Unreal's spatially loaded HLOD layers). Out, the node keeps an empty mesh with the same box, so switch distances and visibility parents are unchanged; while such a cell is needed but not in, its parent is held. Only the top level stays loaded. Read when partitioning.
 		</member>
 		<member name="streaming" type="bool" setter="set_streaming" getter="is_streaming" default="true">
 			Load cells round the views. Off: every cell is loaded.

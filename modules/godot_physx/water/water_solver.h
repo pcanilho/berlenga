@@ -90,12 +90,13 @@ public:
 	RID shader_surface_waves, pipeline_surface_waves;
 
 	RID buf_params;
+	Vector<uint8_t> buf_params_uploaded; // what buf_params holds: rewritten only when a call's params differ
 	RID buf_state_a, buf_state_b; // ping-pong ripple state (h, h_prev, foam, _)
 	RID buf_height; // composed ripple height, full grid resolution
 	RID buf_spheres, buf_impulses;
 	RID uset_atob, uset_btoa;
 
-	RID buf_ocean_init_params, buf_ocean_evolve_params, buf_fft_params;
+	RID buf_ocean_init_params, buf_ocean_evolve_params;
 	RID buf_h0, buf_ocean_spec, buf_fft_a, buf_fft_b;
 	RID uset_spectrum_init, uset_spectrum_evolve, uset_fft_spec_to_a, uset_fft_atob, uset_fft_btoa;
 	// Three more FFT chains for the choppy displacement, the surface slopes

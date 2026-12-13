@@ -40,6 +40,7 @@
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
+#include "core/version.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
@@ -1616,7 +1617,7 @@ RDD::BufferID RenderingDevice::_hit_sbt_buffer_create(uint32_t p_buffer_size) {
 	return buffer;
 }
 
-Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt) {
+Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt, RDD::ShaderBindingTable &r_callable_sbt) {
 	uint32_t shader_group_handle_size = driver->api_trait_get(RDD::API_TRAIT_SHADER_GROUP_HANDLE_SIZE);
 	uint32_t shader_group_handle_alignment = driver->api_trait_get(RDD::API_TRAIT_SHADER_GROUP_HANDLE_ALIGNMENT);
 	uint32_t shader_group_stride = STEPIFY(shader_group_handle_size, shader_group_handle_alignment);
@@ -1635,6 +1636,22 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 		p_hit_sbt->draw_tracker = RDG::resource_tracker_create();
 		p_hit_sbt->draw_tracker->buffer_driver_id = buffer;
 
+		_hit_sbt_add_dirty_range(p_hit_sbt, 0, p_hit_sbt->used_hit_group_count);
+	}
+
+	const bool has_callables = !p_hit_sbt->hit_group_callable_groups.is_empty();
+	if (has_callables && p_hit_sbt->callable_buffer.size != buffer_size) {
+		RDD::BufferID buffer = _hit_sbt_buffer_create(buffer_size);
+		ERR_FAIL_COND_V(!buffer, ERR_CANT_CREATE);
+		if (p_hit_sbt->callable_buffer.driver_id) {
+			RDG::resource_tracker_free(p_hit_sbt->callable_buffer.draw_tracker);
+			frames[frame].buffers_to_dispose_of.push_back(p_hit_sbt->callable_buffer);
+		}
+		p_hit_sbt->callable_buffer.driver_id = buffer;
+		p_hit_sbt->callable_buffer.size = buffer_size;
+		p_hit_sbt->callable_buffer.usage = RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT | RDD::BUFFER_USAGE_SHADER_BINDING_TABLE_BIT;
+		p_hit_sbt->callable_buffer.draw_tracker = RDG::resource_tracker_create();
+		p_hit_sbt->callable_buffer.draw_tracker->buffer_driver_id = buffer;
 		_hit_sbt_add_dirty_range(p_hit_sbt, 0, p_hit_sbt->used_hit_group_count);
 	}
 
@@ -1657,6 +1674,23 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 		Error err = _buffer_update(p_hit_sbt, p_hit_sbt_id, offset, size, data.ptr());
 		ERR_FAIL_COND_V(err != OK, err);
 
+		if (has_callables) {
+			// Record i: the callable of hit record i's hit group, or zeros (never called) where it has none.
+			memset(data.ptr(), 0, size);
+			const uint32_t callable_group_count = p_hit_sbt->hit_group_callable_groups.size();
+			for (uint32_t i = 0; i < count; i++) {
+				const uint32_t hit_group = p_hit_sbt->hit_group_indices[p_hit_sbt->first_dirty_index + i];
+				const uint32_t group = hit_group < callable_group_count ? p_hit_sbt->hit_group_callable_groups[hit_group] : UINT32_MAX;
+				if (group == UINT32_MAX) {
+					continue;
+				}
+				success = driver->raytracing_pipeline_get_shader_group_handles(p_hit_sbt->raytracing_pipeline, group, VectorView<uint32_t>(0u), data.ptr() + i * shader_group_stride, shader_group_stride);
+				ERR_FAIL_COND_V(!success, ERR_CANT_CREATE);
+			}
+			err = _buffer_update(&p_hit_sbt->callable_buffer, p_hit_sbt_id, offset, size, data.ptr());
+			ERR_FAIL_COND_V(err != OK, err);
+		}
+
 		p_hit_sbt->first_dirty_index = UINT32_MAX;
 		p_hit_sbt->last_dirty_index = 0;
 	}
@@ -1665,6 +1699,13 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 	r_sbt.offset = 0;
 	r_sbt.stride = shader_group_stride;
 	r_sbt.size = buffer_size;
+
+	r_callable_sbt = RDD::ShaderBindingTable();
+	if (has_callables) {
+		r_callable_sbt.buffer = p_hit_sbt->callable_buffer.driver_id;
+		r_callable_sbt.stride = shader_group_stride;
+		r_callable_sbt.size = buffer_size;
+	}
 
 	return OK;
 }
@@ -1695,6 +1736,7 @@ RID RenderingDevice::hit_sbt_create(RID p_raytracing_pipeline, uint32_t p_initia
 	hit_sbt.raytracing_pipeline = raytracing_pipeline->driver_id;
 	hit_sbt.index_offset = raytracing_pipeline->raygen_shader_count + raytracing_pipeline->miss_shader_count;
 	hit_sbt.raytracing_pipeline_hit_group_count = raytracing_pipeline->hit_group_count;
+	hit_sbt.hit_group_callable_groups = raytracing_pipeline->hit_group_callable_groups;
 	hit_sbt.hit_group_indices.resize_initialized(p_initial_hit_group_capacity);
 
 	RID id = hit_sbt_owner.make_rid(hit_sbt);
@@ -1723,6 +1765,7 @@ Error RenderingDevice::hit_sbt_set_pipeline(RID p_hit_sbt, RID p_raytracing_pipe
 		hit_sbt->raytracing_pipeline = raytracing_pipeline->driver_id;
 		hit_sbt->index_offset = raytracing_pipeline->raygen_shader_count + raytracing_pipeline->miss_shader_count;
 		hit_sbt->raytracing_pipeline_hit_group_count = raytracing_pipeline->hit_group_count;
+		hit_sbt->hit_group_callable_groups = raytracing_pipeline->hit_group_callable_groups;
 
 		_add_dependency(p_hit_sbt, p_raytracing_pipeline);
 
@@ -2109,9 +2152,26 @@ Error RenderingDevice::buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t 
 		draw_graph.add_synchronization();
 	}
 
+	const bool labelled = _unlabelled_copy_label_begin(dst_buffer, p_dst_buffer, "copy");
 	draw_graph.add_buffer_copy(src_buffer->driver_id, src_buffer->draw_tracker, dst_buffer->driver_id, dst_buffer->draw_tracker, region);
+	if (labelled) {
+		draw_graph.end_label();
+	}
 
 	return OK;
+}
+
+// Copies recorded outside any label are named after their buffer when it has a name, so GPU markers and the pass census
+// show whose uploads they are (frame-graph.md).
+bool RenderingDevice::_unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind) {
+	if (!draw_graph.wants_list_names()) {
+		return false;
+	}
+	// Unnamed buffers share one name (one label per buffer would flood the census); the dispatch next to them is named.
+	const String name = p_buffer->debug_name.is_empty() ? vformat("Unlabelled %s", p_kind) : vformat("Unlabelled %s (%s)", p_kind, p_buffer->debug_name);
+	const CharString chars = name.utf8();
+	draw_graph.begin_label(chars.span(), Color(0.5, 0.5, 0.5, 1.0));
+	return true;
 }
 
 Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data) {
@@ -2153,7 +2213,11 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 				draw_graph.add_synchronization();
 			}
 
+			const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
 			draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+			if (labelled) {
+				draw_graph.end_label();
+			}
 			command_buffer_copies_vector.clear();
 		}
 
@@ -2185,7 +2249,11 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
 			draw_graph.add_synchronization();
 		}
 
+		const bool labelled = _unlabelled_copy_label_begin(p_buffer, p_buffer_id, "copy");
 		draw_graph.add_buffer_update(p_buffer->driver_id, p_buffer->draw_tracker, command_buffer_copies_vector);
+		if (labelled) {
+			draw_graph.end_label();
+		}
 	}
 
 	gpu_copy_count++;
@@ -2313,7 +2381,11 @@ Error RenderingDevice::buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_
 		draw_graph.add_synchronization();
 	}
 
+	const bool labelled = _unlabelled_copy_label_begin(buffer, p_buffer, "clear");
 	draw_graph.add_buffer_clear(buffer->driver_id, buffer->draw_tracker, p_offset, p_size);
+	if (labelled) {
+		draw_graph.end_label();
+	}
 
 	return OK;
 }
@@ -5305,6 +5377,7 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 			case SHADER_STAGE_CLOSEST_HIT:
 			case SHADER_STAGE_MISS:
 			case SHADER_STAGE_INTERSECTION:
+			case SHADER_STAGE_CALLABLE:
 				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_RAY_TRACING_SHADER_BIT);
 				break;
 			default:
@@ -6267,10 +6340,15 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 	thread_local AHashMap<PipelineShaderKey, uint32_t> shader_indices;
 	thread_local LocalVector<uint32_t> raygen_and_miss_shader_indices;
 	thread_local LocalVector<RDD::HitGroup> hit_groups;
+	// Callables, each shader once, and per hit group the index of its own in that list (UINT32_MAX: none).
+	thread_local LocalVector<uint32_t> callable_shader_indices;
+	thread_local LocalVector<uint32_t> hit_group_callables;
 	shaders.clear();
 	shader_indices.clear();
 	raygen_and_miss_shader_indices.clear();
 	hit_groups.clear();
+	callable_shader_indices.clear();
+	hit_group_callables.clear();
 
 	RID layout_defining_shader_rid;
 	RDD::ShaderID layout_defining_shader_driver_id;
@@ -6374,6 +6452,23 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 				ERR_FAIL_COND_V(rdd_hit_group.intersection_shader_index == UINT32_MAX, RID());
 			}
 
+			uint32_t callable = UINT32_MAX;
+			if (hit_group.callable_shader.is_valid()) {
+				const uint32_t shader_index = _get_shader_index(hit_group.callable_shader, SHADER_STAGE_CALLABLE);
+				ERR_FAIL_COND_V(shader_index == UINT32_MAX, RID());
+				for (uint32_t j = 0; j < callable_shader_indices.size(); j++) {
+					if (callable_shader_indices[j] == shader_index) {
+						callable = j;
+						break;
+					}
+				}
+				if (callable == UINT32_MAX) {
+					callable = callable_shader_indices.size();
+					callable_shader_indices.push_back(shader_index);
+				}
+			}
+			hit_group_callables.push_back(callable);
+
 			hit_groups.push_back(rdd_hit_group);
 		}
 
@@ -6398,6 +6493,7 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 			VectorView(raygen_and_miss_shader_indices.ptr(), p_raygen_shaders.size()),
 			VectorView(raygen_and_miss_shader_indices.ptr() + p_raygen_shaders.size(), p_miss_shaders.size()),
 			hit_groups,
+			callable_shader_indices,
 			p_max_trace_recursion_depth,
 			layout_defining_shader_driver_id);
 	if (_cpu_device_serializes_pipelines()) {
@@ -6424,6 +6520,14 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 	pipeline.raygen_shader_count = p_raygen_shaders.size();
 	pipeline.miss_shader_count = p_miss_shaders.size();
 	pipeline.hit_group_count = p_hit_groups.size();
+	if (!callable_shader_indices.is_empty()) {
+		// Callable groups follow the raygen, miss and hit groups (RenderingDeviceDriver::raytracing_pipeline_create()).
+		const uint32_t first_callable_group = pipeline.raygen_shader_count + pipeline.miss_shader_count + pipeline.hit_group_count;
+		pipeline.hit_group_callable_groups.resize(hit_group_callables.size());
+		for (uint32_t i = 0; i < hit_group_callables.size(); i++) {
+			pipeline.hit_group_callable_groups.write[i] = hit_group_callables[i] == UINT32_MAX ? UINT32_MAX : first_callable_group + hit_group_callables[i];
+		}
+	}
 
 	// ===== Region 3: locked RID registration =====
 	RID id;
@@ -6458,6 +6562,10 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 
 			if (hit_group.intersection_shader.is_valid()) {
 				_add_dependency(id, hit_group.intersection_shader.shader);
+			}
+
+			if (hit_group.callable_shader.is_valid()) {
+				_add_dependency(id, hit_group.callable_shader.shader);
 			}
 		}
 	}
@@ -7759,14 +7867,18 @@ void RenderingDevice::raytracing_list_trace_rays(RaytracingListID p_list, uint32
 	ERR_FAIL_COND(hit_sbt->raytracing_pipeline != raytracing_list.state.pipeline_driver_id);
 
 	RDD::ShaderBindingTable rdd_hit_sbt;
-	Error err = _hit_sbt_buffer_update(hit_sbt, p_hit_sbt, rdd_hit_sbt);
+	RDD::ShaderBindingTable rdd_callable_sbt;
+	Error err = _hit_sbt_buffer_update(hit_sbt, p_hit_sbt, rdd_hit_sbt, rdd_callable_sbt);
 	ERR_FAIL_COND(err != OK);
 
 	if (hit_sbt->draw_tracker != nullptr) {
 		draw_graph.add_raytracing_list_usage(hit_sbt->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
 	}
+	if (rdd_callable_sbt.buffer && hit_sbt->callable_buffer.draw_tracker != nullptr) {
+		draw_graph.add_raytracing_list_usage(hit_sbt->callable_buffer.draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
+	}
 
-	draw_graph.add_raytracing_list_trace_rays(raygen_sbt, miss_sbt, rdd_hit_sbt, p_width, p_height, p_depth);
+	draw_graph.add_raytracing_list_trace_rays(raygen_sbt, miss_sbt, rdd_hit_sbt, rdd_callable_sbt, p_width, p_height, p_depth);
 	raytracing_list.state.trace_count++;
 }
 
@@ -8894,12 +9006,21 @@ void RenderingDevice::_free_internal(RID p_id) {
 		micromap_owner.free(p_id);
 	} else if (raytracing_pipeline_owner.owns(p_id)) {
 		RaytracingPipeline *pipeline = raytracing_pipeline_owner.get_or_null(p_id);
+		// The shader binding table is filled by a transfer worker (_buffer_initialize) when the pipeline is made. A
+		// pipeline freed before any trace bound it (a variant built on a worker and dropped, or made as the app quits)
+		// would have its buffer disposed of while that copy is still unsubmitted; the copy then wrote freed memory
+		// once the transfer workers were flushed. Make the frame wait for the copy, as every other buffer's free does.
+		_check_transfer_worker_buffer(&pipeline->sbt_buffer);
 		frames[frame].raytracing_pipelines_to_dispose_of.push_back(*pipeline);
 		raytracing_pipeline_owner.free(p_id);
 	} else if (hit_sbt_owner.owns(p_id)) {
 		HitShaderBindingTable *hit_sbt = hit_sbt_owner.get_or_null(p_id);
 		RDG::resource_tracker_free(hit_sbt->draw_tracker);
 		frames[frame].buffers_to_dispose_of.push_back(*hit_sbt);
+		if (hit_sbt->callable_buffer.driver_id) {
+			RDG::resource_tracker_free(hit_sbt->callable_buffer.draw_tracker);
+			frames[frame].buffers_to_dispose_of.push_back(hit_sbt->callable_buffer);
+		}
 		hit_sbt_owner.free(p_id);
 	} else {
 #ifdef DEV_ENABLED
@@ -10362,6 +10483,8 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
 		async_quiet_settings_follow = quiet_env.is_empty();
 		// Async groups beside the previous frame's tail (async-frame-overlap.md): RD_FRAME_OVERLAP=0/1 overrides the setting.
+		// GPU markers on: name what is recorded outside every label (unlabelled compute and copies).
+		draw_graph.set_list_names(context->is_debug_utils_enabled());
 		const String overlap_env = OS::get_singleton()->get_environment("RD_FRAME_OVERLAP");
 		draw_graph.set_frame_overlap(overlap_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_frame_overlap")) : overlap_env.to_int() != 0);
 		frame_overlap_settings_follow = overlap_env.is_empty();
@@ -10467,6 +10590,27 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		if (Engine::get_singleton()->is_editor_hint()) {
 			pipeline_cache_file_path += ".editor";
 		}
+		// Keyed by engine build too. A VkPipelineCache is never pruned and its header only names the driver, so a
+		// file carried across builds kept every earlier build's pipelines (each build changes the shaders) until it
+		// reached max_size_mb, after which nothing new was saved. Other builds' files are deleted (one per
+		// method and device), as other engines version their pipeline caches by build.
+		const String build = String(GODOT_VERSION_HASH).substr(0, 12);
+		if (!build.is_empty()) {
+			const String prefix = pipeline_cache_file_path.get_file() + ".";
+			pipeline_cache_file_path += "." + build;
+			Ref<DirAccess> da = DirAccess::open(pipeline_cache_file_path.get_base_dir());
+			if (da.is_valid()) {
+				const String own = pipeline_cache_file_path.get_file() + ".cache";
+				const String unversioned = prefix + "cache";
+				for (const String &f : da->get_files()) {
+					// "<prefix><12 hex>.cache" from another build, or the unversioned file older engines wrote.
+					const bool other_build = f.begins_with(prefix) && f.ends_with(".cache") && f != own && f.length() == prefix.length() + 12 + 6 && f.substr(prefix.length(), 12).is_valid_hex_number(false);
+					if (other_build || f == unversioned) {
+						da->remove(f);
+					}
+				}
+			}
+		}
 		pipeline_cache_file_path += ".cache";
 		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
 
@@ -10506,72 +10650,83 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 }
 
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
-	_THREAD_SAFE_METHOD_
-
-	{
-		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
-		if (still_saving) {
-			if (p_closing) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
-				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
-			} else {
-				// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
-				return;
-			}
+	// Not under _thread_safe_: reading the driver's cache waits for any pipeline another thread is compiling against
+	// it, and holding the device lock meanwhile stalled every thread that touched the device, the render thread with
+	// them. The size check and the save run on a worker task, at most one at a time.
+	if (p_closing) {
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		{
+			MutexLock lock(pipeline_cache_mutex);
+			task = pipeline_cache_save_task;
+			pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 		}
-	}
-
-	if (pipeline_cache_full) {
+		if (task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+		}
+		_update_pipeline_cache_now(true);
 		return;
 	}
 
+	MutexLock lock(pipeline_cache_mutex);
+	if (pipeline_cache_full) {
+		return;
+	}
+	if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
+			// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
+			return;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
+		pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	// Pipelines come in bursts while a scene loads: one check per half second covers them.
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now - pipeline_cache_check_usec < 500000) {
+		return;
+	}
+	pipeline_cache_check_usec = now;
+	pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
+}
+
+void RenderingDevice::_save_pipeline_cache(void *p_data) {
+	static_cast<RenderingDevice *>(p_data)->_update_pipeline_cache_now(false);
+}
+
+void RenderingDevice::_update_pipeline_cache_now(bool p_closing) {
+	const size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
+	ERR_FAIL_COND(!new_pipelines_cache_size);
 	{
-		size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
-		ERR_FAIL_COND(!new_pipelines_cache_size);
+		MutexLock lock(pipeline_cache_mutex);
+		if (pipeline_cache_full) {
+			return;
+		}
 		if (new_pipelines_cache_size > pipeline_cache_max_size) {
 			// The driver cache is never pruned; serializing past 2 GiB overflows the cache format.
 			pipeline_cache_full = true;
 			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", new_pipelines_cache_size / (1024.0f * 1024.0f)));
 			return;
 		}
-		size_t difference = new_pipelines_cache_size - pipeline_cache_size;
-
+		const size_t difference = new_pipelines_cache_size > pipeline_cache_size ? new_pipelines_cache_size - pipeline_cache_size : 0;
 		bool must_save = false;
-
 		if (p_closing) {
 			must_save = difference > 0;
 		} else {
 			float save_interval = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
 			must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
 		}
-
-		if (must_save) {
-			pipeline_cache_size = new_pipelines_cache_size;
-		} else {
+		if (!must_save) {
 			return;
 		}
+		pipeline_cache_size = new_pipelines_cache_size;
 	}
 
-	if (p_closing) {
-		_save_pipeline_cache(this);
-	} else {
-		pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
-	}
-}
-
-void RenderingDevice::_save_pipeline_cache(void *p_data) {
-	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
-
-	self->_thread_safe_.lock();
-	Vector<uint8_t> cache_blob = self->driver->pipeline_cache_serialize();
-	self->_thread_safe_.unlock();
-
+	Vector<uint8_t> cache_blob = driver->pipeline_cache_serialize();
 	if (cache_blob.is_empty()) {
 		return;
 	}
 	print_verbose(vformat("Updated PSO cache (%.1f MiB)", cache_blob.size() / (1024.0f * 1024.0f)));
 
-	Ref<FileAccess> f = FileAccess::open(self->pipeline_cache_file_path, FileAccess::WRITE, nullptr);
+	Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::WRITE, nullptr);
 	if (f.is_valid()) {
 		f->store_buffer(cache_blob);
 	}
@@ -11807,6 +11962,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CLOSEST_HIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MISS);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_CALLABLE);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MAX);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_VERTEX_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_FRAGMENT_BIT);
@@ -11818,6 +11974,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADER_STAGE_CLOSEST_HIT_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_MISS_BIT);
 	BIND_ENUM_CONSTANT(SHADER_STAGE_INTERSECTION_BIT);
+	BIND_ENUM_CONSTANT(SHADER_STAGE_CALLABLE_BIT);
 
 	BIND_ENUM_CONSTANT(SHADER_LANGUAGE_GLSL);
 	BIND_ENUM_CONSTANT(SHADER_LANGUAGE_HLSL);

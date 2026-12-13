@@ -43,6 +43,12 @@
 		<member name="cloth_thickness" type="float" setter="set_cloth_thickness" getter="get_cloth_thickness" default="0.005">
 			How far, in metres, the strands rest above [member collision_cloth]'s simulated surface (on top of the collision margin): the cloth's own thickness.
 		</member>
+		<member name="binding_mesh" type="NodePath" setter="set_binding_mesh" getter="get_binding_mesh" default="NodePath(&quot;&quot;)">
+			A [MeshInstance3D] the strands' roots are bound to, as Unreal's groom binding ("Skinning"): each strand grows from a triangle of [member binding_surface] ([member HairGroom.root_triangles], at [member HairGroom.root_barycentrics]), and each frame the root follows that triangle as the mesh deforms, through its blend shapes and then its [Skin], and the strand turns with the triangle's frame (its first edge and its normal), so brows, a moustache or stubble keep their angle to the skin as the face moves. The groom must be in the mesh's own space, at the mesh's rest pose (as [method HairGroom.grow_on_mesh] makes it), and this node should sit where the mesh is: its transform still places the hair volume grid and the drawn bounds. Only the root triangles' vertices are deformed, on the CPU. Strands without a root triangle (hair cards) follow this node. Empty: the roots follow this node's transform (put it under a [BoneAttachment3D] on the head bone).
+		</member>
+		<member name="binding_surface" type="int" setter="set_binding_surface" getter="get_binding_surface" default="0">
+			The surface of [member binding_mesh] that [member HairGroom.root_triangles] count triangles in.
+		</member>
 		<member name="collision_body" type="NodePath" setter="set_collision_body" getter="get_collision_body" default="NodePath(&quot;&quot;)">
 			A [MeshInstance3D] the strands stay out of, as AMD TressFX's SDF collision: every frame its triangles (skinned on the CPU when it has a [Skin], else placed by its transform) build a signed distance field around them on the GPU (seeded by the triangles, filled by jump flooding), and points inside the body or closer than the margin are pushed out along it and stop. Use a closed, low-poly proxy of the body (shoulders, neck, back; a few thousand triangles). Empty: only [member collision_spheres].
 		</member>

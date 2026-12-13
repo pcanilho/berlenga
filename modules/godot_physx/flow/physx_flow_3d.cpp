@@ -1470,6 +1470,7 @@ void PhysXFlow3D::_step(double p_delta) {
 	settings.cooling_rate = cooling_rate;
 	settings.smoke_fade = smoke_fade;
 	settings.smoke_threshold = allocation_smoke;
+	settings.auto_cell_size = auto_cell_size;
 	{
 		const WorldWeather *wm = WorldContracts::weather();
 		washout_rate = (rain_washout && wm != nullptr && wm->has_provider()) ? wm->washout_at(draw_center, smoke_buoyancy < 0.0f) : 0.0f;
@@ -1533,7 +1534,7 @@ void PhysXFlow3D::_step(double p_delta) {
 			MutexLock lock(step_mutex);
 			gas = gas_bounds;
 		}
-		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d max_blocks and is being cut off; raise max_blocks (more GPU memory) or make the effect smaller. Emitters: %s; spread over %s m; %d downwind corridors; gas %s m.", get_path(), max_blocks, names.is_empty() ? String("none") : names, String(emitter_bounds.size), corridor_clusters, gas.has_volume() ? String(gas.size) : String("unknown")));
+		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d max_blocks and %s; raise max_blocks (more GPU memory) or make the effect smaller. Emitters: %s; spread over %s m; %d downwind corridors; gas %s m.", get_path(), max_blocks, auto_cell_size ? "its cells are growing coarser to fit (auto_cell_size)" : "is being cut off", names.is_empty() ? String("none") : names, String(emitter_bounds.size), corridor_clusters, gas.has_volume() ? String(gas.size) : String("unknown")));
 	}
 	if (get_world_3d().is_valid() && attached_world.is_valid()) {
 		PhysXFlowRenderEffect::install(get_world_3d().ptr(), get_viewport() ? get_viewport()->get_camera_3d() : nullptr);
@@ -1962,6 +1963,8 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_smoke_fade"), &PhysXFlow3D::get_smoke_fade);
 	ClassDB::bind_method(D_METHOD("set_allocation_smoke", "smoke"), &PhysXFlow3D::set_allocation_smoke);
 	ClassDB::bind_method(D_METHOD("get_allocation_smoke"), &PhysXFlow3D::get_allocation_smoke);
+	ClassDB::bind_method(D_METHOD("set_auto_cell_size", "enabled"), &PhysXFlow3D::set_auto_cell_size);
+	ClassDB::bind_method(D_METHOD("is_auto_cell_size"), &PhysXFlow3D::is_auto_cell_size);
 	ClassDB::bind_method(D_METHOD("set_rain_washout", "enabled"), &PhysXFlow3D::set_rain_washout);
 	ClassDB::bind_method(D_METHOD("is_rain_washout"), &PhysXFlow3D::is_rain_washout);
 	ClassDB::bind_method(D_METHOD("get_washout_rate"), &PhysXFlow3D::get_washout_rate);
@@ -2083,6 +2086,7 @@ void PhysXFlow3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cooling_rate", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_cooling_rate", "get_cooling_rate");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke_fade", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_smoke_fade", "get_smoke_fade");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "allocation_smoke", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_allocation_smoke", "get_allocation_smoke");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_cell_size"), "set_auto_cell_size", "is_auto_cell_size");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rain_washout"), "set_rain_washout", "is_rain_washout");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "vorticity", PROPERTY_HINT_RANGE, "0,5,0.01"), "set_vorticity", "get_vorticity");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "combustion"), "set_combustion", "is_combustion");

@@ -94,6 +94,7 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 coll_misc; // strand-strand collision: x radius (m, 0: off), y hash buckets (a power of two), z friction (0..1), w stiffness (0..1)
 	vec4 cloth_misc; // cloth: x triangles (0: none), y its position texture's width, z the first of them in tris[], w its thickness (m)
 	mat4 cloth_xform; // the cloth's position texture space -> world
+	vec4 bind_misc; // skinning binding: x 1 when the roots follow the binding mesh's triangles (bind_slots, bind_pose)
 };
 
 layout(push_constant, std430) uniform Pass {
@@ -184,8 +185,64 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer Follow {
 	vec4 follow[]; // per strand, two: guide strands (x, y, z; w < 0 for a guide itself), then their weights
 };
 
+// Skinning binding (PhysXHair3D.binding_mesh; Unreal's groom binding, "Skinning"): each strand's root
+// sits on a triangle of the deforming mesh at its barycentric coordinates, and the strand is carried
+// rigidly by the triangle's frame (origin at the root, x along the first edge, z the face normal), so
+// it keeps its groomed angle to the skin as the face moves (morphs) and the body bends (skinning).
+layout(set = 0, binding = 23, std430) restrict readonly buffer BindSlots {
+	ivec4 bind_slots[]; // per strand: the triangle's three vertices (slots), w 1 when bound
+};
+
+layout(set = 0, binding = 24, std430) restrict readonly buffer BindBary {
+	vec4 bind_bary[]; // per strand: the root's barycentric coordinates
+};
+
+layout(set = 0, binding = 25, std430) restrict readonly buffer BindRest {
+	vec4 bind_rest[]; // per slot: the vertex at rest, groom space
+};
+
+layout(set = 0, binding = 26, std430) restrict readonly buffer BindPose {
+	vec4 bind_pose[]; // per slot, two: the vertex last frame and this frame (world, morphed and skinned)
+};
+
 vec3 to_world(mat4 m, vec3 p) {
 	return (m * vec4(p, 1.0)).xyz;
+}
+
+// The frame of a triangle at a point of it: x along the first edge, z the normal, origin the point.
+mat4 triangle_frame(vec3 a, vec3 b, vec3 c, vec3 bary) {
+	vec3 e = b - a;
+	vec3 n = cross(e, c - a);
+	if (dot(e, e) < 1e-20 || dot(n, n) < 1e-24) {
+		return mat4(vec4(1, 0, 0, 0), vec4(0, 1, 0, 0), vec4(0, 0, 1, 0), vec4(a * bary.x + b * bary.y + c * bary.z, 1.0));
+	}
+	vec3 x = normalize(e);
+	vec3 z = normalize(n);
+	vec3 y = cross(z, x);
+	return mat4(vec4(x, 0.0), vec4(y, 0.0), vec4(z, 0.0), vec4(a * bary.x + b * bary.y + c * bary.z, 1.0));
+}
+
+// Groom space -> world for a strand: the node's transform p_node, or with a skinning binding the
+// root triangle's frame now (blended p_frac of the way from last frame's) times the inverse of its
+// frame at rest.
+mat4 strand_xform(int p_strand, mat4 p_node, float p_frac) {
+	if (bind_misc.x < 0.5) {
+		return p_node;
+	}
+	ivec4 sl = bind_slots[p_strand];
+	if (sl.w == 0) {
+		return p_node;
+	}
+	vec3 bary = bind_bary[p_strand].xyz;
+	mat4 r = triangle_frame(bind_rest[sl.x].xyz, bind_rest[sl.y].xyz, bind_rest[sl.z].xyz, bary);
+	vec3 a = mix(bind_pose[sl.x * 2].xyz, bind_pose[sl.x * 2 + 1].xyz, p_frac);
+	vec3 b = mix(bind_pose[sl.y * 2].xyz, bind_pose[sl.y * 2 + 1].xyz, p_frac);
+	vec3 c = mix(bind_pose[sl.z * 2].xyz, bind_pose[sl.z * 2 + 1].xyz, p_frac);
+	mat4 now = triangle_frame(a, b, c, bary);
+	// The rest frame is orthonormal: its inverse is the transposed rotation and the moved origin.
+	mat3 rt = transpose(mat3(r));
+	mat4 r_inv = mat4(vec4(rt[0], 0.0), vec4(rt[1], 0.0), vec4(rt[2], 0.0), vec4(-(rt * r[3].xyz), 1.0));
+	return now * r_inv;
 }
 
 // v turned by the rotation taking unit a to unit b (Rodrigues, without trigonometry).
@@ -958,16 +1015,20 @@ void main() {
 	float card_margin = is_card_strand(id) ? rest[first].w : 0.0;
 
 	if (pass.mode == MODE_RESET) {
+		mat4 mr = strand_xform(id, xform_cur, 1.0);
 		for (int i = 0; i < n; i++) {
-			vec3 p = to_world(xform_cur, rest[first + i].xyz);
+			vec3 p = to_world(mr, rest[first + i].xyz);
 			pos[first + i] = vec4(p, 1.0);
 			prev[first + i] = vec4(p, 1.0);
 		}
 		return;
 	}
 
-	// The head's transform this substep (blended; fine for the small turn of one frame).
-	mat4 m = xform_prev + (xform_cur - xform_prev) * pass.frac;
+	// The head's transform this substep (blended; fine for the small turn of one frame), and the
+	// strand's own (its root triangle's with a skinning binding).
+	mat4 node_m = xform_prev + (xform_cur - xform_prev) * pass.frac;
+	mat3 node_basis = mat3(node_m);
+	mat4 m = strand_xform(id, node_m, pass.frac);
 	mat3 basis = mat3(m);
 
 	if (pass.mode == MODE_FOLLOW) {
@@ -986,6 +1047,11 @@ void main() {
 		// offset from its guides shrinks by the clumping (Gupta and Magnenat-Thalmann 2007 pull the
 		// child strands to their guides the same way).
 		float clump = sdf_misc.z;
+		// Each guide's groom space -> world (its own root triangle's with a skinning binding).
+		mat4 gm[3];
+		for (int c = 0; c < 3; c++) {
+			gm[c] = gw[c] > 0.0 ? strand_xform(int(gi[c] + 0.5), node_m, pass.frac) : node_m;
+		}
 		for (int i = 0; i < n; i++) {
 			float t = float(i) / float(max(n - 1, 1));
 			float keep = 1.0 - clump * smoothstep(0.0, 0.3, t);
@@ -1009,9 +1075,9 @@ void main() {
 				float f = fi - float(i0);
 				int s0 = i0 == i1 ? max(i0 - 1, 0) : i0;
 				vec3 gp = mix(pos[gf + i0].xyz, pos[gf + i1].xyz, f);
-				vec3 gr = to_world(m, mix(rest[gf + i0].xyz, rest[gf + i1].xyz, f));
+				vec3 gr = to_world(gm[c], mix(rest[gf + i0].xyz, rest[gf + i1].xyz, f));
 				vec3 d_cur = pos[gf + i1].xyz - pos[gf + s0].xyz;
-				vec3 d_rest = basis * (rest[gf + i1].xyz - rest[gf + s0].xyz);
+				vec3 d_rest = mat3(gm[c]) * (rest[gf + i1].xyz - rest[gf + s0].xyz);
 				g_now[c] = gp;
 				g_rest[c] = gr;
 				vec3 off = (own - gr) * keep;
@@ -1112,7 +1178,7 @@ void main() {
 							  vol_excess(q + vec3(0, h, 0)) - vol_excess(q - vec3(0, h, 0)),
 							  vol_excess(q + vec3(0, 0, h)) - vol_excess(q - vec3(0, 0, h))) /
 					(2.0 * h);
-			v -= vol_misc.y * (basis * gq) * dt;
+			v -= vol_misc.y * (node_basis * gq) * dt;
 		}
 		vec3 np = p + v * dt;
 		// Global shape: pulled toward the groomed pose carried by the head, over the first

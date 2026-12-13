@@ -418,6 +418,19 @@ float GeometryInstance3D::get_lod_bias() const {
 	return lod_bias;
 }
 
+void GeometryInstance3D::set_vertex_motion_bound(float p_metres) {
+	vertex_motion_bound = p_metres;
+	RS::get_singleton()->instance_geometry_set_motion_bound(get_instance(), vertex_motion_bound);
+}
+
+float GeometryInstance3D::get_vertex_motion_bound() const {
+	return vertex_motion_bound;
+}
+
+void GeometryInstance3D::bump_motion_version() {
+	RS::get_singleton()->instance_geometry_bump_motion_version(get_instance());
+}
+
 void GeometryInstance3D::set_instance_shader_parameter(const StringName &p_name, const Variant &p_value) {
 	if (p_value.get_type() == Variant::NIL) {
 		Variant def_value = RS::get_singleton()->instance_geometry_get_shader_parameter_default_value(get_instance(), p_name);
@@ -581,6 +594,9 @@ void GeometryInstance3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_lod_bias", "bias"), &GeometryInstance3D::set_lod_bias);
 	ClassDB::bind_method(D_METHOD("get_lod_bias"), &GeometryInstance3D::get_lod_bias);
+	ClassDB::bind_method(D_METHOD("set_vertex_motion_bound", "metres"), &GeometryInstance3D::set_vertex_motion_bound);
+	ClassDB::bind_method(D_METHOD("get_vertex_motion_bound"), &GeometryInstance3D::get_vertex_motion_bound);
+	ClassDB::bind_method(D_METHOD("bump_motion_version"), &GeometryInstance3D::bump_motion_version);
 
 	ClassDB::bind_method(D_METHOD("set_transparency", "transparency"), &GeometryInstance3D::set_transparency);
 	ClassDB::bind_method(D_METHOD("get_transparency"), &GeometryInstance3D::get_transparency);
@@ -634,6 +650,7 @@ void GeometryInstance3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "extra_cull_margin", PROPERTY_HINT_RANGE, "0,16384,0.01,suffix:m"), "set_extra_cull_margin", "get_extra_cull_margin");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NONE, "suffix:m"), "set_custom_aabb", "get_custom_aabb");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_bias", PROPERTY_HINT_RANGE, "0.001,128,0.001"), "set_lod_bias", "get_lod_bias");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "vertex_motion_bound", PROPERTY_HINT_RANGE, "-1,10,0.001,or_greater,suffix:m"), "set_vertex_motion_bound", "get_vertex_motion_bound");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ignore_occlusion_culling"), "set_ignore_occlusion_culling", "is_ignoring_occlusion_culling");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "rt_blas_update", PROPERTY_HINT_ENUM, "Auto,Refit Only,Rebuild Only"), "set_rt_blas_update", "get_rt_blas_update");
 

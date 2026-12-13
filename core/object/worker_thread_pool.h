@@ -89,6 +89,7 @@ private:
 		bool low_priority = false;
 		BaseTemplateUserdata *template_userdata = nullptr;
 		int pool_thread_index = -1;
+		void *origin = nullptr; // Where it was added (slow task trace only).
 
 		void free_template_userdata();
 		Task() :
@@ -182,6 +183,12 @@ private:
 	void _notify_threads(const ThreadData *p_current_thread_data, uint32_t p_process_count, uint32_t p_promote_count);
 
 	bool _try_promote_low_priority_task();
+
+	// Slow task trace (environment BERLENGA_SLOW_POOL_MS): prints each task (or group share) that ran longer than the
+	// threshold, with its description or method, the code address that added it, priority and thread.
+	uint64_t slow_task_usec = 0;
+	static constexpr uint64_t LOW_PRIORITY_SLICE_USEC = 10000; // A low priority group share's turn while others wait.
+	void _slow_task_report(const Task *p_task, void *p_func, uint64_t p_begin, uint64_t p_usec, bool p_low_priority, int p_thread);
 
 	static WorkerThreadPool *singleton;
 

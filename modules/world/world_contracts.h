@@ -376,8 +376,10 @@ public:
 	// nearest above the point, else the nearest below it.
 	float height_at(const Vector3 &p_position) const;
 	// height_at for each of p_count points, the same answers to the bit; producers that allow it are read on
-	// worker threads while this waits. For many points at once (a weather grid's scan).
-	void heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const;
+	// worker threads while this waits. For many points at once (a weather grid's scan). p_workers false reads them all
+	// on the calling thread, in the same runs (same answers): for a caller that must not wait behind the pool's other
+	// work (a main-thread step whose group would queue behind long jobs).
+	void heights_at(const Vector3 *p_positions, int p_count, float *r_heights, bool p_workers = true) const;
 	// How deep the point lies under that surface (0 above it or with no water).
 	float depth_at(const Vector3 &p_position) const;
 	Vector3 flow_at(const Vector3 &p_position) const;

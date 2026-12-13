@@ -139,6 +139,8 @@ public:
 	int get_min_lod_override() const;
 
 	Error load(const String &p_path);
+	// Writes p_image (with whatever mips and compression it carries) as a .stex that ResourceLoader streams.
+	static Error save_image_to_file(const String &p_path, const Ref<Image> &p_image) { return _save_data(p_path, p_image, 0, 0, 0); }
 
 	virtual Image::Format get_format() const override;
 	String get_load_path() const;

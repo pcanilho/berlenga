@@ -166,6 +166,7 @@ public:
 	virtual RID custom_shape_create() override;
 
 	virtual void shape_set_data(RID p_shape, const Variant &p_data) override;
+	virtual void shape_prepare_data(const Variant &p_data) override;
 	virtual void shape_set_margin(RID p_shape, real_t p_margin) override;
 	virtual real_t shape_get_margin(RID p_shape) const override;
 	virtual ShapeType shape_get_type(RID p_shape) const override;

@@ -54,6 +54,7 @@ public:
 	void set_parameter(StreamlineParameterType p_parameter_type, const Variant &p_value);
 	bool get_capability(StreamlineCapabilityType p_capability_type);
 	Dictionary get_frame_generation_state();
+	Dictionary get_latency_report();
 	Array get_super_resolution_modes(const Vector2i &p_target);
 	Dictionary get_super_resolution_state();
 	float get_super_resolution_scale(const Vector2i &p_target, const String &p_mode);

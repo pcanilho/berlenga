@@ -71,6 +71,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_force_opaque = false;
 	rt_force_transparent = false;
 	hair_strands = false;
+	rt_position_raster_only = false;
 	uses_discard = false;
 	uses_roughness = false;
 	uses_normal = false;
@@ -177,6 +178,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["rt_force_opaque"] = &rt_force_opaque;
 	actions.render_mode_flags["rt_force_transparent"] = &rt_force_transparent;
 	actions.render_mode_flags["hair_strands"] = &hair_strands;
+	actions.render_mode_flags["rt_position_raster_only"] = &rt_position_raster_only;
 
 	actions.usage_flag_pointers["SSS_STRENGTH"] = &uses_sss;
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;

@@ -511,11 +511,22 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		}
 	}
 
+	// DLSS Frame Generation UI inputs (HUD-less colour, UI colour + alpha) for the viewport shown in a window, drawn
+	// 1:1 into it. Only the plain 3D-then-canvas order has a HUD-less frame to take.
+	bool fg_ui_captured = false;
+	const bool fg_ui_candidate = p_viewport->frame_generation && p_viewport->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID && !p_viewport->transparent_bg &&
+			(p_viewport->viewport_to_screen_rect == Rect2() || (p_viewport->viewport_to_screen_rect.position == Vector2() && Size2i(p_viewport->viewport_to_screen_rect.size) == p_viewport->size));
+
 	if (!scenario_draw_canvas_bg && can_draw_3d) {
 		if (force_clear_render_target) {
 			RSG::texture_storage->render_target_do_clear_request(p_viewport->render_target);
 		}
 		_draw_3d(p_viewport);
+		if (fg_ui_candidate) {
+			fg_ui_captured = RSG::texture_storage->render_target_frame_generation_capture_hudless(p_viewport->render_target, p_viewport->viewport_to_screen);
+		} else if (p_viewport->frame_generation && p_viewport->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID) {
+			RSG::texture_storage->render_target_frame_generation_skip_ui(p_viewport->transparent_bg ? "transparent background" : "viewport stretched into the window");
+		}
 	}
 
 	if (can_draw_2d) {
@@ -868,6 +879,10 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		RSG::texture_storage->render_target_do_msaa_resolve(p_viewport->render_target);
 	}
 
+	if (fg_ui_captured) {
+		RSG::texture_storage->render_target_frame_generation_tag_ui(p_viewport->render_target);
+	}
+
 	if (p_viewport->measure_render_time) {
 		String rt_id = "vp_end_" + itos(p_viewport->self.get_id());
 		RSG::utilities->capture_timestamp(rt_id);
@@ -1068,6 +1083,9 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 					if (blits == nullptr) {
 						blits = &blit_to_screen_list.insert(vp->viewport_to_screen, Vector<RenderingServerTypes::BlitToScreen>())->value;
 					}
+					// Berlenga: a transparent viewport drawn over another on the same screen composites over it (the
+					// boot splash over the root window) instead of replacing it.
+					blit.blend = vp->transparent_bg && !blits->is_empty();
 					blits->push_back(blit);
 				}
 			}

@@ -200,6 +200,7 @@ struct LeePass {
 } // namespace
 
 void WeatherShelter::bake(Vector2 p_center, Vector2 p_direction, const LocalVector<AABB> &p_extra, bool p_own) {
+	serial++;
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const int n = resolution;
 	const float cs = cell_size();

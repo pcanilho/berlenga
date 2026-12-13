@@ -87,6 +87,7 @@ struct Settings {
 	float cooling_rate = 1.5f;
 	float smoke_fade = 0.65f;
 	float smoke_threshold = 0.02f; // a block holding less smoke than this is freed (Flow's summary allocation)
+	bool auto_cell_size = true; // a full block pool coarsens the cells until the gas fits (Flow's autoCellSize)
 	float smoke_damping = 0.3f; // share of the smoke lost per second (Flow's default), plus rain washout
 	float vorticity = 0.6f;
 	float ambient_wind[3] = { 0, 0, 0 }; // m/s: the air the gas is carried on (vorticity confinement weighs speed relative to it)

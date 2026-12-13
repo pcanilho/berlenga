@@ -78,6 +78,26 @@ class PhysXHair3D : public Node3D {
 	float guide_ratio = 0.1f;
 	PackedVector4Array collision_spheres; // this node's space: centre, radius
 	NodePath collision_body;
+	// Skinning binding (Unreal's groom binding, "Skinning"): the roots follow their triangles on this
+	// mesh as it deforms (blend shapes, then skinning); the groom is in the mesh's own space.
+	NodePath binding_mesh;
+	int binding_surface = 0;
+	struct BindingCache {
+		ObjectID mesh_instance;
+		RID mesh;
+		int surface = -1;
+		int strands = 0; // the solver's strands it was set for
+		bool valid = false;
+		LocalVector<Vector3> base; // per slot: the vertex at rest (mesh space)
+		LocalVector<int> bones; // per slot, per_vertex each
+		LocalVector<float> weights;
+		int per_vertex = 0;
+		LocalVector<float> shapes; // per blend shape, per slot: x, y, z (relative: offsets; normalized: positions)
+		int shape_count = 0;
+		bool normalized = false;
+	} binding_cache;
+	void _binding_setup();
+	void _binding_positions(PackedVector3Array &r_world);
 	NodePath collision_cloth; // a PhysXSkinnedCloth3D the hair rests on
 	float cloth_thickness = 0.005f;
 	float collision_cell_size = 0.01f;
@@ -269,6 +289,10 @@ public:
 	float get_turbulence_size() const;
 	void set_collision_body(const NodePath &p_path);
 	NodePath get_collision_body() const;
+	void set_binding_mesh(const NodePath &p_path);
+	NodePath get_binding_mesh() const;
+	void set_binding_surface(int p_surface);
+	int get_binding_surface() const;
 	void set_collision_cloth(const NodePath &p_path);
 	NodePath get_collision_cloth() const;
 	void set_cloth_thickness(float p_thickness);

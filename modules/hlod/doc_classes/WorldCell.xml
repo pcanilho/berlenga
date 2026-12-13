@@ -71,6 +71,12 @@
 		<member name="shapes" type="Array" setter="set_shapes" getter="get_shapes" default="[]">
 			The collision shapes the bodies use.
 		</member>
+		<member name="stand_in_meshes" type="Array" setter="set_stand_in_meshes" getter="get_stand_in_meshes" default="[]">
+			A stand-in cell: the mesh each node of [member stand_in_nodes] draws while the cell is loaded.
+		</member>
+		<member name="stand_in_nodes" type="PackedInt32Array" setter="set_stand_in_nodes" getter="get_stand_in_nodes" default="PackedInt32Array()">
+			A stand-in cell: the indices, under the HLOD root, of the stand-in nodes it loads (see [member WorldPartition3D.stream_stand_ins]).
+		</member>
 		<member name="surface_materials" type="PackedInt32Array" setter="set_surface_materials" getter="get_surface_materials" default="PackedInt32Array()">
 			Per render instance, its surface override materials (indices into [member materials], -1 for none).
 		</member>

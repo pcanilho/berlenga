@@ -469,10 +469,9 @@ vec2 atmo_cloud_transmittance(vec3 q, vec3 l, vec2 cam_xz, float p_step, float p
 	// a kilometre the noise's mips are a uniform grey and the shadow a uniform dimming, with no shafts.
 	const int n = 5;
 	float ds = (s1 - s0) / float(n);
-	int n_kept = kept(n);
 	float lod_step = clamp(p_step, 50.0, 200.0);
 	float tau = 0.0;
-	for (int i = 0; i < n_kept; i++) {
+	[[dont_unroll]] for (int i = 0; i < n; i++) {
 		vec3 lq = q + l * (s0 + (float(i) + 0.5) * ds);
 		vec3 w = vec3(cam_xz.x + lq.x, length(lq) - atmo_radii.x, cam_xz.y + lq.z);
 		tau += wc_extinction(w, wc_cover_type(w.xz), false, lod_step) * ds;
@@ -511,11 +510,16 @@ void atmo_march(vec3 origin, vec3 rd, float t_a, float t_b, int steps, float jit
 		vec2 c0 = vec2(1.0);
 		vec2 c1 = vec2(1.0);
 		if (shadow) {
-			if (mu0 > 0.0) {
-				c0 = atmo_cloud_transmittance(p, l0, cam_xz, dt, t, 0.0);
-			}
-			if (mu1 > 0.0 && dot(e1, vec3(1.0)) > 0.0) {
-				c1 = atmo_cloud_transmittance(p, l1, cam_xz, dt, t, 0.0);
+			// Both lights from one call site (each site is a copy of the clouds' density in the code).
+			[[dont_unroll]] for (int k = 0; k < 2; k++) {
+				if (k == 0 ? mu0 > 0.0 : (mu1 > 0.0 && dot(e1, vec3(1.0)) > 0.0)) {
+					vec2 c = atmo_cloud_transmittance(p, k == 0 ? l0 : l1, cam_xz, dt, t, 0.0);
+					if (k == 0) {
+						c0 = c;
+					} else {
+						c1 = c;
+					}
+				}
 			}
 		}
 		float as = 0.0;
@@ -583,12 +587,16 @@ vec4 atmo_scatter_part(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1,
 	// The shadow's shafts read within some tens of kilometres: most of the steps there, a few for the rest.
 	float t_near = min(t_low, 60000.0);
 	r_far = !(ground && t_max <= t_near);
-	if (p_part != 2) {
-		atmo_march(origin, rd, 0.0, t_near, shadow_steps, jitter, true, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
-	}
-	if (p_part != 1) {
-		atmo_march(origin, rd, t_near, t_low, shadow_steps > 0 ? 8 : 0, jitter, true, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
-		atmo_march(origin, rd, t_low, t_max, steps, jitter, false, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
+	// The three stretches (near, with the shadow's shafts; on to the low air; beyond, without) from one call site:
+	// each call is a copy of the march, and of the clouds' density in its shadow, in the code.
+	[[dont_unroll]] for (int k = 0; k < 3; k++) {
+		if (k == 0 ? p_part == 2 : p_part == 1) {
+			continue;
+		}
+		float t_a = k == 0 ? 0.0 : (k == 1 ? t_near : t_low);
+		float t_b = k == 0 ? t_near : (k == 1 ? t_low : t_max);
+		int n = k == 0 ? shadow_steps : (k == 1 ? (shadow_steps > 0 ? 8 : 0) : steps);
+		atmo_march(origin, rd, t_a, t_b, n, jitter, k < 2, cam_xz, l0, e0, l1, e1, phases, aerosol_from, lum, thr);
 	}
 	if (ground && t_max < max_dist && (p_part != 1 || !r_far)) {
 		// The ground beyond, lit by the bodies through the air and by the sky (multiple scattering).

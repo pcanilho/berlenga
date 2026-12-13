@@ -24,6 +24,7 @@
 #include "water_solver.h"
 
 #include "core/os/mutex.h"
+#include "core/templates/a_hash_map.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/safe_refcount.h"
 #include "scene/3d/path_3d.h"
@@ -331,7 +332,7 @@ private:
 		Transform3D xform;
 		const Curve3D *curve = nullptr;
 		float margin = 0.0f;
-		HashMap<LocateKey, LocateHit, LocateKeyHasher> hits;
+		AHashMap<LocateKey, LocateHit, LocateKeyHasher> hits; // flat (keys and hits in one array): one probe, no node per entry
 	};
 	mutable LocateShard locate_memo[LOCATE_SHARDS];
 	SafeNumeric<uint64_t> locate_generation{ 1 };

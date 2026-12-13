@@ -368,6 +368,8 @@ void WorldCell::_bind_methods() {
 	WORLD_CELL_BIND(Variant::PACKED_INT32_ARRAY, shape_index, PROPERTY_HINT_NONE, "")
 	WORLD_CELL_BIND(Variant::ARRAY, shape_xforms, PROPERTY_HINT_NONE, "")
 	WORLD_CELL_BIND(Variant::PACKED_STRING_ARRAY, body_actors, PROPERTY_HINT_NONE, "")
+	WORLD_CELL_BIND(Variant::PACKED_INT32_ARRAY, stand_in_nodes, PROPERTY_HINT_NONE, "")
+	WORLD_CELL_BIND(Variant::ARRAY, stand_in_meshes, PROPERTY_HINT_NONE, "")
 #undef WORLD_CELL_BIND
 	ClassDB::bind_method(D_METHOD("get_instance_count"), &WorldCell::get_instance_count);
 	ClassDB::bind_method(D_METHOD("get_body_count"), &WorldCell::get_body_count);

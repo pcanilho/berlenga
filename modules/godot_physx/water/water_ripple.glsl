@@ -16,7 +16,7 @@
 // them, so a cleared grid starts as the baked flow, and with nothing disturbing it the height
 // stays flat. The faces on the grid's edge keep u' = 0: the baked flow goes in and out there.
 //
-// Two passes a tick (res_count.w), ping-ponged by the caller (A -> B -> A):
+// Two passes a tick (ripple_push.pass), ping-ponged by the caller (A -> B -> A):
 //   0: height from the face fluxes (their eq. 4, upwind face depth, depth capped for stability),
 //      bodies' soft targets, and the cell-centre velocity image;
 //   1: face velocities: semi-Lagrangian self-advection with clamped Catmull-Rom interpolation
@@ -42,7 +42,7 @@ layout(set = 0, binding = 7) uniform sampler2D base_flux_tex;
 // Total velocity at cell centres (m/s, xy), for materials and debugging.
 layout(set = 0, binding = 8, rgba16f) uniform restrict writeonly image2D velocity_image;
 
-#define PASS (res_count.w)
+#define PASS (ripple_push.pass)
 #define WALL_FRICTION (ripple_control.y)
 #define FLOW_FOAM (ripple_control.z)
 #define FLOW_FOAM_PERSISTENCE (ripple_control.w)

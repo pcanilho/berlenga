@@ -167,6 +167,16 @@ struct State {
 	float air_y0 = 0.0f;
 	float top_max = 0.0f; // highest top any column reaches now (m), set by update_top_max()
 	float base_min = 1500.0f; // lowest base any column has now (m), set by update_top_max()
+	// The cover map the sky reads (WeatherMap3D's bakes of the two cover noises, two evolves apart): set, cover_type_at()
+	// reads it as wc_cover_map() does instead of computing the noises. RG per texel, x fastest; rects as the shader's
+	// (the cover channel's corner on the stretched frame, the cluster channel's), size the map's width in metres.
+	Vector<float> cover_map_a;
+	Vector<float> cover_map_b;
+	Vector4 cover_map_a_rect;
+	Vector4 cover_map_b_rect;
+	float cover_map_size = 0.0f;
+	float cover_map_blend = 0.0f;
+	int cover_map_n = 0;
 
 	void update_top_max();
 };

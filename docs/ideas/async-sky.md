@@ -189,6 +189,22 @@ Lavapipe (async_sky --ab --ab-setting=rendering/environment/sky/async_radiance_f
 RD_ASYNC_COMPUTE=force): on vs off 42.3 dB against an off/off2 floor of 39.3 dB (the raster sky's reprojection
 jitter); the lighting group appears on composition frames only; no sync hazards raster or PT.
 
+## Compute pipelines made ahead (8 Dec 2026)
+
+On the 4090 a cold first frame stalled about 150 s on the render thread: `SkyRD::_compute_sky` made each compute
+pipeline on first use, and each of the three variants (half, quarter, octmap band) took tens of seconds in the NVIDIA
+compiler (sky group logs on build 38918589: a new `compute_group` alone, otherwise warm, stalled ~150 s; 8x8 cached
+was ready in 13.6 s). Unreal's answer to the same problem is PSO precaching: compile when the shader is known and skip
+the work (or draw a fallback) until the PSO is ready, rather than block on it
+([PSO precaching](https://dev.epicgames.com/documentation/unreal-engine/pso-precaching-for-unreal-engine),
+[Epic tech blog on shader stutter](https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem)).
+The fallback here is free: the raster passes draw the same image. So `compile_compute()` starts one worker task per
+variant; `_res_mode()` and `_octmap_band_mode()` stay raster until the variant's ready bit is set (the sky's textures
+start again once, at the switch). The tasks count in `pipeline_hash_map_rd_compilations_in_flight`, so
+`get_rendering_not_ready_reasons()` reports PIPELINE_COMPILATION until they end. Shader changes and the destructor wait
+for the tasks before freeing the shaders. Setting rendering/environment/sky/async_compute_pipelines (restart, on).
+Still open: why one variant costs tens of seconds in the driver (clouds owner: loop unrolling of the march?).
+
 ## Later
 
 - The radiance band in its own scope, joining at the end of the frame on non-compose frames.

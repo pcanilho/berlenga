@@ -8,6 +8,7 @@ env_ground = env_modules.Clone()
 
 env_ground.GLSL_HEADER("ground_deform.glsl")
 env_ground.GLSL_HEADER("street_water.glsl")
+env_ground.GLSL_HEADER("ground_ripples.glsl")
 
 module_obj = []
 env_ground.add_source_files(module_obj, "*.cpp")

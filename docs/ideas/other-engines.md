@@ -88,6 +88,18 @@ No public numbers.
 3. Radiance cache that follows the camera.
 4. DLSS 4.5 RR check; exposure for bounce-lifted dark scenes.
 
+## Update, 9 Dec 2026 (latest first)
+
+- Unreal 5.8 (Jun 2026): MegaLights production-ready; Lumen Lite. 5.7: Nanite Foliage (voxels, assemblies,
+  skinning). Lumen's own budget is 4 ms at 1080p for 60 fps on consoles.
+- SIGGRAPH 2026 Advances: ORCA (EA SEED, PR 461 here) and variable rate ray tracing in Call of Duty MW4 (a fixed ray
+  count a frame).
+- Avatar: Frontiers of Pandora (Snowdrop, GDC 2024): per-pixel RT GI and reflections over raster, custom BVH on
+  consoles, averaged materials for rays.
+- Kingdom Come: Deliverance 2 (CryEngine, 2025): no hardware RT, voxel GI, raster forests at 60 fps on consoles.
+- Indiana Jones: TraceMain 3.1 ms at 1080p on an RTX 5080 after OMM and live-state cuts.
+The pass-by-pass comparison with our 4090 frames and the ranked plan: [engine-frame-budgets.md](engine-frame-budgets.md).
+
 ## Sources
 
 - Narkowicz, Costa, MegaLights: Stochastic Direct Lighting, SIGGRAPH Advances 2025:

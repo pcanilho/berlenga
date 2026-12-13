@@ -38,6 +38,7 @@
 #include "objects/godot_physx_cloth_3d.h"
 #include "objects/godot_physx_particle_fluid_3d.h"
 #include "objects/godot_physx_soft_body_3d.h"
+#include "shapes/godot_physx_cook_cache.h"
 #include "shapes/godot_physx_shape_3d.h"
 #include "spaces/godot_physx_direct_state_3d.h"
 #include "spaces/godot_physx_space_3d.h"
@@ -150,6 +151,10 @@ RID GodotPhysXServer3D::heightmap_shape_create() {
 
 RID GodotPhysXServer3D::custom_shape_create() {
 	return _shape_create(SHAPE_CUSTOM);
+}
+
+void GodotPhysXServer3D::shape_prepare_data(const Variant &p_data) {
+	GodotPhysXCookCache::prepare(px_physics, p_data);
 }
 
 void GodotPhysXServer3D::shape_set_data(RID p_shape, const Variant &p_data) {
@@ -1620,6 +1625,7 @@ void GodotPhysXServer3D::finish() {
 		dispatch_body = RID();
 	}
 	GodotPhysXSpace3D::flush_material_releases(); // (bodies freed since the last step)
+	GodotPhysXCookCache::clear(); // its meshes go before the SDK
 	if (px_cuda) {
 		px_cuda->release();
 		px_cuda = nullptr;

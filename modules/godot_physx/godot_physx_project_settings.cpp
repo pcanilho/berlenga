@@ -34,6 +34,10 @@
 
 void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/enhanced_determinism"), false);
+	// Collision meshes (concave and convex shapes): cooked on the thread that loads them rather than the main thread,
+	// and the cooked meshes kept in user://physx_cooked/ for the next run (GodotPhysXCookCache).
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cooking/cook_on_loading_threads"), true);
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cooking/disk_cache"), true);
 	// The water surface's shader compiles in only the features each node uses (a lighter compile; same picture).
 	// Off: every node compiles every feature.
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shader_feature_variants"), true);

@@ -234,6 +234,7 @@ private:
 	};
 
 	Error _buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data);
+	bool _unlabelled_copy_label_begin(const Buffer *p_buffer, RID p_buffer_id, const char *p_kind);
 
 public:
 	Error buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t p_src_offset, uint32_t p_dst_offset, uint32_t p_size);
@@ -1276,9 +1277,15 @@ private:
 	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
 	String pipeline_cache_file_path;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t pipeline_cache_check_usec = 0;
+	// Guards the fields above, never held across a driver call. The driver's cache reads wait while another thread
+	// compiles a pipeline against that cache (minutes for a large ray tracing pipeline), so they run on the save task
+	// and under no lock the render thread takes.
+	Mutex pipeline_cache_mutex;
 
 	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
+	void _update_pipeline_cache_now(bool p_closing);
 
 	struct ComputePipeline {
 		RID shader;
@@ -1303,6 +1310,9 @@ private:
 		uint32_t raygen_shader_count = 0;
 		uint32_t miss_shader_count = 0;
 		uint32_t hit_group_count = 0;
+		// Per hit group, the pipeline group index of its callable shader (UINT32_MAX: none). Empty when no hit group
+		// has one.
+		Vector<uint32_t> hit_group_callable_groups;
 	};
 
 	Error _raytracing_pipeline_create_sbt_buffer(RDD::RaytracingPipelineID p_raytracing_pipeline, uint32_t p_raygen_shader_count, uint32_t p_miss_shader_count, Buffer &r_sbt_buffer);
@@ -1329,6 +1339,10 @@ public:
 		PipelineShader closest_hit_shader;
 		PipelineShader any_hit_shader;
 		PipelineShader intersection_shader;
+		// Optional. A hit SBT keeps a callable shader binding table beside its hit records: record i of it calls the
+		// callable of the hit group in hit record i, so a shader that only has an instance's hit SBT record offset (a
+		// ray query candidate's) runs that hit group's own code with executeCallableEXT(record offset, ...).
+		PipelineShader callable_shader;
 	};
 
 	RID raytracing_pipeline_create(Span<PipelineShader> p_raygen_shaders, Span<PipelineShader> p_miss_shaders, Span<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth);
@@ -1718,6 +1732,11 @@ private:
 		Vector<uint32_t> hit_group_indices;
 		uint32_t used_hit_group_count = 0;
 
+		// The callable records, one per hit record (RD::HitGroup::callable_shader); only when the pipeline has
+		// callables.
+		Vector<uint32_t> hit_group_callable_groups;
+		Buffer callable_buffer;
+
 		uint32_t first_dirty_index = UINT32_MAX;
 		uint32_t last_dirty_index = 0;
 
@@ -1731,7 +1750,7 @@ private:
 	RID_Owner<HitShaderBindingTable, true> hit_sbt_owner;
 
 	RDD::BufferID _hit_sbt_buffer_create(uint32_t p_buffer_size);
-	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt);
+	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt, RDD::ShaderBindingTable &r_callable_sbt);
 	void _hit_sbt_add_dirty_range(HitShaderBindingTable *p_hit_sbt, uint32_t p_offset, uint32_t p_count);
 
 public:

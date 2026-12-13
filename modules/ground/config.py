@@ -13,6 +13,7 @@ def get_doc_classes():
         "GroundDebrisFlow3D",
         "GroundDust3D",
         "GroundLegMud3D",
+        "GroundRipplesGPU",
         "GroundStreamers3D",
         "GroundSurface3D",
         "RoadRelief3D",

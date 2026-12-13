@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
@@ -60,8 +61,26 @@ class PhysXWaterMist3D : public Node3D {
 	Vector3i dims;
 	Vector3 grid_min; // world
 	float cell = 0.5f; // the cell size in use (cell_size, grown so no side passes MAX_CELLS)
-	LocalVector<float> density;
+	LocalVector<float> density; // the solver's state: the worker's while a step runs (step_task)
 	LocalVector<float> scratch;
+	// The last finished steps, as the main thread reads them (queries, wetness, the path tracer's atlas) and as the
+	// texture takes them (half floats with the wall fade). The worker fills stepped / stepped_half; the main thread
+	// takes them when it joins (Vector is copy-on-write: taking them is a reference, the next fill copies).
+	Vector<float> shown;
+	Vector<float> stepped;
+	PackedByteArray stepped_half;
+	float stepped_max = 0.0f;
+	bool stepped_ready = false;
+	struct StepInput {
+		Vector3 drift; // ambient wind and settling, m/s
+		float dt = 0.0f;
+		float decay = 1.0f;
+		float k = 0.0f; // diffusion number
+		int steps = 0;
+	};
+	StepInput step_input;
+	WorkerThreadPool::TaskID step_task = WorkerThreadPool::INVALID_TASK_ID;
+	RID texture_rd; // the texture's RenderingDevice texture, updated in place
 	LocalVector<Vector3> jet; // the source's air per cell
 	LocalVector<float> source; // g/m^3/s per cell
 	bool grid_dirty = true;
@@ -72,7 +91,11 @@ class PhysXWaterMist3D : public Node3D {
 	Ref<ImageTexture3D> texture;
 
 	void _build_grid();
-	void _step(float p_dt);
+	StepInput _step_input(float p_dt, int p_steps) const;
+	float _step(const StepInput &p_in, bool p_parallel);
+	void _run_steps(void *p_unused);
+	void _pack();
+	bool _join_steps(bool p_wait);
 	void _upload();
 	Vector3 _ambient_wind() const;
 	float _wall_fade(int p_x, int p_y, int p_z) const;

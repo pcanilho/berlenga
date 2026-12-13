@@ -262,7 +262,15 @@ public:
 	void set_near_range(float p_range) { near_range = MAX(p_range, 0.0f); }
 	float get_near_range() const { return near_range; }
 	void set_near_mesh_source(Object *p_source) { near_mesh_source = p_source ? p_source->get_instance_id() : ObjectID(); }
-	Object *get_near_mesh_source() const { return ObjectDB::get_instance(near_mesh_source); }
+	// The id is not stored; a species loaded back (the plant set world cache) finds its source in the meta that keeps it
+	// alive (TreeGenerator stores a source's state, trees.md 8j).
+	Object *get_near_mesh_source() const {
+		Object *o = ObjectDB::get_instance(near_mesh_source);
+		if (!o && has_meta(SNAME("_near_mesh_source"))) {
+			o = get_meta(SNAME("_near_mesh_source"));
+		}
+		return o;
+	}
 	void set_near_mesh_key(int p_key) { near_mesh_key = p_key; }
 	int get_near_mesh_key() const { return near_mesh_key; }
 	void set_visibility_range(float p_range) { visibility_range = MAX(p_range, 0.0f); }

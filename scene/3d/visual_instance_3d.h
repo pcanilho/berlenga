@@ -143,6 +143,7 @@ private:
 	float transparency = 0.0f;
 
 	float lod_bias = 1.0;
+	float vertex_motion_bound = -1.0;
 
 	mutable HashMap<StringName, Variant> instance_shader_parameters;
 	mutable HashMap<StringName, StringName> instance_shader_parameter_property_remap;
@@ -202,6 +203,10 @@ public:
 
 	void set_lod_bias(float p_bias);
 	float get_lod_bias() const;
+
+	void set_vertex_motion_bound(float p_metres);
+	float get_vertex_motion_bound() const;
+	void bump_motion_version();
 
 	void set_gi_mode(GIMode p_mode);
 	GIMode get_gi_mode() const;

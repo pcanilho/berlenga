@@ -49,6 +49,7 @@ public:
 	bool heights_valid = false;
 	bool derived = false; // derive() ran on the current heights (valid stays false when no height answered)
 	bool dirty = true;
+	uint64_t serial = 0; // bumped whenever what sample() answers may change (new square, derive)
 	Vector2 baked_direction;
 	float reference = 0.0f; // m, subtracted from the ground in the texture
 	Vector<float> heights; // n * n, NaN where nothing answered

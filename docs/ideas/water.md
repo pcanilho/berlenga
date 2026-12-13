@@ -4100,6 +4100,40 @@ production renderers use (Fong et al., "Production Volume Rendering", SIGGRAPH 2
 decided before the surface is shaded. Same estimator, so the image matches in expectation: 12.6 s against 17.2 s (both
 off), mean colour within 0.2%, the difference pure noise (PSNR rises 12 dB per 4x4 average: 24.4, 36.3, 42.6, 48.3 dB).
 
+## The sea's trace cost on the 4090, and the open sea's any-hit (9 Dec, coordinator: performance)
+
+Nsight GPU trace of the sea bench (`--view=sea --spp=1`, native 2560x1440, 3 bounces): the trace is 72.7 ms of an
+89 ms frame (the export lists two frames' dispatches; 145 ms was their sum). The simulation, FFT and the BLAS
+updates are about 1.5 ms together. Per million pixels (20 ms) it is close to the meadow's (16-24 ms), with the same
+shape: shader issue at 8% of peak, the register file 95% allocated (about 15 warps an SM), L2 hits 98%. The GPU waits
+on rays.
+
+The sea is alpha-tested (the shoreline cut-out), so every candidate a ray meets anywhere on the ocean, kilometres
+from any shore, runs the any-hit's shore_signal() (wave heights, the shore wave, five noise layers, the swash). Shadow
+rays run any-hit on everything anyway (gl_RayFlagsNoOpaqueEXT, for the transmitted shadow). NVIDIA's best practices put
+marking geometry opaque, and keeping any-hit minimal, near the top.
+
+Built: the any-hit's deep-water early out. shore_signal() is the depth less at most the swash's reach and the edge
+jitter (offset <= swash_reach x activity, jitter >= -swash_edge_breakup x activity; the run-up, a B-spline of
+non-negative run-ups, only adds), and the coverage is smoothstep(0, soft, signal) with soft <= shore_edge_softness. So
+where depth_r() >= activity x (swash_reach + swash_edge_breakup) + shore_edge_softness the coverage is exactly 1, and
+the test is skipped: the same image to the bit, one depth lookup instead of the whole test for nearly every candidate.
+
+Not built: an opaque open sea in the BLAS. The mesh follows the camera and the shore is fixed in the world, so the
+triangles that need a test change every frame; splitting them into an opaque and a tested geometry, or a per-triangle
+opacity micromap, means rebuilding index lists or micromaps each frame. Sized first: `WATER_RT_ANYHIT=opaque` (env,
+timing only: it loses the cut-out) traces the sea with no any-hit for camera and bounce rays, and `=full` restores the
+whole test, so one PC run gives today's cost, the early out's, and the ceiling a geometric split could reach.
+
+Also built, off by default (it changes the image): `rendering/pathtracing/medium_max_scatter_events` (restart, -1 =
+no limit). The 8 Dec runs above found the scattering events, not the probes, to be most of the water's cost (16.9 s
+to 5.6 s with scattering off), and each event adds a sun shadow ray and the sky probe and its air leg. Past the cap
+the water stops scattering the path and attenuates it by the similarity relation, sigma_a + sigma_s (1 - g) (van de
+Hulst 1980; Wyman, Patterson and Bigio 1989, the same reduction water_sediment.h uses): the strongly forward light
+(g ~ 0.9) counts as unscattered, the rest is lost. RTX Remix's translucent materials only absorb with distance. Cloud
+check (sea view, 320x180, 4 spp, cap 1): the open water comes out about 9% darker than the full walk, as the lost
+multiple scattering predicts. Paulo judges it on PC frames against a 1024 spp reference before it can be a default.
+
 ## Water in the editor
 
 The editor runs no solver (PhysXWaterSurface3D builds no wave textures there), so a lake or sea shows as still

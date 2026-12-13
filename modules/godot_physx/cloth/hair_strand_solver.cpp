@@ -32,8 +32,8 @@
 namespace {
 // std140 Params in hair_strands.glsl: 7 vec4, 4 mat4, MAX_SPHERES vec4, 3 vec4 (SDF), 2 vec4 (volume),
 // 2 + 4 per map vec4 (deep opacity maps), 1 vec4 (strand-strand collision).
-// Then 1 vec4 and 1 mat4 (the cloth).
-constexpr int PARAMS_BYTES = 7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16 + (8 + HairStrandSolverGPU::DOM_SLOTS * 4) * 16 + 16 + 64;
+// Then 1 vec4 and 1 mat4 (the cloth), 1 vec4 (the skinning binding).
+constexpr int PARAMS_BYTES = 7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16 + (8 + HairStrandSolverGPU::DOM_SLOTS * 4) * 16 + 16 + 64 + 16;
 constexpr int SDF_PARAMS = (7 * 16 + 4 * 64 + HairStrandSolverGPU::MAX_SPHERES * 16) / 4; // float index
 constexpr uint32_t GROUP = 64; // local_size_x
 
@@ -74,6 +74,7 @@ constexpr int DOM_PARAMS = VOL_PARAMS + 8; // float index
 constexpr int COLL_PARAMS = DOM_PARAMS + 8 + HairStrandSolverGPU::DOM_SLOTS * 16; // float index
 constexpr int COLL_BUCKET = 8; // points a hash bucket holds (hair_strands.glsl)
 constexpr int CLOTH_PARAMS = COLL_PARAMS + 4; // float index: cloth_misc, then cloth_xform
+constexpr int BIND_PARAMS = CLOTH_PARAMS + 4 + 16; // float index: bind_misc
 
 struct PassConstants {
 	int32_t mode;
@@ -177,12 +178,13 @@ void HairStrandSolverGPU::rt_free_buffers() {
 		rd->free_rid(uniform_set);
 	}
 	uniform_set = RID();
-	RID *rids[] = { &buf_params, &buf_rest, &buf_strands, &buf_pos, &buf_prev, &buf_follow, &buf_order, &tex_out, &tex_out_prev, &buf_last, &buf_dom_depth, &buf_dom_accum, &tex_dom, &buf_tris, &buf_sdf, &buf_vol, &buf_vol_rest, &buf_render_points, &buf_coll_cells, &buf_coll_delta, &buf_point_strand, &tex_cloth_dummy, &buf_cloth_tris };
+	RID *rids[] = { &buf_params, &buf_rest, &buf_strands, &buf_pos, &buf_prev, &buf_follow, &buf_order, &tex_out, &tex_out_prev, &buf_last, &buf_dom_depth, &buf_dom_accum, &tex_dom, &buf_tris, &buf_sdf, &buf_vol, &buf_vol_rest, &buf_render_points, &buf_coll_cells, &buf_coll_delta, &buf_point_strand, &tex_cloth_dummy, &buf_cloth_tris, &buf_bind_slots, &buf_bind_bary, &buf_bind_rest, &buf_bind_pose };
 	history = false;
 	tex_cloth = RID();
 	cloth_tri_count = 0;
 	vol_cells = 0;
 	tris_capacity = 0;
+	bind_slot_count = 0;
 	for (RID *r : rids) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);
@@ -339,6 +341,12 @@ void HairStrandSolverGPU::rt_build(Ref<HairStrandSolverGPU> p_self, PackedFloat3
 	tex_cloth = tex_cloth_dummy;
 	buf_cloth_tris = storage_from(rd, nullptr, 16);
 	cloth_tri_count = 0;
+	// No skinning binding: stand-ins, set_binding gives the real ones.
+	buf_bind_slots = storage_from(rd, nullptr, 16);
+	buf_bind_bary = storage_from(rd, nullptr, 16);
+	buf_bind_rest = storage_from(rd, nullptr, 16);
+	buf_bind_pose = storage_from(rd, nullptr, 32);
+	bind_slot_count = 0;
 	vol_cells = p_vol_rest.size() == p_vol_cells * p_vol_cells * p_vol_cells ? p_vol_cells : 0;
 	const int vol_count = vol_cells * vol_cells * vol_cells;
 	buf_vol = storage_from(rd, nullptr, vol_count * 16);
@@ -494,6 +502,16 @@ void HairStrandSolverGPU::rt_make_uniform_set() {
 		u.append_id(buf_cloth_tris);
 		uniforms.push_back(u);
 	}
+	{
+		const RID bind[4] = { buf_bind_slots, buf_bind_bary, buf_bind_rest, buf_bind_pose };
+		for (int i = 0; i < 4; i++) {
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			u.binding = 23 + i;
+			u.append_id(bind[i]);
+			uniforms.push_back(u);
+		}
+	}
 	uniform_set = rd->uniform_set_create(uniforms, shader, 0);
 }
 
@@ -521,6 +539,26 @@ void HairStrandSolverGPU::rt_set_cloth(Ref<HairStrandSolverGPU> p_self, RID p_te
 	rt_make_uniform_set();
 }
 
+void HairStrandSolverGPU::rt_set_binding(Ref<HairStrandSolverGPU> p_self, PackedInt32Array p_slots, PackedFloat32Array p_bary, PackedFloat32Array p_rest) {
+	if (rd == nullptr || !built.is_set()) {
+		return;
+	}
+	const int slots = p_rest.size() / 4;
+	const bool valid = slots > 0 && p_slots.size() == strand_count * 4 && p_bary.size() == strand_count * 4;
+	RID *bufs[] = { &buf_bind_slots, &buf_bind_bary, &buf_bind_rest, &buf_bind_pose };
+	for (RID *r : bufs) {
+		if (r->is_valid()) {
+			rd->free_rid(*r);
+		}
+	}
+	buf_bind_slots = storage_from(rd, valid ? (const uint8_t *)p_slots.ptr() : nullptr, valid ? p_slots.size() * 4 : 16);
+	buf_bind_bary = storage_from(rd, valid ? (const uint8_t *)p_bary.ptr() : nullptr, valid ? p_bary.size() * 4 : 16);
+	buf_bind_rest = storage_from(rd, valid ? (const uint8_t *)p_rest.ptr() : nullptr, valid ? p_rest.size() * 4 : 16);
+	buf_bind_pose = storage_from(rd, nullptr, valid ? slots * 32 : 32);
+	bind_slot_count = valid ? slots : 0;
+	rt_make_uniform_set();
+}
+
 void HairStrandSolverGPU::rt_reset(Ref<HairStrandSolverGPU> p_self) {
 	needs_reset = true;
 	history = false;
@@ -538,7 +576,7 @@ void HairStrandSolverGPU::rt_hold(Ref<HairStrandSolverGPU> p_self) {
 	}
 }
 
-void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArray p_params, int p_substeps, PackedFloat32Array p_tris) {
+void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArray p_params, int p_substeps, PackedFloat32Array p_tris, PackedFloat32Array p_bind_pose) {
 	if (rd == nullptr || !built.is_set() || uniform_set.is_null() || p_params.size() != PARAMS_BYTES) {
 		return;
 	}
@@ -580,6 +618,13 @@ void HairStrandSolverGPU::rt_step(Ref<HairStrandSolverGPU> p_self, PackedByteArr
 	counts[SDF_PARAMS + 7] = tri_count; // what this frame holds (the cloth may have gone)
 	if (vol_cells == 0) {
 		fl[VOL_PARAMS + 7] = 0.0f; // no grid: the volume stays off
+	}
+	// The skinning binding's pose (last frame, this frame per slot); roots follow the node without one.
+	if (bind_slot_count > 0 && p_bind_pose.size() == bind_slot_count * 8) {
+		rd->buffer_update(buf_bind_pose, 0, bind_slot_count * 32, p_bind_pose.ptr());
+		fl[BIND_PARAMS + 0] = 1.0f;
+	} else {
+		fl[BIND_PARAMS + 0] = 0.0f;
 	}
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params.ptr());
 
@@ -740,6 +785,8 @@ void HairStrandSolver::build(const PackedFloat32Array &p_rest, const PackedInt32
 		return;
 	}
 	has_last = false;
+	bind_slots = 0; // the new buffers start with none (set_binding after build)
+	bind_last.clear();
 
 	// The hair volume grid (Petrovic et al. 2005), in groom space: the groom's bounds grown by half
 	// its longest strand (room to swing), VOL_CELLS a side, and the groom's own density of guide
@@ -974,9 +1021,32 @@ void HairStrandSolver::step(const Transform3D &p_xform, double p_delta, int p_su
 	if (p_settings.card_first > 0) {
 		f[SDF_PARAMS + 11] = p_settings.cards_only ? -(float)p_settings.card_first : (float)p_settings.card_first; // sdf_misc.w
 	}
+	// The skinning binding's vertices: last frame's and this frame's (the first frame, or after a gap
+	// with none, starts still).
+	PackedFloat32Array bind_pose;
+	if (bind_slots > 0 && p_settings.bind_positions.size() == bind_slots) {
+		const bool had = bind_last.size() == bind_slots;
+		bind_pose.resize(bind_slots * 8);
+		float *bp = bind_pose.ptrw();
+		const Vector3 *now = p_settings.bind_positions.ptr();
+		const Vector3 *before = had ? bind_last.ptr() : now;
+		for (int i = 0; i < bind_slots; i++) {
+			bp[i * 8 + 0] = before[i].x;
+			bp[i * 8 + 1] = before[i].y;
+			bp[i * 8 + 2] = before[i].z;
+			bp[i * 8 + 3] = 1.0f;
+			bp[i * 8 + 4] = now[i].x;
+			bp[i * 8 + 5] = now[i].y;
+			bp[i * 8 + 6] = now[i].z;
+			bp[i * 8 + 7] = 1.0f;
+		}
+		bind_last = p_settings.bind_positions;
+	} else {
+		bind_last.clear();
+	}
 	last_xform = p_xform;
 	has_last = true;
-	_dispatch(callable_mp(gpu.ptr(), &HairStrandSolverGPU::rt_step).bind(gpu, bytes, substeps, tris));
+	_dispatch(callable_mp(gpu.ptr(), &HairStrandSolverGPU::rt_step).bind(gpu, bytes, substeps, tris, bind_pose));
 }
 
 void HairStrandSolver::reset() {
@@ -984,6 +1054,7 @@ void HairStrandSolver::reset() {
 		return;
 	}
 	has_last = false;
+	bind_last.clear();
 	_dispatch(callable_mp(gpu.ptr(), &HairStrandSolverGPU::rt_reset).bind(gpu));
 }
 
@@ -1050,6 +1121,15 @@ void HairStrandSolver::set_cloth(RID p_texture, const PackedInt32Array &p_tris) 
 	}
 	cloth_tris = p_texture.is_valid() ? p_tris.size() / 3 : 0;
 	_dispatch(callable_mp(gpu.ptr(), &HairStrandSolverGPU::rt_set_cloth).bind(gpu, p_texture, p_tris));
+}
+
+void HairStrandSolver::set_binding(const PackedInt32Array &p_slots, const PackedFloat32Array &p_bary, const PackedFloat32Array &p_rest) {
+	if (gpu.is_null()) {
+		return;
+	}
+	bind_slots = p_rest.size() / 4;
+	bind_last.clear();
+	_dispatch(callable_mp(gpu.ptr(), &HairStrandSolverGPU::rt_set_binding).bind(gpu, p_slots, p_bary, p_rest));
 }
 
 void HairStrandSolver::drop_history() {

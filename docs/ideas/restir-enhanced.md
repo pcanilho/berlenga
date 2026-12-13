@@ -1,5 +1,8 @@
 # ReSTIR Enhanced: is it worth it? (light pass, 2 Dec 2026)
 
+Superseded by restir-pt.md (4 Dec 2026): at 1 sample per pixel feeding Ray Reconstruction, full ReSTIR PT Enhanced is
+the plan.
+
 ## Verdict
 
 Not worth a full ReSTIR PT rewrite for our scenes. Worth one GPU bench of the reuse we already have, then turning
