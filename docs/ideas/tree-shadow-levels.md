@@ -36,3 +36,19 @@ tree's own vertices, while the camera keeps its chain unchanged.
 ## Proof
 
 Beech stand, on vs off, both against a 16384 px 32-bit ground truth (ground truth drawn with the levels off).
+
+## Results (lavapipe, 13 Dec)
+
+Beech stand (`STAND_BEECH`), 1280x720 raster. The ground truth is a 16384 px 32-bit shadow map with the levels off.
+
+| View | Shadow triangles off -> on | Off vs ground truth | On vs ground truth |
+|---|---|---|---|
+| Aerial (`--plot=0`), first cut | 131.9 M -> 127.9 M (-3%) | 24.163 dB | 24.155 dB |
+| Inside (`--inside`), first cut | 204.7 M -> 180.1 M (-12%) | 25.610 dB | 25.574 dB |
+| Inside, bark relief kept | 180.6 M | | 25.578 dB |
+| Inside, quarter error (shipped) | 183.4 M (-10.4%) | | 25.609 dB |
+
+- The first cut simplified the wood within the level's full error. The worst tiles were trunks shading themselves, because the shadow wood sat up to a texel off the drawn bark.
+- Keeping the relief did not help. Simplifying within a quarter of the level's error did: it is as close to the ground truth as no levels. So the shadow levels simplify within a quarter of their error.
+- A near stand beech's wood: 1.09 M triangles, against 0.73 M at the 1.2 cm shadow level and 22 thousand at the camera's 5 cm.
+- Next lever (not built): the thin twigs keep their full ring count in shadow. Each is a 3-sided tube already simplified along its axis to a quarter of its radius; at a near cascade's texel the axis could take the level's error.

@@ -23508,7 +23508,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 // cascades (texels 1.5-3 cm) drew its full wood, bark relief and all: a stand beech's 863 thousand bark triangles
 // against 22 thousand at 5 cm. These levels are drawn by shadow passes only (negative keys, the surface's own
 // vertices), at the near cascades' texels: the relief left out (millimetres deep, under a texel) and each piece of
-// wood simplified within the level's error and half its radius, as the camera levels are; no wood is dropped at the
+// wood simplified within a quarter of the level's error and half its radius (the wood shades itself); no wood is dropped at the
 // finer level, only twigs under 3 mm across (as the shrubs' first level) at the coarser. Fortnite's virtual shadow
 // maps draw hidden shadow proxies for its trees (Epic, Virtual Shadow Maps in Fortnite Battle Royale Chapter 4, 2023);
 // these keep the tree's own shape instead.
@@ -23539,7 +23539,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		const bool shadow_only = int(li) < shadow_count;
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-			if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
+			if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 				continue;
 			}
 			const Vector4i &pt = p_bark.parts[i];
@@ -23569,11 +23569,14 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 			PackedInt32Array simplified;
 			LocalVector<unsigned int> out;
 			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-				if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
+				if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 					continue;
 				}
 				const Vector4i &pt = p_bark.parts[i];
-				const float err = MIN(level.error, 0.5f * p_bark.part_size[i]);
+				// A shadow level's wood also shades itself: its surface may move only a quarter of the level's error from the
+				// drawn bark. At the full error the trunks' self-shadow moved (stand bench inside view, 25.61 -> 25.57 dB
+				// against a 16384 px shadow map; at a quarter 25.61, the same as without the levels).
+				const float err = MIN(shadow_only ? 0.25f * level.error : level.error, 0.5f * p_bark.part_size[i]);
 				out.resize(pt.y);
 				float got = 0.0f;
 				size_t n = pt.y;
