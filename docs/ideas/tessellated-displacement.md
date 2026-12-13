@@ -152,6 +152,20 @@ its first triangle. So, with `rendering/pathtracing/displacement_clusters` (off 
    exactly its factor's equal segments, so neighbours meet without cracks.
 2. `DISPLACEMENT` output and `displacement_max` in the shader language; `TerrainMaterial3D` and rock materials write
    it from layer height and the scans' ranges.
+   Rocks done 13 Dec: `RockField3D.scan_displacement` (on) gives the stone shader its `STONE_DISPLACEMENT` variant
+   (a separate shader, since any material writing `DISPLACEMENT` is diced). vertex() samples the two stone scans'
+   heights with the fragment's own triplanar frame and seeds, filtered to `DISPLACEMENT_SPACING` (or the vertex's
+   pixel footprint where that is 0), and moves the point by (height - midlevel) x the scan's range, in object space
+   (divided by the model matrix's scale along the normal). Ranges are real data: Poly Haven's reference .blend for
+   each scan holds a world-space Displacement node, whose Scale and Midlevel are copied into the art's scans.cfg
+   (`displacement`, `midlevel`); the MaterialX files' 0.01 is a generic default, not the scan's. Examples: dark_rock_02
+   0.175 m (mid 0.64), rock_face_03 0.15 m, rock_boulder_dry 0.085 m, rock_surface 0.01 m. Terrain waits for the
+   virtual-texturing rewrite of TerrainMaterial3D's layer weights, then does the same per layer.
+   Lavapipe (rocks bench, 512 m world, scree, raster): at the real ranges the relief is subtle at 3 to 6 m, as it
+   should be; a 1 m test range shows every small stone displaced. The check first stalled: PR 441's mesh cluster builds
+   ran as high-priority tasks and held every worker for minutes while the new variant's pipeline compile waited, so
+   they now run at low priority and skip at exit when not started. PC A/B: next-batch-mega-geometry.md (13 Dec rock
+   relief).
 3. Compute dicing (classify, split, emit), table templates, instantiation into RTClusters. First part done 6 Dec:
    `RenderRaytracing::_dice_prepare` / `dispatch_dicing` (render_raytracing_dice.cpp, raytracing_dice.glsl) dice every
    displacing mesh instance surface with uncompressed vertices each frame (count, budget scale, emit, draw arguments),
