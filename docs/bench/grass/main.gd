@@ -22,6 +22,8 @@ extends Node3D
 #   --rc-per-frame   rendering/pathtracing/radiance_cache_per_frame on: ORCA, the cache rebuilt every frame from a
 #                    sparse pass (docs/ideas/orca-radiance-cache.md)
 #   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
+#   --cage-sync      rendering/pathtracing/tet_cage_async_build off: each cage lands whole in the frame that starts its
+#                    build, so launches repeat frame for frame (image gates between launches)
 #   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
 #                    every frame (realtime timings are only valid with every plant moving)
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
@@ -468,6 +470,8 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_cmdline_user_args().has("--tet-cages"):
 		ProjectSettings.set_setting("rendering/pathtracing/tet_cages", true)
+	if OS.get_cmdline_user_args().has("--cage-sync"):
+		ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	if OS.get_cmdline_user_args().has("--no-rc-before-material"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
 	if OS.get_cmdline_user_args().has("--rc-every-bounce"):

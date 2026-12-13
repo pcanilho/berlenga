@@ -1262,6 +1262,7 @@ void RenderRaytracing::cleanup_caches() {
 	}
 	surface_lod_cache.clear();
 
+	_wait_cage_builds();
 	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		_free_cage_surface(*kv.value);
 		memdelete(kv.value);
@@ -2431,12 +2432,13 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	RTCageSurface *cage = found ? *found : nullptr;
 	if (cage && cage->rid_version == mesh_rid_version && cage->surface_counter == p_surface_counter) {
 		cage->last_used_frame = frame;
-		r_pending = !cage->tried;
+		r_pending = !cage->tried || cage->building;
 		return cage->built ? cage : nullptr;
 	}
 	if (cage) {
 		_free_cage_surface(*cage);
 		cage->tried = false;
+		cage->building = false; // A build still running for the old mesh is dropped when it ends.
 	} else {
 		cage = memnew(RTCageSurface);
 		cage_surfaces.insert(cache_key, cage);
@@ -2457,14 +2459,43 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	return nullptr;
 }
 
+// Cage builds run in two halves. The render thread reads the mesh and starts a worker task for the CPU half (the cages
+// of every level, clipped and encoded: about a second for a 650k-triangle grove before 13 Dec, all inside one frame),
+// then, once it is done, uploads one level's piece mesh a view and makes the BLASes and tables in the view after.
+// Instances trace their plain mesh meanwhile and count as pending, as they did while the build was queued.
 void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_list) {
 	const bool enabled = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cages");
 	if (enabled != tet_cages) {
 		tet_cages = enabled;
 		cage_version++;
 	}
-	// A cage of a big mesh takes a while on the CPU: one a view.
-	while (!cage_requests.is_empty()) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+
+	// rendering/pathtracing/tet_cage_async_build off: each build is waited for in the view that starts it and lands
+	// whole there, one a view, as before 13 Dec, so launches repeat frame for frame (pixel gates).
+	const bool async = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cage_async_build");
+
+	// One step a view for the oldest done build: upload one level's piece mesh, or, once all are up, make the BLASes and
+	// tables (a grove's level is tens of MB of vertices). A build whose surface went, or changed, is dropped.
+	for (uint32_t i = 0; i < cage_builds.size(); i++) {
+		CageBuild *build = cage_builds[i];
+		if (!build->waited) {
+			if (!pool->is_task_completed(build->task)) {
+				continue;
+			}
+			pool->wait_for_task_completion(build->task);
+			build->waited = true;
+		}
+		if (_step_cage_build(build, r_dirty_blas_list, false)) {
+			cage_builds.remove_at(i);
+			_free_cage_build(build);
+		}
+		break;
+	}
+
+	// Start queued builds while fewer than two run: each holds its source mesh and its cages until finished.
+	static constexpr uint32_t MAX_RUNNING = 2;
+	while (!cage_requests.is_empty() && cage_builds.size() < (async ? MAX_RUNNING : 1u)) {
 		const CageRequest request = cage_requests[0];
 		cage_requests.remove_at(0);
 		RTCageSurface **cage = cage_surfaces.getptr(request.cache_key);
@@ -2472,10 +2503,72 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 			continue;
 		}
 		(*cage)->tried = true;
-		_build_cage_surface(request, **cage, r_dirty_blas_list);
-		cage_version++;
-		break;
+		(*cage)->building = _start_cage_build(request, **cage);
+		if ((*cage)->building && !async) {
+			CageBuild *build = cage_builds[cage_builds.size() - 1];
+			pool->wait_for_task_completion(build->task);
+			build->waited = true;
+			_step_cage_build(build, r_dirty_blas_list, true);
+			cage_builds.remove_at(cage_builds.size() - 1);
+			_free_cage_build(build);
+			break;
+		}
 	}
+}
+
+// One render-thread step of a done build (every step with p_all). True once the build is finished or dropped.
+bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_dirty_blas_list, bool p_all) {
+	static const bool stats = !OS::get_singleton()->get_environment("RT_CAGE_BUILD_STATS").is_empty();
+	RTCageSurface **cage = cage_surfaces.getptr(p_build->request.cache_key);
+	if (!cage || !(*cage)->building || (*cage)->rid_version != p_build->rid_version || (*cage)->surface_counter != p_build->surface_counter) {
+		return true;
+	}
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	while (p_build->meshes.size() < p_build->levels.size()) {
+		CageBuildLevel &level = p_build->levels[p_build->meshes.size()];
+		RID mesh;
+		if (level.ok) {
+			RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+			mesh = mesh_storage->mesh_allocate();
+			mesh_storage->mesh_initialize(mesh);
+			mesh_storage->mesh_add_surface(mesh, level.pieces);
+		}
+		level.pieces = RenderingServerTypes::SurfaceData(); // Uploaded: the CPU copy goes.
+		p_build->meshes.push_back(mesh);
+		if (!p_all) {
+			p_build->render_usec += OS::get_singleton()->get_ticks_usec() - start;
+			return false;
+		}
+	}
+	(*cage)->building = false;
+	_finish_cage_surface(*p_build, **cage, r_dirty_blas_list);
+	cage_version++;
+	p_build->render_usec += OS::get_singleton()->get_ticks_usec() - start;
+	if (stats) {
+		print_line(vformat("RT_CAGE_BUILD surface %d: worker %.1f ms, render thread %.1f ms over %d views, built %s", p_build->request.cache_key, p_build->usec / 1000.0, p_build->render_usec / 1000.0, p_all ? 1u : p_build->levels.size() + 1, (*cage)->built ? "yes" : "no"));
+	}
+	return true;
+}
+
+// Waits for every running cage build and drops its result (the caches are being cleared, or the renderer is going).
+void RenderRaytracing::_wait_cage_builds() {
+	for (CageBuild *build : cage_builds) {
+		if (!build->waited) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
+		}
+		_free_cage_build(build);
+	}
+	cage_builds.clear();
+}
+
+// Frees a build's piece meshes that no surface took.
+void RenderRaytracing::_free_cage_build(CageBuild *p_build) {
+	for (const RID &mesh : p_build->meshes) {
+		if (mesh.is_valid()) {
+			RendererRD::MeshStorage::get_singleton()->mesh_free(mesh);
+		}
+	}
+	memdelete(p_build);
 }
 
 // The source's attributes at each piece vertex: linear ones interpolated on the source triangle as the rasterizer
@@ -2702,38 +2795,111 @@ static Array _rt_cage_arrays(const Array &p_source, uint64_t p_format, const RTT
 	return out;
 }
 
-void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list) {
+bool RenderRaytracing::_start_cage_build(const CageRequest &p_request, const RTCageSurface &p_cage) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	if (!p_request.mesh.is_valid() || !mesh_storage->owns_mesh(p_request.mesh) || int(p_request.surface_index) >= mesh_storage->mesh_get_surface_count(p_request.mesh) || mesh_storage->mesh_get_blend_shape_count(p_request.mesh) > 0) {
-		return;
+		return false;
 	}
 	const RenderingServerTypes::SurfaceData source = static_cast<const RendererRD::MeshStorage *>(mesh_storage)->mesh_get_surface(p_request.mesh, int(p_request.surface_index));
 	if (source.primitive != RSE::PRIMITIVE_TRIANGLES || (source.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || source.vertex_count == 0) {
-		return;
+		return false;
 	}
-	const Array arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(source);
-	const PackedVector3Array positions = arrays[RSE::ARRAY_VERTEX];
-	const PackedInt32Array indices = arrays[RSE::ARRAY_INDEX];
-	LocalVector<Vector3> cage_positions;
-	cage_positions.resize(positions.size());
-	for (int i = 0; i < positions.size(); i++) {
-		cage_positions[i] = positions[i];
-	}
-	LocalVector<uint32_t> cage_indices;
-	cage_indices.resize(indices.size());
-	for (int i = 0; i < indices.size(); i++) {
-		cage_indices[i] = uint32_t(indices[i]);
-	}
-	const RTTetCage cage = rt_build_tet_cage(cage_positions.ptr(), cage_positions.size(), cage_indices.is_empty() ? nullptr : cage_indices.ptr(), cage_indices.size());
-	if (cage.is_empty()) {
-		return;
-	}
+	CageBuild *build = memnew(CageBuild);
+	build->request = p_request;
+	build->rid_version = p_cage.rid_version;
+	build->surface_counter = p_cage.surface_counter;
+	build->arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(source);
+	build->format = source.format;
 	// Uncompressed: every tet's BLAS reads the same positions with no decode transform.
-	const uint64_t flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
-	const String name = "RT BLAS cage [" + itos(p_request.cache_key) + "]";
+	build->flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
+	build->indices = build->arrays[RSE::ARRAY_INDEX];
+	const PackedVector3Array positions = build->arrays[RSE::ARRAY_VERTEX];
+	build->positions.resize(positions.size());
+	for (int i = 0; i < positions.size(); i++) {
+		build->positions[i] = positions[i];
+	}
+	build->cage_indices.resize(build->indices.size());
+	for (int i = 0; i < build->indices.size(); i++) {
+		build->cage_indices[i] = uint32_t(build->indices[i]);
+	}
+	build->max_levels = uint32_t(CLAMP(OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").is_empty() ? 2 : OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").to_int(), 0, 2));
+	build->task = WorkerThreadPool::get_singleton()->add_native_task(&RenderRaytracing::_cage_build_task, build, false, "RT cage build");
+	cage_builds.push_back(build);
+	return true;
+}
 
-	// The captured corners: L0's, then those only coarser levels use, keyed by their point on L0's grid.
-	RTTetCage corners = cage;
+// The CPU half of a cage build, on a worker thread: touches only its CageBuild.
+void RenderRaytracing::_cage_build_task(void *p_build) {
+	CageBuild &build = *static_cast<CageBuild *>(p_build);
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	const uint32_t *indices = build.cage_indices.is_empty() ? nullptr : build.cage_indices.ptr();
+	// The pieces of one level as one mesh surface, tet by tet (a 16-bit index range then starts on a 4-byte boundary,
+	// as the hit shaders read them: a tet with an odd triangle count gets a degenerate one, outside its BLAS).
+	const auto encode = [&](CageBuildLevel &r_level) {
+		const RTTetCage &level = r_level.cage;
+		Array out = _rt_cage_arrays(build.arrays, build.format, level, build.indices, build.positions.size());
+		PackedInt32Array out_indices;
+		for (uint32_t t = 0; t < level.tet_count(); t++) {
+			r_level.first.push_back(out_indices.size() / 3);
+			r_level.count.push_back(level.tet_first_triangle[t + 1] - level.tet_first_triangle[t]);
+			for (uint32_t p = level.tet_first_triangle[t] * 3; p < level.tet_first_triangle[t + 1] * 3; p++) {
+				out_indices.push_back(int32_t(level.indices[p]));
+			}
+			if (r_level.count[t] & 1) {
+				const int32_t v = int32_t(level.indices[level.tet_first_triangle[t] * 3]);
+				out_indices.push_back(v);
+				out_indices.push_back(v);
+				out_indices.push_back(v);
+			}
+		}
+		out[RSE::ARRAY_INDEX] = out_indices;
+		r_level.ok = RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&r_level.pieces, RSE::PRIMITIVE_TRIANGLES, out, Array(), Dictionary(), build.flags) == OK;
+	};
+
+	build.levels.resize(1);
+	build.levels[0].cage = rt_build_tet_cage(build.positions.ptr(), build.positions.size(), indices, build.cage_indices.size());
+	if (build.levels[0].cage.is_empty()) {
+		build.levels.clear();
+		build.usec = OS::get_singleton()->get_ticks_usec() - start;
+		return;
+	}
+	encode(build.levels[0]);
+	// Coarser levels: the same grid origin, cells 2 and 4 times larger, while they have fewer tets.
+	const RTTetCage &fine = build.levels[0].cage;
+	for (uint32_t k = 1; k <= build.max_levels && build.levels[k - 1].ok; k++) {
+		if (fine.cells[0] <= (1u << (k - 1)) && fine.cells[1] <= (1u << (k - 1)) && fine.cells[2] <= (1u << (k - 1))) {
+			break; // The previous level was one cell already.
+		}
+		RTTetCage::Settings settings;
+		settings.forced_cell_size = fine.cell_size * float(1u << k);
+		settings.forced_origin = fine.origin;
+		RTTetCage coarse = rt_build_tet_cage(build.positions.ptr(), build.positions.size(), indices, build.cage_indices.size(), settings);
+		if (coarse.is_empty() || coarse.tet_count() >= build.levels[k - 1].cage.tet_count()) {
+			break;
+		}
+		build.levels.push_back(CageBuildLevel());
+		build.levels[k].cage = std::move(coarse);
+		encode(build.levels[k]);
+	}
+	build.usec = OS::get_singleton()->get_ticks_usec() - start;
+}
+
+void RenderRaytracing::_finish_cage_surface(CageBuild &p_build, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (p_build.levels.is_empty() || p_build.meshes.size() != p_build.levels.size()) {
+		return;
+	}
+	const RTTetCage &cage = p_build.levels[0].cage;
+	const Array &arrays = p_build.arrays;
+	const uint32_t source_vertex_count = p_build.positions.size();
+	const uint64_t flags = p_build.flags;
+	const String name = "RT BLAS cage [" + itos(p_build.request.cache_key) + "]";
+
+	// The captured corners: L0's, then those only coarser levels use, keyed by their point on L0's grid (only the
+	// corners and their nearest vertices: the pieces stay with the levels).
+	RTTetCage corners;
+	corners.cage_vertices = cage.cage_vertices;
+	corners.cage_nearest_vertex = cage.cage_nearest_vertex;
 	HashMap<uint64_t, uint32_t> corner_of;
 	const auto grid_key = [&](const Vector3 &p_point) -> uint64_t {
 		const Vector3 g = ((p_point - cage.origin) / cage.cell_size).round();
@@ -2746,32 +2912,17 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 	r_cage.level_first.clear();
 	r_cage.level_first.push_back(0);
 
-	// One level: its pieces as one internal mesh, tet by tet (a 16-bit index range then starts on a 4-byte boundary, as
-	// the hit shaders read them: a tet with an odd triangle count gets a degenerate one, outside its BLAS), one BLAS per
-	// tet over its range, and its tets' corners (in the captured corners) and rest inverses.
-	const auto add_level = [&](const RTTetCage &p_level, RTSurfaceData &r_surface, RID &r_mesh, RD::AccelerationStructureGeometry *r_whole) -> bool {
-		Array out = _rt_cage_arrays(arrays, source.format, p_level, indices, positions.size());
-		PackedInt32Array out_indices;
-		LocalVector<uint32_t> first, count;
-		for (uint32_t t = 0; t < p_level.tet_count(); t++) {
-			first.push_back(out_indices.size() / 3);
-			count.push_back(p_level.tet_first_triangle[t + 1] - p_level.tet_first_triangle[t]);
-			for (uint32_t p = p_level.tet_first_triangle[t] * 3; p < p_level.tet_first_triangle[t + 1] * 3; p++) {
-				out_indices.push_back(int32_t(p_level.indices[p]));
-			}
-			if (count[t] & 1) {
-				const int32_t v = int32_t(p_level.indices[p_level.tet_first_triangle[t] * 3]);
-				out_indices.push_back(v);
-				out_indices.push_back(v);
-				out_indices.push_back(v);
-			}
-		}
-		out[RSE::ARRAY_INDEX] = out_indices;
-		RenderingServerTypes::SurfaceData pieces;
-		ERR_FAIL_COND_V(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&pieces, RSE::PRIMITIVE_TRIANGLES, out, Array(), Dictionary(), flags) != OK, false);
-		r_mesh = mesh_storage->mesh_allocate();
-		mesh_storage->mesh_initialize(r_mesh);
-		mesh_storage->mesh_add_surface(r_mesh, pieces);
+	// One level: its pieces as one internal mesh (encoded by the worker), one BLAS per tet over its range, and its tets'
+	// corners (in the captured corners) and rest inverses.
+	const auto add_level = [&](const CageBuildLevel &p_built, RID &p_mesh, RTSurfaceData &r_surface, RID &r_mesh, RD::AccelerationStructureGeometry *r_whole) -> bool {
+		const RTTetCage &p_level = p_built.cage;
+		const LocalVector<uint32_t> &first = p_built.first;
+		const LocalVector<uint32_t> &count = p_built.count;
+		ERR_FAIL_COND_V(!p_built.ok || !p_mesh.is_valid(), false);
+		// The level's piece mesh, uploaded in an earlier view: this surface owns it from here.
+		r_mesh = p_mesh;
+		p_mesh = RID();
+
 		void *piece_surface = mesh_storage->mesh_get_surface(r_mesh, 0u);
 		ERR_FAIL_NULL_V(piece_surface, false);
 		RD::AccelerationStructureGeometry as_geom;
@@ -2826,7 +2977,7 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 	};
 
 	RD::AccelerationStructureGeometry whole;
-	if (!add_level(cage, r_cage.surface, r_cage.mesh, &whole)) {
+	if (!add_level(p_build.levels[0], p_build.meshes[0], r_cage.surface, r_cage.mesh, &whole)) {
 		_free_cage_surface(r_cage);
 		return;
 	}
@@ -2865,22 +3016,11 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 		}
 	};
 
-	// Coarser levels: the same grid origin, cells 2 and 4 times larger, while they have fewer tets.
-	const uint32_t max_levels = uint32_t(CLAMP(OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").is_empty() ? 2 : OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").to_int(), 0, 2));
-	for (uint32_t k = 1; k <= max_levels; k++) {
-		if (cage.cells[0] <= (1u << (k - 1)) && cage.cells[1] <= (1u << (k - 1)) && cage.cells[2] <= (1u << (k - 1))) {
-			break; // The previous level was one cell already.
-		}
-		RTTetCage::Settings settings;
-		settings.forced_cell_size = cage.cell_size * float(1u << k);
-		settings.forced_origin = cage.origin;
-		const RTTetCage coarse = rt_build_tet_cage(cage_positions.ptr(), cage_positions.size(), cage_indices.is_empty() ? nullptr : cage_indices.ptr(), cage_indices.size(), settings);
-		if (coarse.is_empty() || coarse.tet_count() >= r_cage.level_tet_count(r_cage.level_count() - 1)) {
-			break;
-		}
+	// Coarser levels (the worker kept those with fewer tets than the level before).
+	for (uint32_t k = 1; k < p_build.levels.size(); k++) {
 		RTSurfaceData level_surface;
 		RID level_mesh;
-		const bool ok = add_level(coarse, level_surface, level_mesh, nullptr);
+		const bool ok = add_level(p_build.levels[k], p_build.meshes[k], level_surface, level_mesh, nullptr);
 		if (level_mesh.is_valid()) {
 			r_cage.level_meshes.push_back(level_mesh);
 		}
@@ -2920,7 +3060,7 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 
 	// The corners for animation.
 	RenderingServerTypes::SurfaceData corner_points;
-	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, positions.size()), Array(), Dictionary(), flags) != OK);
+	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, source_vertex_count), Array(), Dictionary(), flags) != OK);
 	r_cage.point_mesh = mesh_storage->mesh_allocate();
 	mesh_storage->mesh_initialize(r_cage.point_mesh);
 	mesh_storage->mesh_add_surface(r_cage.point_mesh, corner_points);
@@ -2930,7 +3070,7 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 	for (uint32_t l = 0; l < r_cage.level_count(); l++) {
 		levels += (l ? ", " : "") + itos(r_cage.level_tet_count(l));
 	}
-	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces; tets per level %s; %d corners.", p_request.cache_key, indices.is_empty() ? positions.size() / 3 : indices.size() / 3, cage.tet_count(), r_cage.piece_triangles, levels, r_cage.corner_count));
+	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces; tets per level %s; %d corners.", p_build.request.cache_key, p_build.indices.is_empty() ? source_vertex_count / 3 : uint32_t(p_build.indices.size()) / 3, cage.tet_count(), r_cage.piece_triangles, levels, r_cage.corner_count));
 }
 
 void RenderRaytracing::_free_cage_surface(RTCageSurface &r_cage) {
