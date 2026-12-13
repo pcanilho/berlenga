@@ -206,8 +206,9 @@ private:
 	bool _in_stem(const Vector2 &p_xz, float p_margin) const;
 	static float near_radius_published;
 	void _publish_near_radius(float p_radius);
-	static float _foot_radius(const Ref<Mesh> &p_mesh, float p_cap);
-	static float _crown_base(const Ref<Mesh> &p_mesh);
+	static float _foot_radius(const Ref<Mesh> &p_mesh, float p_cap, const TypedArray<Array> *p_arrays = nullptr);
+	static float _crown_base(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
+	static Array _surface_arrays(const Ref<Mesh> &p_mesh, int p_surface, const TypedArray<Array> *p_arrays);
 	float _shade_at(const Vector2 &p_xz, float *r_conifer = nullptr) const; // No lock: main thread, or under crown_lock.
 
 	Ref<Biome> biome;
@@ -652,7 +653,8 @@ private:
 	bool _update_far_shell(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
 	MeshInstance3D *_build_far_shell_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_columns);
 	float _far_shell_start() const;
-	static Color _mesh_albedo(const Ref<Mesh> &p_mesh);
+	static Color _mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
+	static Color _mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays);
 	void _free_far_shell();
 	Ref<StandardMaterial3D> _far_volume_mat() const;
 	// Small species (PlantSpecies.detail_size > 0) drawn out to where they are still detail_pixels tall
@@ -1033,6 +1035,9 @@ protected:
 
 public:
 	int get_flood_replaced_tiles() const { return flood_tiles; }
+	// The numbers the field reads from a plant mesh (far albedo, crown base, foot radius), worked out from the caller's
+	// CPU copy of its surface arrays (none: read back once) and kept on the mesh as metadata, so the field never reads the mesh back.
+	static void prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_surface_arrays = TypedArray<Array>());
 	static String get_floor_shader_code();
 	// Scanned detail for the forest floor and its moss (docs/ideas/scan-textures.md): floor_scans.cfg beside the
 	// ground scans, sections [leaves], [needles], [moss] (scan folder, tile metres). Each albedo's luminance over its mean,

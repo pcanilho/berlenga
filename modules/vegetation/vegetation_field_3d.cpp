@@ -5356,21 +5356,85 @@ void VegetationField3D::_free_far_shell() {
 	far_shell_columns = 0;
 }
 
+// A surface's arrays: the caller's CPU copy where it has one, else read back from the rendering server. A read back
+// (RenderingServer.mesh_get_surface) maps each of the surface's GPU buffers after flushing and waiting for every frame
+// in flight: a valley's Cover made about 35 of them while loading (valley CPU trace, 13 Dec). The engine keeps no CPU
+// copy of a mesh (as Unreal's Allow CPU Access or Unity's Read/Write Enabled would), so the numbers the field reads
+// from its plants are worked out where the arrays still are (prime_mesh_stats) and travel with the mesh as metadata,
+// through the world cache too.
+Array VegetationField3D::_surface_arrays(const Ref<Mesh> &p_mesh, int p_surface, const TypedArray<Array> *p_arrays) {
+	if (p_arrays && p_surface < p_arrays->size()) {
+		return (*p_arrays)[p_surface];
+	}
+	if (OS::get_singleton()->is_stdout_verbose()) {
+		print_line(vformat("VegetationField3D: read back surface %d of %s (%s).", p_surface, p_mesh->get_name(), p_mesh->get_path()));
+	}
+	return p_mesh->surface_get_arrays(p_surface);
+}
+
+void VegetationField3D::prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_surface_arrays) {
+	if (p_mesh.is_null()) {
+		return;
+	}
+	const TypedArray<Array> *arrays = p_surface_arrays.size() >= p_mesh->get_surface_count() ? &p_surface_arrays : nullptr;
+	_mesh_albedo(p_mesh, arrays);
+	_crown_base(p_mesh, arrays);
+	_foot_radius(p_mesh, 1e9f, arrays);
+}
+
 // A plant mesh's mean albedo as the plant shader draws it (linear): base_color times the vertex colour, the worn
 // share (vertex alpha) yellowed and browned as the shader does, by triangle area over every surface. The far shell's
 // colour, so the far stand has the near plants' own hue (a dry sward's gold, not its leaves' green).
-Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh) {
+Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
 	if (p_mesh.is_null()) {
 		return Color(0, 0, 0, 0);
 	}
+	// Kept with what it was worked out from on the materials side (each surface's colour parameters and texture), so
+	// a material changed after the mesh was grown is read again rather than drawn with a stale colour.
+	uint32_t looks = hash_murmur3_one_32(p_mesh->get_surface_count());
+	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
+		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(si);
+		if (sm.is_null()) {
+			looks = hash_murmur3_one_32(0, looks);
+			continue;
+		}
+		looks = hash_murmur3_one_32(sm->get_shader_parameter(SNAME("base_color")).hash(), looks);
+		looks = hash_murmur3_one_32(sm->get_shader_parameter(SNAME("dead_color")).hash(), looks);
+		const Ref<Texture2D> tex = sm->get_shader_parameter(SNAME("albedo_tex"));
+		if (tex.is_valid()) {
+			looks = hash_murmur3_one_32(tex->get_path().hash(), looks);
+			looks = hash_murmur3_one_32(tex->get_width() * 65536 + tex->get_height(), looks);
+		}
+	}
+	static const StringName key = SNAME("_vegetation_albedo"), key_looks = SNAME("_vegetation_albedo_looks");
+	if (p_mesh->has_meta(key) && int64_t(p_mesh->get_meta(key_looks, -1)) == int64_t(looks)) {
+		return p_mesh->get_meta(key);
+	}
+	const Color albedo = _mesh_albedo_of(p_mesh, p_arrays);
+	p_mesh->set_meta(key, albedo);
+	p_mesh->set_meta(key_looks, int64_t(looks));
+	return albedo;
+}
+
+Color VegetationField3D::_mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
 	double r = 0.0, g = 0.0, b = 0.0, area = 0.0;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
 		if (p_mesh->surface_get_primitive_type(si) != Mesh::PRIMITIVE_TRIANGLES) {
 			continue;
 		}
-		const Array arr = p_mesh->surface_get_arrays(si);
+		const Array arr = _surface_arrays(p_mesh, si, p_arrays);
 		const PackedVector3Array v = arr[Mesh::ARRAY_VERTEX];
-		const PackedColorArray c = arr[Mesh::ARRAY_COLOR];
+		PackedColorArray c = arr[Mesh::ARRAY_COLOR];
+		if (p_arrays) {
+			// The mesh holds its colours as RGBA8 (RenderingServer's vertex format), and a read-back returns those
+			// bytes: the CPU copy is rounded the same way, so both give the colour that is drawn, to the bit.
+			Color *cw = c.ptrw();
+			for (int i = 0; i < c.size(); i++) {
+				for (int k = 0; k < 4; k++) {
+					cw[i].components[k] = uint8_t(CLAMP(cw[i].components[k] * 255.0, 0.0, 255.0)) / 255.0;
+				}
+			}
+		}
 		const PackedInt32Array ix = arr[Mesh::ARRAY_INDEX];
 		Color base(1, 1, 1), dead_c(0.36f, 0.24f, 0.11f);
 		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(si);
@@ -7713,7 +7777,7 @@ Error VegetationField3D::populate() {
 // The crown base height (fire behaviour's CBH, the lowest foliage that carries a fire up into the crown): the 5th
 // percentile height of the "leaves" or "needles" surfaces' vertices, so a stray low twig does not set it. A mesh
 // without such surfaces: a third of its height.
-float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh) {
+float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
 	if (p_mesh.is_null()) {
 		return 0.0f;
 	}
@@ -7728,7 +7792,7 @@ float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh) {
 		if (name != "leaves" && name != "needles") {
 			continue;
 		}
-		const Array arrays = am->surface_get_arrays(si);
+		const Array arrays = _surface_arrays(p_mesh, si, p_arrays);
 		if (arrays.size() <= Mesh::ARRAY_VERTEX) {
 			continue;
 		}
@@ -7764,7 +7828,7 @@ PackedFloat32Array VegetationField3D::get_crowns_in(const Rect2 &p_rect) const {
 	return res;
 }
 
-float VegetationField3D::_foot_radius(const Ref<Mesh> &p_mesh, float p_cap) {
+float VegetationField3D::_foot_radius(const Ref<Mesh> &p_mesh, float p_cap, const TypedArray<Array> *p_arrays) {
 	if (p_mesh.is_null()) {
 		return 0.0f;
 	}
@@ -7776,7 +7840,7 @@ float VegetationField3D::_foot_radius(const Ref<Mesh> &p_mesh, float p_cap) {
 	constexpr float soil = 0.02f;
 	float r = 0.0f;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
-		const Array arrays = p_mesh->surface_get_arrays(si);
+		const Array arrays = _surface_arrays(p_mesh, si, p_arrays);
 		if (arrays.size() <= Mesh::ARRAY_INDEX) {
 			continue;
 		}
