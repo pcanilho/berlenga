@@ -3499,7 +3499,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 				far_point[a] = Math::abs(p_views[v].eye[a] - lo) > Math::abs(p_views[v].eye[a] - hi) ? lo : hi;
 			}
 			uint32_t far_indices = 0;
-			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices);
+			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices, GLOBAL_GET_CACHED(bool, "rendering/mesh_lod/lod_change/shadow_only_meshes")); // shadow views: shadow-only levels count (PR 498)
 			if (far_lod > p_lods[v]) {
 				last_lod[v] = p_lods[v] + MIN(far_lod - p_lods[v] + 1, MM_CULL_MAX_BANDS) - 1;
 			}
@@ -3552,7 +3552,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 		jv.plane_count = view.plane_count;
 		if (has_lod) {
 			for (uint32_t b = 1; b < bands; b++) {
-				// Shadow views take shadow-only levels (negative edge lengths, PR 498) at their absolute error.
+				// Shadow-only levels (negative edge lengths) are taken in order by every shadow view: their absolute error.
 				jv.lod_edge[b - 1] = Math::abs(mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, first_lod + b)) * scale / view.lod_threshold;
 			}
 		}
