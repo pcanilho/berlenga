@@ -253,5 +253,26 @@ The run (`pc-jobs/plan-lean-13dec.md`) already holds what is needed. Nothing new
    - The model is an estimate (lesson 9). The claim to Paulo comes only from the PC A/B, judged on the bench's own
      trace timing line (lesson 10).
 
+## Cloud sizing so far (13 Dec, RADV null device, navi31)
+
+These are step 3's RADV numbers: the grass field pipeline (`--terrain-material`, PR 482 branch), with the meadow's real
+flags (RT_FLAGS 0x2007f902). Spec constant 1 is 0 for the camera group and 1 for the bounce group.
+
+| Stage | Pre-sched VGPRs (demand) | Allocated VGPRs | Spilled VGPRs | Scratch | Instructions |
+|---|---|---|---|---|---|
+| Raygen | 404 | 132 | 19,126 | 71,680 B | 346k |
+| Closest hit, camera group (2 materials) | 274 | 132 | 5,994-6,481 | 38,144 B | 66-69k |
+| Closest hit, bounce group | 274 | 132 | 5,593-6,295 | 37,632-37,888 B | 59-63k |
+| Miss | 60 | 60 | 0 | 0 | 0.9k |
+
+- RADV gives every stage of a ray tracing pipeline the same register budget (132, 10 subgroups a SIMD) and spills the
+  rest, so the pipeline-wide count cannot be read from RADV.
+- What it does show is demand. The raygen wants 47% more registers than the hits (404 versus 274). It spills 3x as
+  much and is 5x the code, because it holds the camera vertex, peels, transmission, volumes and the cache training
+  loop for every bounce.
+- So Form A's "raygen above the hits by 10% or more" bar holds on RADV. The NVIDIA side still has to come from the
+  first Form A Nsight capture: the E2 captures are approved, but they collect no per-shader registers.
+- Form B's probe (a material compiled as a compute shade kernel) needs the `RT_*` macro port first, so it is not run yet.
+
 Order once sized: Form A first. It is cheaper, keeps every feature, and tests the "raygen sets the register count"
 part of the hypothesis on its own. Form B follows on Form A's queues if its bar is met.
