@@ -2170,3 +2170,13 @@ iterations, under 13 cloud samples), not lighting. A step budget (steps growing 
 and Unreal's distance caps) cut the longest rays' iterations by half at N 64 but lost the far clouds (31.7 dB; N 96
 36.9 dB; N 128 62 dB for -4%): not shipped. The exact lever for those rays is empty-space skipping past the light
 grid's box, from the cells' reach mask (76.8 km window, 8 texels a 1.2 km cell): next.
+
+Tried next (13 Dec, not shipped): a far empty-space skip on the cell lattice (per cell of the cells' 77 km window,
+the Chebyshev radius of the block no cell's largest outline can reach and no deck can form in, read by the long
+steps in clear air past the light grid's box, whole steps only). Frames byte-identical, but it never fired: every
+cell's own cloud outline (0.2 to 0.95 cells round a middle inside the cell) reaches its cell, and at cover 0.3 and
+up nearly every cell's cloud is present (present = cover x 2.9 against a uniform draw), so no cell is provably
+clear; the gaps are between the clouds inside the cells, which the light grid's 3D skip already covers near the
+camera. The grazing cap (cloud_steps_grazing_max 1.5) cuts the longest rays' iterations 210 -> 186 (wave p99
+167 -> 154, 55 dB). The far horizon's long rays stay the open item: a far-field cache (the clouds past the light
+grid's box marched into a low-rate panorama, Nubis's and Unreal's distant-cloud approach) is the next candidate.
