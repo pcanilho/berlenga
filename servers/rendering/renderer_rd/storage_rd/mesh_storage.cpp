@@ -212,6 +212,10 @@ MeshStorage::~MeshStorage() {
 		_meshlets_drop(meshlet_pending[meshlet_pending.size() - 1]);
 	}
 
+	// The builds run at low priority, a few at a time: the ones still queued skip their work rather than hold the exit.
+	for (ClusterBuild *build : cluster_builds) {
+		build->cancelled.set();
+	}
 	for (ClusterBuild *build : cluster_builds) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
 		memdelete(build);
@@ -568,6 +572,9 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 
 void MeshStorage::_cluster_build_task(void *p_build) {
 	ClusterBuild *build = static_cast<ClusterBuild *>(p_build);
+	if (build->cancelled.is_set()) {
+		return;
+	}
 	LocalVector<float> positions;
 	if (!_mesh_cluster_positions(build->data, positions)) {
 		return;
@@ -581,7 +588,7 @@ void MeshStorage::_cluster_build_task(void *p_build) {
 			return;
 		}
 	}
-	for (int l = 0; l <= build->data.lods.size(); l++) {
+	for (int l = 0; l <= build->data.lods.size() && !build->cancelled.is_set(); l++) {
 		const Vector<uint8_t> &index_data = l == 0 ? build->data.index_data : build->data.lods[l - 1].index_data;
 		if (index_data.size() / (build->index_16 ? 2 : 4) / 3 < build->min_triangles) {
 			break;
@@ -641,7 +648,15 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface) {
 	r_surface.cluster_levels = nullptr;
 	r_surface.cluster_level_count = 0;
 	r_surface.cluster_dag = false;
-	r_surface.cluster_build = 0; // A build still running for it is dropped when it finishes.
+	if (r_surface.cluster_build) {
+		for (ClusterBuild *build : cluster_builds) {
+			if (build->id == r_surface.cluster_build) {
+				build->cancelled.set(); // Skipped if not started yet; dropped when it finishes otherwise.
+				break;
+			}
+		}
+	}
+	r_surface.cluster_build = 0;
 }
 
 void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) {

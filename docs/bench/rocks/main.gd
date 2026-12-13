@@ -88,6 +88,7 @@ extends Node3D
 #   --sea-set=prop:value[,...]  with --water: set properties of the sea (e.g. wave_tile_breakup:false)
 #   --water [--sea-res=N] with --world: the generator's water bodies; --sea-res sets the sea's simulated grid (cells)
 #   --settle=N            N more frames before the capture (near plant cells are built lazily)
+#   --time-frames=N       the printed "frame ms" is the mean of the last N frames (4)
 #   --out=path.png        render and quit (path traced unless --raster); --spp=N (16); --size=WxH
 #   --eye=h [--beyond=m --turn=deg]  with --world: standing --dist m off the spot, h m up, looking along the
 #                         ground's contour past it (turned by --turn)
@@ -3882,16 +3883,18 @@ func _render_later() -> void:
 			print("rt held cleared after %d more frames" % held_wait)
 	if args.has("fov"):
 		get_viewport().get_camera_3d().fov = float(args["fov"]) # --fov=deg: vertical field of view (27: a 50 mm lens)
-	var frames := (8 if raster else 12) + int(args.get("settle", "0")) # --settle=N: N more frames (lazily built near plants)
+	# --time-frames=N: the printed frame time is the mean of the last N frames (4; more for A/B timing on the GPU).
+	var window := maxi(int(args.get("time-frames", "4")), 1)
+	var frames := (8 if raster else 12) + int(args.get("settle", "0")) + maxi(window - 4, 0) # --settle=N: N more frames (lazily built near plants)
 	var t0 := 0
 	var tf := Time.get_ticks_msec()
 	for i in frames:
-		if i == frames - 4:
+		if i == frames - window:
 			t0 = Time.get_ticks_usec()
 		await RenderingServer.frame_post_draw
 		if OS.is_stdout_verbose() or args.has("frame-log"):
 			print("frame %d at %d ms" % [i, Time.get_ticks_msec() - tf])
-	print("frame %.1f ms" % ((Time.get_ticks_usec() - t0) / 4000.0))
+	print("frame %.1f ms" % ((Time.get_ticks_usec() - t0) / (1000.0 * window)))
 	if rocks:
 		var fs: Dictionary = rocks.get_ground_detail_tile_stats()
 		print("far thinning: %d groups thinned, %d widened (mean %.2fx)" % [fs.get("far_thinned_groups", 0), fs.get("far_widened_groups", 0), fs.get("far_widen_mean", 1.0)])

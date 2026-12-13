@@ -33,6 +33,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/self_list.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
@@ -915,6 +916,7 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		SafeFlag cancelled; // Its surface went, or the server is closing: a build not yet started skips its work.
 		// Results.
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
