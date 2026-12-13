@@ -4033,10 +4033,12 @@
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
 		</member>
 		<member name="rendering/streamline/dlss_preset" type="String" setter="" getter="" default="&quot;?&quot;">
-			The default NVIDIA DLSS Super Resolution preset to use.
+			The NVIDIA DLSS Super Resolution preset (model) at startup: [code]"?"[/code] (default) lets NVIDIA pick per quality mode, which with the DLSS 310.5 runtime is [code]K[/code] for DLAA, Quality and Balanced, [code]M[/code] for Performance and [code]L[/code] for Ultra Performance. [code]K[/code] is the first transformer model, [code]J[/code] a variant of it with slightly less ghosting and more flicker, [code]M[/code] and [code]L[/code] the second-generation transformer (DLSS 4.5, tuned for Performance and Ultra Performance, but usable at any mode), [code]F[/code] the older convolutional model (to be deprecated by NVIDIA).
+			[code]M[/code] and [code]L[/code] need the DLSS 310.5 runtime or newer, and cost noticeably more on GeForce RTX 20 and 30 series GPUs, which lack FP8; [code]K[/code] is the cheaper choice there.
+			A game can offer this as a player setting: change it while running with [method Streamline.set_parameter] and [constant Streamline.STREAMLINE_PARAM_DLSS_PRESET]. The new model applies from the next frame (its history restarts once); [method Streamline.get_super_resolution_state] reports the preset in use. A Ray Reconstruction frame (path tracing) uses [member rendering/streamline/dlss_ray_reconstruction_preset] instead.
 		</member>
 		<member name="rendering/streamline/dlss_ray_reconstruction_preset" type="String" setter="" getter="" default="&quot;?&quot;">
-			The default NVIDIA DLSS Ray Reconstruction preset to use.
+			The NVIDIA DLSS Ray Reconstruction preset at startup: [code]"?"[/code] (default, NVIDIA's pick), [code]D[/code] (the default transformer model) or [code]E[/code] (the latest transformer model). Change it while running with [method Streamline.set_parameter] and [constant Streamline.STREAMLINE_PARAM_DLSS_RR_PRESET]; it applies from the next frame.
 		</member>
 		<member name="rendering/streamline/frame_generation" type="int" setter="" getter="" default="0">
 			NVIDIA DLSS Frame Generation for the window's own viewport: [code]0[/code] Off (default), [code]1[/code] 2x, [code]2[/code] 3x, [code]3[/code] 4x (frames shown per rendered frame), [code]4[/code] Max (the most the GPU allows). Any value but Off turns [member Viewport.frame_generation] on for the root viewport; the multiplier can be changed while running with [method Streamline.set_parameter] and [constant Streamline.STREAMLINE_PARAM_DLSSG_MULTIPLIER]. A multiplier above the GPU's limit runs at the limit (RTX 40 series: 2x; 3x and 4x need RTX 50 series).

@@ -38,6 +38,26 @@
 #include "drivers/streamline/streamline_context.h"
 #endif
 
+#ifdef STREAMLINE_ENABLED
+// "?" or empty (NVIDIA's per-mode default) or one letter of p_allowed, case-insensitive; 0 (and a warning) otherwise,
+// so a typo in a game's options never reaches DLSS as a preset that falls back silently.
+static char _dlss_preset_letter(const Variant &p_value, const char *p_allowed, const char *p_parameter) {
+	const String preset = String(p_value).strip_edges().to_upper();
+	if (preset.is_empty() || preset == "?") {
+		return '?';
+	}
+	if (preset.length() == 1) {
+		for (const char *c = p_allowed; *c; c++) {
+			if (preset[0] == (char32_t)*c) {
+				return *c;
+			}
+		}
+	}
+	WARN_PRINT(vformat("Streamline: %s \"%s\" is not a preset this DLSS runs; use \"?\" or one of %s. Keeping the current preset.", p_parameter, preset, String(p_allowed)));
+	return 0;
+}
+#endif
+
 Streamline *Streamline::singleton = nullptr;
 
 void Streamline::_bind_methods() {
@@ -72,8 +92,11 @@ void Streamline::register_singleton() {
 	GLOBAL_DEF("rendering/streamline/streamline_imgui", false);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_mode", PROPERTY_HINT_RANGE, "0,2,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_frame_limit_us", PROPERTY_HINT_RANGE, "0,1000000,1"), 0);
-	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,G,H,I,J,K,L,M,N,O"), "?");
-	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E,F,G,H,I,J,K,L,M,N,O"), "?");
+	// The presets the DLSS 310.5 runtime runs (DLSS Programming Guide 310.5.0, section 3.12): "?" is NVIDIA's own pick
+	// per quality mode (K for DLAA, Quality and Balanced, M for Performance, L for Ultra Performance). G-I and N-O only
+	// revert to it, so they are not offered. Ray Reconstruction runs D and E (sl_dlss_d.h).
+	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,J,K,L,M"), "?");
+	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E"), "?");
 	// DLSS Frame Generation: off is upstream behaviour. Defined here, before the device exists, because Streamline
 	// reads both right after device creation (defined with the rendering server's settings they read as missing,
 	// and frame_generation_ui as false).
@@ -247,21 +270,19 @@ void Streamline::set_parameter(StreamlineParameterType p_parameter_type, const V
 			StreamlineContext::get().dlssg_ui = (bool)p_value;
 			break;
 		}
+		// A player's choice, any time: Streamline recreates the DLSS feature on the next frame when a preset changes
+		// (sl.dlss dlssBeginEvent compares every preset of DLSSOptions), so the history restarts once.
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_PRESET: {
-			if (p_value.is_string()) {
-				String preset = p_value;
-				if (preset.length() == 1) {
-					StreamlineContext::get().dlss_default_preset = (char)preset.get(0);
-				}
+			const char preset = _dlss_preset_letter(p_value, "FJKLM", "STREAMLINE_PARAM_DLSS_PRESET");
+			if (preset != 0) {
+				StreamlineContext::get().dlss_default_preset = preset;
 			}
 			break;
 		}
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_RR_PRESET: {
-			if (p_value.is_string()) {
-				String preset = p_value;
-				if (preset.length() == 1) {
-					StreamlineContext::get().dlss_rr_default_preset = (char)preset.get(0);
-				}
+			const char preset = _dlss_preset_letter(p_value, "DE", "STREAMLINE_PARAM_DLSS_RR_PRESET");
+			if (preset != 0) {
+				StreamlineContext::get().dlss_rr_default_preset = preset;
 			}
 			break;
 		}
@@ -429,6 +450,8 @@ Dictionary Streamline::get_super_resolution_state() {
 	Dictionary state;
 	state["working"] = false;
 	state["ray_reconstruction_working"] = false;
+	state["preset"] = "?";
+	state["ray_reconstruction_preset"] = "?";
 #ifdef STREAMLINE_ENABLED
 	_THREAD_SAFE_METHOD_
 	StreamlineContext &ctx = StreamlineContext::get();
@@ -438,6 +461,8 @@ Dictionary Streamline::get_super_resolution_state() {
 	state["working"] = ctx.sr_mode != sl::DLSSMode::eOff;
 	state["ray_reconstruction_mode"] = StreamlineContext::dlss_mode_name(ctx.rr_mode);
 	state["ray_reconstruction_working"] = ctx.rr_mode != sl::DLSSMode::eOff;
+	state["preset"] = String::chr(ctx.dlss_default_preset);
+	state["ray_reconstruction_preset"] = String::chr(ctx.dlss_rr_default_preset);
 #endif
 	return state;
 }

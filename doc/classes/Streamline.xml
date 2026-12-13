@@ -46,7 +46,7 @@
 		<method name="get_super_resolution_state">
 			<return type="Dictionary" />
 			<description>
-				Returns how DLSS Super Resolution was last set up: [code]target[/code] (the output size), [code]render[/code] (the render size asked for), [code]mode[/code] (empty when no mode accepts that size) and [code]working[/code]; and for the same sizes, Ray Reconstruction's [code]ray_reconstruction_mode[/code] and [code]ray_reconstruction_working[/code]. Under path tracing Ray Reconstruction upscales and only its pair counts; otherwise, when [code]working[/code] is [code]false[/code] under DLSS scaling, the frame is not upscaled by DLSS: pick a scale [method get_super_resolution_modes] allows, or another upscaler. Under a driver override every mode accepts the same sizes, so [code]mode[/code] can name another mode than the one the scale was chosen for.
+				Returns how DLSS Super Resolution was last set up: [code]target[/code] (the output size), [code]render[/code] (the render size asked for), [code]mode[/code] (empty when no mode accepts that size) and [code]working[/code]; and for the same sizes, Ray Reconstruction's [code]ray_reconstruction_mode[/code] and [code]ray_reconstruction_working[/code]; and the presets in use, [code]preset[/code] and [code]ray_reconstruction_preset[/code] ([code]"?"[/code] when NVIDIA picks). Under path tracing Ray Reconstruction upscales and only its pair counts; otherwise, when [code]working[/code] is [code]false[/code] under DLSS scaling, the frame is not upscaled by DLSS: pick a scale [method get_super_resolution_modes] allows, or another upscaler. Under a driver override every mode accepts the same sizes, so [code]mode[/code] can name another mode than the one the scale was chosen for.
 			</description>
 		</method>
 		<method name="set_parameter">
@@ -66,12 +66,10 @@
 			Do frame limiting using Streamline Reflex, improving latency. Example: Set to 16666.7 for 60 FPS. (1000000/60 = 16666.7 us = 16.67 ms)
 		</constant>
 		<constant name="STREAMLINE_PARAM_DLSS_PRESET" value="2" enum="StreamlineParameterType">
-			The default DLSS preset to use.
-			Valid values: ?,F,G,H,I,J,K,L,M,N,O
+			The DLSS Super Resolution preset (model), a [String]: [code]"?"[/code] for NVIDIA's pick per quality mode, or [code]"F"[/code], [code]"J"[/code], [code]"K"[/code], [code]"L"[/code], [code]"M"[/code] (see [member ProjectSettings.rendering/streamline/dlss_preset]). Can be changed at any time, for example from a game's graphics options; it applies from the next frame. Any other value prints a warning and keeps the current preset.
 		</constant>
 		<constant name="STREAMLINE_PARAM_DLSS_RR_PRESET" value="3" enum="StreamlineParameterType">
-			The default DLSS Ray Reconstruction preset to use.
-			Valid values: ?,D,E,F,G,H,I,J,K,L,M,N,O
+			The DLSS Ray Reconstruction preset, a [String]: [code]"?"[/code], [code]"D"[/code] or [code]"E"[/code] (see [member ProjectSettings.rendering/streamline/dlss_ray_reconstruction_preset]). Can be changed at any time; it applies from the next frame. Any other value prints a warning and keeps the current preset.
 		</constant>
 		<constant name="STREAMLINE_PARAM_DLSSG_MULTIPLIER" value="4" enum="StreamlineParameterType">
 			DLSS Frame Generation multiplier, frames shown per rendered frame: [code]2[/code], [code]3[/code] or [code]4[/code]; [code]0[/code] for the most the GPU allows. Applies from the next frame while frame generation runs. Set from [member ProjectSettings.rendering/streamline/frame_generation] at startup.
