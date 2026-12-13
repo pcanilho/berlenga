@@ -3403,7 +3403,8 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 		}
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	void *lod_surface = p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
+	// Every view is a shadow view: as _mm_cull_element(), the shadow-only levels first, then the shadow mesh.
+	void *lod_surface = p_surface->surface_shadow_only ? p_surface->surface_shadow_only : (p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface);
 	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
 	if (dag) {
 		return none; // Its cluster job picks the detail, per view.
