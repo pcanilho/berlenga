@@ -132,6 +132,8 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_MEDIA 64u // some traced material can bound a medium (not a setting)
 #define RT_MATERIAL_FEATURE_SER_HINTS 128u // rendering/pathtracing/ser_coherence_hints
 #define RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS 256u // rendering/pathtracing/bounce_hit_groups
+#define RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION 512u // rendering/pathtracing/bounce_light_selection
+#define RT_MATERIAL_FEATURE_SER_TERMINATION_HINT 1024u // rendering/pathtracing/ser_termination_hint
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23

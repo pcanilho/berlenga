@@ -912,6 +912,32 @@ bool rt_shadow_deferred(float p_visible, float p_scale, uint p_region, uint p_sl
 	rt_shadow_req[k].vis_slot = p_slot;
 	return true;
 }
+
+// rendering/pathtracing/bounce_light_selection: past the first diffuse bounce a shaded point traces one light ray, not
+// one for the lights and one for the sky. The lights' queued sample (the hit's first request, rt_shadow_req[0]) and
+// the sky's sample (its unshadowed light p_sky) are two terms of one sum; one is kept with a probability proportional
+// to its unshadowed light (Rec. 709 luminance) and divided by it, and the other's ray is never traced. The expectation
+// is unchanged (each term keeps its own weight, so the sky's multiple importance weight against the bounce ray
+// stands); only the noise of the bounce's light changes. As one-sample selection between strategies (Veach 1997,
+// 9.2.4) by resampled importance (Talbot et al. 2005), and as Capcom's RE Engine path tracer (GDC 2026), which traces
+// two or three shadow rays at the camera's hit and one at every later bounce. Returns the factor for the sky's sample:
+// 0 when the lights' was kept (its weight is divided here), else 1 / its probability (the lights' request is marked
+// dropped, max_dist -1, and rt_shadow_resolve() skips it). Constant indices only: a dynamic one costs registers.
+float rt_shadow_select_sky(vec3 p_sky, inout uint rng_state) {
+	const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+	float wl = max(dot(rt_shadow_req[0].weight, luma), 0.0);
+	float ws = max(dot(p_sky, luma), 0.0);
+	if (!(wl + ws > 0.0)) {
+		return 1.0;
+	}
+	float p_l = wl / (wl + ws);
+	if (rand(rng_state) < p_l) {
+		rt_shadow_req[0].weight /= p_l;
+		return 0.0;
+	}
+	rt_shadow_req[0].max_dist = -1.0;
+	return 1.0 / (1.0 - p_l);
+}
 #endif
 
 // ============================================================================
@@ -1680,6 +1706,9 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 	rt_shadow_req_count = 0u;
 	for (uint k = 0u; k < n; k++) {
 		RTShadowRequest r = rt_shadow_req[k];
+		if (!(r.max_dist > 0.0)) {
+			continue; // dropped by rt_shadow_select_sky()
+		}
 		vec3 t = lights_trace_shadow_ray(r.origin, r.direction, r.max_dist, r.mask, rng_state);
 		if (r.opacity >= 0.0) {
 			// As lights_shadow_transmittance(): gas between the point and the light, then the light's opacity.
