@@ -204,6 +204,10 @@ MeshStorage::MeshStorage() {
 }
 
 MeshStorage::~MeshStorage() {
+	// The builds run at low priority, a few at a time: the ones still queued skip their work rather than hold the exit.
+	for (ClusterBuild *build : cluster_builds) {
+		build->cancelled.set();
+	}
 	for (ClusterBuild *build : cluster_builds) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
 		memdelete(build);
@@ -555,6 +559,9 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 
 void MeshStorage::_cluster_build_task(void *p_build) {
 	ClusterBuild *build = static_cast<ClusterBuild *>(p_build);
+	if (build->cancelled.is_set()) {
+		return;
+	}
 	LocalVector<float> positions;
 	if (!_mesh_cluster_positions(build->data, positions)) {
 		return;
@@ -568,7 +575,7 @@ void MeshStorage::_cluster_build_task(void *p_build) {
 			return;
 		}
 	}
-	for (int l = 0; l <= build->data.lods.size(); l++) {
+	for (int l = 0; l <= build->data.lods.size() && !build->cancelled.is_set(); l++) {
 		const Vector<uint8_t> &index_data = l == 0 ? build->data.index_data : build->data.lods[l - 1].index_data;
 		if (index_data.size() / (build->index_16 ? 2 : 4) / 3 < build->min_triangles) {
 			break;
@@ -623,7 +630,15 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface) {
 	r_surface.cluster_levels = nullptr;
 	r_surface.cluster_level_count = 0;
 	r_surface.cluster_dag = false;
-	r_surface.cluster_build = 0; // A build still running for it is dropped when it finishes.
+	if (r_surface.cluster_build) {
+		for (ClusterBuild *build : cluster_builds) {
+			if (build->id == r_surface.cluster_build) {
+				build->cancelled.set(); // Skipped if not started yet; dropped when it finishes otherwise.
+				break;
+			}
+		}
+	}
+	r_surface.cluster_build = 0;
 }
 
 void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) {
@@ -813,7 +828,9 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		}
 		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read
 		// when the surface is made, so a change applies to new meshes. Built on a worker (a scanned cliff takes
-		// seconds); the surface draws as before until process_cluster_builds() attaches them.
+		// seconds); the surface draws as before until process_cluster_builds() attaches them. Low priority: these
+		// builds can run for minutes on a small CPU, and as high-priority tasks they took every worker while a
+		// pipeline compile the frame waits on sat behind them (the frame stalled until the last build ended).
 		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
 		static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
@@ -827,7 +844,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 			build->min_triangles = uint32_t(MAX(cluster_min, 1));
 			build->lod = cluster_lod && !mesh->cluster_lod_off;
 			s->cluster_build = build->id;
-			build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, true, "Mesh clusters");
+			build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, false, "Mesh clusters");
 			cluster_builds.push_back(build);
 		}
 	}
