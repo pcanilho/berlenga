@@ -3516,7 +3516,8 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 		jv.plane_count = view.plane_count;
 		if (has_lod) {
 			for (uint32_t b = 1; b < bands; b++) {
-				jv.lod_edge[b - 1] = mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, first_lod + b) * scale / view.lod_threshold;
+				// Shadow-only levels (negative edge lengths) are taken in order by every shadow view: their absolute error.
+				jv.lod_edge[b - 1] = Math::abs(mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, first_lod + b)) * scale / view.lod_threshold;
 			}
 		}
 		jv.lod_edge[MM_CULL_MAX_BANDS - 1] = view.lod_floor;
