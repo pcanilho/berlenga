@@ -145,6 +145,13 @@ uniform float cloud_radiance_refine : hint_range(0.1, 1) = 0.33;
 // The short steps lengthen, up to this many times (never past a long step), as the view's transmittance falls from
 // 0.7 to 0.15: behind most of a cloud a sample's share of the pixel is small (1: off). Default 3: on lavapipe -13% half res, -10% radiance map, 48 dB worst tile (9 Dec).
 uniform float cloud_refine_relax : hint_range(1, 4) = 3.0;
+// A ray's cloud sample budget (0: none). Past it the march stops walking back for short steps, and every further step,
+// clear or cloudy, is cloud_sample_growth times the last, starting from one long step: the ray's samples are then
+// bounded however many clouds it crosses (Unreal 5 caps its view samples a ray, r.VolumetricCloud.ViewRaySampleMaxCount;
+// Frostbite grows its light steps). It bounds the longest rays, which set the sky passes' time on the GPU (a warp runs
+// as long as its slowest lane).
+uniform float cloud_sample_budget : hint_range(0, 256, 1) = 0.0; // a float, so bench --sky-params can set it
+uniform float cloud_sample_growth : hint_range(1, 4) = 1.5;
 uniform float cloud_debug_cost = 0.0; // 1: the cumulus march's cost per pixel in place of the sky (iterations / 1024, cloud samples / 512, density reads / 8192), unscaled, with a 0 to 1 ramp along the top 3% (sky bench --debug-cost)
 // Iridescence on thin, newly formed wave cloud near the sun (diffraction by small uniform droplets): its strength.
 uniform float cloud_iridescence : hint_range(0, 1) = 0.8;
@@ -502,6 +509,9 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	float near_tau = 0.0;
 	int dbg_iter = 0;
 	int dbg_samp = 0;
+	// Cloud samples taken, against cloud_sample_budget.
+	int n_lit = 0;
+	float st_grow = ds;
 	int dbg_eval = 0;
 	// Early termination across segments (docs/ideas/async-sky.md; Moloney et al. 2011's occlusion passed between pieces):
 	// the transmittance of the segments in front, 1 for a whole ray. The gates that read how much of the pixel still
@@ -534,7 +544,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			// Inside cloud the short step also stays under 0.4% of the distance (100 m at 25 km): at a grazing view the long
 			// steps run to 600 m, a third of that still stepped through a thin hard-edged layer (a shelf, a far deck) in a
 			// handful of samples, which no amount of jitter averaging settled into anything smoother than a grain.
-			float st = fine ? min(min(ds_fine, max(40.0, 0.004 * t)) * mix(1.0, cloud_refine_relax, smoothstep(0.7, 0.15, vis)), ds) : ds;
+			bool over = cloud_sample_budget > 0.0 && float(n_lit) >= cloud_sample_budget;
+			float st = over ? st_grow : (fine ? min(min(ds_fine, max(40.0, 0.004 * t)) * mix(1.0, cloud_refine_relax, smoothstep(0.7, 0.15, vis)), ds) : ds);
 			vec3 pl = ro + rd * t;
 			vec3 p = vec3(cam.x + rd.x * t, length(pl) - PLANET_RADIUS, cam.z + rd.z * t);
 			vec2 ct = wc_cover_type(p.xz);
@@ -575,7 +586,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				t += st;
 				continue;
 			}
-			if (!fine && refine < 1.0) {
+			if (!fine && refine < 1.0 && !over) {
 				// The last long step was clear: go back to just after it and walk in short steps.
 				fine = true;
 				empty = 0;
@@ -584,6 +595,12 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			}
 			empty = 0;
 			dbg_samp++;
+			n_lit++;
+			if (cloud_sample_budget > 0.0 && float(n_lit) >= cloud_sample_budget) {
+				// From here on: long steps, each the growth times the last.
+				st_grow = over ? st_grow * cloud_sample_growth : ds;
+				fine = false;
+			}
 			// Split lighting (cloud_segment_split 1): each invocation of the pixel walks the same view march and lights its own
 			// share of the samples (Smolder's wave-cooperative lighting, Mueller 2026, spread over the pixel's invocations); the
 			// engine adds the shares. With one invocation a pixel, it lights them all. Runs of four samples each, so the lighting
