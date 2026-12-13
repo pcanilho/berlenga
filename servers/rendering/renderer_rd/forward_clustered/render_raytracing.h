@@ -41,6 +41,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
@@ -51,6 +52,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/rendering_device.h"
 
 #define RB_TEX_RAYTRACING SNAME("raytracing")
@@ -1752,7 +1754,8 @@ class RenderRaytracing {
 		uint32_t interp_table_first = 0; // First interpolation in the shared table (cage_interp_buffer).
 		uint32_t level_count() const { return level_first.is_empty() ? 0 : level_first.size() - 1; }
 		uint32_t level_tet_count(uint32_t p_level) const { return level_first[p_level + 1] - level_first[p_level]; }
-		bool tried = false; // Its build ran (false while queued).
+		bool tried = false; // Its build started (false while queued).
+		bool building = false; // Its build runs on a worker thread.
 		bool built = false; // Its build ran and gave a cage; else the plain mesh is traced.
 	};
 	struct CageRequest {
@@ -1762,6 +1765,37 @@ class RenderRaytracing {
 	};
 	HashMap<uint32_t, RTCageSurface *> cage_surfaces; // By surface cache key.
 	LocalVector<CageRequest> cage_requests;
+	// A cage build's CPU half, run on a worker thread (_cage_build_task): every level's cage and its pieces encoded as a
+	// mesh surface. The render thread reads the mesh before and makes the meshes and BLASes after.
+	struct CageBuildLevel {
+		RTTetCage cage;
+		RenderingServerTypes::SurfaceData pieces;
+		LocalVector<uint32_t> first; // Per tet, its first piece triangle in the encoded indices (each range padded even).
+		LocalVector<uint32_t> count; // Per tet, its piece triangles.
+		bool ok = false;
+	};
+	struct CageBuild {
+		CageRequest request;
+		uint32_t rid_version = 0;
+		uint32_t surface_counter = 0;
+		// Inputs, owned by the task while it runs.
+		Array arrays;
+		uint64_t format = 0;
+		uint64_t flags = 0; // The pieces' format flags.
+		PackedInt32Array indices;
+		LocalVector<Vector3> positions;
+		LocalVector<uint32_t> cage_indices;
+		uint32_t max_levels = 2;
+		// Outputs: L0, then the coarser levels kept.
+		LocalVector<CageBuildLevel> levels;
+		uint64_t usec = 0; // Worker time.
+		int64_t task = -1;
+		bool waited = false;
+		// Render thread: each level's piece mesh, uploaded one a view, then taken by the surface.
+		LocalVector<RID> meshes;
+		uint64_t render_usec = 0;
+	};
+	LocalVector<CageBuild *> cage_builds; // Running or done, not yet finished on the render thread.
 	bool tet_cages = false; // rendering/pathtracing/tet_cages.
 	// Animated cages: per view, the rested surfaces whose cage corners are captured this frame.
 	struct CageCapture {
@@ -1877,7 +1911,12 @@ class RenderRaytracing {
 	static void _rt_ir_pairing_tables(uint32_t *r_dst);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
-	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
+	bool _start_cage_build(const CageRequest &p_request, const RTCageSurface &p_cage);
+	static void _cage_build_task(void *p_build);
+	void _finish_cage_surface(CageBuild &p_build, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
+	void _wait_cage_builds();
+	void _free_cage_build(CageBuild *p_build);
+	bool _step_cage_build(CageBuild *p_build, LocalVector<RID> &r_dirty_blas_list, bool p_all);
 	void _build_requested_cages(LocalVector<RID> &r_dirty_blas_list);
 	void _free_cage_surface(RTCageSurface &r_cage);
 	void _evict_cage_surfaces(uint32_t p_frame);
