@@ -80,3 +80,15 @@ receivers with fog). Orthographic cameras get no masks with fog.
   instance and shadow culling test by `MaxWorldPositionOffsetDisplacement`.
 - Bench pitfall: after a rebuild that changes the world cache code, two launches at once race the plant cache and render
   different scenes. Run one launch first.
+
+## On the GPU-driven plants branch (13 Dec)
+
+Carried onto PR 441's branch with the single-pass cascades (multi-view jobs now draw the shadow-only levels first).
+Lavapipe meadow, same recipe, warm plant cache:
+
+- Cull on vs off: byte-identical, with single-pass cascades on and off.
+- Single-pass on vs off: 40 px, at most 4/255 (the rect-mapping edge rounding seen before).
+- GPU MultiMesh shadow triangles, single-pass off, cull off vs on: 57/2919/2819/709 k vs 57/2546/2029/644 k (-19%).
+  Main's shadow-only plant levels already took most of the 10 Dec counts.
+- Pitfall: the launch that computes the plant cache still differs from one that loads it, by 49 px (at most 67/255,
+  one patch). Compare warm launches only.
