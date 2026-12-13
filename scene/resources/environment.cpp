@@ -1554,6 +1554,7 @@ void Environment::_bind_methods() {
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_single_site", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_resolve_at_end", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_call_compact", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/inline_shadow_call_batch", true);
 	GLOBAL_DEF("rendering/pathtracing/shadow_fallback_elision", true);
 
 	ADD_GROUP("Pathtracing", "pathtracing_");

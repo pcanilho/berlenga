@@ -1974,6 +1974,12 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_call_compact) {
 		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
 	}
+	// rendering/pathtracing/inline_shadow_call_batch: custom candidates gathered during the query, one callable call per
+	// hit group after it (raytracing_inc.glsl, RTShadowCallData).
+	static const bool shadow_call_batch = bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_call_batch"));
+	if (shadow_call_batch) {
+		inject_define(sources, "#define RT_SHADOW_CALL_BATCH\n");
+	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
 	if (raygen_inline_shadows) {

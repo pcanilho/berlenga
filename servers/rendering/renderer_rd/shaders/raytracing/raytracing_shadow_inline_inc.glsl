@@ -40,6 +40,42 @@ vec3 rt_inline_shadow_payload_round(vec3 p_transmittance) {
 	return max(vec3(unpackHalf2x16(packHalf2x16(t.rg)), unpackHalf2x16(packHalf2x16(vec2(t.b, 0.0))).x), vec3(0.0));
 }
 
+#if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
+// The gathered candidates (rt_shadow_call.candidates[0, p_count)) decided by their hit groups' shadow callables: one
+// call per hit group, for all of its candidates (grouped first, in gathering order). True when one blocks the ray;
+// p_transmittance is the light the rest let through. Transmittance multiplies, so the order does not matter.
+bool rt_inline_shadow_call_batch(uint p_count, inout vec3 p_transmittance) {
+	// Group by hit group: a stable insertion sort of at most RT_SHADOW_CALL_BATCH_MAX entries.
+	for (uint i = 1u; i < p_count; i++) {
+		RTShadowCallCandidate c = rt_shadow_call.candidates[i];
+		uint j = i;
+		while (j > 0u && rt_shadow_call.candidates[j - 1u].sbt_record > c.sbt_record) {
+			rt_shadow_call.candidates[j] = rt_shadow_call.candidates[j - 1u];
+			j--;
+		}
+		rt_shadow_call.candidates[j] = c;
+	}
+	uint first = 0u;
+	while (first < p_count) {
+		const uint sbt_record = rt_shadow_call.candidates[first].sbt_record;
+		uint end = first + 1u;
+		while (end < p_count && rt_shadow_call.candidates[end].sbt_record == sbt_record) {
+			end++;
+		}
+		rt_shadow_call.first = first;
+		rt_shadow_call.count = end - first;
+		rt_shadow_call.throughput = p_transmittance;
+		executeCallableEXT(sbt_record, 1);
+		p_transmittance = rt_shadow_call.throughput;
+		if (rt_shadow_call.flags == RT_SHADOW_CALL_ACCEPT) {
+			return true;
+		}
+		first = end;
+	}
+	return false;
+}
+#endif
+
 // The colored light that reaches t_max along the ray (0 behind an opaque caster) in r_transmittance. False
 // when a candidate needs a pipeline shader: r_transmittance is then undefined and the caller traces the ray.
 bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_min, float p_t_max, uint p_mask, out vec3 r_transmittance) {
@@ -61,6 +97,12 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	// an opaque one ends the query on its first return (TerminateOnFirstHit).
 	rayQueryEXT rq;
 	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_RAY_FLAGS, p_mask, p_origin, p_t_min, p_direction, p_t_max);
+#if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
+	uint gathered = 0u; // Custom hit group candidates waiting in rt_shadow_call.candidates.
+	bool gathered_block = false; // A full batch, decided early, blocked the ray.
+	rt_shadow_call.ray_origin = p_origin;
+	rt_shadow_call.ray_direction = p_direction;
+#endif
 
 	while (rayQueryProceedEXT(rq)) {
 		if (!RT_RQ_IS_TRIANGLE(rq)) {
@@ -97,6 +139,27 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 				break;
 			}
 #endif
+#ifdef RT_SHADOW_CALL_BATCH
+			// Gathered: decided after the traversal, by one call per hit group. A full batch is decided now, to make room.
+			if (gathered == RT_SHADOW_CALL_BATCH_MAX) {
+				gathered_block = rt_inline_shadow_call_batch(gathered, transmittance);
+				gathered = 0u;
+				if (gathered_block) {
+					rayQueryConfirmIntersectionEXT(rq); // Any committed hit ends a shadow ray dark.
+					continue;
+				}
+			}
+			rt_shadow_call.candidates[gathered].object_to_world = rayQueryGetIntersectionObjectToWorldEXT(rq, false);
+			rt_shadow_call.candidates[gathered].hit_t = rayQueryGetIntersectionTEXT(rq, false);
+			rt_shadow_call.candidates[gathered].geometry_idx = geometry_idx;
+			rt_shadow_call.candidates[gathered].primitive = uint(RT_RQ_PRIMITIVE(rq, false));
+			rt_shadow_call.candidates[gathered].flags = rayQueryGetIntersectionFrontFaceEXT(rq, false) ? RT_SHADOW_CALL_FRONT_FACING : 0u;
+			rt_shadow_call.candidates[gathered].bary = RT_RQ_BARYCENTRICS(rq, false);
+			rt_shadow_call.candidates[gathered].instance_id = rayQueryGetIntersectionInstanceIdEXT(rq, false);
+			rt_shadow_call.candidates[gathered].sbt_record = sbt_record;
+			gathered++;
+			continue;
+#else
 			// Its own any-hit code, through the callable record beside its hit record (the same index).
 			rt_shadow_call.object_to_world = rayQueryGetIntersectionObjectToWorldEXT(rq, false);
 #ifndef RT_SHADOW_CALL_COMPACT
@@ -124,6 +187,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 				rayQueryConfirmIntersectionEXT(rq);
 			}
 			continue;
+#endif // RT_SHADOW_CALL_BATCH
 #else
 			needs_pipeline = true;
 			break;
@@ -208,6 +272,16 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 		r_transmittance = vec3(0.0);
 		return false;
 	}
-	r_transmittance = rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT ? transmittance : vec3(0.0);
+	if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+		r_transmittance = vec3(0.0); // A caster that lets no light through: the gathered candidates need no call.
+		return true;
+	}
+#if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
+	if (gathered > 0u && rt_inline_shadow_call_batch(gathered, transmittance)) {
+		r_transmittance = vec3(0.0);
+		return true;
+	}
+#endif
+	r_transmittance = transmittance;
 	return true;
 }
