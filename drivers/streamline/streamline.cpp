@@ -94,9 +94,10 @@ void Streamline::register_singleton() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_frame_limit_us", PROPERTY_HINT_RANGE, "0,1000000,1"), 0);
 	// The presets the DLSS 310.5 runtime runs (DLSS Programming Guide 310.5.0, section 3.12): "?" is NVIDIA's own pick
 	// per quality mode (K for DLAA, Quality and Balanced, M for Performance, L for Ultra Performance). G-I and N-O only
-	// revert to it, so they are not offered. Ray Reconstruction runs D and E (sl_dlss_d.h).
+	// revert to it, so they are not offered. Ray Reconstruction runs D, E and, from Streamline 2.14, F (its default
+	// transformer; on older runtimes F reverts to the default, sl_dlss_d.h).
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,J,K,L,M"), "?");
-	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E"), "?");
+	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E,F"), "?");
 	// DLSS Frame Generation: off is upstream behaviour. Defined here, before the device exists, because Streamline
 	// reads both right after device creation (defined with the rendering server's settings they read as missing,
 	// and frame_generation_ui as false).
@@ -280,7 +281,7 @@ void Streamline::set_parameter(StreamlineParameterType p_parameter_type, const V
 			break;
 		}
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_RR_PRESET: {
-			const char preset = _dlss_preset_letter(p_value, "DE", "STREAMLINE_PARAM_DLSS_RR_PRESET");
+			const char preset = _dlss_preset_letter(p_value, "DEF", "STREAMLINE_PARAM_DLSS_RR_PRESET");
 			if (preset != 0) {
 				StreamlineContext::get().dlss_rr_default_preset = preset;
 			}
