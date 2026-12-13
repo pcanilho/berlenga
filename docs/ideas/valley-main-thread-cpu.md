@@ -222,3 +222,23 @@ current's reads 5%), GroundSurface3D 11.5%.
 31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
    only when weather time moves (the steps are the only reader). Same values.
 Headless S1 A/B, same session, 12 min each: median 7.04 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.16 -> 7.08 (small; the cloud main thread is near its floor here).
+
+## Group waits help (13 Dec)
+
+The slow tick trace on the cloud S1 (lavapipe, 960 raster realtime) shows WeatherMap3D at 25-122 ms a physics step,
+against 5-12 ms headless. Its cell pass is a high-priority WorkerThreadPool group the main thread waits for
+(wait_for_group_task_completion); that wait slept on the group's semaphore, so when every worker was busy with a
+long task (pipeline compiles of 0.3-3.3 s on lavapipe, cloud shadow bakes, vegetation tiles) the main thread sat idle
+until a worker came free. The same stall was behind the breakers' 95-160 ms waits (2ef52b3a moved them off the pool)
+and the round-5 note "don't fan out short main-thread work to groups on the cloud".
+
+What shipped job systems do: the waiting thread runs the work it waits for. Unreal's Tasks System retracts a task
+that has not started and runs it on the waiting thread (FTaskBase::TryRetractAndExecute; UE 5.5+ also wakes another
+worker while one waits, "oversubscription", Tasks System docs, UE 5.9); oneTBB's task_group::wait() has the calling
+thread take part in the group's work; Unity's JobHandle.Complete() runs scheduled jobs on the main thread.
+
+Built: WorkerThreadPool::wait_for_group_task_completion now runs the group's untaken items on the waiting thread
+(_wait_help_group: take an index, run it, count it; the thread that completes the last item posts and frees the
+userdata, as in _process_task). Items are independent by the group contract, so results are the same. A wait now
+costs at most the group's serial time, never a wait behind unrelated tasks. BERLENGA_WTP_WAIT_HELPS=0 restores the
+old wait for A/B.
