@@ -3377,7 +3377,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
 		return none;
 	}
-	if ((p_surface->shader && p_surface->shader->uses_point_size) || (p_surface->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && p_surface->raster_dice_copies)) {
+	if (p_surface->shader && p_surface->shader->uses_point_size) {
 		return none;
 	}
 	// The views up to the highest in the mask, and the first one in it (portable: no compiler bit builtins).
@@ -6190,7 +6190,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			key.key2 = surface->sort.sort_key2;
 			key.index = list_from + i - render_list_from;
 			const RenderElementInfo &info = rl.element_info[list_from + i];
-			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && !surface->is_raster_diced() && surface->owner->instance_count <= 1;
+			key.mergeable = !(view_capture[i].flags & INSTANCE_DATA_FLAG_MULTIMESH) && !surface->owner->mesh_instance.is_valid() && info.cull_command == 0 && info.cluster_job == 0 && surface->owner->instance_count <= 1;
 			key.mirror = surface->owner->mirror;
 			keys.push_back(key);
 		}
