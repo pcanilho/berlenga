@@ -5,6 +5,11 @@ terrain virtual texturing). Owner: the optimisation thread.
 
 ## Sources, newest first
 
+- NVIDIA RTX Texture Filtering 1.3 (RTX Kit, October 2026): ships Collaborative Texture Filtering as a library for
+  magnification. Our ground reads are minified or near 1:1 at the views that cost (hex tiles of 1.3-4 m scans seen
+  from 2 m up), where CTF falls back to one tap: it waits until a close-up view shows magnification noise.
+- Lee, Zeichner, Li (Disney), "A Texture Streaming Pipeline for Real-Time GPU Ray Tracing", SIGGRAPH 2025 talk:
+  one-tap STF in a real-time path tracer, so tiles need no filter borders.
 - Akenine-Moller, Ebelin, Pharr, Wronski, "Collaborative Texture Filtering", HPG 2025. Each wave works out the
   texels its pixels need and each lane reads at most one, shared with wave intrinsics. Perfect bilinear filtering
   from 1.59x magnification up; 8.4 us per megapixel on an RTX 5090 (Mask, C). Magnification only.
@@ -17,7 +22,7 @@ terrain virtual texturing). Owner: the optimisation thread.
   rescaled to [0, 1) for the next one (eq. 6). DLSS integrates the result over frames; they use spatiotemporal blue
   noise. For minification they keep MIP selection (a hybrid), which is what we do: every chosen read is still a
   hardware trilinear and anisotropic read.
-- No shipped game has published its use yet (checked December 2026).
+- No shipped game has published its use yet (checked again 13 Dec 2026).
 
 ## Where it pays here
 
@@ -37,7 +42,7 @@ and a threshold, not a weighted sum: a stochastic height there would average to 
 one. Choosing one layer per pixel for the colour (after the heights decide the weights) is the next step; it needs
 the layer functions split into a height part and a colour part.
 
-## What is built (branch claude/stochastic-texture-filtering-1796589591)
+## What is built (13 Dec: on current main as one commit, PR from claude/project-thread-7hqm9x)
 
 - Engine: spatial shader built-ins `STOCHASTIC_FILTERING` (bool, every function) and `STOCHASTIC_RANDOM` (float in
   [0, 1), fragment).
@@ -63,3 +68,10 @@ the layer functions split into a height part and a colour part.
 - Path traced on: the 16 spp still against off; the difference must be noise of the same size as two off stills'
   difference.
 - 4090: S1 raster and PT A/B, perf_gate, both with DLSS (the realtime mode).
+
+## Why it waited (13 Dec)
+
+The 7 Dec valley A/B ran when the S1 frame was main-thread bound (about 400 ms of CPU against 95 ms of GPU), so the
+frame time could not show the saving. Since then the valley's main thread is about 7.6 ms (headless, 9 Dec), and the
+4090 line judges the bench's GPU time (gpu_ms, perf_gate) rather than the frame time: S1 raster with DLSS and the
+path traced S1, setting on and off in separate launches (the path tracer reads it at shader build), VT off.
