@@ -410,3 +410,20 @@ done). Inline is kept for scenes whose non-opaque casters are hit group 0 or rt_
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
    recursion depth 1 and an explicit stack size where no procedural or swept-sphere caster is in the scene.
+
+## Automatic mode (13 Dec 2026, PT gap lever 5)
+
+The 4090 lines say the inline loss is the callable per custom cut-out candidate (grass BACKLIGHT from fragment() state),
+and that inline without any callable is faster than traced (fd7d944c bamboo inline_only 45.6 vs traced 54.4 ms PT trace,
+an upper bound). RTXPT traces all visibility inline; NVIDIA's RTX best practices put inline queries first where no
+any-hit is needed. So rendering/pathtracing/inline_shadow_rays_auto (default on, per frame) goes inline only in the frames
+where no custom material traced in the last 30 frames needs its own shadow any-hit, and no procedural or swept-sphere
+geometry exists; otherwise the rays stay traced. The window stops the choice flipping (each flip is a pipeline
+variant). render_mode rt_opacity_albedo materials (TreeGenerator leaf cards) now set shadow_opacity.albedo, so they are
+decided by hit group 0's alpha test in the query and do not count. The meadow (grass BACKLIGHT) stays traced; scenes
+with only standard materials and albedo-cut leaves go inline. The log prints "Path tracing: shadow rays inline|traced".
+
+Lavapipe 480x270 4 spp, shadow_rays bench: forest --albedo-opacity auto picks inline, traced vs auto 58.7 dB (7 pixels in
+130k differ by more than 10/255, on cut edges), auto vs inline 94 dB; forest --custom auto stays traced (identical);
+casters auto picks inline, 88 dB vs traced. Bench --shadow-rays=auto. The 4090 decides on the deer wood (TreeGenerator
+leaves) and the plain casters/forest timings.
