@@ -586,6 +586,7 @@ protected:
 				uint32_t uses_lightmap : 1;
 				uint32_t cull_bands : 4; // LOD bands of a culled MultiMesh draw: one indirect draw per LOD from lod_index
 				uint32_t cluster_bands : 4; // of those (or of a lone mesh's 1), how many from the first draw by clusters
+				uint32_t cull_band_skip : 4; // shadow-only levels band 1 jumps over in a camera view (_mm_band_lod())
 			};
 			uint32_t value;
 		};
@@ -1342,9 +1343,10 @@ protected:
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// The element's job and command (or 0 for none), recorded as its list is filled.
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job);
+	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
-	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
+	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	// p_shadows: the shadow views' jobs (their own --gpu-profile label, "MultiMesh Cull (Shadows)").
