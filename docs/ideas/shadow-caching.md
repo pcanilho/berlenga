@@ -218,3 +218,28 @@ What the newest sources do about non-cacheable casters:
   (per cascade z), and LOD (each cascade's own texel LOD, chosen in the cull).
 - Proof: byte-identical atlas against four passes with the cache off and on (rt_memory-style identity on the
   shadow_cache bench), then the meadow PC job (draws and ms per cascade).
+
+### Single-pass cascades: built (8 Dec)
+- Setting `rendering/lights_and_shadows/directional_shadow/single_pass_cascades` (on). A light's cached cascades
+  copy their layers in first, then draw what moves in one render pass over their atlas region.
+- The cascades' scene data sit in a ShadowViews storage buffer (set 1 binding 49, std140: four clip rectangles,
+  then one SceneData per cascade). Instance flags bits 0-1 carry the cascade; bit 16 says a culled MultiMesh
+  record takes it from CullListViews (binding 48, the plants' cull layout). Spec constant bit 16 of packed_1.
+- Depth bias, normal bias and pancaking come from each cascade's own scene data, LOD from each cascade's list, so
+  nothing per cascade is lost.
+- Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw; MultiMesh
+  and cluster draws keep their own until the multi-view cull jobs land. A/B env BERLENGA_SHADOW_VIEW_MERGE=0.
+- Cloud proof (shadow_cache bench, cached, sun turning 0.05 deg a frame, 170 frames): off, on, and on without
+  merging are byte-identical; shadow draw calls 57.9 -> 45.3 a frame (-22%). Render passes per light 4 -> 1.
+- Next: the multi-view MultiMesh cull jobs (one job, several cascades, records tagged per view), then the meadow
+  on the 4090.
+- Multi-view MultiMesh jobs (on the plants' cull layout, PR 441): a culled MultiMesh in several cascades of a
+  merged pass is one cull job whose JobViews are the cascades (one a MultiMesh is not in rejects every record), one
+  indirect draw per LOD band for all of them; each record's cascade is read from CullListViews. Each view keeps the
+  bands its own job would have (JobView pads clamp the band), so LODs are unchanged. Cluster draws are skipped for
+  such jobs (their lists interleave views). A/B env BERLENGA_SHADOW_VIEW_JOBS=0.
+- Grass bench (meadow, cached, 150 frames, lavapipe): jobs on and off are byte-identical to each other; against
+  separate passes about 70-230 pixels of 518,400 differ by at most 16/255, worst 256 px tile 66 dB (gate 45), and
+  two runs of separate passes are byte-identical, so it is not run-to-run noise. Thin blades' edges land on
+  samples a hair differently once each cascade's projection is mapped into its rectangle of the region (the same
+  to_rect the cached pages use); a large-mesh scene (shadow_cache bench) shows no such pixel.

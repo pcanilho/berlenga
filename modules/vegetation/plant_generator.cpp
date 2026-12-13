@@ -19,8 +19,8 @@
 #include "plant_generator.h"
 #include "vegetation_field_3d.h"
 #include "grass_field_3d.h"
-#include "plant_species.h"
 #include "vegetation_fire.h"
+#include "plant_species.h"
 #include "vegetation_light.h"
 
 #include "core/io/dir_access.h"
