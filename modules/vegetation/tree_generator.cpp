@@ -23504,14 +23504,42 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	return mesh;
 }
 
+// Shadow-only wood levels (docs/ideas/tree-shadow-levels.md): a tree's camera chain starts at 5 cm, so the near sun
+// cascades (texels 1.5-3 cm) drew its full wood, bark relief and all: a stand beech's 863 thousand bark triangles
+// against 22 thousand at 5 cm. These levels are drawn by shadow passes only (negative keys, the surface's own
+// vertices), at the near cascades' texels: the relief left out (millimetres deep, under a texel) and each piece of
+// wood simplified within a quarter of the level's error and half its radius (the wood shades itself); no wood is dropped at the
+// finer level, only twigs under 3 mm across (as the shrubs' first level) at the coarser. Fortnite's virtual shadow
+// maps draw hidden shadow proxies for its trees (Epic, Virtual Shadow Maps in Fortnite Battle Royale Chapter 4, 2023);
+// these keep the tree's own shape instead.
+static const TreeLod TREE_SHADOW_LODS[] = {
+	{ 0.012f, 1.0f, 0.0f },
+	{ 0.025f, 1.0f, 0.0015f },
+};
+
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
 	const int s_full_count = p_bark.indices.size();
 	LocalVector<float> positions;
+	// Trees only: shrubs already start at 5.4 mm, and a far mesh starts at its first thinned level.
+	LocalVector<TreeLod> levels;
+	const bool shadow_levels = !is_shrub(preset) && !far_leaves;
+	if (shadow_levels) {
+		for (const TreeLod &level : TREE_SHADOW_LODS) {
+			levels.push_back(level);
+		}
+	}
+	const int shadow_count = levels.size();
 	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+		levels.push_back(level);
+	}
+	float last_shadow_error = 0.0f;
+	for (uint32_t li = 0; li < levels.size(); li++) {
+		const TreeLod &level = levels[li];
+		const bool shadow_only = int(li) < shadow_count;
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-			if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
+			if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 				continue;
 			}
 			const Vector4i &pt = p_bark.parts[i];
@@ -23522,7 +23550,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (idx.is_empty()) {
 			break;
 		}
-		if (SurfaceTool::simplify_func && level.error >= 0.05f) {
+		if (SurfaceTool::simplify_func && (level.error >= 0.05f || shadow_only)) {
 			// The kept wood simplified within the level's error (meshoptimizer, as Godot's scene importer builds its
 			// LODs; Kapoulkine, meshoptimizer, after Garland and Heckbert 1997): dropping the thin wood alone left every
 			// kept limb at full rings and sides, and a stand beech drew 110 thousand bark triangles at 400 m, 51
@@ -23541,11 +23569,14 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 			PackedInt32Array simplified;
 			LocalVector<unsigned int> out;
 			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-				if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
+				if (p_bark.part_size[i] < level.min_radius || (p_bark.part_role[i] == Builder::ROLE_RELIEF)) {
 					continue;
 				}
 				const Vector4i &pt = p_bark.parts[i];
-				const float err = MIN(level.error, 0.5f * p_bark.part_size[i]);
+				// A shadow level's wood also shades itself: its surface may move only a quarter of the level's error from the
+				// drawn bark. At the full error the trunks' self-shadow moved (stand bench inside view, 25.61 -> 25.57 dB
+				// against a 16384 px shadow map; at a quarter 25.61, the same as without the levels).
+				const float err = MIN(shadow_only ? 0.25f * level.error : level.error, 0.5f * p_bark.part_size[i]);
 				out.resize(pt.y);
 				float got = 0.0f;
 				size_t n = pt.y;
@@ -23569,7 +23600,13 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (idx.size() >= (s_full_count)) {
 			continue; // Nothing to drop at this level (deadwood keeps only thick wood).
 		}
-		lods[level.error] = idx;
+		if (shadow_only && last_shadow_error > 0.0f && idx.size() >= PackedInt32Array(lods[-last_shadow_error]).size() * 9 / 10) {
+			continue; // Under a tenth fewer than the finer shadow level: not worth its index buffer.
+		}
+		if (shadow_only) {
+			last_shadow_error = level.error;
+		}
+		lods[shadow_only ? -level.error : level.error] = idx;
 	}
 	return lods;
 }
