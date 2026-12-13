@@ -256,3 +256,62 @@ Fixes by cause, as shipped engines do them:
 - Local device: submit in one tick and read the result in a later one (double buffering), never submit + sync in
   the same step.
 No newer (2024-26) talk on this specific point was found; these are the standing recommendations of the API owners.
+
+## Group waits help (13 Dec)
+
+The slow tick trace on the cloud S1 (lavapipe, 960 raster realtime) shows WeatherMap3D at 25-122 ms a physics step,
+against 5-12 ms headless. Its cell pass is a high-priority WorkerThreadPool group the main thread waits for
+(wait_for_group_task_completion); that wait slept on the group's semaphore, so when every worker was busy with a
+long task (pipeline compiles of 0.3-3.3 s on lavapipe, cloud shadow bakes, vegetation tiles) the main thread sat idle
+until a worker came free. The same stall was behind the breakers' 95-160 ms waits (2ef52b3a moved them off the pool)
+and the round-5 note "don't fan out short main-thread work to groups on the cloud".
+
+What shipped job systems do: the waiting thread runs the work it waits for. Unreal's Tasks System retracts a task
+that has not started and runs it on the waiting thread (FTaskBase::TryRetractAndExecute; UE 5.5+ also wakes another
+worker while one waits, "oversubscription", Tasks System docs, UE 5.9); oneTBB's task_group::wait() has the calling
+thread take part in the group's work; Unity's JobHandle.Complete() runs scheduled jobs on the main thread.
+
+Built: WorkerThreadPool::wait_for_group_task_completion now runs the group's untaken items on the waiting thread
+(_wait_help_group: take an index, run it, count it; the thread that completes the last item posts and frees the
+userdata, as in _process_task). Items are independent by the group contract, so results are the same. A wait now
+costs at most the group's serial time, never a wait behind unrelated tasks. BERLENGA_WTP_WAIT_HELPS=0 restores the
+old wait for A/B.
+
+## Worker pool wait trace (13 Dec, main 5dbfb866)
+
+ The open question from 2ef52b3a: what the "~100 ms pool job every 3 s"
+was that frame-critical group waits queued behind.
+Trace: BERLENGA_SLOW_POOL_MS now also prints every group (or task) wait longer than the threshold: SLOW GROUP WAIT
+with the group, its items, how many the waiter ran itself, how long its first pool share queued, which thread waited,
+and what every pool thread was running when the wait began (task, running time, priority, adding address).
+Headless S1, 10 min at 30 ms, help off (old wait):
+- After loading, the main thread's WeatherMap3D cells group waited 31-124 ms twelve times in 11 s (first pool share
+  queued 28-121 ms), and TerrainSunHorizon 94 ms. Each time three or four pool threads were running "Cloud light grid"
+  shares of 50-170 ms: WeatherMap3D's first sky light grid, 32 levels of 128 rows, baked at high priority (so the sky
+  does not march without it), which holds every worker for about 4 s. The fourth thread held a low-priority
+  Landscape3D meshes share or Ground ripples. Later bakes (every 4 x cloud_shadow_interval) run at low priority.
+- Steady state (the measured window): no group or task wait over 30 ms. The remaining slow steps are WeatherMap3D's own
+  main-thread work (about 118 ms every ~70 s), not a pool wait (owned by the thread moving Weather off the main thread).
+Research (job systems, latest first):
+- Unreal's Tasks System (5.x): priorities High, Normal, Background High/Normal/Low; busy waiting deprecated in 5.5 for
+  oversubscription (waking another worker during a wait); Epic's guidance: split long tasks rather than wait, run
+  blocking ones elsewhere, and in 5.6 a decompression task runs inline on the waiting thread when every worker is busy
+  (dev.epicgames.com "Tasks Systems in Unreal Engine"; Unreal forums "When and where to allow oversubscription",
+  "GUseNewTaskBackend merges pooled threads").
+- Microsoft GDK, "Game performance in hybrid CPU environments" (2024-26): use work stealing across the whole job system
+  and let frame-critical threads take part in it; keep a job near 2% of the frame; a 10 ms job makes its thread frame
+  critical for that time.
+- CD Projekt RED, "The Job System in Cyberpunk 2077" (GDC 2024): counters for dependencies, how CPU resources are
+  shared between systems.
+- Naughty Dog, "Parallelizing the Naughty Dog engine using fibers" (GDC 2015, background): a wait never blocks a worker,
+  it switches to other work.
+- Parallel-for practice (UE ParallelFor, TBB, OpenMP): the calling thread runs iterations too.
+Godot's pool did none of this for a group: a waiting thread (main, physics, or a pool thread) only slept on the
+group's semaphore, and the group's shares sat in the FIFO behind whatever the workers held. The fix is "Group waits
+help" above (the waiting thread runs the group's untaken items). This change adds the trace, and keeps Callable
+(script) groups on pool threads, which have scripting's thread setup. BERLENGA_WTP_WAIT_HELPS=0 gives the old wait.
+Checked with the same helping (before the two branches were joined), headless S1, 10 min each at 30 ms (off / on):
+- WeatherMap3D cells and TerrainSunHorizon waits over 30 ms: 13 (31-124 ms) / 0.
+- Plant impostor bakes (pool threads waiting on their own groups): 18 waits totalling 7.8 s / 4.3 s.
+- Generation output identical (the 58 terrain, water, dune and rock summary lines match); measured window median 7.04 /
+  7.04 ms, p90 7.24 / 7.24 (the steady state had no slow waits to remove).
