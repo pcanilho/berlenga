@@ -4134,6 +4134,80 @@ Hulst 1980; Wyman, Patterson and Bigio 1989, the same reduction water_sediment.h
 check (sea view, 320x180, 4 spp, cap 1): the open water comes out about 9% darker than the full walk, as the lost
 multiple scattering predicts. Paulo judges it on PC frames against a 1024 spp reference before it can be a default.
 
+### Scattering past the cap: the similar medium (13 Dec)
+
+The cap above dropped the multiple scattering: past it the water only absorbed, with sigma_a + sigma_s (1 - g) as
+its extinction. The forward light was kept, the rest was lost, and the open sea came out about 9% darker. The sea's
+water is a strong scatterer in blue: sigma_a (0.202, 0.058, 0.026) /m, sigma_s (0.092, 0.102, 0.124) /m, g 0.90.
+That gives a single-scattering albedo of 0.31, 0.64 and 0.83, so in blue most of the light the walk carries has
+scattered several times.
+
+Technique: the first-order similarity relation used as a medium to walk, not as an extinction. Water and the
+similar medium (scattering sigma_s (1 - g), isotropic phase, the same absorption) share their diffusion-limit
+transport: the same reduced scattering and absorption. So their multiple scattering agrees, while the similar
+medium needs about 1 / (1 - g) fewer events: ten times fewer for g = 0.9. Sources: van de Hulst 1980 and Wyman,
+Patterson and Bigio 1989. Zhao, Wu, Ramamoorthi and Bala ("High-Order Similarity Relations in Radiative Transfer",
+SIGGRAPH 2014) use these relations to speed up Monte Carlo rendering, with first-order speed-ups of 3x to 8x. They
+also note where first order fails: optically thin regions and regions near a boundary, where the low orders carry
+the look (section 4.2). In the sea those orders are the first events under the surface, so the hybrid keeps them
+exact:
+- The first N events (rendering/pathtracing/medium_max_scatter_events) take the water's own phase function. This
+  keeps the sun's shafts, the glow round the refracted sun and Snell's window.
+- Past them the path walks the similar medium. It draws its free flights with the reduced extinction, scatters
+  isotropically, and does both light samples at each event (the sun's shadow ray and the sky through the surface)
+  with g = 0.
+- A shadow ray that leaves the water from such an event is dimmed by the similar medium's extinction.
+  SHADOW_SIMILAR_MEDIUM_FLAG (bit 30 of a shadow ray's input) tells the any-hit to use sigma_a + sigma_s (1 - g).
+  Without the flag, the sun reaching a point 10 m down would be counted with the full extinction: exp(-1.5) instead
+  of exp(-0.38) in blue, the forward-scattered sunlight lost again.
+- Cap 0 walks the similar medium from the first event: the cheapest setting, and the one that loses the shafts.
+
+No newer source: neither the 2024-26 shipped path tracers nor the talks give a cheaper estimator for water's own
+scattering. RTX Remix's translucent materials only absorb with distance. Monzon, Gutierrez, Akkaynak and Muñoz
+("Real-Time Underwater Spectral Rendering", Eurographics 2024) split the light the same way: exact single scattering
+with shadows, and an analytic multiple-scattering term from the diffuse attenuation Kd (Preisendorfer, Mobley) with
+no shadows, checked against a spectral path tracer. Their analytic term assumes a horizontally even sea and a flat
+bed. The similar walk keeps the real geometry (shading, the bed, rocks), so it is the one built here; theirs is the
+fallback should the walk's remaining events still cost too much.
+
+Still off by default (-1). Judge it against the full walk's high-sample reference, as the cap was meant to be.
+Cloud check (lavapipe, below) first, then the 4090 lines.
+
+### An opaque open sea per ray type (13 Dec)
+
+The cut-out is not the only reason the sea runs its any-hit everywhere. The water writes TRANSMISSION, so its
+entry has RT_MAT_FLAG_CUSTOM_TRANSMITTANCE, and _rt_geometry_opaque() leaves any such surface non-opaque for every
+ray: shadow rays need the any-hit to pass the sun through the surface (Fresnel, then the water's extinction on the
+way out). Making the open sea opaque is therefore a per-ray-type question:
+- Camera and bounce rays (and the medium probes): on deep triangles the any-hit only accepts. These rays can take
+  the sea as opaque.
+- Light shadow rays from under the water: every crossing needs the any-hit. These rays must keep it.
+
+Geometry flags, instance flags and opacity micromap states are per geometry or per instance, not per ray. The ray
+flags that act per ray (OpaqueKHR, NoOpaqueKHR, ForceOpacityMicromap2StateEXT) apply to every instance a ray meets
+(Vulkan spec, "Ray Opacity Culling"; the instance and micromap overrides come before them). The design that fits the
+Vulkan rules:
+- One BLAS with an opacity micromap of special indices only. VkAccelerationStructureTrianglesOpacityMicromapEXT
+  allows micromap = VK_NULL_HANDLE when every index is a VkOpacityMicromapSpecialIndexEXT. The indices are FULLY_OPAQUE
+  on triangles deeper than the shoreline test can reach (the any-hit's own early-out bound, made conservative over
+  the triangle by a min-depth pyramid) and FULLY_UNKNOWN_OPAQUE elsewhere. They are written by a compute pass each
+  frame, since the mesh follows the camera. NVIDIA's best practices: flag geometry opaque wherever possible, and
+  split opaque and non-opaque triangles, which may stay in one BLAS.
+- Two TLAS instances of it. The radiance instance has mask RT_VIS_MASK alone, so camera and bounce rays meet it with
+  its micromap. The shadow twin has DISABLE_OPACITY_MICROMAPS, so the geometry's non-opaque flag rules and the
+  any-hit runs as today. Its mask is the one bit that camera, bounce and shadow rays all leave out of the main TLAS
+  (bit 1, the transparent camera lane, which only the transparent TLAS and the reflection motion-vector query read),
+  and light shadow rays add that bit.
+- Build flags: ALLOW_DISABLE_OPACITY_MICROMAPS, needed for the twin. Either ALLOW_OPACITY_MICROMAP_UPDATE, so a
+  refit takes the new indices, or a rebuild every frame.
+- Needs rendering/pathtracing/opacity_micromaps (off on main) and a device with VK_EXT_opacity_micromap. Lavapipe
+  has none, so nothing of it can be checked in the cloud. Without micromaps the sea traces as today.
+
+Measured first, by the profile-first rule. BERLENGA_RT_RADIANCE_OPAQUE=1 (env, timing only) traces camera and
+bounce rays with gl_RayFlagsOpaqueEXT, so they run no any-hit at all. That is a tight ceiling for the design above:
+only the shore band's few triangles would keep theirs. The sea bench has no other alpha-tested casters, and its cut-out
+is drawn solid. The micromap build follows only if the 4090 shows the ceiling is worth it.
+
 ## Water in the editor
 
 The editor runs no solver (PhysXWaterSurface3D builds no wave textures there), so a lake or sea shows as still
