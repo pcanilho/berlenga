@@ -6155,6 +6155,50 @@ void rt_shadow_any_hit() {
 #include "raytracing_any_hit_body_inc.glsl"
 }
 
+#ifdef RT_SHADOW_CALL_BATCH
+// One candidate of the batch, as a pipeline any-hit would see it: its built-ins, then the any-hit's code on the light
+// let through so far. True when it blocks the ray.
+bool rt_shadow_call_candidate(uint p_index) {
+	rt_call_geometry_idx = rt_shadow_call.candidates[p_index].geometry_idx;
+	rt_call_primitive = rt_shadow_call.candidates[p_index].primitive;
+	rt_call_instance_id = rt_shadow_call.candidates[p_index].instance_id;
+	rt_call_hit_t = rt_shadow_call.candidates[p_index].hit_t;
+	rt_call_ray_origin = rt_shadow_call.ray_origin;
+	rt_call_ray_direction = rt_shadow_call.ray_direction;
+	rt_call_object_to_world = rt_shadow_call.candidates[p_index].object_to_world;
+	// The instance's inverse, as the ray query would give it (an affine inverse; equal to rounding).
+	const mat3 rt_call_inv_linear = inverse(mat3(rt_call_object_to_world));
+	rt_call_world_to_object = mat4x3(rt_call_inv_linear[0], rt_call_inv_linear[1], rt_call_inv_linear[2], -(rt_call_inv_linear * rt_call_object_to_world[3]));
+	rt_call_front_facing = (rt_shadow_call.candidates[p_index].flags & RT_SHADOW_CALL_FRONT_FACING) != 0u;
+	rt_call_bary = rt_shadow_call.candidates[p_index].bary;
+
+	PathState ps;
+	ps.bsdf_pdf = 0.0;
+	ps.radiance = vec3(0.0);
+	ps.throughput = rt_shadow_call.throughput;
+	ps.packed_bounces_flags = set_shadow_ray(0u);
+	ps.rng_state = 0u;
+	ps.hit_t = 0.0;
+	ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+	path_pack(payload, ps);
+
+	rt_call_result = RT_SHADOW_CALL_ACCEPT;
+	rt_shadow_any_hit();
+	rt_shadow_call.throughput = path_unpack(payload).throughput;
+	return rt_call_result == RT_SHADOW_CALL_ACCEPT;
+}
+
+void main() {
+	rt_shadow_call.flags = RT_SHADOW_CALL_IGNORE;
+	for (uint i = 0u; i < RT_SHADOW_CALL_BATCH_MAX; i++) {
+		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i)) {
+			rt_shadow_call.flags = RT_SHADOW_CALL_ACCEPT;
+			return;
+		}
+	}
+}
+#else
 void main() {
 	rt_call_geometry_idx = rt_shadow_call.geometry_idx;
 	rt_call_primitive = rt_shadow_call.primitive;
@@ -6194,3 +6238,4 @@ void main() {
 	rt_shadow_call.result = rt_call_result;
 #endif
 }
+#endif // RT_SHADOW_CALL_BATCH
