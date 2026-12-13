@@ -1,7 +1,9 @@
 # Grass in the sun's shadow maps: coverage-preserving LOD per cascade
 
-Status: design (9 Dec 2026), waiting on Paulo's pick between this, grass out of the shadow maps (Fortnite), and grass
-in the nearest cascade only.
+Status (13 Dec 2026): Paulo picked this (9 Dec). The coverage-preserving levels shipped on main from the Vegetation
+side as shadow-only meshes (788a4620, `rendering/mesh_lod/lod_change/shadow_only_meshes`: herbs and grass blades kept
+by a stable rank and widened 1/k, picked by each cascade's texel). This branch adds the other half, the screen-space
+sun shadows (below).
 
 ## The cost
 
