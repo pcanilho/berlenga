@@ -14,12 +14,13 @@ Asked: the Super Resolution preset (model) should be the player's choice, offere
 - Streamline sl.dlss `dlssBeginEvent` (NVIDIA-RTX/Streamline main): compares mode, output size and all five presets
   of `DLSSOptions` with the last ones and, when any changed, releases the NGX feature (deferred three frames) and
   creates a new one. So setting a new preset at runtime applies on the next evaluate; no `slFreeResources` needed.
-- Ray Reconstruction (sl_dlss_d.h, Streamline 2.10): presets D (default transformer) and E (latest); DLSS 4.5's
+- Ray Reconstruction (sl_dlss_d.h): Streamline 2.10 runs D and E; 2.14.16 adds F, "latest and default transformer
+  model" (D and E stay). DLSS 4.5's
   Super Resolution model is not used under Ray Reconstruction.
 
 ## What the engine does
 - `rendering/streamline/dlss_preset`: `?` (NVIDIA's pick per mode), F, J, K, L, M.
-  `rendering/streamline/dlss_ray_reconstruction_preset`: `?`, D, E.
+  `rendering/streamline/dlss_ray_reconstruction_preset`: `?`, D, E, F (F needs Streamline 2.14, PR 492).
 - `Streamline.set_parameter(STREAMLINE_PARAM_DLSS_PRESET / _RR_PRESET, "M")` changes it while running; other letters
   print a warning and keep the current preset. `Streamline.get_super_resolution_state()` gives `preset` and
   `ray_reconstruction_preset` for an options menu.
