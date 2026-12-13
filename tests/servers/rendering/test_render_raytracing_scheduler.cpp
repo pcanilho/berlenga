@@ -315,6 +315,93 @@ TEST_CASE("[RTDynamicScheduler] An oversized item still refits when it comes fir
 	CHECK(count_actions(actions, RT_SCHEDULER_HOLD) <= 1);
 }
 
+// Dynamic BLAS compaction: auto items refit until their bounds grow (docs/ideas/dynamic-blas-compaction.md).
+static RTSchedulerBudgets refit_by_bounds_budgets() {
+	RTSchedulerBudgets budgets;
+	budgets.rebuild_interval_frames = 4;
+	budgets.refit_area_ratio = 1.5f;
+	return budgets;
+}
+
+TEST_CASE("[RTDynamicScheduler] With a refit area ratio, auto items refit until their AABB grows") {
+	Harness h;
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	LocalVector<RTSchedulerItem> items = make_items(1);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	for (int f = 0; f < 12; f++) {
+		CHECK_MESSAGE(h.frame(items)[0] == RT_SCHEDULER_REFIT, "No periodic rebuild while the bounds hold.");
+	}
+	items[0].aabb.size = Vector3(2, 2, 2); // Area x4.
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	CHECK(h.scheduler.get_stats().measured_rebuilds == 0);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+}
+
+TEST_CASE("[RTDynamicScheduler] Measured bounds rebuild an item whose fixed AABB hides a collapsed first build") {
+	Harness h;
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	const LocalVector<RTSchedulerItem> items = make_items(1);
+	REQUIRE(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	const RTSchedulerMeasureTag build_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REBUILD);
+	REQUIRE(build_tag.slot == 0);
+	CHECK(build_tag.rebuilt);
+	REQUIRE(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+	const RTSchedulerMeasureTag refit_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REFIT);
+	CHECK_FALSE(refit_tag.rebuilt);
+
+	// The build ran on points all in one place (positions not written yet); the refit's points have their real extent.
+	h.scheduler.apply_measured_area(build_tag, 0.0f);
+	CHECK_MESSAGE(h.frame(items)[0] == RT_SCHEDULER_REFIT, "No growth is known until the refit's measurement is in.");
+	h.scheduler.apply_measured_area(refit_tag, 0.5f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	CHECK(h.scheduler.get_stats().measured_rebuilds == 1);
+
+	// Measurements of the old build arrive late and are dropped; the new build's are compared from scratch.
+	h.scheduler.apply_measured_area(refit_tag, 4.0f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+}
+
+TEST_CASE("[RTDynamicScheduler] Measured bounds within the ratio keep refitting") {
+	Harness h;
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	const LocalVector<RTSchedulerItem> items = make_items(1);
+	h.frame(items);
+	const RTSchedulerMeasureTag build_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REBUILD);
+	h.frame(items);
+	const RTSchedulerMeasureTag refit_tag = h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REFIT);
+	h.scheduler.apply_measured_area(build_tag, 1.0f);
+	h.scheduler.apply_measured_area(refit_tag, 1.4f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+	h.scheduler.apply_measured_area(refit_tag, 1.6f);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+}
+
+TEST_CASE("[RTDynamicScheduler] A bounds rebuild of an oversized item is taken as the frame's first build") {
+	Harness h;
+	RTSchedulerBudgets budgets = refit_by_bounds_budgets();
+	budgets.build_triangles = 500000;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items;
+	items.push_back(make_item(0, 2800000));
+	REQUIRE(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REFIT);
+	items[0].aabb.size = Vector3(2, 2, 2);
+	CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+}
+
+TEST_CASE("[RTDynamicScheduler] Only auto items under a refit area ratio are measured") {
+	Harness h;
+	LocalVector<RTSchedulerItem> items = make_items(2);
+	items[1].blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+	h.frame(items);
+	CHECK_MESSAGE(h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REBUILD).slot == UINT32_MAX, "Periodic rebuilds need no measurement.");
+	h.scheduler.set_budgets(refit_by_bounds_budgets());
+	h.frame(items);
+	CHECK(h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_REFIT).slot == 0);
+	CHECK(h.scheduler.get_measure_tag(items[1], RT_SCHEDULER_REFIT).slot == UINT32_MAX);
+	CHECK(h.scheduler.get_measure_tag(items[0], RT_SCHEDULER_HOLD).slot == UINT32_MAX);
+}
+
 TEST_CASE("[RTDynamicScheduler] New items build before structure changes of existing ones") {
 	Harness h;
 	RTSchedulerBudgets budgets;
