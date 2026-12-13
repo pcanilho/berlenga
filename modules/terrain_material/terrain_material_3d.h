@@ -123,6 +123,7 @@ private:
 	int detail_octaves = 4;
 	String detail_code;
 	bool grass_tint_enabled = true;
+	bool vt_driven = false; // a Landscape3D drives a virtual texture with this material (TM_VT_ANY may drop the blend)
 	bool rock_detail_enabled = true;
 	float rock_detail_scale = 1.0f;
 	float scree_blocks_distance = 0.0f;
@@ -221,6 +222,10 @@ public:
 	void use_generator(Object *p_generator);
 	Object *get_generator() const { return ObjectDB::get_instance(generator_id); }
 	void set_grass_tint_enabled(bool p_enabled);
+	// Set by Landscape3D while its virtual texture bakes this material: only then can path-traced bounces drop the
+	// blend per pixel (with no pages there would be nothing to read).
+	void set_vt_driven(bool p_driven);
+	bool is_vt_driven() const { return vt_driven; }
 	bool is_grass_tint_enabled() const { return grass_tint_enabled; }
 	void set_rock_detail_enabled(bool p_enabled);
 	bool is_rock_detail_enabled() const { return rock_detail_enabled; }
