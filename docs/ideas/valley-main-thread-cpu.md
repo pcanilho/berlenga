@@ -315,3 +315,41 @@ Checked with the same helping (before the two branches were joined), headless S1
 - Plant impostor bakes (pool threads waiting on their own groups): 18 waits totalling 7.8 s / 4.3 s.
 - Generation output identical (the 58 terrain, water, dune and rock summary lines match); measured window median 7.04 /
   7.04 ms, p90 7.24 / 7.24 (the steady state had no slow waits to remove).
+
+## Physics off the main thread: what the PhysX step costs (13 Dec)
+
+Measured, not assumed. The 4090's W1 slow-tick log (d5117884, BERLENGA_SLOW_TICK_MS=30) splits each long physics step
+into server sync, tree + navigation, server step and end: over 182 slow steps the PhysX server step (simulate +
+fetchResults + pull of the active actors) averaged 0.65 ms, at most 2 ms, server sync 0.0; the 83 ms to 24 s steps were
+all tree work (the nodes' _physics_process). So an asynchronous PhysX step can win at most about 0.65 ms a tick.
+
+Sources (newest first):
+- Unreal Engine 5 Chaos async physics (project setting Tick Physics Async, p.DefaultAsyncDt, p.UseAsyncInterpolation;
+  forum threads 2025-2026 "Is Async Physics Tick really async?", "Async physics slows down at low game thread FPS"):
+  the solver runs fixed steps on its own thread and the game reads interpolated results one step behind; when the
+  game thread falls behind, the physics slows with it (catch-up is capped), it is not a free speed-up.
+- PhysX 5 manual, Simulation (simulate() returns at once, fetchResults(false) polls; writes during a step are buffered):
+  the step can overlap other work only by reading last step's results, i.e. one tick of latency.
+- Background, no newer source with a number: Fiedler, "Fix Your Timestep!" (2004), the spiral of death; Unity's
+  Maximum Allowed Timestep (default 0.333 s) and Unreal's MaxSubsteps / MaxPhysicsDeltaTime cap catch-up the same way
+  as Godot's physics/common/max_physics_steps_per_frame (8).
+
+Conclusion: the step itself stays synchronous (no visible gain, one tick of latency for every body). The lever is the
+catch-up cap: a frame that overruns runs up to 8 ticks of tree work next frame. Capping it (game time slows under
+overload, as Chaos async and Unity do) is a feel decision, put to Paulo on a card.
+
+Cloud light grid finish (13 Dec). With BERLENGA_SLOW_TICK_MS set, WeatherMap3D now prints "WEATHER SLOW STEP" with
+each part of a slow physics step. Headless S1 (12 min): every slow Weather step (37, 82-93 ms) was the light grid
+bake's finish, about every 10 s: after the bottom level, the main thread ran the grid's 3 by 3 by 3 min and box
+blurs, the empty-space grid's Chebyshev distances and the cloud sky map (128 x 128 x 32 voxels, 32 directions a
+column). These now run on the pool as the bake's last stage (three independent items, LightGridBake::post), the same
+job-then-commit pattern as the levels themselves (Nubis amortises its grid over frames; Unity schedules a job and
+completes it on a later frame; Unreal's async tasks hand results back to the game thread). The main thread only
+creates or updates the textures (WeatherMap3D::_publish_light_grid). The compute bodies moved unchanged, so the
+images are the same; the grid lands a few frames later, well inside the empty-space grid's 30 s window.
+Headless S1, same session and length: worst physics step 98.8 -> 28.3 ms, Weather's worst part of a slow step
+93 -> 11 ms; median 6.94 ms both (the steps were rare). The last stage takes 60-73 ms of pool time every ~20 s.
+Left: the FIRST bake runs its levels at high priority on every worker for about 4 s, and WeatherMap3D's cell update
+then takes 35-115 ms a tick. Leaving one worker free (oneTBB task_arena reserved slots) changed nothing on 4 cloud
+cores (cell steps 35-115 vs 27-98 ms), so it was not kept: there the main thread competes for the cores themselves.
+PR 483 (the waiter runs its group's items) and PR 484's SLOW GROUP WAIT trace cover the rest.
