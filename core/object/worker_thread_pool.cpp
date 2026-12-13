@@ -789,10 +789,10 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 
 	} else {
 		group->tasks_used = p_tasks;
+		group->callable = p_callable;
 		group->native_group_func = p_func;
 		group->native_func_userdata = p_userdata;
 		group->template_userdata = p_template_userdata;
-		group->waiter_may_help = wait_help && !p_callable.is_valid();
 		if (unlikely(slow_task_usec != 0)) {
 			group->trace_added_usec = OS::get_singleton()->get_ticks_usec();
 			group->trace_description = p_description;
@@ -844,6 +844,36 @@ bool WorkerThreadPool::is_group_task_completed(GroupID p_group) const {
 	return (*groupp)->completed.is_set();
 }
 
+// Run the items of a group nobody has taken yet on the waiting thread, as the pool's threads do (_process_task): take
+// an index, run it, count it; the thread that completes the last item posts the group's semaphore and frees its
+// template userdata. Items are independent by contract, so which thread runs one changes nothing in its result. The
+// userdata cannot be freed while an index below max is held: the last completion comes after every item has run.
+uint32_t WorkerThreadPool::_wait_help_group(Group *p_group) {
+	uint32_t ran = 0;
+	while (true) {
+		const uint32_t work_index = p_group->index.postincrement();
+		if (work_index >= p_group->max) {
+			return ran;
+		}
+		if (p_group->native_group_func) {
+			p_group->native_group_func(p_group->native_func_userdata, work_index);
+		} else if (p_group->template_userdata) {
+			p_group->template_userdata->callback_indexed(work_index);
+		} else {
+			p_group->callable.call(work_index);
+		}
+		ran++;
+		if (p_group->completed_index.increment() == p_group->max) {
+			if (p_group->template_userdata) {
+				memdelete(p_group->template_userdata);
+			}
+			p_group->done_semaphore.post();
+			p_group->completed.set_to(true);
+			return ran;
+		}
+	}
+}
+
 void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 #ifdef THREADS_ENABLED
 	task_mutex.lock();
@@ -865,35 +895,10 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 		}
 
 		if (this == singleton) {
-			_unlock_unlockable_mutexes(); // Before helping too: the items may take the locks the waiter lets go of.
+			_unlock_unlockable_mutexes();
 		}
-
-		uint32_t helped = 0;
-		if (group->waiter_may_help) {
-			// The waiting thread takes the group's items itself until none are left (the calling thread of a
-			// parallel-for works too: UE ParallelFor, TBB, the Microsoft GDK's "let frame critical threads take part").
-			// Items already taken by pool threads finish there; whoever completes the last item posts the group.
-			while (true) {
-				const uint32_t work_index = group->index.postincrement();
-				if (work_index >= group->max) {
-					break;
-				}
-				if (group->native_group_func) {
-					group->native_group_func(group->native_func_userdata, work_index);
-				} else {
-					group->template_userdata->callback_indexed(work_index);
-				}
-				helped++;
-				if (group->completed_index.increment() == group->max) {
-					if (group->template_userdata) {
-						memdelete(group->template_userdata); // Every item is done: nobody reads it any more.
-					}
-					group->done_semaphore.post();
-					group->completed.set_to(true);
-				}
-			}
-		}
-
+		// Callable (script) groups stay on pool threads, which have scripting's thread setup.
+		const uint32_t helped = wait_helps && !group->callable.is_valid() ? _wait_help_group(group) : 0;
 		group->done_semaphore.wait();
 		if (trace) {
 			const uint64_t now = OS::get_singleton()->get_ticks_usec();
@@ -979,8 +984,8 @@ void WorkerThreadPool::init(int p_thread_count, float p_low_priority_task_ratio)
 	if (OS::get_singleton() && OS::get_singleton()->has_environment("BERLENGA_SLOW_POOL_MS")) {
 		slow_task_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_POOL_MS").to_float() * 1000.0, 1.0);
 	}
-	if (OS::get_singleton() && OS::get_singleton()->get_environment("BERLENGA_POOL_WAIT_HELP") == "0") {
-		wait_help = false;
+	if (OS::get_singleton() && OS::get_singleton()->get_environment("BERLENGA_WTP_WAIT_HELPS") == "0") {
+		wait_helps = false;
 	}
 	ERR_FAIL_COND(threads.size() > 0);
 
