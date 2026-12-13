@@ -30,6 +30,8 @@
 
 #include "scene_tree.h"
 
+#include "core/os/slow_call_trace.h"
+
 STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #include "core/config/engine.h"
@@ -72,6 +74,20 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #ifndef PHYSICS_3D_DISABLED
 #include "servers/physics_3d/physics_server_3d.h"
 #endif // PHYSICS_3D_DISABLED
+
+// Server side of the slow tick trace (SlowCallTrace): per top node slot, the time its step spent inside server calls
+// and waiting on GPU fences; the step's totals from begin.
+static uint64_t slow_tick_node_server[8] = {};
+static uint64_t slow_tick_node_gpu[8] = {};
+static uint64_t slow_tick_server_mark = 0;
+static uint64_t slow_tick_gpu_mark = 0;
+static uint64_t slow_tick_server_begin = 0;
+static uint64_t slow_tick_gpu_begin = 0;
+
+static void _slow_tick_server_snapshot() {
+	slow_tick_server_mark = SlowCallTrace::server_usec;
+	slow_tick_gpu_mark = SlowCallTrace::gpu_wait_usec;
+}
 
 void SceneTreeTimer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_time_left", "time"), &SceneTreeTimer::set_time_left);
@@ -1221,6 +1237,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 
 	const bool trace = unlikely(slow_tick.threshold_usec != 0) && Thread::is_main_thread();
 	uint64_t trace_from = trace ? OS::get_singleton()->get_ticks_usec() : 0;
+	if (trace) {
+		_slow_tick_server_snapshot();
+	}
 
 	for (uint32_t i = 0; i < node_count; i++) {
 		Node *n = nodes_ptr[i];
@@ -1263,6 +1282,15 @@ void SceneTree::_slow_tick_begin() {
 	if (likely(slow_tick.threshold_usec == 0)) {
 		return;
 	}
+	static_assert(SLOW_TICK_TOP == 8);
+	SlowCallTrace::begin_step();
+	_slow_tick_server_snapshot();
+	slow_tick_server_begin = SlowCallTrace::server_usec;
+	slow_tick_gpu_begin = SlowCallTrace::gpu_wait_usec;
+	for (int i = 0; i < SLOW_TICK_TOP; i++) {
+		slow_tick_node_server[i] = 0;
+		slow_tick_node_gpu[i] = 0;
+	}
 	slow_tick.begin = OS::get_singleton()->get_ticks_usec();
 	slow_tick.mark = slow_tick.begin;
 	for (int i = 0; i < SLOW_TICK_MAX; i++) {
@@ -1284,6 +1312,9 @@ void SceneTree::_slow_tick_phase(SlowTickPhase p_phase) {
 }
 
 void SceneTree::_slow_tick_node(Node *p_node, uint64_t p_usec) {
+	const uint64_t server_usec = SlowCallTrace::server_usec - slow_tick_server_mark;
+	const uint64_t gpu_usec = SlowCallTrace::gpu_wait_usec - slow_tick_gpu_mark;
+	_slow_tick_server_snapshot();
 	// Keep the slowest nodes of this step (a node called twice keeps its slower call).
 	int slot = -1;
 	for (int i = 0; i < SLOW_TICK_TOP; i++) {
@@ -1308,6 +1339,8 @@ void SceneTree::_slow_tick_node(Node *p_node, uint64_t p_usec) {
 	}
 	slow_tick.top_usec[slot] = p_usec;
 	slow_tick.top_id[slot] = p_node->get_instance_id();
+	slow_tick_node_server[slot] = server_usec;
+	slow_tick_node_gpu[slot] = gpu_usec;
 }
 
 void SceneTree::_slow_tick_end(bool p_physics) {
@@ -1342,6 +1375,18 @@ void SceneTree::_slow_tick_end(bool p_physics) {
 		Node *n = ObjectDB::get_instance<Node>(slow_tick.top_id[k]);
 		const String name = n != nullptr ? (n->is_inside_tree() ? String(n->get_path()) : String(n->get_name())) : String("(freed)");
 		line += vformat("%s%s %.1f", i == 0 ? ": " : ", ", name, slow_tick.top_usec[k] / 1000.0);
+		if (SlowCallTrace::enabled && (slow_tick_node_server[k] >= 500 || slow_tick_node_gpu[k] >= 500)) {
+			line += vformat(" (server calls %.1f, GPU wait %.1f)", slow_tick_node_server[k] / 1000.0, slow_tick_node_gpu[k] / 1000.0);
+		}
+	}
+	if (SlowCallTrace::enabled) {
+		// The step's time inside server calls and GPU waits, and its slowest server calls (main thread, outermost).
+		line += vformat("; server calls %.1f ms, GPU wait %.1f ms", (SlowCallTrace::server_usec - slow_tick_server_begin) / 1000.0, (SlowCallTrace::gpu_wait_usec - slow_tick_gpu_begin) / 1000.0);
+		SlowCallTrace::sort_top();
+		const SlowCallTrace::Call *calls = SlowCallTrace::get_top_calls();
+		for (int i = 0; i < SlowCallTrace::TOP && calls[i].name != nullptr && calls[i].usec >= 500; i++) {
+			line += vformat("%s%s %.1f x%d", i == 0 ? ": " : ", ", calls[i].name, calls[i].usec / 1000.0, calls[i].count);
+		}
 	}
 	print_line(line);
 }
@@ -2194,6 +2239,7 @@ void SceneTree::set_disable_node_threading(bool p_disable) {
 SceneTree::SceneTree() {
 	if (OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS")) {
 		slow_tick.threshold_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0);
+		SlowCallTrace::enable_from_environment();
 	}
 	if (singleton == nullptr) {
 		singleton = this;
