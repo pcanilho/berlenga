@@ -1926,11 +1926,10 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 		if (!e) {
 			continue;
 		}
-		// Buffers as allocated, and the BLAS at about 64 bytes a triangle (a compacted triangle BLAS; NVIDIA's best
-		// practices put builds at 50-100 B a triangle), as the capture budget estimates it.
-		const uint64_t triangles = e->idx_capacity > 0 ? e->idx_capacity / 3 : e->vtx_capacity_bytes / (12 * 3);
-		const uint64_t bytes = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 +
-				e->prev_pos_capacity_bytes + (e->blas.is_valid() ? triangles * 64 : 0);
+		// The entry's own buffers (attributes are read from the source mesh and indices shared per surface, so neither
+		// is the entry's) and its BLAS as measured, as RT_MEM_STATS counts them.
+		const uint64_t bytes = uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes +
+				(e->cluster_instance || e->blas.is_null() ? 0 : RD::get_singleton()->acceleration_structure_get_memory_size(e->blas));
 		total += bytes;
 		if (e->last_used_frame != 0 && p_frame - e->last_used_frame > RESIDENT_MIN_IDLE) {
 			idle.push_back({ e->last_used_frame, bytes, rid });
@@ -3967,8 +3966,6 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
-	// The jobs' entries are per-frame rows, which follow the persistent ones.
-	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	// Partitioned write records carry their instance index: they follow the CPU's keys.
 	const struct {
 		uint32_t job_count;
