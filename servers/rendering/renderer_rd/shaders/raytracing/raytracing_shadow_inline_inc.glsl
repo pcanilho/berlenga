@@ -42,35 +42,26 @@ vec3 rt_inline_shadow_payload_round(vec3 p_transmittance) {
 
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
 // The gathered candidates (rt_shadow_call.candidates[0, p_count)) decided by their hit groups' shadow callables: one
-// call per hit group, for all of its candidates (grouped first, in gathering order). True when one blocks the ray;
-// p_transmittance is the light the rest let through. Transmittance multiplies, so the order does not matter.
+// call per hit group, for all of its candidates (a mask, no reordering). True when one blocks the ray; p_transmittance
+// is the light the rest let through. Transmittance multiplies, so the order does not matter.
 bool rt_inline_shadow_call_batch(uint p_count, inout vec3 p_transmittance) {
-	// Group by hit group: a stable insertion sort of at most RT_SHADOW_CALL_BATCH_MAX entries.
-	for (uint i = 1u; i < p_count; i++) {
-		RTShadowCallCandidate c = rt_shadow_call.candidates[i];
-		uint j = i;
-		while (j > 0u && rt_shadow_call.candidates[j - 1u].sbt_record > c.sbt_record) {
-			rt_shadow_call.candidates[j] = rt_shadow_call.candidates[j - 1u];
-			j--;
+	uint pending = (1u << p_count) - 1u;
+	while (pending != 0u) {
+		const uint sbt_record = rt_shadow_call.candidates[findLSB(pending)].sbt_record;
+		uint mask = 0u;
+		for (uint i = 0u; i < p_count; i++) {
+			if ((pending & (1u << i)) != 0u && rt_shadow_call.candidates[i].sbt_record == sbt_record) {
+				mask |= 1u << i;
+			}
 		}
-		rt_shadow_call.candidates[j] = c;
-	}
-	uint first = 0u;
-	while (first < p_count) {
-		const uint sbt_record = rt_shadow_call.candidates[first].sbt_record;
-		uint end = first + 1u;
-		while (end < p_count && rt_shadow_call.candidates[end].sbt_record == sbt_record) {
-			end++;
-		}
-		rt_shadow_call.first = first;
-		rt_shadow_call.count = end - first;
+		pending &= ~mask;
+		rt_shadow_call.mask = mask;
 		rt_shadow_call.throughput = p_transmittance;
 		executeCallableEXT(sbt_record, 1);
 		p_transmittance = rt_shadow_call.throughput;
 		if (rt_shadow_call.flags == RT_SHADOW_CALL_ACCEPT) {
 			return true;
 		}
-		first = end;
 	}
 	return false;
 }
@@ -99,7 +90,6 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_RAY_FLAGS, p_mask, p_origin, p_t_min, p_direction, p_t_max);
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
 	uint gathered = 0u; // Custom hit group candidates waiting in rt_shadow_call.candidates.
-	bool gathered_block = false; // A full batch, decided early, blocked the ray.
 	rt_shadow_call.ray_origin = p_origin;
 	rt_shadow_call.ray_direction = p_direction;
 #endif
@@ -140,11 +130,12 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			}
 #endif
 #ifdef RT_SHADOW_CALL_BATCH
-			// Gathered: decided after the traversal, by one call per hit group. A full batch is decided now, to make room.
+			// Gathered: decided after the traversal, by one call per hit group. A full batch is decided now, to make
+			// room (exact, and needs no pipeline fallback, which shadow_fallback_elision may have left out).
 			if (gathered == RT_SHADOW_CALL_BATCH_MAX) {
-				gathered_block = rt_inline_shadow_call_batch(gathered, transmittance);
+				const bool blocked = rt_inline_shadow_call_batch(gathered, transmittance);
 				gathered = 0u;
-				if (gathered_block) {
+				if (blocked) {
 					rayQueryConfirmIntersectionEXT(rq); // Any committed hit ends a shadow ray dark.
 					continue;
 				}

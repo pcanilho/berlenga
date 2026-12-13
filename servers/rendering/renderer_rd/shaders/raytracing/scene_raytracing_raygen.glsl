@@ -6122,9 +6122,8 @@ bool rt_shadow_call_candidate(uint p_index) {
 
 void main() {
 	rt_shadow_call.flags = RT_SHADOW_CALL_IGNORE;
-	const uint end = min(rt_shadow_call.first + rt_shadow_call.count, RT_SHADOW_CALL_BATCH_MAX);
-	for (uint i = rt_shadow_call.first; i < end; i++) {
-		if (rt_shadow_call_candidate(i)) {
+	for (uint i = 0u; i < RT_SHADOW_CALL_BATCH_MAX; i++) {
+		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i)) {
 			rt_shadow_call.flags = RT_SHADOW_CALL_ACCEPT;
 			return;
 		}
