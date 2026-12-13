@@ -2144,3 +2144,29 @@ Default off (0). Lavapipe, 480x270, raster, no reprojection, against budget 0: w
 which is what the budget bounds. The cost map (--debug-cost) shows the radiance, not the cost, over the near clouds in
 the shafts view, so its numbers there are not used. The 4090 A/B (meadow PT sky passes, budget 0 / 16 / 24 through the
 grass bench's --sky-params) decides the default.
+
+## Sky cost: a lighting budget a ray, and where the longest rays go (13 Dec 2026; issue 435)
+
+Built on the sample budget (PR 475). Research, latest first: Unreal 5.5/5.6 bounds its view rays by sample count and
+distance (r.VolumetricCloud.ViewRaySampleMaxCount, DistanceToSampleCountMax) and scales its shadow samples down along
+the view ray (ShadowViewSampleCountScale); Nubis Cubed (Schneider 2023) reads a baked light field instead of marching
+toward the sun; the HPG 2026 neural cloud shading paper replaces the light march with a small network (a later
+option). The common move is to spend full lighting on the first samples of a ray only.
+
+`cloud_light_budget` (0 off, the default): a ray's cloud samples past it are lit as the samples behind 85% of the
+pixel's cover already are (no near detail reads, no sky probes, the grid read at the sample itself); outside the light
+grid's box they also skip the coarse sun march and take four doubling steps from 256 m to the layer's top (16 reads
+to 4). Lavapipe, 480x270, async compute sky, vs off:
+
+| view | budget | half res | worst 32 px wave, reads p99 | worst 256 px tile |
+|---|---|---|---|---|
+| clouds_up | 8 | -4 to -8% | 182 -> 159 (-13%) | 49.0 dB |
+| clouds_up | 16 | ~0 | 182 | 96 dB |
+| shafts (low sun, cover 0.6) | 8 / 16 | within noise | unchanged | 75.6 / 76 dB |
+
+Where the longest rays go: the cost map's top half (sky only; the bottom half is ground, which polluted earlier
+maxima) in the low-sun horizon view shows the longest rays are clear-air long steps out to the far horizon (130 to 210
+iterations, under 13 cloud samples), not lighting. A step budget (steps growing 1.1x past N iterations, as Frostbite
+and Unreal's distance caps) cut the longest rays' iterations by half at N 64 but lost the far clouds (31.7 dB; N 96
+36.9 dB; N 128 62 dB for -4%): not shipped. The exact lever for those rays is empty-space skipping past the light
+grid's box, from the cells' reach mask (76.8 km window, 8 texels a 1.2 km cell): next.
