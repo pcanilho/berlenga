@@ -55,6 +55,7 @@
 #include "servers/rendering/scan_texture_limit.h"
 
 #include "modules/terrain_deform/terrain_data_map_3d.h"
+#include "modules/terrain_deform/world_progress.h"
 #include "modules/weather/weather_map_3d.h"
 #include "modules/weather/weather_sky_material.h"
 #include "modules/world/world_contracts.h"
@@ -6868,6 +6869,10 @@ Error VegetationField3D::populate() {
 		return ERR_UNCONFIGURED;
 	}
 	_copy_context(setup);
+	// In the editor this holds the main thread (a world's plants, all at once): the dialog shows past half a second.
+	const int species_total = setup.species.size();
+	WorldProgress progress("vegetation_populate", RTR("Plants"), species_total + 3);
+	progress.step(RTR("Cover and canopy"), 0);
 	_build_cover(setup);
 	_build_canopy(setup);
 	const Rect2 rect = setup.rect;
@@ -6875,9 +6880,15 @@ Error VegetationField3D::populate() {
 			Vector2i(int(Math::ceil((rect.position.x + rect.size.x) / tile_size)) - int(Math::floor(rect.position.x / tile_size)),
 					int(Math::ceil((rect.position.y + rect.size.y) / tile_size)) - int(Math::floor(rect.position.y / tile_size))));
 	// A rock_field: its stones over the whole map (the field places it all at once).
+	progress.step(RTR("Stones"), 1);
 	_rocks_for(setup, rect, setup.obstacles);
 	LocalVector<TileOut> outs;
-	_place(setup, tiles, false, outs);
+	// Placed in slices of a tenth of a second, so the dialog moves species by species (the result is one call's).
+	PlaceRun run;
+	while (!_place_run(setup, tiles, false, outs, nullptr, run, OS::get_singleton()->get_ticks_usec() + 100000)) {
+		progress.step(vformat(RTR("Placing: species %d of %d"), MIN(run.next_species + 1, species_total), species_total), 2 + run.next_species);
+	}
+	progress.step(RTR("Shade and far colour maps"), 2 + species_total);
 	const int species_count = setup.species.size();
 	placements.resize(species_count);
 	LocalVector<const LocalVector<Crown> *> crown_lists;
@@ -8765,7 +8776,9 @@ void VegetationField3D::queue_populate() {
 		return;
 	}
 	populate_queued = true;
-	callable_mp(this, &VegetationField3D::_queued_populate).call_deferred();
+	// Next frame rather than deferred: in a deferred-call flush the editor's progress dialog cannot open, and a world's
+	// populate there froze the editor silently (found by the freeze watch, editor-tools.md "Finding silent freezes").
+	WorldProgress::call_soon(callable_mp(this, &VegetationField3D::_queued_populate));
 }
 
 void VegetationField3D::_queued_populate() {
