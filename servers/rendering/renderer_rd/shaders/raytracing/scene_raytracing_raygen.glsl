@@ -1290,7 +1290,7 @@ bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_d
 	ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
 	ps.next_ray_dir = sky ? r.dir : normalize(x3 - ro);
 	path_pack(payload, ps);
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ro, 0.001, w1, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ro, 0.001, w1, 10000.0, 0);
 	ps = path_unpack(payload);
 	if (!(ps.hit_t > 0.0) || (ps.packed_bounces_flags & RT_IR_SURFACE_FLAG) == 0u) {
 		return false;
@@ -1433,7 +1433,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 		ps.hit_t = -1.0;
 		path_pack(payload, ps);
 		payload_set_cone_width(payload, cone_width);
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
 		ps = path_unpack(payload);
 		if (bounce == 1u) {
 			r_first_hit_t = ps.hit_t;
