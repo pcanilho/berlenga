@@ -744,6 +744,8 @@ func _world() -> void:
 			rocks.cliff_block_max_slope = float(args["cliff-max"]) # --cliff-max=76: the wall's courses stop there (the before frame)
 		if args.get("stone-scans", "1") != "0" and not args.has("test"): # --stone-scans=0: no scan detail on stones and caves (A/B)
 			print("stone scans: %d" % rocks.load_scan_set(_rock_scan_dir()))
+		if "scan_displacement" in rocks:
+			rocks.scan_displacement = args.get("scan-displacement", "1") != "0" # --scan-displacement=0: scan relief in the normal map only (A/B)
 		# Real scree stones out to the layer's radius: the ground shader keeps only their bed there (--shader-scree
 		# for the old parallax blocks under them, a before frame).
 		if not args.has("shader-scree"):

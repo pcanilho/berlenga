@@ -42,6 +42,7 @@ constexpr float RK_GRANITE_FRAGMENT_C = 1.45f;
 
 HashMap<int, Ref<ShaderMaterial>> RockGenerator::material_cache;
 Ref<Shader> RockGenerator::shared_shader;
+Ref<Shader> RockGenerator::displacing_shader;
 
 /* Rock types (docs/ideas/rocks.md, "Science") */
 
@@ -3158,6 +3159,15 @@ uniform sampler2D stone_scan_normal_b : hint_normal, filter_linear_mipmap_anisot
 uniform vec3 stone_scan_mean_b = vec3(1.0);
 uniform float stone_scan_scale_b = 0.5;
 uniform float stone_scan_normal_strength_b = 0.0;
+// The scans' relief as geometry (docs/ideas/tessellated-displacement.md): metres over each height map's range and the
+// map's value at the undisplaced surface (RockScan.displacement / midlevel, the scan author's published displacement);
+// 0 m leaves the mesh. The path tracer and raster dice it to a few pixels a point (tessellated_displacement).
+uniform sampler2D stone_scan_height_a : filter_linear_mipmap, repeat_enable;
+uniform float stone_scan_displacement_a = 0.0;
+uniform float stone_scan_midlevel_a = 0.5;
+uniform sampler2D stone_scan_height_b : filter_linear_mipmap, repeat_enable;
+uniform float stone_scan_displacement_b = 0.0;
+uniform float stone_scan_midlevel_b = 0.5;
 uniform vec3 ground_rock = vec3(0.107, 0.1, 0.089);
 uniform vec3 ground_scree = vec3(0.141, 0.133, 0.114);
 uniform vec3 ground_soil = vec3(0.033, 0.04, 0.01);
@@ -3357,6 +3367,43 @@ void vertex() {
 	v_random = packed < 1.0 ? packed : mod(packed, 64.0) / 64.0;
 	float q = floor(packed / 64.0);
 	v_slope = packed >= 64.0 ? vec2(mod(q, 256.0), floor(q / 256.0)) / 255.0 * 4.0 - 2.0 : vec2(0.0);
+	// The stone scan's relief along the normal: the same triplanar lookup in the stone's frame as fragment()'s, so the
+	// scan's normal map and its displaced surface agree. Filtered to the spacing the point stands for (LEADR-style
+	// band limit, Dupuy et al. 2013): the diced capture's DISPLACEMENT_SPACING, else a pixel at this distance (raster
+	// moves only the mesh's own vertices, which the dicer replaces near the camera).
+#ifdef STONE_DISPLACEMENT
+	if (stone_scan && !cliff_match) {
+		bool second = fract(v_random * 7.31) > 0.5;
+		float disp_m = second ? stone_scan_displacement_b : stone_scan_displacement_a;
+		if (disp_m > 0.0) {
+			float sc = second ? stone_scan_scale_b : stone_scan_scale_a;
+			vec3 lp = vec3(UV.x, UV2.x, UV.y);
+			float seed = v_random * 61.7;
+			vec3 ln = normalize(NORMAL);
+			vec3 tw = pow(abs(ln), vec3(4.0));
+			tw /= max(tw.x + tw.y + tw.z, 1e-4);
+			vec3 sg = sign(ln) + vec3(equal(sign(ln), vec3(0.0)));
+			vec3 sp = lp * v_scale + vec3(seed * 0.37, seed * 0.11, seed * 0.23);
+			vec2 ux = sp.zy * sc * vec2(sg.x, 1.0);
+			vec2 uy = sp.xz * sc * vec2(sg.y, 1.0);
+			vec2 uz = sp.xy * sc * vec2(-sg.z, 1.0);
+			float pix = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+			float spacing = max(DISPLACEMENT_SPACING, PROJECTION_MATRIX[3][3] != 0.0 ? pix : distance(v_world, CAMERA_POSITION_WORLD) * pix);
+			float h;
+			if (second) {
+				float lod = log2(max(spacing * sc * float(textureSize(stone_scan_height_b, 0).y), 1.0));
+				h = textureLod(stone_scan_height_b, ux, lod).r * tw.x + textureLod(stone_scan_height_b, uy, lod).r * tw.y + textureLod(stone_scan_height_b, uz, lod).r * tw.z;
+				h -= stone_scan_midlevel_b;
+			} else {
+				float lod = log2(max(spacing * sc * float(textureSize(stone_scan_height_a, 0).y), 1.0));
+				h = textureLod(stone_scan_height_a, ux, lod).r * tw.x + textureLod(stone_scan_height_a, uy, lod).r * tw.y + textureLod(stone_scan_height_a, uz, lod).r * tw.z;
+				h -= stone_scan_midlevel_a;
+			}
+			// Metres to vertex()'s (object) space along this normal.
+			DISPLACEMENT = h * disp_m / max(length(mat3(MODEL_MATRIX) * ln), 1e-6);
+		}
+	}
+#endif
 }
 
 void fragment() {
@@ -3978,14 +4025,10 @@ Ref<ShaderMaterial> RockGenerator::get_material(RockType p_type) {
 	if (Ref<ShaderMaterial> *m = material_cache.getptr(key)) {
 		return *m;
 	}
-	if (shared_shader.is_null()) {
-		shared_shader.instantiate();
-		shared_shader->set_code(get_shader_code());
-	}
 	const Lithology &l = get_lithology(RockType(key));
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(shared_shader);
+	m->set_shader(get_shader(false));
 	auto srgb = [](const Color &p_c) { return Vector3(p_c.r, p_c.g, p_c.b); }; // linear albedo, as the uniforms take it
 	m->set_shader_parameter("base_color", srgb(l.base));
 	m->set_shader_parameter("speck_color", srgb(l.speck));
@@ -4004,9 +4047,23 @@ Ref<ShaderMaterial> RockGenerator::get_material(RockType p_type) {
 	return m;
 }
 
+Ref<Shader> RockGenerator::get_shader(bool p_displacing) {
+	Ref<Shader> &sh = p_displacing ? displacing_shader : shared_shader;
+	if (sh.is_null()) {
+		String code = get_shader_code();
+		if (p_displacing) {
+			code = code.replace_first("shader_type spatial;\n", "shader_type spatial;\n#define STONE_DISPLACEMENT\n");
+		}
+		sh.instantiate();
+		sh->set_code(code);
+	}
+	return sh;
+}
+
 void RockGenerator::finish() {
 	material_cache.clear();
 	shared_shader.unref();
+	displacing_shader.unref();
 }
 
 
