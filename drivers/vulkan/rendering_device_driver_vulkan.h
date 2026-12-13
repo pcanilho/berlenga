@@ -161,6 +161,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	// compute pipeline it creates (registers, spills, ... as the driver names them) and each RT group's stack size.
 	bool pipeline_stats_enabled = false;
 	void _pipeline_stats_dump(VkPipeline p_pipeline, const String &p_kind, const VkRayTracingShaderGroupCreateInfoKHR *p_groups, uint32_t p_group_count);
+	String _pipeline_stats_shaders_label(VectorView<PipelineShader> p_shaders);
 	// Debug marker extensions.
 	VkDebugReportObjectTypeEXT _convert_to_debug_report_objectType(VkObjectType p_object_type);
 

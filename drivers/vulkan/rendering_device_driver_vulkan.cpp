@@ -8006,7 +8006,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
 	if (pipeline_stats_enabled) {
 		// Groups: general (raygen, miss) first, then hit groups (in the order the hit group slots were added), then callables.
-		_pipeline_stats_dump(vk_pipeline, vformat("rt_library general=%d hit_groups=%d callables=%d", p_general_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size()), shader_groups, group_count);
+		_pipeline_stats_dump(vk_pipeline, vformat("rt_library general=%d hit_groups=%d callables=%d", p_general_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size()) + _pipeline_stats_shaders_label(p_shaders), shader_groups, group_count);
 	}
 
 	return RaytracingPipelineID(vk_pipeline);
@@ -8141,7 +8141,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't link Vulkan raytracing pipeline (VkResult error %d).", err));
 	if (pipeline_stats_enabled) {
 		// Own groups only (raygen, miss, then own hit groups); each library's groups were printed when it was made.
-		_pipeline_stats_dump(vk_pipeline, vformat("rt_linked raygen=%d miss=%d own_hit_groups=%d libraries=%d", p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_own_hit_groups.size(), p_libraries.size()), shader_groups, own_group_count);
+		_pipeline_stats_dump(vk_pipeline, vformat("rt_linked raygen=%d miss=%d own_hit_groups=%d libraries=%d", p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_own_hit_groups.size(), p_libraries.size()) + _pipeline_stats_shaders_label(p_shaders), shader_groups, own_group_count);
 	}
 
 	return RaytracingPipelineID(vk_pipeline);
@@ -8241,6 +8241,25 @@ void RenderingDeviceDriverVulkan::command_compute_dispatch_indirect(CommandBuffe
 
 // ----- PIPELINE -----
 
+// BERLENGA_PIPELINE_STATS: which shaders and specialization constants a ray tracing pipeline holds, so a line can be
+// matched to a material and to the scene's real RT flags (constant 0) and hit group kind (constant 1).
+String RenderingDeviceDriverVulkan::_pipeline_stats_shaders_label(VectorView<PipelineShader> p_shaders) {
+	String names;
+	for (uint32_t i = 0; i < p_shaders.size(); i++) {
+		const String name = String(((const ShaderInfo *)p_shaders[i].shader.id)->name).replace(" ", "_");
+		if (!names.split(",").has(name)) {
+			names += (names.is_empty() ? "" : ",") + name;
+		}
+	}
+	String spec;
+	if (p_shaders.size()) {
+		for (uint32_t k = 0; k < p_shaders[0].specialization_constants.size(); k++) {
+			spec += vformat("%sc%d=0x%x", spec.is_empty() ? "" : ",", p_shaders[0].specialization_constants[k].constant_id, p_shaders[0].specialization_constants[k].int_value);
+		}
+	}
+	return vformat(" shaders=%s spec=%s", names.is_empty() ? String("-") : names, spec.is_empty() ? String("-") : spec);
+}
+
 void RenderingDeviceDriverVulkan::_pipeline_stats_dump(VkPipeline p_pipeline, const String &p_kind, const VkRayTracingShaderGroupCreateInfoKHR *p_groups, uint32_t p_group_count) {
 	// BERLENGA_PIPELINE_STATS: one PIPELINE_STATS line per executable the driver reports (its own statistic names,
 	// spaces as _), then for ray tracing pipelines one RT_GROUP_STACK line with each group's stack bytes
@@ -8249,7 +8268,13 @@ void RenderingDeviceDriverVulkan::_pipeline_stats_dump(VkPipeline p_pipeline, co
 		return;
 	}
 	const uint64_t id = (uint64_t)p_pipeline;
-	if (device_functions.GetPipelineExecutablePropertiesKHR && device_functions.GetPipelineExecutableStatisticsKHR) {
+	if (!device_functions.GetPipelineExecutablePropertiesKHR || !device_functions.GetPipelineExecutableStatisticsKHR) {
+		static bool warned = false;
+		if (!warned) {
+			warned = true;
+			print_line("PIPELINE_STATS unsupported: the driver has no VK_KHR_pipeline_executable_properties (RT_GROUP_STACK lines only).");
+		}
+	} else {
 		VkPipelineInfoKHR pipeline_info = {};
 		pipeline_info.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR;
 		pipeline_info.pipeline = p_pipeline;
