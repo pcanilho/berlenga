@@ -84,6 +84,11 @@ static uint64_t slow_tick_gpu_mark = 0;
 static uint64_t slow_tick_server_begin = 0;
 static uint64_t slow_tick_gpu_begin = 0;
 
+static String _slow_tick_owner_name(uint64_t p_id) {
+	Node *n = ObjectDB::get_instance<Node>(ObjectID(p_id));
+	return n == nullptr ? String("(freed)") : (n->is_inside_tree() ? String(n->get_path()) : String(n->get_name()));
+}
+
 static void _slow_tick_server_snapshot() {
 	slow_tick_server_mark = SlowCallTrace::server_usec;
 	slow_tick_gpu_mark = SlowCallTrace::gpu_wait_usec;
@@ -1253,6 +1258,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 			continue;
 		}
 
+		if (trace) {
+			SlowCallTrace::owner_id = (uint64_t)n->get_instance_id();
+		}
 		if (p_physics) {
 			if (n->is_physics_processing_internal()) {
 				n->notification(Node::NOTIFICATION_INTERNAL_PHYSICS_PROCESS);
@@ -1269,6 +1277,7 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 			}
 		}
 		if (trace) {
+			SlowCallTrace::owner_id = 0;
 			const uint64_t now = OS::get_singleton()->get_ticks_usec();
 			_slow_tick_node(n, now - trace_from);
 			trace_from = now;
@@ -2240,6 +2249,7 @@ SceneTree::SceneTree() {
 	if (OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS")) {
 		slow_tick.threshold_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0);
 		SlowCallTrace::enable_from_environment();
+		SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	}
 	if (singleton == nullptr) {
 		singleton = this;

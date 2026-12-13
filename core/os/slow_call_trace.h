@@ -20,6 +20,8 @@
 
 #include "core/typedefs.h"
 
+#include "core/string/ustring.h"
+
 #include <cstdint>
 
 // Slow call trace, the server side of the slow tick trace (BERLENGA_SLOW_TICK_MS, see SceneTree).
@@ -46,6 +48,10 @@ public:
 	static thread_local const char *current; // outermost server call in flight on this thread, or nullptr
 	static thread_local uint64_t server_usec; // time inside outermost server calls on this thread
 	static thread_local uint64_t gpu_wait_usec; // fence waits outside frame pacing on this thread
+	// The node whose step is running on the main thread (set by SceneTree), named in GPU WAIT lines: a module that
+	// calls RenderingDevice directly makes no server call to name.
+	static inline uint64_t owner_id = 0; // ObjectID of that node, 0 for none
+	static inline String (*owner_name)(uint64_t p_id) = nullptr;
 
 	static void enable_from_environment();
 	// Main thread: the slowest calls of the current step, cleared by begin_step().

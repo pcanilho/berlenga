@@ -119,7 +119,11 @@ void SlowGpuWait::_end() {
 	}
 	slow_gpu_wait_reports++;
 	const char *call = SlowCallTrace::current != nullptr ? SlowCallTrace::current : "no server call";
-	String line = vformat("GPU WAIT %.1f ms: %s, in %s, %s thread", usec / 1000.0, reason, call, Thread::is_main_thread() ? "main" : "other");
+	const bool main = Thread::is_main_thread();
+	String line = vformat("GPU WAIT %.1f ms: %s, in %s, %s thread", usec / 1000.0, reason, call, main ? "main" : "other");
+	if (main && SlowCallTrace::owner_id != 0 && SlowCallTrace::owner_name != nullptr) {
+		line += ", node " + SlowCallTrace::owner_name(SlowCallTrace::owner_id);
+	}
 	if (bytes > 0) {
 		line += vformat(" (%.1f MB)", bytes / (1024.0 * 1024.0));
 	}
