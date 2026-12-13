@@ -246,7 +246,7 @@ void keep_budget(const String &p_path, uint64_t p_size) {
 
 } // namespace
 
-WorldCacheKey::WorldCacheKey(const char *p_stage) {
+WorldCacheKey::WorldCacheKey(const char *p_stage, CodeKey p_code) {
 	resolve();
 	stage = p_stage;
 	CryptoCore::SHA256Context *c = memnew(CryptoCore::SHA256Context);
@@ -255,7 +255,9 @@ WorldCacheKey::WorldCacheKey(const char *p_stage) {
 	const char tag[] = "berlenga world cache 3"; // 2: large pieces by XXH64 digest; 3: code fingerprint, not the exe
 	bytes(tag, sizeof(tag));
 	bytes(p_stage, strlen(p_stage) + 1);
-	bytes(code_key, sizeof(code_key));
+	if (p_code == CODE_KEY_BUILD) {
+		bytes(code_key, sizeof(code_key));
+	}
 }
 
 WorldCacheKey::~WorldCacheKey() {
