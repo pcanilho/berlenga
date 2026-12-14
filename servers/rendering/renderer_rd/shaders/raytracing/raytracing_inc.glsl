@@ -168,6 +168,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
 #define RT_VIS_DYNAMIC_GEOMETRY 29
+#define RT_VIS_TEXTURE_MIP 30
 
 // True when p_vis_mode traces transparency peels: normal shading, and the debug views that show transparent layers.
 bool rt_debug_keeps_transparency(int p_vis_mode) {
@@ -274,6 +275,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_BEACH_HEIGHT 121
 #define RT_PARAM_GROUND_SAND_SCAN_HEIGHT 122 // the sand and beach scans' height maps
 #define RT_PARAM_GROUND_BEACH_SCAN_HEIGHT 123
+#define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
 
 // ============================================================================
 // PATHTRACING PAYLOAD (32 bytes, fp16/unorm-packed)
