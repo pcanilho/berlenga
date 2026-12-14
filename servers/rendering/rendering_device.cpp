@@ -1343,6 +1343,11 @@ uint32_t RenderingDevice::acceleration_structure_get_instance_size() const {
 	return driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 }
 
+uint64_t RenderingDevice::acceleration_structure_get_memory_size(RID p_acceleration_structure) {
+	const AccelerationStructure *as = acceleration_structure_owner.get_or_null(p_acceleration_structure);
+	return as ? driver->acceleration_structure_get_size_bytes(as->driver_id) : 0;
+}
+
 Error RenderingDevice::acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 	ERR_FAIL_NULL_V(r_record, ERR_INVALID_PARAMETER);
@@ -9371,6 +9376,7 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
+	dispose_count_at_advance = _dispose_count(frame);
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
@@ -9719,6 +9725,66 @@ void RenderingDevice::_log_memory_report() {
 		print_line(vformat("  %8.1f MB  in %d buffers  %s", grouped[i].size * mb, grouped[i].width, grouped[i].name));
 	}
 
+	// One machine-readable line of budget categories (docs/ideas/vram-budget.md), for gates and run-to-run comparison.
+	// Buffers fall into a category by their name's prefix; "unattributed" is whatever nobody named yet.
+	uint64_t cat_mesh = 0;
+	uint64_t cat_multimesh = 0;
+	uint64_t cat_rt_geometry = 0;
+	uint64_t cat_pt_state = 0;
+	uint64_t cat_unattributed = 0;
+	uint64_t cat_other_buffers = 0;
+	for (const Entry &e : entries) {
+		const int space = e.name.find(" ");
+		const String name = space >= 0 ? e.name.substr(space + 1) : e.name; // Without the buffer kind.
+		if (name.begins_with("Mesh ") || name.begins_with("Skeleton")) {
+			cat_mesh += e.size;
+		} else if (name.begins_with("MultiMesh")) {
+			cat_multimesh += e.size;
+		} else if (name.begins_with("RT MM") || name.begins_with("RT vertex capture") || name.begins_with("RT cage") || name.begins_with("RT deformed") ||
+				name.begins_with("RT cluster") || name.begins_with("RT OMM") || name.begins_with("RT swept sphere") || name.begins_with("RT procedural") ||
+				name.begins_with("RT BLAS")) {
+			cat_rt_geometry += e.size;
+		} else if (name.begins_with("RT ")) {
+			cat_pt_state += e.size;
+		} else if (name.begins_with("(unnamed)")) {
+			cat_unattributed += e.size;
+		} else {
+			cat_other_buffers += e.size;
+		}
+	}
+	uint64_t cat_blas = 0;
+	uint64_t cat_blas_captured = 0;
+	uint64_t cat_tlas = 0;
+	for (const RID &rid : acceleration_structure_owner.get_owned_list()) {
+		const AccelerationStructure *as = acceleration_structure_owner.get_or_null(rid);
+		if (as == nullptr || !as->driver_id) {
+			continue;
+		}
+		const uint64_t size = driver->acceleration_structure_get_size_bytes(as->driver_id);
+		if (as->type == RDD::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
+			cat_tlas += size;
+		} else if (as->debug_name.contains("captured")) {
+			cat_blas_captured += size;
+		} else {
+			cat_blas += size;
+		}
+	}
+	{
+		uint64_t video_budget = 0;
+		uint64_t video_usage = 0;
+		driver->get_video_memory_info(video_budget, video_usage);
+		uint64_t allocation_bytes = 0;
+		uint64_t block_bytes = 0;
+		uint32_t allocation_count = 0;
+		uint32_t block_count = 0;
+		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
+		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f",
+				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
+				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb));
+	}
+
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.
 	HashMap<String, Entry> as_groups;
 	for (const RID &rid : acceleration_structure_owner.get_owned_list()) {
@@ -9786,6 +9852,13 @@ void RenderingDevice::_update_recording_settings() {
 	}
 }
 
+uint32_t RenderingDevice::_dispose_count(int p_frame) const {
+	const Frame &f = frames[p_frame];
+	return f.buffers_to_dispose_of.size() + f.textures_to_dispose_of.size() + f.framebuffers_to_dispose_of.size() + f.samplers_to_dispose_of.size() +
+			f.shaders_to_dispose_of.size() + f.uniform_sets_to_dispose_of.size() + f.render_pipelines_to_dispose_of.size() + f.compute_pipelines_to_dispose_of.size() +
+			f.acceleration_structures_to_dispose_of.size() + f.micromaps_to_dispose_of.size() + f.raytracing_pipelines_to_dispose_of.size();
+}
+
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
@@ -9820,6 +9893,25 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 
 	// Erase pending resources.
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
+	static const bool lifetime_selftest = OS::get_singleton()->get_environment("BERLENGA_RD_LIFETIME_SELFTEST") == "1";
+	if (lifetime_selftest && dispose_count_at_advance >= 0 && frames_drawn == 8) {
+		// Proves the check below fires: a buffer queued here would be freed before the frames in flight finish.
+		Buffer probe;
+		probe.driver_id = driver->buffer_create(256, RDD::BUFFER_USAGE_STORAGE_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+		probe.size = 256;
+		buffer_memory.add(probe.size);
+		frames[frame].buffers_to_dispose_of.push_back(probe);
+	}
+	if (dispose_count_at_advance >= 0) {
+		const uint32_t now = _dispose_count(frame);
+		if (now > uint32_t(dispose_count_at_advance)) {
+			lifetime_violations++;
+			if (lifetime_violations <= 8) {
+				ERR_PRINT(vformat("RD lifetime: %d resource(s) were queued for disposal on frame %d after it came round and before its pending frees; they are freed now while the frames still in flight may use them. Queue them after _free_pending_resources(), or on the frame that last used them.", now - uint32_t(dispose_count_at_advance), frames_drawn));
+			}
+		}
+		dispose_count_at_advance = -1;
+	}
 	_free_pending_resources(frame);
 	_acceleration_structure_compaction_begin_frame();
 	// After this frame's pending resources are freed: a shrunk scratch buffer goes to this frame's list and is freed
