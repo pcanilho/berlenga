@@ -332,7 +332,13 @@ func _process(_delta: float) -> void:
 	if n == 30:
 		print("solver: %s" % ("GPU" if water.call("is_solving_on_gpu") else "CPU"))
 	if dump != "" and n == frames:
+		DirAccess.make_dir_recursive_absolute(dump.get_base_dir())
 		var f := FileAccess.open(dump, FileAccess.WRITE)
+		if f == null:
+			# Without this a missing folder stopped the script here every frame from then on, so the run never quit.
+			push_error("live_water: cannot write --dump=%s (%s)" % [dump, error_string(FileAccess.get_open_error())])
+			get_tree().quit(1)
+			return
 		f.store_line("volume %.6f lost %.6f" % [water.call("get_total_volume"), water.call("get_volume_out")])
 		print("main-thread cost from frame 31: mean %.3f ms a tick, max %.3f; frame GPU time mean %.3f ms" % [cost_sum / maxi(n - 30, 1), cost_max, gpu_sum / maxi(n - 30, 1)])
 		var half := 0.5 * (SIZE - 1.0)

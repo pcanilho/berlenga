@@ -152,6 +152,12 @@ uniform float cloud_refine_relax : hint_range(1, 4) = 3.0;
 // as long as its slowest lane).
 uniform float cloud_sample_budget : hint_range(0, 256, 1) = 0.0; // a float, so bench --sky-params can set it
 uniform float cloud_sample_growth : hint_range(1, 4) = 1.5;
+// A ray's lighting budget (0: none): its cloud samples past this many are lit the cheap way, as the samples behind 85% of
+// the pixel's cover already are: the sun's path from the light grid read at the sample (no near detail, no coarse
+// march), the sky's light without the probes. Unreal 5 scales its shadow samples down along the view ray
+// (r.VolumetricCloud.ShadowViewSampleCountScale); Nubis Cubed reads its baked light field. The lighting is most of a
+// long ray's density reads, so this bounds the longest rays harder than the sample budget alone.
+uniform float cloud_light_budget : hint_range(0, 256, 1) = 0.0; // a float, so bench --sky-params can set it
 uniform float cloud_debug_cost = 0.0; // 1: the cumulus march's cost per pixel in place of the sky (iterations / 1024, cloud samples / 512, density reads / 8192), unscaled, with a 0 to 1 ramp along the top 3% (sky bench --debug-cost); 2: the iterations split into clear-air long steps / 1024, empty short steps / 512, samples / 8192
 // Iridescence on thin, newly formed wave cloud near the sun (diffraction by small uniform droplets): its strength.
 uniform float cloud_iridescence : hint_range(0, 1) = 0.8;
@@ -647,7 +653,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			if (owned) {
 				vec4 sa = vec4(p, t);
 				vec4 sb = vec4(ct, st_l, vis);
-				vec4 sc = vec4(sigma, profile, transmittance * (1.0 - tr), 0.0);
+				vec4 sc = vec4(sigma, profile, transmittance * (1.0 - tr), float(n_lit));
 				if (nb == 0) {
 					lb_a0 = sa;
 					lb_b0 = sb;
@@ -685,7 +691,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				vec2 ct = sb.xy;
 				float st = sb.z;
 				float lt = sa.w;
-				float lvis = sb.w;
+				// Past the lighting budget: lit as a sample behind most of the pixel's cover (the gates below read lvis).
+				bool cheap = cloud_light_budget > 0.0 && sc.w > cloud_light_budget;
+				float lvis = cheap ? 0.0 : sb.w;
+				float g_read = cheap ? 0.0 : cloud_light_grid_read;
 				float sigma = sc.x;
 				float profile = sc.y;
 				vec3 light = vec3(0.0);
@@ -730,8 +739,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				// against a low sun start hundreds of metres apart along it, so a clear path took on its neighbours' clouds and
 				// sunlit rims went dull. Reading where the path crosses a level's height leaves only the 256 m across.
 				float grid_dy = (cloud_light_grid_y.y - cloud_light_grid_y.x) / float(textureSize(cloud_light_grid, 0).z);
-				float grid_f = (p.y + sun_dir.y * cloud_light_grid_read - cloud_light_grid_y.x) / grid_dy - 0.5;
-				float grid_d = cloud_light_grid_read + (ceil(grid_f) - grid_f) * grid_dy / max(sun_dir.y, 0.02);
+				float grid_f = (p.y + sun_dir.y * g_read - cloud_light_grid_y.x) / grid_dy - 0.5;
+				float grid_d = g_read + (ceil(grid_f) - grid_f) * grid_dy / max(sun_dir.y, 0.02);
 				vec3 gp = p + sun_dir * grid_d;
 				vec3 grid_uvw = vec3((gp.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp.z - cloud_light_grid_box.y) / cloud_light_grid_box.z, (gp.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 				bool grid = cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(grid_uvw, vec3(0.0))) && all(lessThanEqual(grid_uvw.xy, vec2(1.0)));
@@ -744,6 +753,12 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 					if (!near_detailed) {
 						step_l = 64.0;
 					}
+				}
+				if (cheap && !grid) {
+					// Past the lighting budget and outside the grid's box (far clouds): no coarse march, the march to the
+					// top alone in four steps doubling from 256 m (3.8 km of the sun's path, the 16 reads of both cut to 4).
+					coarse = 0;
+					step_l = 256.0;
 				}
 				float grid_z = (ceil(grid_f) + 0.5) * grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
 				// The grid's next level, a level's climb along the path (see tau_grid below).
@@ -811,7 +826,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 						// the top of the cumulus layer, steps doubling. The coarse march alone stopped some 2 km along the path,
 						// short of a big cloud's top behind its base, so far bases came out lighter than near ones, with a line
 						// where the box ended (a home-page loop, 3 Dec 2026).
-						if (do_top && j < 8 && top_d < d_top) {
+						if (do_top && j < (cheap ? 4 : 8) && top_d < d_top) {
 							s = min(top_step, d_top - top_d);
 							q = p + sun_dir * (top_d + 0.5 * s);
 						} else {
@@ -854,6 +869,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 						dbg_eval++;
 						tau_b_part = e;
 					} else if (ph == 2) {
+						dbg_eval++;
 						tau_top += e;
 						top_d += s;
 						top_step *= 2.0;
