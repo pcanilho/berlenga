@@ -69,6 +69,11 @@ private:
 		SafeFlag completed;
 		SafeNumeric<uint32_t> finished;
 		uint32_t tasks_used = 0;
+		// The group's work, so a thread waiting for it can run the items nobody has taken yet (_wait_helps).
+		Callable callable;
+		void (*native_group_func)(void *, uint32_t) = nullptr;
+		void *native_func_userdata = nullptr;
+		BaseTemplateUserdata *template_userdata = nullptr;
 	};
 
 	struct Task {
@@ -187,6 +192,11 @@ private:
 	// Slow task trace (environment BERLENGA_SLOW_POOL_MS): prints each task (or group share) that ran longer than the
 	// threshold, with its description or method, the code address that added it, priority and thread.
 	uint64_t slow_task_usec = 0;
+	// A thread waiting for a group runs the group's items nobody has taken yet (retraction: UE Tasks TryRetractAndExecute,
+	// oneTBB task_group::wait), so a main-thread wait never sits behind unrelated long tasks on every worker.
+	// Environment BERLENGA_WTP_WAIT_HELPS=0 turns it off for A/B runs.
+	bool wait_helps = true;
+	void _wait_help_group(Group *p_group);
 	static constexpr uint64_t LOW_PRIORITY_SLICE_USEC = 10000; // A low priority group share's turn while others wait.
 	void _slow_task_report(const Task *p_task, void *p_func, uint64_t p_begin, uint64_t p_usec, bool p_low_priority, int p_thread);
 

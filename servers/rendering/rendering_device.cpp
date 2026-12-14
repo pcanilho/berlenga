@@ -9790,8 +9790,6 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		ERR_FAIL_COND(!reset);
 	}
 
-	_acceleration_structure_scratch_trim();
-
 	if (p_presented) {
 		GodotProfileZoneGrouped(_profile_zone, "update_perf_report");
 		update_perf_report();
@@ -9812,6 +9810,9 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
 	_free_pending_resources(frame);
 	_acceleration_structure_compaction_begin_frame();
+	// After this frame's pending resources are freed: a shrunk scratch buffer goes to this frame's list and is freed
+	// when the frame comes round again, after the frames still in flight (which may build with it) have finished.
+	_acceleration_structure_scratch_trim();
 
 	// Advance staging buffers if used.
 	if (upload_staging_buffers.used) {
