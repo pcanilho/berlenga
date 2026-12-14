@@ -4090,6 +4090,7 @@ void RenderingServer::init() {
 	// Geometry streaming into a fixed memory pool (docs/ideas/geometry-streaming-pool.md): 0 = auto (video memory / 48,
 	// 256 MB to 2 GB). Read when the pool is created.
 	GLOBAL_DEF_RST("rendering/streaming/geometry_streaming", false);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::STRING, "rendering/streaming/geometry_page_cache", PROPERTY_HINT_DIR), "user://geometry_pages");
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/geometry_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/max_page_uploads", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/min_page_age_frames", PROPERTY_HINT_RANGE, "1,240,1"), 16);
