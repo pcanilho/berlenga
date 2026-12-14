@@ -74,6 +74,13 @@
 #include "scene/resources/immediate_mesh.h"
 #include "scene/resources/packed_scene.h"
 #include "servers/rendering/rendering_server.h"
+#ifdef RD_ENABLED
+#include "servers/rendering/rendering_device.h"
+#endif
+#include "modules/modules_enabled.gen.h" // For texture_streaming.
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+#include "main/performance.h"
+#endif
 
 using namespace Node3DEditorConstants;
 
@@ -3747,6 +3754,29 @@ void Node3DEditorViewport::_notification(int p_what) {
 					text += "\n" + vformat(TTR("RT AS Scratch: %04d / %04d MB (%03d rollovers)"), rt_mb(Viewport::RENDER_INFO_RT_SCRATCH_USED_KB), rt_mb(Viewport::RENDER_INFO_RT_SCRATCH_SIZE_KB), rt_info(Viewport::RENDER_INFO_RT_SCRATCH_ROLLOVERS));
 					text += "\n" + vformat(TTR("RT Capture Arena: %04d / %04d MB"), rt_mb(Viewport::RENDER_INFO_RT_CAPTURE_ARENA_USED_KB), rt_mb(Viewport::RENDER_INFO_RT_CAPTURE_ARENA_SIZE_KB));
 				}
+#ifdef RD_ENABLED
+				// Video memory the RenderingDevice holds, for all viewports: textures (streamed textures in brackets),
+				// buffers (AS scratch included) and acceleration structures.
+				if (const RenderingDevice *rd = RenderingDevice::get_singleton()) {
+					auto mb = [](uint64_t p_bytes) { return int64_t((p_bytes + 999999) / 1000000); };
+					text += "\n\n" + vformat(TTR("VRAM: %d MB, Tex: %d"), mb(rd->get_memory_usage(RenderingDevice::MEMORY_TOTAL)), mb(rd->get_memory_usage(RenderingDevice::MEMORY_TEXTURES)));
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+					text += vformat(" (%d)", mb(Performance::get_singleton()->get_monitor(Performance::RENDER_STREAMING_TEXTURE_MEM_USED)));
+#endif
+					text += "\n" + vformat(TTR("Buf: %d"), mb(rd->get_memory_usage(RenderingDevice::MEMORY_BUFFERS)));
+					// MEMORY_ACCELERATION_STRUCTURES walks every structure, so it is refreshed twice a second.
+					static uint64_t as_bytes = 0;
+					static uint64_t as_msec = 0;
+					const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+					if (as_msec == 0 || now_msec - as_msec >= 500) {
+						as_bytes = rd->get_memory_usage(RenderingDevice::MEMORY_ACCELERATION_STRUCTURES);
+						as_msec = now_msec;
+					}
+					if (as_bytes > 0) {
+						text += vformat(TTR(", AS: %d"), mb(as_bytes));
+					}
+				}
+#endif // RD_ENABLED
 
 				info_label->set_text(text);
 			}
