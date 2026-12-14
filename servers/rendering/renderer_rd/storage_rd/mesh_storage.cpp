@@ -34,12 +34,14 @@
 #include "geometry_streaming.h"
 
 #include "core/config/project_settings.h"
+#include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
-#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
+
+#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 #include "thirdparty/meshoptimizer/meshoptimizer.h"
@@ -486,6 +488,35 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 // their shared borders locked, level after level. Every level's clusters go into one index buffer, each row
 // carrying its own group's simplified bounds and the bounds of the group it came from: the GPU draws a cluster when
 // its own group is too coarse for the view and the finer one fine enough, the cut Nanite draws, crack-free.
+// BERLENGA_CLUSTER_PAGES_DUMP=DIR: each hierarchy's page source as DIR/pages_<clusters>_<n>.bin, for
+// tools/cluster_cut_check.cpp (which replays the streamed cut on it). Little-endian uint32 counts, then arrays:
+// clusters, page groups, hierarchy groups + 1, parents; table rows (CLUSTER_ROW_SIZE bytes each); per cluster
+// cluster_group, cluster_source_group, cluster_refined; refined_group_offsets; refined_groups; per page group depth;
+// group_parent_offsets; group_parents.
+static void _dump_cluster_pages(const MeshStorage::ClusterPages &p_pages) {
+	static const String dir = OS::get_singleton()->get_environment("BERLENGA_CLUSTER_PAGES_DUMP");
+	if (dir.is_empty()) {
+		return;
+	}
+	static SafeNumeric<uint32_t> serial;
+	const String path = dir.path_join(vformat("pages_%d_%d.bin", p_pages.cluster_count, serial.increment()));
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+	ERR_FAIL_COND_MSG(f.is_null(), "Can't write " + path);
+	const uint32_t counts[4] = { p_pages.cluster_count, p_pages.groups.size(), p_pages.refined_group_offsets.size(), p_pages.group_parents.size() };
+	f->store_buffer(reinterpret_cast<const uint8_t *>(counts), sizeof(counts));
+	f->store_buffer(p_pages.table.ptr(), p_pages.table.size());
+	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.cluster_group.ptr()), p_pages.cluster_group.size() * 4);
+	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.cluster_source_group.ptr()), p_pages.cluster_source_group.size() * 4);
+	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.cluster_refined.ptr()), p_pages.cluster_refined.size() * 4);
+	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.refined_group_offsets.ptr()), p_pages.refined_group_offsets.size() * 4);
+	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.refined_groups.ptr()), p_pages.refined_groups.size() * 4);
+	for (const MeshStorage::ClusterGroup &group : p_pages.groups) {
+		f->store_32(uint32_t(group.depth));
+	}
+	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.group_parent_offsets.ptr()), p_pages.group_parent_offsets.size() * 4);
+	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.group_parents.ptr()), p_pages.group_parents.size() * 4);
+}
+
 // p_foliage: dilate open cluster borders as the levels simplify (positions kept per cluster in r_pages), for the pages
 // only. p_vertex_bytes: what a page stores per cluster vertex, to size groups to pages.
 static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, bool p_foliage, uint32_t p_vertex_bytes, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, MeshStorage::ClusterPages &r_pages) {
@@ -734,7 +765,8 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		packed_of[r] = i;
 		r_pages.groups[i] = out.runs[r];
 	}
-	// Parents: run P holds a cluster simplified from group G, so P is a parent of every run of G.
+	// Parents: run P holds a cluster simplified from group G, so every run of P's group is a parent of every run of G
+	// (a group is swapped whole, so all its parts must be in before any finer group).
 	LocalVector<uint32_t> group_run_offsets; // per clodBuild group: its runs (runs of a group are consecutive)
 	group_run_offsets.resize(out.groups.size() + 1);
 	memset(group_run_offsets.ptr(), 0, group_run_offsets.size() * sizeof(uint32_t));
@@ -753,8 +785,11 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			if (refined < 0) {
 				continue;
 			}
+			const uint32_t own = out.run_group[r];
 			for (uint32_t child = group_run_offsets[refined]; child < group_run_offsets[refined + 1]; child++) {
-				parents[packed_of[child]].push_back(packed_of[r]);
+				for (uint32_t part = group_run_offsets[own]; part < group_run_offsets[own + 1]; part++) {
+					parents[packed_of[child]].push_back(packed_of[part]);
+				}
 			}
 		}
 	}
@@ -771,6 +806,19 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		}
 	}
 	r_pages.group_parent_offsets[run_count] = r_pages.group_parents.size();
+	r_pages.cluster_group.resize(count);
+	for (uint32_t r = 0; r < run_count; r++) {
+		for (uint32_t c = out.runs[r].first_cluster; c < out.runs[r].first_cluster + out.runs[r].cluster_count; c++) {
+			r_pages.cluster_group[c] = packed_of[r];
+		}
+	}
+	r_pages.cluster_refined.resize(count);
+	for (uint32_t c = 0; c < count; c++) {
+		r_pages.cluster_refined[c] = out.cluster_refined[c];
+	}
+	r_pages.cluster_source_group = out.cluster_group;
+	r_pages.refined_group_offsets = group_run_offsets;
+	r_pages.refined_groups = packed_of; // Runs are numbered group by group, so a group's runs are a range of them.
 	r_pages.table = r_table;
 	r_pages.indices = r_indices;
 	r_pages.index_16 = p_index_16;
@@ -782,6 +830,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 	r_pages.vertex_bytes = vertex_bytes;
 	r_pages.foliage = p_foliage;
 	r_count = count;
+	_dump_cluster_pages(r_pages);
 	return true;
 #else
 	return false;

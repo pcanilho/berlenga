@@ -83,6 +83,15 @@ public:
 		LocalVector<ClusterGroup> groups;
 		LocalVector<uint32_t> group_parent_offsets; // groups.size() + 1 entries.
 		LocalVector<uint32_t> group_parents;
+		// For a cut that keeps to resident groups (rt_cluster_cut.h): per cluster, the group holding it, its
+		// hierarchy group (clodBuild's, before page splits) and the one it was simplified from (< 0: original
+		// geometry). Hierarchy group h is groups refined_groups[refined_group_offsets[h] .. [h + 1]); it is swapped
+		// whole, so it counts as resident only when every part is.
+		LocalVector<uint32_t> cluster_group;
+		LocalVector<uint32_t> cluster_source_group;
+		LocalVector<int32_t> cluster_refined;
+		LocalVector<uint32_t> refined_group_offsets;
+		LocalVector<uint32_t> refined_groups;
 		LocalVector<uint32_t> cluster_position_first;
 		LocalVector<float> override_positions;
 		uint32_t vertex_bytes = 0; // Bytes a page stores per cluster vertex (the surface's vertex streams), as groups were sized.

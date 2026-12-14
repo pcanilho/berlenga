@@ -167,7 +167,7 @@ class RTClusters {
 	void _request_template(RTClusterTemplate *p_template, RID p_index_buffer, uint32_t p_index_bytes);
 	RTClusterTemplate *_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create);
 	bool _partition_dag(RTClusterTemplate *p_template, const uint8_t *p_indices);
-	void _cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod);
+	void _cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, uint32_t p_streaming);
 	void _process_readbacks();
 	Error _build_templates();
 	bool _ensure_buffer(RID &r_buffer, uint64_t &r_capacity, uint64_t p_size, bool p_cluster_storage, const char *p_name);
