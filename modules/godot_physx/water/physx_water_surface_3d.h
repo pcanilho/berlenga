@@ -40,16 +40,16 @@
 #include "core/os/spin_lock.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
+#include "scene/resources/material.h" // ShaderMaterial: get_water_material() returns it by Ref inline
+#include "scene/resources/mesh.h" // Mesh: get_surface_mesh() returns it by Ref inline
 
 #include "modules/world/world_contracts.h"
 
 #include <atomic>
 
 class Camera3D;
-class Mesh;
 class MeshInstance3D;
 class Material;
-class ShaderMaterial;
 class Texture2DRD;
 class Texture2D;
 class Image;
