@@ -37,7 +37,11 @@
 #include "water_wake_solver.h"
 
 #include "core/math/random_pcg.h"
+#include "core/os/semaphore.h"
 #include "core/os/spin_lock.h"
+#include "core/os/thread.h"
+#include "servers/rendering/rendering_server_types.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
 
@@ -730,6 +734,41 @@ private:
 	LocalVector<StringName> breaker_params;
 	Ref<Material> _breaker_material();
 	void _update_breakers();
+	// The lips' build on its own thread (physics/physx_3d/water/breakers_thread, read at enter): see _update_breakers().
+	struct BreakerJob {
+		// In (main thread, _breakers_kick()).
+		float time = 0.0f;
+		Transform3D to_local;
+		float origin_y = 0.0f;
+		float winding = 1.0f;
+		bool enabled = false;
+		bool pending = false; // a compute not yet applied
+		// Out (_breakers_compute()).
+		bool hide = false;
+		bool has_mesh = false;
+		RenderingServerTypes::SurfaceData surface;
+		LocalVector<Vector3> spray_points;
+		LocalVector<Vector3> spray_dirs;
+		LocalVector<float> spray_weights;
+		float spray_rate = 0.0f;
+		float spray_speed = 0.0f;
+		int points = 0;
+		int vertices = 0;
+		int triangles = 0;
+		float compute_ms = 0.0f;
+	} breaker_job;
+	bool breaker_thread_on = true;
+	bool breaker_busy = false;
+	Thread breaker_thread;
+	Semaphore breaker_go;
+	Semaphore breaker_done;
+	SafeFlag breaker_thread_quit;
+	void _breakers_kick();
+	void _breakers_compute();
+	void _breakers_join();
+	void _breakers_apply();
+	void _breakers_stop_thread();
+	static void _breakers_thread_main(void *p_self);
 	float _sample_height_at(Vector3 p_world_pos, ObjectID p_wake, float p_origin_y) const;
 	void _hide_breakers();
 	void _update_breaker_spray(const LocalVector<Vector3> &p_points, const LocalVector<Vector3> &p_dirs, const LocalVector<float> &p_weights, float p_rate, float p_speed);

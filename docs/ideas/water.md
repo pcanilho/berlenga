@@ -4290,3 +4290,43 @@ specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_H
   29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
   waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
   32 dB with either setting (the simulation is not bit-repeatable).
+
+## The plunging lips' CPU cost (14 Dec, audit item 8; Paulo: "own thread now, GPU if the 4090 says")
+
+### Where the time goes
+
+Surf bench (`docs/bench/water_surface --view=lip --raster --breakers`), per tick, cloud CPU. Under lavapipe
+(contended): crest search 2.7 ms, rings 1.6, mesh packing 1.5, spray 0.5. Headless: search 2.6 ms, of which
+1.75 ms fills the wave state at about 24,000 candidate nodes (n = 160: almost the whole grid on this beach), and
+0.8 ms walks the cells for crests. The search costs that much with no lip alive. The lips are small: 2,000-20,000
+vertices (about 4,000-26,000 triangles), 18-vertex rings every 20 cm of crest.
+
+### How others do it
+
+No shipped game builds breaker geometry on the CPU each tick. Horizon Forbidden West (Malan, SIGGRAPH 2022) plays
+one authored breaking cross-section along wavefront curves in the vertex shader. 2XKO's rolling shore waves
+(Unreal Fest, March 2026) are a procedural vertex-shader displacement. Unreal's Water plugin draws its waves in
+the material and has no plunging lip. Crest and HDRP run the whole sea on the GPU. NVIDIA's ray tracing best
+practices (updated) for geometry whose topology changes: rebuild the BLAS rather than refit, or keep a fixed
+topology with inactive (NaN) triangles.
+
+### Step 1 (built): the lips on their own thread
+
+`physics/physx_3d/water/breakers_thread` (on): the tick that built the lips now starts `_breakers_compute()` on
+the surface's own thread (not the worker pool, whose queue stalled the tick for 95-160 ms on 9 Dec) and goes on.
+The compute also packs the mesh into the renderer's layout (`RenderingServer::mesh_create_surface_data_from_arrays()`,
+what `ArrayMesh::add_surface_from_arrays()` runs on the caller's thread). The node's internal process, later in
+the same frame, waits for it and hands over the mesh and the spray, so the frame that is drawn is the one the
+tick built, as before. Everything that rebuilds a grid the compute reads (shore waves and ground, seabed, readback
+caches, wave obstacles, the next tick) waits for it first. Wakes are read through their own locked caches, and
+nodes are freed only after process. Off, the tick builds and hands over in place, as before.
+
+### Step 2 (next): the lips bent on the GPU
+
+The lips are already drawn with the water shader (`BREAKER_LIP`), which has the whole surface height (cascades,
+wakes, reflections, shore waves) and the shore wave field (`shore_wave_tex_*`). So the lip can be a fixed mesh of
+ring slots whose vertex() builds each ring from a small per-crest table (`add_ring()` in GLSL), as Horizon plays its
+cross-section along curves: the CPU keeps only the crest search, a table of a few hundred crest pieces a tick. The
+path tracer already re-runs vertex() on captured meshes. Unused slots collapse to NaN (NVIDIA's inactive
+triangles). The winding per triangle (now picked on the CPU) becomes a fixed winding plus the shader turning the
+ring's order where the sheet folds. The 4090 timing of step 1 decides it.

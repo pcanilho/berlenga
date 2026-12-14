@@ -46,6 +46,7 @@ void GodotPhysXProjectSettings::register_settings() {
 	// The ocean FFT: each line's whole transform in shared memory, two dispatches a step (water_fft_rows.glsl);
 	// off = one dispatch per butterfly stage (water_fft.glsl). The same field either way.
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shared_memory_fft"), false); // on once timed on a GPU
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_thread"), true);
 	// The water flow bakes (sea and lake currents, rivers round rocks): multigrid-preconditioned conjugate
 	// gradients (flow_poisson.h); off = the older SOR sweeps. The same flow either way.
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/multigrid_flow"), true);
