@@ -594,6 +594,9 @@
 		<constant name="RT_DEBUG_TEXTURE_MIP" value="30" enum="PathtracingDebugMode">
 			Colors each primary hit by the mip level its albedo texture is read at, over the albedo's luminance: red (mip 0, full resolution), orange, yellow, green, cyan, blue, purple and magenta (mip 7 or coarser), blended between levels. Gray: no albedo texture, a texture without mipmaps, or a [ShaderMaterial]. Includes the viewport's texture mipmap bias. Metallic mirrors (roughness up to [code]0.05[/code]) show the mips of what they reflect. Compare with the rasterizer to check that path tracing keeps the same texture detail.
 		</constant>
+		<constant name="RT_DEBUG_MIRROR_GUIDES" value="31" enum="PathtracingDebugMode">
+			Colors each primary hit by how the DLSS Ray Reconstruction guides treat it as a mirror, over the albedo's luminance, whichever denoiser is selected. Gray: not a reflective metal (metallic below [code]0.9[/code], or too rough for its reflection to have its own motion). Yellow: its motion vectors follow the reflection, tinted toward red on convex and blue on concave surfaces as [i]2 x curvature x reflection distance[/i] reaches 1 (see [member ProjectSettings.rendering/pathtracing/curved_mirror_motion]). Green: also a perfect mirror whose guides are replaced by the surface it reflects (primary surface replacement), which needs a mirror flat over the reflection distance.
+		</constant>
 		<constant name="FOG_MODE_EXPONENTIAL" value="0" enum="FogMode">
 			Use a physically-based fog model defined primarily by fog density.
 		</constant>

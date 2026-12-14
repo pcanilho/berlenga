@@ -19,6 +19,7 @@
 #include "tree_generator.h"
 
 #include "plant_generator.h"
+#include "plant_parts.h"
 #include "tree_bark_detail.h"
 #include "vegetation_fire.h"
 
@@ -22152,9 +22153,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	shoot_occluders.clear();
 	shoot_parts = Array();
 	// Instanced shoots (trees.md 9j): a broadleaf's near mesh, grown upright in the open or in a stand. Trees turned,
-	// sheared or burnt as a whole, palms, clipped shrubs and rigged trees keep their leaves as geometry.
+	// sheared or burnt as a whole, palms and rigged trees keep their leaves as geometry; clipped and grove shrubs' shoots
+	// lean out by clump (below).
 	shoots_on = shoot_instancing && near_build && !needles && !rigged && !skip_lods && material_source.is_valid() &&
-			material_source->has_meta(SNAME("tree_shoot_leaves")) && !palm_preset(preset) && !hedge_shrub(preset) && cliff_angle <= 0.0f &&
+			material_source->has_meta(SNAME("tree_shoot_leaves")) && !palm_preset(preset) && cliff_angle <= 0.0f &&
 			fire_years < 0.0f && !fallen && !fallen_branch && stilt_height <= 0.0f && !stone.on && beaver_now != BEAVER_GNAWED;
 	if (shoots_on) {
 		int leafy_nodes = 0;
@@ -22435,6 +22437,44 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 	}
 
+	// Clump normals (trees.md 5ad), on clipped and grove shrubs: each leaf's shading normal leans out from its clump and
+	// from the crown, the bent-normal treatment game foliage uses so a crown reads as lumps with lit tops and shaded
+	// undersides rather than per-leaf noise (Sousa, GDC 2013 foliage in Crysis 3; SpeedTree's hull-blended normals). The
+	// clump field is the one that thinned the twigs above; its outward direction is minus its gradient. The crown's box
+	// holds the grown leaves and the instanced shoots' (their leaf centroids).
+	const bool clump_normals = !needles && hedge_shrub(preset) && crown_radius > 0.0f;
+	LocalVector<Vector3> shoot_leaf_points; // Placed shoots' leaf centroids, the tree's space.
+	AABB clump_box;
+	bool clump_box_set = false;
+	auto clump_box_add = [&](const Vector3 &p_v) {
+		if (clump_box_set) {
+			clump_box.expand_to(p_v);
+		} else {
+			clump_box = AABB(p_v, Vector3());
+			clump_box_set = true;
+		}
+	};
+	const float clump_m = CLAMP(0.2f * crown_radius, 0.3f, 1.6f) * Math::lerp(0.85f, 1.15f, float((uint32_t(seed) * 2654435761u) >> 24) / 255.0f);
+	const Vector3 clump_off(float(seed % 97) * 1.37f, 0.0f, float(seed % 89) * 2.11f);
+	auto clump_out = [&](const Vector3 &p_v) {
+		auto field = [&](const Vector3 &p_q) {
+			return 0.7f * moss_noise(p_q, 0x636c6d70u) + 0.3f * moss_noise(p_q * 2.3f, 0x636c6d71u);
+		};
+		const Vector3 q = p_v * (1.0f / clump_m) + clump_off;
+		const float e = 0.15f;
+		const Vector3 g(field(q + Vector3(e, 0, 0)) - field(q - Vector3(e, 0, 0)), field(q + Vector3(0, e, 0)) - field(q - Vector3(0, e, 0)), field(q + Vector3(0, 0, e)) - field(q - Vector3(0, 0, e)));
+		const Vector3 centre = clump_box.get_center();
+		const Vector3 half = (clump_box.size * 0.5f).maxf(0.1f);
+		const Vector3 hull = ((p_v - centre) / half).normalized();
+		const Vector3 lump = g.length_squared() > 1e-10f ? -g.normalized() : hull;
+		return (hull * 0.6f + lump * 0.4f).normalized();
+	};
+	if (clump_normals) {
+		for (int v = leaf_v_start; v < int(leaves.verts.size()); v++) {
+			clump_box_add(leaves.verts[v]);
+		}
+	}
+
 	if (shoots_on && !shoot_sites.is_empty()) {
 		// Instanced shoots (trees.md 9j, Paulo's pick 14 Dec): the leafy twigs as a dozen prototypes placed by transform,
 		// the way Nanite Assemblies and the GDC 2026 path-traced forest build a crown from instanced parts, instead of
@@ -22451,54 +22491,20 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		for (int k = 0; k < ns; k++) {
 			site_pitch[k] = Math::asin(CLAMP(shoot_sites[k].dir.y, -1.0f, 1.0f));
 		}
-		LocalVector<float> sorted;
-		sorted = site_pitch;
-		sorted.sort();
-		float pitch_edge[SHOOT_PITCHES - 1];
-		for (int e = 0; e < SHOOT_PITCHES - 1; e++) {
-			pitch_edge[e] = sorted[MIN(ns - 1, ns * (e + 1) / SHOOT_PITCHES)];
-		}
 		// Leaf count classes: the paired halves of a forked twig (two or fewer), plain twigs, and the spurs on older wood
 		// (a dozen to a twig); mixed in one prototype, the spurs' leaves were lost (the lower crown thinned by half).
 		auto count_class = [](int p_leaves) { return p_leaves <= 2 ? 0 : (p_leaves <= 5 ? 1 : 2); };
-		LocalVector<int> site_proto;
-		site_proto.resize(ns);
 		constexpr int NP = SHOOT_PITCHES * SHOOT_COUNTS * SHOOT_LENGTHS;
-		for (int pb_i = 0; pb_i < SHOOT_PITCHES; pb_i++) {
-			for (int cc = 0; cc < SHOOT_COUNTS; cc++) {
-				auto band = [&](int k) {
-					int b = 0;
-					while (b < SHOOT_PITCHES - 1 && site_pitch[k] >= pitch_edge[b]) {
-						b++;
-					}
-					return b == pb_i && count_class(shoot_sites[k].leaves) == cc;
-				};
-				LocalVector<float> lens;
-				for (int k = 0; k < ns; k++) {
-					if (band(k)) {
-						lens.push_back(shoot_sites[k].len);
-					}
-				}
-				if (lens.is_empty()) {
-					continue;
-				}
-				lens.sort();
-				float len_edge[SHOOT_LENGTHS - 1];
-				for (int e = 0; e < SHOOT_LENGTHS - 1; e++) {
-					len_edge[e] = lens[MIN(int(lens.size()) - 1, int(lens.size()) * (e + 1) / SHOOT_LENGTHS)];
-				}
-				for (int k = 0; k < ns; k++) {
-					if (!band(k)) {
-						continue;
-					}
-					int g = 0;
-					while (g < SHOOT_LENGTHS - 1 && shoot_sites[k].len >= len_edge[g]) {
-						g++;
-					}
-					site_proto[k] = (pb_i * SHOOT_COUNTS + cc) * SHOOT_LENGTHS + g;
-				}
-			}
+		const LocalVector<float> pitch_edges = PlantParts::quantile_edges(site_pitch, SHOOT_PITCHES);
+		LocalVector<int> site_outer;
+		LocalVector<float> site_len;
+		site_outer.resize(ns);
+		site_len.resize(ns);
+		for (int k = 0; k < ns; k++) {
+			site_outer[k] = PlantParts::band_of(site_pitch[k], pitch_edges) * SHOOT_COUNTS + count_class(shoot_sites[k].leaves);
+			site_len[k] = shoot_sites[k].len;
 		}
+		const LocalVector<int> site_proto = PlantParts::nest_bands(site_outer, SHOOT_PITCHES * SHOOT_COUNTS, site_len, SHOOT_LENGTHS);
 		struct Proto {
 			double pitch = 0.0, len = 0.0, leaves = 0.0;
 			int count = 0;
@@ -22546,20 +22552,23 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			// leaf area is nearest the size law's mean (sizes uniform 0.75-1.25: mean square 1 + 1/48).
 			const float mean_leaf = 2.0f * params[PARAM_LEAF_WIDTH] * params[PARAM_LEAF_SIZE] * params[PARAM_LEAF_SIZE] * 0.656f * (1.0f + 1.0f / 48.0f);
 			const uint32_t slot0 = leaf_slot;
-			Builder pb, best_twins, best_flats;
+			Builder pb, best_twins, best_flats, tb;
 			HashMap<int, Vector4i> best_twin_of, best_flat_of;
-			float best_err = 1e30f;
-			for (int attempt = 0; attempt < 32 && best_err > 0.02f; attempt++) {
+			uint32_t slot = slot0;
+			int placed = 0;
+			float area = 0.0f;
+			PlantParts::best_of(32, 0.02f, [&](int) {
 				leaf_twins = Builder();
 				leaf_flats = Builder();
 				leaf_twin_of.clear();
 				leaf_flat_of.clear();
-				Builder tb;
+				tb = Builder();
 				detail_leaves = &tb;
-				uint32_t slot = slot0;
-				float area = 0.0f, up_y = 0.0f;
+				slot = slot0;
+				area = 0.0f;
+				float up_y = 0.0f;
 				Vector3 light;
-				const int placed = twig_leaves(tb, pr, Vector3(), dir, p.mid, p.tip, tip_dir, n_leaves, 1.0f, false, slot, Vector3(1, 0, 0), [&](float p_leaf_size, float p_up_y, const Vector3 &p_tint) {
+				placed = twig_leaves(tb, pr, Vector3(), dir, p.mid, p.tip, tip_dir, n_leaves, 1.0f, false, slot, Vector3(1, 0, 0), [&](float p_leaf_size, float p_up_y, const Vector3 &p_tint) {
 					area += 2.0f * params[PARAM_LEAF_WIDTH] * p_leaf_size * p_leaf_size * 0.656f;
 					up_y += p_up_y;
 					light += p_tint;
@@ -22569,9 +22578,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				// tint each mean 1): picked by area alone a stand beech's leaves came out some 4% darker, raster and
 				// path traced.
 				const float up_mean = 0.5f * (1.0f + Math::cos(Math::deg_to_rad(75.0f)));
-				const float err = placed > 0 ? Math::abs(area / placed / mean_leaf - 1.0f) + Math::abs(up_y / placed / up_mean - 1.0f) + (Math::abs(light.x / placed - 1.0f) + Math::abs(light.y / placed - 1.0f) + Math::abs(light.z / placed - 1.0f)) : 1e29f;
-				if (err < best_err) {
-					best_err = err;
+				return placed > 0 ? Math::abs(area / placed / mean_leaf - 1.0f) + Math::abs(up_y / placed / up_mean - 1.0f) + (Math::abs(light.x / placed - 1.0f) + Math::abs(light.y / placed - 1.0f) + Math::abs(light.z / placed - 1.0f)) : 1e29f; }, [&]() {
 					pb = tb;
 					best_twins = leaf_twins;
 					best_flats = leaf_flats;
@@ -22580,8 +22587,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					p.placed = placed;
 					p.area = area;
 					leaf_slot = slot;
-				}
-			}
+				});
 			leaf_twins = best_twins;
 			leaf_flats = best_flats;
 			leaf_twin_of = best_twin_of;
@@ -22652,9 +22658,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (p.placed == 0) {
 				continue;
 			}
-			const uint32_t h = hash_murmur3_one_32(uint32_t(k) * 2654435761u, uint32_t(seed) ^ 0x73686f6fu);
-			const float keep = st.keep * p.keep_scale;
-			if (keep < 1.0f && float(h & 0xffffu) / 65535.0f > keep) {
+			if (!PlantParts::kept(uint32_t(k), uint32_t(seed), 0x73686f6fu, st.keep * p.keep_scale)) {
 				continue;
 			}
 			if (!browse_kept(_browse_keep(st.base), st.base)) {
@@ -22685,12 +22689,39 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				const Vector3 sp = t.xform(Vector3(lo.x, lo.y, lo.z));
 				site_points.push_back(sp);
 				shoot_occluders.push_back(Vector4(sp.x, sp.y, sp.z, lo.w));
+				if (clump_normals) {
+					clump_box_add(sp);
+				}
 			}
 			leaf_count += p.placed;
+		}
+		// A shoot's leaves lean out from their clump as a grown twig's do, the direction taken at the shoot's leaves'
+		// mean (a few centimetres across, the clumps a third of a metre and more): in the record's space, as
+		// INSTANCE_CUSTOM.rgb, which the leaf shader bends its normal toward (zero: no bend, for trees).
+		LocalVector<Vector3> site_bend;
+		if (clump_normals) {
+			site_bend.resize(site_of.size());
+			for (uint32_t k = 0; k < site_of.size(); k++) {
+				const uint32_t e = k + 1 < site_first.size() ? site_first[k + 1] : site_points.size();
+				Vector3 mean;
+				for (uint32_t q = site_first[k]; q < e; q++) {
+					mean += site_points[q];
+				}
+				const Transform3D &t = xf[site_of[k].x][site_of[k].y];
+				site_bend[k] = e > site_first[k] ? t.basis.xform_inv(clump_out(mean / float(e - site_first[k]))) : Vector3();
+			}
 		}
 		LocalVector<float> site_occ;
 		if (crown_occlusion > 0.0f && leaf_flutter > 0.0f && !site_points.is_empty()) {
 			_crown_occlusion(leaves, &shoot_occluders, &site_points, &site_occ);
+		}
+		LocalVector<Vector3> bend_of[NP];
+		for (uint32_t k = 0; k < site_bend.size(); k++) {
+			LocalVector<Vector3> &b = bend_of[site_of[k].x];
+			if (b.is_empty()) {
+				b.resize(xf[site_of[k].x].size());
+			}
+			b[site_of[k].y] = site_bend[k];
 		}
 		LocalVector<float> occ_of[NP];
 		for (int k = 0; k < NP; k++) {
@@ -22711,52 +22742,23 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (xf[k].is_empty() || protos[k].mesh.is_null()) {
 				continue;
 			}
-			Ref<MultiMesh> mm;
-			mm.instantiate();
-			mm->set_transform_format(MultiMesh::TRANSFORM_3D);
-			mm->set_use_custom_data(true);
-			mm->set_mesh(protos[k].mesh);
-			mm->set_instance_count(xf[k].size());
+			LocalVector<Color> custom;
+			custom.resize(xf[k].size());
+			for (uint32_t j = 0; j < xf[k].size(); j++) {
+				const Vector3 b = bend_of[k].is_empty() ? Vector3() : bend_of[k][j];
+				custom[j] = Color(b.x, b.y, b.z, occ_of[k][j]);
+			}
 			// Traced as one merged structure that every tree of the variant shares, as the grown leaves were, not as a
 			// top-level entry per shoot of every tree (some 170,000 a glade beech).
-			RS::get_singleton()->multimesh_set_rt_merged(mm->get_rid(), true);
-			for (uint32_t j = 0; j < xf[k].size(); j++) {
-				mm->set_instance_transform(j, xf[k][j]);
-				mm->set_instance_custom_data(j, Color(0.0f, 0.0f, 0.0f, occ_of[k][j]));
-			}
+			const Ref<MultiMesh> mm = PlantParts::make_part(protos[k].mesh, xf[k], &custom);
 			shoot_parts.push_back(protos[k].mesh);
 			shoot_parts.push_back(mm);
 		}
 	}
-	if (!needles && hedge_shrub(preset) && crown_radius > 0.0f) {
-		// Clump normals (trees.md 5ad): each leaf's shading normal leans out from its clump and
-		// from the crown, the bent-normal treatment game foliage uses so a crown reads as lumps
-		// with lit tops and shaded undersides rather than per-leaf noise (Sousa, GDC 2013 foliage
-		// in Crysis 3; SpeedTree's hull-blended normals). The clump field is the one that thinned
-		// the twigs above; its outward direction is minus its gradient.
-		const float clump_m = CLAMP(0.2f * crown_radius, 0.3f, 1.6f) * Math::lerp(0.85f, 1.15f, float((uint32_t(seed) * 2654435761u) >> 24) / 255.0f);
-		const float f = 1.0f / clump_m;
-		const Vector3 off(float(seed % 97) * 1.37f, 0.0f, float(seed % 89) * 2.11f);
-		auto field = [&](const Vector3 &p_q) {
-			return 0.7f * moss_noise(p_q, 0x636c6d70u) + 0.3f * moss_noise(p_q * 2.3f, 0x636c6d71u);
-		};
-		AABB box;
-		for (int v = leaf_v_start; v < int(leaves.verts.size()); v++) {
-			if (v == leaf_v_start) {
-				box = AABB(leaves.verts[v], Vector3());
-			} else {
-				box.expand_to(leaves.verts[v]);
-			}
-		}
-		const Vector3 centre = box.get_center();
-		const Vector3 half = (box.size * 0.5f).maxf(0.1f);
+	if (clump_normals) {
+		// Clump normals (above) on the grown leaves.
 		for (int v = leaf_v_start; v < int(leaves.verts.size()) && v < int(leaves.normals.size()); v++) {
-			const Vector3 q = leaves.verts[v] * f + off;
-			const float e = 0.15f;
-			const Vector3 g(field(q + Vector3(e, 0, 0)) - field(q - Vector3(e, 0, 0)), field(q + Vector3(0, e, 0)) - field(q - Vector3(0, e, 0)), field(q + Vector3(0, 0, e)) - field(q - Vector3(0, 0, e)));
-			const Vector3 hull = ((leaves.verts[v] - centre) / half).normalized();
-			const Vector3 lump = g.length_squared() > 1e-10f ? -g.normalized() : hull;
-			const Vector3 out = (hull * 0.6f + lump * 0.4f).normalized();
+			const Vector3 out = clump_out(leaves.verts[v]);
 			Vector3 n = leaves.normals[v];
 			if (n.dot(out) < 0.0f) {
 				n = -n; // A leaf is seen from either side: lean the side that faces out.
@@ -23741,9 +23743,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		mesh->set_meta(SNAME("tree_static_materials"), static_materials);
 	}
 	if (!shoot_parts.is_empty()) {
-		// Instanced shoots (trees.md 9j): [prototype mesh, MultiMesh of its records in this mesh's space] pairs, drawn
-		// with the mesh by VegetationField3D's near cells.
-		mesh->set_meta(SNAME("tree_shoots"), shoot_parts);
+		// Instanced shoots (trees.md 9j, plant-assemblies.md): the mesh's parts, MultiMeshes of each prototype's records
+		// in this mesh's space, drawn by every instance of the mesh (RenderingServer.mesh_set_parts).
+		TypedArray<MultiMesh> parts;
+		for (int k = 1; k < shoot_parts.size(); k += 2) {
+			parts.push_back(shoot_parts[k]);
+		}
+		mesh->set_parts(parts);
 	}
 	shoot_parts = Array();
 	shoot_sites.clear();
@@ -24543,17 +24549,23 @@ vec3 plant_wind(vec3 wp, float h) {
 		}
 		wind += l + "\n";
 	}
-	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\ninstance uniform vec3 shoot_tree_root;\n";
+	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\ninstance uniform vec3 assembly_origin;\n";
 	const String body = R"(
 	// The crown's shade of the sky (TreeGenerator._crown_occlusion, trees.md 5bl): CUSTOM0.r, or a placed shoot's
 	// INSTANCE_CUSTOM.w (instanced shoots, trees.md 9j).
 	crown_occ = (shoot_parts > 0.5 ? INSTANCE_CUSTOM.w : CUSTOM0.r) * crown_occlusion_on;
+	// A shrub's shoot leans its leaves out from their clump (TreeGenerator clump normals, trees.md 5ad), as its grown
+	// leaves' normals are baked: toward INSTANCE_CUSTOM.rgb, the shoot's own space (zero on trees: no bend).
+	if (shoot_parts > 0.5 && dot(INSTANCE_CUSTOM.rgb, INSTANCE_CUSTOM.rgb) > 0.25) {
+		vec3 clump_out = normalize(INSTANCE_CUSTOM.rgb);
+		NORMAL = normalize(mix(dot(NORMAL, clump_out) < 0.0 ? -NORMAL : NORMAL, clump_out, 0.55));
+	}
 	// The tree's foot and scale for the fire, from the vertex stage (a MultiMesh instance's transform is in
-	// MODEL_MATRIX only here). A shoot takes the tree's foot from its node (shoot_tree_root, one value for all of
+	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (assembly_origin, one value for all of
 	// a tree's shoots: rebuilt from each record's own transform it fell either side of the tree hashes' cell edges
 	// by float error, and a tree's shoots took two crown tones). It is placed unscaled, so its MODEL_MATRIX scales as
 	// the tree's.
-	vec3 tree_root = shoot_parts > 0.5 ? shoot_tree_root : MODEL_MATRIX[3].xyz;
+	vec3 tree_root = shoot_parts > 0.5 ? assembly_origin : MODEL_MATRIX[3].xyz;
 	leaf_tree = vec4(tree_root, pow(abs(determinant(mat3(MODEL_MATRIX))), 1.0 / 3.0));
 	// Per-tree crown tone (trees.md 5bm), hashed here because a MultiMesh instance's own transform is in
 	// MODEL_MATRIX only in the vertex stage.

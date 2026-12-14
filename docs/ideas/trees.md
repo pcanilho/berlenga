@@ -4787,25 +4787,32 @@ Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
 - Each twig keeps its own base, heading and elevation (the prototype turned by at most half a band), its 3-sided tube
   drawn in the bark along the prototype's curve so the leaves sit on it; its node's leaf keep and the browse line keep
   or drop it whole.
-- Mesh meta `tree_shoots`: [prototype mesh, MultiMesh] pairs, records in the tree's space (64 bytes: transform and
+- `ArrayMesh.parts` (RenderingServer.mesh_set_parts, plant-assemblies.md step 1; first a mesh meta): one MultiMesh per prototype, records in the tree's space (64 bytes: transform and
   INSTANCE_CUSTOM.w = the crown's shade of the sky at the shoot). The shade is `_crown_occlusion` with each placed
   leaf's triangle area at its centroid as an extra occluder, read at each of its leaves and averaged, as grown leaves
   are counted (a formula leaf area at the shoot's centre read 2% deeper on the glade beech). The leaf shader's
   `shoot_parts` uniform reads it, and takes the tree's foot (wind height, fire foot, crown tone and other tree hashes)
-  from the instance uniform `shoot_tree_root` that each shoot node carries: rebuilt from each record's transform it
+  from the instance uniform `assembly_origin` that the parts get from their owner: rebuilt from each record's transform it
   fell either side of the hashes' quarter-metre cells by float error, and a tree's shoots could take another tree's
   crown tone (a stand beech's crown came out 3% darker). The far mesh carries the shoot material as meta
   `tree_shoot_leaves`.
-- VegetationField3D near cells draw, per tree, one MultiMeshInstance3D per prototype sharing the variant's MultiMesh
-  (up to 18 draws a near tree), with the cell's range and crossfade and `shoot_tree_root` set to the tree's
-  position. The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
+- A MeshInstance3D draws the parts by itself. VegetationField3D near cells draw trees as MultiMesh records, which parts
+  can't hang under yet, so per tree one MultiMeshInstance3D per prototype shares the variant's MultiMesh (up to 18
+  draws a near tree), with the cell's range and crossfade and the tree's frame as `assembly_*`; plant-assemblies.md
+  step 4 replaces these nodes (parts under MultiMesh records on the GPU-driven plants pass). The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
   added for this: over `multimesh_merged_blas_max_triangles` a MultiMesh was expanded into one top-level entry per
   record, some 170,000 per glade beech for every near tree), shared by every tree of the variant as the grown leaves'
   near mesh was; prototype meshes stay uncompressed for the bake.
-- Off for needles, palms, clipped shrubs, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
+- Off for needles, palms, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
   stones, beaver waist, fire bands), with `skip_lods`, and under 1,000 leafy shoots (`SHOOT_MIN_NODES`): deer wood
   saplings have under 200 (0.2 MB a mesh) and stand trees over 5,000; on a sapling's few prototypes the leaves read
   some 5% deeper in crown shade than its own (crown occlusion 0.67 vs 0.61), on stand trees within 1%.
+- Clipped and grove shrubs (hedge_shrub: hawthorn, blackthorn, hazel, field maple, dog rose, camellia, loropetalum,
+  azalea, tea) take shoots too (14 Dec): their clump normals (5ad) ride in each record's INSTANCE_CUSTOM.rgb, the
+  bend direction at the shoot's leaves' mean in the shoot's own space, which the leaf shader leans the normal toward
+  by the baked leaves' 0.55; the crown box the bend reads holds the shoots' leaf centroids. Old/hedge forms, near
+  meshes 828 -> 326 MB for seven shrubs (tea 127 -> 81 MB); leaf area within 1.1% (tea 129.1 vs 130.5 m2, azalea
+  27.4 vs 27.3, hawthorn hedge 26.7 vs 26.5); raster crown green within 1.4%.
 - Checks (lavapipe, 14 Dec): stand beech near mesh leaf area 199 vs 200 m2, same profile by height and radius; crown
   occlusion mean beech 0.565 vs 0.562, glade beech 0.670 vs 0.678, glade oak 0.640 vs 0.648; inside the beech
   stand (`--stands --plot=0 --inside --raster`, every near cell loaded) mean brightness 72.6 vs 72.5.
