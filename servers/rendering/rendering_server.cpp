@@ -4062,6 +4062,11 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/dynamic_max_stale_frames", PROPERTY_HINT_RANGE, "1,600,1"), 30);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/dynamic_offscreen_size_weight", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
 	GLOBAL_DEF("rendering/pathtracing/parallel_planning", true);
+	// Geometry streaming into a fixed memory pool (docs/ideas/geometry-streaming-pool.md): 0 = auto (video memory / 48,
+	// 256 MB to 2 GB). Read when the pool is created.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/geometry_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/max_page_uploads", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/min_page_age_frames", PROPERTY_HINT_RANGE, "1,240,1"), 16);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);

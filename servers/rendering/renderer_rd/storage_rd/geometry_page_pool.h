@@ -1,0 +1,72 @@
+/**************************************************************************/
+/*  geometry_page_pool.h                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#pragma once
+
+#include "servers/rendering/rendering_device.h"
+#include "servers/rendering/storage/geometry_page_residency.h"
+
+// The fixed video memory pool of streamed geometry pages (docs/ideas/geometry-streaming-pool.md): one storage buffer
+// of PAGE_SIZE slots, created once at its full size (the fork's Vulkan driver keeps sparse binding off, so the pool
+// never grows; when it is full, detail drops through quality_scale() instead). The residency decides what goes where;
+// this class owns the buffer and uploads the pages a plan loads.
+//
+// Size: rendering/streaming/geometry_pool_mb, 0 = auto (video memory budget / 48, 256 MB to 2 GB: 512 MB on a 24 GB
+// card, Unreal 5.9's CLAS pool default; RTX Mega Geometry 2.0 defaults to 2 GB). Uploads a frame:
+// rendering/streaming/max_page_uploads (64 = 8 MB).
+class GeometryPagePool {
+public:
+	static constexpr uint32_t PAGE_SIZE = 128 * 1024; // Nanite's streaming page.
+
+	// Bytes of a page (at most PAGE_SIZE), valid until the call returns. Stage A: pages kept in system memory.
+	typedef const uint8_t *(*PageSource)(void *p_userdata, uint32_t p_surface, uint32_t p_page, uint32_t &r_size);
+
+	struct Frame {
+		GeometryPageResidency::Plan plan;
+		uint64_t uploaded_bytes = 0;
+	};
+
+private:
+	RenderingDevice *rd = nullptr;
+	RID buffer;
+	uint64_t buffer_size = 0;
+	uint64_t address = 0; // Device address of slot 0, 0 without buffer device addresses.
+	GeometryPageResidency residency;
+	PageSource source = nullptr;
+	void *source_userdata = nullptr;
+
+public:
+	static uint64_t pool_size_from_settings(uint64_t p_video_memory_budget);
+
+	bool initialize(RenderingDevice *p_rd, PageSource p_source, void *p_userdata, uint64_t p_pool_bytes = 0); // 0: from the settings.
+	void finalize();
+	bool is_initialized() const { return buffer.is_valid(); }
+
+	GeometryPageResidency &get_residency() { return residency; }
+	const GeometryPageResidency &get_residency() const { return residency; }
+	RID get_buffer() const { return buffer; }
+	uint64_t get_slot_offset(uint32_t p_slot) const { return uint64_t(p_slot) * PAGE_SIZE; }
+	uint64_t get_slot_address(uint32_t p_slot) const { return address != 0 ? address + get_slot_offset(p_slot) : 0; }
+	uint64_t get_size() const { return buffer_size; }
+
+	// Plans this frame's loads and evictions after the requests and touches, and uploads the loaded pages into their
+	// slots (RD orders the uploads before the frame's draws). The caller patches its residency table from the plan.
+	Frame process(); // After get_residency().begin_frame() and this frame's requests and touches.
+
+	~GeometryPagePool() { finalize(); }
+};

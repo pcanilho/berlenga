@@ -1,0 +1,159 @@
+/**************************************************************************/
+/*  test_geometry_page_builder.cpp                                        */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#include "tests/test_macros.h"
+
+TEST_FORCE_LINK(test_geometry_page_builder)
+
+#include "servers/rendering/storage/geometry_page_builder.h"
+
+namespace TestGeometryPageBuilder {
+
+using B = GeometryPageBuilder;
+
+// A strip of quads: vertex i has a float3 position and a 4-byte attribute; cluster c holds quad c (two triangles).
+struct Mesh {
+	LocalVector<float> positions;
+	LocalVector<uint32_t> attributes;
+	LocalVector<uint32_t> indices;
+};
+
+static Mesh make_strip(uint32_t p_quads) {
+	Mesh mesh;
+	for (uint32_t i = 0; i <= p_quads; i++) {
+		for (uint32_t j = 0; j < 2; j++) {
+			mesh.positions.push_back(float(i));
+			mesh.positions.push_back(float(j));
+			mesh.positions.push_back(0.5f * float(i * j));
+			mesh.attributes.push_back(0xA0000000u + i * 2 + j);
+		}
+	}
+	for (uint32_t q = 0; q < p_quads; q++) {
+		const uint32_t a = q * 2, b = q * 2 + 1, c = q * 2 + 2, d = q * 2 + 3;
+		const uint32_t tris[6] = { a, c, b, b, c, d };
+		for (uint32_t t : tris) {
+			mesh.indices.push_back(t);
+		}
+	}
+	return mesh;
+}
+
+static B::Input make_input(const Mesh &p_mesh, uint32_t p_quads, uint32_t p_clusters_per_group, uint32_t p_root_groups, uint32_t p_page_size) {
+	B::Input input;
+	input.page_size = p_page_size;
+	input.vertex_count = p_mesh.positions.size() / 3;
+	input.streams.push_back({ reinterpret_cast<const uint8_t *>(p_mesh.positions.ptr()), 12 });
+	input.streams.push_back({ reinterpret_cast<const uint8_t *>(p_mesh.attributes.ptr()), 4 });
+	input.indices = p_mesh.indices.ptr();
+	for (uint32_t q = 0; q < p_quads; q++) {
+		input.cluster_first_index.push_back(q * 6);
+		input.cluster_index_count.push_back(6);
+	}
+	const uint32_t groups = p_quads / p_clusters_per_group;
+	input.group_parent_offsets.push_back(0);
+	for (uint32_t g = 0; g < groups; g++) {
+		input.group_first_cluster.push_back(g * p_clusters_per_group);
+		input.group_cluster_count.push_back(p_clusters_per_group);
+		if (g >= p_root_groups) {
+			input.group_parents.push_back((g - 1) / 2); // A binary tree over the groups, coarse first.
+		}
+		input.group_parent_offsets.push_back(input.group_parents.size());
+	}
+	return input;
+}
+
+TEST_CASE("[GeometryPageBuilder] Pages give back every cluster's triangles byte for byte") {
+	const uint32_t quads = 512;
+	const Mesh mesh = make_strip(quads);
+	const B::Input input = make_input(mesh, quads, 8, 1, 4096);
+	B::Output output;
+	REQUIRE(B::build(input, output) == OK);
+	CHECK(output.root_pages.size() == 1);
+	CHECK(output.pages.size() > 4);
+
+	LocalVector<uint32_t> seen;
+	seen.resize_initialized(quads);
+	auto check_page = [&](const Vector<uint8_t> &p_page) {
+		CHECK(uint32_t(p_page.size()) <= input.page_size);
+		B::PageHeader header;
+		memcpy(&header, p_page.ptr(), sizeof(header));
+		REQUIRE(header.stream_count == 2);
+		LocalVector<uint32_t> tri;
+		for (uint32_t c = 0; c < header.cluster_count; c++) {
+			B::PageCluster cluster;
+			memcpy(&cluster, p_page.ptr() + header.clusters_offset + c * sizeof(cluster), sizeof(cluster));
+			REQUIRE(B::read_cluster(p_page.ptr(), p_page.size(), c, tri));
+			const uint32_t source = cluster.source_cluster;
+			REQUIRE(tri.size() == input.cluster_index_count[source]);
+			seen[source]++;
+			for (uint32_t i = 0; i < tri.size(); i++) {
+				const uint32_t original = input.indices[input.cluster_first_index[source] + i];
+				CHECK(memcmp(p_page.ptr() + header.stream_offsets[0] + tri[i] * 12, &mesh.positions[original * 3], 12) == 0);
+				CHECK(memcmp(p_page.ptr() + header.stream_offsets[1] + tri[i] * 4, &mesh.attributes[original], 4) == 0);
+			}
+		}
+	};
+	for (const Vector<uint8_t> &page : output.root_pages) {
+		check_page(page);
+	}
+	for (const Vector<uint8_t> &page : output.pages) {
+		check_page(page);
+	}
+	for (uint32_t q = 0; q < quads; q++) {
+		CHECK(seen[q] == 1);
+	}
+}
+
+TEST_CASE("[GeometryPageBuilder] Page parents come before their pages, root pages are left out") {
+	const uint32_t quads = 512;
+	const Mesh mesh = make_strip(quads);
+	const B::Input input = make_input(mesh, quads, 4, 1, 4096);
+	B::Output output;
+	REQUIRE(B::build(input, output) == OK);
+	REQUIRE(output.page_parent_offsets.size() == output.pages.size() + 1);
+	for (uint32_t p = 0; p < output.pages.size(); p++) {
+		for (uint32_t j = output.page_parent_offsets[p]; j < output.page_parent_offsets[p + 1]; j++) {
+			CHECK(output.page_parents[j] < p);
+		}
+	}
+	// Every group's page holds it.
+	for (uint32_t g = 0; g < input.group_first_cluster.size(); g++) {
+		const Vector<uint8_t> &page = output.group_is_root[g] ? output.root_pages[output.group_page[g]] : output.pages[output.group_page[g]];
+		B::PageHeader header;
+		memcpy(&header, page.ptr(), sizeof(header));
+		bool found = false;
+		for (uint32_t i = 0; i < header.group_count; i++) {
+			B::PageGroup group;
+			memcpy(&group, page.ptr() + header.groups_offset + i * sizeof(group), sizeof(group));
+			found = found || group.group == g;
+		}
+		CHECK(found);
+	}
+}
+
+TEST_CASE("[GeometryPageBuilder] A group larger than a page is refused") {
+	const uint32_t quads = 512;
+	const Mesh mesh = make_strip(quads);
+	const B::Input input = make_input(mesh, quads, 256, 1, 4096);
+	B::Output output;
+	ERR_PRINT_OFF;
+	CHECK(B::build(input, output) == ERR_INVALID_DATA);
+	ERR_PRINT_ON;
+}
+
+} // namespace TestGeometryPageBuilder

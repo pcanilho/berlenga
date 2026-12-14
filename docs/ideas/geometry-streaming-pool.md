@@ -134,6 +134,13 @@ Today's resident mesh vertex/index buffers of streamed surfaces go away; the mea
 other steps (shared plant BLAS, capture budget PR 518). Numbers are estimates until the RD memory report prints
 `geometry_pool`, `clas_pool`, `geometry_root` from a lavapipe run.
 
+## Decision (Paulo, 14 Dec)
+
+"Do them all if applicable": fixed Nanite-style pages for the geometry pool, kept in RAM first (stage A) and then in
+page files on disk (stage B), and nvpro's per-group persistent allocator for the CLAS pool, where sizes are only known
+on the device. Per-group blocks for the geometry pool are the one part left out: that pool can't grow (no sparse
+binding), so variable blocks would fragment it.
+
 ## Steps (each off by default until its 4090 line passes, each a PR green on the Precheck)
 
 1. **Pages**: build self-contained pages from the hierarchy on the worker; `mesh_surface_get_cluster_groups` (step 2
@@ -147,11 +154,31 @@ other steps (shared plant BLAS, capture budget PR 518). Numbers are estimates un
 4. **Raster** reads pages in the mesh stage (needs PR 441 and the mesh-shader path on main).
 5. **Rays**: CLAS pool with the persistent allocator, demand-driven builds, reclaim, hit-based ageing,
    `RT_STREAMED_CLUSTERS` hit fetch.
-6. **Disk pages** (stage B).
+6. **Disk pages** (stage B), a full step of this plan (Paulo, 14 Dec: "do them all"): the 44 km world needs RAM
+   freed as much as video memory.
 
 Gate for each visual step: PT and raster stills streamed vs resident at 100% crop once settled, byte-identical (pool
 large enough) and no 256 px crop under 45 dB with the pool at a quarter of the need; settle time after a 1.5 km
 teleport; memory report lines.
+
+## State (14 Dec)
+
+Built and tested in the cloud, not yet wired to any surface (that needs PR 441's hierarchy and step 2 on main):
+
+- `servers/rendering/storage/geometry_page_builder.*`: pages from groups (step 1). Unit test: every cluster's
+  triangles read back byte for byte, parents before children, oversize groups refused.
+- `servers/rendering/storage/geometry_page_residency.*`: slots, coarse-to-fine loads, fine-to-coarse LRU eviction,
+  per-frame cap, quality scaling (step 2). Unit tests include 400 frames of random demand (rules hold every frame) and
+  a still view that settles to zero traffic.
+- `servers/rendering/storage/clas_pool_allocator.*`: host reference of the per-group CLAS allocator (128 B units,
+  32-unit minimum, best fit, worst-case gap count for the host guarantee). Unit test: 4,000 random loads and unloads,
+  exact books, no overlap, a refusal only when no largest-group gap is left.
+- `servers/rendering/renderer_rd/storage_rd/geometry_page_pool.*`, `geometry_streaming.*`: the fixed pool buffer
+  (device address + AS build input), root buffer per surface, 64-bit residency words mirrored to a buffer, requests by
+  group (steps 2-3). `BERLENGA_GEOMETRY_STREAMING_SELFTEST=1` on lavapipe: 23 pages through a 34-slot pool, every
+  page read back identical, words match, a second surface evicts 12 pages of the first and fully loads.
+- Settings `rendering/streaming/geometry_pool_mb` (0 auto), `max_page_uploads` 64, `min_page_age_frames` 16.
+  Memory report keys `geometry_pool`, `geometry_root` (tools/vram_gate.py counts them with mesh + multimesh).
 
 ## Not doing (now)
 
