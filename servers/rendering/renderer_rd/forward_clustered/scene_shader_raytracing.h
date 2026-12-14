@@ -695,6 +695,9 @@ public:
 		CustomShaderEntry entry;
 		// Held at start-up for a material the last launch had in this slot (_load_slot_order), not registered yet.
 		bool reserved = false;
+		// Held slot whose hit group code came from the last launch (_load_hit_group_entries): Ready before its material
+		// registers, so the pipeline holds it from the first rebuild. Its entry has no uniform defaults until then.
+		bool preloaded = false;
 	};
 
 	LocalVector<HitGroupSlot> hit_group_slots;
@@ -794,6 +797,13 @@ private:
 	String _slot_order_path() const;
 	void _load_slot_order();
 	void _save_slot_order();
+	// Recorded hit groups (docs/ideas/pipeline-precompilation.md, "Link once per scene load"): the code of each
+	// material's hit group, kept beside the slot order, so the next launch builds them all before the materials load.
+	String _hit_group_entries_path() const;
+	static Dictionary _entry_to_dict(const CustomShaderEntry &p_entry);
+	static bool _entry_from_dict(const Dictionary &p_dict, CustomShaderEntry &r_entry);
+	void _load_hit_group_entries();
+	void _save_hit_group_entries();
 	bool _has_filled_slots() const;
 
 	// Recorded variants (docs/ideas/pipeline-precompilation.md): the variants the last launches traced, most

@@ -4015,6 +4015,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/precompile/cache_links", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/general_shader_library", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/predict_scene_features", true);
+	GLOBAL_DEF("rendering/pathtracing/precompile/recorded_hit_groups", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_max_ticks", PROPERTY_HINT_RANGE, "1,10000000,1,or_greater"), 100000.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_opacity", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.35);
 	// Transparency budgets are live UBO parameters.
