@@ -2140,6 +2140,18 @@ func _render_plot(i: int, args: Dictionary) -> void:
 				else:
 					drawn += n
 		print("far: %d plants placed, %d drawn instances, %d hull instances (%d triangles in the last), after %d frames" % [f.get_plant_count(), drawn, hulls, hull_quads, waited])
+	if OS.get_environment("NEAR_WAIT") != "":
+		# NEAR_WAIT=1: near meshes build on workers, a few at a time: wait until every near cell in reach has its own.
+		var nw := 0
+		while nw < 6000 and (nw < 4 or f.get_near_waiting() > 0):
+			await RenderingServer.frame_post_draw
+			nw += 1
+		var near_cells := 0
+		var shoots := 0
+		for mmi in f.find_children("*_Near", "MultiMeshInstance3D", true, false):
+			near_cells += 1
+			shoots += mmi.get_child_count(true)
+		print("near: waited %d frames for near meshes, %d near cells, %d shoot draws" % [nw, near_cells, shoots])
 	for k in (8 if raster else 12):
 		await RenderingServer.frame_post_draw
 	if not raster:

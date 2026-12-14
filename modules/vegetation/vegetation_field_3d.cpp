@@ -56,6 +56,7 @@
 #include "servers/rendering/scan_texture_limit.h"
 
 #include "modules/terrain_deform/terrain_data_map_3d.h"
+#include "modules/terrain_deform/world_progress.h"
 #include "modules/weather/weather_map_3d.h"
 #include "modules/weather/weather_sky_material.h"
 #include "modules/world/world_contracts.h"
@@ -1849,13 +1850,13 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	if (canopy_r <= 0.0f) {
 		for (const Ref<Mesh> &m : ps.meshes) {
 			if (m.is_valid()) {
-				const AABB bb = m->get_aabb();
+				const AABB bb = _rest_aabb(m);
 				ps.spread = MAX(ps.spread, MAX(MAX(Math::abs(bb.position.x), Math::abs(bb.get_end().x)), MAX(Math::abs(bb.position.z), Math::abs(bb.get_end().z))));
 			}
 		}
 	}
 	if (canopy_r > 0.0f && ps.meshes.size() > 0 && ps.meshes[0].is_valid()) {
-		ps.canopy_top = ps.meshes[0]->get_aabb().get_end().y;
+		ps.canopy_top = _rest_aabb(ps.meshes[0]).get_end().y;
 		ps.stem_foot = _foot_radius(ps.meshes[0], ps.footprint > 0.0f ? ps.footprint : 1.0f);
 		ps.canopy_base = _crown_base(ps.meshes[0]);
 	}
@@ -1886,7 +1887,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	ps.clone_scale = float(ps.sp->get_meta(SNAME("clone_scale"), 0.0f));
 	if (ps.far_widen && bool(ps.sp->get_meta(SNAME("far_skyline"), true)) && !ps.meshes.is_empty() && ps.meshes[0].is_valid()) {
 		// Meta far_skyline = false: thinned on the skyline too.
-		ps.far_top = ps.meshes[0]->get_aabb().get_end().y;
+		ps.far_top = _rest_aabb(ps.meshes[0]).get_end().y;
 	}
 	{
 		bool any_bank = false;
@@ -1906,7 +1907,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 		float top = 0.0f;
 		for (const Ref<Mesh> &m : ps.meshes) {
 			if (m.is_valid()) {
-				top = MAX(top, m->get_aabb().get_end().y);
+				top = MAX(top, _rest_aabb(m).get_end().y);
 			}
 		}
 		const int preset = int(p_sp->get_meta(SNAME("plant_preset"), -1));
@@ -2019,7 +2020,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 		ps.frontal = 0.0f;
 		if (ps.meshes.size() > 0 && ps.meshes[0].is_valid()) {
 			// A tuft's leaves hide about 0.4 of its outline (optical porosity 0.6, grasses).
-			const AABB bb = ps.meshes[0]->get_aabb();
+			const AABB bb = _rest_aabb(ps.meshes[0]);
 			ps.frontal = 0.4f * MAX(bb.get_end().y, 0.0f) * 0.5f * (bb.size.x + bb.size.z);
 		}
 	}
@@ -2767,7 +2768,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 		// A nebkha shrub's crown: its leaves' reach at unit scale (the mesh's footprint if it has none).
 		float nebkha_unit = ps.spread;
 		if (nebkha_sp && nebkha_unit <= 0.0f && !ps.meshes.is_empty() && ps.meshes[0].is_valid()) {
-			const AABB ab = ps.meshes[0]->get_aabb();
+			const AABB ab = _rest_aabb(ps.meshes[0]);
 			nebkha_unit = 0.5f * MAX(ab.size.x, ab.size.z);
 		}
 		LocalVector<Vector2> mound_xz;
@@ -3907,6 +3908,12 @@ static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms,
 // GPU-driven cull (which also grows each cluster's sphere by it) then never drop a plant whose leaves still show.
 // Impostor quads lean as a whole (plant_impostor.cpp, at most 1.1 rad) and take the far scale. Meshes that already
 // carry a custom AABB keep their producer's.
+// The mesh's own shape, not the box _declare_vertex_bound() grew for its sway: the field's shape stats (crown top,
+// spread, ground cover, far shell) read this, so they do not change with the declared bound.
+AABB VegetationField3D::_rest_aabb(const Ref<Mesh> &p_mesh) {
+	return p_mesh->has_meta(SNAME("vertex_rest_aabb")) ? AABB(p_mesh->get_meta(SNAME("vertex_rest_aabb"))) : p_mesh->get_aabb();
+}
+
 void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 	Ref<ArrayMesh> am = p_mesh;
 	if (am.is_null() || am->get_custom_aabb() != AABB() || am->get_surface_count() == 0) {
@@ -3942,6 +3949,7 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 		return;
 	}
 	// The root too: the shrinking effects (fire, the far fade, torn out) pull vertices towards it.
+	am->set_meta(SNAME("vertex_rest_aabb"), rest);
 	am->set_custom_aabb(rest.merge(AABB(Vector3(), Vector3())).grow(bound));
 }
 
@@ -4042,6 +4050,35 @@ void VegetationField3D::_lazy_near_update(const Vector3 &p_camera) {
 		c.near->set_visibility_range_end(c.range);
 		c.near->set_visibility_range_end_margin(margin);
 		add_child(c.near, false, INTERNAL_MODE_BACK);
+		// Instanced shoots (trees.md 9j): the near mesh's leafy twigs as prototype MultiMeshes in the tree's space,
+		// shared by every tree of the variant; each tree draws them under its own transform, with the near cell's
+		// range and crossfade.
+		// A mesh's parts (instanced shoots, ArrayMesh.parts): the cell draws its trees from one MultiMesh, and a part
+		// can't hang under a MultiMesh record, so each tree draws them from nodes of its own (plant-assemblies.md, step 4)
+		// with the frame RenderingServer.mesh_set_parts would give them.
+		const Ref<ArrayMesh> am = p_mesh;
+		const TypedArray<MultiMesh> parts = am.is_valid() ? am->get_parts() : TypedArray<MultiMesh>();
+		for (uint32_t t = 0; t < c.xforms.size() && !parts.is_empty(); t++) {
+			for (int k = 0; k < parts.size(); k++) {
+				const Ref<MultiMesh> smm = parts[k];
+				if (smm.is_null()) {
+					continue;
+				}
+				MultiMeshInstance3D *si = memnew(MultiMeshInstance3D);
+				si->set_multimesh(smm);
+				si->set_transform(c.xforms[t]);
+				si->set_lod_bias(_lod_scale(c.xforms));
+				si->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
+				si->set_visibility_range_end(c.range);
+				si->set_visibility_range_end_margin(margin);
+				c.near->add_child(si, false, INTERNAL_MODE_BACK);
+				const Transform3D owner = si->is_inside_tree() ? si->get_global_transform() : c.near->get_transform() * c.xforms[t];
+				si->set_instance_shader_parameter(SNAME("assembly_origin"), owner.origin);
+				si->set_instance_shader_parameter(SNAME("assembly_basis_x"), owner.basis.get_column(0));
+				si->set_instance_shader_parameter(SNAME("assembly_basis_y"), owner.basis.get_column(1));
+				si->set_instance_shader_parameter(SNAME("assembly_basis_z"), owner.basis.get_column(2));
+			}
+		}
 		c.far->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
 		c.far->set_visibility_range_begin(c.range);
 		c.far->set_visibility_range_begin_margin(margin);
@@ -5075,7 +5112,7 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 		if (mesh.is_null()) {
 			continue;
 		}
-		const AABB bb = mesh->get_aabb();
+		const AABB bb = _rest_aabb(mesh);
 		const float height = bb.get_end().y;
 		const float half = 0.25f * (bb.size.x + bb.size.z);
 		if (height < cell * 0.5f) {
@@ -5656,11 +5693,11 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			continue;
 		}
 		const Vector2 sr = sp->get_scale_range();
-		const float h = ps.meshes[0]->get_aabb().get_end().y * 0.5f * (sr.x + sr.y);
+		const float h = _rest_aabb(ps.meshes[0]).get_end().y * 0.5f * (sr.x + sr.y);
 		// The share of ground its leaves hide where it grows at full suitability: its plants a square metre (a Poisson
 		// disc pattern of its spacing holds about 0.7 / spacing^2, times its density), each a disc of its crown's
 		// half width at its mean scale, half of it leaves, overlapping at random (1 - e^-x).
-		const AABB ab = ps.meshes[0]->get_aabb();
+		const AABB ab = _rest_aabb(ps.meshes[0]);
 		const float r = 0.25f * (ab.size.x + ab.size.z) * 0.5f * (sr.x + sr.y);
 		const float per_m2 = 0.7f * sp->get_density() / MAX(sp->get_spacing() * sp->get_spacing(), 1e-4f);
 		const float cover = 1.0f - Math::exp(-per_m2 * Math::PI * r * r * 0.5f) * 1.0f;
@@ -6698,6 +6735,7 @@ void VegetationField3D::_free_far_trees() {
 	far_tree_mmi.clear();
 	far_tree_dirty = false;
 	far_tree_count = 0;
+	far_tree_skyline_count = 0;
 }
 
 // A species' look, recoloured and baked the first time a tree uses it: the raster impostor, or with p_traced the
@@ -6744,6 +6782,10 @@ void VegetationField3D::_far_trees_publish() {
 		}
 	}
 	far_tree_count = 0;
+	far_tree_skyline_count = 0;
+	for (const KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
+		far_tree_skyline_count += kv.value.skyline_trees;
+	}
 	for (int sv = 0; sv < SV; sv++) {
 		int n = 0;
 		for (const KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
@@ -6970,6 +7012,8 @@ void VegetationField3D::_far_tree_kinds() {
 		kind.range = ps->range;
 		kind.reach = ps->reach;
 		kind.dry_rooted = ps->sp->get_rule_range(PlantSpecies::RULE_WATER_DEPTH).y + ps->sp->get_rule_fade(PlantSpecies::RULE_WATER_DEPTH) <= 0.1f;
+		kind.top = traced.is_valid() ? MAX(float(_rest_aabb(traced).get_end().y), 0.0f) : 0.0f;
+		kind.skyline = bool(ps->sp->get_meta(SNAME("far_skyline"), true));
 	}
 }
 
@@ -7033,7 +7077,10 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 				// On a band's edge: built again once the centre has moved a cell (each tree's thinning and widening
 				// follow its distance, so the inner edge keeps meeting the streamed tail).
 				const bool edge = d_near < lo_d + cell * 2.0f || d_far > hi_d;
-				if (!have || (edge && have->built_at.distance_to(p_centre) > cell) || have->built_at.distance_to(p_centre) > 0.1f * MAX(d_near, 1.0f)) {
+				// The skyline from another eye (up or down as well as across) is another: built again once the eye
+				// has moved a tenth of the way, as the streamed tiles' skyline trees (trees.md 9c).
+				const bool eye_moved = stream_eye_valid && (!have || !have->built_eye_valid || have->built_eye.distance_to(stream_eye) > 0.1f * MAX(d_near, 1.0f));
+				if (!have || (edge && have->built_at.distance_to(p_centre) > cell) || have->built_at.distance_to(p_centre) > 0.1f * MAX(d_near, 1.0f) || eye_moved) {
 					want.push_back({ k, d_near });
 				}
 			}
@@ -7049,6 +7096,8 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 		}
 		FarTreeTile tile;
 		tile.built_at = p_centre;
+		tile.built_eye = stream_eye;
+		tile.built_eye_valid = stream_eye_valid;
 		_build_far_tree_tile(w.key, p_centre, start, tile);
 		FarTreeTile *have = far_tree_tiles.getptr(w.key);
 		if (have) {
@@ -7082,6 +7131,7 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 // ground's canopy band.
 void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile) {
 	r_tile.trees = 0;
+	r_tile.skyline_trees = 0;
 	TerrainDataMap3D *map = stream_setup.map;
 	const int S = canopy_species.size();
 	if (!map || S == 0 || int(far_tree_kinds.size()) != S) {
@@ -7141,15 +7191,29 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 					const float drawn = d < tail_cut ? _far_keep(kind.range, kind.reach, d) : 0.0f;
 					const float fade = 1.0f - CLAMP((d - fade_from) / MAX(far_trees_range - fade_from, 1.0f), 0.0f, 1.0f);
 					const float keep = MAX(tail - drawn, 0.0f) * fade;
-					if (far_shell_unit(h1, 16) >= keep) {
-						continue;
-					}
-					const float widen = MIN(1.0f / Math::sqrt(MAX(tail, 1e-4f)), 1.6f);
 					const float sc = Math::lerp(float(kind.scale.x), float(kind.scale.y), far_shell_unit(far_shell_hash(tx + i, tz - i, h1), 0));
-					const float y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
-					if (!Math::is_finite(y)) {
-						continue;
+					bool on_skyline = false;
+					float y = 0.0f;
+					if (far_shell_unit(h1, 16) >= keep) {
+						// Thinned, unless its crown breaks the skyline from the eye (trees.md 9c: silhouettes are what
+						// a simplified far view keeps; Luebke and Erikson 1997, Sander et al. 2000). The ground band
+						// past the trees has colour but no outline, so a ridge's crowns stay to the band's end. Where
+						// the streamed tail still draws, it keeps its own skyline trees.
+						if (!kind.skyline || kind.top <= 0.0f || !stream_eye_valid || drawn > 0.0f) {
+							continue;
+						}
+						y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
+						if (!Math::is_finite(y) || !_on_skyline(map, stream_eye, Vector3(q.x, y + kind.top * sc, q.y), true)) {
+							continue;
+						}
+						on_skyline = true;
+					} else {
+						y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
+						if (!Math::is_finite(y)) {
+							continue;
+						}
 					}
+					const float widen = on_skyline ? 1.0f : MIN(1.0f / Math::sqrt(MAX(tail, 1e-4f)), 1.6f); // not part of the thinned tail
 					if (kind.dry_rooted && WorldContracts::water()->height_at(Vector3(q.x, y, q.y)) > y - DRY_ROOT_MARGIN) {
 						continue; // Off open water, as the streamed trees (the canopy map's cells are wider than a stream).
 					}
@@ -7162,6 +7226,7 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 						look = MIN(int(kind.band_look[band]), int(kind.impostor.size()) - 1);
 					}
 					xforms[s * FAR_TREE_VARIANTS + look].push_back(Transform3D(b, Vector3(q.x, y, q.y)));
+					r_tile.skyline_trees += on_skyline ? 1 : 0;
 				}
 			}
 		}
@@ -7705,6 +7770,10 @@ Error VegetationField3D::populate() {
 		return ERR_UNCONFIGURED;
 	}
 	_copy_context(setup);
+	// In the editor this holds the main thread (a world's plants, all at once): the dialog shows past half a second.
+	const int species_total = setup.species.size();
+	WorldProgress progress("vegetation_populate", RTR("Plants"), species_total + 3);
+	progress.step(RTR("Cover and canopy"), 0);
 	_build_cover(setup);
 	_build_canopy(setup);
 	const Rect2 rect = setup.rect;
@@ -7712,9 +7781,15 @@ Error VegetationField3D::populate() {
 			Vector2i(int(Math::ceil((rect.position.x + rect.size.x) / tile_size)) - int(Math::floor(rect.position.x / tile_size)),
 					int(Math::ceil((rect.position.y + rect.size.y) / tile_size)) - int(Math::floor(rect.position.y / tile_size))));
 	// A rock_field: its stones over the whole map (the field places it all at once).
+	progress.step(RTR("Stones"), 1);
 	_rocks_for(setup, rect, setup.obstacles);
 	LocalVector<TileOut> outs;
-	_place(setup, tiles, false, outs);
+	// Placed in slices of a tenth of a second, so the dialog moves species by species (the result is one call's).
+	PlaceRun run;
+	while (!_place_run(setup, tiles, false, outs, nullptr, run, OS::get_singleton()->get_ticks_usec() + 100000)) {
+		progress.step(vformat(RTR("Placing: species %d of %d"), MIN(run.next_species + 1, species_total), species_total), 2 + run.next_species);
+	}
+	progress.step(RTR("Shade and far colour maps"), 2 + species_total);
 	const int species_count = setup.species.size();
 	placements.resize(species_count);
 	LocalVector<const LocalVector<Crown> *> crown_lists;
@@ -7804,7 +7879,7 @@ float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh, const TypedArray<A
 	}
 	float base;
 	if (ys.is_empty()) {
-		base = p_mesh->get_aabb().get_end().y / 3.0f;
+		base = _rest_aabb(p_mesh).get_end().y / 3.0f;
 	} else {
 		ys.sort();
 		base = MAX(ys[ys.size() / 20], 0.0f);
@@ -8856,7 +8931,8 @@ void VegetationField3D::_stream_job_finish(StreamJob *p_job, bool p_cancel) {
 // Skyline trees (trees.md 9c; silhouettes kept in simplification as Luebke and Erikson 1997 and Sander et al. 2000
 // keep them): a crown top is on the skyline from the eye when no ground beyond it, along the line of sight, rises
 // above that line, and no canopy in front hides it (sampled at doubling distances to 2.5 km on the data map; past its edge the map holds its border).
-bool VegetationField3D::_on_skyline(const TerrainDataMap3D *p_map, const Vector3 &p_eye, const Vector3 &p_top) {
+bool VegetationField3D::_on_skyline(const TerrainDataMap3D *p_map, const Vector3 &p_eye, const Vector3 &p_top, bool p_edge_hides) {
+	const Rect2 rect = p_edge_hides ? p_map->get_map_rect() : Rect2();
 	const Vector2 dh(p_top.x - p_eye.x, p_top.z - p_eye.z);
 	const float dist = dh.length();
 	if (dist < 1.0f) {
@@ -8868,6 +8944,9 @@ bool VegetationField3D::_on_skyline(const TerrainDataMap3D *p_map, const Vector3
 	// far out, so most trees leave after one sample; from low on level ground the front test leaves after one.
 	for (float s = 2560.0f; s >= 10.0f; s *= 0.5f) {
 		const Vector3 q(p_top.x + dir.x * s, 0.0f, p_top.z + dir.y * s);
+		if (p_edge_hides && !rect.has_point(Vector2(q.x, q.z))) {
+			return false;
+		}
 		if (p_map->get_height_at(q) > p_top.y + slope * s) {
 			return false;
 		}
@@ -9623,7 +9702,9 @@ void VegetationField3D::queue_populate() {
 		return;
 	}
 	populate_queued = true;
-	callable_mp(this, &VegetationField3D::_queued_populate).call_deferred();
+	// Next frame rather than deferred: in a deferred-call flush the editor's progress dialog cannot open, and a world's
+	// populate there froze the editor silently (found by the freeze watch, editor-tools.md "Finding silent freezes").
+	WorldProgress::call_soon(callable_mp(this, &VegetationField3D::_queued_populate));
 }
 
 void VegetationField3D::_queued_populate() {
@@ -10109,7 +10190,7 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 					}
 				}
 				const float angle = speed <= 0.0f ? 1.1f : MIN(speed * 0.12f / MAX(stiffness, 0.05f), 1.1f);
-				bound = Math::sin(angle) * 0.5f * MAX(mesh->get_aabb().get_end().y, 0.0f);
+				bound = Math::sin(angle) * 0.5f * MAX(_rest_aabb(mesh).get_end().y, 0.0f);
 			} else if (!still) {
 				bound = PlantGenerator::get_bend_bounds(mesh, speed)["offset"];
 			}
@@ -10380,6 +10461,7 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_far_trees_range", "range"), &VegetationField3D::set_far_trees_range);
 	ClassDB::bind_method(D_METHOD("get_far_trees_range"), &VegetationField3D::get_far_trees_range);
 	ClassDB::bind_method(D_METHOD("get_far_tree_count"), &VegetationField3D::get_far_tree_count);
+	ClassDB::bind_method(D_METHOD("get_far_tree_skyline_count"), &VegetationField3D::get_far_tree_skyline_count);
 	ClassDB::bind_method(D_METHOD("get_canopy_at", "position"), &VegetationField3D::get_canopy_at);
 	ClassDB::bind_method(D_METHOD("set_far_volume", "enabled"), &VegetationField3D::set_far_volume);
 	ClassDB::bind_method(D_METHOD("set_bark_detail", "enabled"), &VegetationField3D::set_bark_detail);

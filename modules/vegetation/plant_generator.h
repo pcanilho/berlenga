@@ -35,6 +35,7 @@ class PlantSpecies;
 // and stems are generalized cylinders swept along a turtle path with a parallel-transport frame.
 class PlantGenerator : public Resource {
 	GDCLASS(PlantGenerator, Resource);
+	friend class TreeGenerator; // Its stands go through _set_cached.
 
 public:
 	static void free_shaders();
@@ -492,6 +493,8 @@ private:
 	void _build_bluebell();
 	void _build_wild_garlic();
 	void _build_bamboo();
+	void _bamboo_leaf_fan(const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4);
+	void _bamboo_twig(const Transform3D &p_tb, const Vector3 &p_td, const Vector3 &p_side, float p_tl, float p_u, const Vector3 &p_out, const Vector3 &p_branch_y);
 	void _add_culm(const LocalVector<Transform3D> &p_rings, const LocalVector<Vector3> &p_shape, int p_sides, float p_height);
 	void _build_ivy();
 	void _build_heather();
@@ -537,11 +540,11 @@ private:
 	void _add_mushroom(const Transform3D &p_base, const MushroomForm &p_form, float p_tilt, float p_tilt_dir);
 	void _add_lathe(Surface p_surface, const LocalVector<Transform3D> &p_frames, const LocalVector<Vector2> &p_rz, const LocalVector<Color> &p_tint, int p_sectors, float p_wave, int p_wave_k, float p_wave_phase, float p_wave_from);
 
-	static Ref<Shader> shaders[3]; // Plain, textured and silk, shared by every generated plant.
+	static Ref<Shader> shaders[5]; // Plain, textured and silk, shared by every generated plant; plain and textured instanced parts (made when used).
 	static Ref<Shader> impostor_shader; // plant_impostor.cpp.
 	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
 	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
-	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false);
+	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false, bool p_parts = false);
 	Ref<ShaderMaterial> _silk_material() const;
 	Ref<ShaderMaterial> _material(const Color &p_color, float p_roughness, bool p_backlight) const;
 	Ref<ShaderMaterial> _textured_material(const TextureSet &p_set, float p_roughness) const;
@@ -580,6 +583,25 @@ private:
 		float old_lodge = 1.0f;
 	};
 	void _drought_cure(); // Summer drought: the open-ground herbs cure (vertex alpha) by the season's soil water.
+	// Instanced parts (docs/ideas/instanced-parts-grass-bamboo.md): a plant's repeated leafy sub-parts grown once as
+	// prototypes (leaves, plant space unscaled) and placed by transform, set by a builder (_build_bamboo) and assembled
+	// by generate() into the mesh's meta plant_parts ([part mesh, MultiMesh of its records in the plant's space] pairs).
+	struct PartProto {
+		Builder leaves;
+		LocalVector<Transform3D> xforms;
+	};
+	LocalVector<PartProto> part_protos;
+	bool bamboo_parts = false;
+	struct BambooTwig {
+		Transform3D tb; // Its base frame (z along it).
+		Vector3 side, branch_y;
+		float tl = 0.0f, u = 0.0f;
+		float area = 0.0f; // Its grown leaves' area (plant space, unscaled).
+	};
+	void _bamboo_parts(const LocalVector<BambooTwig> &p_twigs);
+	static float _builder_area(const Builder &p_b, int p_from_index = 0); // Its triangles' area from that index on.
+	Ref<ArrayMesh> _assemble_mesh(TypedArray<Array> *r_arrays);
+	Ref<ArrayMesh> _assemble_with_parts();
 	FrondSeason _frond_season(float p_emerge, float p_unroll, float p_onset, float p_span) const;
 	// A flowering stem's stage. Without a season the builder's own draw decides (in seed or in flower).
 	// r_dead: how far a stem in seed has died back (0 green, 1 a standing dead stalk).
@@ -623,6 +645,8 @@ public:
 	void set_ray_proxies(bool p_enabled) { ray_proxies = p_enabled; }
 	bool get_ray_proxies() const { return ray_proxies; }
 	bool get_lods() const { return lods; }
+	void set_bamboo_parts(bool p_on) { bamboo_parts = p_on; }
+	bool get_bamboo_parts() const { return bamboo_parts; }
 	void set_textures(bool p_textures) { textures = p_textures; }
 	bool get_textures() const { return textures; }
 	void set_texture_size(int p_size) { texture_size = CLAMP(p_size, 32, 2048); }
@@ -654,6 +678,8 @@ public:
 	static float get_flower_drift(int p_preset);
 	// Whether the mesh is a generated plant (its first surface drawn with the plant shader).
 	static bool is_plant_mesh(const Ref<Mesh> &p_mesh);
+	static Ref<Shader> shared_parts_shader(const Ref<Shader> &p_loaded); // The live parts shader for a loaded one's code.
+	static Ref<ArrayMesh> flatten_parts(const Ref<Mesh> &p_mesh); // Its instanced parts laid out as plain surfaces.
 	static bool is_mushroom(Preset p_preset) { return (p_preset >= PRESET_FLY_AGARIC && p_preset <= PRESET_HONEY_FUNGUS) || p_preset == PRESET_FAIRY_RING_MUSHROOM; }
 	float get_leaf_wear() const { return leaf_wear; }
 	int get_texture_size() const { return texture_size; }

@@ -244,6 +244,8 @@ public:
 	virtual String mesh_get_path(RID p_mesh) const = 0;
 
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) = 0;
+	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) = 0;
+	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;
@@ -298,6 +300,8 @@ public:
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
 	virtual bool multimesh_is_rt_instanced(RID p_multimesh) const = 0;
+	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged) = 0;
+	virtual bool multimesh_is_rt_merged(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) = 0;
 	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const = 0;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const = 0;

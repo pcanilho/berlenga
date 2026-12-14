@@ -204,6 +204,8 @@ public:
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override { return 1; }
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override {}
 	virtual bool _multimesh_is_rt_instanced(RID p_multimesh) const override { return false; }
+	virtual void _multimesh_set_rt_merged(RID p_multimesh, bool p_merged) override {}
+	virtual bool _multimesh_is_rt_merged(RID p_multimesh) const override { return false; }
 	virtual void _multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) override {}
 	virtual float _multimesh_get_rt_offscreen_cull(RID p_multimesh) const override { return 0.0f; }
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const override;

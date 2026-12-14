@@ -28,7 +28,8 @@ extends Node3D
 #                    tiles stand, aged, then removed (WorldFire.burn_changed, no rebuild): gone, half back, whole.
 #   --rooting        quick check: boar rooting (RULE_ROOTING, make_rooting, make_floor's regrowth rules)
 #   --trails         quick check: the game trail network (VegetationField3D.make_game_trails) over the valley, printed as VEG_TRAILS
-#   --far-trees[=off]  a 4 km valley of 12 m conifers streamed 150 m round a camera 30 m up looking up the valley, and
+#   --far-trees[=off]  (VEG_FAR_RIDGE=1: a ridge across it 1.1 km out, 8 km world; NO_SKYLINE=1: no skyline trees)
+#                      a 4 km valley of 12 m conifers streamed 150 m round a camera 30 m up looking up the valley, and
 #                    the octahedral impostor trees past them to 2 km (VegetationField3D.far_trees; off: without);
 #                    prints VEG_FAR_TREES and with --out saves the view (path traced unless --raster).
 #                    --weather-wind=U: a U m/s weather wind (the impostors lean); --no-instance-state: per-vertex wind.
@@ -88,9 +89,12 @@ class Geology extends Node3D:
 	func get_spray_potential(p: Vector3) -> float:
 		return 1.0 - smoothstep(15.0, 25.0, Vector2(p.x, p.z).distance_to(Vector2(-40, -40)))
 
+static var far_ridge := 0.0 # --far-trees with VEG_FAR_RIDGE=1
+
 static func height(x: float, z: float) -> float:
 	var pit := -0.8 * exp(-(x * x + (z - 40.0) * (z - 40.0)) / 30.0)
-	return 0.03 * (z + 100.0) + 0.12 * sqrt(x * x + 25.0) - 0.6 + 0.1 * sin(x * 0.31) * sin(z * 0.27) + pit
+	var ridge := far_ridge * exp(-pow((z - 1100.0) / 140.0, 2.0))
+	return 0.03 * (z + 100.0) + 0.12 * sqrt(x * x + 25.0) - 0.6 + 0.1 * sin(x * 0.31) * sin(z * 0.27) + pit + ridge
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -162,6 +166,11 @@ func _ready() -> void:
 		elif a.begins_with("--far-trees"):
 			far_trees_view = 2 if a == "--far-trees=off" else 1
 			size = 4096.0
+			if OS.get_environment("VEG_FAR_RIDGE") == "1":
+				# A 70 m ridge across the valley 1.1 km out, in a world wide enough that the skyline test sees the
+				# ground 2.5 km past it (the far band counts a line that leaves the map as hidden).
+				far_ridge = 70.0
+				size = 8192.0
 	if test and RenderingServer.get_rendering_device() == null:
 		# Many checks read meshes, materials and GPU-built maps back: under --headless (no rendering driver) about 21 of
 		# them fail for that reason alone. Run under xvfb-run with a Vulkan driver (lavapipe in the cloud) instead.
@@ -324,6 +333,9 @@ func _setup_far_trees() -> void:
 	else:
 		_far_cone_species(st)
 	field.far_shell = false # Not under test here.
+	if OS.get_environment("NO_SKYLINE") == "1": # the far band's skyline trees off (species meta far_skyline)
+		for sp in field.biome.species:
+			sp.set_meta("far_skyline", false)
 	field.far_trees = far_trees_view == 1
 	field.far_trees_range = float(OS.get_environment("VEG_FAR_TREES_RANGE")) if OS.get_environment("VEG_FAR_TREES_RANGE") != "" else 2000.0
 	var cam := get_viewport().get_camera_3d()
@@ -334,7 +346,7 @@ func _setup_far_trees() -> void:
 	var p := Vector3(0, 0, 100)
 	p.y = height(p.x, p.z) + 30.0
 	cam.position = p
-	cam.look_at(Vector3(0, height(0, 1600) + 10.0, 1600))
+	cam.look_at(Vector3(0, height(0, 1600) + 10.0, 1600) if far_ridge == 0.0 else Vector3(0, height(0, 1100), 1100))
 	field.stream_target = field.get_path_to(cam)
 	field.stream_radius = 150.0
 
@@ -402,7 +414,7 @@ func _far_trees_run() -> void:
 			var kind: String = "impostor" if ch.multimesh.mesh.has_meta("impostor_of") else ("hull" if String(ch.name).begins_with("PlantsHull") else "plant")
 			bounds[kind] = maxf(bounds.get(kind, 0.0), ch.vertex_motion_bound)
 	print("VEG_FAR_BOUNDS %s" % str(bounds))
-	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames, str(looks.values())])
+	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d skyline=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_far_tree_skyline_count(), field.get_tree_reach(), n_frames, str(looks.values())])
 	if out.is_empty():
 		get_tree().quit(0 if field.far_trees == (field.get_far_tree_count() > 0) else 1)
 		return

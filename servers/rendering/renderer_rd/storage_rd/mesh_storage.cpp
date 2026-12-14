@@ -47,6 +47,43 @@
 
 using namespace RendererRD;
 
+// Names a mesh's video memory by kind, so RD_MEMORY_REPORT can tell mesh data apart from the rest (its groups drop
+// the " [path]" part; the largest-buffer list keeps it).
+static void _mesh_name_surface_buffers(const String &p_path, RID p_vertex, RID p_attribute, RID p_skin, RID p_index, RID p_blend) {
+	RD *rd = RD::get_singleton();
+	const String suffix = p_path.is_empty() ? String() : " [" + p_path + "]";
+	if (p_vertex.is_valid()) {
+		rd->set_resource_name(p_vertex, "Mesh vertex" + suffix);
+	}
+	if (p_attribute.is_valid()) {
+		rd->set_resource_name(p_attribute, "Mesh attribute" + suffix);
+	}
+	if (p_skin.is_valid()) {
+		rd->set_resource_name(p_skin, "Mesh skin" + suffix);
+	}
+	if (p_index.is_valid()) {
+		rd->set_resource_name(p_index, "Mesh index" + suffix);
+	}
+	if (p_blend.is_valid()) {
+		rd->set_resource_name(p_blend, "Mesh blend shapes" + suffix);
+	}
+}
+
+void MeshStorage::_mesh_name_buffers(Mesh *p_mesh, uint32_t p_surface) {
+	const Mesh::Surface *s = p_mesh->surfaces[p_surface];
+	// Meshes built at run time have no path: their size names them instead (vertices, LOD0 indices, compressed or not).
+	const String label = p_mesh->path.is_empty()
+			? vformat("%d v, %d i%s", s->vertex_count, s->index_count, (s->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? ", compressed" : "")
+			: p_mesh->path;
+	_mesh_name_surface_buffers(label, s->vertex_buffer, s->attribute_buffer, s->skin_buffer, s->index_buffer, s->blend_shape_buffer);
+	const String suffix = " [" + label + "]";
+	for (uint32_t i = 0; i < s->lod_count; i++) {
+		if (s->lods[i].index_buffer.is_valid()) {
+			RD::get_singleton()->set_resource_name(s->lods[i].index_buffer, "Mesh LOD index" + suffix);
+		}
+	}
+}
+
 MeshStorage *MeshStorage::singleton = nullptr;
 
 MeshStorage *MeshStorage::get_singleton() {
@@ -913,6 +950,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
 	mesh->surfaces[mesh->surface_count] = s;
 	mesh->surface_count++;
+	_mesh_name_buffers(mesh, mesh->surface_count - 1);
 
 	for (MeshInstance *mi : mesh->instances) {
 		_mesh_instance_add_surface(mi, mesh, mesh->surface_count - 1);
@@ -1313,6 +1351,9 @@ void MeshStorage::mesh_set_path(RID p_mesh, const String &p_path) {
 	ERR_FAIL_NULL(mesh);
 
 	mesh->path = p_path;
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		_mesh_name_buffers(mesh, i);
+	}
 }
 
 String MeshStorage::mesh_get_path(RID p_mesh) const {
@@ -1549,6 +1590,7 @@ void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh
 		buffer_flags.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 	}
 	s->vertex_buffer[p_buffer_index] = RD::get_singleton()->vertex_buffer_create(mesh->surfaces[p_surface]->vertex_buffer_size, Vector<uint8_t>(), buffer_flags);
+	RD::get_singleton()->set_resource_name(s->vertex_buffer[p_buffer_index], "Mesh instance deformed vertex");
 
 	Vector<RD::Uniform> uniforms;
 	{
@@ -2104,6 +2146,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		// Cleared on the GPU: a zeroed CPU copy sent through the staging buffer cost more than the rest
 		// of a MultiMesh's creation, which grass and plant tiles do several times a frame.
 		multimesh->buffer = RD::get_singleton()->storage_buffer_create(buffer_size, {}, 0, mm_flags);
+		RD::get_singleton()->set_resource_name(multimesh->buffer, "MultiMesh records");
 		RD::get_singleton()->buffer_clear(multimesh->buffer, 0, buffer_size);
 	}
 
@@ -2291,6 +2334,7 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 		mm_mv_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 	}
 	RID new_buffer = RD::get_singleton()->storage_buffer_create(new_buffer_size, {}, 0, mm_mv_flags);
+	RD::get_singleton()->set_resource_name(new_buffer, "MultiMesh records");
 
 	if (multimesh->buffer_set && multimesh->data_cache.is_empty()) {
 		// If the buffer was set but there's no data cached in the CPU, we copy the buffer directly on the GPU.
@@ -2362,6 +2406,7 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 
 			RID newBuffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE * mesh->surface_count, newVector, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 			multimesh->command_buffer = newBuffer;
+			RD::get_singleton()->set_resource_name(newBuffer, "MultiMesh indirect commands");
 		}
 	}
 
@@ -2977,6 +3022,22 @@ bool MeshStorage::_multimesh_is_rt_instanced(RID p_multimesh) const {
 	return multimesh->rt_instanced;
 }
 
+void MeshStorage::_multimesh_set_rt_merged(RID p_multimesh, bool p_merged) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	if (multimesh->rt_merged == p_merged) {
+		return;
+	}
+	multimesh->rt_merged = p_merged;
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+bool MeshStorage::_multimesh_is_rt_merged(RID p_multimesh) const {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, false);
+	return multimesh->rt_merged;
+}
+
 void MeshStorage::_multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
@@ -3249,6 +3310,7 @@ void MeshStorage::skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_
 	if (skeleton->size) {
 		skeleton->data.resize(skeleton->size * (skeleton->use_2d ? 8 : 12));
 		skeleton->buffer = RD::get_singleton()->storage_buffer_create(skeleton->data.size() * sizeof(float));
+		RD::get_singleton()->set_resource_name(skeleton->buffer, "Skeleton bones");
 		memset(skeleton->data.ptr(), 0, skeleton->data.size() * sizeof(float));
 
 		_skeleton_make_dirty(skeleton);

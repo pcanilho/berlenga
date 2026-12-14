@@ -22,3 +22,5 @@ pathtracing/async_shader_compilation=false
 [physics]
 
 3d/physics_engine="PhysX"
+; A slow frame catches up at most 3 ticks (game time slows below 20 fps) instead of 8.
+common/max_physics_steps_per_frame=3
