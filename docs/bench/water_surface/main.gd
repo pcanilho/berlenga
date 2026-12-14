@@ -82,7 +82,8 @@ extends Node3D
 #   --dump-shader=path  write the water material's shader code to a file
 #   --shader-file=path  replace the water material's shader with this file (try a shader change without a rebuild)
 #   --perf          print the mean process, physics and GPU time per frame (after frame 60) and the cost of sample_height()
-#   --ab=uniform:v1,v2,...  with --perf: from frame 60 the sea's shader uniform takes each value in turn for --ab-frames
+#   --ab=uniform:v1,v2,...  with --perf: from frame 60 the sea's shader uniform (or, with a "/" in its name, a project
+#                   setting the engine reads every frame, e.g. physics/physx_3d/water/breakers_thread) takes each value in turn for --ab-frames
 #                   frames (default 120), round and round until --frames; one PERF_AB line per phase (GPU ms), so switches
 #                   the shader reads every frame are timed against each other in one launch (e.g. rt_full_anyhit:false,true)
 #   --still-spp=N1,N2,...  path traced: at --frames the scene stops (time scale 0) and one still is traced at each
@@ -156,6 +157,8 @@ var ab_frames := 120
 var ab_gpu := 0.0
 var ab_n := 0
 var ab_wall := 0.0
+var ab_phys := 0.0
+var ab_lips := 0.0
 var perf_wall := 0.0
 var _frame_us := 0
 var _frame_dt := 0.0 # ms, wall time since the last _process
@@ -1052,15 +1055,23 @@ func _ab_step() -> void:
 	var wm: ShaderMaterial = water.call("get_water_material")
 	if within == 0:
 		if phase > 0 and ab_n > 0:
-			print("PERF_AB %s=%s phase %d gpu %.3f ms, wall %.3f ms per frame over %d frames" % [ab_key, str(ab_vals[(phase - 1) % ab_vals.size()]), phase - 1, ab_gpu / ab_n, ab_wall / ab_n, ab_n])
+			print("PERF_AB %s=%s phase %d gpu %.3f ms, wall %.3f ms, physics %.3f ms, lips %.3f ms per frame over %d frames" % [ab_key, str(ab_vals[(phase - 1) % ab_vals.size()]), phase - 1, ab_gpu / ab_n, ab_wall / ab_n, ab_phys / ab_n, ab_lips / ab_n, ab_n])
 		ab_gpu = 0.0
 		ab_wall = 0.0
+		ab_phys = 0.0
+		ab_lips = 0.0
 		ab_n = 0
-		if wm:
+		if "/" in ab_key:
+			# A project setting the engine reads every frame (e.g. physics/physx_3d/water/breakers_thread).
+			ProjectSettings.set_setting(ab_key, ab_vals[phase % ab_vals.size()])
+		elif wm:
 			wm.set_shader_parameter(ab_key, ab_vals[phase % ab_vals.size()])
 	elif within >= 10:
 		ab_gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
 		ab_wall += _frame_dt
+		ab_phys += 1000.0 * Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+		if water.has_method("get_breaker_stats"):
+			ab_lips += float(water.call("get_breaker_stats")["cpu_ms"])
 		ab_n += 1
 
 
