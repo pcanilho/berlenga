@@ -3897,8 +3897,6 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
-	// The jobs' entries are per-frame rows, which follow the persistent ones.
-	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	const struct {
 		uint32_t job_count;
 		float growth;
@@ -8868,7 +8866,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	// MultiMesh's. A level's BLAS is shared by every record and instance at it (process_surface_lod), as the static
 	// meshes share theirs. Switch distances are fixed per surface and scale: level L is drawn from
 	// lod_switch[L - 1] * scale on. Ray proxies, billboards and cages keep full detail.
-	const uint32_t lod_count = record_lod && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.mm_surf->rt_ray_proxy ? mesh_storage->mesh_surface_get_lod_count(p_pending.mesh_surface) : 0;
+	const uint32_t lod_count = record_lod && !cage && p_pending.bake.billboard_index == UINT32_MAX ? mesh_storage->mesh_surface_get_lod_count(p_pending.mesh_surface) : 0;
 	float lod_switch[RT_RECORD_LOD_MAX];
 	RTSurfaceData *lod_surfaces[RT_RECORD_LOD_MAX + 1] = {};
 	uint32_t lod_prims[RT_RECORD_LOD_MAX + 1] = {};

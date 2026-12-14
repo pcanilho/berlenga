@@ -3670,7 +3670,7 @@
 			If [code]true[/code], on a device with linear swept spheres (Vulkan [code]VK_NV_ray_tracing_linear_swept_spheres[/code], hardware hair primitives) the path tracer traces strand hair ([code]render_mode hair_strands[/code] on a mesh of two crossed strips per strand point, as PhysXHair3D draws it) as round tubes between the strand points, one primitive per segment instead of four triangles, and shades each fibre from where the ray meets it across its width. Other devices, and other surfaces, trace triangles as before. Off by default until it has been checked on such a device; off asks for no extension.
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
-		<member name="rendering/pathtracing/gpu_tlas_records" type="bool" setter="" getter="" default="false">
+		<member name="rendering/pathtracing/gpu_tlas_records" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the instances of a [MultiMesh] traced with one top-level entry each (see [member rendering/pathtracing/multimesh_merged_blas_max_triangles]) have their top-level records written on the GPU each frame from the MultiMesh's own buffer, with each instance's level of detail ([member rendering/pathtracing/mesh_lod_per_record]) and off-screen culling ([method RenderingServer.multimesh_set_rt_offscreen_cull]) picked there too, so the CPU adds one job per MultiMesh surface instead of one record per instance. Instances that move this frame, transparent, billboard and emissive surfaces are written on the CPU as before. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/max_dispatch_time_ms" type="float" setter="" getter="" default="100.0">
@@ -3679,8 +3679,8 @@
 		<member name="rendering/pathtracing/max_samples_per_dispatch" type="int" setter="" getter="" default="4194304">
 			The most pixel samples (pixels times [member Environment.pathtracing_samples_per_pixel]) one path tracing dispatch traces, an upper bound on what [member rendering/pathtracing/max_dispatch_time_ms] allows. A frame asking for more is traced as bands of rows, one dispatch each, and where one row's samples alone are too many, as runs of each pixel's samples, so no dispatch runs long enough for the operating system's GPU watchdog to reset the device (Windows TDR, 2 s by default, reported as [code]VK_ERROR_DEVICE_LOST[/code]).
 		</member>
-		<member name="rendering/pathtracing/multimesh_merged_blas_max_triangles" type="int" setter="" getter="" default="65536">
-			Maximum total triangle count ([code]instance_count * triangles_per_surface[/code]) for a [MultiMesh] surface to use a single merged BLAS in the path tracer. When the combined triangle count exceeds this value, the path tracer falls back to one TLAS entry per instance sharing a common BLAS instead. Lower this value to reduce peak GPU memory for large MultiMeshes; raise it to prefer the merged path (which avoids per-instance TLAS overhead).
+		<member name="rendering/pathtracing/multimesh_merged_blas_max_triangles" type="int" setter="" getter="" default="256">
+			Maximum total triangle count ([code]instance_count * triangles_per_surface[/code]) for a [MultiMesh] surface to use a single merged BLAS in the path tracer. Above it, every instance is its own top-level entry over the mesh's one shared BLAS, as games and engines trace foliage: the memory is the mesh's, whatever the instance count, and with [member rendering/pathtracing/gpu_tlas_records] the entries are written on the GPU. A merged BLAS bakes a copy of every instance's triangles, so raising this trades memory (one copy per MultiMesh) for fewer top-level entries; the default merges only tiny MultiMeshes. [method RenderingServer.multimesh_set_rt_merged] merges one MultiMesh whatever its size (a plant built from instanced parts).
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_max_level" type="int" setter="" getter="" default="10">
