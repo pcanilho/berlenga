@@ -76,6 +76,17 @@ precheck fails on any launch log with the line, and `run_batch.ps1` stops a PC l
 resource freed directly (`free_rid`, which already defers through the dispose lists) nor a host-side write into a
 buffer still in flight; those stay review items.
 
+Run 2 on the 4090 (valley VA, 14 Dec) printed the line on frame 113 for 36 resources: a real violation in the engine,
+not in a lever. `_stall_for_frame()` runs the async download callbacks (`buffer_get_data_async`,
+`texture_get_data_async`) after the frame's fence wait, inside the window, and a callback may free the RIDs it read back
+(the sky panorama readback frees its texture, for one). Those frees went on the current frame's lists and were destroyed a few
+lines later, while the frame submitted just before could still use them. Upstream Godot has the same ordering; it only
+shows when a callback frees something the last frame also drew with. Fix: every dispose goes through
+`_dispose_frame()`, which inside the window names the frame just submitted, so the resource is freed once that frame's
+fence has signalled (the standard frames-in-flight rule: destroy after the last submission that used it). The check
+stays, for any code that pushes on `frames[frame]` directly; the self-test also queues one buffer through
+`_dispose_frame()` in the window and must still report exactly one resource.
+
 ## Known gaps
 
 - Variant *text* that depends on device features the cloud lacks (SER, linear swept spheres, compute derivatives on
