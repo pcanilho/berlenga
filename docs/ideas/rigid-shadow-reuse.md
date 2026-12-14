@@ -41,6 +41,9 @@ lamp redrew all its casters each frame (or every 2nd-4th frame for the movers' p
 - A light's own move no longer dirties its still part (`make_shadow_dirty_moving`), only a change of its base
   (range, angle, shadow settings) does. A caster whose mesh, materials or visibility changed (not only its
   transform) is met again as new by its lights.
+- The still set is counted once per light update, not per cube face: which faces a still caster's box falls in can
+  flicker with rounding where the box touches a face's edge (adding nothing to that face). Counted per face, an omni
+  light's still part was redrawn most frames (test scene with lamp housings: 211 shadow draws, now 14).
 - A caster entering or leaving a light's range (the still train under a sliding lamp, a passing car) no longer
   redraws the light's still part: it is redrawn when the set of still casters itself changes (a signature of
   them, kept per light), not when the set of moving ones does.
