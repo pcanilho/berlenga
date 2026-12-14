@@ -463,13 +463,13 @@ private:
 	LocalVector<ShootSite> shoot_sites;
 	bool shoots_on = false; // This build places its leafy twigs as shoots.
 	LocalVector<Vector4> shoot_occluders; // Leaf area of the placed shoots (centre, area) for the crown occlusion.
-	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build, set as the mesh's meta tree_shoots.
+	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build; the MultiMeshes become the mesh's parts.
 	static constexpr int SHOOT_PITCHES = 3;
 	static constexpr int SHOOT_COUNTS = 3; // Leaf count classes: two or fewer, three to five, six and more.
 	static constexpr int SHOOT_LENGTHS = 2;
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
-	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base);
+	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();
 	// Bracket fungi (trees.md 5g): fruiting bodies of wood-decay fungi on veteran trees, snags and
@@ -636,7 +636,7 @@ private:
 	// at the pruned, area-kept LOD 1 leaves; LOD 0 lives only in the near mesh.
 	bool far_lod1 = true;
 	// Instanced shoots (trees.md 9j, Paulo's pick 14 Dec): a broadleaf near mesh's leafy twigs drawn as a dozen shoot
-	// prototypes placed by transform (meta tree_shoots), not as each leaf's own vertices. On by default.
+	// prototypes placed by transform (the mesh's parts, ArrayMesh.parts), not as each leaf's own vertices. On by default.
 	bool shoot_instancing = true;
 	// Cloud and other memory-bound still shots: far meshes start one LOD level further (the second: 15% of the leaves,
 	// wood from a centimetre, no bark relief), a quarter of the far memory. Off by default: the path tracer shows the
