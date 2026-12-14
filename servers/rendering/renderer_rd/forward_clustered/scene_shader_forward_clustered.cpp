@@ -915,6 +915,23 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	const uint64_t pl_t0 = OS::get_singleton()->get_ticks_msec();
 	const int64_t pl_m0 = pipe_log ? rss_mb() : 0;
 	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_pipeline_key.framebuffer_format_id, p_pipeline_key.vertex_format_id, primitive_rd, raster_state, multisample_state, depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	// Environment BERLENGA_SLOW_PIPELINE_MS=N (or BERLENGA_SLOW_POOL_MS, whose "SLOW POOL TASK ... PipelineCompilation"
+	// lines it names): one line for each pipeline that took longer than N ms to create, with its pass, the material
+	// shader's path, length and head, so a cold launch's long compiles can be put down to a material and pass.
+	static const int64_t slow_pipe_ms = []() -> int64_t {
+		for (const char *name : { "BERLENGA_SLOW_PIPELINE_MS", "BERLENGA_SLOW_POOL_MS" }) {
+			if (OS::get_singleton()->has_environment(name)) {
+				return MAX(OS::get_singleton()->get_environment(name).to_int(), int64_t(0));
+			}
+		}
+		return -1;
+	}();
+	const int64_t pl_ms = int64_t(OS::get_singleton()->get_ticks_msec() - pl_t0);
+	if (slow_pipe_ms >= 0 && pl_ms > slow_pipe_ms) {
+		static const char *version_names[PIPELINE_VERSION_MAX] = { "depth", "depth_dp", "depth_normal_roughness", "depth_normal_roughness_voxel_gi", "depth_material", "depth_sdf", "depth_multiview", "depth_normal_roughness_multiview", "depth_normal_roughness_voxel_gi_multiview", "color", "rt_capture" };
+		const int v = int(p_pipeline_key.version);
+		print_line(vformat("SLOW PIPELINE %d ms: %s pass, color flags %d, ubershader %d, shader '%s' (%d chars) '%s'", pl_ms, v >= 0 && v < PIPELINE_VERSION_MAX && version_names[v] ? version_names[v] : "?", int(p_pipeline_key.color_pass_flags), int(p_pipeline_key.ubershader), path.is_empty() ? String("<generated>") : path, code.length(), code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
+	}
 	if (pipe_log) {
 		print_line(vformat("PIPE %d ms rss %d -> %d MB uber %d ver %d flags %d code %d path '%s' head '%s'", int64_t(OS::get_singleton()->get_ticks_msec() - pl_t0), pl_m0, rss_mb(), int(p_pipeline_key.ubershader), int(p_pipeline_key.version), int(p_pipeline_key.color_pass_flags), code.length(), path, code.substr(0, 160).replace("\n", " ").replace("\t", " ")));
 		// The rest of the key, to tell why an already compiled shader needs another pipeline.

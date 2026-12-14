@@ -7098,6 +7098,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
 	set.albedo = ImageTexture::create_from_image(ai);
+	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
 	set.normal = ImageTexture::create_from_image(ni);
 	set.backlight = ImageTexture::create_from_image(bi);
 	return set;
@@ -7203,6 +7204,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
 	set.albedo = ImageTexture::create_from_image(ai);
+	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
 	set.normal = ImageTexture::create_from_image(ni);
 	set.backlight = ImageTexture::create_from_image(bi);
 	return set;

@@ -9909,12 +9909,18 @@ void RenderingDevice::_log_memory_report() {
 	uint64_t cat_multimesh = 0;
 	uint64_t cat_rt_geometry = 0;
 	uint64_t cat_pt_state = 0;
+	uint64_t cat_geometry_pool = 0; // docs/ideas/geometry-streaming-pool.md
+	uint64_t cat_geometry_root = 0;
 	uint64_t cat_unattributed = 0;
 	uint64_t cat_other_buffers = 0;
 	for (const Entry &e : entries) {
 		const int space = e.name.find(" ");
 		const String name = space >= 0 ? e.name.substr(space + 1) : e.name; // Without the buffer kind.
-		if (name.begins_with("Mesh ") || name.begins_with("Skeleton")) {
+		if (name.begins_with("Geometry pool")) {
+			cat_geometry_pool += e.size;
+		} else if (name.begins_with("Geometry root")) {
+			cat_geometry_root += e.size;
+		} else if (name.begins_with("Mesh ") || name.begins_with("Skeleton")) {
 			cat_mesh += e.size;
 		} else if (name.begins_with("MultiMesh")) {
 			cat_multimesh += e.size;
@@ -9957,10 +9963,10 @@ void RenderingDevice::_log_memory_report() {
 		uint32_t block_count = 0;
 		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
 		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
-		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f",
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f",
 				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
 				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
-				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb));
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb));
 	}
 
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.
