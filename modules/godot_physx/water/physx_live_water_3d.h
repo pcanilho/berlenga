@@ -19,6 +19,7 @@
 #pragma once
 
 #include "modules/world/world_contracts.h"
+#include "live_water_gpu.h"
 #include "water_raster_reflections.h"
 
 #include "core/templates/hash_map.h"
@@ -119,6 +120,25 @@ class PhysXLiveWater3D : public Node3D, public WorldWaterProvider {
 	void _update_mesh();
 	void _wet_ground();
 	LocalVector<float> wet_cells;
+	// Adds p_volume m^3 over the disc's cells with ground into p_dst (depth in m), as add_water() does.
+	void _pour(const Vector3 &p_global, float p_volume, float p_radius, float *p_dst) const;
+
+	// The solver on the GPU (physics/physx_3d/water/live_water_gpu; not while streaming): depth, vel and foam above
+	// are then the CPU's copy of the GPU's water, read back a few ticks behind. What the CPU changes is sent with the
+	// next tick: the ground and the whole state after a measure, the bodies, the sources' inflow, poured water.
+	Ref<LiveWaterGPU> gpu;
+	bool on_gpu = false;
+	bool gpu_sync = false; // BERLENGA_LIVE_WATER_GPU_SYNC=1: wait for each tick's water (parity tests)
+	bool gpu_send_ground = false;
+	bool gpu_send_state = false;
+	bool gpu_zero_flux = false;
+	bool gpu_sent_bodies = false;
+	uint64_t gpu_ticket = 0;
+	uint64_t gpu_upload_ticket = 0; // reads older than the last state sent are dropped
+	LocalVector<float> pending_add; // water poured since the last tick (m), GPU only
+	bool pending_add_any = false;
+	PackedFloat32Array inflow_sent;
+	bool _gpu_tick(float p_dt_frame);
 	float _rain_mm_per_hour() const;
 	bool _cell_of(const Vector3 &p_global, int &r_x, int &r_z, float &r_fx, float &r_fz) const;
 
@@ -193,6 +213,7 @@ public:
 	int get_max_sleeping_tiles() const { return max_sleeping_tiles; }
 	float get_volume_out() const { return volume_out; }
 	float get_cost_ms() const { return cost_ms; }
+	bool is_solving_on_gpu() const { return on_gpu; }
 	Ref<ShaderMaterial> get_water_material() const { return water_material; }
 
 	PhysXLiveWater3D();

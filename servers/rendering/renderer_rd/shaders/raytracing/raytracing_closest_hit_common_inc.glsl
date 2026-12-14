@@ -487,9 +487,9 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return 0xFFu;
+		return ~rt_tiny_bit() & 0xFFu;
 	}
-	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
 }
 
 // ============================================================================
@@ -498,6 +498,51 @@ uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 
 #ifdef RT_DEBUG_ENABLED
 #define RT_VIS_DIRECTIONAL_SHADOW_BLOCKER 27
+
+// RT_VIS_TEXTURE_MIP (after NVIDIA's view of the same name, nvidia-pt-dlss-dev 964ff0ecba): the albedo texture's
+// mip at the hit, as sample_bindless_texture() reads it from the cone of material_uv_sample(). -1: none recorded
+// (no albedo texture, no mipmaps, or a custom shader's hit).
+float rt_debug_texture_mip = -1.0;
+
+// Max anisotropy the view assumes for anisotropic materials (the viewport's level is not passed to the shaders).
+#define RT_DEBUG_TEXTURE_MIP_MAX_ANISO 16.0
+
+// Level the bound samplers read texture p_tex_idx at through p_muv, after the mipmap bias; -1 without mipmaps.
+float rt_debug_texture_mip_level(uint p_tex_idx, MaterialUV p_muv, uint p_mat_flags) {
+	if (p_tex_idx == 0u) { // The default white texture: no albedo texture.
+		return -1.0;
+	}
+	int levels = textureQueryLevels(sampler2D(bindless_textures[nonuniformEXT(p_tex_idx)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT));
+	if (levels <= 1) {
+		return -1.0;
+	}
+	vec2 size = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(p_tex_idx)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
+	float lod;
+	if (p_muv.cone_grad && !p_muv.triplanar) {
+		// textureGrad: the major axis sets the level, divided by the anisotropy the sampler takes along it.
+		float major = max(length(p_muv.cone_dx * size), length(p_muv.cone_dy * size));
+		float minor = min(length(p_muv.cone_dx * size), length(p_muv.cone_dy * size));
+		float aniso = (p_mat_flags & RT_MAT_FLAG_ANISOTROPIC) != 0u ? min(major / max(minor, 1e-20), RT_DEBUG_TEXTURE_MIP_MAX_ANISO) : 1.0;
+		lod = log2(max(major / aniso, 1e-20));
+	} else {
+		// textureLod: the explicit level of sample_bindless_texture(), the base level without a cone.
+		lod = max(p_muv.cone_lod + 0.5 * log2(max(size.x * size.y, 1.0)), 0.0);
+	}
+	return clamp(lod + get_rt_param(RT_PARAM_TEXTURE_MIPMAP_BIAS), 0.0, float(levels - 1));
+}
+
+// Red (mip 0), orange, yellow, green, cyan, blue, purple, magenta (7+), blended between levels, over the albedo's
+// luminance. Gray: no mip recorded.
+vec3 debug_texture_mip_color(float p_mip, vec3 p_albedo) {
+	const vec3 palette[8] = vec3[](vec3(1.0, 0.0, 0.0), vec3(1.0, 0.5, 0.0), vec3(1.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0),
+			vec3(0.0, 1.0, 1.0), vec3(0.0, 0.25, 1.0), vec3(0.5, 0.0, 1.0), vec3(1.0, 0.0, 1.0));
+	float shade = mix(0.3, 1.0, clamp(luminance(p_albedo), 0.0, 1.0));
+	if (p_mip < 0.0) {
+		return vec3(0.5) * shade;
+	}
+	int level = min(int(p_mip), 7);
+	return mix(palette[level], palette[min(level + 1, 7)], p_mip - float(level)) * shade;
+}
 
 bool debug_is_camera_visible(uint p_geometry_idx, vec3 p_origin, vec3 p_direction, float p_t) {
 	rayQueryEXT rq;
@@ -672,6 +717,17 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 			}
 			ps.radiance = color;
 		}
+	} else if (vis_mode == RT_VIS_TEXTURE_MIP) {
+		// Metallic mirrors show what they reflect, whose cone carries on as in shading.
+		if (dbg.metallic >= 0.5 && dbg.roughness <= SINGULAR_ROUGHNESS_MAX && get_total_bounces(ps.packed_bounces_flags) < RT_GET_MAX_BOUNCES()) {
+			ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
+			ps.hit_t = gl_HitTEXT;
+			ps.offset_normal = dbg.geometry_normal;
+			ps.next_ray_dir = reflect(gl_WorldRayDirectionEXT, dbg.normal);
+			path_pack(payload, ps);
+			return;
+		}
+		ps.radiance = debug_texture_mip_color(rt_debug_texture_mip, dbg.albedo);
 	} else if (vis_mode == RT_VIS_DIRECTIONAL_SHADOW_BLOCKER) {
 		ps.radiance = debug_directional_shadow_blocker(dbg.geometry_normal, rt_receiver_shadow_mask(RT_HIT_GEOMETRY_IDX));
 	} else if (vis_mode == RT_VIS_DYNAMIC_GEOMETRY) {

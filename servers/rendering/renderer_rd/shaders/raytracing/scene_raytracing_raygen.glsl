@@ -2425,7 +2425,7 @@ void main() {
 					break;
 				}
 				uint layers = 0xFFFFFFFFu;
-				uint shadow_mask = ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+				uint shadow_mask = ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
 				float exit_t = ps.hit_t;
 				if (walk == RT_SSS_THIN) {
 					exit_pos = hit_pos;
@@ -4552,6 +4552,11 @@ void main() {
 
 	// Texture sampling.
 	vec4 albedo_tex = material_uv_sample(mat.albedo_texture, muv, mat.flags);
+#ifdef RT_DEBUG_ENABLED
+	if (int(get_rt_param(RT_PARAM_VIS_MODE)) == RT_VIS_TEXTURE_MIP) {
+		rt_debug_texture_mip = rt_debug_texture_mip_level(rt_texture_index(mat.albedo_texture), muv, mat.flags);
+	}
+#endif
 	vec3 albedo = albedo_tex.rgb * mat.albedo_color.rgb;
 	vec2 roughness_metallic = material_roughness_metallic(mat, muv);
 	float roughness = roughness_metallic.x;
