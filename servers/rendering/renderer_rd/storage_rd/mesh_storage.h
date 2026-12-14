@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "geometry_streaming.h"
+
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
@@ -190,6 +192,7 @@ private:
 			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
 			// The hierarchy as pages take it: the resident one's (cluster_dag), or a foliage one built for pages only.
 			ClusterPages *cluster_pages = nullptr;
+			uint32_t streaming_surface = 0xFFFFFFFFu; // GeometryStreaming id of its pages (docs/ideas/geometry-streaming-pool.md).
 			uint64_t cluster_pages_build = 0; // the pages-only build this surface waits for (0: none)
 
 			AABB aabb;
@@ -933,9 +936,14 @@ public:
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
 		ClusterPages *pages = nullptr; // The hierarchy's, when dag; handed to the surface or freed with the build.
+		bool stream = false; // rendering/streaming/geometry_streaming when the build started: also build the pages.
+		GeometryPageBuilder::Output *page_output = nullptr; // Its geometry pages, when stream.
 		~ClusterBuild() {
 			if (pages) {
 				memdelete(pages);
+			}
+			if (page_output) {
+				memdelete(page_output);
 			}
 		}
 	};
@@ -952,7 +960,20 @@ public:
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only);
 	// Attaches the builds the workers finished (from the renderer, once per frame).
-	void process_cluster_builds();
+	void process_cluster_builds(); // Also pumps geometry streaming once a frame.
+
+	/* GEOMETRY STREAMING (docs/ideas/geometry-streaming-pool.md): surfaces whose hierarchy has pages */
+	GeometryStreaming *geometry_streaming = nullptr; // Created with the first streamed surface.
+	uint64_t geometry_streaming_frame = 0;
+	void _surface_attach_streaming(Mesh::Surface &r_surface, ClusterBuild *p_build);
+	void _surface_drop_streaming(Mesh::Surface &r_surface);
+	void _geometry_streaming_update();
+
+	GeometryStreaming *get_geometry_streaming() const { return geometry_streaming; }
+	// The surface's GeometryStreaming id (group = its ClusterPages group index), 0xFFFFFFFF when it has no pages.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_streaming(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->streaming_surface;
+	}
 
 	/* MULTIMESH API */
 
