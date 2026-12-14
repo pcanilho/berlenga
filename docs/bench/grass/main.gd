@@ -3492,7 +3492,7 @@ class SeedWindWeather extends WorldWeather:
 
 # River scout: a PhysXRiver3D along the valley's channel (5 m³/s; the median annual flood x6 on day 110).
 func _add_river() -> void:
-	var r := PhysXRiver3D.new()
+	var r = ClassDB.instantiate("PhysXRiver3D")
 	r.name = "River"
 	var c := Curve3D.new()
 	var z := -SIZE * 0.5 + 2.0
