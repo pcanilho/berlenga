@@ -40,10 +40,12 @@
 #include "core/os/semaphore.h"
 #include "core/os/spin_lock.h"
 #include "core/os/thread.h"
-#include "servers/rendering/rendering_server_types.h"
-#include "core/templates/safe_refcount.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
+#include "scene/resources/material.h" // get_water_material() returns a Ref<ShaderMaterial> inline
+#include "scene/resources/mesh.h" // get_surface_mesh() returns a Ref<Mesh> inline
+#include "servers/rendering/rendering_server_types.h"
 
 #include "modules/world/world_contracts.h"
 
