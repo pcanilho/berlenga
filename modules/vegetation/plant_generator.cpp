@@ -17,6 +17,7 @@
 /**************************************************************************/
 
 #include "plant_generator.h"
+#include "plant_parts.h"
 #include "tree_generator.h"
 #include "vegetation_field_3d.h"
 #include "grass_field_3d.h"
@@ -10646,8 +10647,6 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 		mi = a[Mesh::ARRAY_INDEX];
 	}
 	TypedArray<MultiMesh> parts;
-	Array records; // Each part's records as its MultiMesh buffer, kept on the CPU (meta plant_part_records): bakes and
-	// stores read them where the rendering server keeps no copy (headless).
 	for (PartProto &pp : protos) {
 		if (pp.xforms.is_empty()) {
 			continue;
@@ -10668,14 +10667,6 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 			pmat->set_shader(_plant_shader(pmat->get_shader() == shaders[1], false, true));
 			pm->surface_set_material(0, pmat);
 		}
-		Ref<MultiMesh> mm;
-		mm.instantiate();
-		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
-		mm->set_mesh(pm);
-		mm->set_instance_count(pp.xforms.size());
-		PackedFloat32Array buf; // MultiMesh's 3D layout: the basis rows, each with its origin component.
-		buf.resize(pp.xforms.size() * 12);
-		float *bw = buf.ptrw();
 		const Array a = pa[0];
 		const PackedVector3Array pv = a[Mesh::ARRAY_VERTEX];
 		const PackedVector3Array pn = a[Mesh::ARRAY_NORMAL];
@@ -10683,15 +10674,12 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 		const PackedVector2Array puv2 = a[Mesh::ARRAY_TEX_UV2];
 		const PackedColorArray pc = a[Mesh::ARRAY_COLOR];
 		const PackedInt32Array pi = a[Mesh::ARRAY_INDEX];
+		LocalVector<Transform3D> placed;
+		placed.resize(pp.xforms.size());
 		for (uint32_t r = 0; r < pp.xforms.size(); r++) {
 			Transform3D t = pp.xforms[r];
 			t.origin *= size; // The prototype was assembled at the plant's size, as the plant.
-			for (int row = 0; row < 3; row++) {
-				bw[r * 12 + row * 4 + 0] = t.basis.rows[row].x;
-				bw[r * 12 + row * 4 + 1] = t.basis.rows[row].y;
-				bw[r * 12 + row * 4 + 2] = t.basis.rows[row].z;
-				bw[r * 12 + row * 4 + 3] = t.origin[row];
-			}
+			placed[r] = t;
 			if (leaf_si < 0) {
 				continue;
 			}
@@ -10707,11 +10695,12 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 				mi.push_back(pi[q] + first);
 			}
 		}
-		RS::get_singleton()->multimesh_set_buffer(mm->get_rid(), buf);
-		// Traced as one merged structure every culm of the variant shares (RenderingServer.mesh_set_parts).
-		RS::get_singleton()->multimesh_set_rt_merged(mm->get_rid(), true);
+		// One buffer (kept by a headless server too), traced as one merged structure every culm of the variant shares.
+		const Ref<MultiMesh> mm = PlantParts::make_part(pm, placed);
+		if (mm.is_null()) {
+			continue;
+		}
 		parts.push_back(mm);
-		records.push_back(buf);
 	}
 	plant_height = height_keep;
 	for (Builder &b : builders) {
@@ -10719,7 +10708,6 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 	}
 	if (!parts.is_empty()) {
 		mesh->set_parts(parts);
-		mesh->set_meta(SNAME("plant_part_records"), records);
 		// Its bounds hold the parts (culling, the crown and the canopy maps read them).
 		AABB box = mesh->get_aabb();
 		for (int v = 0; v < mv.size(); v++) {
@@ -10751,7 +10739,6 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 		return p_mesh;
 	}
 	const TypedArray<MultiMesh> parts = am->get_parts();
-	const Array records = p_mesh->get_meta(SNAME("plant_part_records"), Array());
 	Ref<ArrayMesh> out;
 	out.instantiate();
 	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
@@ -10769,7 +10756,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 		if (pm.is_null()) {
 			continue;
 		}
-		const PackedFloat32Array buf = k < records.size() ? PackedFloat32Array(records[k]) : RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
+		const PackedFloat32Array buf = RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
 		const int count = buf.size() / 12;
 		for (int si = 0; si < pm->get_surface_count(); si++) {
 			const Array a = pm->surface_get_arrays(si);

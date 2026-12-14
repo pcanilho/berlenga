@@ -40,16 +40,46 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
 
 ## Plan
 
-1. **Mesh parts in the RenderingServer.** `mesh_set_parts(mesh, parts)`: [part mesh, MultiMesh] pairs in mesh space.
-   Every instance of that mesh draws its parts with its own transform, layers, shadows, visibility range and
-   instance uniforms (RendererSceneCull keeps internal part instances), so a MeshInstance3D, a bench or HLOD draws an
-   assembly with no extra nodes. Path tracer: one TLAS entry per instance and part, each part's MultiMesh one merged
-   BLAS shared by every instance (step done in e4da94d1). `ArrayMesh` saves parts with the mesh.
-2. **TreeGenerator and VegetationField3D on it**: shoots as mesh parts, the field's per-tree nodes gone.
+1. **Mesh parts in the RenderingServer** (done, b3182f65). `mesh_set_parts(mesh, multimeshes)` / `ArrayMesh.parts`:
+   MultiMeshes whose records sit in the mesh's space. Every instance of that mesh draws them with its own transform,
+   scenario, layers, visibility, shadows, visibility range and parent, LOD bias and instance shader parameters
+   (RendererSceneCull keeps internal part instances), so a MeshInstance3D, a bench or HLOD draws an assembly with no
+   extra nodes. Parts get the owner's frame as instance uniforms `assembly_origin`, `assembly_basis_x/y/z`. Path
+   tracer: one TLAS entry per instance and part, each part's MultiMesh one merged BLAS shared by every instance
+   (`multimesh_set_rt_merged`, e4da94d1). `ArrayMesh` saves its parts.
+2. **TreeGenerator on it** (done): shoots as mesh parts. Clipped and grove shrubs too (tea, camellia, azalea,
+   loropetalum, hawthorn, hazel, blackthorn): their clump-bent leaf normals (trees.md 5ad) ride in the record's
+   INSTANCE_CUSTOM.rgb (the bend direction in the shoot's space), which the leaf shader leans the normal toward.
 3. **Far LODs**: the far mesh's leaves as parts too (its LOD 0 twin leaves are most of the 1,445 MB), with parts
    merging into the base at coarse LODs (as Nanite's root clusters): measure, then build.
-4. **Parts through a MultiMesh** (a near cell's trees in one MultiMesh): per tree draws now; GPU expansion of tree x
-   part records with culling belongs with the GPU-driven plants work (PR 441, gpu-driven-plants).
-5. **Grass and bamboo** (vegetation thread, via the coordinator): culms, blades and leaves as parts the same way.
+   Measured 14 Dec (deer wood, 2 variants a species): the glade beech far mesh is bark 116-120 MB (3.4 M triangles at
+   LOD 0, the twigs) and leaves 147-155 MB; glade oak 83-117 and 62-91 MB. Far meshes are drawn as MultiMesh records
+   (field cells), so their parts wait for step 4.
+   The near mesh after shoots: glade beech bark 108 MB of ~120 (2.86 M vertices), of which the shoots' own twig tubes
+   (one 3-sided tube a shoot, ~170 k shoots) are some 70%; leaves as parts 8 MB. Next lever: the twig tube in the
+   prototype as a bark surface of the part (band-mean radius; the bark shader reads the tree's foot from
+   assembly_origin as the leaf shader does; the tube's lichen, char and silt UV2 and LOD drop carried over).
+4. **Parts through a MultiMesh** (a near cell's trees, a bamboo grove's culms: one MultiMesh of parent records).
+   Agreed 14 Dec: built on PR 441 (GPU-driven plants) after it merges, its owner reviewing, no node-per-plant path.
+   A MultiMesh whose mesh has parts draws each part once per parent record (transform parent x part, custom from the
+   parent record): a second level in 441's MultiMesh cull-to-indirect pass writes the visible (parent, part) pairs
+   per view (no static expansion: a near cell of trees would hold ~218 MB of records). Shaders read built-ins
+   `ASSEMBLY_MATRIX` and `ASSEMBLY_CUSTOM` (parent frame and custom; for single-instance owners the same values as
+   step 1's uniforms). Path tracer: one TLAS entry per (parent record, part) over the merged part BLAS, a PTLAS
+   partition per cell, the entry's custom index pointing at the parent record. Replaces VegetationField3D's per-tree
+   part nodes.
+5. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
+
+## Shared steps (modules/vegetation/plant_parts.h)
+
+Every generator building a plant from parts uses `PlantParts`:
+- `quantile_edges(values, bands)` / `band_of(value, edges)`: bands of equal counts (a tree's shoot elevation).
+- `nest_bands(outer, outer_count, inner, inner_bands)`: each site's prototype, its outer band (elevation x leaf count
+  class for trees; elevation x roll for bamboo) then equal-count bands of an inner value (length) within it.
+- `best_of(attempts, good, grow, keep)`: a prototype is the best of up to N growths against the band's laws (trees:
+  leaf area, inclination and tint; bamboo: leaf area), so one draw doesn't set the band's totals.
+- `kept(site, seed, salt, keep)`: stable thinning, so a band keeps its leaf area when its prototype carries more.
+- `make_part(mesh, records, custom, r_buffer)`: the part's MultiMesh, written as one buffer (a headless server keeps
+  it; per-record setters are dropped there), traced merged.
 
 Every step: 100% crop raster and path traced against the grown plant, memory on the deer wood stand, tree tests.
