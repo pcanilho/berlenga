@@ -66,4 +66,11 @@ public:
 	static void call_soon(const Callable &p_callable);
 	// Background work in the editor's status bar: p_done of p_total under p_label; p_total 0 removes it. Main thread.
 	static void set_background(const char *p_task, const String &p_label, int p_done, int p_total);
+
+	// Finds silent freezes (docs/ideas/editor-tools.md, "Finding silent freezes"), as Unreal's FThreadHeartBeat hang
+	// detector: with BERLENGA_FREEZE_WATCH set, a watchdog thread follows the editor's frames and reports every stall
+	// of the main thread longer than half a second (drawing left out) with no progress dialog shown ("Silent editor freeze" in
+	// the output). Set to a file path, it also samples the main thread's stack every 50 ms through the stall and
+	// appends the samples there (addresses in the executable, for addr2line). Off when unset; Linux only for samples.
+	static void start_freeze_watch();
 };
