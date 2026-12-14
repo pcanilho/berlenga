@@ -33,7 +33,7 @@ with voxels far away and skeletal wind), the newest engine source for it.
 area measured and its geometry taken back out. Twigs are banded by elevation (3, equal counts) x side roll (2, folded
 over a half turn) x length (4, equal counts); a band's prototype is the best of up to 32 growths by leaf area (over
 preferred, then thinned by hash to the band's mean). Stems are drawn per twig from the prototype's stem, so leaves sit
-on them. The mesh carries meta `plant_parts` ([part mesh, MultiMesh] pairs, records in plant space) and
+on them. The mesh carries its parts as `ArrayMesh.parts` (main b3182f65; MultiMeshes, records in plant space, rt_merged) and
 `plant_part_records` (each MultiMesh buffer on the CPU, since a headless rendering server keeps none); its custom AABB
 holds the parts; field stats and the far impostor (`flatten_parts`) count the parts' leaves.
 

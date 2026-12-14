@@ -403,8 +403,8 @@ Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_fram
 
 Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), Ref<ArrayMesh>());
-	if (p_mesh->has_meta(SNAME("plant_parts"))) {
-		// Instanced parts (meta plant_parts): baked as the plant draws them, each part's leaves at every record.
+	if (Ref<ArrayMesh>(p_mesh).is_valid() && !Ref<ArrayMesh>(p_mesh)->get_parts().is_empty()) {
+		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
 		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
 		if (flat.is_valid() && flat != p_mesh) {
 			return make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light);
