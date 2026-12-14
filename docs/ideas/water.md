@@ -4321,7 +4321,7 @@ tick built, as before. Everything that rebuilds a grid the compute reads (shore 
 caches, wave obstacles, the next tick) waits for it first. Wakes are read through their own locked caches, and
 nodes are freed only after process. Off, the tick builds and hands over in place, as before.
 
-### Step 2 (next): the lips bent on the GPU
+### Step 2 (built 14 Dec, `breakers_gpu`, off until the 4090): the lips bent on the GPU
 
 The lips are already drawn with the water shader (`BREAKER_LIP`), which has the whole surface height (cascades,
 wakes, reflections, shore waves) and the shore wave field (`shore_wave_tex_*`). So the lip can be a fixed mesh of
@@ -4330,3 +4330,31 @@ cross-section along curves: the CPU keeps only the crest search, a table of a fe
 path tracer already re-runs vertex() on captured meshes. Unused slots collapse to NaN (NVIDIA's inactive
 triangles). The winding per triangle (now picked on the CPU) becomes a fixed winding plus the shader turning the
 ring's order where the sheet folds. The 4090 timing of step 1 decides it.
+
+As built: the breaker thread writes one 16-float record per ring (crest, travel, jet speed u, flight tau_max, crest
+height, sink, thickness, growth, face width and sharpness, splash age and thickness) into an RGBA32F texture, 256
+records a row. The template mesh is ring slots of 2 (samples + 1) vertices whose UV2 is (slot, vertex); the shader
+rebuilds `add_ring()`'s cross-section, and a gap record between segments gives NaN so its quads drop out. One fixed
+winding is enough: the CPU's winding test reduces to the crest direction's sign, which the mesh is rebuilt for.
+Under path tracing the lip is `rt_vertex_dynamic` (captured each frame). Lavapipe, curl view, frame 60: CPU and GPU
+lips match (the remaining pixel differences are spray particles, which differ run to run).
+
+### The GPU lips' look options (14 Dec, Paulo: "room for improvement whilst we revamp it?"), all off until judged
+
+- Denser curl: `breakers_gpu_samples` (8 = the CPU's; 16-24 cost only vertices).
+- Root on the drawn surface (`breakers_gpu_root`): the crest height from `surface_offset()` this frame instead of
+  the CPU readback, as Horizon and Guerrilla's 2024 rolling waves get for free by bending the ocean mesh itself. On
+  lavapipe at 30 fps no visible change: the readback heights already sit on the drawn surface there.
+- Splash-up (`breakers_gpu_splash`): a second tube per slot. Data: the first splash-up "can rise as high as the
+  original plunging crest elevation" and later ones decay (Bonmarin 1989, JFM 202); jet tip 1.90-2.01 m/s vs crest
+  1.31 m/s at impact, about 28 degrees below horizontal, splash toe 1.64-1.80 m/s (Erinin, Liu, Wang and Duncan 2023,
+  Plunging breakers Part 1, tables 2-3); droplets over 0.29-0.40 of a period (Part 2). Model: parcels leave the
+  touchdown point (which travels with the crest) with vertical speed g tau_hit (back up to the crest's height) and a
+  lead over the crest of 0.6 u (toe lead 0.25-0.37 c over jet lead 0.45-0.53 c); the sheet is where the parcels
+  launched over the time since touchdown are now, thinning over 0.29-0.40 T. Time since touchdown comes from the
+  stage at the lip's own rate (tau_hit over 0.45 of stage), an approximation. Not modelled: second and later
+  splash-ups, the splash thrown backward. Tang, Adcock and Mostert (arXiv 2510.02486, Oct 2025) model the splash's
+  drops as two colliding rims (ligament and end-pinch breakup, rim speed alpha times the phase speed), for spray
+  rates, not shape; a lead for the spray if it ever follows the splash sheet.
+- Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
+
