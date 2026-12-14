@@ -24,6 +24,7 @@
 #include "water_raster_reflections.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
@@ -103,6 +104,7 @@ void PhysXLiveWater3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_total_volume"), &PhysXLiveWater3D::get_total_volume);
 	ClassDB::bind_method(D_METHOD("get_volume_out"), &PhysXLiveWater3D::get_volume_out);
 	ClassDB::bind_method(D_METHOD("get_cost_ms"), &PhysXLiveWater3D::get_cost_ms);
+	ClassDB::bind_method(D_METHOD("is_solving_on_gpu"), &PhysXLiveWater3D::is_solving_on_gpu);
 	ClassDB::bind_method(D_METHOD("get_water_material"), &PhysXLiveWater3D::get_water_material);
 
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "size", PROPERTY_HINT_NONE, "suffix:m"), "set_size", "get_size");
@@ -219,6 +221,17 @@ void PhysXLiveWater3D::_allocate() {
 	for (uint32_t i = 0; i < vel.size(); i++) {
 		vel[i] = 0.0f;
 	}
+	if (on_gpu) {
+		pending_add.resize(n);
+		for (int i = 0; i < n; i++) {
+			pending_add[i] = 0.0f;
+		}
+		pending_add_any = false;
+		gpu_send_ground = gpu_send_state = gpu_zero_flux = true;
+		gpu_sent_bodies = false;
+		inflow_sent.resize(1); // matches nothing: the inflow is sent with the first tick
+		inflow_sent.set(0, -1.0f);
+	}
 }
 
 // Cell centres in local space: x from -size.x / 2, z from -size.y / 2. The ground under one cell (local y), or
@@ -265,6 +278,10 @@ void PhysXLiveWater3D::_measure_ground(PhysicsDirectSpaceState3D *p_space, bool 
 				depth[i] = (fill_enabled && in_fill && g > NO_GROUND) ? MAX(fill_height - g, 0.0f) : 0.0f;
 			}
 		}
+	}
+	if (on_gpu) {
+		gpu_send_ground = true;
+		gpu_send_state = true;
 	}
 }
 
@@ -558,10 +575,7 @@ bool PhysXLiveWater3D::_cell_of(const Vector3 &p_global, int &r_x, int &r_z, flo
 	return true;
 }
 
-void PhysXLiveWater3D::add_water(const Vector3 &p_global, float p_volume, float p_radius) {
-	if (!built || p_volume <= 0.0f) {
-		return;
-	}
+void PhysXLiveWater3D::_pour(const Vector3 &p_global, float p_volume, float p_radius, float *p_dst) const {
 	const Vector3 local = get_global_transform().affine_inverse().xform(p_global);
 	const float cx = (local.x + 0.5f * nx * cell_size) / cell_size - 0.5f;
 	const float cz = (local.z + 0.5f * nz * cell_size) / cell_size - 0.5f;
@@ -585,10 +599,23 @@ void PhysXLiveWater3D::add_water(const Vector3 &p_global, float p_volume, float 
 	for (int z = z0; z <= z1; z++) {
 		for (int x = x0; x <= x1; x++) {
 			if ((x - cx) * (x - cx) + (z - cz) * (z - cz) <= r * r && ground[z * nx + x] > NO_GROUND) {
-				depth[z * nx + x] += add;
+				p_dst[z * nx + x] += add;
 			}
 		}
 	}
+}
+
+void PhysXLiveWater3D::add_water(const Vector3 &p_global, float p_volume, float p_radius) {
+	if (!built || p_volume <= 0.0f) {
+		return;
+	}
+	if (on_gpu) {
+		// The GPU holds the water: poured with the next tick.
+		_pour(p_global, p_volume, p_radius, pending_add.ptr());
+		pending_add_any = true;
+		return;
+	}
+	_pour(p_global, p_volume, p_radius, depth.ptr());
 }
 
 float PhysXLiveWater3D::sample_depth(const Vector3 &p_global) const {
@@ -720,6 +747,117 @@ static bool build_live_surface(const float *p_ground, const float *p_depth, cons
 	p_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	p_mesh->surface_set_material(0, p_material);
 	r_aabb = AABB(Vector3(p_corner.x - p_cell, y_min - 1.0f, p_corner.z - p_cell), Vector3((p_w + 1) * p_cell, y_max - y_min + 2.0f, (p_h + 1) * p_cell));
+	return true;
+}
+
+// One physics tick on the GPU: the same substeps as the CPU path (CFL from the CPU's copy of the water plus what was
+// poured since), sent with what changed on the CPU, then the newest water read back taken as the CPU's copy.
+// Returns true when a new state landed (the surface and the wetness then follow it).
+bool PhysXLiveWater3D::_gpu_tick(float p_dt_frame) {
+	const int n = nx * nz;
+	_update_occupied();
+	float d_max = 0.05f;
+	for (int i = 0; i < n; i++) {
+		d_max = MAX(d_max, depth[i] + (pending_add_any ? pending_add[i] : 0.0f));
+	}
+	const float dt_max = 0.25f * cell_size / Math::sqrt(GRAVITY * d_max);
+	const int steps = CLAMP((int)Math::ceil(p_dt_frame / dt_max), 1, MAX_SUBSTEPS);
+	const float dt = p_dt_frame / steps;
+	const float rain = (_rain_mm_per_hour() - infiltration_rate) / 3.6e6f * dt;
+	const bool rain_or_soak = _rain_mm_per_hour() > 0.0f || infiltration_rate > 0.0f;
+
+	PackedFloat32Array params;
+	params.resize(LiveWaterGPU::P_COUNT);
+	float *pr = params.ptrw();
+	pr[LiveWaterGPU::P_DT] = dt;
+	pr[LiveWaterGPU::P_CELL] = cell_size;
+	pr[LiveWaterGPU::P_ACCEL] = dt * GRAVITY * cell_size;
+	pr[LiveWaterGPU::P_KEEP] = MAX(0.0f, 1.0f - friction * dt);
+	pr[LiveWaterGPU::P_RAIN] = rain;
+	pr[LiveWaterGPU::P_FOAM_SPEED] = foam_speed;
+	pr[LiveWaterGPU::P_FLAGS] = float((open_edges ? 1 : 0) | (rain_or_soak ? 4 : 0));
+	pr[LiveWaterGPU::P_STEPS] = float(steps);
+
+	PackedFloat32Array send_ground, send_state, send_occupied, send_inflow, send_added;
+	if (gpu_send_ground) {
+		send_ground.resize(n);
+		memcpy(send_ground.ptrw(), ground.ptr(), n * sizeof(float));
+		gpu_send_ground = false;
+	}
+	const bool zero_flux = gpu_zero_flux;
+	if (gpu_send_state) {
+		send_state.resize(4 * n);
+		float *s = send_state.ptrw();
+		memcpy(s, depth.ptr(), n * sizeof(float));
+		memcpy(s + n, vel.ptr(), 2 * n * sizeof(float));
+		memcpy(s + 3 * n, foam.ptr(), n * sizeof(float));
+		gpu_send_state = false;
+		gpu_zero_flux = false;
+		gpu_upload_ticket = gpu_ticket + 1;
+	}
+	if (!bodies.is_empty()) {
+		send_occupied.resize(n);
+		memcpy(send_occupied.ptrw(), occupied.ptr(), n * sizeof(float));
+		gpu_sent_bodies = true;
+	} else if (gpu_sent_bodies) {
+		send_occupied.resize(n); // the last body left: clear it once
+		memset(send_occupied.ptrw(), 0, n * sizeof(float));
+		gpu_sent_bodies = false;
+	}
+	// The sources' inflow per cell (m/s), sent when it changes (a source moved, added or the ground re-measured).
+	{
+		PackedFloat32Array inflow;
+		if (!sources.is_empty()) {
+			inflow.resize(n);
+			float *w = inflow.ptrw();
+			memset(w, 0, n * sizeof(float));
+			const Transform3D xf = get_global_transform();
+			for (int s = 0; s < sources.size(); s++) {
+				const Vector4 src = sources[s];
+				_pour(xf.xform(Vector3(src.x, src.y, src.z)), src.w, source_radius, w);
+			}
+		}
+		if (inflow.size() != inflow_sent.size() || (inflow.size() > 0 && memcmp(inflow.ptr(), inflow_sent.ptr(), n * sizeof(float)) != 0)) {
+			if (inflow.is_empty()) {
+				inflow.resize(n);
+				memset(inflow.ptrw(), 0, n * sizeof(float));
+				inflow_sent.clear();
+			} else {
+				inflow_sent = inflow;
+			}
+			send_inflow = inflow;
+		}
+	}
+	if (pending_add_any) {
+		send_added.resize(n);
+		memcpy(send_added.ptrw(), pending_add.ptr(), n * sizeof(float));
+		for (int i = 0; i < n; i++) {
+			pending_add[i] = 0.0f;
+		}
+		pending_add_any = false;
+	}
+	gpu_ticket++;
+	gpu->run(nx, nz, params, send_ground, send_state, zero_flux, send_occupied, send_inflow, send_added, gpu_ticket, gpu_sync);
+	if (gpu->has_failed()) {
+		// The shader did not build: carry on on the CPU from the water as it stands.
+		on_gpu = false;
+		return false;
+	}
+
+	PackedFloat32Array state;
+	uint64_t ticket = 0;
+	double lost = 0.0;
+	if (!gpu->take(state, ticket, lost)) {
+		return false;
+	}
+	volume_out += (float)lost;
+	if (ticket < gpu_upload_ticket || state.size() != 5 * n) {
+		return false; // water from before the CPU last sent its own
+	}
+	const float *s = state.ptr();
+	memcpy(depth.ptr(), s, n * sizeof(float));
+	memcpy(vel.ptr(), s + n, 2 * n * sizeof(float));
+	memcpy(foam.ptr(), s + 3 * n, n * sizeof(float));
 	return true;
 }
 
@@ -1060,6 +1198,15 @@ void PhysXLiveWater3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			WorldContracts::unregister_water(this);
+			if (gpu.is_valid()) {
+				// The water lives on the GPU: start over (from the fill) if the node comes back.
+				gpu->shutdown();
+				gpu.unref();
+				if (on_gpu) {
+					reset();
+				}
+				on_gpu = false;
+			}
 			set_physics_process_internal(false);
 			set_process_internal(false);
 		} break;
@@ -1075,6 +1222,16 @@ void PhysXLiveWater3D::_notification(int p_what) {
 				PhysicsDirectSpaceState3D *space = world.is_valid() ? world->get_direct_space_state() : nullptr;
 				if (space == nullptr) {
 					break;
+				}
+				// The solver runs on the GPU when the project asks for it and a rendering device exists (not --headless),
+				// except while streaming (its edges trade water with the sleeping tiles every substep).
+				on_gpu = !streaming && !Engine::get_singleton()->is_editor_hint() && bool(GLOBAL_GET("physics/physx_3d/water/live_water_gpu")) && LiveWaterGPU::is_available();
+				if (on_gpu && gpu.is_null()) {
+					gpu.instantiate();
+					gpu_sync = OS::get_singleton()->get_environment("BERLENGA_LIVE_WATER_GPU_SYNC") == "1";
+				}
+				if (on_gpu && gpu->has_failed()) {
+					on_gpu = false;
 				}
 				_allocate();
 				if (streaming) {
@@ -1113,6 +1270,14 @@ void PhysXLiveWater3D::_notification(int p_what) {
 					}
 				}
 				_stream_edges(nullptr, false);
+			}
+			if (on_gpu) {
+				if (_gpu_tick((float)get_physics_process_delta_time())) {
+					_update_mesh();
+					_wet_ground();
+				}
+				cost_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0f;
+				break;
 			}
 			// Substeps short enough for the fastest gravity wave over the deepest water (CFL), at most 16.
 			float d_max = 0.05f;

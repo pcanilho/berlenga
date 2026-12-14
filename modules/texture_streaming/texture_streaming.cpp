@@ -292,7 +292,8 @@ void TextureStreaming::_start_streaming() {
 
 	const String rendering_method = OS::get_singleton()->get_current_rendering_method();
 	if (rendering_method == "gl_compatibility") {
-		WARN_PRINT("Texture streaming is not supported with the Compatibility renderer.");
+		// The setting is on by default, so every Compatibility game would warn; it only matters to someone looking.
+		print_verbose("Texture streaming is not supported with the Compatibility renderer; textures load whole.");
 		return;
 	}
 

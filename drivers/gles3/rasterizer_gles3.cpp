@@ -38,6 +38,7 @@
 #include "core/io/image.h"
 #include "core/os/os.h"
 #include "drivers/gles3/rasterizer_util_gles3.h"
+#include "drivers/gles3/shader_gles3.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -109,6 +110,7 @@ void RasterizerGLES3::begin_frame(double frame_step) {
 
 	canvas->set_time(time_total);
 	scene->set_time(time_total, frame_step);
+	ShaderGLES3::begin_frame(); // Berlenga: per-frame compile budget under the boot splash.
 
 	GLES3::Utilities *utils = GLES3::Utilities::get_singleton();
 	utils->_capture_timestamps_begin();

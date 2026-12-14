@@ -211,7 +211,9 @@ const engine = new Engine(GODOT_CONFIG);
 		const MARK_CENTER = [399.5, 254.5]; // The mark's centre and ring radius in the default 800 x 600 image.
 		const MARK_RADIUS = 74.5;
 		const LINE_FILL = 'rgb(224, 224, 230)'; // The silver of the mark.
-		const LABEL = 'LOADING'; // The engine's first phase, which it carries on.
+		// The step under way, as the engine names its own: the download, then the engine starting (wasm compile, setup).
+		const DOWNLOADING = 'DOWNLOADING';
+		const STARTING = 'STARTING ENGINE';
 		const FONT = '600 {size}px "Open Sans", "Segoe UI", "Noto Sans", Roboto, Helvetica, Arial, sans-serif';
 
 		const splash = document.getElementById('status-splash');
@@ -305,7 +307,7 @@ const engine = new Engine(GODOT_CONFIG);
 				labelW += ctx.measureText(ch).width + (i + 1 < chars.length ? tracking : 0);
 			});
 			const percentW = ctx.measureText(percent).width;
-			const gap = Math.round(10 * scale());
+			const gap = percent ? Math.round(10 * scale()) : 0;
 			let cx = centered ? Math.round((canvas.width - labelW - gap - percentW) / 2) : x;
 			chars.forEach(function (ch) {
 				ctx.fillText(ch, cx, baseline);
@@ -420,9 +422,9 @@ const engine = new Engine(GODOT_CONFIG);
 				glow.style.opacity = alpha;
 				glow.classList.add('on');
 
-				const label = LABEL;
+				const label = downloaded >= 1 ? STARTING : DOWNLOADING;
 				const baseline = Math.round(rect[1] + rect[3] * 0.86) + fontAscent(fontSize);
-				drawCaption(label, `${Math.floor(fraction * 100)}%`, 0, baseline, true, 0, fontSize, tracking, text);
+				drawCaption(label, downloaded >= 1 ? '' : `${Math.floor(fraction * 100)}%`, 0, baseline, true, 0, fontSize, tracking, text);
 				return;
 			}
 
@@ -464,7 +466,7 @@ const engine = new Engine(GODOT_CONFIG);
 			sheen.classList.toggle('on', w >= 1);
 
 			const baseline = lineY + lineH + Math.round(10 * s) + fontAscent(fontSize);
-			drawCaption(LABEL, `${Math.floor(Math.min(1, shown) * 100)}%`, lineX, baseline, false, lineX + lineW, fontSize, tracking, text);
+			drawCaption(downloaded >= 1 ? STARTING : DOWNLOADING, downloaded >= 1 ? '' : `${Math.floor(Math.min(1, shown) * 100)}%`, lineX, baseline, false, lineX + lineW, fontSize, tracking, text);
 		}
 
 		function frame(now) {

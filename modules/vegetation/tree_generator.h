@@ -450,7 +450,24 @@ private:
 	bool climber_plant_leaves = true;
 	float leaf_flutter = 1.0f; // Leaf flutter amount (trees.md 3b); 0 keeps the plain material.
 	float crown_occlusion = 1.0f; // Raster sky occlusion inside the crown, baked per leaf (trees.md 5bl); 0 off.
-	PackedByteArray _crown_occlusion(const Builder &p_b) const;
+	PackedByteArray _crown_occlusion(const Builder &p_b, const LocalVector<Vector4> *p_extra = nullptr, const LocalVector<Vector3> *p_points = nullptr, LocalVector<float> *r_points = nullptr) const;
+	// Instanced shoots (trees.md 9j): the twigs the crown loop asked for, placed after it from prototypes.
+	struct ShootSite {
+		Vector3 base;
+		Vector3 dir;
+		float len = 0.0f;
+		float r = 0.0f;
+		int leaves = 0;
+		float keep = 1.0f; // The node's leaf keep: the shoot is kept with this chance (its leaves are not thinned).
+	};
+	LocalVector<ShootSite> shoot_sites;
+	bool shoots_on = false; // This build places its leafy twigs as shoots.
+	LocalVector<Vector4> shoot_occluders; // Leaf area of the placed shoots (centre, area) for the crown occlusion.
+	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build, set as the mesh's meta tree_shoots.
+	static constexpr int SHOOT_PITCHES = 3;
+	static constexpr int SHOOT_COUNTS = 3; // Leaf count classes: two or fewer, three to five, six and more.
+	static constexpr int SHOOT_LENGTHS = 2;
+	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
 	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base);
 	Ref<Texture2D> lichen_texture;
@@ -618,6 +635,9 @@ private:
 	// Far meshes from LOD 1 (trees.md 8d): with near_leaf_range, every broadleaf's far mesh starts
 	// at the pruned, area-kept LOD 1 leaves; LOD 0 lives only in the near mesh.
 	bool far_lod1 = true;
+	// Instanced shoots (trees.md 9j, Paulo's pick 14 Dec): a broadleaf near mesh's leafy twigs drawn as a dozen shoot
+	// prototypes placed by transform (meta tree_shoots), not as each leaf's own vertices. On by default.
+	bool shoot_instancing = true;
 	// Cloud and other memory-bound still shots: far meshes start one LOD level further (the second: 15% of the leaves,
 	// wood from a centimetre, no bark relief), a quarter of the far memory. Off by default: the path tracer shows the
 	// fine shoots' shade in a crown (an olive's lit up without them).
@@ -781,6 +801,9 @@ public:
 	static constexpr int MAX_BONES = 48;
 	// WorldContracts' fire-shading listener: the leaf shaders take their fire code (_fire_shader).
 	static void fire_shading_published();
+	// The live shared shader for a tree shader loaded from the world cache (its meta _tree_shader_key holds the code it
+	// was shared under): one Shader object per code across cached and grown trees, and its fire code when a fire publishes.
+	static Ref<Shader> shared_shader_for_loaded(const Ref<Shader> &p_loaded);
 	// The share of a crown's lobes kept with p_leaves of its leaves on (Beer's law over leaves and wood, trees.md 8h);
 	// the crown hull and VegetationField3D's far trees thin by it alike.
 	static float crown_cover_share(float p_leaves);
@@ -1073,6 +1096,7 @@ private:
 	void _measure();
 
 	static void _tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height = nullptr, float p_relief = 0.0f, float p_girth_r = -1.0f, bool p_soil_fade = true);
+	static Vector3 _leaf_tint(const Vector3 &p_base);
 	void _add_leaf(Builder &r_b, const Vector3 &p_base, const Vector3 &p_out, const Vector3 &p_up, float p_size, const Color &p_color);
 	// Species leaves (docs/ideas/trees.md section 2b): the detailed blade at LOD 0 and for the
 	// path tracer, a simple lens of the same area (its twin) at the coarser levels.
@@ -1294,6 +1318,8 @@ public:
 		near_sources.clear();
 	}
 	float get_near_leaf_range() const { return near_leaf_range; }
+	void set_shoot_instancing(bool p_on) { shoot_instancing = p_on; }
+	bool get_shoot_instancing() const { return shoot_instancing; }
 	void set_near_leaf_detail(bool p_on) {
 		near_leaf_detail = p_on;
 		mesh_cache.clear();
@@ -1555,6 +1581,10 @@ public:
 	// Open share of a heath shrub's flowers on a day of the year (0 for other presets).
 	static float get_bloom(Preset p_preset, float p_day_of_year);
 	Ref<Biome> make_stand(Stand p_stand, int p_variants);
+	Ref<Biome> _make_stand(Stand p_stand, int p_variants);
+	Ref<Biome> _make_edge(Stand p_stand, int p_variants);
+	// make_stand and make_edge called from outside a cached set keep their stand in the world cache (PlantGenerator's set stage).
+	Ref<Biome> _stand_cached(const char *p_method, Stand p_stand, int p_variants, Ref<Biome> (TreeGenerator::*p_make)(Stand, int));
 	Ref<Biome> make_woodland(int p_variants, Region p_region = REGION_EUROPE);
 	Ref<Biome> make_succession(Stand p_stand, int p_variants);
 	Ref<Biome> make_edge(Stand p_stand, int p_variants);

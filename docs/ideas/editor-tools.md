@@ -328,6 +328,37 @@ also showed that in the editor a huge world's full-detail ground never came in: 
 waited for a moment with no mesh batch running, and in the editor's view a new one starts every frame. A finished
 batch now waits at most four frames.
 
+### Finding silent freezes (13 Dec)
+
+The rule above only holds where someone thought to step a progress bar. To find the stalls nobody stepped, the editor
+watches itself, as other engines do:
+
+- Unreal: `FThreadHeartBeat` (Runtime/Core/HAL/ThreadHeartBeat.h) runs a thread that the game and render threads
+  heart-beat each frame; a thread silent past the hang threshold is reported with its callstack. `FStallDetector` does
+  the same for scoped regions with a budget
+  (https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Core/FThreadHeartBeat).
+- Unity: the editor opens its own "Hold on... busy" bar when the main thread stops answering for a while, whatever
+  caused it (https://discussions.unity.com/t/lots-of-busy-hold-on-etc/777806).
+
+The watch (`WorldProgress::start_freeze_watch`, on with `BERLENGA_FREEZE_WATCH`): each editor frame is a heartbeat; a
+gap over half a second during which no progress dialog showed is a silent freeze and prints "Silent editor freeze".
+The time the RenderingServer spends drawing is left out (between `frame_pre_draw` and `frame_post_draw`), so a slow
+software renderer in the cloud does not count; that is GPU cost, not the editor's code. With a file path instead of
+`1`, a watchdog thread signals the main thread every 50 ms through the stall and records its stack (`backtrace`)
+there; `addr2line -C -f -i -e <editor binary> <offsets>` names the code.
+
+The sweep: `BERLENGA_FREEZE_WATCH=<log> bash shots.sh freezes 0 0 0 300 -0.6 0.5 --dress=0 --water=0
+[--world_size=4096]` on world.tscn makes each edit in turn (generator seed and size, density mask stroke, sculpt
+stroke, drawn river points, keep-out, populate, data map bake and resolution, grass and rocks rebuild and properties,
+a weather node, a species edit, World Map, undo).
+
+Found and fixed:
+
+- A plant field placing itself again after a terrain edit (1.6 s on the 1 km bench in the cloud, more on bigger
+  worlds): it ran in a deferred call, where the progress dialog cannot open, as one call. It now runs on the next frame
+  (`WorldProgress::call_soon`) and places in tenth-of-a-second slices (`_place_run`, the streaming tiles' slicing),
+  stepping the dialog species by species.
+
 ## Round 2 (30 Nov): drawn rivers, outline fill, drag preview
 
 Paulo picked three tools from two references: terrain3d_scatter (Leandro Bernal, MIT; approaches only, no code, Terrain3D
