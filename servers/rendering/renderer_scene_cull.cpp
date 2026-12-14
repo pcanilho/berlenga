@@ -4856,12 +4856,23 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				// There is however a cost to tighter shadow culling in this situation (2 shadow updates in 1 frame),
 				// so we should detect this and switch off tighter caster culling automatically.
 				// This is done in the logic for `decrement_shadow_dirty()`.
-				// Only movers changed: a lamp far from the camera redraws them every 2nd to 4th
-				// frame by distance, its frames spread over the lamps by a phase of its own; a
-				// change to its still casters or to itself redraws at once.
+				// Only movers changed: a lamp small on screen redraws them every 2nd to 4th frame, its frames spread
+				// over the lamps by a phase of its own; a change to its still casters or to itself redraws at once.
+				// By its size on screen (the coverage that sizes its atlas slot), as Unreal's virtual shadow maps
+				// and HDRP's dynamic rescale pick a local light's shadow detail: a telephoto camera 90 m off sees
+				// the lamp over its subject as large as a wide one at 30 m, and it updates every frame. Each halving
+				// of the size below moving_caster_full_rate_coverage adds a frame (rendering/lights_and_shadows/
+				// positional_shadow/moving_caster_update: 0 every frame, 1 by distance as before, 2 by screen size).
 				if (allow_redraw && !light->static_shadow_dirty) {
-					const real_t d = p_camera_data->main_transform.origin.distance_to(ins->transform.origin);
-					const uint32_t every = d < SHADOW_NEAR_M ? 1 : (d < SHADOW_NEAR_M * 2 ? 2 : (d < SHADOW_NEAR_M * 3 ? 3 : 4));
+					const int mode = GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/positional_shadow/moving_caster_update");
+					uint32_t every = 1;
+					if (mode == 1) {
+						const real_t d = p_camera_data->main_transform.origin.distance_to(ins->transform.origin);
+						every = d < SHADOW_NEAR_M ? 1 : (d < SHADOW_NEAR_M * 2 ? 2 : (d < SHADOW_NEAR_M * 3 ? 3 : 4));
+					} else if (mode == 2) {
+						const float full = GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage");
+						every = coverage >= full ? 1 : (coverage >= full * 0.5f ? 2 : (coverage >= full * 0.25f ? 3 : 4));
+					}
 					if (every > 1 && (Engine::get_singleton()->get_frames_drawn() + (uint64_t(ins->base.get_id()) * 2654435761u >> 8)) % every != 0) {
 						allow_redraw = false;
 					}
