@@ -781,6 +781,9 @@ public:
 	static constexpr int MAX_BONES = 48;
 	// WorldContracts' fire-shading listener: the leaf shaders take their fire code (_fire_shader).
 	static void fire_shading_published();
+	// The live shared shader for a tree shader loaded from the world cache (its meta _tree_shader_key holds the code it
+	// was shared under): one Shader object per code across cached and grown trees, and its fire code when a fire publishes.
+	static Ref<Shader> shared_shader_for_loaded(const Ref<Shader> &p_loaded);
 	// The share of a crown's lobes kept with p_leaves of its leaves on (Beer's law over leaves and wood, trees.md 8h);
 	// the crown hull and VegetationField3D's far trees thin by it alike.
 	static float crown_cover_share(float p_leaves);
@@ -1555,6 +1558,10 @@ public:
 	// Open share of a heath shrub's flowers on a day of the year (0 for other presets).
 	static float get_bloom(Preset p_preset, float p_day_of_year);
 	Ref<Biome> make_stand(Stand p_stand, int p_variants);
+	Ref<Biome> _make_stand(Stand p_stand, int p_variants);
+	Ref<Biome> _make_edge(Stand p_stand, int p_variants);
+	// make_stand and make_edge called from outside a cached set keep their stand in the world cache (PlantGenerator's set stage).
+	Ref<Biome> _stand_cached(const char *p_method, Stand p_stand, int p_variants, Ref<Biome> (TreeGenerator::*p_make)(Stand, int));
 	Ref<Biome> make_woodland(int p_variants, Region p_region = REGION_EUROPE);
 	Ref<Biome> make_succession(Stand p_stand, int p_variants);
 	Ref<Biome> make_edge(Stand p_stand, int p_variants);

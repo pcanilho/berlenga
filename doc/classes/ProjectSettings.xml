@@ -2993,6 +2993,18 @@
 		<member name="rendering/environment/sky/async_radiance_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the filtering of a real-time sky's radiance map (its roughness levels) runs on the lighting async compute queue, beside the depth pre-pass and the shadows (or the path tracer's acceleration structure builds); the opaque pass and the trace wait for it. Needs [member rendering/rendering_device/async_compute_lighting] and compute filtering; kept on the main queue when the sky shader reads [code]RADIANCE[/code]. The image is unchanged. Followed at run time. The environment variable [code]RD_SKY_FILTER_ASYNC[/code] ([code]0[/code] or [code]1[/code]) overrides it.
 		</member>
+		<member name="rendering/environment/sky/far_panorama" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a sky shader that reads [code]far_panorama()[/code] gets a far panorama: a band of directions round the horizon (see [member rendering/environment/sky/far_panorama_elevation]) that the shader's half resolution pass draws into from the camera's position with [code]AT_PANORAMA_PASS[/code] set, a band of columns a frame (see [member rendering/environment/sky/far_panorama_frames]), on the async compute queue. The shader's own half resolution passes (the screen's and the radiance map's) then read what lies far away from it instead of marching it, so their longest rays end at a set distance. Two panoramas take turns: the passes read the last finished one while the next is drawn, and [code]PANORAMA_ORIGIN[/code] gives where it was drawn from (its [code]w[/code] is [code]0[/code] while none is finished). Needs the sky's compute passes ([member rendering/environment/sky/async_compute]) and one [member rendering/environment/sky/march_segments]. Followed at run time. The environment variable [code]RD_SKY_PANORAMA[/code] ([code]0[/code] or [code]1[/code]) overrides it.
+		</member>
+		<member name="rendering/environment/sky/far_panorama_elevation" type="Vector2" setter="" getter="" default="Vector2(-10, 35)">
+			The lowest and highest elevation (degrees above the horizon) the far panorama (see [member rendering/environment/sky/far_panorama]) covers. Directions outside it read nothing from the panorama, and the sky marches them whole.
+		</member>
+		<member name="rendering/environment/sky/far_panorama_frames" type="int" setter="" getter="" default="64">
+			The frames the far panorama (see [member rendering/environment/sky/far_panorama]) takes to draw: one band of columns a frame. More frames draw fewer rays a frame and follow the clouds' change more slowly.
+		</member>
+		<member name="rendering/environment/sky/far_panorama_size" type="Vector2i" setter="" getter="" default="Vector2i(4096, 640)">
+			The far panorama's size in texels (see [member rendering/environment/sky/far_panorama]): the full turn of azimuth across, the elevation band down.
+		</member>
 		<member name="rendering/environment/sky/march_segments" type="int" setter="" getter="" default="1">
 			The invocations that share each pixel of a sky shader's compute passes (see [member rendering/environment/sky/async_compute]) when the shader reads [code]REPROJECTION_SEGMENT[/code]. The shader decides how they share the work: each can march its own stretch of the ray (the stretches are composited front to back), or all walk the same ray and each light a share of its samples (the shares add; the built-in weather sky does this by default). A pass of few, long rays then runs as more, shorter threads. Raster passes and shaders that do not read it march the whole ray in one invocation. Can be changed at run time: the sky shaders' compute variants are compiled again. The environment variable [code]RD_SKY_SEGMENTS[/code] overrides it for the whole run.
 		</member>
@@ -3479,6 +3491,9 @@
 		<member name="rendering/pathtracing/bounce_hit_groups" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each material's hit shaders are built a second time for the rays that leave a surface (bounces, shadow rays and the like), with [code]RAY_IS_PRIMARY[/code] fixed to [code]false[/code] and everything only the camera's hit does (guides, depth, light reuse) left out. The GPU then gives the bounce shader only the registers bounces need, so more rays run at once; a material can branch on [code]RAY_IS_PRIMARY[/code] to give bounces a cheaper look-up. The camera's hits keep the full shader. Takes effect for pipelines built after it changes; turning it off at run time sends every ray to the camera's hit shaders again. Doubles the hit shaders the driver compiles.
 		</member>
+		<member name="rendering/pathtracing/bounce_light_selection" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a point a path reaches after a diffuse bounce traces one light ray instead of two: its light sample (the sun or a lamp) and its sky sample are both drawn and weighed as before, then one of them is kept with a probability in proportion to the light it would bring if nothing were in the way, and only its shadow ray is traced. The image's expectation is the same; the light that bounces is a little noisier, for one ray fewer at every bounce. The camera's own hit and points seen in mirrors keep both rays. Needs [member rendering/pathtracing/shadow_single_site]. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/caustics" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer draws water caustics from the first [DirectionalLight3D]: the bright, moving lines a rippled surface gathers sunlight into on the floor below it. Photons are traced from the sun through every surface that bounds a medium (see [member rendering/pathtracing/refraction]), bent by its normal (normal maps and shader normals included), and the sunlight at each point below the surface is scaled by how much the surface focuses it there. Covers a square of [member rendering/pathtracing/caustics_area] around the point the camera looks at, with one frame of delay; positional lights cast no caustics, and the rasterizer draws none. Needs [member rendering/pathtracing/refraction]. Skipped, at no cost, while no material can bound a medium (a [BaseMaterial3D] with Transmission that is not thin-walled, or a shader writing [code]TRANSMISSION[/code] and [code]IOR[/code]). When disabled, the floor under water is lit evenly.
 		</member>
@@ -3505,6 +3520,9 @@
 		</member>
 		<member name="rendering/pathtracing/persistent_instances" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each traced mesh instance keeps its acceleration-structure instances and geometry data from frame to frame, and only instances that changed (moved, changed material, mesh, layers or visibility) are written again. In scenes with many static objects this removes most of the path tracer's per-object CPU work each frame. A changed material rewrites only the instances that use it; changing a mesh, the shadow-caster masks of the lights or the camera's cull mask, or moving the relative origin, rewrites them all once. A MultiMesh above [member rendering/pathtracing/multimesh_merged_blas_max_triangles] keeps its per-record instances the same way, and writes them all again in a frame where any record changes. Skinned, blend-shape, vertex-captured, billboard and mesh-LOD surfaces, merged MultiMeshes and particles are written every frame as before. When disabled, every instance is written every frame, as Godot does; traced frames are the same either way apart from rounding.
+		</member>
+		<member name="rendering/pathtracing/precompile/cache_links" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the link that joins the path tracer's pipeline libraries into one pipeline also goes through the pipeline cache, so the next launch of the same build can take it from the cache. On some GPUs this link takes several seconds per pipeline variant. When disabled, links are redone on every launch and the cache file grows less. The pipeline is the same.
 		</member>
 		<member name="rendering/pathtracing/precompile/general_shader_library" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer's ray generation and miss shaders are compiled once into a pipeline library of their own, kept like the materials' hit group libraries, so a rebuild for new materials only compiles those materials and links. When disabled, every rebuild compiles the ray generation shader again inside the link. The pipeline is the same. Not used on a CPU Vulkan device unless [member rendering/pathtracing/precompile/on_cpu_device] is on: lavapipe traces a wrong image with it.
@@ -3535,6 +3553,9 @@
 		</member>
 		<member name="rendering/pathtracing/ser_coherence_hints" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together. Reordering only regroups work, so the image is unchanged.
+		</member>
+		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is on, the path tracer also tells the reordering which bounce hits will likely end their path in [member rendering/pathtracing/radiance_cache] (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on. The image is the same. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/tet_cage_async_build" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], tetrahedral cages ([member rendering/pathtracing/tet_cages]) are built on worker threads, and each lands over a few frames (one frame per cage level, then one for its acceleration structures) once its build is done. The mesh traces without its cage meanwhile. If [code]false[/code], the frame that starts a build waits for it, one cage per frame, so the frame on which each cage lands is the same from run to run (for image comparisons), at the cost of a frame time spike per cage.
@@ -3954,11 +3975,17 @@
 			Enable the pipeline cache that is saved to disk if the graphics API supports it.
 			[b]Note:[/b] This property is unable to control the pipeline caching the GPU driver itself does. Only turn this off along with deleting the contents of the driver's cache if you wish to simulate the experience a user will get when starting the game for the first time.
 		</member>
+		<member name="rendering/rendering_device/pipeline_cache/kept_builds" type="int" setter="" getter="" default="3">
+			How many engine builds keep their pipeline cache file for the same rendering method and device, the most recently used first; older builds' files are deleted at startup. More than one lets builds used in turn on the same project (for example to compare two builds) keep their caches.
+		</member>
 		<member name="rendering/rendering_device/pipeline_cache/max_size_mb" type="int" setter="" getter="" default="1024">
-			Maximum size of the pipeline cache on disk. The cache grows with every new pipeline and is never pruned, so a larger cache file is discarded at startup and rebuilt, and saving stops once the cache grows past this size. Capped below 2 GiB, which the cache format cannot represent. The file is kept per engine build (a new build starts a new file and deletes the others for the same rendering method and device), so pipelines of earlier builds do not fill it.
+			Maximum size of the pipeline cache on disk. The cache grows with every new pipeline and is never pruned, so a larger cache file is discarded at startup and rebuilt, and saving stops once the cache grows past this size. Capped below 2 GiB, which the cache format cannot represent. The file is kept per engine build, and only the newest [member rendering/rendering_device/pipeline_cache/kept_builds] builds' files are kept for the same rendering method and device, so pipelines of earlier builds do not fill it.
 		</member>
 		<member name="rendering/rendering_device/pipeline_cache/save_chunk_size_mb" type="float" setter="" getter="" default="3.0">
 			Determines at which interval pipeline cache is saved to disk. The lower the value, the more often it is saved.
+		</member>
+		<member name="rendering/rendering_device/pipeline_cache/seed_from_previous_build" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], an engine build that has no pipeline cache file yet starts from the most recently used other build's file, when that file is under half of [member rendering/rendering_device/pipeline_cache/max_size_mb]. Shaders that did not change between the builds then come from the cache on the first launch. Needs [member rendering/rendering_device/pipeline_cache/kept_builds] above 1.
 		</member>
 		<member name="rendering/rendering_device/staging_buffer/block_size_kb" type="int" setter="" getter="" default="256">
 			The size of a block allocated in the staging buffers. Staging buffers are the intermediate resources the engine uses to upload or download data to the GPU. This setting determines the max amount of data that can be transferred in a copy operation. Increasing this will result in faster data transfers at the cost of extra memory.

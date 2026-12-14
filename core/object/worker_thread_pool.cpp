@@ -87,6 +87,12 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		prev_task = curr_thread.current_task;
 		curr_thread.current_task = p_task;
 		curr_thread.has_pump_task = p_task->is_pump_task;
+		if (unlikely(slow_task_usec != 0)) {
+			curr_thread.trace_task_begin_usec = OS::get_singleton()->get_ticks_usec();
+			if (p_task->group && p_task->group->trace_first_start_usec.get() == 0) {
+				p_task->group->trace_first_start_usec.set(curr_thread.trace_task_begin_usec);
+			}
+		}
 		if (p_task->pending_notify_yield_over) {
 			curr_thread.yield_is_over = true;
 		}
@@ -241,6 +247,119 @@ void WorkerThreadPool::_slow_task_report(const Task *p_task, void *p_func, uint6
 	print_line(vformat("SLOW POOL TASK %.1f ms at %.3f s: %s%s, added at 0x%x%s, %s priority, thread %d", p_usec / 1000.0, p_begin / 1000000.0,
 			name.is_empty() ? String("(no description)") : name, p_task->group ? " (group share)" : "", (uint64_t)p_task->origin,
 			p_func ? vformat(", func 0x%x", (uint64_t)p_func) : String(), p_low_priority ? "low" : "high", p_thread));
+}
+
+String WorkerThreadPool::_trace_workers_snapshot(uint64_t p_now) {
+	// What every pool thread is running, and for how long, plus the queue lengths. Needs task_mutex held.
+	String out;
+	for (uint32_t i = 0; i < threads.size(); i++) {
+		const Task *t = threads[i].current_task;
+		if (!t) {
+			out += vformat("\n    thread %d: idle", i);
+			continue;
+		}
+		String name = t->description;
+		if (name.is_empty() && t->callable.is_valid()) {
+			const Object *o = t->callable.get_object();
+			name = vformat("%s::%s", o ? String(o->get_class_name()) : String("?"), String(t->callable.get_method()));
+		}
+		const void *func = t->native_group_func ? (const void *)t->native_group_func : (const void *)t->native_func;
+		out += vformat("\n    thread %d: %s%s, running %.1f ms, added at 0x%x%s, %s priority%s", i,
+				name.is_empty() ? String("(no description)") : name, t->group ? " (group share)" : "",
+				(p_now > threads[i].trace_task_begin_usec ? p_now - threads[i].trace_task_begin_usec : 0) / 1000.0, (uint64_t)t->origin, func ? vformat(", func 0x%x", (uint64_t)func) : String(),
+				t->low_priority ? "low" : "high", threads[i].awaited_task ? ", itself waiting" : "");
+	}
+	uint32_t queued = 0;
+	for (const SelfList<Task> *e = task_queue.first(); e; e = e->next()) {
+		queued++;
+	}
+	uint32_t queued_low = 0;
+	for (const SelfList<Task> *e = low_priority_task_queue.first(); e; e = e->next()) {
+		queued_low++;
+	}
+	out += vformat("\n    queued: %d, low priority waiting: %d", queued, queued_low);
+	return out;
+}
+
+bool WorkerThreadPool::_try_retract_task(Task *p_task, bool p_pool_caller) {
+	// Takes a task nobody has started off its queue, for the waiting thread to run. Needs task_mutex held.
+	if (!wait_retracts || p_task->completed || p_task->pool_thread_index != -1 || !p_task->task_elem.in_list() || p_task->group ||
+			p_task->is_pump_task || runlevel != RUNLEVEL_NORMAL) {
+		return false;
+	}
+	bool in_low_queue = false;
+	if (p_task->low_priority) {
+		for (const SelfList<Task> *e = low_priority_task_queue.first(); e; e = e->next()) {
+			if (e == &p_task->task_elem) {
+				in_low_queue = true;
+				break;
+			}
+		}
+	}
+	if (p_pool_caller) {
+		// A pool thread runs it through _process_task, which accounts a low priority task as holding a slot.
+		if (in_low_queue) {
+			return false; // Left to the usual promotion; the waiter keeps processing the queue.
+		}
+		p_task->task_elem.remove_from_list();
+		return true;
+	}
+	if (p_task->keep_on_pool || (!p_task->native_func && !p_task->template_userdata)) {
+		return false; // Callables keep to pool threads (scripting's thread setup), as do tasks marked keep_on_pool.
+	}
+	p_task->task_elem.remove_from_list();
+	if (p_task->low_priority && !in_low_queue) {
+		// It had been promoted, holding a low priority slot: hand the slot to the next low priority task.
+		low_priority_threads_used--;
+		if (_try_promote_low_priority_task()) {
+			_notify_threads(nullptr, 1, 0);
+		}
+	}
+	return true;
+}
+
+void WorkerThreadPool::_run_retracted_task(Task *p_task) {
+	// Runs a retracted task on a thread outside the pool, then completes it as _process_task does.
+	if (this == singleton) {
+		_unlock_unlockable_mutexes(); // As for any wait: the task may take the locks the waiter lets go of.
+	}
+	const uint64_t slow_begin = unlikely(slow_task_usec != 0) ? OS::get_singleton()->get_ticks_usec() : 0;
+	if (p_task->native_func) {
+		p_task->native_func(p_task->native_func_userdata);
+	} else {
+		p_task->template_userdata->callback();
+		memdelete(p_task->template_userdata);
+		p_task->template_userdata = nullptr;
+	}
+	if (unlikely(slow_begin != 0)) {
+		const uint64_t took = OS::get_singleton()->get_ticks_usec() - slow_begin;
+		if (took >= slow_task_usec) {
+			_slow_task_report(p_task, (void *)p_task->native_func, slow_begin, took, p_task->low_priority, -1);
+		}
+	}
+	if (this == singleton) {
+		_lock_unlockable_mutexes();
+	}
+
+	MutexLock lock(task_mutex);
+	p_task->completed = true;
+	if (p_task->waiting_user > 1) {
+		p_task->done_semaphore.post(p_task->waiting_user - 1); // The others; the runner counts as one.
+	}
+	for (uint32_t i = 0; i < threads.size(); i++) {
+		if (threads[i].awaited_task == p_task) {
+			threads[i].cond_var.notify_one();
+			threads[i].signaled = true;
+		}
+	}
+}
+
+void WorkerThreadPool::keep_task_on_pool(TaskID p_task_id) {
+	MutexLock lock(task_mutex);
+	Task **taskp = tasks.getptr(p_task_id);
+	if (taskp) {
+		(*taskp)->keep_on_pool = true;
+	}
 }
 
 void WorkerThreadPool::_thread_function(void *p_user) {
@@ -496,6 +615,32 @@ Error WorkerThreadPool::wait_for_task_completion(TaskID p_task_id) {
 		return ERR_BUSY;
 	}
 
+	if (!caller_pool_thread && _try_retract_task(task, false)) {
+		// Nobody had started it: run it here instead of waiting for a pool thread to reach it in the queue.
+		const bool trace = unlikely(slow_task_usec != 0);
+		const uint64_t trace_begin = trace ? OS::get_singleton()->get_ticks_usec() : 0;
+		const String trace_workers = trace ? _trace_workers_snapshot(trace_begin) : String();
+		task->waiting_user++; // This thread, so the task outlives the run whoever else waits for it.
+		task_mutex.unlock();
+		_run_retracted_task(task);
+		task_mutex.lock();
+		task->waiting_user--;
+		if (trace) {
+			const uint64_t waited = OS::get_singleton()->get_ticks_usec() - trace_begin;
+			if (waited >= slow_task_usec) {
+				print_line(vformat("SLOW TASK WAIT %.1f ms at %.3f s: %s, queued when the wait began, run by the waiter (%s); pool at the wait:%s", waited / 1000.0,
+						trace_begin / 1000000.0, task->description.is_empty() ? String("(no description)") : task->description,
+						Thread::get_caller_id() == Thread::get_main_id() ? "main thread" : "another thread", trace_workers));
+			}
+		}
+		if (task->waiting_pool == 0 && task->waiting_user == 0) {
+			tasks.erase(p_task_id);
+			task_allocator.free(task);
+		}
+		task_mutex.unlock();
+		return OK;
+	}
+
 	if (caller_pool_thread) {
 		task->waiting_pool++;
 	} else {
@@ -512,9 +657,21 @@ Error WorkerThreadPool::wait_for_task_completion(TaskID p_task_id) {
 			task_allocator.free(task);
 		}
 	} else {
+		const bool trace = unlikely(slow_task_usec != 0);
+		const uint64_t trace_begin = trace ? OS::get_singleton()->get_ticks_usec() : 0;
+		const String trace_workers = trace ? _trace_workers_snapshot(trace_begin) : String();
+		const bool trace_started = task->pool_thread_index != -1;
 		task_mutex.unlock();
 		task->done_semaphore.wait();
 		task_mutex.lock();
+		if (trace) {
+			const uint64_t waited = OS::get_singleton()->get_ticks_usec() - trace_begin;
+			if (waited >= slow_task_usec) {
+				print_line(vformat("SLOW TASK WAIT %.1f ms at %.3f s: %s, %s when the wait began, waiter %s; pool at the wait:%s", waited / 1000.0,
+						trace_begin / 1000000.0, task->description.is_empty() ? String("(no description)") : task->description,
+						trace_started ? "running" : "queued", Thread::get_caller_id() == Thread::get_main_id() ? "main thread" : "another thread", trace_workers));
+			}
+		}
 		task->waiting_user--;
 		if (task->waiting_pool == 0 && task->waiting_user == 0) {
 			tasks.erase(p_task_id);
@@ -597,7 +754,11 @@ void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, T
 				}
 			}
 
-			if (p_caller_pool_thread->pool->task_queue.first()) {
+			if (p_task != ThreadData::YIELDING && _try_retract_task(p_task, true)) {
+				// The awaited task is still queued: run it first rather than whatever heads the queue (which may
+				// be a long unrelated job this wait would then sit through).
+				task_to_process = p_task;
+			} else if (p_caller_pool_thread->pool->task_queue.first()) {
 				task_to_process = task_queue.first()->self();
 				if ((p_task == ThreadData::YIELDING || p_caller_pool_thread->has_pump_task == true) && task_to_process->is_pump_task) {
 					task_to_process = nullptr;
@@ -743,6 +904,10 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 		group->native_group_func = p_func;
 		group->native_func_userdata = p_userdata;
 		group->template_userdata = p_template_userdata;
+		if (unlikely(slow_task_usec != 0)) {
+			group->trace_added_usec = OS::get_singleton()->get_ticks_usec();
+			group->trace_description = p_description;
+		}
 		tasks_posted = (Task **)alloca(sizeof(Task *) * p_tasks);
 		for (int i = 0; i < p_tasks; i++) {
 			Task *task = task_allocator.alloc();
@@ -794,11 +959,12 @@ bool WorkerThreadPool::is_group_task_completed(GroupID p_group) const {
 // an index, run it, count it; the thread that completes the last item posts the group's semaphore and frees its
 // template userdata. Items are independent by contract, so which thread runs one changes nothing in its result. The
 // userdata cannot be freed while an index below max is held: the last completion comes after every item has run.
-void WorkerThreadPool::_wait_help_group(Group *p_group) {
+uint32_t WorkerThreadPool::_wait_help_group(Group *p_group) {
+	uint32_t ran = 0;
 	while (true) {
 		const uint32_t work_index = p_group->index.postincrement();
 		if (work_index >= p_group->max) {
-			return;
+			return ran;
 		}
 		if (p_group->native_group_func) {
 			p_group->native_group_func(p_group->native_func_userdata, work_index);
@@ -807,13 +973,14 @@ void WorkerThreadPool::_wait_help_group(Group *p_group) {
 		} else {
 			p_group->callable.call(work_index);
 		}
+		ran++;
 		if (p_group->completed_index.increment() == p_group->max) {
 			if (p_group->template_userdata) {
 				memdelete(p_group->template_userdata);
 			}
 			p_group->done_semaphore.post();
 			p_group->completed.set_to(true);
-			return;
+			return ran;
 		}
 	}
 }
@@ -830,13 +997,32 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 	{
 		Group *group = *groupp;
 
+		const bool trace = unlikely(slow_task_usec != 0);
+		const uint64_t trace_begin = trace ? OS::get_singleton()->get_ticks_usec() : 0;
+		String trace_workers;
+		if (trace) {
+			MutexLock lock(task_mutex);
+			trace_workers = _trace_workers_snapshot(trace_begin);
+		}
+
 		if (this == singleton) {
 			_unlock_unlockable_mutexes();
 		}
-		if (wait_helps) {
-			_wait_help_group(group);
-		}
+		// Callable (script) groups stay on pool threads, which have scripting's thread setup.
+		const uint32_t helped = wait_helps && !group->callable.is_valid() ? _wait_help_group(group) : 0;
 		group->done_semaphore.wait();
+		if (trace) {
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			const uint64_t waited = now - trace_begin;
+			if (waited >= slow_task_usec) {
+				const uint64_t first = group->trace_first_start_usec.get();
+				const bool pool_caller = thread_ids.has(Thread::get_caller_id());
+				print_line(vformat("SLOW GROUP WAIT %.1f ms at %.3f s: %s, %d items (%d run by the waiter), first pool share %s, waiter %s; pool at the wait:%s",
+						waited / 1000.0, trace_begin / 1000000.0, group->trace_description.is_empty() ? String("(no description)") : group->trace_description,
+						group->max, helped, first ? vformat("%.1f ms after it was added", (first - group->trace_added_usec) / 1000.0) : String("never started"),
+						pool_caller ? "a pool thread" : (Thread::get_caller_id() == Thread::get_main_id() ? "main thread" : "another thread"), trace_workers));
+			}
+		}
 		if (this == singleton) {
 			_lock_unlockable_mutexes();
 		}
@@ -911,6 +1097,9 @@ void WorkerThreadPool::init(int p_thread_count, float p_low_priority_task_ratio)
 	}
 	if (OS::get_singleton() && OS::get_singleton()->get_environment("BERLENGA_WTP_WAIT_HELPS") == "0") {
 		wait_helps = false;
+	}
+	if (OS::get_singleton() && OS::get_singleton()->get_environment("BERLENGA_WTP_WAIT_RETRACTS") == "0") {
+		wait_retracts = false;
 	}
 	ERR_FAIL_COND(threads.size() > 0);
 

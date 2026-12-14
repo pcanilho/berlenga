@@ -74,6 +74,10 @@ private:
 		void (*native_group_func)(void *, uint32_t) = nullptr;
 		void *native_func_userdata = nullptr;
 		BaseTemplateUserdata *template_userdata = nullptr;
+		// Group wait trace only (BERLENGA_SLOW_POOL_MS).
+		uint64_t trace_added_usec = 0;
+		SafeNumeric<uint64_t> trace_first_start_usec;
+		String trace_description;
 	};
 
 	struct Task {
@@ -87,6 +91,7 @@ private:
 		bool completed : 1;
 		bool pending_notify_yield_over : 1;
 		bool is_pump_task : 1;
+		bool keep_on_pool : 1; // Never run on a waiting thread outside the pool (keep_task_on_pool).
 		Group *group = nullptr;
 		SelfList<Task> task_elem;
 		uint32_t waiting_pool = 0;
@@ -101,6 +106,7 @@ private:
 				completed(false),
 				pending_notify_yield_over(false),
 				is_pump_task(false),
+				keep_on_pool(false),
 				task_elem(this) {}
 	};
 
@@ -127,6 +133,7 @@ private:
 		bool has_pump_task : 1; // Threads can only have one pump task.
 		Task *current_task = nullptr;
 		Task *awaited_task = nullptr; // Null if not awaiting the condition variable, or special value (YIELDING).
+		uint64_t trace_task_begin_usec = 0; // Slow task trace only: when current_task started.
 		ConditionVariable cond_var;
 		WorkerThreadPool *pool = nullptr;
 
@@ -192,13 +199,21 @@ private:
 	// Slow task trace (environment BERLENGA_SLOW_POOL_MS): prints each task (or group share) that ran longer than the
 	// threshold, with its description or method, the code address that added it, priority and thread.
 	uint64_t slow_task_usec = 0;
-	// A thread waiting for a group runs the group's items nobody has taken yet (retraction: UE Tasks TryRetractAndExecute,
+	// A thread waiting for a native or template group runs the group's items nobody has taken yet (retraction: UE Tasks TryRetractAndExecute,
 	// oneTBB task_group::wait), so a main-thread wait never sits behind unrelated long tasks on every worker.
 	// Environment BERLENGA_WTP_WAIT_HELPS=0 turns it off for A/B runs.
 	bool wait_helps = true;
-	void _wait_help_group(Group *p_group);
+	uint32_t _wait_help_group(Group *p_group); // Returns how many items the waiter ran.
+	// A thread waiting for a single task that no pool thread has started takes it off the queue and runs it itself
+	// (task retraction: UE Tasks TryRetractAndExecute, .NET TaskScheduler.TryExecuteTaskInline), so a wait for one
+	// pipeline never sits behind every other queued job. Native and template tasks only; not pump tasks, nor tasks
+	// marked with keep_task_on_pool. Environment BERLENGA_WTP_WAIT_RETRACTS=0 turns it off.
+	bool wait_retracts = true;
+	bool _try_retract_task(Task *p_task, bool p_pool_caller); // Needs task_mutex held; removes it from its queue.
+	void _run_retracted_task(Task *p_task);
 	static constexpr uint64_t LOW_PRIORITY_SLICE_USEC = 10000; // A low priority group share's turn while others wait.
 	void _slow_task_report(const Task *p_task, void *p_func, uint64_t p_begin, uint64_t p_usec, bool p_low_priority, int p_thread);
+	String _trace_workers_snapshot(uint64_t p_now); // Needs task_mutex held.
 
 	static WorkerThreadPool *singleton;
 
@@ -268,6 +283,9 @@ public:
 
 	void yield();
 	void notify_yield_over(TaskID p_task_id);
+	// The task always runs on a pool thread, never on a thread that waits for it (for tasks that tell pool threads
+	// and other threads apart, such as resource loads). Call it right after adding the task.
+	void keep_task_on_pool(TaskID p_task_id);
 
 	template <typename C, typename M, typename U>
 	GroupID add_template_group_task(C *p_instance, M p_method, U p_userdata, int p_elements, int p_tasks = -1, bool p_high_priority = false, const String &p_description = String()) {
