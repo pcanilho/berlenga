@@ -67,6 +67,7 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 	int pool_thread_index = thread_ids[Thread::get_caller_id()];
 	ThreadData &curr_thread = threads[pool_thread_index];
 	Task *prev_task = nullptr; // In case this is recursively called.
+	bool prev_has_pump_task = false;
 
 	bool safe_for_nodes_backup = is_current_thread_safe_for_nodes();
 	CallQueue *call_queue_backup = MessageQueue::get_singleton() != MessageQueue::get_main_singleton() ? MessageQueue::get_singleton() : nullptr;
@@ -85,6 +86,7 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		task_mutex.lock();
 		p_task->pool_thread_index = pool_thread_index;
 		prev_task = curr_thread.current_task;
+		prev_has_pump_task = curr_thread.has_pump_task;
 		curr_thread.current_task = p_task;
 		curr_thread.has_pump_task = p_task->is_pump_task;
 		if (unlikely(slow_task_usec != 0)) {
@@ -216,6 +218,7 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 #ifdef THREADS_ENABLED
 	{
 		curr_thread.current_task = prev_task;
+		curr_thread.has_pump_task = prev_has_pump_task; // A task run inside a pump's wait left it a pump thread.
 		if (requeue) {
 			p_task->pool_thread_index = -1;
 			low_priority_task_queue.add_last(&p_task->task_elem);
@@ -494,7 +497,7 @@ void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, 
 			i++, notify_index = (notify_index + 1) % thread_count) {
 		ThreadData &th = threads[notify_index];
 
-		if (th.signaled) {
+		if (th.signaled || th.has_pump_task) { // (a pump thread takes no other task while it waits)
 			continue;
 		}
 		if (th.awaited_task) {
@@ -758,6 +761,12 @@ void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, T
 				// The awaited task is still queued: run it first rather than whatever heads the queue (which may
 				// be a long unrelated job this wait would then sit through).
 				task_to_process = p_task;
+			} else if (p_caller_pool_thread->has_pump_task && p_caller_pool_thread->pool->task_queue.first()) {
+				// A pump thread (a command queue's, e.g. Betsy's or a server's) takes no other task while it waits: the
+				// task would run on the pump's own stack, and if it pushes to that pump and waits (Betsy's push_and_sync
+				// from a texture import task), the pump can't flush until the task ends: a deadlock, the process alive
+				// and the GPU idle (a headless --import stuck on a normal map, 14 Dec). Another thread takes it.
+				_notify_threads(p_caller_pool_thread, 1, 0);
 			} else if (p_caller_pool_thread->pool->task_queue.first()) {
 				task_to_process = task_queue.first()->self();
 				if ((p_task == ThreadData::YIELDING || p_caller_pool_thread->has_pump_task == true) && task_to_process->is_pump_task) {
