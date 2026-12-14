@@ -326,3 +326,37 @@ collaboratively now runs its awaited task first if it is still queued, instead o
 Callable tasks (scripting's thread setup), pump tasks, and tasks marked WorkerThreadPool::keep_task_on_pool:
 ResourceLoader load tasks, which tell their pool thread from the caller's by task id. BERLENGA_WTP_WAIT_RETRACTS=0 gives
 the old wait. The wait for a pipeline becomes that pipeline's own compile time.
+
+## GPU waits on the main thread (13 Dec)
+
+Headless runs the dummy rendering server, so every RenderingServer call costs nothing there. On the 4090 the
+project's thread model is "Safe" (rendering/driver/threads/thread_model): the rendering server runs on the main
+thread and a call from a node's physics or process step runs inline. Three things in RenderingDevice then make that
+step wait on the GPU, which is busy with the previous frames (S1 PT about 120 ms of GPU a frame):
+- a synchronous readback (buffer_get_data, texture_get_data): flush, then wait for every frame in flight;
+- the upload staging buffer full (rendering/rendering_device/staging_buffer/max_size_mb, 128 MB by default, across
+  the frames in flight): "stall previous" waits for the older frames, "flush and stall all" for this one too;
+- a local RenderingDevice's sync() right after its submit(), and a transfer worker's fence.
+This matches what the PC shows and headless does not: on 1a71b98d, S1 had one physics step of 100-380 ms about
+once a second, headless never over about 60 ms. Note: TIME_PROCESS (REALTIME_CPU process_ms) includes
+RenderingServer::draw and its frame pacing wait in the Safe model, so process_ms near the frame time is not by
+itself CPU-bound evidence; physics_ms is (no draw in it).
+
+Trace (built on the slow tick trace): with BERLENGA_SLOW_TICK_MS set, every RenderingServer and PhysicsServer call
+times its outermost call per thread (SERVER_CALL_TRACE in the server wrappers), and the RenderingDevice waits above
+count per thread and print a "GPU WAIT <ms>: <reason>, in <server call>, <thread> thread" line when at least
+BERLENGA_GPU_WAIT_MS long (default 2). SLOW TICK lines then add, per slow node, its time in server calls and GPU
+waits, and the step's slowest server calls with counts. Frame pacing (the wait at the start of each frame) is not
+counted: that is the GPU setting the frame, not a stall.
+
+Fixes by cause, as shipped engines do them:
+- Readback: request it and use it frames later (RenderingDevice buffer_get_data_async / texture_get_data_async, as
+  WaterSolverGPU's shared path does; D3D12 readback heaps behind a fence, Microsoft, "Fence-based resource
+  management"; NVIDIA, "Advanced API Performance: Synchronization", 2023: never wait on a fence the GPU has not
+  passed yet in the frame that issued it).
+- Staging full: an upload budget per frame (big texture and buffer updates spread over frames) and the upload ring
+  sized to the budget times the frames in flight; first uploads of new resources through the transfer workers
+  (Godot 4.4), which never wait on the frame.
+- Local device: submit in one tick and read the result in a later one (double buffering), never submit + sync in
+  the same step.
+No newer (2024-26) talk on this specific point was found; these are the standing recommendations of the API owners.

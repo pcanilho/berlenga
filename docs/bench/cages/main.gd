@@ -9,6 +9,8 @@ extends Node3D
 #   --loose=N     MeshInstance3D columns behind the camera (default 60)
 #   --spp=N       path tracing samples (default 1)
 #   --out=FILE    save the last frame
+#   --async-builds  cages built on worker threads, landing over a few frames (rendering/pathtracing/tet_cage_async_build,
+#                 the engine default); without it each cage lands in the frame that starts it, so launches repeat
 # Prints CAGE_BENCH: mean frame time over frames 60 to 90 and memory at frame 90.
 
 var frames := 0
@@ -18,6 +20,7 @@ var n_mm := 300
 var n_loose := 60
 var spp := 1
 var out := ""
+var async_builds := false
 
 
 func _init() -> void:
@@ -27,8 +30,10 @@ func _init() -> void:
 		elif a.begins_with("--loose="): n_loose = int(a.substr(8))
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--out="): out = a.substr(6)
+		elif a == "--async-builds": async_builds = true
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_mode", 0)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", mode == "cage")
+	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", async_builds)
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 0.0 if mode == "full" else 1.0)
 
 
