@@ -2828,14 +2828,17 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 		p_shadow_data.instances.push_back(geom->geometry_instance);
 		return;
 	}
-	const bool moving = p_rigid ? _rigid_caster_moving(*p_rigid, p_instance) : _shadow_caster_moving(p_instance, Engine::get_singleton()->get_frames_drawn());
+	bool first_in_pass = true;
+	const bool moving = p_rigid ? _rigid_caster_moving(*p_rigid, p_instance, first_in_pass) : _shadow_caster_moving(p_instance, Engine::get_singleton()->get_frames_drawn());
 	if (moving) {
 		p_shadow_data.dynamic_instances.push_back(geom->geometry_instance);
 		// a sum, so the order the culling meets them in (it changes as they move) does not count
 		r_moving_signature += hash_murmur3_one_64((uint64_t)p_instance);
 	} else {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
-		if (p_rigid) {
+		// Once per update: which of a cube's faces a still caster falls in can flicker with rounding where its box
+		// touches a face's edge (where it adds nothing to that face), so the set of still casters is the light's.
+		if (p_rigid && first_in_pass) {
 			p_rigid->still_signature += hash_murmur3_one_64((uint64_t)p_instance);
 		}
 	}
@@ -2852,7 +2855,7 @@ bool RendererSceneCull::_rigid_reuse_enabled() {
 
 // p_texel_per_uv: a texel's size per metre from the light, over the texel's size in the atlas' UV (a spot light's
 // frustum, twice the tangent of its half angle; an omni light's cube, drawn at half the atlas slot, 4).
-bool RendererSceneCull::_rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near) const {
+bool RendererSceneCull::_rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near) {
 	if (!scene_render->supports_cached_shadows() || !_rigid_reuse_enabled()) {
 		return false;
 	}
@@ -2868,6 +2871,7 @@ bool RendererSceneCull::_rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instan
 	r_pass.z_near = p_z_near;
 	r_pass.frame = Engine::get_singleton()->get_frames_drawn();
 	r_pass.light_moved_frame = p_light_instance->shadow_moved_frame;
+	r_pass.pass = ++rigid_shadow_passes;
 	r_pass.still_signature = 0;
 	return true;
 }
@@ -2876,8 +2880,9 @@ bool RendererSceneCull::_rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instan
 // to the light lately. Moved relative to it: some point of the caster is further than a quarter texel (at the caster's
 // nearest distance from the light) from where it was drawn into the still casters' part, or from where it was at its
 // last such move. Its world motion does not count: sliding along with the light is no move.
-bool RendererSceneCull::_rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance) {
+bool RendererSceneCull::_rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance, bool &r_first_in_pass) {
 	const InstanceGeometryData *geom = static_cast<const InstanceGeometryData *>(p_instance->base_data);
+	r_first_in_pass = true;
 	if (p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid() || geom->material_is_animated) {
 		return true;
 	}
@@ -2888,6 +2893,8 @@ bool RendererSceneCull::_rigid_caster_moving(RigidShadowPass &p_pass, Instance *
 		e = &p_pass.light->rigid_relations.insert(p_instance, InstanceLightData::RigidRelation())->value;
 		inserted = true;
 	}
+	r_first_in_pass = e->seen_pass != p_pass.pass;
+	e->seen_pass = p_pass.pass;
 	if (e->seen_frame == frame) {
 		return e->seen_moving;
 	}
@@ -2909,7 +2916,11 @@ bool RendererSceneCull::_rigid_caster_moving(RigidShadowPass &p_pass, Instance *
 		// nearest distance from the light: its texels are smallest there
 		const Vector3 nearest = p_pass.light_origin.clamp(p_instance->transformed_aabb.position, p_instance->transformed_aabb.get_end());
 		const real_t distance = MAX(nearest.distance_to(p_pass.light_origin), p_pass.z_near);
-		if (moved > 0.25 * p_pass.texel_per_m * distance) {
+		// Below what the transforms themselves resolve, a change is their rounding, not a move: the relation comes from
+		// two world transforms, each rounded to a few units in the last place of its own size (it matters for a caster
+		// right at the light, a lamp's housing, where a quarter texel is a few hundredths of a millimetre).
+		const real_t rounding = 8.0 * std::numeric_limits<real_t>::epsilon() * (p_pass.light_origin.length() + p_instance->transform.origin.length() + reach);
+		if (moved > MAX(0.25 * p_pass.texel_per_m * distance, rounding)) {
 			e->relation = rel;
 			e->moved_frame = frame;
 		}

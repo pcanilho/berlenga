@@ -737,6 +737,7 @@ public:
 			Transform3D seen;
 			uint64_t moved_frame = UINT64_MAX; // never
 			uint64_t seen_frame = UINT64_MAX;
+			uint64_t seen_pass = 0; // the shadow update that last met it (a cube meets it once per face it is in)
 			bool seen_moving = false;
 		};
 		HashMap<Instance *, RigidRelation> rigid_relations;
@@ -1200,11 +1201,13 @@ public:
 		real_t z_near = 0.0;
 		uint64_t frame = 0;
 		uint64_t light_moved_frame = 0;
+		uint64_t pass = 0; // this update's number (two cameras may update a light in one frame)
 		uint64_t still_signature = 0;
 	};
+	uint64_t rigid_shadow_passes = 0;
 	static bool _rigid_reuse_enabled();
-	bool _rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near) const;
-	static bool _rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance);
+	bool _rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near);
+	static bool _rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance, bool &r_first_in_pass);
 	static void _rigid_shadow_pass_end(RigidShadowPass &p_pass, bool p_static_redraw);
 	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, RigidShadowPass *p_rigid = nullptr);
 	static bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid);
