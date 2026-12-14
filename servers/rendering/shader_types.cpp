@@ -678,6 +678,21 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_PERIOD"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENT"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENTS"] = constt(ShaderLanguage::TYPE_UINT);
+	// The far panorama (rendering/environment/sky/far_panorama): true in the pass that draws it (a half resolution
+	// pass, AT_HALF_RES_PASS also true, toward directions round the horizon from where the camera was); where the one
+	// the passes read was drawn from (w 1 if there is one).
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["AT_PANORAMA_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["PANORAMA_ORIGIN"] = constt(ShaderLanguage::TYPE_VEC4);
+	{
+		// far_panorama(dir): its premultiplied colour and transmittance toward dir as drawn from PANORAMA_ORIGIN (alpha
+		// -1 where it holds nothing); far_panorama_depth(dir): the distance it drew there from PANORAMA_ORIGIN (-1 none).
+		ShaderLanguage::StageFunctionInfo func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("direction", ShaderLanguage::TYPE_VEC3));
+		func.return_type = ShaderLanguage::TYPE_VEC4;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["far_panorama"] = func;
+		func.return_type = ShaderLanguage::TYPE_FLOAT;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["far_panorama_depth"] = func;
+	}
 	{
 		// Early ray termination across the segments of a segmented march (docs/ideas/async-sky.md): publishes this
 		// segment's own running transmittance and returns the product of the running transmittances of the segments

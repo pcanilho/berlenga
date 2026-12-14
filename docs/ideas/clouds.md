@@ -2180,3 +2180,45 @@ clear; the gaps are between the clouds inside the cells, which the light grid's 
 camera. The grazing cap (cloud_steps_grazing_max 1.5) cuts the longest rays' iterations 210 -> 186 (wave p99
 167 -> 154, 55 dB). The far horizon's long rays stay the open item: a far-field cache (the clouds past the light
 grid's box marched into a low-rate panorama, Nubis's and Unreal's distant-cloud approach) is the next candidate.
+
+## Sky cost: the far clouds from a panorama (14 Dec 2026; issue 435, plan stage 1)
+
+Stage 1 of the 1 ms plan. The longest rays of the sky passes are the grazing ones over the horizon (130 to 210
+clear-air iterations at a low sun, up to 200 km of path), and on the 4090 a pass costs its slowest warp, so they
+set its time. Far clouds change slowly on screen: Nubis (Schneider, SIGGRAPH 2015, 2017; Nubis Cubed 2023) and
+Frostbite (Hillaire 2016) keep their far skies over many frames, and Unreal's real-time sky light capture is
+time-sliced over frames. A search for newer primary work (2025 and 2026 talks and engine notes) found no newer far
+cloud cache; a 2026 engine blog (Cinevva) describes blending a baked horizon cubemap past a fade distance, the same
+idea without parallax.
+
+Built (rendering/environment/sky/far_panorama, off; RD_SKY_PANORAMA overrides): a cylindrical band of directions
+(far_panorama_size 4096x640 over far_panorama_elevation -10 to 35 degrees) drawn by the sky shader's own half-res
+pass (AT_PANORAMA_PASS), a band of columns a frame (far_panorama_frames 64), on async compute where the radiance
+band runs. It holds the cumulus past cloud_far_split (12 km) from where it was started: premultiplied colour,
+transmittance, and an opacity-weighted depth. Two take turns (read the last finished, draw the next). The screen and
+radiance map passes march the cumulus up to the split and put the panorama's far clouds behind it, read along the
+parallax (the direction from the panorama's origin to the point at its depth), while the camera stays within
+cloud_far_panorama_reach (5%) of the split from that origin. A sun jump over a degree or another sky starts over.
+The near side marches the whole ray's lattice of long steps up to the first past the split and the panorama from
+there (marched with the steps of its own 12 km, the near side took eight times as many through clear air), so the
+two together sample what the whole ray would. cloud_far_panorama_blend (a running mean over the turns) is off: it
+kept the warm-up panorama (37.7 dB against the march; 46.1 dB without it). cloud_far_panorama 2 and 3 show the far
+clouds alone, as read and as marched.
+
+Lavapipe (480x270, panorama 2048x320 over 16 frames, frozen clouds, async compute variants):
+
+| view | half res | octmap | worst 256 px tile |
+|---|---|---|---|
+| shafts, sun 12, cover 0.6, reprojected | -47% | -36% | 48.3 dB |
+| shafts, no reprojection | -48% | -26% | 46.1 dB |
+| fair, sun 40, cover 0.35, no reprojection | -57% | -24% | 48.7 dB |
+| clouds overhead | -1% | -28% | 77.3 dB |
+
+Mean march iterations a pixel -12 to -20%, but the 99th percentile only -2 to -8%: the longest rays left are the
+near ones through cloud, so the 4090 (slowest warp) may gain less than lavapipe's summed work. The panorama itself
+cost 490 to 560 ms a frame on lavapipe at this size (41k rays a frame, more than the 480x270 screen's): the 4090 line
+(pc-jobs/next-batch-sky-far-panorama.md) measures it on the async queue, beside the frame, with splits 8, 12 and 20 km.
+
+Found on the way: since the sky's uniforms became a ring of two (frame overlap), one buffer of the ring could keep
+another viewport's lights (the boot splash's), and once the splash had gone every other frame drew no clouds at all.
+Fixed in PR 509; 4090 sky timings taken since then measured about half the cloud work.
