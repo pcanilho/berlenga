@@ -1856,7 +1856,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							const SL::Node *sampler = onode->arguments[1];
 							const SL::ShaderNode::Uniform *uniform = sampler->type == SL::Node::NODE_TYPE_VARIABLE ? shader->uniforms.getptr(static_cast<const SL::VariableNode *>(sampler)->name) : nullptr;
 							const bool albedo = uniform && uniform->use_color; // source_color on a sampler.
-							texture_debug_prefix = p_actions.texture_debug_macro + "(" + code.substr(texture_args_start, texture_sampler_end - texture_args_start) + grads + (albedo ? ", 2) " : ", 1) ");
+							// An anisotropic sampler reads the level of the footprint's major axis divided by its anisotropy.
+							const bool anisotropic = uniform && (uniform->filter == SL::FILTER_LINEAR_MIPMAP_ANISOTROPIC || uniform->filter == SL::FILTER_NEAREST_MIPMAP_ANISOTROPIC);
+							texture_debug_prefix = p_actions.texture_debug_macro + "(" + code.substr(texture_args_start, texture_sampler_end - texture_args_start) + grads + (albedo ? ", 2" : ", 1") + (anisotropic ? ", true) " : ", false) ");
 						}
 						if (texture_bias.is_empty()) {
 							code += grads;

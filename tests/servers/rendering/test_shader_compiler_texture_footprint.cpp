@@ -125,12 +125,12 @@ TEST_CASE("[SceneTree][ShaderCompiler] Bias scales the footprint, falls back to 
 	CHECK(c.code.contains(", 0.0)"));
 }
 
-TEST_CASE("[SceneTree][ShaderCompiler] The debug macro records each explicit lookup's sampler, footprint and albedo rank") {
-	const Compiled c = compile_spatial("uniform sampler2D t : source_color;\nuniform sampler2D u;\n"
+TEST_CASE("[SceneTree][ShaderCompiler] The debug macro records each explicit lookup's sampler, footprint, albedo rank and anisotropy") {
+	const Compiled c = compile_spatial("uniform sampler2D t : source_color;\nuniform sampler2D u : filter_linear_mipmap_anisotropic;\n"
 									   "void fragment() { ALBEDO = texture(t, UV * 2.0).rgb + texture(u, UV).rgb; }\n",
 			false, "DBG");
-	CHECK(c.code.contains("(DBG(sampler2D(m_t, SAMPLER_NEAREST_CLAMP), (uv_ddx * (2.0)), (uv_ddy * (2.0)), 2) textureGrad(sampler2D(m_t, "));
-	CHECK(c.code.contains("(DBG(sampler2D(m_u, SAMPLER_NEAREST_CLAMP), uv_ddx, uv_ddy, 1) textureGrad(sampler2D(m_u, "));
+	CHECK(c.code.contains("(DBG(sampler2D(m_t, SAMPLER_NEAREST_CLAMP), (uv_ddx * (2.0)), (uv_ddy * (2.0)), 2, false) textureGrad(sampler2D(m_t, "));
+	CHECK(c.code.contains("), uv_ddx, uv_ddy, 1, true) textureGrad(sampler2D(m_u, "));
 	CHECK_FALSE(compile_spatial("uniform sampler2D t;\nvoid fragment() { ALBEDO = texture(t, UV).rgb; }\n").code.contains("DBG("));
 }
 

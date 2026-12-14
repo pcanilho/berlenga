@@ -10,7 +10,7 @@ vec2 rt_uv2_ddy = vec2(0.0);
 
 // ShaderCompiler's texture_debug_macro: records the Texture Mip debug view, in the closest hit only.
 #ifdef RT_TEXTURE_MIP_RECORD
-#define RT_TEXTURE_DEBUG(p_sampler, p_ddx, p_ddy, p_rank) rt_debug_record_texture(textureSize(p_sampler, 0), textureQueryLevels(p_sampler), p_ddx, p_ddy, p_rank),
+#define RT_TEXTURE_DEBUG(p_sampler, p_ddx, p_ddy, p_rank, p_aniso) rt_debug_record_texture(textureSize(p_sampler, 0), textureQueryLevels(p_sampler), p_ddx, p_ddy, p_rank, p_aniso),
 #else
-#define RT_TEXTURE_DEBUG(p_sampler, p_ddx, p_ddy, p_rank)
+#define RT_TEXTURE_DEBUG(p_sampler, p_ddx, p_ddy, p_rank, p_aniso)
 #endif
