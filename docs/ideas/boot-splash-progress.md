@@ -135,9 +135,77 @@ their stills would not hold it.
 - **Never in captures.** The splash draws into a viewport of its own that composites over the window after the root
   viewport (a transparent viewport's screen blit now alpha blends over earlier blits to the same window). Root
   viewport textures, stills and Movie Maker never hold it, so benches no longer opt out: they show the splash until
-  rendering is ready. Not used with the Compatibility renderer, which presents per viewport.
+  rendering is ready. The Compatibility renderer presents each window once, after the last viewport that draws to
+  it, and blends a transparent one over the earlier blits as the RD blit does, so the splash runs there too.
 - **Slow frames.** Ready also when two clear frames span half a second, so a path traced bench at seconds per frame
   is not held for 30 frames.
 
 A compile that blocks the main or render thread (synchronous path tracing compiles) still freezes the window: nothing
 can draw then.
+
+## Web and every exporter (13 Dec 2026)
+
+Asked: "All exporters need to use the best design." Until then the splash above ran only with the RD renderers, and
+the Web export still showed Godot's page: the splash image and a browser `<progress>` bar while the game downloaded,
+then the engine's one-shot image under the Compatibility renderer, which is the only one on the Web.
+
+What others do on the Web, checked 13 Dec:
+
+- **Godot** ([Custom HTML page for Web export](https://docs.godotengine.org/en/stable/tutorials/platform/web/customizing_html5_shell.html)):
+  the page owns the loader until `startGame()` resolves; `onProgress(current, total)` reports the download. A game can
+  replace the whole page (`html/custom_html_shell`) or add to it (`html/head_include`).
+- **Unity 6** ([Web templates](https://docs.unity3d.com/Manual/web-templates-structure.html)): the same split, a
+  template page with `createUnityInstance(..., onProgress)` drawing the loader, swappable per project.
+- **Browsers** ([web.dev, animations overview](https://web.dev/articles/animations-overview)): opacity and transform
+  animations run on the compositor, so they keep moving while the page's main thread is busy. Starting the engine
+  (`callMain`: setup, then the main scene load) blocks the main thread for seconds.
+
+Built:
+
+- The Compatibility renderer runs the splash (desktop, Android, iOS and Web set to Compatibility): ring, lamp head,
+  caption and hand-over. The live mark is left out there: its sky radiance does not blur the reflection card into the
+  approved gradient, so the silver renders dark (tried roughness 0.08 to 0.4 on llvmpipe GL); the still mark shows.
+- The Web page draws the same splash in the engine's pixels (device pixels, the same stretch rect, scale, ring,
+  lamp head, caption, or the two-segment line for a custom image) while the game downloads. The download fills the
+  first 60% of the loading segment. The page passes `--boot-splash-from=0.6`, and the engine's splash carries on from
+  there with no fade-in, in the same place, so the hand-over does not show. The lamp's breathing glow and the sheen
+  are compositor animations, so they keep moving while the engine starts. They stop under
+  `prefers-reduced-motion`.
+- The export page gets the classes `stretch-mode--N`, `default-mark--true|false` and `show-progress--true|false`.
+  With `show_progress` off the page keeps Godot's bar.
+- Games can still use their own: `html/custom_html_shell` on the Web, the `application/boot_splash/*` settings, or
+  their own loading scene with `SceneTree.release_boot_splash()`.
+
+
+## Steps, never frozen (14 Dec 2026)
+
+Asked, with a Web export sitting at "LOADING 36%": "could we actually display the current step in the loading? it just
+seems stuck which is bad UX?" Paulo picked option A on the card: name each step, and never let the splash freeze.
+
+What others do, checked 14 Dec, latest first:
+
+- **PC Gamer, Aug 2025** ("The 'compiling shaders' screen is the worst"): players accept the wait when the screen says
+  what it is doing and shows it moving (a count or a percent); a bar that stops reads as a hang.
+- **Microsoft Advanced Shader Delivery** (DirectX, Aug 2025, Xbox Ally): ship precompiled shaders so the step mostly
+  goes away; where it cannot, it is named.
+- **Unreal Engine 5.4 to 5.6** ([PSO precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)):
+  the loading screen waits on `FShaderPipelineCache::NumPrecompilesRemaining()` and shows it; the loading screen itself
+  runs on its own thread (MoviePlayer / PreLoadScreen) so it keeps moving while the game thread is blocked.
+- **Godot Web shell / Unity 6 Web templates**: the page names the download, then the engine start.
+
+Built:
+
+- Step names in the caption: DOWNLOADING (Web page, with percent), STARTING ENGINE (Web page, wasm compile and setup,
+  no percent), LOADING SCENE, STARTING SCENE (a frame is drawn naming it before the scene's `_ready()` blocks),
+  COMPILING SHADERS, PREPARING PATH TRACING (the path tracer's first build of the scene). A game's own
+  `set_boot_splash_progress(f, text)` still replaces the text.
+- The Compatibility renderer used to compile every variant of a material's shader in the first frame that drew it,
+  so a scene with many materials froze the splash for seconds (120 materials on llvmpipe: one 12 s frame, 33 frames in
+  51 s). While the splash is up it now compiles only what is drawn, in the background where the driver has
+  `KHR_parallel_shader_compile` (WebGL in Chrome and Firefox, Mesa, NVIDIA), held to 8 ms of issuing per frame and a
+  few compiles in flight per core; without the extension, at most 8 ms of compiles per frame (one always goes). Draws
+  whose shader is still compiling are skipped, which the splash hides, and the splash waits for them
+  (`RENDERING_NOT_READY_PIPELINE_COMPILATION`, compile counters as on RD). Same test: 252 frames, worst 0.3 s.
+- After the splash nothing changes: compiles happen on the spot as before, and one still in the background is waited for.
+- Left: a game's own long `_ready()` still blocks the main thread; the frame before it names the step. A loading thread
+  like Unreal's would need the splash drawn off the main thread.

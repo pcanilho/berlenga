@@ -100,7 +100,8 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 	}
 }
 
-#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
+// Other stages that include this define RT_HIT_PRIMITIVE_ID themselves (the raygen's inline shadow rays: never called).
+#if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION) || defined(RT_STAGE_CALLABLE) || defined(RT_HIT_PRIMITIVE_ID)
 #ifndef RT_HIT_PRIMITIVE_ID
 #define RT_HIT_PRIMITIVE_ID gl_PrimitiveID
 #endif
@@ -118,6 +119,10 @@ void get_triangle_indices(in GeometryData geom, out uint i0, out uint i1, out ui
 bool rt_triangle_front_facing(in GeometryData geom) {
 	return (gl_HitKindEXT == gl_HitKindFrontFacingTriangleEXT) != ((geom.flags & FLAG_FACING_INVERTED) != 0u);
 }
+#elif defined(RT_STAGE_CALLABLE)
+bool rt_triangle_front_facing(in GeometryData geom) {
+	return rt_call_front_facing != ((geom.flags & FLAG_FACING_INVERTED) != 0u);
+}
 #endif
 
 // The shading normal p_normal, flipped on back faces of materials raster flips it for (DO_SIDE_CHECK).
@@ -128,7 +133,19 @@ vec3 rt_side_checked_normal(in GeometryData geom, vec3 p_normal, bool p_front_fa
 // ============================================================================
 // UV FETCHING
 // ============================================================================
-vec2 fetch_uv_vertex(in GeometryData geom, uint byte_offset, uint scale_packed, uint index) {
+
+// The attribute buffer row of vertex p_index: a merged MultiMesh (FLAG_SHARED_ATTRIBUTES) reads the source mesh's
+// attributes, so copy r's vertex r * V + v reads row v.
+uint rt_attribute_vertex(in GeometryData geom, uint p_index) {
+	if ((geom.flags & FLAG_SHARED_ATTRIBUTES) == 0u) {
+		return p_index;
+	}
+	uint copies = max(geom.primitive_count / max(geom.instance_data_primitive_divisor, 1u), 1u);
+	return p_index % max(geom.vertex_count / copies, 1u);
+}
+
+vec2 fetch_uv_vertex(in GeometryData geom, uint byte_offset, uint scale_packed, uint p_index) {
+	uint index = rt_attribute_vertex(geom, p_index);
 	uint stride_words = geom.attribute_stride >> 2;
 	uint uv_word_offset = byte_offset >> 2;
 
@@ -175,7 +192,7 @@ uint custom_attrib_size(uint fmt) {
 
 vec4 fetch_custom_vertex(in GeometryData geom, uint word_offset, uint fmt, uint index) {
 	Uint32Buffer attr = Uint32Buffer(geom.attribute_address);
-	uint w = index * (geom.attribute_stride >> 2u) + word_offset;
+	uint w = rt_attribute_vertex(geom, index) * (geom.attribute_stride >> 2u) + word_offset;
 	switch (fmt) {
 		case 0u:
 			return unpackUnorm4x8(attr.v[w]);
@@ -227,9 +244,9 @@ vec4 fetch_color(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) {
 	uint stride_words = geom.attribute_stride >> 2;
 	uint color_word_off = geom.color_byte_offset >> 2;
 
-	vec4 col0 = unpackUnorm4x8(attr.v[i0 * stride_words + color_word_off]);
-	vec4 col1 = unpackUnorm4x8(attr.v[i1 * stride_words + color_word_off]);
-	vec4 col2 = unpackUnorm4x8(attr.v[i2 * stride_words + color_word_off]);
+	vec4 col0 = unpackUnorm4x8(attr.v[rt_attribute_vertex(geom, i0) * stride_words + color_word_off]);
+	vec4 col1 = unpackUnorm4x8(attr.v[rt_attribute_vertex(geom, i1) * stride_words + color_word_off]);
+	vec4 col2 = unpackUnorm4x8(attr.v[rt_attribute_vertex(geom, i2) * stride_words + color_word_off]);
 
 	return bary.x * col0 + bary.y * col1 + bary.z * col2;
 }

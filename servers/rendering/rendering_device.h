@@ -45,6 +45,7 @@
 #include "servers/rendering/rendering_device_driver.h"
 #include "servers/rendering/rendering_device_enums.h"
 #include "servers/rendering/rendering_device_graph.h"
+#include "servers/rendering/rendering_device_rt_scratch_sizer.h"
 
 class RDTextureFormat;
 class RDTextureView;
@@ -1312,6 +1313,9 @@ private:
 		uint32_t raygen_shader_count = 0;
 		uint32_t miss_shader_count = 0;
 		uint32_t hit_group_count = 0;
+		// Per hit group, the pipeline group index of its callable shader (UINT32_MAX: none). Empty when no hit group
+		// has one.
+		Vector<uint32_t> hit_group_callable_groups;
 	};
 
 	Error _raytracing_pipeline_create_sbt_buffer(RDD::RaytracingPipelineID p_raytracing_pipeline, uint32_t p_raygen_shader_count, uint32_t p_miss_shader_count, Buffer &r_sbt_buffer);
@@ -1338,6 +1342,10 @@ public:
 		PipelineShader closest_hit_shader;
 		PipelineShader any_hit_shader;
 		PipelineShader intersection_shader;
+		// Optional. A hit SBT keeps a callable shader binding table beside its hit records: record i of it calls the
+		// callable of the hit group in hit record i, so a shader that only has an instance's hit SBT record offset (a
+		// ray query candidate's) runs that hit group's own code with executeCallableEXT(record offset, ...).
+		PipelineShader callable_shader;
 	};
 
 	RID raytracing_pipeline_create(Span<PipelineShader> p_raygen_shaders, Span<PipelineShader> p_miss_shaders, Span<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth);
@@ -1439,6 +1447,7 @@ private:
 		uint64_t used = 0;
 		uint64_t batch_peak = 0;
 		uint32_t batch_rollovers = 0;
+		RenderingDeviceRTScratchSizer sizer; // Shrinks the buffer back after build spikes.
 	};
 
 	struct AccelerationStructureBatch {
@@ -1541,6 +1550,8 @@ private:
 	bool _any_list_active() const;
 	Error _acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure);
 	Error _acceleration_structure_scratch_grow(uint64_t p_size);
+	Error _acceleration_structure_scratch_reallocate(uint64_t p_size);
+	void _acceleration_structure_scratch_trim();
 	Error _acceleration_structure_batch_push(RDG::RecordedAccelerationStructureBuild &r_build);
 	Error _blas_batch_add(RID p_blas, bool p_refit);
 	void _blas_remove_tlas_dependencies(AccelerationStructure *p_blas, RID p_blas_id);
@@ -1687,6 +1698,8 @@ public:
 	// The size of one instance record in the driver's layout, and p_instance written in it (for records written on
 	// the GPU, TLASBuild::appended_records). Vulkan and D3D12 only.
 	uint32_t acceleration_structure_get_instance_size() const;
+	// Bytes the structure's memory takes (its compacted size once compacted); 0 for an unknown RID.
+	uint64_t acceleration_structure_get_memory_size(RID p_acceleration_structure);
 	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
@@ -1727,6 +1740,11 @@ private:
 		Vector<uint32_t> hit_group_indices;
 		uint32_t used_hit_group_count = 0;
 
+		// The callable records, one per hit record (RD::HitGroup::callable_shader); only when the pipeline has
+		// callables.
+		Vector<uint32_t> hit_group_callable_groups;
+		Buffer callable_buffer;
+
 		uint32_t first_dirty_index = UINT32_MAX;
 		uint32_t last_dirty_index = 0;
 
@@ -1740,7 +1758,7 @@ private:
 	RID_Owner<HitShaderBindingTable, true> hit_sbt_owner;
 
 	RDD::BufferID _hit_sbt_buffer_create(uint32_t p_buffer_size);
-	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt);
+	Error _hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, RID p_hit_sbt_id, RDD::ShaderBindingTable &r_sbt, RDD::ShaderBindingTable &r_callable_sbt);
 	void _hit_sbt_add_dirty_range(HitShaderBindingTable *p_hit_sbt, uint32_t p_offset, uint32_t p_count);
 
 public:
@@ -2233,6 +2251,12 @@ public:
 
 private:
 	void _free_pending_resources(int p_frame);
+	// GPU lifetime check (14 Dec, PR 503's scratch trim): a resource queued on the current frame's dispose lists after
+	// the frame index advanced and before that frame's pending frees is freed at once, while the frames still in flight
+	// may use it. Counts taken at the advance; _begin_frame compares them before freeing.
+	uint32_t _dispose_count(int p_frame) const;
+	int64_t dispose_count_at_advance = -1;
+	uint32_t lifetime_violations = 0;
 
 	SafeNumeric<uint64_t> texture_memory;
 	SafeNumeric<uint64_t> buffer_memory;

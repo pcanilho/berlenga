@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
@@ -137,6 +138,8 @@ public:
 		};
 
 		RID render_sdfgi_uniform_set;
+		// Screen-space sun shadows written this frame (RenderForwardClustered::_pre_opaque_render): the frame number, else 0.
+		uint64_t screen_space_shadows_frame = 0;
 
 		void ensure_specular();
 		bool has_specular() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR); }
@@ -920,6 +923,9 @@ protected:
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+	// Screen-space sun shadows (Bend Studio): made on first use; the frame they were last written for this viewport.
+	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	static bool _screen_space_shadows_enabled();
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;
@@ -981,6 +987,14 @@ protected:
 
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
+
+	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): a raster frame whose ambient light comes from a
+	// ray-traced diffuse gather, written into the GI buffers SDFGI and VoxelGI write (RB_TEX_AMBIENT). The base
+	// renderer has no ray tracing; the path tracing renderer answers both.
+	virtual bool _rt_gi_wanted(const RenderDataRD *p_render_data) { return false; }
+	// After the depth + normal-roughness prepass and before the opaque pass. False when the gather could not run this
+	// frame (its pipeline still building): the GI buffers then hold alpha 0 and the raster ambient stays.
+	virtual bool _render_rt_gi(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, const Color &p_default_bg_color) { return false; }
 
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.
 	enum Scale3DMode {

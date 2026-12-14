@@ -8,6 +8,7 @@ extends Node3D
 #   --detail           the close view of a lee slope the knobs are judged from
 #   --no-rocks         leave the rocks out (to tell stones from snow in a frame)
 #   --raster           raster only (the scene path traces otherwise)
+#   --set=setting:value  one project setting, e.g. --set=rendering/pathtracing/sky_light_sampling:0
 #   --scans=DIR        the optional last step: load the CC0 scanned textures from DIR (the art repository's
 #                      terrain_layers folder) over the engine's own materials
 
@@ -20,6 +21,9 @@ func _enter_tree() -> void:
 		if a.begins_with("--"):
 			var kv := a.substr(2).split("=", true, 1)
 			args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	if args.has("set"):
+		var sv := String(args["set"]).split(":", true, 1)
+		ProjectSettings.set_setting(sv[0], float(sv[1]))
 	if args.has("knob"):
 		var kv := String(args["knob"]).split("=", true, 1)
 		_knob(kv[0], kv[1] if kv.size() > 1 else "")

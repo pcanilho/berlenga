@@ -11,8 +11,9 @@ layout(buffer_reference, std140) readonly buffer CustomMaterialUniforms{
 // Assigned to real hit values in main() before use.
 CustomMaterialUniforms material = CustomMaterialUniforms(uint64_t(0));
 // IN_ANY_HIT: a constant, so the compiler drops the branch the stage never takes (a material can keep its any-hit
-// pass to the coverage and the light let through, the shading left to the closest hit).
-#ifdef RT_STAGE_ANY_HIT
+// pass to the coverage and the light let through, the shading left to the closest hit). The shadow callable runs the
+// any-hit's code for ray query candidates (raytracing_any_hit_body_inc.glsl), so it is the any-hit too.
+#if defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_CALLABLE)
 const bool rt_in_any_hit = true;
 #elif defined(RT_MEDIUM_PROBE_LIGHT) && defined(RT_STAGE_CLOSEST_HIT)
 // Also true in the closest hit for a probe that only asks for a medium's surface (MEDIUM_PROBE_FLAG): set in main().

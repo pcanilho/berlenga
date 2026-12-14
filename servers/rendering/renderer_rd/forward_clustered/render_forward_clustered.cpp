@@ -33,6 +33,7 @@
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
+#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -1919,6 +1920,17 @@ static bool _lighting_on_async_compute(RD::AsyncComputeScope p_scope) {
 	return enabled && RD::get_singleton()->has_async_compute_for_images(p_scope);
 }
 
+bool RenderForwardClustered::_screen_space_shadows_enabled() {
+	static const bool enabled = []() {
+		const String env = OS::get_singleton()->get_environment("BERLENGA_SCREEN_SPACE_SHADOWS");
+		if (!env.is_empty()) {
+			return env != "0";
+		}
+		return bool(GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows"));
+	}();
+	return enabled;
+}
+
 void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_gi, const RID *p_normal_roughness_slices, RID p_voxel_gi_buffer) {
 	// Render shadows while GI is rendering, due to how barriers are handled, this should happen at the same time
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
@@ -2059,6 +2071,29 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	uint32_t directional_light_count = 0;
 	uint32_t positional_light_count = 0;
 	_setup_lights_cluster_decals(p_render_data, directional_light_count, positional_light_count);
+
+	// Screen-space sun shadows (Bend Studio, docs/ideas/grass-shadow-lod.md): from the depth pre-pass towards the
+	// first directional light, when it casts shadows; the opaque pass multiplies them into its shadow.
+	if (rb_data.is_valid() && directional_light_count > 0 && _screen_space_shadows_enabled() && rb->get_view_count() == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED) {
+		Vector3 to_light;
+		float shadow_opacity = 0.0;
+		if (RendererRD::LightStorage::get_singleton()->get_directional_light_to_light(0, to_light, shadow_opacity) && shadow_opacity > 0.001) {
+			static const StringName sss_name = "screen_space_shadows";
+			const Size2i size = rb->get_internal_size();
+			if (!rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name)) {
+				rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, size);
+			}
+			if (screen_space_shadows == nullptr) {
+				screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
+			}
+			RENDER_TIMESTAMP("Screen Space Shadows");
+			RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
+			static const float thickness = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness");
+			screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name), size, p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
+			RD::get_singleton()->draw_command_end_label();
+			rb_data->screen_space_shadows_frame = RSG::rasterizer->get_frame_number();
+		}
+	}
 
 	if (rb_data.is_valid()) {
 		RENDER_TIMESTAMP("Update Volumetric Fog");
@@ -2426,6 +2461,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool using_ssr = false;
 	bool using_sdfgi = false;
 	bool using_voxelgi = false;
+	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): fills the same GI buffers.
+	bool using_rtgi = false;
 	bool reverse_cull = p_render_data->scene_data->cam_transform.basis.determinant() < 0;
 	bool using_ssil = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssil_enabled(p_render_data->environment);
 	bool using_motion_pass = rb_data.is_valid() && using_upscaling;
@@ -2466,6 +2503,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (p_render_data->environment.is_valid()) {
 			if (environment_get_sdfgi_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 				using_sdfgi = true;
+			}
+			if (rb_data.is_valid() && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED && _rt_gi_wanted(p_render_data)) {
+				using_rtgi = true;
 			}
 			if (environment_get_ssr_enabled(p_render_data->environment)) {
 				if (!p_render_data->transparent_bg) {
@@ -2510,7 +2550,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED &&
 			p_render_data->scene_data->view_count == 1;
 
-	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass);
+	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi || using_rtgi, using_motion_pass);
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
@@ -2534,6 +2574,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		} else if (p_render_data->environment.is_valid()) {
 			if (using_ssr ||
 					using_sdfgi ||
+					using_rtgi ||
 					environment_get_ssao_enabled(p_render_data->environment) ||
 					using_ssil ||
 					ce_needs_normal_roughness ||
@@ -2748,7 +2789,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers, depth_prepass_uniform_buffer_index);
 
-		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
+		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || using_rtgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
@@ -2791,7 +2832,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			normal_roughness_views[v] = rb_data->get_normal_roughness(v);
 		}
 	}
-	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sdfgi || using_voxelgi, normal_roughness_views, rb_data.is_valid() && rb_data->has_voxelgi() ? rb_data->get_voxelgi() : RID());
+	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, (using_sdfgi || using_voxelgi) && !using_rtgi, normal_roughness_views, rb_data.is_valid() && rb_data->has_voxelgi() ? rb_data->get_voxelgi() : RID());
+
+	if (using_rtgi) {
+		// Ray-traced GI tier: the gather, its denoise and the resolve into RB_TEX_AMBIENT, in place of SDFGI/VoxelGI.
+		RENDER_TIMESTAMP("Ray-Traced GI");
+		_render_rt_gi(p_render_data, samplers, depth_prepass_uniform_buffer_index, p_default_bg_color);
+	}
 
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
@@ -4475,6 +4522,17 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 	}
 
 	{
+		// Screen-space sun shadows, white (none) unless written this frame.
+		static const StringName sss_name = "screen_space_shadows";
+		RD::Uniform u;
+		u.binding = 50; // 47 terrain VT page feedback, 48-49 single-pass cascades
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		const bool sss = rb_data.is_valid() && rb_data->screen_space_shadows_frame == RSG::rasterizer->get_frame_number() && rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name);
+		u.append_id(sss ? rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name) : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
+		uniforms.push_back(u);
+	}
+
+	{
 		RD::Uniform u;
 		u.binding = 28;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
@@ -4804,6 +4862,13 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
 		u.binding = 27;
 		u.append_id(p_geom_facing_texture);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 50; // 47 terrain VT page feedback, 48-49 single-pass cascades
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
 		uniforms.push_back(u);
 	}
 	{
@@ -6024,6 +6089,7 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::_renew_rt_surface
 RTProceduralState *RenderForwardClustered::GeometryInstanceForwardClustered::_ensure_procedural_state() {
 	if (!rt_procedural) {
 		rt_procedural = memnew(RTProceduralState);
+		SceneShaderRaytracing::procedural_instance_count.increment();
 		_renew_rt_surfaces_version();
 	}
 	return rt_procedural;
@@ -6064,6 +6130,7 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::_free_procedural_
 	}
 	memdelete(rt_procedural);
 	rt_procedural = nullptr;
+	SceneShaderRaytracing::procedural_instance_count.decrement();
 	_renew_rt_surfaces_version();
 }
 
@@ -6417,6 +6484,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (ss_effects != nullptr) {
 		memdelete(ss_effects);
 		ss_effects = nullptr;
+	}
+
+	if (screen_space_shadows != nullptr) {
+		memdelete(screen_space_shadows);
+		screen_space_shadows = nullptr;
 	}
 
 	if (taa != nullptr) {

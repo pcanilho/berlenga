@@ -2502,6 +2502,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_get_bones_per_instance", "multimesh"), &RenderingServer::multimesh_get_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_instanced", "multimesh", "instanced"), &RenderingServer::multimesh_set_rt_instanced);
 	ClassDB::bind_method(D_METHOD("multimesh_is_rt_instanced", "multimesh"), &RenderingServer::multimesh_is_rt_instanced);
+	ClassDB::bind_method(D_METHOD("multimesh_set_rt_merged", "multimesh", "merged"), &RenderingServer::multimesh_set_rt_merged);
+	ClassDB::bind_method(D_METHOD("multimesh_is_rt_merged", "multimesh"), &RenderingServer::multimesh_is_rt_merged);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_offscreen_cull", "multimesh", "min_degrees"), &RenderingServer::multimesh_set_rt_offscreen_cull);
 	ClassDB::bind_method(D_METHOD("multimesh_get_rt_offscreen_cull", "multimesh"), &RenderingServer::multimesh_get_rt_offscreen_cull);
 	ClassDB::bind_method(D_METHOD("multimesh_get_buffer", "multimesh"), &RenderingServer::multimesh_get_buffer);
@@ -3777,6 +3779,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/16_bits", true);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/screen_space_shadows", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness", PROPERTY_HINT_RANGE, "0.0005,0.05,0.0005"), 0.005);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile", 0);
@@ -3851,6 +3855,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/compute_group", PROPERTY_HINT_ENUM, "8x8,8x4,4x4"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 1);
+	GLOBAL_DEF("rendering/environment/sky/far_panorama", false);
+	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/far_panorama_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(4096, 640));
+	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2, "rendering/environment/sky/far_panorama_elevation", PROPERTY_HINT_NONE, "suffix:°"), Vector2(-10.0, 35.0));
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/far_panorama_frames", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssao/quality", PROPERTY_HINT_ENUM, "Very Low (Fast),Low (Fast),Medium (Average),High (Slow),Ultra (Custom)"), 2);
 	GLOBAL_DEF("rendering/environment/ssao/half_size", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssao/adaptive_target", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.5);
@@ -3937,12 +3945,23 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
+	GLOBAL_DEF("rendering/pathtracing/ser_termination_hint", false);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
+	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_guiding", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_neighbor_selection", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_duplication_cap", true);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_fallback", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_adaptive_neighbors", false);
+	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_variable_rate", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/indirect_reuse_variable_rate_budget", PROPERTY_HINT_RANGE, "0.5,1.0,0.0625"), 0.75);
+	GLOBAL_DEF("rendering/pathtracing/sky_light_sampling", true);
 	GLOBAL_DEF("rendering/pathtracing/scene_feature_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/back_lighting", true);
 	GLOBAL_DEF("rendering/pathtracing/clearcoat", true);
@@ -3958,8 +3977,19 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/caustics_area", PROPERTY_HINT_RANGE, "4,512,0.1,or_greater,suffix:m"), 16.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/caustics_cascades", PROPERTY_HINT_RANGE, "1,3,1"), 3);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache", true);
+	// The ray-traced GI tier (docs/ideas/raster-selective-rt-tier.md): raster frames, diffuse GI from a traced gather.
+	GLOBAL_DEF("rendering/raytraced_gi/enabled", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/resolution", PROPERTY_HINT_ENUM, "Full,Quarter (2x2),Sixteenth (4x4)"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/max_bounces", PROPERTY_HINT_RANGE, "1,8,1"), 2);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/temporal_max_frames", PROPERTY_HINT_RANGE, "1,255,1"), 32);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/raytraced_gi/spatial_passes", PROPERTY_HINT_RANGE, "0,2,1"), 1);
+	GLOBAL_DEF("rendering/raytraced_gi/reflections", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/reflection_roughness_cutoff", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.4);
+	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/converged_ray_rate", PROPERTY_HINT_RANGE, "0.25,1,0.05"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_per_frame", false);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
@@ -3973,6 +4003,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
+	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tiny_far_cull_pixels", PROPERTY_HINT_RANGE, "0.25,32,0.25"), 4.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);
 	GLOBAL_DEF("rendering/pathtracing/transparency_at_output_size", true);
 	GLOBAL_DEF("rendering/pathtracing/transparent_lighting/enabled", true);
@@ -3986,6 +4018,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/precompile/max_variants", PROPERTY_HINT_RANGE, "0,8,1"), 4);
 	GLOBAL_DEF("rendering/pathtracing/precompile/parallel_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/on_cpu_device", false);
+	GLOBAL_DEF("rendering/pathtracing/precompile/cache_links", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/general_shader_library", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/predict_scene_features", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_max_ticks", PROPERTY_HINT_RANGE, "1,10000000,1,or_greater"), 100000.0);
@@ -4011,7 +4044,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/vertex_capture_rest_distance", PROPERTY_HINT_RANGE, "0,1000,0.5,or_greater,suffix:m"), 10.0);
 	GLOBAL_DEF("rendering/pathtracing/tet_cages", false);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_lod", true);
+	GLOBAL_DEF("rendering/pathtracing/tet_cage_async_build", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05,suffix:px"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_memory_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 0);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/deformed_mesh_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,3600,1"), 60);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);

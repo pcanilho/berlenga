@@ -102,6 +102,13 @@ layout(std140) uniform MaterialUniforms{ //ubo:3
 float sky_segment_front_transmittance(float p_segment_transmittance) {
 	return 1.0;
 }
+// The far panorama (far_panorama(), far_panorama_depth()): none here.
+vec4 sky_far_panorama(vec3 p_dir) {
+	return vec4(0.0, 0.0, 0.0, -1.0);
+}
+float sky_far_panorama_depth(vec3 p_dir) {
+	return -1.0;
+}
 
 #GLOBALS
 

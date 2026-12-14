@@ -18,13 +18,19 @@ extends Node3D
 #                    after the material (A/B of docs/ideas/pt-bounce-cost.md, step 1)
 #   --rc-every-bounce  rendering/pathtracing/radiance_cache_every_bounce on: SHaRC's rules, the cache read at every
 #                    bounce and trained deeper (default since 7 Dec; docs/ideas/pt-bounce-cost.md, step 3)
+#   --rc-off         rendering/pathtracing/radiance_cache off (the no-cache arm of an A/B)
+#   --rc-per-frame   rendering/pathtracing/radiance_cache_per_frame on: ORCA, the cache rebuilt every frame from a
+#                    sparse pass (docs/ideas/orca-radiance-cache.md)
 #   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
+#   --cage-sync      rendering/pathtracing/tet_cage_async_build off: each cage lands whole in the frame that starts its
+#                    build, so launches repeat frame for frame (image gates between launches)
 #   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
 #                    every frame (realtime timings are only valid with every plant moving)
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
-#                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg[=N] adds DLSS frame generation
-#                    at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile; worst= the longest frame, which
+#                    perf_gate does not gate). --fg[=N] adds DLSS frame generation at Nx (2, 3, 4; 0 = most the GPU
+#                    allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
 #   --window=exclusive|borderless  window for frame generation A/Bs: exclusive full screen, or a borderless window
 #                    exactly the screen's size (no 2 px overhang or clip region, unlike Godot's own full screen)
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
@@ -172,6 +178,11 @@ var raster := false
 var spp := 16
 var pt_debug := 0
 var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the frames timed (see the header).
+# --pt-scale=S: path traced stills (not --realtime) through DLSS from S of the output instead of DLAA (1.0), so a
+# reuse A/B sees the input Ray Reconstruction gets at a realtime scale. A shot key too. With --fixed-fps every launch
+# reaches its first shot's still at the same moment (the clock stops there, see _process), so a launch per setting and
+# a 64 spp still after it (frozen, --pt-scale=1) give same-moment stills against a reference.
+var pt_scale := 1.0
 var time_frames := 240
 var frame_gen := false
 var frame_gen_multiplier := 2
@@ -292,7 +303,7 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "fg", "reflex"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "fg", "reflex", "pt-scale"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
@@ -460,10 +471,16 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_cmdline_user_args().has("--tet-cages"):
 		ProjectSettings.set_setting("rendering/pathtracing/tet_cages", true)
+	if OS.get_cmdline_user_args().has("--cage-sync"):
+		ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	if OS.get_cmdline_user_args().has("--no-rc-before-material"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
 	if OS.get_cmdline_user_args().has("--rc-every-bounce"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_every_bounce", true)
+	if OS.get_cmdline_user_args().has("--rc-off"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false)
+	if OS.get_cmdline_user_args().has("--rc-per-frame"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_per_frame", true)
 	if OS.get_cmdline_user_args().has("--rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
@@ -630,6 +647,7 @@ func _ready() -> void:
 		elif a.begins_with("--pt-debug="): pt_debug = int(a.substr(11))
 		elif a == "--realtime": realtime = 0.5
 		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
+		elif a.begins_with("--pt-scale="): pt_scale = float(a.substr(11))
 		elif a.begins_with("--time-frames="): time_frames = int(a.substr(14))
 		elif a == "--fg": frame_gen = true
 		elif a.begins_with("--fg="):
@@ -2471,7 +2489,8 @@ func _stand_trees() -> Array:
 		tg.fire_variants = false
 		tg.lightning_variants = false
 		var which := TreeGenerator.STAND_DEER_WOOD if deer_wood > 0.0 else TreeGenerator.STAND_BEECH
-		var tb: Biome = tg.make_stand(which, 2)
+		# One variant a species: what the wood drew before, when growing its edge cut the stand's lists to one.
+		var tb: Biome = tg.make_stand(which, 1)
 		deer_trees = Array(tb.species)
 		# The clearing's edge (make_edge, by the canopy's edge distance): unbrowsed, a mantle of shrubs and low-limbed
 		# edge trees; under the deer, edge trees clipped to the browse line and no mantle.
@@ -4665,7 +4684,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4717,7 +4736,7 @@ func _pt_scaling() -> void:
 		return # --realtime: DLSS at its scale in both modes, set with the environment.
 	if not raster and not OS.get_environment("GRASS_DIAG").contains("nodlss"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
-		get_viewport().scaling_3d_scale = 1.0
+		get_viewport().scaling_3d_scale = pt_scale
 	else:
 		get_viewport().scaling_3d_mode = _raster_scaling
 		get_viewport().scaling_3d_scale = _raster_scale
@@ -4767,6 +4786,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		_frame_gen_params(2 if fg_mult == 1 else fg_mult, reflex)
 		get_viewport().frame_generation = frame_gen
 	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
+	pt_scale = float(p_shot.get("pt-scale", _shot_cmd["pt-scale"]))
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
 	_pt_scaling()
@@ -4861,8 +4881,8 @@ func _time_realtime() -> void:
 	mean /= maxf(1.0, ms.size())
 	var size := get_viewport().get_visible_rect().size
 	var vp := get_viewport()
-	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
-			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d worst=%.2f" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
+			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED), sorted[sorted.size() - 1] if sorted.size() > 0 else 0.0])
 	print(_frame_gen_report(frame_gen, mean, fg_start))
 
 # --fg[=N]: DLSS frame generation at N x (2, 3 or 4 frames shown per rendered frame; 0 = the most the GPU allows; plain

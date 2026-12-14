@@ -8,7 +8,63 @@
 
 // Per-geometry entry (geometries, materials, motion) of a hit. A TLAS instance's custom index is its
 // first entry; multi-geometry BLASes store one entry per geometry, in geometry order.
+// A shadow ray query candidate handed to its hit group's shadow callable (scene_raytracing_raygen.glsl #[callable]).
+// It is live across the call in the caller's stack, so it stays small (NVIDIA's path tracing best practices: small
+// payloads, little live state across calls). With RT_SHADOW_CALL_COMPACT (rendering/pathtracing/shadow_call_compact)
+// the callable inverts the instance transform itself instead of receiving it (48 B), and the flags word carries the
+// result back: 112 B instead of 164.
+struct RTShadowCallData {
+	mat4x3 object_to_world;
+#ifndef RT_SHADOW_CALL_COMPACT
+	mat4x3 world_to_object;
+#endif
+	vec3 ray_origin;
+	float hit_t;
+	vec3 ray_direction;
+	uint geometry_idx;
+	vec3 throughput; // In: the light let through so far. Out: after this candidate.
+	uint primitive;
+	vec2 bary;
+	int instance_id;
+	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING. Out, with RT_SHADOW_CALL_COMPACT: RT_SHADOW_CALL_*.
+#ifndef RT_SHADOW_CALL_COMPACT
+	uint result; // Out: RT_SHADOW_CALL_*.
+#endif
+};
+#define RT_SHADOW_CALL_FRONT_FACING 1u
+#define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
+#define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
+
+#ifdef RT_STAGE_CALLABLE
+// The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
+// the hit's built-ins come from its callable data, copied into these by its main().
+uint rt_call_geometry_idx = 0u;
+uint rt_call_primitive = 0u;
+int rt_call_instance_id = 0;
+float rt_call_hit_t = 0.0;
+vec3 rt_call_ray_origin = vec3(0.0);
+vec3 rt_call_ray_direction = vec3(0.0, 0.0, 1.0);
+mat4x3 rt_call_object_to_world = mat4x3(1.0);
+mat4x3 rt_call_world_to_object = mat4x3(1.0);
+bool rt_call_front_facing = true;
+#define RT_HIT_GEOMETRY_IDX rt_call_geometry_idx
+#define RT_HIT_PRIMITIVE_ID rt_call_primitive
+#define RT_OBJECT_TO_WORLD rt_call_object_to_world
+#define RT_WORLD_TO_OBJECT rt_call_world_to_object
+#define RT_WORLD_RAY_ORIGIN rt_call_ray_origin
+#define RT_WORLD_RAY_DIRECTION rt_call_ray_direction
+#define RT_HIT_T rt_call_hit_t
+#define RT_INSTANCE_ID rt_call_instance_id
+#else
 #define RT_HIT_GEOMETRY_IDX (gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT)
+// Hit built-ins, which the shadow callable replaces with its own (above).
+#define RT_OBJECT_TO_WORLD gl_ObjectToWorldEXT
+#define RT_WORLD_TO_OBJECT gl_WorldToObjectEXT
+#define RT_WORLD_RAY_ORIGIN gl_WorldRayOriginEXT
+#define RT_WORLD_RAY_DIRECTION gl_WorldRayDirectionEXT
+#define RT_HIT_T gl_HitTEXT
+#define RT_INSTANCE_ID gl_InstanceID
+#endif
 #define RT_RQ_GEOMETRY_IDX(m_rq, m_committed) uint(rayQueryGetIntersectionInstanceCustomIndexEXT(m_rq, m_committed) + rayQueryGetIntersectionGeometryIndexEXT(m_rq, m_committed))
 
 #ifdef RT_LSS
@@ -63,7 +119,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_PARAM_TRANSPARENCY_DOMINANT_LAYER_ALPHA 18 // rt_params[4].z - min alpha of the first peel layer to own depth/velocity (0 = never)
 #define RT_PARAM_MAX_TRANSPARENCY_LAYERS_REFLECTION 19 // rt_params[4].w - peel budget on singular (mirror) bounce segments
 #define RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT 20 // rt_params[5].x - peel budget on other indirect segments
-#define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (0 = none)
+#define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (low byte, 0 = none) and the tiny far lane bit (next byte, rt_tiny_bit())
 #define RT_PARAM_VOLUMETRIC_FOG_SAMPLING 22 // rt_params[5].z - VOLUMETRIC_FOG_SAMPLING_* froxel lookup filter
 #define RT_PARAM_MATERIAL_FEATURES 23 // rt_params[5].w - RT_MATERIAL_FEATURE_* bits of the traced material features
 #define RT_MATERIAL_FEATURE_CLEARCOAT 1u // rendering/pathtracing/clearcoat
@@ -75,10 +131,13 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_MEDIA 64u // some traced material can bound a medium (not a setting)
 #define RT_MATERIAL_FEATURE_SER_HINTS 128u // rendering/pathtracing/ser_coherence_hints
 #define RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS 256u // rendering/pathtracing/bounce_hit_groups
+#define RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION 512u // rendering/pathtracing/bounce_light_selection
+#define RT_MATERIAL_FEATURE_SER_TERMINATION_HINT 1024u // rendering/pathtracing/ser_termination_hint
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
 #define RT_VIS_DYNAMIC_GEOMETRY 29
+#define RT_VIS_TEXTURE_MIP 30
 
 // True when p_vis_mode traces transparency peels: normal shading, and the debug views that show transparent layers.
 bool rt_debug_keeps_transparency(int p_vis_mode) {
@@ -185,6 +244,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_BEACH_HEIGHT 121
 #define RT_PARAM_GROUND_SAND_SCAN_HEIGHT 122 // the sand and beach scans' height maps
 #define RT_PARAM_GROUND_BEACH_SCAN_HEIGHT 123
+#define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
 
 // ============================================================================
 // PATHTRACING PAYLOAD (32 bytes, fp16/unorm-packed)
@@ -263,6 +323,13 @@ void path_pack(inout PathPayload p, PathState s) {
 	p.oct_offset_nrm = packUnorm2x16(vec3_to_oct(s.offset_normal));
 	p.oct_next_dir = packUnorm2x16(vec3_to_oct(s.next_ray_dir));
 	p.bsdf_pdf = s.bsdf_pdf;
+}
+
+// Replaces the radiance path_pack() stored, with the same clamp and rounding, and keeps the throughput beside it.
+void payload_set_radiance(inout PathPayload p, vec3 p_radiance) {
+	vec3 r = clamp(p_radiance, vec3(0.0), vec3(65504.0));
+	p.packed_rt[0] = packHalf2x16(vec2(r.r, r.g));
+	p.packed_rt[1] = (p.packed_rt[1] & 0xffff0000u) | (packHalf2x16(vec2(r.b, 0.0)) & 0xffffu);
 }
 
 // Peel ray setup. p_scene_depth: NDC depth of the segment's opaque hit, 0.0 = far.
@@ -402,6 +469,10 @@ bool is_sample_zero(uint packed) {
 }
 
 // Shadow ray flag (bit 25) - indicates this ray is a shadow/occlusion test
+// Shadow ray input (with SHADOW_RAY_FLAG only; on peel rays the bit is PEEL_FIRST_LAYER_FLAG): the sky's visibility
+// ray (raytracing_sky_nee_inc.glsl), which stops where a bounce ray would: glass, water, back-lit leaves and blended
+// surfaces block it (a bounce ray finds the sky past them from its own vertex there), only cut-out holes let it through.
+const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
 uint set_shadow_ray(uint packed) {
 	return packed | SHADOW_RAY_FLAG;
@@ -505,6 +576,8 @@ const uint FLAG_REST = 256u;
 const uint FLAG_INSTANCE_XFORM = 512u;
 // A cage tet entry shared by a MultiMesh's records: the record comes from the cage record table (rt_cage_records).
 const uint FLAG_CAGE_RECORD = 1024u;
+// A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
+const uint FLAG_SHARED_ATTRIBUTES = 2048u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)
