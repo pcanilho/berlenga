@@ -794,7 +794,7 @@ public:
 			int64_t depth_step = 0;
 			Size2i size;
 			bool reverse_cull = false;
-			// The window's lower corner in texels of the light's plane, and the layer of the two that holds it.
+			// The window's lower corner in texels of the light's plane, and the texture of the light's pool that holds it.
 			int64_t origin_x = 0;
 			int64_t origin_y = 0;
 			int layer = 0;
@@ -1353,6 +1353,7 @@ public:
 		real_t rt_min_size_ratio = 0.0;
 	} cull;
 
+	static int _cached_cascade_free_layer(const InstanceLightData *p_light, int p_cascade);
 	void _plan_cached_cascade(InstanceLightData *p_light, int p_cascade, const Cull::Shadow::Cascade &p_cascade_data, RID p_light_instance, RID p_light_base, const LocalVector<ShadowStillCaster> &p_still, RendererSceneRender::RenderShadowData &r_shadow_data);
 
 	struct VisibilityCullData {
