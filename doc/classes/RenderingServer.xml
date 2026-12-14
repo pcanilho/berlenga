@@ -3093,6 +3093,13 @@
 				Returns [code]true[/code] if the path tracer gives every instance of [param multimesh] its own top-level entry. See [method multimesh_set_rt_instanced].
 			</description>
 		</method>
+		<method name="multimesh_is_rt_merged" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns [code]true[/code] if the path tracer bakes all instances of [param multimesh] into one structure whatever their triangle count. See [method multimesh_set_rt_merged].
+			</description>
+		</method>
 		<method name="multimesh_mark_buffer_rd_changed">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3193,6 +3200,14 @@
 			<param index="1" name="instanced" type="bool" />
 			<description>
 				If [code]true[/code], the path tracer gives every instance of [param multimesh] its own top-level entry over the shared mesh, even when the multimesh is small enough to be merged into one baked structure (see [member ProjectSettings.rendering/pathtracing/multimesh_merged_blas_max_triangles]). Use it for many small multimeshes of a few shapes, such as ground detail, where merging would store a copy of every instance's triangles.
+			</description>
+		</method>
+		<method name="multimesh_set_rt_merged">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="merged" type="bool" />
+			<description>
+				If [code]true[/code], the path tracer bakes all instances of [param multimesh] into one structure even above [member ProjectSettings.rendering/pathtracing/multimesh_merged_blas_max_triangles], and every node drawing the multimesh shares it as one top-level entry. Use it for a multimesh of many parts that make up one object drawn many times, such as the leafy shoots of a tree variant: as separate entries, each copy of the object would add every part. [method multimesh_set_rt_instanced] takes precedence.
 			</description>
 		</method>
 		<method name="multimesh_set_rt_offscreen_cull">

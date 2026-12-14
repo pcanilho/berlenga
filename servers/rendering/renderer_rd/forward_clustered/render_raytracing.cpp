@@ -419,6 +419,7 @@ static bool _rt_multimesh_source(RID p_multimesh, RTInstanceSource &r_source) {
 	r_source.last_change = mesh_storage->multimesh_get_last_change(p_multimesh);
 	r_source.trail_steps = mesh_storage->multimesh_bones_per_instance(p_multimesh); // Instance bones read like trail records.
 	r_source.instanced = mesh_storage->multimesh_rt_instanced(p_multimesh);
+	r_source.merged = mesh_storage->multimesh_rt_merged(p_multimesh);
 	r_source.offscreen_cull = mesh_storage->multimesh_rt_offscreen_cull(p_multimesh);
 	return r_source.count > 0;
 }
@@ -500,7 +501,9 @@ static uint64_t _rt_merged_triangle_count(const RTInstanceSource &p_source, void
 	static const uint32_t MM_MERGED_BLAS_MAX_TRIANGLES = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && OS::get_singleton()->get_environment("RT_MERGE_ON_CPU").to_int() == 0
 			? MIN((uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles"), 256u)
 			: (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles");
-	if (!p_source.particles && !p_captured && (p_source.instanced || triangles > MM_MERGED_BLAS_MAX_TRIANGLES)) {
+	// multimesh_set_rt_merged: a MultiMesh of many parts drawn as one object (a tree's instanced shoots), whose records
+	// would otherwise each be a TLAS entry for every copy of the object.
+	if (!p_source.particles && !p_captured && (p_source.instanced || (triangles > MM_MERGED_BLAS_MAX_TRIANGLES && !p_source.merged))) {
 		return 0;
 	}
 	return triangles;

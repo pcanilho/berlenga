@@ -3022,6 +3022,22 @@ bool MeshStorage::_multimesh_is_rt_instanced(RID p_multimesh) const {
 	return multimesh->rt_instanced;
 }
 
+void MeshStorage::_multimesh_set_rt_merged(RID p_multimesh, bool p_merged) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	if (multimesh->rt_merged == p_merged) {
+		return;
+	}
+	multimesh->rt_merged = p_merged;
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+bool MeshStorage::_multimesh_is_rt_merged(RID p_multimesh) const {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, false);
+	return multimesh->rt_merged;
+}
+
 void MeshStorage::_multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);

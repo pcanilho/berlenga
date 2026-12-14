@@ -97,6 +97,66 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 	plant_height = MAX(plant_height, p_rings[p_rings.size() - 1].origin.y);
 }
 
+// A fan of leaves at a branchlet's tip (_build_bamboo).
+void PlantGenerator::_bamboo_leaf_fan(const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min, int p_max) {
+	// The leaf: lanceolate with a short petiole-like base, held out and drooping (Flora of China, P. edulis: blades 4 to 11 by 0.5 to 1.2 cm).
+	Leaf lf;
+	lf.shape = LEAF_LANCEOLATE;
+	lf.petiole = 0.06f;
+	lf.fold = 0.25f;
+	lf.segments = 2;
+	// "Leaves 2-4 per ultimate branch", blades "small, thin, 4-11 x 0.5-1.2 cm" (Flora of China, P. edulis), set
+	// two-ranked near its tip. Held near level: moso leaf angles are planophile (Wu et al. 2019, Forests 10:686,
+	// 312 inclinations a crown, the share falling as the blade steepens), so the crown reads as layered sprays.
+	const int n = int(_rand(float(p_min), float(p_max) + 0.99f));
+	const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
+	for (int k = 0; k < n; k++) {
+		const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
+		const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.3f, 0.1f), 0)).normalized();
+		Leaf l = lf;
+		l.length = _rand(0.04f, 0.11f) * p_size;
+		l.width = CLAMP(l.length * _rand(0.1f, 0.14f), 0.005f, 0.012f);
+		l.bend = _rand(0.4f, 1.0f);
+		l.twist = _rand(-0.5f, 0.5f);
+		_add_leaf(SURFACE_LEAF, Transform3D(bam_frame(d, Vector3(0, 1, 0)), p_tip.origin), l, 0.85f);
+	}
+}
+
+// One twig of a branch (_build_bamboo): its stem, the fan at its tip, ultimate branchlets in pairs along it and a fork
+// half way with its own fan. p_tb is the twig's base frame (forward = p_td), p_side the side its pairs leave by, p_u
+// the branch's place in the crown (0 at its foot, 1 at the top), p_out the fallback direction for a vertical tip.
+void PlantGenerator::_bamboo_twig(const Transform3D &tb, const Vector3 &td, const Vector3 &side, float tl, float u, const Vector3 &out, const Vector3 &p_branch_y) {
+	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4) {
+		_bamboo_leaf_fan(p_tip, p_out, p_size, p_min, p_max);
+	};
+	const Transform3D tip = _add_stem(tb, tl, 0.0012f, 0.0006f, 0.3f, 2, 0.6f);
+	Vector3 fo = tip.basis.get_column(2);
+	fo.y *= 0.3f;
+	leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
+	// Ultimate branchlets along the twig, alternating sides every 2 to 3 cm, each with its own 2 to 4
+	// leaves. A culm's crown carries the leaf area moso crowns were measured to hold: LA = 6.0 H - 41 m2 (29
+	// crowns felled and scanned, Wu et al. 2019, Forests 10:686; 7 to 74 m2), some 20 to 35 m2 at 10 to 13 m.
+	const int ult = MAX(1, int(tl / _rand(0.02f, 0.03f)));
+	for (int q = 1; q <= ult; q++) {
+		const float qa = float(q) / (ult + 1);
+		// A pair at each node of the twig, one each side.
+		for (int sd = -1; sd <= 1; sd += 2) {
+			Vector3 qo = (td + side * (0.9f * sd) + Vector3(0, _rand(-0.6f, 0.1f), 0));
+			qo.y *= 0.3f;
+			leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 1.0f);
+		}
+	}
+	if (tl > 0.08f && rng.randf() < 0.75f) {
+		// A fork half way along with its own fan.
+		const Transform3D mid(tb.basis, tb.origin + td * tl * 0.5f);
+		const Vector3 fd = (td + p_branch_y * _rand(-0.8f, 0.8f) + Vector3(0, _rand(-0.3f, 0.2f), 0)).normalized();
+		const Transform3D ftip = _add_stem(Transform3D(bam_frame(fd, Vector3(0, 1, 0)), mid.origin), tl * 0.5f, 0.0008f, 0.0005f, 0.3f, 1, 0.7f);
+		Vector3 ffo = fd;
+		ffo.y *= 0.3f;
+		leaf_fan(ftip, ffo.length_squared() > 1e-6f ? ffo.normalized() : out, 0.9f);
+	}
+}
+
 void PlantGenerator::_build_bamboo() {
 	// One culm a plant: a running bamboo's culms rise singly from the rhizome, so the grove is the field's pattern.
 	// Moso (P. edulis): culms to 20 m and more (Flora of China); managed stands measure a mean breast-height diameter of
@@ -188,28 +248,8 @@ void PlantGenerator::_build_bamboo() {
 	_add_culm(rings, shape, sides, height);
 	const int branch_colors_from = builders[SURFACE_STEM].colors.size();
 
-	// The leaf: lanceolate with a short petiole-like base, held out and drooping (Flora of China, P. edulis: blades 4 to 11 by 0.5 to 1.2 cm).
-	Leaf lf;
-	lf.shape = LEAF_LANCEOLATE;
-	lf.petiole = 0.06f;
-	lf.fold = 0.25f;
-	lf.segments = 2;
 	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4) {
-		// "Leaves 2-4 per ultimate branch", blades "small, thin, 4-11 x 0.5-1.2 cm" (Flora of China, P. edulis), set
-		// two-ranked near its tip. Held near level: moso leaf angles are planophile (Wu et al. 2019, Forests 10:686,
-		// 312 inclinations a crown, the share falling as the blade steepens), so the crown reads as layered sprays.
-		const int n = int(_rand(float(p_min), float(p_max) + 0.99f));
-		const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
-		for (int k = 0; k < n; k++) {
-			const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
-			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.3f, 0.1f), 0)).normalized();
-			Leaf l = lf;
-			l.length = _rand(0.04f, 0.11f) * p_size;
-			l.width = CLAMP(l.length * _rand(0.1f, 0.14f), 0.005f, 0.012f);
-			l.bend = _rand(0.4f, 1.0f);
-			l.twist = _rand(-0.5f, 0.5f);
-			_add_leaf(SURFACE_LEAF, Transform3D(bam_frame(d, Vector3(0, 1, 0)), p_tip.origin), l, 0.85f);
-		}
+		_bamboo_leaf_fan(p_tip, p_out, p_size, p_min, p_max);
 	};
 	// Branches: two at each node from about the middle up, one dominant (GrassBase: complement two, one dominant),
 	// out at 35 to 55 degrees from the culm, drooping; each sends branchlets left and right at its own nodes, a fan of
@@ -251,32 +291,7 @@ void PlantGenerator::_build_bamboo() {
 				const Vector3 td = (bz * 0.7f + side * 0.6f + Vector3(0, _rand(-0.2f, 0.25f), 0)).normalized();
 				const float tl = _rand(0.15f, 0.4f) * (1.0f - 0.6f * bu) * (k == twigs ? 0.6f : 1.0f);
 				const Transform3D tb(bam_frame(td, Vector3(0, 1, 0)), at.origin);
-				const Transform3D tip = _add_stem(tb, tl, 0.0012f, 0.0006f, 0.3f, 2, 0.6f);
-				Vector3 fo = tip.basis.get_column(2);
-				fo.y *= 0.3f;
-				leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
-				// Ultimate branchlets along the twig, alternating sides every 2 to 3 cm, each with its own 2 to 4
-				// leaves. A culm's crown carries the leaf area moso crowns were measured to hold: LA = 6.0 H - 41 m2 (29
-				// crowns felled and scanned, Wu et al. 2019, Forests 10:686; 7 to 74 m2), some 20 to 35 m2 at 10 to 13 m.
-				const int ult = MAX(1, int(tl / _rand(0.02f, 0.03f)));
-				for (int q = 1; q <= ult; q++) {
-					const float qa = float(q) / (ult + 1);
-					// A pair at each node of the twig, one each side.
-					for (int sd = -1; sd <= 1; sd += 2) {
-						Vector3 qo = (td + side * (0.9f * sd) + Vector3(0, _rand(-0.6f, 0.1f), 0));
-						qo.y *= 0.3f;
-						leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 1.0f);
-					}
-				}
-				if (tl > 0.08f && rng.randf() < 0.75f) {
-					// A fork half way along with its own fan.
-					const Transform3D mid(tb.basis, tb.origin + td * tl * 0.5f);
-					const Vector3 fd = (td + at.basis.get_column(1) * _rand(-0.8f, 0.8f) + Vector3(0, _rand(-0.3f, 0.2f), 0)).normalized();
-					const Transform3D ftip = _add_stem(Transform3D(bam_frame(fd, Vector3(0, 1, 0)), mid.origin), tl * 0.5f, 0.0008f, 0.0005f, 0.3f, 1, 0.7f);
-					Vector3 ffo = fd;
-					ffo.y *= 0.3f;
-					leaf_fan(ftip, ffo.length_squared() > 1e-6f ? ffo.normalized() : out, 0.9f);
-				}
+				_bamboo_twig(tb, td, side, tl, u, out, at.basis.get_column(1));
 			}
 		}
 	}

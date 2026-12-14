@@ -493,6 +493,8 @@ private:
 	void _build_bluebell();
 	void _build_wild_garlic();
 	void _build_bamboo();
+	void _bamboo_leaf_fan(const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4);
+	void _bamboo_twig(const Transform3D &p_tb, const Vector3 &p_td, const Vector3 &p_side, float p_tl, float p_u, const Vector3 &p_out, const Vector3 &p_branch_y);
 	void _add_culm(const LocalVector<Transform3D> &p_rings, const LocalVector<Vector3> &p_shape, int p_sides, float p_height);
 	void _build_ivy();
 	void _build_heather();

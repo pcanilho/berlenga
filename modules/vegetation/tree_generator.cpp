@@ -22629,7 +22629,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				arrays[Mesh::ARRAY_TANGENT] = pb.tangents;
 			}
 			p.mesh.instantiate();
-			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, compress_vertices ? Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES : 0);
+			// Not compressed: the path tracer bakes a variant's shoots into one structure (below), from float positions.
+			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, 0);
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
 		}
@@ -22716,6 +22717,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			mm->set_use_custom_data(true);
 			mm->set_mesh(protos[k].mesh);
 			mm->set_instance_count(xf[k].size());
+			// Traced as one merged structure that every tree of the variant shares, as the grown leaves were, not as a
+			// top-level entry per shoot of every tree (some 170,000 a glade beech).
+			RS::get_singleton()->multimesh_set_rt_merged(mm->get_rid(), true);
 			for (uint32_t j = 0; j < xf[k].size(); j++) {
 				mm->set_instance_transform(j, xf[k][j]);
 				mm->set_instance_custom_data(j, Color(0.0f, 0.0f, 0.0f, occ_of[k][j]));

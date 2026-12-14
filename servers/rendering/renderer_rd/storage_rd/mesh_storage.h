@@ -270,6 +270,7 @@ private:
 		uint64_t motion_vectors_last_change = -1;
 		uint32_t bones_per_instance = 1; // Records per drawn instance for particle_trails materials (instance bones).
 		bool rt_instanced = false; // Path tracing: one TLAS entry per record even under the merged BLAS triangle cap.
+		bool rt_merged = false; // Path tracing: one merged BLAS of all records even over the cap (multimesh_set_rt_merged).
 		float rt_offscreen_cull = 0.0f; // Path tracing, rt_instanced: records outside the view under this angle (degrees) are left out; 0 off.
 		uint64_t records_version = 0; // Bumped with every DEPENDENCY_CHANGED_MULTIMESH_DATA, motion vectors or not.
 		// multimesh_mark_buffer_rd_changed(): one GPU->CPU copy of the records in flight at a time.
@@ -885,6 +886,8 @@ public:
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
 	virtual bool _multimesh_is_rt_instanced(RID p_multimesh) const override;
+	virtual void _multimesh_set_rt_merged(RID p_multimesh, bool p_merged) override;
+	virtual bool _multimesh_is_rt_merged(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) override;
 	virtual float _multimesh_get_rt_offscreen_cull(RID p_multimesh) const override;
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const override;
@@ -965,6 +968,11 @@ public:
 	_FORCE_INLINE_ bool multimesh_rt_instanced(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm && mm->rt_instanced;
+	}
+
+	_FORCE_INLINE_ bool multimesh_rt_merged(RID p_multimesh) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->rt_merged;
 	}
 
 	_FORCE_INLINE_ uint32_t multimesh_get_stride(RID p_multimesh) const {
