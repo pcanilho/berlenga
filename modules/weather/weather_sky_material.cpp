@@ -158,7 +158,7 @@ uniform float cloud_sample_growth : hint_range(1, 4) = 1.5;
 // (r.VolumetricCloud.ShadowViewSampleCountScale); Nubis Cubed reads its baked light field. The lighting is most of a
 // long ray's density reads, so this bounds the longest rays harder than the sample budget alone.
 uniform float cloud_light_budget : hint_range(0, 256, 1) = 0.0; // a float, so bench --sky-params can set it
-uniform float cloud_debug_cost = 0.0; // 1: the cumulus march's cost per pixel in place of the sky (iterations / 1024, cloud samples / 512, density reads / 8192), unscaled, with a 0 to 1 ramp along the top 3% (sky bench --debug-cost)
+uniform float cloud_debug_cost = 0.0; // 1: the cumulus march's cost per pixel in place of the sky (iterations / 1024, cloud samples / 512, density reads / 8192), unscaled, with a 0 to 1 ramp along the top 3% (sky bench --debug-cost); 2: the iterations split into clear-air long steps / 1024, empty short steps / 512, samples / 8192
 // Iridescence on thin, newly formed wave cloud near the sun (diffraction by small uniform droplets): its strength.
 uniform float cloud_iridescence : hint_range(0, 1) = 0.8;
 group_uniforms;
@@ -216,6 +216,17 @@ uniform vec4 cloud_sky_vis_y = vec4(0.0, 1.0, 0.0, 0.0);
 uniform float cloud_sky_vis_grid = 1.0;
 uniform float cloud_light_grid_read : hint_range(32, 2048) = 512.0; // m along the sun path to the light grid's read (GRID_READ)
 uniform float cloud_steps_grazing_max : hint_range(1, 3) = 3.0; // the most long steps a grazing path takes, in cloud_steps (an A/B switch)
+// The far panorama (rendering/environment/sky/far_panorama): the cumulus past cloud_far_split is drawn into it from the
+// camera, a band of columns a frame, and the screen's and the radiance map's passes read it there instead of marching
+// it (cloud_far_panorama, a switch). Read while the camera is within cloud_far_panorama_reach of the split from where
+// it was drawn (the read follows the parallax by its depth). cloud_far_panorama_blend keeps that share of the last
+// panorama in each new one (a running mean over the turns, against the march's jitter noise); off by default, since a
+// mean also keeps what the earlier turns drew (a panorama from the warm-up: 37.7 dB against the march, 46.1 dB off).
+// cloud_far_panorama 2 and 3 (debug): the screen shows the far clouds alone, as read from the panorama or as marched.
+uniform float cloud_far_split : hint_range(2000, 100000, 100) = 12000.0;
+uniform float cloud_far_panorama = 1.0;
+uniform float cloud_far_panorama_reach : hint_range(0, 0.5) = 0.05;
+uniform float cloud_far_panorama_blend : hint_range(0, 0.95) = 0.0;
 
 float henyey_greenstein(float cos_theta, float g) {
 	const float k = 0.0795774715459;
@@ -421,7 +432,8 @@ float sky_vis_azimuth(vec4 p_probes, float a) {
 
 // p_seg of p_segs: the stretch of the ray this invocation marches (the sky's segmented march, REPROJECTION_SEGMENT; one
 // segment marches it all).
-vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, out float r_depth) {
+// p_range: the stretch of the ray (m from cam) marched, the near or the far side of the far panorama's split.
+vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, vec2 p_range, out float r_depth) {
 #ifdef ATMO_SCATTERING
 	// The air in front hazes far clouds into the horizon (aerial perspective), so the deck runs out to it.
 	const float far = 200000.0;
@@ -456,6 +468,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		return vec4(0.0, 0.0, 0.0, 1.0);
 	}
 	t1 = min(t1, t0 + far);
+	if (max(t0, p_range.x) >= min(t1, p_range.y)) {
+		r_depth = t1;
+		return vec4(0.0, 0.0, 0.0, 1.0);
+	}
 	float depth_sum = 0.0;
 	// Long grazing paths through the deck get more steps (up to three times, by the root of the length past
 	// 5 km), so the far clouds near the horizon are not sampled kilometres apart into dithered, stepped
@@ -478,6 +494,19 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			r_depth = t1;
 			return vec4(0.0, 0.0, 0.0, 1.0);
 		}
+	}
+	// The far panorama's split: the near side marches the whole ray's long steps up to the first past the split, the
+	// far side (the panorama) from there on, so the two together sample what the whole ray would, at its step length
+	// (the near side marched alone with the steps of its own length took eight times as many through clear air).
+	if (p_range.x > t0) {
+		seg_t0 = max(seg_t0, t0 + ceil((p_range.x - t0) / ds) * ds);
+	}
+	if (p_range.y < t1) {
+		seg_t1 = min(seg_t1, t0 + ceil((p_range.y - t0) / ds) * ds);
+	}
+	if (seg_t0 >= seg_t1) {
+		r_depth = t1;
+		return vec4(0.0, 0.0, 0.0, 1.0);
 	}
 	float cos_theta = dot(rd, sun_dir);
 	// A low sun's light crosses the deck for kilometres: two more doubling steps (to 6.4 km) under 15 degrees,
@@ -519,6 +548,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	int n_lit = 0;
 	float st_grow = ds;
 	int dbg_eval = 0;
+	int dbg_fine_empty = 0;
 	// Early termination across segments (docs/ideas/async-sky.md; Moloney et al. 2011's occlusion passed between pieces):
 	// the transmittance of the segments in front, 1 for a whole ray. The gates that read how much of the pixel still
 	// shows (light detail, lighting LOD, sky occlusion, the stop) read this segment's transmittance times it, so a
@@ -564,6 +594,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			float sigma = wc_extinction_p(p, ct, fine || refine >= 1.0, min(st, t * p_pixel), profile);
 			if (sigma <= 1e-6) {
 				if (fine) {
+					dbg_fine_empty++;
 					empty++;
 					if (empty >= 4) {
 						fine = false;
@@ -997,6 +1028,11 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	}
 	if (cloud_debug_cost > 0.5) {
 		r_depth = t0;
+		// cloud_debug_cost 2: the iterations split by kind (red long steps in clear air, green short steps that found nothing,
+		// blue samples), for where the longest rays spend their steps.
+		if (cloud_debug_cost > 1.5) {
+			return vec4(float(dbg_iter - dbg_fine_empty - dbg_samp) / 1024.0, float(dbg_fine_empty) / 512.0, float(dbg_samp) / 8192.0, 0.0);
+		}
 		return vec4(float(dbg_iter) / 1024.0, float(dbg_samp) / 512.0, float(dbg_eval) / 8192.0, 0.0);
 	}
 	// Far clouds fade into the air.
@@ -2252,7 +2288,9 @@ vec4 march_dust(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient
 const char *SKY_BODY_B = R"(
 // The three layers in the order the camera meets them: low cumulus, the mid slab, the high sheet.
 // p_all false: a segment of a segmented march that holds the cumulus' stretch alone (march_clouds).
-vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, bool p_all, out float r_depth) {
+// p_range: the stretch of the cumulus marched; p_far (premultiplied colour, transmittance) at p_far_depth: the cumulus
+// past it read from the far panorama (transmittance 1: none).
+vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, bool p_all, vec2 p_range, vec4 p_far, float p_far_depth, out float r_depth) {
 	// The mid sheet over the cumulus dims their sun (as it shades the ground in the shadow bake): read once a
 	// pixel, where the view ray crosses the middle of the cumulus layer (at most 30 km out), followed up the sun
 	// to the sheet. Two-stream transmission, as the bake: most of the light comes through scattered, not cut.
@@ -2279,7 +2317,10 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 		sun_low *= 1.0 / (1.0 + 0.75 * 0.15 * tau_m);
 	}
 	float d_low;
-	vec4 low = march_cumulus(cam, rd, sun_dir, sun_low, ambient_top, ambient_bottom, steps, jitter, p_pixel, p_seg, p_segs, d_low);
+	vec4 low = march_cumulus(cam, rd, sun_dir, sun_low, ambient_top, ambient_bottom, steps, jitter, p_pixel, p_seg, p_segs, p_range, d_low);
+	if (p_far.a < 0.999) {
+		low = cloud_over(low, d_low, p_far, p_far_depth, d_low);
+	}
 	if (!p_all) {
 		r_depth = d_low;
 		return low;
@@ -2348,14 +2389,14 @@ vec4 march_cloud_layers(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3
 // p_seg of p_segs: the sky's segmented march (REPROJECTION_SEGMENT). Each segment marches its stretch of the cumulus;
 // the other layers, the lake snow, dust and rain shafts go in the segment at the end the camera meets them from: the last
 // from inside or under the cumulus, the first from above it.
-vec4 march_clouds(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, out float r_depth) {
+vec4 march_clouds(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambient_top, vec3 ambient_bottom, int steps, float jitter, float p_pixel, int p_seg, int p_segs, vec2 p_range, vec4 p_far, float p_far_depth, out float r_depth) {
 	float d;
 	// Split lighting (cloud_segment_split): every invocation marches every layer; the light of all but the cumulus goes
 	// in the last alone (side).
 	bool split = p_segs > 1 && cloud_segment_split == 1;
 	bool all_layers = p_segs <= 1 || split || p_seg == (cam.y < cloud_top_max ? p_segs - 1 : 0);
 	float side = (split && p_seg != p_segs - 1) ? 0.0 : 1.0;
-	vec4 o = march_cloud_layers(cam, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, steps, jitter, p_pixel, p_seg, p_segs, all_layers, d);
+	vec4 o = march_cloud_layers(cam, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, steps, jitter, p_pixel, p_seg, p_segs, all_layers, p_range, p_far, p_far_depth, d);
 	r_depth = d;
 	if (!all_layers) {
 		return o;
@@ -2547,6 +2588,63 @@ vec3 town_air_glow(vec3 cam, vec3 rd, float t_max) {
 }
 #endif
 
+// The far panorama's cumulus for this ray (rendering/environment/sky/far_panorama): where the panorama holds the
+// direction and the camera is near where it was drawn, the cumulus is marched to the split (r_range) and the rest read
+// from it (r_far at r_far_depth, from the camera); otherwise the whole ray is marched (r_far transmittance 1). Read
+// toward the point it shows from where it was drawn (its depth), so the far clouds keep their parallax.
+void far_panorama_read(vec3 rd, int segs, out vec2 r_range, out vec4 r_far, out float r_far_depth) {
+	r_range = vec2(0.0, 1e30);
+	r_far = vec4(0.0, 0.0, 0.0, 1.0);
+	r_far_depth = 0.0;
+	if (AT_PANORAMA_PASS || cloud_far_panorama < 0.5 || PANORAMA_ORIGIN.w < 0.5 || segs > 1) {
+		return;
+	}
+	vec3 off = POSITION - PANORAMA_ORIGIN.xyz;
+	if (length(off) > cloud_far_panorama_reach * cloud_far_split) {
+		return;
+	}
+	vec4 f = far_panorama(rd);
+	if (f.a < 0.0) {
+		return;
+	}
+	float fd = far_panorama_depth(rd);
+	if (fd > 0.0 && dot(off, off) > 1.0) {
+		vec3 d0 = normalize(off + rd * fd);
+		vec4 f0 = far_panorama(d0);
+		float fd0 = far_panorama_depth(d0);
+		if (f0.a >= 0.0) {
+			f = f0;
+			fd = fd0 > 0.0 ? length(d0 * fd0 - off) : fd0;
+		}
+	}
+	r_range = vec2(0.0, cloud_far_split);
+	r_far = f;
+	r_far_depth = max(fd, 0.0);
+}
+
+// What the far panorama's pass writes: the far cumulus (premultiplied colour, transmittance, depth from where it is
+// drawn), keeping cloud_far_panorama_blend of the last panorama toward the same point where that one holds it.
+void far_panorama_out(vec3 rd, vec4 clouds, float depth, out vec3 r_color, out float r_alpha, out float r_depth) {
+	vec4 o = clouds;
+	float d = clouds.a < 0.999 ? depth : 0.0;
+	if (PANORAMA_ORIGIN.w > 0.5 && cloud_far_panorama_blend > 0.0) {
+		vec3 off = POSITION - PANORAMA_ORIGIN.xyz;
+		vec3 dir = rd;
+		if (d > 0.0 && dot(off, off) > 1.0) {
+			dir = normalize(off + rd * d);
+		}
+		vec4 prev = far_panorama(dir);
+		if (prev.a >= 0.0 && length(off) < cloud_far_panorama_reach * cloud_far_split) {
+			float pd = far_panorama_depth(dir);
+			o = mix(o, prev, cloud_far_panorama_blend);
+			d = (d > 0.0 && pd > 0.0) ? mix(d, pd, cloud_far_panorama_blend) : max(d, pd);
+		}
+	}
+	r_color = o.rgb;
+	r_alpha = o.a;
+	r_depth = d;
+}
+
 void sky() {
 #ifdef ATMO_SCATTERING
 	vec3 l0;
@@ -2653,7 +2751,7 @@ void sky() {
 		vec3 dir_dy = dFdy(EYEDIR);
 		vec3 rd = EYEDIR;
 #ifdef CLOUD_REPROJECTION
-		if (!AT_CUBEMAP_PASS) {
+		if (!AT_CUBEMAP_PASS && !AT_PANORAMA_PASS) {
 			// The pass's pixels are 4 screen pixels apart (each draws one pixel of a 4x4 block): the screen pixel is a
 			// quarter of the derivative. Read at four pixels' footprint, the noise lost its detail (smooth, cotton-ball
 			// clouds) and edges were the pass's blocks.
@@ -2678,8 +2776,28 @@ void sky() {
 		// Split lighting (cloud_segment_split): all but the last invocation add only their share of the clouds' light,
 		// through the air in front; the last adds the rest and carries the opacity and the depth.
 		bool share_only = segs > 1 && cloud_segment_split == 1 && !seg_last;
+		vec2 cu_range;
+		vec4 far_c;
+		float far_d;
+		far_panorama_read(rd, segs, cu_range, far_c, far_d);
+		if (AT_PANORAMA_PASS) {
+			// The far panorama: the cumulus past the split alone, as it stands (the passes that read it put it behind
+			// what they march nearer, then the other layers and the air).
+			if (dot(e0, vec3(1.0)) > 0.0 || cloud_light_count > 0 || town_count > 0) {
+				clouds = march_cloud_layers(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, cloud_steps, jitter, pixel_angle, 0, 1, false, vec2(cloud_far_split, 1e30), vec4(0.0, 0.0, 0.0, 1.0), 0.0, cloud_depth);
+			}
+			far_panorama_out(rd, clouds, cloud_depth, COLOR, ALPHA, REPROJECTION_DEPTH);
+		} else if (cloud_far_panorama > 1.5 && !AT_CUBEMAP_PASS) {
+			// Debug (cloud_far_panorama 2, 3): the far clouds alone, as read from the panorama or as marched here.
+			clouds = far_c;
+			if (cloud_far_panorama > 2.5) {
+				clouds = march_cloud_layers(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, cloud_steps, jitter, pixel_angle, 0, 1, false, vec2(cloud_far_split, 1e30), vec4(0.0, 0.0, 0.0, 1.0), 0.0, cloud_depth);
+			}
+			COLOR = clouds.rgb * exposure + vec3(0.0, 0.0, clouds.a < 0.0 ? 1.0 : 0.0);
+			ALPHA = 1.0;
+		} else {
 		if (dot(e0, vec3(1.0)) > 0.0 || cloud_light_count > 0 || town_count > 0) {
-			clouds = march_clouds(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, seg, segs, cloud_depth);
+			clouds = march_clouds(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, seg, segs, cu_range, far_c, far_d, cloud_depth);
 		}
 		if (clouds.a < 0.999) {
 			// Aerial perspective (Hillaire 2020): the clouds seen through the air in front of them, which
@@ -2695,6 +2813,7 @@ void sky() {
 		if (cloud_debug_cost > 0.5) {
 			COLOR = clouds.rgb;
 			ALPHA = 1.0;
+		}
 		}
 	} else {
 		// The sun's disc through the air, behind the clouds.
@@ -2760,7 +2879,7 @@ void sky() {
 		vec3 dir_dy = dFdy(EYEDIR);
 		vec3 rd = EYEDIR;
 #ifdef CLOUD_REPROJECTION
-		if (!AT_CUBEMAP_PASS) {
+		if (!AT_CUBEMAP_PASS && !AT_PANORAMA_PASS) {
 			// As the scattering sky's branch: a screen pixel is a quarter of the pass's derivative; rays spread in it.
 			dir_dx /= float(REPROJECTION_BLOCK);
 			dir_dy /= float(REPROJECTION_BLOCK);
@@ -2771,12 +2890,21 @@ void sky() {
 #endif
 		float pixel_angle = max(length(dir_dx), length(dir_dy));
 		float cloud_depth;
-		vec4 clouds = march_clouds(POSITION, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, int(REPROJECTION_SEGMENT), int(REPROJECTION_SEGMENTS), cloud_depth);
+		vec2 cu_range;
+		vec4 far_c;
+		float far_d;
+		far_panorama_read(rd, int(REPROJECTION_SEGMENTS), cu_range, far_c, far_d);
+		if (AT_PANORAMA_PASS) {
+			vec4 far_only = march_cloud_layers(POSITION, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, cloud_steps, jitter, pixel_angle, 0, 1, false, vec2(cloud_far_split, 1e30), vec4(0.0, 0.0, 0.0, 1.0), 0.0, cloud_depth);
+			far_panorama_out(rd, far_only, cloud_depth, COLOR, ALPHA, REPROJECTION_DEPTH);
+		} else {
+		vec4 clouds = march_clouds(POSITION, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, int(REPROJECTION_SEGMENT), int(REPROJECTION_SEGMENTS), cu_range, far_c, far_d, cloud_depth);
 		// Split lighting (cloud_segment_split): all but the last invocation add their share of the light alone.
 		bool share_only = int(REPROJECTION_SEGMENTS) > 1 && cloud_segment_split == 1 && int(REPROJECTION_SEGMENT) != int(REPROJECTION_SEGMENTS) - 1;
 		COLOR = clouds.rgb;
 		ALPHA = share_only ? 0.0 : 1.0 - clouds.a; // the opacity the segmented march composites by
 		REPROJECTION_DEPTH = (clouds.a < 0.999 && !share_only) ? cloud_depth : 0.0;
+		}
 	} else {
 		vec3 air = LIGHT0_ENABLED ? atmosphere(EYEDIR, sun_dir, light_energy, LIGHT0_COLOR, LIGHT0_SIZE, true) : vec3(0.0);
 		vec3 glow = vec3(0.0);

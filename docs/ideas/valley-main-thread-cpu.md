@@ -265,6 +265,68 @@ userdata, as in _process_task). Items are independent by the group contract, so 
 costs at most the group's serial time, never a wait behind unrelated tasks. BERLENGA_WTP_WAIT_HELPS=0 restores the
 old wait for A/B.
 
+## Worker pool wait trace (13 Dec, main 5dbfb866)
+
+ The open question from 2ef52b3a: what the "~100 ms pool job every 3 s"
+was that frame-critical group waits queued behind.
+Trace: BERLENGA_SLOW_POOL_MS now also prints every group (or task) wait longer than the threshold: SLOW GROUP WAIT
+with the group, its items, how many the waiter ran itself, how long its first pool share queued, which thread waited,
+and what every pool thread was running when the wait began (task, running time, priority, adding address).
+Headless S1, 10 min at 30 ms, help off (old wait):
+- After loading, the main thread's WeatherMap3D cells group waited 31-124 ms twelve times in 11 s (first pool share
+  queued 28-121 ms), and TerrainSunHorizon 94 ms. Each time three or four pool threads were running "Cloud light grid"
+  shares of 50-170 ms: WeatherMap3D's first sky light grid, 32 levels of 128 rows, baked at high priority (so the sky
+  does not march without it), which holds every worker for about 4 s. The fourth thread held a low-priority
+  Landscape3D meshes share or Ground ripples. Later bakes (every 4 x cloud_shadow_interval) run at low priority.
+- Steady state (the measured window): no group or task wait over 30 ms. The remaining slow steps are WeatherMap3D's own
+  main-thread work (about 118 ms every ~70 s), not a pool wait (owned by the thread moving Weather off the main thread).
+Research (job systems, latest first):
+- Unreal's Tasks System (5.x): priorities High, Normal, Background High/Normal/Low; busy waiting deprecated in 5.5 for
+  oversubscription (waking another worker during a wait); Epic's guidance: split long tasks rather than wait, run
+  blocking ones elsewhere, and in 5.6 a decompression task runs inline on the waiting thread when every worker is busy
+  (dev.epicgames.com "Tasks Systems in Unreal Engine"; Unreal forums "When and where to allow oversubscription",
+  "GUseNewTaskBackend merges pooled threads").
+- Microsoft GDK, "Game performance in hybrid CPU environments" (2024-26): use work stealing across the whole job system
+  and let frame-critical threads take part in it; keep a job near 2% of the frame; a 10 ms job makes its thread frame
+  critical for that time.
+- CD Projekt RED, "The Job System in Cyberpunk 2077" (GDC 2024): counters for dependencies, how CPU resources are
+  shared between systems.
+- Naughty Dog, "Parallelizing the Naughty Dog engine using fibers" (GDC 2015, background): a wait never blocks a worker,
+  it switches to other work.
+- Parallel-for practice (UE ParallelFor, TBB, OpenMP): the calling thread runs iterations too.
+Godot's pool did none of this for a group: a waiting thread (main, physics, or a pool thread) only slept on the
+group's semaphore, and the group's shares sat in the FIFO behind whatever the workers held. The fix is "Group waits
+help" above (the waiting thread runs the group's untaken items). This change adds the trace, and keeps Callable
+(script) groups on pool threads, which have scripting's thread setup. BERLENGA_WTP_WAIT_HELPS=0 gives the old wait.
+Checked with the same helping (before the two branches were joined), headless S1, 10 min each at 30 ms (off / on):
+- WeatherMap3D cells and TerrainSunHorizon waits over 30 ms: 13 (31-124 ms) / 0.
+- Plant impostor bakes (pool threads waiting on their own groups): 18 waits totalling 7.8 s / 4.3 s.
+- Generation output identical (the 58 terrain, water, dune and rock summary lines match); measured window median 7.04 /
+  7.04 ms, p90 7.24 / 7.24 (the steady state had no slow waits to remove).
+
+## Task retraction for single-task waits (14 Dec)
+
+The 4090 valley runs of 14 Dec (pc-results/14dec, out_v21_A2 logs) show the main thread in SLOW TASK WAIT on
+"PipelineCompilation ... queued when the wait began" for up to 78 s (66 s, 61 s, several of 2.7-2.8 s), while all 31
+workers compiled other pipelines (single compiles of 46-77 s, PT pipelines) with 11-34 more queued. The renderer
+needs that one pipeline now (PipelineHashMapRD::get_pipeline with wait, PipelineDeferredRD::_wait), but its task sat
+in the FIFO behind every compile queued before it. Group waits already help since PR 483; single tasks did not.
+Research (latest first):
+- Unreal Tasks System: a wait first tries FTaskBase::TryRetractAndExecute, which takes a task no worker has picked up
+  and runs it on the waiting thread (UE 5.x API reference); 5.5 replaced busy waiting with oversubscription; 5.6 runs
+  a decompression task inline when every worker is busy (Epic, "When and where to allow oversubscription").
+- .NET TPL: Task.Wait asks TaskScheduler.TryExecuteTaskInline to run a queued task on the waiting thread and remove it
+  from the queue: "the more tasks that can be inlined, the better the scheduler will scale ... a scheduler that inlines
+  too little may be prone to deadlocks" (learn.microsoft.com).
+- oneTBB / Cilk work stealing: the joining thread runs the work it joins first.
+Built: wait_for_task_completion from a thread outside the pool takes a task that no pool thread has started off its
+queue (normal or low priority; a promoted low task gives its slot to the next) and runs it on the waiting thread, then
+completes it as a pool thread would (other waiters released, pool waiters woken). A pool thread waiting
+collaboratively now runs its awaited task first if it is still queued, instead of the queue's head. Not retracted:
+Callable tasks (scripting's thread setup), pump tasks, and tasks marked WorkerThreadPool::keep_task_on_pool:
+ResourceLoader load tasks, which tell their pool thread from the caller's by task id. BERLENGA_WTP_WAIT_RETRACTS=0 gives
+the old wait. The wait for a pipeline becomes that pipeline's own compile time.
+
 ## GPU waits on the main thread (13 Dec)
 
 Headless runs the dummy rendering server, so every RenderingServer call costs nothing there. On the 4090 the
