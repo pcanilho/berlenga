@@ -1660,6 +1660,27 @@ class RenderRaytracing {
 	Vector<RTCacheEntry *> surface_chunks;
 	// Coarser levels of static surfaces, keyed (surface cache key << 8) | level; see process_surface_lod.
 	HashMap<uint64_t, RTCacheEntry> surface_lod_cache;
+	// Cached cuts of static surfaces' cluster LOD hierarchies (rendering/pathtracing/cluster_lod_static): per surface
+	// the levels' object-space error thresholds, and per (surface, level) a BLAS over that cut's own index buffer. See
+	// get_dag_levels() and process_surface_dag_level().
+public:
+	static constexpr uint32_t DAG_MAX_LEVELS = 8;
+	static constexpr uint32_t DAG_LOD_FLAG = 0x40; // _surface_lod's code for a cached hierarchy level (low bits: level).
+	struct RTDagLevels {
+		RID dag_index_buffer; // The hierarchy these levels were cut from (a rebuilt mesh has a new one).
+		uint32_t level_count = 0; // Coarser levels; level 0 is the mesh itself.
+		float threshold[DAG_MAX_LEVELS] = {};
+		uint32_t triangles[DAG_MAX_LEVELS] = {};
+	};
+
+private:
+	struct RTDagLevelEntry {
+		RTCacheEntry cache;
+		RID index_buffer;
+	};
+	HashMap<uint32_t, RTDagLevels> dag_levels;
+	HashMap<uint64_t, RTDagLevelEntry> dag_level_cache;
+	void _free_dag_level(RTDagLevelEntry &r_entry);
 	uint32_t surface_evict_cursor = 0; // Next surface_chunks chunk _evict_surfaces checks.
 	HashSet<uint32_t> captured_surface_keys; // Static cache keys of surfaces traced through a capture; their bare BLAS goes once unused.
 	Vector<RTMaterialCacheEntry *> material_chunks;
@@ -2463,6 +2484,16 @@ private:
 			uint32_t p_mesh_rid_version,
 			uint32_t p_surface_invalidation_counter,
 			uint32_t p_lod,
+			LocalVector<RID> &r_dirty_blas_list);
+	// The cached levels of a static surface's cluster LOD hierarchy, or nullptr when it has none (or none coarser).
+	const RTDagLevels *get_dag_levels(void *p_mesh_surface, uint32_t p_cache_key);
+	// A static surface at a cached cut of its hierarchy (level 1 and up), shared by the instances tracing it.
+	RTSurfaceData *process_surface_dag_level(
+			const void *p_surf,
+			uint32_t p_cache_key,
+			uint32_t p_mesh_rid_version,
+			uint32_t p_surface_invalidation_counter,
+			uint32_t p_level,
 			LocalVector<RID> &r_dirty_blas_list);
 	void _evict_surface_lods(uint32_t p_frame);
 	void _evict_surfaces(uint32_t p_frame);
