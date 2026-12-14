@@ -17,6 +17,7 @@
 /**************************************************************************/
 
 #include "plant_generator.h"
+#include "tree_generator.h"
 #include "vegetation_field_3d.h"
 #include "grass_field_3d.h"
 #include "vegetation_fire.h"
@@ -7911,7 +7912,7 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v5"; // v5: mesh stats metadata (v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v6"; // v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
@@ -8037,7 +8038,13 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 			r_seen.insert(o->get_instance_id());
 			if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(o)) {
 				const Ref<Shader> sh = sm->get_shader();
-				if (sh.is_valid()) {
+				const Ref<Shader> tree_live = p_replace ? TreeGenerator::shared_shader_for_loaded(sh) : Ref<Shader>();
+				if (tree_live.is_valid()) {
+					// A tree shader (TreeGenerator's shared ones): the live one for its code, fire code and all.
+					if (tree_live != sh) {
+						sm->set_shader(tree_live);
+					}
+				} else if (sh.is_valid()) {
 					const String code = sh->get_code();
 					const Ref<Shader> *live = r_by_code.getptr(code);
 					if (!live) {

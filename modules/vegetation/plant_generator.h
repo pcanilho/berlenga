@@ -35,6 +35,7 @@ class PlantSpecies;
 // and stems are generalized cylinders swept along a turtle path with a parallel-transport frame.
 class PlantGenerator : public Resource {
 	GDCLASS(PlantGenerator, Resource);
+	friend class TreeGenerator; // Its stands go through _set_cached.
 
 public:
 	static void free_shaders();

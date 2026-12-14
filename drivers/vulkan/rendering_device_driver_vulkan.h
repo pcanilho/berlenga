@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/hash_map.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
@@ -151,7 +152,17 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkCreateRayTracingPipelinesKHR CreateRaytracingPipelinesKHR = nullptr;
 		PFN_vkGetRayTracingShaderGroupHandlesKHR GetRayTracingShaderGroupHandlesKHR = nullptr;
 		PFN_vkCmdTraceRaysKHR CmdTraceRaysKHR = nullptr;
+		PFN_vkGetRayTracingShaderGroupStackSizeKHR GetRayTracingShaderGroupStackSizeKHR = nullptr;
+
+		// BERLENGA_PIPELINE_STATS: the driver's own per-executable statistics (VK_KHR_pipeline_executable_properties).
+		PFN_vkGetPipelineExecutablePropertiesKHR GetPipelineExecutablePropertiesKHR = nullptr;
+		PFN_vkGetPipelineExecutableStatisticsKHR GetPipelineExecutableStatisticsKHR = nullptr;
 	};
+	// BERLENGA_PIPELINE_STATS (environment, read at startup): print the driver's statistics for every ray tracing and
+	// compute pipeline it creates (registers, spills, ... as the driver names them) and each RT group's stack size.
+	bool pipeline_stats_enabled = false;
+	void _pipeline_stats_dump(VkPipeline p_pipeline, const String &p_kind, const VkRayTracingShaderGroupCreateInfoKHR *p_groups, uint32_t p_group_count);
+	String _pipeline_stats_shaders_label(VectorView<PipelineShader> p_shaders);
 	// Debug marker extensions.
 	VkDebugReportObjectTypeEXT _convert_to_debug_report_objectType(VkObjectType p_object_type);
 
@@ -664,6 +675,8 @@ private:
 	VkPipelineCache rt_own_pipeline_cache = VK_NULL_HANDLE;
 	Mutex rt_own_pipeline_cache_mutex;
 	VkPipelineCache _rt_pipeline_cache();
+	SafeNumeric<uint64_t> rt_library_build_count; // RT pipeline libraries created, for the RT_LINK timing line.
+	void _rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages);
 	HashMap<uint64_t, bool> has_comp_alpha;
 
 public:

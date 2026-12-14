@@ -4726,3 +4726,50 @@ added leaves all fell to the limit). The 5.5 cap still holds.
 
 Beech, sycamore, ash stands were already over 5 and are unchanged; open-grown and old forms (the floodplain's old
 willows) are unchanged: no measured willow stand LAI found yet.
+
+### 9j. Tree mesh memory: instanced shoots or streamed clusters (14 Dec, research, waits for Paulo's pick)
+
+The meadow VRAM work (docs/ideas/vram-budget.md on its branch) found the deer wood's raster mesh at 5.4 GB on lavapipe
+against a 1.5 GB mesh budget. Measured on main d267fe47 (`make_stand(STAND_DEER_WOOD, 2)` set up as the grass bench's
+`--deer-wood` does, every surface's vertex, attribute, index and LOD index bytes from `RenderingServer.mesh_get_surface`):
+
+| Part | Memory | Triangles at LOD 0 |
+|---|---|---|
+| Leaves | 2,355 MB (70%) | 52.5 M |
+| Bark (twigs included) | 784 MB (23%) | 23.9 M |
+| Climber leaves, crown parts, moss, fungi, soil | 220 MB | 6.4 M |
+| Whole stand (2 variants a species, saplings, snags, logs) | 3,361 MB | 82.8 M |
+
+The open-grown glade oak's second variant alone is 860 MB: leaves 18.8 M triangles (691 MB), bark 4.3 M (141 MB).
+Lower LODs are a small share (LOD indices 37 MB of the 860); the cost is every leaf at LOD 0 as its own geometry,
+24 bytes a vertex, resident all the time.
+
+Latest-first sources:
+- NVIDIA GDC 2026 foliage demo (Tom's Hardware, May 2026): a 5 x 5 km forest of about 60 M plants, about 1 M
+  trees up to about 10 M polygons each, path traced, "the entire scene runs without streaming, with all assets
+  resident in memory": instancing, twig clusters with opacity micromaps at range.
+- NVIDIA RTX Mega Geometry 2.0 (Sep 2026, HWBusters): continuous cluster LOD pages streamed from disk; Zorah keeps
+  about 1.5 GB resident of 31 GB of mesh data (pools 2 GB geometry + 2 GB cluster AS). Ray tracing side only; no
+  statement on animated foliage.
+- AMD HPG 2026 (Gruen, tetrahedral cages): BVH of 500 M animated triangles 1.7 GB instead of up to 80 GB.
+- UE 5.7 Nanite Foliage (Nov 2025, experimental) and Botanica (Apr 2026): Nanite Assemblies build a tree from
+  instanced parts. Botanica's pine: 12 M triangles = an 87k-triangle trunk + one 4k-triangle needle branch placed
+  2,000 times, 130x smaller (5 MB on disk). Epic's own example 3.5 GB to about 29 MB on disk. No published GPU
+  resident figure; parts are instances, so the resident mesh is the parts plus a transform each.
+- Alan Wake 2 (GDC 2024): largest trees 96k to 110k vertices at LOD 0, 3 or 4 variants.
+
+PR 441's cluster LOD (step 5c of gpu-driven-plants.md) holds every level resident in one index buffer over the
+original vertices: it cuts what is drawn, not memory, and has no paging. It is also switched off for leaf-card meshes
+(314eca69): its edge-collapse simplification takes area out of foliage (Nanite answers that with Preserve Area).
+
+Options (card to Paulo):
+1. Instanced shoots (assemblies): a variant's crown made of a few dozen shoot prototypes per species (twig + its
+   real leaves, each grown as today) placed by transform, the trunk and limbs kept whole. Estimate from the table:
+   leaves 2.36 GB to tens of MB (prototypes + a 64-byte record per shoot), stand about 1 GB, inside the budget with the
+   edge stand. Same leaves, shapes and counts close up. Risks: shoots repeat inside one crown (many prototypes, per-shoot
+   scale, twist and hue), leaf colour and flutter move from vertex data to the instance, the path tracer needs either
+   shoots as TLAS instances (partitioned TLAS, static) or keeps one flattened BLAS per variant.
+2. Streamed cluster pages (Mega Geometry 2.0 / Nanite style): a disk page format, residency feedback and a raster
+   paging path that do not exist yet, for raster and path tracing. Saves only trees far from the camera; the clearing's
+   ring of near trees keeps full detail resident, and leaf cards cannot use the cluster simplification as it is.
+3. Both, shoots first, streaming later for bark and far trees if a scene still goes over.

@@ -2260,6 +2260,12 @@ public:
 
 private:
 	void _free_pending_resources(int p_frame);
+	// GPU lifetime check (14 Dec, PR 503's scratch trim): a resource queued on the current frame's dispose lists after
+	// the frame index advanced and before that frame's pending frees is freed at once, while the frames still in flight
+	// may use it. Counts taken at the advance; _begin_frame compares them before freeing.
+	uint32_t _dispose_count(int p_frame) const;
+	int64_t dispose_count_at_advance = -1;
+	uint32_t lifetime_violations = 0;
 
 	SafeNumeric<uint64_t> texture_memory;
 	SafeNumeric<uint64_t> buffer_memory;

@@ -94,6 +94,9 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 
 	vec4 reproject_to_prev[3];
 	vec4 reproject_prev_projection;
+
+	vec4 far_panorama_origin; // where the far panorama was drawn from; w 1 if there is one
+	vec4 far_panorama_band; // its lowest and highest elevation (radians), height and width (texels)
 }
 sky_scene_data;
 
@@ -128,6 +131,11 @@ layout(set = 2, binding = 1) uniform texture2D half_res;
 layout(set = 2, binding = 2) uniform texture2D quarter_res;
 #endif
 
+// The far panorama (sky.cpp, rendering/environment/sky/far_panorama): what a sky's half resolution pass drew with
+// AT_PANORAMA_PASS round the horizon, premultiplied colour and transmittance, and the distance (REPROJECTION_DEPTH).
+layout(set = 2, binding = 3) uniform texture2D far_panorama_color;
+layout(set = 2, binding = 4) uniform texture2D far_panorama_depth;
+
 layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 
 #ifdef USE_CUBEMAP_PASS
@@ -147,6 +155,49 @@ layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 #else
 #define AT_QUARTER_RES_PASS false
 #endif
+
+#ifdef USE_PANORAMA_PASS
+#define AT_PANORAMA_PASS true
+#else
+#define AT_PANORAMA_PASS false
+#endif
+
+// The far panorama's texel of a direction: azimuth across (from -Z toward +X, a whole turn), elevation down the band.
+// x outside 0 to 1 (with y) where the band does not hold the direction or there is no panorama.
+vec2 sky_far_panorama_uv(vec3 p_dir) {
+	vec4 band = sky_scene_data.far_panorama_band;
+	if (sky_scene_data.far_panorama_origin.w < 0.5 || band.z < 1.0) {
+		return vec2(-1.0);
+	}
+	float v = (asin(clamp(p_dir.y, -1.0, 1.0)) - band.x) / (band.y - band.x);
+	float half_texel = 0.5 / band.z;
+	if (v < half_texel || v > 1.0 - half_texel) {
+		return vec2(-1.0);
+	}
+	return vec2(fract(atan(p_dir.x, -p_dir.z) * (0.5 / M_PI) + 1.0), v);
+}
+
+// far_panorama(dir): the panorama's premultiplied colour and transmittance toward p_dir (as drawn from
+// PANORAMA_ORIGIN), filtered; alpha -1 where it holds nothing.
+vec4 sky_far_panorama(vec3 p_dir) {
+	vec2 uv = sky_far_panorama_uv(p_dir);
+	if (uv.x < 0.0) {
+		return vec4(0.0, 0.0, 0.0, -1.0);
+	}
+	return textureLod(sampler2D(far_panorama_color, SAMPLER_LINEAR_REPEAT), uv, 0.0);
+}
+
+// far_panorama_depth(dir): the distance from PANORAMA_ORIGIN the panorama drew toward p_dir (its nearest texel), -1
+// where it holds nothing.
+float sky_far_panorama_depth(vec3 p_dir) {
+	vec2 uv = sky_far_panorama_uv(p_dir);
+	if (uv.x < 0.0) {
+		return -1.0;
+	}
+	ivec2 size = ivec2(sky_scene_data.far_panorama_band.wz);
+	ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+	return texelFetch(sampler2D(far_panorama_depth, SAMPLER_NEAREST_CLAMP), texel, 0).r;
+}
 
 // REPROJECTION_SEGMENT and REPROJECTION_SEGMENTS: a compute pass may march each ray with several invocations, each
 // over its own stretch, composited front to back (sky.cpp, SKY_SEGMENTED). Raster passes march the whole ray.
@@ -244,6 +295,9 @@ void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_nor
 #if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
 	frag_reprojection_depth = reprojection_depth;
 #endif
+#ifdef USE_PANORAMA_PASS
+	return; // kept as the shader wrote it (no exposure, no fog): the passes that read it apply their own
+#endif
 
 	// Apply environment 'brightness' setting separately before fog to ensure consistent luminance.
 	frag_color.rgb = frag_color.rgb * params.brightness_multiplier;
@@ -290,7 +344,15 @@ void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_nor
 void main() {
 	vec2 uv = uv_interp * 0.5 + 0.5;
 	vec3 cube_normal;
-#ifdef USE_CUBEMAP_PASS
+#if defined(USE_PANORAMA_PASS)
+	{
+		// The far panorama's texel (sky_far_panorama_uv() the other way round).
+		vec4 band = sky_scene_data.far_panorama_band;
+		float az = uv.x * 2.0 * M_PI;
+		float el = mix(band.x, band.y, uv.y);
+		cube_normal = vec3(sin(az) * cos(el), sin(el), -cos(az) * cos(el));
+	}
+#elif defined(USE_CUBEMAP_PASS)
 	cube_normal = oct_to_vec3_with_border(uv, params.border_size.y);
 #else
 #ifdef USE_MULTIVIEW

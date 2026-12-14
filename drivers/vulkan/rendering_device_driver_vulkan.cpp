@@ -608,6 +608,10 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, false); // Required by VK_KHR_ray_tracing_pipeline when using pipeline libraries.
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
+	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
+	if (pipeline_stats_enabled) {
+		_register_requested_device_extension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, false);
+	}
 	if (Engine::get_singleton()->is_raytracing_validation_enabled()) {
 		_register_requested_device_extension(VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME, false);
 	}
@@ -1620,6 +1624,15 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &opacity_micromap_features;
 	}
 
+	// The extension's one feature; a driver that exposes the extension supports it.
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeline_executable_features = {};
+	if (enabled_device_extension_names.has(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
+		pipeline_executable_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR;
+		pipeline_executable_features.pNext = create_info_next;
+		pipeline_executable_features.pipelineExecutableInfo = VK_TRUE;
+		create_info_next = &pipeline_executable_features;
+	}
+
 	VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracing_pipeline_features = {};
 	if (raytracing_capabilities.raytracing_pipeline_support) {
 		raytracing_pipeline_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
@@ -1815,6 +1828,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 			device_functions.CreateRaytracingPipelinesKHR = PFN_vkCreateRayTracingPipelinesKHR(functions.GetDeviceProcAddr(vk_device, "vkCreateRayTracingPipelinesKHR"));
 			device_functions.GetRayTracingShaderGroupHandlesKHR = PFN_vkGetRayTracingShaderGroupHandlesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetRayTracingShaderGroupHandlesKHR"));
 			device_functions.CmdTraceRaysKHR = PFN_vkCmdTraceRaysKHR(functions.GetDeviceProcAddr(vk_device, "vkCmdTraceRaysKHR"));
+			device_functions.GetRayTracingShaderGroupStackSizeKHR = PFN_vkGetRayTracingShaderGroupStackSizeKHR(functions.GetDeviceProcAddr(vk_device, "vkGetRayTracingShaderGroupStackSizeKHR"));
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
+			device_functions.GetPipelineExecutablePropertiesKHR = PFN_vkGetPipelineExecutablePropertiesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetPipelineExecutablePropertiesKHR"));
+			device_functions.GetPipelineExecutableStatisticsKHR = PFN_vkGetPipelineExecutableStatisticsKHR(functions.GetDeviceProcAddr(vk_device, "vkGetPipelineExecutableStatisticsKHR"));
 		}
 	}
 
@@ -7774,6 +7793,10 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		own_miss_indices.push_back(_remap(p_miss_shader_indices[i]));
 	}
 
+	// PT_PIPELINE lines give one "pipeline" time for libraries and link together; this splits them.
+	const uint64_t libraries_start_usec = OS::get_singleton()->get_ticks_usec();
+	const uint64_t libraries_built_before = rt_library_build_count.get();
+
 	// Hit group libraries, then callable libraries: the link appends library groups in this order, after its own.
 	LocalVector<RaytracingPipelineID> libraries;
 	libraries.resize(p_hit_groups.size() + p_callable_shader_indices.size());
@@ -7857,13 +7880,25 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 				return RaytracingPipelineID();
 			}
 			libraries.insert(0, general);
-			return _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+			const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
+			const RaytracingPipelineID linked = _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+			_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, false);
+			return linked;
 		}
 	}
-	return _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
+	const RaytracingPipelineID linked = _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, own_shaders.size() > 0);
+	return linked;
 #else
 	return RaytracingPipelineID();
 #endif
+}
+
+void RenderingDeviceDriverVulkan::_rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages) {
+	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
+	// Built libraries count every thread's builds meanwhile, so it is exact only while one pipeline builds at a time.
+	print_line(vformat("RT_LINK libraries %d built %d in %.1f ms, link %.1f ms (%s, cache %s)", p_libraries, p_built, p_libraries_usec / 1000.0, p_link_usec / 1000.0, p_own_stages ? "own raygen/miss stages" : "libraries only", (p_own_stages || cache_links) && _rt_pipeline_cache() != VK_NULL_HANDLE ? "on" : "off"));
 }
 
 bool RenderingDeviceDriverVulkan::_rt_general_library_enabled() const {
@@ -8003,9 +8038,18 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	VkPipelineCreateFlags2CreateInfoKHR flags2_info = {};
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
 
+	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	}
+
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
+	rt_library_build_count.increment();
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, _rt_pipeline_cache(), 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
+	if (pipeline_stats_enabled) {
+		// Groups: general (raygen, miss) first, then hit groups (in the order the hit group slots were added), then callables.
+		_pipeline_stats_dump(vk_pipeline, vformat("rt_library general=%d hit_groups=%d callables=%d", p_general_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size()) + _pipeline_stats_shaders_label(p_shaders), shader_groups, group_count);
+	}
 
 	return RaytracingPipelineID(vk_pipeline);
 #else
@@ -8126,12 +8170,24 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 	VkPipelineCreateFlags2CreateInfoKHR flags2_info = {};
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
 
-	// A link of libraries alone compiles nothing, and its key (the library handles) changes with every rebuild: kept
-	// in the pipeline cache, each relink only added a copy of every library's code to the file.
-	const VkPipelineCache link_cache = p_shaders.size() ? _rt_pipeline_cache() : VK_NULL_HANDLE;
+	// A link of libraries alone used to skip the cache (its key held the library handles, so each relink only added
+	// a copy). On the 4090 that link is 5-25 s per variant and was redone on every launch (14 Dec run, two identical
+	// launches); drivers key a linked pipeline on its libraries' content (Mesa RADV radv_rt_pipeline_hash hashes each
+	// library's sha1), so cached links can hit next launch. rendering/pathtracing/precompile/cache_links turns it off.
+	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
+	const VkPipelineCache link_cache = (p_shaders.size() || cache_links) ? _rt_pipeline_cache() : VK_NULL_HANDLE;
+
+	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	}
+
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, link_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't link Vulkan raytracing pipeline (VkResult error %d).", err));
+	if (pipeline_stats_enabled) {
+		// Own groups only (raygen, miss, then own hit groups); each library's groups were printed when it was made.
+		_pipeline_stats_dump(vk_pipeline, vformat("rt_linked raygen=%d miss=%d own_hit_groups=%d libraries=%d", p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_own_hit_groups.size(), p_libraries.size()) + _pipeline_stats_shaders_label(p_shaders), shader_groups, own_group_count);
+	}
 
 	return RaytracingPipelineID(vk_pipeline);
 #else
@@ -8230,6 +8286,114 @@ void RenderingDeviceDriverVulkan::command_compute_dispatch_indirect(CommandBuffe
 
 // ----- PIPELINE -----
 
+// BERLENGA_PIPELINE_STATS: which shaders and specialization constants a ray tracing pipeline holds, so a line can be
+// matched to a material and to the scene's real RT flags (constant 0) and hit group kind (constant 1).
+String RenderingDeviceDriverVulkan::_pipeline_stats_shaders_label(VectorView<PipelineShader> p_shaders) {
+	String names;
+	for (uint32_t i = 0; i < p_shaders.size(); i++) {
+		const String name = String(((const ShaderInfo *)p_shaders[i].shader.id)->name).replace(" ", "_");
+		if (!names.split(",").has(name)) {
+			names += (names.is_empty() ? "" : ",") + name;
+		}
+	}
+	String spec;
+	if (p_shaders.size()) {
+		for (uint32_t k = 0; k < p_shaders[0].specialization_constants.size(); k++) {
+			spec += vformat("%sc%d=0x%x", spec.is_empty() ? "" : ",", p_shaders[0].specialization_constants[k].constant_id, p_shaders[0].specialization_constants[k].int_value);
+		}
+	}
+	return vformat(" shaders=%s spec=%s", names.is_empty() ? String("-") : names, spec.is_empty() ? String("-") : spec);
+}
+
+void RenderingDeviceDriverVulkan::_pipeline_stats_dump(VkPipeline p_pipeline, const String &p_kind, const VkRayTracingShaderGroupCreateInfoKHR *p_groups, uint32_t p_group_count) {
+	// BERLENGA_PIPELINE_STATS: one PIPELINE_STATS line per executable the driver reports (its own statistic names,
+	// spaces as _), then for ray tracing pipelines one RT_GROUP_STACK line with each group's stack bytes
+	// (g<i>=general/closest/any/intersection, - where the group has no such shader).
+	if (p_pipeline == VK_NULL_HANDLE) {
+		return;
+	}
+	const uint64_t id = (uint64_t)p_pipeline;
+	if (!device_functions.GetPipelineExecutablePropertiesKHR || !device_functions.GetPipelineExecutableStatisticsKHR) {
+		static bool warned = false;
+		if (!warned) {
+			warned = true;
+			print_line("PIPELINE_STATS unsupported: the driver has no VK_KHR_pipeline_executable_properties (RT_GROUP_STACK lines only).");
+		}
+	} else {
+		VkPipelineInfoKHR pipeline_info = {};
+		pipeline_info.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR;
+		pipeline_info.pipeline = p_pipeline;
+		uint32_t exe_count = 0;
+		device_functions.GetPipelineExecutablePropertiesKHR(vk_device, &pipeline_info, &exe_count, nullptr);
+		LocalVector<VkPipelineExecutablePropertiesKHR> exes;
+		exes.resize(exe_count);
+		for (VkPipelineExecutablePropertiesKHR &e : exes) {
+			e = {};
+			e.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR;
+		}
+		if (exe_count) {
+			device_functions.GetPipelineExecutablePropertiesKHR(vk_device, &pipeline_info, &exe_count, exes.ptr());
+		}
+		for (uint32_t i = 0; i < exe_count; i++) {
+			VkPipelineExecutableInfoKHR exe_info = {};
+			exe_info.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR;
+			exe_info.pipeline = p_pipeline;
+			exe_info.executableIndex = i;
+			uint32_t stat_count = 0;
+			device_functions.GetPipelineExecutableStatisticsKHR(vk_device, &exe_info, &stat_count, nullptr);
+			LocalVector<VkPipelineExecutableStatisticKHR> stats;
+			stats.resize(stat_count);
+			for (VkPipelineExecutableStatisticKHR &st : stats) {
+				st = {};
+				st.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR;
+			}
+			if (stat_count) {
+				device_functions.GetPipelineExecutableStatisticsKHR(vk_device, &exe_info, &stat_count, stats.ptr());
+			}
+			String line = vformat("PIPELINE_STATS 0x%x %s exe=%d name=\"%s\" stages=0x%x subgroup=%d", id, p_kind, i, String::utf8(exes[i].name), (uint64_t)exes[i].stages, exes[i].subgroupSize);
+			for (uint32_t j = 0; j < stat_count; j++) {
+				const VkPipelineExecutableStatisticKHR &st = stats[j];
+				String value;
+				switch (st.format) {
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:
+						value = st.value.b32 ? "true" : "false";
+						break;
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR:
+						value = itos(st.value.i64);
+						break;
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR:
+						value = String::num_uint64(st.value.u64);
+						break;
+					case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR:
+						value = String::num(st.value.f64);
+						break;
+					default:
+						value = "?";
+						break;
+				}
+				line += " " + String::utf8(st.name).replace(" ", "_") + "=" + value;
+			}
+			print_line(line);
+		}
+		if (exe_count == 0) {
+			print_line(vformat("PIPELINE_STATS 0x%x %s no executables reported", id, p_kind));
+		}
+	}
+	if (p_group_count && device_functions.GetRayTracingShaderGroupStackSizeKHR) {
+		String line = vformat("RT_GROUP_STACK 0x%x %s", id, p_kind);
+		for (uint32_t g = 0; g < p_group_count; g++) {
+			const VkRayTracingShaderGroupCreateInfoKHR &grp = p_groups[g];
+			const uint32_t shaders[4] = { grp.generalShader, grp.closestHitShader, grp.anyHitShader, grp.intersectionShader };
+			const VkShaderGroupShaderKHR kinds[4] = { VK_SHADER_GROUP_SHADER_GENERAL_KHR, VK_SHADER_GROUP_SHADER_CLOSEST_HIT_KHR, VK_SHADER_GROUP_SHADER_ANY_HIT_KHR, VK_SHADER_GROUP_SHADER_INTERSECTION_KHR };
+			line += vformat(" g%d=", g);
+			for (int k = 0; k < 4; k++) {
+				line += (k ? "/" : "") + (shaders[k] == VK_SHADER_UNUSED_KHR ? String("-") : String::num_uint64(device_functions.GetRayTracingShaderGroupStackSizeKHR(vk_device, p_pipeline, g, kinds[k])));
+			}
+		}
+		print_line(line);
+	}
+}
+
 RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
 	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.id;
 
@@ -8257,9 +8421,16 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 		pipeline_create_info.stage.pSpecializationInfo = specialization_info;
 	}
 
+	if (pipeline_stats_enabled && device_functions.GetPipelineExecutablePropertiesKHR) {
+		pipeline_create_info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	}
+
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	VkResult err = vkCreateComputePipelines(vk_device, pipelines_cache.vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, PipelineID(), vformat("Couldn't create Vulkan compute pipelines (VkResult error %d).", err));
+	if (pipeline_stats_enabled) {
+		_pipeline_stats_dump(vk_pipeline, "compute " + shader_info->name, nullptr, 0);
+	}
 
 	return PipelineID(vk_pipeline);
 }
