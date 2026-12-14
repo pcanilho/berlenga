@@ -2144,3 +2144,72 @@ Default off (0). Lavapipe, 480x270, raster, no reprojection, against budget 0: w
 which is what the budget bounds. The cost map (--debug-cost) shows the radiance, not the cost, over the near clouds in
 the shafts view, so its numbers there are not used. The 4090 A/B (meadow PT sky passes, budget 0 / 16 / 24 through the
 grass bench's --sky-params) decides the default.
+
+## Sky cost: the far clouds from a panorama (14 Dec 2026; issue 435, plan stage 1)
+
+Stage 1 of the 1 ms plan. The longest rays of the sky passes are the grazing ones over the horizon (130 to 210
+clear-air iterations at a low sun, up to 200 km of path), and on the 4090 a pass costs its slowest warp, so they
+set its time. Far clouds change slowly on screen: Nubis (Schneider, SIGGRAPH 2015, 2017; Nubis Cubed 2023) and
+Frostbite (Hillaire 2016) keep their far skies over many frames, and Unreal's real-time sky light capture is
+time-sliced over frames. A search for newer primary work (2025 and 2026 talks and engine notes) found no newer far
+cloud cache; a 2026 engine blog (Cinevva) describes blending a baked horizon cubemap past a fade distance, the same
+idea without parallax.
+
+Built (rendering/environment/sky/far_panorama, off; RD_SKY_PANORAMA overrides): a cylindrical band of directions
+(far_panorama_size 4096x640 over far_panorama_elevation -10 to 35 degrees) drawn by the sky shader's own half-res
+pass (AT_PANORAMA_PASS), a band of columns a frame (far_panorama_frames 64), on async compute where the radiance
+band runs. It holds the cumulus past cloud_far_split (12 km) from where it was started: premultiplied colour,
+transmittance, and an opacity-weighted depth. Two take turns (read the last finished, draw the next). The screen and
+radiance map passes march the cumulus up to the split and put the panorama's far clouds behind it, read along the
+parallax (the direction from the panorama's origin to the point at its depth), while the camera stays within
+cloud_far_panorama_reach (5%) of the split from that origin. A sun jump over a degree or another sky starts over.
+The near side marches the whole ray's lattice of long steps up to the first past the split and the panorama from
+there (marched with the steps of its own 12 km, the near side took eight times as many through clear air), so the
+two together sample what the whole ray would. cloud_far_panorama_blend (a running mean over the turns) is off: it
+kept the warm-up panorama (37.7 dB against the march; 46.1 dB without it). cloud_far_panorama 2 and 3 show the far
+clouds alone, as read and as marched.
+
+Lavapipe (480x270, panorama 2048x320 over 16 frames, frozen clouds, async compute variants):
+
+| view | half res | octmap | worst 256 px tile |
+|---|---|---|---|
+| shafts, sun 12, cover 0.6, reprojected | -47% | -36% | 48.3 dB |
+| shafts, no reprojection | -48% | -26% | 46.1 dB |
+| fair, sun 40, cover 0.35, no reprojection | -57% | -24% | 48.7 dB |
+| clouds overhead | -1% | -28% | 77.3 dB |
+
+Mean march iterations a pixel -12 to -20%, but the 99th percentile only -2 to -8%: the longest rays left are the
+near ones through cloud, so the 4090 (slowest warp) may gain less than lavapipe's summed work. The panorama itself
+cost 490 to 560 ms a frame on lavapipe at this size (41k rays a frame, more than the 480x270 screen's): the 4090 line
+(pc-jobs/next-batch-sky-far-panorama.md) measures it on the async queue, beside the frame, with splits 8, 12 and 20 km.
+
+Found on the way: since the sky's uniforms became a ring of two (frame overlap), one buffer of the ring could keep
+another viewport's lights (the boot splash's), and once the splash had gone every other frame drew no clouds at all.
+Fixed in PR 509; 4090 sky timings taken since then measured about half the cloud work.
+
+## Sky cost: plan stages 2, 4 and 5 (14 Dec 2026; issue 435)
+
+Stage 2 (a 2D cloud map and tiling 3D noise) is already in: the cover map bake (cover and cluster channels round the
+camera, 60 m texels, read by the sky and the CPU bakes) and the tiling noise volumes. What was left to bake was the
+cell walk (wc_cells): run twice over, it moved the half-res pass by 0 to 0.6% on lavapipe (noise about 5%), so it is
+under 3% of the cost and a bake of it gains nothing.
+
+Stage 4 (distance-field steps; Hart 1996, Nubis Cubed 2023's max(sdf, step), Moinet and Neyret 2025's bounded
+jumps) is the empty-space grid already in (cloud_skip, 128x128x32, whole long steps only): mean iterations -18%,
+the 99th percentile -2%. Tried on top of it and parked (fork/clouds/parked_14dec/clear_reach.diff): an exact
+analytic clearance, the gap to the nearest of the nine cells' widest outlines and the cover map's slope (per channel,
+baked) to the deck threshold, jumped in whole long steps. Frames identical (99 dB), but mean iterations -0.5% (fair),
+0 with a deck (cover 0.6: the deck may sit anywhere), the 99th percentile unchanged, and the pass 11 to 12% slower
+from the extra reads. The cells are 1.2 km and every cell may hold a cloud, so no point is more than about half a cell
+from an outline, a long step or two: the clear air left on the longest rays is between clouds, not round them.
+Also tried and dropped: a whole-grid jump that also ended the short steps early (-1 to -3% iterations, 53.6 dB) and
+fewer empty short steps before a long one (+3 to 4% slower).
+
+cloud_debug_cost 2 splits a pixel's iterations by kind (red long steps in clear air / 1024, green short steps that
+found nothing / 512, blue samples / 8192). Shafts view (sun 12, cover 0.6): mean 37.7 long, 15.6 empty short, 1.9
+samples; at the 99th percentile 65 long, 76 empty short. The longest rays are grazing ones that skim cloud edges: the
+long steps' cheap sample finds an edge, the short steps walk four empties and go back to long steps, over and over.
+What shortens them is fewer such rays (the far panorama, stage 1) or a cheaper short step, not longer jumps.
+
+Stage 5 (a near/far split) is stage 1's split: cloud_far_split (12 km) marches the near clouds every frame and takes
+the far ones from the panorama; the 4090 line takes splits of 8, 12 and 20 km.

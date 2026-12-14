@@ -19,6 +19,11 @@
 #   smoke    (minutes)  one lavapipe launch of docs/bench/rt_gi: the RT GI tier and a path traced shot with ReSTIR
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
+#   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
+#                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
+#                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
+#                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
+#                       --no-memory skips it
 #   lifetime (seconds)  any launch above that printed "RD lifetime:" (a GPU resource freed while frames in flight use it)
 #   --projects "DIR|ARGS ..."  bench projects for the shader pass (ARGS after the project's "--", | for spaces)
 #   --quick  static + clang only (the pre-commit hook)
@@ -30,7 +35,7 @@
 # Exit status 1 when any check fails; the summary at the end names each one.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-QUICK=0; SMOKE=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
+QUICK=0; SMOKE=1; MEMORY=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
 PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass docs/bench/cloth_pt"
 FRAMES=${PRECHECK_FRAMES:-3}
@@ -38,6 +43,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 		--quick) QUICK=1 ;;
 		--no-smoke) SMOKE=0 ;;
+		--no-memory) MEMORY=0 ;;
 		--keep-spv) KEEP_SPV=1 ;;
 		--base) BASE=$2; shift ;;
 		--godot) GODOT=$2; shift ;;
@@ -205,6 +211,27 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 		echo "$hits"; result FAIL "smoke rt_gi tier + ReSTIR pt (rc=$rc; see $OUT/smoke_rtgi.log)"
 	else
 		result PASS "smoke rt_gi tier + ReSTIR pt ($(ls "$OUT"/smoke_rtgi_*.png 2>/dev/null | wc -l) stills)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ]; then
+	echo "== memory: grass path traced with RD_MEMORY_REPORT (lavapipe), growth gate"
+	# Repeat failures on the 4090 (7 Dec Mega copies 41 GB, 9 Dec ray proxies, 14 Dec captured merges 700 -> 1922):
+	# any category still growing after the scene settles is a cache with no bound.
+	bench_snapshot docs/bench/grass
+	VK_ICD_FILENAMES=$ICD RD_MEMORY_REPORT=20 timeout 1800 xvfb-run -a "$GODOT" --path docs/bench/grass --rendering-driver vulkan \
+		--fixed-fps 30 --resolution 160x90 -- --wind=7,0 --spp=1 --frames=120 --out="$OUT/memory_grass.png" >"$OUT/memory_grass.log" 2>&1
+	rc=$?
+	bench_restore docs/bench/grass
+	python3 tools/vram_gate.py "$OUT/memory_grass.log" --settle-samples 2 > "$OUT/memory_grass.gate" 2>&1
+	grc=$?
+	cat "$OUT/memory_grass.gate"
+	if [ $rc -ne 0 ]; then
+		result FAIL "memory grass PT (rc=$rc; see $OUT/memory_grass.log)"
+	elif [ $grc -ne 0 ]; then
+		result FAIL "memory grass PT ($(grep -m1 -E 'FAIL|NO SAMPLES' "$OUT/memory_grass.gate"))"
+	else
+		result PASS "memory grass PT ($(grep -m1 -oE 'projected peak [0-9]+ MB' "$OUT/memory_grass.gate"), no category growing)"
 	fi
 fi
 
