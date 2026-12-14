@@ -9095,6 +9095,22 @@ void RenderingDeviceDriverVulkan::get_allocator_memory_info(uint64_t &r_allocati
 	}
 }
 
+void RenderingDeviceDriverVulkan::get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
+	r_range_count = 0;
+	r_largest_range = 0;
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaTotalStatistics stats = {};
+	vmaCalculateStatistics(allocator, &stats);
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		if (!(memory_properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+			continue;
+		}
+		r_range_count += stats.memoryHeap[i].unusedRangeCount;
+		r_largest_range = MAX(r_largest_range, uint64_t(stats.memoryHeap[i].unusedRangeSizeMax));
+	}
+}
+
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
 	r_budget = 0;
 	r_usage = 0;

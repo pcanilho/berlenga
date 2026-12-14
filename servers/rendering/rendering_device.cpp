@@ -9633,6 +9633,16 @@ void RenderingDevice::_log_memory_report() {
 		print_line(vformat("  video memory: process %.1f MB of budget %.1f MB; allocator blocks %.1f MB in %d, allocations %.1f MB in %d, free inside blocks %.1f MB; outside the allocator %.1f MB.",
 				video_usage * mb, video_budget * mb, block_bytes * mb, block_count, allocation_bytes * mb, allocation_count,
 				(int64_t(block_bytes) - int64_t(allocation_bytes)) * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb));
+		uint32_t free_ranges = 0;
+		uint64_t largest_free = 0;
+		driver->get_allocator_free_ranges(free_ranges, largest_free);
+		if (free_ranges > 0) {
+			// Fragmentation check: the free space above split into ranges. A mean range far below the largest
+			// allocations being made means freed holes new allocations can't reuse.
+			const int64_t free_bytes = int64_t(block_bytes) - int64_t(allocation_bytes);
+			print_line(vformat("  free inside blocks: %d ranges, largest %.1f MB, mean %.2f MB.", free_ranges, largest_free * mb,
+					free_bytes > 0 ? double(free_bytes) / free_ranges * mb : 0.0));
+		}
 	}
 	const uint32_t shown = MIN(entries.size(), 32u);
 	for (uint32_t i = 0; i < shown; i++) {
