@@ -1,0 +1,90 @@
+# Cluster BLAS on main: plan (14 Dec)
+
+Step "cluster BLAS from the raster clusters on main" of the Nanite-class geometry path (Paulo picked "Start Nanite
+path in parallel now", 14 Dec). Goal: the path tracer builds its ray geometry from the same cluster LOD hierarchy the
+raster draws (PR 441), through cluster acceleration structures (VK_NV_cluster_acceleration_structure, RTX Mega
+Geometry), with leaf-card meshes in the hierarchy too. This is the base a streaming thread builds on (cluster pages in
+a fixed pool, Nanite and Mega Geometry 2.0 style), so the API below is shared before the code lands.
+
+## Sources (newest first)
+
+- nvpro `vk_lod_clusters` (4 Dec 2026): `streaming.md`, `clas_allocation.md`, `blas_sharing.md`, `blas_caching.md`,
+  `blas_merging.md`, `hitbased_streaming.md`. Group is the streaming unit; persistent CLAS allocator; coarsest groups
+  always resident; requests read back a frame later; hit-based ageing keeps groups only secondary rays reach.
+- RTXMG 2.2.1 (6 Nov 2026, `docs/ClusterLOD.md`): per-instance cut, CLAS budget with adaptive error (85% / 70%, 2% a
+  frame).
+- Mega Geometry 2.0 (Sep 2026): clusters streamed into 2 GB AS + 2 GB geometry pools; Zorah 1.5 of 31 GB resident.
+- Unreal 5.9 Nanite Foliage (Epic docs): far aggregate foliage as voxel bricks (4x4x4, up to 128 a cluster), chosen
+  when their error is lower than triangles'; this replaced Nanite's older area preservation (surviving triangles grown
+  to keep the covered area). Assemblies: parts encoded once in the hierarchy. Animation stops below 0.1 screen size.
+- meshoptimizer 1.1 `clusterlod.h` (in thirdparty, used by PR 441): `simplify_dilate_borders` ("dilate open borders
+  for each cluster to try to mitigate area loss; most useful for foliage"), `simplify_permissive` with
+  `attribute_protect_mask`, `simplify_error_edge_limit` (remove subpixel triangles even when attribute error is high).
+- AMD tetrahedral cages and NVIDIA massive dynamic foliage (HPG 2026): animated foliage traces a shared rest pose or
+  rigid pieces past a cutoff; per-frame cluster rebuilds only where animation shows.
+
+## What exists
+
+- PR 441 (open, plants thread): cluster culling and a cluster LOD hierarchy per big mesh surface for the raster
+  (`rendering/gpu_driven/cluster_lod`, clodBuild 128-triangle clusters, `simplify_permissive` off). Leaf-card meshes
+  opt out with `RenderingServer.mesh_set_cluster_lod(mesh, false)` (vegetation_field_3d.cpp), because their shader
+  shrinks cards with distance and grows the survivors, which a rest-shape hierarchy can't match.
+- Stack `claude/cluster-lod-streaming-1797182659` (on PR 441 + main): RD cluster operations, the path tracer's
+  `RTClusters` (cluster templates per animated surface, instantiated each frame), the per-copy DAG cut
+  (`_dag_template`, `_partition_dag`, `_cut`, `_adapt_lod_budget`), partitioned TLAS by streaming cell, BLAS prewarm.
+  About 4,000 lines in the four core files. All off by default; 4090 A/B lines in pc-jobs/next-batch-mega-geometry.md.
+
+## Landing order (each its own PR on main, each green on the Precheck, each off until its 4090 line passes)
+
+1. **PR 441 merges** (its own thread). Everything below needs its hierarchy.
+2. **RD cluster acceleration structures.** Capability query, `cluster_get_build_sizes`, record encoders (template,
+   instantiate, bottom level), cluster builds in the AS build batch, `blas_create_from_cluster`. Generic RD, no
+   renderer change; lavapipe reports no support, so the Precheck covers only the fallbacks. Vulkan only.
+3. **Path tracer cluster BLASes for animated surfaces.** `RTClusters` templates and per-frame instantiation, plus the
+   per-copy DAG cut and CLAS budget (settings `pathtracing/cluster_lod`, `cluster_lod_pixel_error` 1.0,
+   `cluster_lod_budget_mb` 2048). Captured copies under PR 518's capture budget trace a cut; OMM copies and merged
+   MultiMesh copies keep plain templates.
+4. **Leaves in the hierarchy** (below).
+5. **Cached DAG-level BLASes for static instances** (`blas_caching.md`), only if the far-LOD 4090 line pays: per mesh
+   the coarsest N levels (4) built once; each instance's TLAS record points at the level its conservative range test
+   allows. Needs the persistent CLAS allocator, which is also what streaming needs, so it goes in here either way.
+
+Partitioned TLAS by cell and BLAS prewarm (`instance_set_streaming_cell`, `instance_set_rt_prewarm`) go with step 1 of
+the geometry path (shared plant geometry), not here.
+
+## Leaves
+
+The shader-side card reduction and a cluster hierarchy must not both act on one mesh. Plan:
+
+- Build leaf-card hierarchies with `simplify_dilate_borders` on and `simplify_permissive` with UV seams in
+  `attribute_protect_mask` (meshoptimizer's own foliage setting; it is the area preservation Nanite used before
+  voxels). The mesh says it is foliage (a surface flag set by the plant generators) rather than the engine guessing.
+- When a card mesh has a hierarchy, its shader's card reduction turns off for it (a per-surface flag the material's
+  `plant_pose()` reads), so the hierarchy alone chooses detail, in raster and in the path tracer alike.
+- Gate: PT and raster stills of the bamboo meadow and the trees bench at 100% crop, hierarchy vs today's discrete card
+  reduction, no 256 px crop under 45 dB; and the leaf coverage (alpha-tested pixel share) within 2% at 50, 150 and
+  400 m. Coordinate with the plants thread before changing their opt-out.
+- Far foliage mass (voxels or OMM planes) stays a later step of the geometry path.
+
+## API shared with the streaming thread
+
+Unit of residency: the hierarchy's **group** (clodBuild group: contiguous clusters with one own sphere and error and one
+parent sphere and error), as in `vk_lod_clusters`.
+
+- Mesh storage, per surface with a hierarchy (exists on the stack): `mesh_surface_get_cluster_dag(surface,
+  &index_buffer, &index_count, &index_16, &table)` returns the cluster count; the host table has one row per cluster
+  (first index, triangle count, own sphere and error, parent sphere and error). To add for streaming:
+  `mesh_surface_get_cluster_groups(surface)` (first cluster, cluster count, level, own and parent sphere and error,
+  byte range of its vertices and indices) so a pager moves groups without parsing rows.
+- Residency hook the path tracer calls, the streaming thread implements: `is_group_resident(surface, group)` and the
+  group's CLAS address in the persistent allocator. The cut walks resident groups only and stops at the finest
+  resident level; the coarsest level is always resident.
+- Requests out: per frame, the groups the cut wanted but found missing, with a priority (projected error), written to
+  a list the pager reads (CPU now; a GPU buffer read back a frame later once the cut moves to the GPU). Hits on a group
+  refresh its age (hit-based ageing).
+- Budgets: `cluster_lod_budget_mb` stays the per-frame CLAS cap; the pool sizes are the pager's settings.
+
+## Not doing
+
+- No per-copy cut for merged MultiMesh copies (one cut per merge is later work).
+- No GPU cut until the CPU cut shows in RT_TLAS_CPU at open-world counts.
