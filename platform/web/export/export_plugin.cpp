@@ -35,6 +35,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
+#include "core/io/resource_loader.h"
 #include "core/io/zip_io.h"
 #include "core/os/os.h"
 #include "editor/editor_string_names.h"
@@ -181,6 +182,14 @@ void EditorExportPlatformWeb::_fix_html(Vector<uint8_t> &p_html, const Ref<Edito
 	RSE::SplashStretchMode boot_splash_stretch_mode = get_project_setting(p_preset, "application/boot_splash/stretch_mode");
 	godot_splash_classes.push_back("fullsize--" + String(((boot_splash_stretch_mode != RSE::SplashStretchMode::SPLASH_STRETCH_MODE_DISABLED) ? "true" : "false")));
 	godot_splash_classes.push_back("use-filter--" + String(get_project_setting(p_preset, "application/boot_splash/use_filter")));
+	// Berlenga: the page draws the engine's boot splash (docs/ideas/boot-splash-progress.md) until the engine takes it
+	// over in the same place, so it needs the exact stretch mode, whether the image is the default mark, and whether
+	// the splash shows progress at all.
+	godot_splash_classes.push_back("stretch-mode--" + itos((int)boot_splash_stretch_mode));
+	const String splash_path = String(get_project_setting(p_preset, "application/boot_splash/image")).strip_edges();
+	const bool default_mark = (bool)get_project_setting(p_preset, "application/boot_splash/show_image") && (splash_path.is_empty() || !ResourceLoader::exists(splash_path));
+	godot_splash_classes.push_back("default-mark--" + String(default_mark ? "true" : "false"));
+	godot_splash_classes.push_back("show-progress--" + String(get_project_setting(p_preset, "application/boot_splash/show_progress")));
 	replaces["$GODOT_SPLASH_CLASSES"] = String(" ").join(godot_splash_classes);
 	replaces["$GODOT_SPLASH"] = p_name + ".png";
 

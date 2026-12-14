@@ -84,6 +84,10 @@ private:
 	uint64_t finished_base = 0;
 	bool shaders_seen = false; // A compile was queued during the warm-up.
 	double phase_time = 0.0; // Since the label last changed, for its fade-in.
+	// Share of the loading segment already shown by the page before the engine ran (the Web export's HTML splash,
+	// passed as --boot-splash-from=<fraction>). The splash then carries on from there, with no fade-in.
+	double page_share = 0.0;
+	double _after_page(double p_fraction) const { return page_share + (1.0 - page_share) * p_fraction; }
 
 	uint64_t start_usec = 0;
 	uint64_t last_step_usec = 0;

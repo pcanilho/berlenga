@@ -6,6 +6,7 @@
 	<description>
 		A square of [member size] over the ground at [member cell_size], centred on the node and aligned with its axes. The ground is measured once by ray casts down through every cell (static bodies on [member ground_collision_mask], so terrain, rocks, walls and buildings all count; a cell with nothing under it is a drain). Water comes from [member sources], rain ([member rain_rate], plus the active [code]WeatherMap3D[/code]'s with [member rain_from_weather]) and [method add_water], and can start filled up to [member fill_height]. It leaves over the open edges ([member open_edges]) and by soaking in ([member infiltration_rate]).
 		Solved on the CPU every physics tick with virtual pipes (O'Brien and Hodgins 1995; Mei, Decaudin and Hu 2007): per cell a depth and four outflows, each accelerated by the difference in surface height to the neighbour, slowed by [member friction], and scaled down together when they would take more water than the cell holds. Volume is kept exactly, depth never goes negative, and fronts wet and dry ground without special cases. Substeps keep each step under the speed of the fastest gravity wave (at most 16 a tick).
+		With the project setting [code]physics/physx_3d/water/live_water_gpu[/code] (off until it is timed on a GPU) the same step runs as a compute shader and the water stays on the GPU; the surface, the queries ([method sample_depth], [method sample_height], [method sample_flow], [method get_total_volume]) and the wetness read a copy brought back a few ticks behind. Water poured with [method add_water] joins at the next tick. A [member streaming] area, or a run with no rendering device, solves on the CPU.
 		Drawn with [PhysXRiver3D]'s surface (clear water, shadows, sky and sun reflections, white water where it runs fast and shoots, and the path tracer's refracting medium): a vertex per cell, triangles only where water is. The waterline falls between a wet cell and a dry one.
 		Changing [member size], [member cell_size], [member ground_collision_mask] or the fill, or moving the node, starts over; [method update_ground] measures the ground again and keeps the water (a dam removed).
 	</description>
@@ -62,6 +63,12 @@
 			<return type="ShaderMaterial" />
 			<description>
 				The surface's material (the river's shader); its parameters can be changed.
+			</description>
+		</method>
+		<method name="is_solving_on_gpu" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the water is solved on the GPU (see [code]physics/physx_3d/water/live_water_gpu[/code]); known after the first physics tick.
 			</description>
 		</method>
 		<method name="reset">
