@@ -21,6 +21,8 @@
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
 #   --projects "DIR|ARGS ..."  bench projects for the shader pass (ARGS after the project's "--", | for spaces)
 #   --quick  static + clang only (the pre-commit hook)
+#   PRECHECK_ICD=FILE  the lavapipe ICD json to draw with (default: the distribution's, else /opt/lavapipe; Mesa 26.0
+#            and 26.1 are refused, their llvmpipe crashes the path tracer)
 #   --keep-spv  keep every SPIR-V module in --out (default: only the invalid ones and failed sources, ~200 MB less)
 #   Bench projects are put back as they were after each launch (project.godot rewrites, new .uid files).
 #
@@ -40,7 +42,7 @@ while [ $# -gt 0 ]; do
 		--godot) GODOT=$2; shift ;;
 		--projects) PROJECTS=$2; shift ;;
 		--out) OUT=$2; shift ;;
-		-h|--help) sed -n "3,24p" "$0"; exit 0 ;;
+		-h|--help) sed -n "3,26p" "$0"; exit 0 ;;
 		*) echo "precheck: unknown option $1"; exit 2 ;;
 	esac
 	shift
@@ -48,6 +50,30 @@ done
 mkdir -p "$OUT"
 declare -a RESULTS=(); FAILED=0
 result() { RESULTS+=("$(printf '%-6s %s' "$1" "$2")"); [ "$1" = PASS ] || [ "$1" = SKIP ] || FAILED=1; }
+
+# The lavapipe the launches draw with: PRECHECK_ICD when set, else the distribution's (mesa-vulkan-drivers), else
+# /opt/lavapipe. Mesa 26.0 and 26.1 are skipped: their llvmpipe reads a null buffer descriptor where a shader touches a
+# storage buffer in a branch no invocation takes (lane 0's descriptor, empty exec mask) and crashes with SIGSEGV in
+# JIT code; the path tracer's light visibility memory does that with any positional light (shadow_rays bench, 13 Dec).
+# Fixed in Mesa 26.2 by gallivm commit 63b89856 ("don't deref a NULL buffer descriptor with an empty exec mask").
+lavapipe_mesa() {
+	local lib
+	lib=$(sed -n 's/.*"library_path": *"\([^"]*\)".*/\1/p' "$1" | head -n1)
+	case $lib in /*) ;; *) lib=$(ldconfig -p 2>/dev/null | awk -v l="$lib" '$1 == l { print $NF; exit }') ;; esac
+	[ -f "$lib" ] && grep -aoE -m1 'Mesa [0-9]+\.[0-9]+\.[0-9]+' "$lib" | head -n1
+}
+pick_lavapipe() {
+	ICD=""; ICD_MESA=""; ICD_WHY=""
+	local c v
+	for c in ${PRECHECK_ICD:-} /usr/share/vulkan/icd.d/lvp_icd*.json /opt/lavapipe/lvp_icd.json; do
+		[ -f "$c" ] || continue
+		v=$(lavapipe_mesa "$c")
+		case $v in
+			"Mesa 26.0."* | "Mesa 26.1."*) ICD_WHY="${ICD_WHY:+$ICD_WHY; }$c is $v, whose llvmpipe crashes the path tracer (fixed in 26.2): apt-get install mesa-vulkan-drivers, or PRECHECK_ICD=<Mesa 25.x or >= 26.2 lvp_icd.json>" ;;
+			*) ICD=$c; ICD_MESA=${v:-Mesa version unknown}; return ;;
+		esac
+	done
+}
 
 # Launching a bench (import, first run) rewrites its project.godot and adds .uid files: put the tree back as it was,
 # so a refresh checkout after the gate is never blocked. Only files the launch changed are touched.
@@ -107,12 +133,13 @@ fi
 
 if [ $QUICK = 0 ]; then
 	echo "== every shader variant (BERLENGA_SHADER_CHECK on lavapipe)"
-	ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n1)
+	pick_lavapipe
 	if [ ! -x "$GODOT" ]; then
 		result FAIL "shader variants (no editor build at $GODOT; build it or pass --godot)"
 	elif [ -z "$ICD" ]; then
-		result FAIL "shader variants (lavapipe missing: apt-get install mesa-vulkan-drivers)"
+		result FAIL "shader variants (${ICD_WHY:-lavapipe missing: apt-get install mesa-vulkan-drivers})"
 	else
+		echo "lavapipe: $ICD ($ICD_MESA)"
 		# spirv-val as new as our glslang (a distribution's lags it and rejects newer capabilities).
 		SPIRV_VAL=$(tools/precheck_spirv_tools.sh 2>"$OUT/spirv_tools.log") || SPIRV_VAL=""
 		[ -n "$SPIRV_VAL" ] || result FAIL "spirv-val (could not build SPIRV-Tools; see $OUT/spirv_tools.log)"
