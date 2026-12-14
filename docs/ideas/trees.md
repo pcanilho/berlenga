@@ -4798,7 +4798,10 @@ Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
   `tree_shoot_leaves`.
 - VegetationField3D near cells draw, per tree, one MultiMeshInstance3D per prototype sharing the variant's MultiMesh
   (up to 18 draws a near tree), with the cell's range and crossfade and `shoot_tree_root` set to the tree's
-  position. The path tracer merges a MultiMesh once per resource, so all trees of a variant share it.
+  position. The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
+  added for this: over `multimesh_merged_blas_max_triangles` a MultiMesh was expanded into one top-level entry per
+  record, some 170,000 per glade beech for every near tree), shared by every tree of the variant as the grown leaves'
+  near mesh was; prototype meshes stay uncompressed for the bake.
 - Off for needles, palms, clipped shrubs, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
   stones, beaver waist, fire bands), with `skip_lods`, and under 1,000 leafy shoots (`SHOOT_MIN_NODES`): deer wood
   saplings have under 200 (0.2 MB a mesh) and stand trees over 5,000; on a sapling's few prototypes the leaves read

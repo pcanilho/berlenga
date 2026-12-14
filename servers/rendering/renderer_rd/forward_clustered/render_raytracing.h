@@ -1146,6 +1146,7 @@ struct RTInstanceSource {
 	bool particles = false; // Particle systems have no triangle cap and no CPU fallback.
 	bool world_space = false; // Records are already in world space; the TLAS instance uses identity.
 	bool instanced = false; // multimesh_set_rt_instanced(): one TLAS entry per record, never a merged BLAS.
+	bool merged = false; // multimesh_set_rt_merged(): one merged BLAS whatever the triangle cap (unless instanced).
 	float offscreen_cull = 0.0f; // multimesh_set_rt_offscreen_cull(): degrees; records this small and off screen stay out.
 };
 
