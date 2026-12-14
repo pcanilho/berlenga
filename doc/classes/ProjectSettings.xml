@@ -3378,6 +3378,9 @@
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>
+		<member name="rendering/pathtracing/curved_mirror_motion" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature [i]k[/i] shows a point at distance [i]d[/i] at virtual depth [i]d / (1 + 2kd)[/i], magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing. Primary surface replacement (the reflected surface's guides standing in for a perfect mirror's) then only runs on mirrors that are flat over the reflection distance. If [code]false[/code], every reflector is treated as a plane. Takes effect on the next frame.
+		</member>
 		<member name="rendering/pathtracing/debug_heatmap_max_ticks" type="float" setter="" getter="" default="100000.0">
 			Elapsed device clock ticks mapped to purple in [constant Environment.RT_DEBUG_TIMING_HEATMAP]. Zero ticks map to green, with cyan halfway through the range. Larger durations saturate at purple. Adjust this to the scene and GPU; Vulkan does not define a portable clock period for shader clocks. Measures all samples per pixel together.
 		</member>
