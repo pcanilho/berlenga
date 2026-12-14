@@ -2522,6 +2522,40 @@ buoyancy. Later, the same tiles stream over a whole world (tile manager, LOD, sl
 - Not yet: GPU solver, depth over 3 m shading (the river depth encoding), muddy water colour,
   streaming over a whole world (step c, only if wanted).
 
+### Built (14 Dec): the placed live water's solver on the GPU
+
+The coverage audit of 14 Dec found the live water's CPU solver at 1.2 to 3 ms a tick (11 ms in a dam break), the
+first step of "The full live version" not yet built. Research first (newest first):
+- Fluid Frenzy (Unity, docs updated 12 Dec 2026): two GPU solvers, "Flux" (virtual pipes, mass kept) and "Flow"
+  (height and velocity); the state stays on the GPU; the CPU's copy comes back by asynchronous readback "a few
+  frames" behind, with an interval, a cap on reads in flight and time slicing; floaters and flow mapping read it.
+- lisyarus/webgpu-shallow-water (2026): virtual pipes in WebGPU compute, six stages a step (boundary flows, flow
+  acceleration, outflow scaling, water advection, per-cell velocity, particles); one fixed dt.
+- Fluid Flux 3 (Unreal, Nov 2024 devlog) and Unreal's Niagara Fluids shallow water template publish no solver
+  detail; no newer talk covers a GPU pipe solver for games. Mei, Decaudin and Hu 2007 is the method itself.
+
+Built: `live_water.glsl` runs the CPU step's arithmetic unchanged, one cell per invocation, three passes a substep
+in one compute list (water in: poured, rain and soaking, sources; the four outflows scaled to what the cell holds;
+the depth, the mean flow, white water and what left over the edges). The state (depth, velocity, foam, loss) is
+one buffer, read back asynchronously each tick in one copy. The CPU keeps choosing the substeps (CFL on its copy
+plus what was poured since), and sends only what changed: the ground and the whole state after a measure, the
+bodies' heights, the sources' inflow per cell (recomputed and compared, sent when it moves), water poured with
+`add_water()` (joins at the next tick). Drawing, `sample_*`, `get_total_volume()` and contact wetness read the CPU
+copy, as before. Streaming areas stay on the CPU (their edges trade water with sleeping tiles every substep).
+`LiveWaterGPU` holds the device objects (render thread), as GroundRipplesGPU does.
+
+- Setting `physics/physx_3d/water/live_water_gpu`, off until timed on a GPU (then on by default if it holds).
+  `is_solving_on_gpu()`; with no rendering device (`--headless`) it solves on the CPU.
+- Parity (lavapipe, dam break, 158 x 158 cells, 200 ticks, `BERLENGA_LIVE_WATER_GPU_SYNC=1` so both step from the
+  same water): every depth identical (max difference 0.0 m), loss 210.075 vs 210.082 m^3 (summation order).
+- Asynchronous (the default): the copy runs about 3 ticks behind on lavapipe; frames by eye the same water.
+- Main-thread cost (dam break, cloud CPU, mean from tick 31): CPU 4.53 ms a tick (worst 6.9), GPU 0.085 ms
+  (worst 0.31), which includes rebuilding the surface mesh from the copy.
+- Bench: live_water `--gpu`, `--dump=path` (volume, loss, depth every 0.5 m; prints the main-thread cost and the
+  frame GPU time). PC job pc-jobs/next-batch-live-water-gpu.md.
+- Not yet: the surface drawn straight from the GPU state (vertex shader reading it, so no mesh rebuild and no
+  readback for drawing); streaming tiles on the GPU; level of detail.
+
 ### Built (15 Nov): wet and dry fronts in the live window (step b)
 
 The live window (rivers, lakes and sea round the camera) now lets its water run up onto dry ground

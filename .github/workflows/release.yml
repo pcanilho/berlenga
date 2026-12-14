@@ -1,7 +1,7 @@
 name: Release (editor builds)
 
-# Builds the Windows, macOS and Linux editors and the Windows and Linux export templates from main
-# and publishes them as the latest release. Windows, Linux, the templates and the GDExtension API
+# Builds the Windows, macOS and Linux editors and the export templates (Windows, Linux, Web,
+# Android, macOS, iOS) from main and publishes them as the latest release. Windows, Linux, the templates and the GDExtension API
 # are also built with precision=double (Large World Coordinates) as extra "-double" downloads;
 # single precision stays the default. A failed double build only leaves the double downloads out.
 # Another branch or commit can be built on demand; its zips stay workflow artifacts.
@@ -23,6 +23,10 @@ on:
         default: false
       skip_macos:
         description: Leave the macOS build out (for when hosted macOS runners are unavailable)
+        type: boolean
+        default: false
+      platform_templates:
+        description: Build-only runs also build the Web, Android, macOS and iOS export templates (releases always do)
         type: boolean
         default: false
       aftermath:
@@ -458,13 +462,306 @@ jobs:
           name: template-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
 
+  # Web, Android, macOS and iOS export templates. PhysX, Blast and Flow have no SDK for these
+  # platforms, so the godot_physx module is left out of them (Jolt/Godot Physics remain).
+  # Build-only runs skip them unless platform_templates is set.
+  web-templates:
+    permissions:
+      contents: read
+    needs: check
+    if: needs.check.outputs.publish == 'true' && (!inputs.build_only || inputs.platform_templates)
+    name: template (web ${{ matrix.target }}${{ matrix.v.threads == 'no' && ' nothreads' || '' }}${{ matrix.v.dlink == 'yes' && ' dlink' || '' }}${{ matrix.precision == 'double' && ' double' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [template_release, template_debug]
+        v:
+          - { threads: "yes", dlink: "no", name: web }
+          - { threads: "no", dlink: "no", name: web_nothreads }
+          - { threads: "yes", dlink: "yes", name: web_dlink }
+          - { threads: "no", dlink: "yes", name: web_dlink_nothreads }
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+        exclude:
+          # GDExtension on the web stays single precision
+          - precision: double
+            v: { threads: "yes", dlink: "yes", name: web_dlink }
+          - precision: double
+            v: { threads: "no", dlink: "yes", name: web_dlink_nothreads }
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      # Godot's minimum is 4.0.0; this is the version upstream's web CI builds with.
+      EM_VERSION: 4.0.11
+      TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-web-${{ matrix.v.name }}-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-web-${{ matrix.v.name }}-${{ matrix.target }}-${{ matrix.precision }}|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Emscripten
+        run: |
+          git clone -q --depth 1 --branch "$EM_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EM_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EM_VERSION"
+
+      - name: Build
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcc --version | head -1
+          scons platform=web target=${{ matrix.target }} precision=${{ matrix.precision }} threads=${{ matrix.v.threads }} dlink_enabled=${{ matrix.v.dlink }} optimize=size lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=4
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-web-${{ matrix.v.name }}-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+        continue-on-error: true
+
+      - name: Package
+        run: |
+          # Named as the editor's Export Templates manager expects them (web_release.zip, ...).
+          kind=${{ matrix.target }}; kind=${kind#template_}
+          mkdir -p "$TPL_DIR"
+          zips=(bin/godot.web.*.zip)
+          [ ${#zips[@]} -eq 1 ] || { echo "::error::expected one web zip, got: ${zips[*]}"; exit 1; }
+          cp "${zips[0]}" "$TPL_DIR/${{ matrix.v.name }}_$kind.zip"
+          ls -la "$TPL_DIR"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-${{ matrix.v.name }}-${{ matrix.target }}${{ matrix.precision == 'double' && '-double' || '' }}
+          path: tpl/
+
+  android-libs:
+    permissions:
+      contents: read
+    needs: check
+    if: needs.check.outputs.publish == 'true' && (!inputs.build_only || inputs.platform_templates)
+    name: template (android ${{ matrix.target }}${{ matrix.precision == 'double' && ' double' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [template_release, template_debug]
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-android-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-android-${{ matrix.target }}-${{ matrix.precision }}|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Android NDK
+        run: |
+          # The NDK version platform/android/detect.py asks for.
+          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
+          echo "NDK $ndk"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+          ls "$ANDROID_HOME/ndk"
+
+      - name: Build
+        run: |
+          # The libraries land in platform/android/java/lib/libs/<debug|release>/<abi>/.
+          for arch in arm32 arm64 x86_64; do
+            scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no cache_path="$SCONS_CACHE" cache_limit=7
+          done
+          find platform/android/java/lib/libs -name '*.so' | xargs ls -la
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-android-${{ matrix.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+        continue-on-error: true
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-libs-${{ matrix.target }}-${{ matrix.precision }}
+          path: platform/android/java/lib/libs/
+          # only the pack job reads these
+          retention-days: 3
+
+  android-templates:
+    permissions:
+      contents: read
+    needs: [check, android-libs]
+    if: always() && needs.check.outputs.publish == 'true' && (!inputs.build_only || inputs.platform_templates)
+    name: template (android pack${{ matrix.precision == 'double' && ' double' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Download the native libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: android-libs-*-${{ matrix.precision }}
+          path: platform/android/java/lib/libs/
+          merge-multiple: true
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Gradle cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: release-android-gradle-${{ hashFiles('platform/android/java/**/*.gradle', 'platform/android/java/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: release-android-gradle-
+
+      - name: Gradle (android_debug.apk, android_release.apk, android_source.zip)
+        run: |
+          find platform/android/java/lib/libs -name '*.so' | sort
+          for t in debug release; do
+            [ -n "$(ls platform/android/java/lib/libs/$t 2>/dev/null)" ] || { echo "::error::no $t libraries"; exit 1; }
+          done
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          cd platform/android/java
+          # Maven Central rate-limits hosted runners (HTTP 429) now and then: retry with a pause.
+          for attempt in 1 2 3 4; do
+            ./gradlew generateGodotTemplates --no-daemon && break
+            [ $attempt -lt 4 ] || exit 1
+            echo "Gradle failed (attempt $attempt), retrying in $((attempt * 60)) s"
+            sleep $((attempt * 60))
+          done
+          cd ../../..
+          mkdir -p "$TPL_DIR"
+          cp bin/android_debug.apk bin/android_release.apk bin/android_source.zip "$TPL_DIR"/
+          ls -la "$TPL_DIR"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-android${{ matrix.precision == 'double' && '-double' || '' }}
+          path: tpl/
+
+  apple-templates:
+    permissions:
+      contents: read
+    needs: check
+    if: needs.check.outputs.publish == 'true' && !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates)
+    name: template (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos, ios]
+    # Single precision only: hosted macOS runners are scarce for this repository.
+    runs-on: macos-26
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-${{ matrix.platform }}-templates|${{ needs.check.outputs.sha }}
+          restore-keys: release-${{ matrix.platform }}-templates|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Build
+        run: |
+          common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7"
+          if [ "${{ matrix.platform }}" = macos ]; then
+            # Both arches of both targets; the last build lipos them into macos_template.app.
+            for t in template_release template_debug; do
+              scons platform=macos arch=x86_64 target=$t accesskit=no $common
+            done
+            scons platform=macos arch=arm64 target=template_release accesskit=no $common
+            scons platform=macos arch=arm64 target=template_debug accesskit=no generate_bundle=yes $common
+            cp bin/godot_macos.zip macos.zip
+          else
+            # Device arm64 plus the arm64 and x86_64 simulators; the last build makes the
+            # Xcode project zip with the xcframeworks and MoltenVK.
+            for t in template_release template_debug; do
+              scons platform=ios arch=arm64 target=$t $common
+              scons platform=ios arch=arm64 ios_simulator=yes target=$t $common
+              scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common
+            done
+            scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common
+            cp bin/godot_ios.zip ios.zip
+          fi
+          mkdir -p tpl/templates && mv ${{ matrix.platform }}.zip tpl/templates/
+          ls -la tpl/templates
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-${{ matrix.platform }}-templates|${{ needs.check.outputs.sha }}
+        continue-on-error: true
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-${{ matrix.platform }}
+          path: tpl/
+
   publish:
     permissions:
       actions: read
       contents: write
-    needs: [check, windows, macos, linux, templates]
+    needs: [check, windows, macos, linux, templates, web-templates, android-templates, apple-templates]
     # Windows is required; a failed macOS or Linux build only leaves that zip out, and a
-    # failed export template leaves the templates out.
+    # failed Windows or Linux export template leaves the templates out. A failed Web, Android,
+    # macOS or iOS template only leaves that platform out of the .tpz.
     if: always() && needs.check.outputs.publish == 'true' && needs.check.outputs.release == 'true' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
