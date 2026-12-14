@@ -52,3 +52,13 @@ Beech stand (`STAND_BEECH`), 1280x720 raster. The ground truth is a 16384 px 32-
 - Keeping the relief did not help. Simplifying within a quarter of the level's error did: it is as close to the ground truth as no levels. So the shadow levels simplify within a quarter of their error.
 - A near stand beech's wood: 1.09 M triangles, against 0.73 M at the 1.2 cm shadow level and 22 thousand at the camera's 5 cm.
 - Next lever (not built): the thin twigs keep their full ring count in shadow. Each is a 3-sided tube already simplified along its axis to a quarter of its radius; at a near cascade's texel the axis could take the level's error.
+
+## Follow-up (14 Dec): where the rest goes, and foliage levels tried
+
+- Inside the stand, each surface was taken out in turn (index LODs kept). Foliage is 57% of the 183.4 M shadow
+  triangles, wood 34%, and every other surface under 1%. So the twig lever above is at most a few percent.
+- Foliage shadow-only levels: Cook et al. 2007 pruning, with survivors grown by 1/sqrt(keep) and the keep bounded by
+  the level's error over the mean leaf length, as the camera levels do. At 1.2 cm, 183.4 M -> 167.7 M (-8.6%) and
+  25.504 dB against the ground truth (no levels: 25.610; worst tile 20.207 vs 20.382). At 2.5 cm, 169.2 M and
+  25.406 dB (worst tile 19.994). Rejected: removing whole leaves changes the dappled pattern by a leaf's size,
+  which is more than a texel, so the shadow visibly differs. That matches the 4x LOD bias test.
