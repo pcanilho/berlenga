@@ -19,6 +19,7 @@
 #include "vegetation_voxel_lod.h"
 
 #include "core/math/random_pcg.h"
+#include "core/os/os.h"
 #include "core/templates/hash_map.h"
 #include "scene/resources/material.h"
 #include "scene/resources/texture.h"
@@ -96,10 +97,52 @@ SurfaceLook surface_look(const Ref<Mesh> &p_mesh, int p_surface) {
 	return l;
 }
 
+// The source's surfaces as make_shell samples them: their arrays and looks, read from the rendering server (a
+// synchronous read-back of each surface, and of each albedo texture) once for every level made from them.
+struct ShellSource {
+	LocalVector<Array> arrays;
+	LocalVector<SurfaceLook> looks;
+};
+
+ShellSource shell_source(const Ref<Mesh> &p_mesh) {
+	ShellSource src;
+	if (OS::get_singleton()->is_stdout_verbose()) {
+		print_line(vformat("VegetationVoxelLod: read back %s (%s).", p_mesh->get_name(), p_mesh->get_path()));
+	}
+	src.arrays.resize(p_mesh->get_surface_count());
+	src.looks.resize(p_mesh->get_surface_count());
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		if (p_mesh->surface_get_primitive_type(s) != Mesh::PRIMITIVE_TRIANGLES) {
+			continue;
+		}
+		src.arrays[s] = p_mesh->surface_get_arrays(s);
+		src.looks[s] = surface_look(p_mesh, s);
+	}
+	return src;
+}
+
+Ref<ArrayMesh> shell_from(const Ref<Mesh> &p_mesh, const ShellSource &p_src, float p_voxel, uint32_t p_seed);
+
 } // namespace
 
 Ref<ArrayMesh> VegetationVoxelLod::make_shell(const Ref<Mesh> &p_mesh, float p_voxel, uint32_t p_seed) {
 	ERR_FAIL_COND_V(p_mesh.is_null() || p_voxel <= 0.0f, Ref<ArrayMesh>());
+	return shell_from(p_mesh, shell_source(p_mesh), p_voxel, p_seed);
+}
+
+TypedArray<ArrayMesh> VegetationVoxelLod::make_shells(const Ref<Mesh> &p_mesh, const Vector<float> &p_voxels, const Vector<uint32_t> &p_seeds) {
+	TypedArray<ArrayMesh> out;
+	ERR_FAIL_COND_V(p_mesh.is_null() || p_voxels.size() != p_seeds.size(), out);
+	const ShellSource src = shell_source(p_mesh);
+	for (int i = 0; i < p_voxels.size(); i++) {
+		out.push_back(p_voxels[i] > 0.0f ? shell_from(p_mesh, src, p_voxels[i], p_seeds[i]) : Ref<ArrayMesh>());
+	}
+	return out;
+}
+
+namespace {
+
+Ref<ArrayMesh> shell_from(const Ref<Mesh> &p_mesh, const ShellSource &p_src, float p_voxel, uint32_t p_seed) {
 	const AABB box = p_mesh->get_aabb().grow(p_voxel * 0.5f);
 	const Vector3i dim(MAX(1, int(Math::ceil(box.size.x / p_voxel))), MAX(1, int(Math::ceil(box.size.y / p_voxel))), MAX(1, int(Math::ceil(box.size.z / p_voxel))));
 	ERR_FAIL_COND_V_MSG(int64_t(dim.x) * dim.y * dim.z > 8000000, Ref<ArrayMesh>(), "VegetationVoxelLod: too many voxels.");
@@ -115,7 +158,10 @@ Ref<ArrayMesh> VegetationVoxelLod::make_shell(const Ref<Mesh> &p_mesh, float p_v
 		if (p_mesh->surface_get_primitive_type(s) != Mesh::PRIMITIVE_TRIANGLES) {
 			continue;
 		}
-		const Array arr = p_mesh->surface_get_arrays(s);
+		const Array &arr = p_src.arrays[s];
+		if (arr.size() <= Mesh::ARRAY_INDEX) {
+			continue;
+		}
 		const PackedVector3Array verts = arr[Mesh::ARRAY_VERTEX];
 		if (verts.is_empty()) {
 			continue;
@@ -123,7 +169,7 @@ Ref<ArrayMesh> VegetationVoxelLod::make_shell(const Ref<Mesh> &p_mesh, float p_v
 		const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
 		const PackedColorArray cols = arr[Mesh::ARRAY_COLOR];
 		const PackedVector2Array uvs = arr[Mesh::ARRAY_TEX_UV];
-		const SurfaceLook look = surface_look(p_mesh, s);
+		const SurfaceLook &look = p_src.looks[s];
 		const bool use_col = look.vertex_color && cols.size() == verts.size();
 		const bool use_tex = look.image.is_valid() && uvs.size() == verts.size();
 		const int tris = idx.is_empty() ? verts.size() / 3 : idx.size() / 3;
@@ -306,3 +352,5 @@ Ref<ArrayMesh> VegetationVoxelLod::make_shell(const Ref<Mesh> &p_mesh, float p_v
 	mesh->surface_set_material(0, m);
 	return mesh;
 }
+
+} // namespace
