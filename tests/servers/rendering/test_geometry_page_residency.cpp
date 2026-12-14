@@ -119,6 +119,41 @@ TEST_CASE("[GeometryPageResidency] Full pool evicts the oldest leaf, never a par
 	CHECK(parents_resident(residency, surface, 7));
 }
 
+TEST_CASE("[GeometryPageResidency] A load never evicts its own parent, even with no minimum age") {
+	GeometryPageResidency residency;
+	residency.configure(make_settings(4, 64, 0));
+	const uint32_t surface = add_tree(residency, 7);
+
+	residency.begin_frame(1);
+	residency.request(surface, 5, 1.0f); // 0, 2, 5; one slot left.
+	GeometryPageResidency::Plan plan = residency.plan();
+	CHECK(plan.loads.size() == 3);
+
+	// Page 3 needs 1 (takes the free slot) and then a slot for itself. 5 is still wanted, so the only page
+	// with nothing resident under it is 1, loaded a moment ago: evicting it would leave 3 without its parent.
+	residency.begin_frame(2);
+	residency.request(surface, 3, 1.0f);
+	residency.request(surface, 5, 0.5f);
+	plan = residency.plan();
+	CHECK(plan.evictions.is_empty());
+	REQUIRE(plan.loads.size() == 1);
+	CHECK(plan.loads[0].page == 1);
+	CHECK(plan.waiting == 1);
+	CHECK(residency.is_resident(surface, 1));
+	CHECK_FALSE(residency.is_resident(surface, 3));
+	CHECK(parents_resident(residency, surface, 7));
+
+	// Next frame 5 is no longer wanted: it goes, and 3 loads under its resident parent.
+	residency.begin_frame(3);
+	residency.request(surface, 3, 1.0f);
+	plan = residency.plan();
+	REQUIRE(plan.evictions.size() == 1);
+	CHECK(plan.evictions[0].page == 5);
+	REQUIRE(plan.loads.size() == 1);
+	CHECK(plan.loads[0].page == 3);
+	CHECK(parents_resident(residency, surface, 7));
+}
+
 TEST_CASE("[GeometryPageResidency] Pages in use are kept; the request waits and detail scales") {
 	GeometryPageResidency residency;
 	residency.configure(make_settings(3, 64, 4));
@@ -214,6 +249,33 @@ TEST_CASE("[GeometryPageResidency] Random demand never breaks the pool's rules a
 	CHECK(plan.evictions.is_empty());
 	for (uint32_t page : want) {
 		CHECK(residency.is_resident(a, page));
+	}
+}
+
+TEST_CASE("[GeometryPageResidency] Under heavy churn a plan never evicts what it loads under, at any minimum age") {
+	const uint32_t page_count = 63;
+	for (uint32_t min_age : { 0u, 1u, 3u }) {
+		GeometryPageResidency residency;
+		residency.configure(make_settings(12, 16, min_age));
+		const uint32_t a = add_tree(residency, page_count);
+		RandomPCG rng(99 + min_age);
+		for (uint64_t f = 1; f <= 300; f++) {
+			residency.begin_frame(f);
+			for (int i = 0; i < 10; i++) {
+				residency.request(a, rng.rand() % page_count, rng.randf() * 10.0f);
+			}
+			const GeometryPageResidency::Plan plan = residency.plan();
+			for (const GeometryPageResidency::Load &load : plan.loads) {
+				// The parent of every page loaded in this plan must not be evicted by it.
+				if (load.page > 0) {
+					CHECK(residency.is_resident(a, (load.page - 1) / 2));
+					for (const GeometryPageResidency::Eviction &eviction : plan.evictions) {
+						CHECK(eviction.page != (load.page - 1) / 2);
+					}
+				}
+			}
+			CHECK(parents_resident(residency, a, page_count));
+		}
 	}
 }
 

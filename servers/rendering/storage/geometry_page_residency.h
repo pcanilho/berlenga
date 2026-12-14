@@ -116,6 +116,7 @@ private:
 	_FORCE_INLINE_ const Page *_page(uint32_t p_surface, uint32_t p_page) const {
 		return const_cast<GeometryPageResidency *>(this)->_page(p_surface, p_page);
 	}
+	bool _is_parent_of(const Surface &p_surface, uint32_t p_parent, uint32_t p_page) const;
 	void _set_resident(uint32_t p_surface, uint32_t p_page, uint32_t p_slot);
 	void _set_evicted(uint32_t p_surface, uint32_t p_page);
 

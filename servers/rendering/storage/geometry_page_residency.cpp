@@ -116,6 +116,16 @@ void GeometryPageResidency::request(uint32_t p_surface, uint32_t p_page, float p
 	}
 }
 
+bool GeometryPageResidency::_is_parent_of(const Surface &p_surface, uint32_t p_parent, uint32_t p_page) const {
+	const Page &page = p_surface.pages[p_page];
+	for (uint32_t j = 0; j < page.parent_count; j++) {
+		if (p_surface.parents[page.parent_first + j] == p_parent) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void GeometryPageResidency::_set_resident(uint32_t p_surface, uint32_t p_page, uint32_t p_slot) {
 	Surface &s = surfaces[p_surface];
 	Page &page = s.pages[p_page];
@@ -206,8 +216,12 @@ GeometryPageResidency::Plan GeometryPageResidency::plan() {
 	priority_sort.sort(requested.ptr(), requested.size());
 
 	// Eviction candidates, oldest first: resident, unused for min_age_frames, nothing resident depends on them.
+	// A page used or loaded this frame is never a candidate, whatever min_age_frames says: every resident parent
+	// of a requested page was touched above, and a parent loaded earlier in this plan carries this frame too, so
+	// a load can never evict a parent of itself (or of a page that already loaded this frame) to make room.
+	// Residency stays closed under parents through load plus evict.
 	auto evictable = [&](const Page &p_page) {
-		return p_page.slot != INVALID && p_page.resident_children == 0 && p_page.last_used + settings.min_age_frames <= frame;
+		return p_page.slot != INVALID && p_page.resident_children == 0 && p_page.last_used < frame && p_page.last_used + settings.min_age_frames <= frame;
 	};
 	struct ByAge {
 		const GeometryPageResidency *self;
@@ -265,6 +279,7 @@ GeometryPageResidency::Plan GeometryPageResidency::plan() {
 				if (!evictable(vp)) {
 					continue; // A child loaded under it this frame, or it was taken already.
 				}
+				DEV_ASSERT(victim.surface != ref.surface || !_is_parent_of(s, victim.page, ref.page));
 				slot = vp.slot;
 				result.evictions.push_back({ victim.surface, victim.page, slot });
 				_set_evicted(victim.surface, victim.page);
