@@ -8118,8 +8118,6 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 	VkPipelineCreateFlags2CreateInfoKHR flags2_info = {};
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
 
-	// A link of libraries alone compiles nothing, and its key (the library handles) changes with every rebuild: kept
-	// in the pipeline cache, each relink only added a copy of every library's code to the file.
 	// A link of libraries alone used to skip the cache (its key held the library handles, so each relink only added
 	// a copy). On the 4090 that link is 5-25 s per variant and was redone on every launch (14 Dec run, two identical
 	// launches); drivers key a linked pipeline on its libraries' content (Mesa RADV radv_rt_pipeline_hash hashes each
