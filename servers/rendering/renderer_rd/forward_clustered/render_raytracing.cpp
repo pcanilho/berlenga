@@ -1659,7 +1659,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		singles++;
 		singles_used += e->last_used_frame + 2 >= p_frame ? 1 : 0;
 		singles_bytes += uint64_t(e->owned_vb_full_capacity) + e->prev_pos_vb_capacity + uint64_t(e->owned_ib_index_count) * (e->owned_ib_format == RD::INDEX_BUFFER_FORMAT_UINT16 ? 2u : 4u);
-		if (e->ptr && !e->cluster_instance && !e->dice_cluster) {
+		if (e->ptr) {
 			singles_blas_bytes += rd->acceleration_structure_get_memory_size(e->ptr->blas);
 		}
 	}
@@ -1671,9 +1671,9 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		count++;
 		built += e->blas_built_once ? 1 : 0;
 		captured += e->capture.stamp != 0 ? 1 : 0;
-		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes; // Attributes and indices are shared per surface.
+		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes;
 		bytes += b;
-		merged_blas_bytes += e->cluster_instance ? 0 : rd->acceleration_structure_get_memory_size(e->blas);
+		merged_blas_bytes += rd->acceleration_structure_get_memory_size(e->blas);
 		if (e->last_used_frame + 2 >= p_frame) {
 			used++;
 			used_bytes += b;
@@ -1692,7 +1692,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
 	print_line(vformat("RT_MEM_STATS frame=%d cages=%d cage_blas_mb=%.1f", p_frame, cages, cage_blas_bytes * mb));
-	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_evicted=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_evicted=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near candidates %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
 			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, merged_blas_bytes * mb, singles, singles_used, singles_bytes * mb, singles_blas_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted, capture_budget.over ? "yes" : "no", capture_budget.budget * mb, capture_budget.estimate * mb, capture_budget.reserved * mb, capture_budget.reserved_near * mb, capture_budget.reserved_never * mb, capture_budget.ratio, capture_budget.measured * mb,
 			capture_budget.distance_squared < Math::INF ? Math::sqrt(capture_budget.distance_squared) : -1.0f));
 	mem_stats_pending_surfaces = 0;
@@ -1733,11 +1733,10 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 		if (!e) {
 			continue;
 		}
-		// Buffers as allocated, and the BLAS at about 64 bytes a triangle (a compacted triangle BLAS; NVIDIA's best
-		// practices put builds at 50-100 B a triangle), as the capture budget estimates it.
-		const uint64_t triangles = e->idx_capacity > 0 ? e->idx_capacity / 3 : e->vtx_capacity_bytes / (12 * 3);
+		// Buffers as allocated, and the BLAS as the device allocated it (its compacted size once compacted), as
+		// RT_MEM_STATS counts them.
 		const uint64_t bytes = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 +
-				e->prev_pos_capacity_bytes + (e->blas.is_valid() ? triangles * 64 : 0);
+				e->prev_pos_capacity_bytes + (e->blas.is_valid() ? RD::get_singleton()->acceleration_structure_get_memory_size(e->blas) : 0);
 		total += bytes;
 		if (e->last_used_frame != 0 && p_frame - e->last_used_frame > RESIDENT_MIN_IDLE) {
 			idle.push_back({ e->last_used_frame, bytes, rid });
@@ -2462,10 +2461,11 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 	uint64_t estimated = 0;
 	for (const RID &rid : merged_mm_pool.get_owned_list()) {
 		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
-		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->cluster_instance || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
+		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
 			continue;
 		}
-		measured += uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes + rd->acceleration_structure_get_memory_size(e->blas);
+		measured += uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes +
+				rd->acceleration_structure_get_memory_size(e->blas);
 		estimated += e->estimate_bytes;
 	}
 	capture_budget.measured = measured;
@@ -2490,9 +2490,13 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 
 // rendering/pathtracing/vertex_capture_memory_budget_mb (docs/ideas/capture-memory-budget.md): the per-copy geometry of
 // captured plants in view (each copy's positions and normals, and its BLAS) is capped as Unreal caps resident ray
-// tracing geometry (r.RayTracing.ResidentGeometryMemoryPoolSizeInMB). The nearest far-rest surfaces in view keep their
-// captures until their estimate fills the budget; past that distance they rest: their shared rest mesh, or with
-// rendering/pathtracing/tet_cages their tetrahedral cages, which keep the sway (Gruen et al., HPG 2026).
+// tracing geometry (r.RayTracing.ResidentGeometryMemoryPoolSizeInMB). The nearest far-rest surfaces keep their captures
+// until their estimate fills the budget; past that distance they rest on their tetrahedral cages, which keep the sway
+// (Gruen et al., HPG 2026), the shared rest mesh standing in until a cage is built. Surfaces within the rest distance
+// are candidates too, nearest first (14 Dec): reserved, a plant cell whose box came within 10 m kept every copy's
+// capture whatever the budget (the 4090 bamboo meadow held 1,922 captured chunks, 18 GB, against a 6 GB budget).
+// NVIDIA's massive dynamic foliage (HPG 2026) likewise turns plants past an animation cutoff into rigid instances.
+// Only shaders without rt_vertex_far_rest (no stand-in rest mesh: a grass blade's unit strip) stay reserved.
 void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data) {
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	if (capture_budget.frame == frame) {
@@ -2513,9 +2517,11 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		return; // -1: no cap.
 	}
 	if (budget_mb == 0) {
-		// Automatic: a quarter of the device's video memory budget (6 GB on a 24 GB card), at least 1 GB.
+		// Automatic: a sixteenth of the device's video memory budget, 256 MB to 1 GB (1 GB on a 24 GB card). Shipped
+		// path tracers keep animated plant geometry near that: Indiana Jones' dynamic BLASes take 0.6 GB in all
+		// after compaction (NVIDIA, 2025).
 		const uint64_t device_budget = RD::get_singleton()->get_video_memory_budget();
-		budget_mb = MAX(int64_t(device_budget / 4 / (1024 * 1024)), int64_t(1024));
+		budget_mb = CLAMP(int64_t(device_budget / 16 / (1024 * 1024)), int64_t(256), int64_t(1024));
 	}
 	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
 	capture_budget.budget = budget;
@@ -2549,8 +2555,8 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		const AABB &aabb = inst->transformed_aabb;
 		const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
 		const float distance_squared = nearest.distance_squared_to(rest_view.camera);
-		// Within the rest distance nothing rests, and off view far-rest surfaces rest already; captures that stay
-		// whatever the budget does (those, and surfaces that never rest) are reserved out of it first.
+		// Off view, far-rest surfaces past the rest distance rest already; those within it are candidates in view or
+		// not (they cast the near shadows). Surfaces that never rest are reserved out of the budget first.
 		const bool near = distance_squared <= rest_distance_squared;
 		const bool in_view = rest_view.planes.is_empty() || aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
 		uint32_t copies = 1;
@@ -2562,7 +2568,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 			copies = source.count;
 		}
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
-			if (!surf->shader || surf->rt_ray_proxy || !is_capture_surface(surf, mode)) {
+			if (!surf->shader || !is_capture_surface(surf, mode)) {
 				continue;
 			}
 			const bool far_rest = surf->shader->rt_capture.far_rest;
@@ -2576,11 +2582,17 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 			const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surf->surface, 0);
 			const uint64_t triangles = index_count > 0 ? index_count / 3 : vertices / 3;
 			const uint64_t bytes = uint64_t(copies) * (vertices * 20 + triangles * 64);
-			if (!far_rest || near) {
-				reserved += bytes;
-				(far_rest ? capture_budget.reserved_near : capture_budget.reserved_never) += bytes;
+			if (far_rest && near) {
+				capture_budget.reserved_near += bytes; // Not reserved: printed apart (RT_MEM_STATS "near").
 				if (list_reserved) {
-					reserved_list.push_back({ bytes, vformat("%s v=%d t=%d copies=%d d=%.1f", far_rest ? "near" : "never", vertices, triangles, copies, Math::sqrt(distance_squared)) });
+					reserved_list.push_back({ bytes, vformat("near v=%d t=%d copies=%d d=%.1f", vertices, triangles, copies, Math::sqrt(distance_squared)) });
+				}
+			}
+			if (!far_rest) {
+				reserved += bytes;
+				capture_budget.reserved_never += bytes;
+				if (list_reserved) {
+					reserved_list.push_back({ bytes, vformat("never v=%d t=%d copies=%d d=%.1f", vertices, triangles, copies, Math::sqrt(distance_squared)) });
 				}
 				continue;
 			}
@@ -2594,7 +2606,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	capture_budget.estimate = total;
 	capture_budget.reserved = reserved;
 	if (list_reserved) {
-		// RT_MEM_STATS: the biggest captures the budget cannot rest.
+		// RT_MEM_STATS: the biggest captures the budget cannot rest (never), and the biggest within the rest distance.
 		reserved_list.sort_custom<ReservedItem>();
 		for (uint32_t i = 0; i < MIN(reserved_list.size(), 8u); i++) {
 			print_line(vformat("RT_MEM_RESERVED %.1f MB %s", double(reserved_list[i].bytes) / (1024.0 * 1024.0), reserved_list[i].what));
@@ -2612,8 +2624,8 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		print_line(vformat("Path tracing: captured plants in view need ~%d MB (estimate x %.2f measured), over the %d MB budget: the farthest rest.", int64_t(double(total) * ratio / (1024 * 1024)), ratio, budget_mb));
 	}
 	if (room <= 0.0) {
-		// The captures that cannot rest fill the budget alone: every far-rest surface in view rests.
-		capture_budget.distance_squared = rest_distance_squared;
+		// The captures that cannot rest fill the budget alone: every far-rest surface rests.
+		capture_budget.distance_squared = 0.0f;
 		return;
 	}
 	double sum = 0.0;
@@ -2642,10 +2654,13 @@ bool RenderRaytracing::cage_allowed(const void *p_surf) const {
 	}
 	const AABB &aabb = surf->owner->transformed_aabb;
 	const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
-	if (nearest.distance_squared_to(rest_view.camera) < capture_budget.distance_squared) {
+	const float distance_squared = nearest.distance_squared_to(rest_view.camera);
+	if (distance_squared < capture_budget.distance_squared) {
 		return false;
 	}
-	return rest_view.planes.is_empty() || aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
+	// Within the rest distance the budget rests surfaces in view or not (their shadows fall in view): cages either way.
+	return distance_squared <= rest_view.distance * rest_view.distance || rest_view.planes.is_empty() ||
+			aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
 }
 
 bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) const {
@@ -2658,7 +2673,8 @@ bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) cons
 	const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
 	const float distance_squared = nearest.distance_squared_to(rest_view.camera);
 	if (distance_squared <= rest_view.distance * rest_view.distance) {
-		return false;
+		// Within the rest distance only the capture budget rests it, in view or not (_update_capture_budget).
+		return distance_squared >= capture_budget.distance_squared;
 	}
 	// Past the capture budget's distance a surface in view rests too (_update_capture_budget).
 	return !p_off_view || distance_squared >= capture_budget.distance_squared || rest_view.planes.is_empty() ||

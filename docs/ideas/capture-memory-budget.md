@@ -78,3 +78,27 @@ Deferred (8 Dec): at the 4090's default 6 GB the bamboo reserve (~3.3 GB estimat
 this only buys capture quality for farther plants, not the memory bound. The capture draw covers every copy anyway; a
 split needs chunk bounds from copy transforms that GPU-written MultiMeshes don't keep on the CPU. Revisit if a PC
 log shows reserved x ratio near the budget (RT_MEM_STATS reserved_mb, ratio).
+
+## Near plants join the budget (14 Dec)
+
+The 4090 bamboo meadow (build B, 14 Dec) held 1,922 captured merged chunks, about 9.4 MB each: 9.7 GB of BLAS and
+8.4 GB of vertices against a 6 GB budget, and the frame went past 24 GB (DLSS RR OutOfVRAM). Of those, 1,916 were held
+(traced, not refreshed that frame), so the 30-frame free never reached them. The cloud repro (lavapipe, RT_MEM_STATS=1)
+showed why: the reserve was 19.6 GB estimated, 19.5 GB of it "near". A plant instance (a cell of about 80 bamboo
+copies) counted as near when its box came within the 10 m rest distance, and a near instance kept every copy's
+capture whatever the budget did. Never-resting shaders (grass blades) were 0.2 GB.
+
+Shipped path tracers keep animated plant geometry far smaller. NVIDIA's massive dynamic foliage (van Antwerpen et
+al., HPG 2026) turns plants past an animation cutoff into rigid instances. Unreal evaluates world position offset in
+ray tracing only within a culling radius (r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius). Indiana Jones' dynamic
+BLASes take 0.6 GB in all after compaction (NVIDIA, 2025).
+
+So near far-rest surfaces are budget candidates too, nearest first; only shaders without rt_vertex_far_rest stay
+reserved. Past the budget distance, a near surface rests in view or not, on its tetrahedral cages, which keep the sway
+(Paulo's 7 Dec pick). The automatic budget is a sixteenth of the device's video memory budget, 256 MB to 1 GB (1 GB on
+the 4090), the evidence-based target of the meadow VRAM work. RT_MEM_STATS still prints the near bytes, now as
+candidates (`near candidates`), and RT_MEM_RESERVED lists the biggest near instances too.
+
+Next: capture only the copies within the rest distance inside a near instance (copy positions classified on the GPU,
+a capture capacity sized from the count a few frames before, as the dicer sizes its meshes), so the closest plants
+keep their exact sway while the rest of their cell takes cages.

@@ -1730,7 +1730,7 @@ class RenderRaytracing {
 		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
 		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
 		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
-		uint64_t reserved_near = 0; // Of which far-rest surfaces within the rest distance.
+		uint64_t reserved_near = 0; // Far-rest surfaces within the rest distance: budgeted nearest first, not reserved (printed only).
 		uint64_t reserved_never = 0; // Of which surfaces whose shader never rests.
 		uint64_t budget = 0; // The budget in bytes this frame, 0 with no cap.
 		// Measured bytes of the resident captured merged entries (buffers and BLASes) over their estimates, from the
