@@ -41,6 +41,7 @@ static Variant _call_static(const StringName &p_class, const StringName &p_metho
 }
 
 WorldSetupPlugin::WorldSetupPlugin() {
+	WorldProgress::start_freeze_watch(); // off unless BERLENGA_FREEZE_WATCH is set
 	menu = memnew(MenuButton);
 	menu->set_text(TTRC("Place Setup"));
 	menu->set_flat(false);

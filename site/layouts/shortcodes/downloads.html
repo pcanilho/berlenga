@@ -8,12 +8,16 @@
     (dict "key" "macos" "label" "macOS" "arch" "universal, raster only" "re" `-macos-[0-9a-f]{8}\.zip$` "dre" `-macos-double-`)
   ))
   (dict "h" "For your project" "rows" (slice
-    (dict "key" "templates" "label" "Export templates" "arch" "Windows and Linux" "re" `export-templates-[0-9a-f]{8}\.tpz$` "dre" `export-templates-double-`)
-    (dict "key" "templates-web" "label" "Web export templates" "arch" "raster only" "re" `export-templates-web-[0-9a-f]{8}\.tpz$` "dre" `export-templates-web-double-` "opt" true)
+    (dict "key" "templates" "label" "Export templates" "arch" "Windows, Linux, Web, Android, macOS and iOS" "split" "Windows and Linux, with PhysX" "re" `export-templates-[0-9a-f]{8}\.tpz$` "dre" `export-templates-double-`)
+    (dict "key" "templates-web" "label" "Web" "arch" "export templates" "re" `export-templates-web-[0-9a-f]{8}\.tpz$` "dre" `export-templates-web-double-` "opt" true)
+    (dict "key" "templates-android" "label" "Android" "arch" "export templates" "re" `export-templates-android-[0-9a-f]{8}\.tpz$` "dre" `export-templates-android-double-` "opt" true)
+    (dict "key" "templates-macos" "label" "macOS" "arch" "export templates" "re" `export-templates-macos-[0-9a-f]{8}\.tpz$` "dre" `export-templates-macos-double-` "opt" true)
+    (dict "key" "templates-ios" "label" "iOS" "arch" "export templates" "re" `export-templates-ios-[0-9a-f]{8}\.tpz$` "dre" `export-templates-ios-double-` "opt" true)
     (dict "key" "gdextension" "label" "GDExtension API" "arch" "for C++ and Rust" "re" `gdextension-api-[0-9a-f]{8}\.zip$` "dre" `gdextension-api-double-`)
   ))
 -}}
-{{- define "partials/dl-size" -}}{{ with .size }}{{ if ge . 1048576 }}{{ lang.FormatNumber 0 (div (float .) 1048576) }} MB{{ else }}{{ lang.FormatNumber 0 (div (float .) 1024) }} KB{{ end }}{{ end }}{{- end -}}
+{{- define "partials/dl-size" -}}{{ with .size }}{{ if ge . 1073741824 }}{{ lang.FormatNumber 2 (div (float .) 1073741824) }} GB{{ else if ge . 1048576 }}{{ lang.FormatNumber 0 (div (float .) 1048576) }} MB{{ else }}{{ lang.FormatNumber 0 (div (float .) 1024) }} KB{{ end }}{{ end }}{{- end -}}
+{{- $split := false -}}{{- with $r -}}{{- range .assets -}}{{- if findRE `export-templates-(web|android|macos|ios)-` .name -}}{{- $split = true -}}{{- end -}}{{- end -}}{{- end }}
 <div class="dl" data-pagefind-ignore>
 {{- range $groups }}
   <p class="dl-h">{{ .h }}</p>
@@ -23,7 +27,7 @@
     {{- with $r -}}{{- range .assets -}}{{- if findRE $k.re .name -}}{{- $a = . -}}{{- end -}}{{- if findRE $k.dre .name -}}{{- $d = . -}}{{- end -}}{{- end -}}{{- end -}}
     {{- if or $a (not $k.opt) }}
     <li class="dl-row" data-os="{{ $k.key }}">
-      <span class="dl-name"><b>{{ $k.label }}</b> <span>{{ $k.arch }}</span></span>
+      <span class="dl-name"><b>{{ $k.label }}</b> <span>{{ if and $split $k.split }}{{ $k.split }}{{ else }}{{ $k.arch }}{{ end }}</span></span>
       <a class="dl-get" href="{{ with $a }}{{ .browser_download_url }}{{ else }}{{ $latest }}{{ end }}">Download{{ with $a }}{{ with .size }}<span>&nbsp;· {{ partial "dl-size" $a }}</span>{{ end }}{{ end }}</a>
       {{- with $d }}<a class="dl-alt" href="{{ .browser_download_url }}" title="Double precision, for very large worlds">Double precision</a>{{ else }}<span class="dl-alt"></span>{{ end }}
     </li>

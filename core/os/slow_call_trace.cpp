@@ -1,0 +1,131 @@
+/**************************************************************************/
+/*  slow_call_trace.cpp                                                   */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#include "slow_call_trace.h"
+
+#include "core/os/os.h"
+#include "core/os/thread.h"
+#include "core/string/print_string.h"
+#include "core/string/ustring.h"
+#include "core/variant/variant.h"
+
+thread_local const char *SlowCallTrace::current = nullptr;
+thread_local uint64_t SlowCallTrace::server_usec = 0;
+thread_local uint64_t SlowCallTrace::gpu_wait_usec = 0;
+
+static SlowCallTrace::Call slow_call_top[SlowCallTrace::TOP];
+static uint32_t slow_gpu_wait_reports = 0;
+
+void SlowCallTrace::enable_from_environment() {
+	OS *os = OS::get_singleton();
+	if (os == nullptr || !os->has_environment("BERLENGA_SLOW_TICK_MS")) {
+		return;
+	}
+	enabled = true;
+	if (os->has_environment("BERLENGA_GPU_WAIT_MS")) {
+		gpu_wait_print_usec = (uint64_t)MAX(os->get_environment("BERLENGA_GPU_WAIT_MS").to_float() * 1000.0, 1.0);
+	}
+}
+
+void SlowCallTrace::begin_step() {
+	for (int i = 0; i < TOP; i++) {
+		slow_call_top[i] = Call();
+	}
+}
+
+void SlowCallTrace::note_call(const char *p_name, uint64_t p_usec) {
+	// Same name: add to it (names are string literals, one pointer per call site's macro).
+	int free_slot = -1;
+	int min_slot = 0;
+	for (int i = 0; i < TOP; i++) {
+		if (slow_call_top[i].name == p_name) {
+			slow_call_top[i].usec += p_usec;
+			slow_call_top[i].count++;
+			return;
+		}
+		if (slow_call_top[i].name == nullptr) {
+			if (free_slot < 0) {
+				free_slot = i;
+			}
+		} else if (slow_call_top[i].usec < slow_call_top[min_slot].usec) {
+			min_slot = i;
+		}
+	}
+	const int slot = free_slot >= 0 ? free_slot : min_slot;
+	if (free_slot < 0 && slow_call_top[slot].usec >= p_usec) {
+		return;
+	}
+	slow_call_top[slot].name = p_name;
+	slow_call_top[slot].usec = p_usec;
+	slow_call_top[slot].count = 1;
+}
+
+void SlowCallTrace::sort_top() {
+	for (int i = 1; i < TOP; i++) {
+		for (int j = i; j > 0 && slow_call_top[j].usec > slow_call_top[j - 1].usec; j--) {
+			SWAP(slow_call_top[j], slow_call_top[j - 1]);
+		}
+	}
+}
+
+const SlowCallTrace::Call *SlowCallTrace::get_top_calls() {
+	return slow_call_top;
+}
+
+void SlowCallScope::_begin(const char *p_name) {
+	if (SlowCallTrace::current != nullptr) {
+		return; // nested: the outermost call owns the time
+	}
+	SlowCallTrace::current = p_name;
+	name = p_name;
+	begin = OS::get_singleton()->get_ticks_usec();
+}
+
+void SlowCallScope::_end() {
+	const uint64_t usec = OS::get_singleton()->get_ticks_usec() - begin;
+	SlowCallTrace::current = nullptr;
+	SlowCallTrace::server_usec += usec;
+	if (usec >= 100 && Thread::is_main_thread()) {
+		SlowCallTrace::note_call(name, usec);
+	}
+}
+
+void SlowGpuWait::_begin(const char *p_reason, uint64_t p_bytes) {
+	reason = p_reason;
+	bytes = p_bytes;
+	begin = OS::get_singleton()->get_ticks_usec();
+}
+
+void SlowGpuWait::_end() {
+	const uint64_t usec = OS::get_singleton()->get_ticks_usec() - begin;
+	SlowCallTrace::gpu_wait_usec += usec;
+	if (usec < SlowCallTrace::gpu_wait_print_usec || slow_gpu_wait_reports >= 2000) {
+		return;
+	}
+	slow_gpu_wait_reports++;
+	const char *call = SlowCallTrace::current != nullptr ? SlowCallTrace::current : "no server call";
+	const bool main = Thread::is_main_thread();
+	String line = vformat("GPU WAIT %.1f ms: %s, in %s, %s thread", usec / 1000.0, reason, call, main ? "main" : "other");
+	if (main && SlowCallTrace::owner_id != 0 && SlowCallTrace::owner_name != nullptr) {
+		line += ", node " + SlowCallTrace::owner_name(SlowCallTrace::owner_id);
+	}
+	if (bytes > 0) {
+		line += vformat(" (%.1f MB)", bytes / (1024.0 * 1024.0));
+	}
+	print_line(line);
+}

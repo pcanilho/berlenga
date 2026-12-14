@@ -12,6 +12,10 @@ time goes, and what is built.
   per stage and per zone, zstd-packed on disk under a SHA-256 of everything the piece reads. Stages: erosion runs and
   tiles, dunes, falls spray, sky tiles, ground heights (`land_heights*`), rock shapes, rock cells and kits, cloud noise
   volumes, plant species sets (`plant_sets_v2`, PR 441's ray stand-ins included). Size cap 4 GB.
+  TreeGenerator stands (`make_stand`, `make_edge`) since 14 Dec, in the set stage under the generator's stored
+  properties and source state: the deer wood's grown beech stand and edge are 2.3 GB packed (90M vertices), past the
+  old 2 GB per-piece read limit (now 8 GB); cloud setup 142 s -> 26 s warm, every tree mesh and species property
+  hash-identical cold vs warm. A wooded scene needs room in the cap beside the other scenes' pieces.
 - **Pipelines**: the RenderingDevice's Vulkan pipeline cache (`user://vulkan/pipelines.*.cache`) is passed to every
   ray tracing pipeline create (`vkCreateRayTracingPipelinesKHR(..., pipelines_cache.vk_cache, ...)`), and the driver
   keeps its own disk cache. PR 442 records the PT variants used (`user://shader_cache/RaytracingSPIRV/variants.txt`)
