@@ -91,6 +91,7 @@ private:
 		bool completed : 1;
 		bool pending_notify_yield_over : 1;
 		bool is_pump_task : 1;
+		bool keep_on_pool : 1; // Never run on a waiting thread outside the pool (keep_task_on_pool).
 		Group *group = nullptr;
 		SelfList<Task> task_elem;
 		uint32_t waiting_pool = 0;
@@ -105,6 +106,7 @@ private:
 				completed(false),
 				pending_notify_yield_over(false),
 				is_pump_task(false),
+				keep_on_pool(false),
 				task_elem(this) {}
 	};
 
@@ -202,6 +204,13 @@ private:
 	// Environment BERLENGA_WTP_WAIT_HELPS=0 turns it off for A/B runs.
 	bool wait_helps = true;
 	uint32_t _wait_help_group(Group *p_group); // Returns how many items the waiter ran.
+	// A thread waiting for a single task that no pool thread has started takes it off the queue and runs it itself
+	// (task retraction: UE Tasks TryRetractAndExecute, .NET TaskScheduler.TryExecuteTaskInline), so a wait for one
+	// pipeline never sits behind every other queued job. Native and template tasks only; not pump tasks, nor tasks
+	// marked with keep_task_on_pool. Environment BERLENGA_WTP_WAIT_RETRACTS=0 turns it off.
+	bool wait_retracts = true;
+	bool _try_retract_task(Task *p_task, bool p_pool_caller); // Needs task_mutex held; removes it from its queue.
+	void _run_retracted_task(Task *p_task);
 	static constexpr uint64_t LOW_PRIORITY_SLICE_USEC = 10000; // A low priority group share's turn while others wait.
 	void _slow_task_report(const Task *p_task, void *p_func, uint64_t p_begin, uint64_t p_usec, bool p_low_priority, int p_thread);
 	String _trace_workers_snapshot(uint64_t p_now); // Needs task_mutex held.
@@ -274,6 +283,9 @@ public:
 
 	void yield();
 	void notify_yield_over(TaskID p_task_id);
+	// The task always runs on a pool thread, never on a thread that waits for it (for tasks that tell pool threads
+	// and other threads apart, such as resource loads). Call it right after adding the task.
+	void keep_task_on_pool(TaskID p_task_id);
 
 	template <typename C, typename M, typename U>
 	GroupID add_template_group_task(C *p_instance, M p_method, U p_userdata, int p_elements, int p_tasks = -1, bool p_high_priority = false, const String &p_description = String()) {
