@@ -2387,7 +2387,7 @@ void main() {
 					break;
 				}
 				uint layers = 0xFFFFFFFFu;
-				uint shadow_mask = ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+				uint shadow_mask = ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
 				float exit_t = ps.hit_t;
 				if (walk == RT_SSS_THIN) {
 					exit_pos = hit_pos;

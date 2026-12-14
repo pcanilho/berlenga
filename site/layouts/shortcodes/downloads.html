@@ -1,27 +1,35 @@
 {{- $r := index hugo.Data "release" -}}
 {{- $latest := printf "%s/releases/latest" site.Params.repo -}}
-{{- $kinds := slice
-  (dict "key" "windows" "re" `-windows-(x86_64-)?[0-9a-f]{8}\.zip$` "label" "Windows" "arch" "x86_64")
-  (dict "key" "linux-x64" "re" `-linux-x86_64-[0-9a-f]{8}\.zip$` "label" "Linux" "arch" "x86_64")
-  (dict "key" "linux-arm64" "re" `-linux-arm64-[0-9a-f]{8}\.zip$` "label" "Linux" "arch" "arm64")
-  (dict "key" "macos" "re" `-macos-` "label" "macOS" "arch" "universal, raster only")
-  (dict "key" "templates" "re" `export-templates-[0-9a-f]{8}\.tpz$` "label" "Export templates" "arch" "Windows and Linux")
-  (dict "key" "gdextension" "re" `gdextension-api-[0-9a-f]{8}\.zip$` "label" "GDExtension API" "arch" "for C++ and Rust")
-  (dict "key" "windows-double" "re" `-windows-x86_64-double-` "label" "Windows" "arch" "x86_64, double precision" "opt" true)
-  (dict "key" "linux-x64-double" "re" `-linux-x86_64-double-` "label" "Linux" "arch" "x86_64, double precision" "opt" true)
-  (dict "key" "linux-arm64-double" "re" `-linux-arm64-double-` "label" "Linux" "arch" "arm64, double precision" "opt" true)
-  (dict "key" "templates-double" "re" `export-templates-double-` "label" "Export templates" "arch" "double precision" "opt" true)
-  (dict "key" "gdextension-double" "re" `gdextension-api-double-` "label" "GDExtension API" "arch" "double precision" "opt" true)
+{{- $groups := slice
+  (dict "h" "Editor" "rows" (slice
+    (dict "key" "windows" "label" "Windows" "arch" "x86_64" "re" `-windows-(x86_64-)?[0-9a-f]{8}\.zip$` "dre" `-windows-x86_64-double-`)
+    (dict "key" "linux-x64" "label" "Linux" "arch" "x86_64" "re" `-linux-x86_64-[0-9a-f]{8}\.zip$` "dre" `-linux-x86_64-double-`)
+    (dict "key" "linux-arm64" "label" "Linux" "arch" "arm64" "re" `-linux-arm64-[0-9a-f]{8}\.zip$` "dre" `-linux-arm64-double-`)
+    (dict "key" "macos" "label" "macOS" "arch" "universal, raster only" "re" `-macos-[0-9a-f]{8}\.zip$` "dre" `-macos-double-`)
+  ))
+  (dict "h" "For your project" "rows" (slice
+    (dict "key" "templates" "label" "Export templates" "arch" "Windows and Linux" "re" `export-templates-[0-9a-f]{8}\.tpz$` "dre" `export-templates-double-`)
+    (dict "key" "templates-web" "label" "Web export templates" "arch" "raster only" "re" `export-templates-web-[0-9a-f]{8}\.tpz$` "dre" `export-templates-web-double-` "opt" true)
+    (dict "key" "gdextension" "label" "GDExtension API" "arch" "for C++ and Rust" "re" `gdextension-api-[0-9a-f]{8}\.zip$` "dre" `gdextension-api-double-`)
+  ))
 -}}
+{{- define "partials/dl-size" -}}{{ with .size }}{{ if ge . 1048576 }}{{ lang.FormatNumber 0 (div (float .) 1048576) }} MB{{ else }}{{ lang.FormatNumber 0 (div (float .) 1024) }} KB{{ end }}{{ end }}{{- end -}}
 <div class="dl" data-pagefind-ignore>
-{{- range $kinds -}}
-  {{- $k := . -}}{{- $a := "" -}}
-  {{- with $r -}}{{- range .assets -}}{{- if findRE $k.re .name -}}{{- $a = . -}}{{- end -}}{{- end -}}{{- end -}}
-  {{- if or $a (not $k.opt) }}
-  <a class="dl-item" data-os="{{ $k.key }}" href="{{ with $a }}{{ .browser_download_url }}{{ else }}{{ $latest }}{{ end }}">
-    <b>{{ $k.label }}</b><span>{{ $k.arch }}{{ with $a }} · {{ lang.FormatNumber 0 (div (float .size) 1048576) }} MB{{ end }}</span>
-  </a>
+{{- range $groups }}
+  <p class="dl-h">{{ .h }}</p>
+  <ul class="dl-list">
+  {{- range .rows -}}
+    {{- $k := . -}}{{- $a := "" -}}{{- $d := "" -}}
+    {{- with $r -}}{{- range .assets -}}{{- if findRE $k.re .name -}}{{- $a = . -}}{{- end -}}{{- if findRE $k.dre .name -}}{{- $d = . -}}{{- end -}}{{- end -}}{{- end -}}
+    {{- if or $a (not $k.opt) }}
+    <li class="dl-row" data-os="{{ $k.key }}">
+      <span class="dl-name"><b>{{ $k.label }}</b> <span>{{ $k.arch }}</span></span>
+      <a class="dl-get" href="{{ with $a }}{{ .browser_download_url }}{{ else }}{{ $latest }}{{ end }}">Download{{ with $a }}{{ with .size }}<span>&nbsp;· {{ partial "dl-size" $a }}</span>{{ end }}{{ end }}</a>
+      {{- with $d }}<a class="dl-alt" href="{{ .browser_download_url }}" title="Double precision, for very large worlds">Double precision</a>{{ else }}<span class="dl-alt"></span>{{ end }}
+    </li>
+    {{- end }}
   {{- end }}
-{{- end -}}
+  </ul>
+{{- end }}
 </div>
 <p class="dl-meta">{{ with $r }}{{ with .tag_name }}Build <code>{{ strings.TrimPrefix "build-" . }}</code>{{ end }}{{ with .published_at }}, {{ (time .).Format "2 January 2006" }}{{ end }}. {{ end }}<a href="{{ $latest }}">All files and release notes</a>.</p>

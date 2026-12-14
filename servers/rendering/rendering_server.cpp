@@ -4031,6 +4031,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/blas_prewarm_margin", PROPERTY_HINT_RANGE, "0,1000,0.5,or_greater,suffix:m"), 32.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/blas_prewarm_triangle_budget", PROPERTY_HINT_RANGE, "0,67108864,1,or_greater"), 524288);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
+	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tiny_far_cull_pixels", PROPERTY_HINT_RANGE, "0.25,32,0.25"), 4.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);
 	GLOBAL_DEF("rendering/pathtracing/transparency_at_output_size", true);
 	GLOBAL_DEF("rendering/pathtracing/transparent_lighting/enabled", true);

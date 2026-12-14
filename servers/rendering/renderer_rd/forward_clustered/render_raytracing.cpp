@@ -4335,6 +4335,7 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 	RTPlanArena &arena = p_state->plan_arenas[p_state->plan_current];
 	if (!opened) {
 		_update_cull_band(p_state, p_render_data); // Before the slots are checked: a new band drops the culling instances' slots.
+		_update_tiny_cull(p_state, p_render_data); // Before the shadow-caster groups are rebuilt: it reserves the tiny lane.
 		_persistent_open(p_state, p_render_data, p_ctx);
 		RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
 		if (persistent) {
@@ -6668,6 +6669,8 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 		key = hash_murmur3_one_64(uint64_t(scene_data->cam_orthogonal), key);
 	}
 	p.camera = scene_data ? Vector3(scene_data->main_cam_transform.origin) : Vector3();
+	// The tiny lane takes a shadow-caster group bit: switching it regroups every slot's mask.
+	key = hash_murmur3_one_64(uint64_t(p_state->shadow_groups.tiny_enabled), key);
 	bool reset = key != p.global_key;
 	p.global_key = key;
 
@@ -6887,6 +6890,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		// Built even when empty so the raygen binding stays valid.
 		_prepare_tlas(p_state->tlas_transparent, p_state->tlas_transparent_max_instances, tlas_transparent_instances, "RT TLAS Transparent", tlas_transparent_instance_scratch);
 	}
+	_apply_tiny_far_cull(p_state, persistent);
 	RD::TLASBuild tlas_builds[] = {
 		{ p_state->tlas, persistent ? Span<RD::AccelerationStructureInstance>(persistent->tlas.ptr(), persistent->tlas.size()) : Span<RD::AccelerationStructureInstance>(tlas_instance_scratch.ptr(), tlas_instance_scratch.size()) },
 		{ p_state->tlas_transparent, persistent ? Span<RD::AccelerationStructureInstance>(persistent->transparent.ptr(), persistent->transparent.size()) : Span<RD::AccelerationStructureInstance>(tlas_transparent_instance_scratch.ptr(), tlas_transparent_instance_scratch.size()) },
@@ -9997,6 +10001,140 @@ void RenderRaytracing::_update_cull_band(RTViewportState *p_state, const RenderD
 	bump_culling();
 }
 
+// rendering/pathtracing/tiny_far_cull (docs/ideas/pt-tiny-far-cull.md): instances whose bounding sphere spans less than
+// tiny_far_cull_pixels on screen (counting how far the lowest shadowing sun stretches their shadow) move to a
+// camera-only lane of the TLAS mask. Camera rays, refraction and peels still meet them, so every pixel keeps them;
+// shadow and bounce rays skip them, as Unreal's ray tracing culling angle does for whole instances.
+void RenderRaytracing::_update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data) {
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const bool enabled = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tiny_far_cull") && scene_data && !scene_data->cam_orthogonal &&
+			scene_data->view_count == 1 && p_render_data->render_buffers.is_valid();
+	p_state->shadow_groups.tiny_enabled = enabled;
+	p_state->tiny_cull_valid = false;
+	if (!enabled) {
+		return;
+	}
+	const Projection &proj = scene_data->cam_projection;
+	const real_t fov = proj.get_fov();
+	const real_t aspect = proj.get_aspect();
+	const int32_t height = p_render_data->render_buffers->get_target_size().y;
+	const float pixels = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/tiny_far_cull_pixels"), 0.0f);
+	if (!(fov > 0.0) || !(aspect > 0.0) || height <= 0 || !(pixels > 0.0f)) {
+		return;
+	}
+	// Output pixels, not traced ones: the upscaler rebuilds detail at the output size.
+	const real_t fovy = Projection::get_fovy(fov, 1.0 / aspect);
+	p_state->tiny_cull_tan = pixels * float(Math::tan(Math::deg_to_rad(fovy * 0.5)) / real_t(height)); // Radius over distance.
+	// A low sun stretches a small caster's shadow along the ground by up to 1 / sin(elevation); the lowest shadowing
+	// directional light sets the stretch, capped at 10 (5.7 degrees).
+	float stretch = 1.0f;
+	RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+	if (p_render_data->lights) {
+		const PagedArray<RID> &lights = *p_render_data->lights;
+		for (uint32_t li = 0; li < (uint32_t)lights.size(); li++) {
+			const RID base = ls->light_instance_get_base_light(lights[li]);
+			if (ls->light_get_type(base) != RSE::LIGHT_DIRECTIONAL || !ls->light_has_shadow(base)) {
+				continue;
+			}
+			const Vector3 to_light = ls->light_instance_get_base_transform(lights[li]).basis.get_column(2).normalized();
+			stretch = MAX(stretch, 1.0f / MAX(float(to_light.y), 0.1f));
+		}
+	}
+	p_state->tiny_cull_stretch = stretch;
+	p_state->tiny_cull_eye = scene_data->cam_transform.origin - trace_origin;
+	p_state->tiny_cull_valid = true;
+}
+
+void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent) {
+	LocalVector<RD::AccelerationStructureInstance> &entries = p_persistent ? p_persistent->tlas : tlas_instance_scratch;
+	LocalVector<uint8_t> &base = p_state->tiny_base_masks;
+	const uint8_t tiny = p_state->shadow_groups.tiny_bit;
+	const uint32_t count = entries.size();
+	const uint32_t persistent_end = p_persistent ? MIN(p_persistent->tlas_end, count) : 0;
+	p_state->tiny_culled = 0;
+	// Without slots every entry is written each frame with its own mask, and so is every slot after a reset (switching
+	// the setting resets them: RenderRaytracing::_persistent_open() keys on it).
+	if (!p_persistent || p_persistent->changed_all || tiny == 0) {
+		base.clear();
+	} else {
+		// Entries written this frame carry their own mask again.
+		for (uint32_t i : p_persistent->changed_tlas) {
+			if (i < base.size()) {
+				base[i] = 0;
+			}
+		}
+	}
+	if (base.size() > persistent_end) {
+		base.resize(persistent_end); // Per-frame entries follow the slots and are new each frame.
+	}
+	if (tiny != 0 && !p_state->tiny_cull_valid) {
+		// No size to measure against this frame (orthogonal or stereo view): the slots on the lane get their masks back.
+		for (uint32_t i = 0; i < base.size(); i++) {
+			if (base[i] != 0) {
+				entries[i].mask = base[i];
+				p_persistent->changed_tlas.push_back(i);
+			}
+		}
+		base.clear();
+	}
+	if (tiny == 0 || !p_state->tiny_cull_valid) {
+		return;
+	}
+	const uint32_t kept = base.size();
+	base.resize(count);
+	for (uint32_t i = kept; i < count; i++) {
+		base[i] = 0;
+	}
+	const uint32_t rows_end = p_persistent ? p_persistent->rows_end : 0;
+	const Vector3 eye = p_state->tiny_cull_eye;
+	const float tan_cull = p_state->tiny_cull_tan;
+	const float stretch = p_state->tiny_cull_stretch;
+	for (uint32_t i = 0; i < count; i++) {
+		RD::AccelerationStructureInstance &e = entries[i];
+		const bool on_lane = base[i] != 0;
+		const uint8_t own = on_lane ? base[i] : e.mask;
+		// Opaque camera-visible entries only: shadow-only casters and transparent lanes keep their masks.
+		if (!e.blas.is_valid() || (own & RT_VIS_BIT) == 0 || (own & RT_MASK_TRANSPARENT) != 0) {
+			continue;
+		}
+		const RT_GeometryData *g = nullptr;
+		if (p_persistent && e.id < rows_end) {
+			g = e.id < p_persistent->rows.size() ? &p_persistent->rows[e.id] : nullptr;
+		} else {
+			const uint32_t row = e.id - rows_end;
+			g = row < geometry_data.size() ? &geometry_data[row] : nullptr;
+		}
+		if (!g) {
+			continue;
+		}
+		const Vector3 size(g->aabb_size_x, g->aabb_size_y, g->aabb_size_z);
+		const float local_radius = size.length() * 0.5f;
+		if (!(local_radius > 0.0f) || !Math::is_finite(local_radius)) {
+			continue;
+		}
+		const Basis &b = e.transform.basis;
+		const float scale = MAX(b.get_column(0).length(), MAX(b.get_column(1).length(), b.get_column(2).length()));
+		const Vector3 center = e.transform.xform(Vector3(g->aabb_pos_x, g->aabb_pos_y, g->aabb_pos_z) + size * 0.5f);
+		const float radius = local_radius * scale * stretch;
+		const float distance = center.distance_to(eye);
+		// Hysteresis on slots that persist: an entry leaves the lane only past 1.25 times the threshold.
+		const bool want = radius < tan_cull * (on_lane && i < persistent_end ? 1.25f : 1.0f) * distance;
+		if (want != on_lane) {
+			e.mask = want ? tiny : own;
+			base[i] = want ? own : 0;
+			if (p_persistent && i < persistent_end) {
+				p_persistent->changed_tlas.push_back(i);
+			}
+		}
+		p_state->tiny_culled += want ? 1 : 0;
+	}
+	// RT_TINY_FAR_CULL_STATS=1: entries on the lane every 8 frames.
+	static const bool stats = !OS::get_singleton()->get_environment("RT_TINY_FAR_CULL_STATS").is_empty();
+	if (stats && (Engine::get_singleton()->get_frames_drawn() % 8) == 0) {
+		print_line(vformat("RT_TINY_FAR_CULL entries=%d culled=%d stretch=%.2f", count, p_state->tiny_culled, stretch));
+	}
+}
+
 // The cage pass's level pick (docs/ideas/cage-lod.md): a copy takes the coarsest level whose measured error is under
 // tet_cage_lod_pixel_error pixels at its distance. RT_CAGE_LOD=-1 keeps L0 and 0 to 3 forces a level, for A/B.
 void RenderRaytracing::_update_cage_lod(const RenderDataRD *p_render_data) {
@@ -11151,7 +11289,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, rt_light_grid_scratch);
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(p_state->shadow_groups.self_shadow_bit) : 0.0f;
+		// Low byte: the SELF_SHADOWING group bit; next byte: the tiny far lane's bit (rendering/pathtracing/tiny_far_cull),
+		// which shadow and bounce rays leave out.
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(uint32_t(p_state->shadow_groups.self_shadow_bit) | (uint32_t(p_state->shadow_groups.tiny_bit) << 8)) : 0.0f;
 		// The light visibility memory only weighs positional lights against each other and against the directional group
 		// (raytracing_lights_inc.glsl): with directional lights alone it can change no choice, so it is off and the hit
 		// shaders skip its region lookup. Directional lights come first in the list (gather_lights()).

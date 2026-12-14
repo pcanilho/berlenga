@@ -1444,14 +1444,24 @@ struct RTShadowGroupTable {
 	HashMap<uint32_t, uint32_t> signature_to_group;
 	uint8_t self_shadow_bit = 0; // Group bit of SELF_SHADOWING casters; 0 when none this frame.
 	uint32_t max_groups = rt_ray_proxies_enabled() ? 5 : 6; // RT_PROXY_BIT takes the last group with ray proxies.
+	// rendering/pathtracing/tiny_far_cull: the last group bit under max_groups (0x80, or 0x40 beside RT_PROXY_BIT) becomes
+	// a camera-only lane. Tiny far instances move to it, so camera rays still meet them while shadow and bounce rays do not
+	// (RenderRaytracing::_apply_tiny_far_cull()).
+	// Set before reset(); world groups then share the rest (group_capacity()).
+	bool tiny_enabled = false;
+	uint8_t tiny_bit = 0;
 
 	static constexpr uint8_t group_bit(uint32_t p_group) { return uint8_t(1u << (2u + p_group)); }
+	// Groups for world casters: max_groups less the tiny lane when it is on.
+	uint32_t group_capacity() const { return tiny_bit ? max_groups - 1u : max_groups; }
 
 	void reset() {
 		caster_masks.clear();
 		group_signatures.clear();
 		signature_to_group.clear();
 		self_shadow_bit = 0;
+		max_groups = rt_ray_proxies_enabled() ? 5 : 6; // Follows the setting, so the tiny lane never lands on RT_PROXY_BIT.
+		tiny_bit = tiny_enabled ? group_bit(max_groups - 1u) : 0;
 	}
 
 	// Must run before group_bits_for_layers, so world groups never fill the slot or merge into it.
@@ -1496,13 +1506,13 @@ struct RTShadowGroupTable {
 		uint32_t group;
 		if (found) {
 			group = *found;
-		} else if (group_signatures.size() < max_groups) {
+		} else if (group_signatures.size() < group_capacity()) {
 			group = group_signatures.size();
 			group_signatures.push_back(sig);
 			signature_to_group.insert(sig, group);
 		} else {
-			WARN_PRINT_ONCE(vformat("Raytracing: more than %d shadow-caster layer groups in a frame; merging (shadows may over-cast).", max_groups));
-			group = max_groups - 1;
+			WARN_PRINT_ONCE(vformat("Raytracing: more than %d shadow-caster layer groups in a frame; merging (shadows may over-cast).", group_capacity()));
+			group = group_capacity() - 1;
 			group_signatures[group] |= sig;
 			signature_to_group.insert(sig, group);
 		}
@@ -1512,7 +1522,7 @@ struct RTShadowGroupTable {
 	uint8_t ray_mask_for_caster_mask(uint32_t p_caster_mask) const {
 		int64_t idx = caster_masks.find(p_caster_mask);
 		if (idx < 0) {
-			return rt_shadow_groups_mask(); // Unregistered (overflow): hit every group.
+			return rt_shadow_groups_mask() & ~tiny_bit; // Unregistered (overflow): hit every group.
 		}
 		uint8_t mask = 0;
 		for (uint32_t g = 0; g < group_signatures.size(); g++) {
@@ -1646,6 +1656,15 @@ struct RTViewportState {
 	// so instances keep their persistent slots between; invalid for orthographic cameras.
 	bool cull_band_valid = false;
 	Transform3D cull_band_camera;
+	// rendering/pathtracing/tiny_far_cull, set by build_tlas() for _apply_tiny_far_cull(): the eye (trace space), the
+	// tangent of the angle an instance's bounding sphere must stay under, and the sun shadows' stretch.
+	bool tiny_cull_valid = false;
+	Vector3 tiny_cull_eye;
+	float tiny_cull_tan = 0.0f;
+	float tiny_cull_stretch = 1.0f;
+	// By main TLAS entry: the mask the entry had before it moved to the tiny lane, 0 while it has its own mask.
+	LocalVector<uint8_t> tiny_base_masks;
+	uint32_t tiny_culled = 0; // Entries on the tiny lane after the last build (render info).
 	Plane cull_band_planes[4];
 
 	// Set per frame: the screen-space sky texture was drawn and primary-ray
@@ -2123,6 +2142,8 @@ private:
 	RTPlanArena &_open_plan_arena(RTViewportState *p_state, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx);
 	void _update_trace_origin(RTViewportState *p_state, const RenderDataRD *p_render_data);
 	void _update_cull_band(RTViewportState *p_state, const RenderDataRD *p_render_data);
+	void _update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data);
+	void _apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent);
 
 	// Persistent instance slots (render_raytracing_persistent.h).
 	bool _persistent_wanted(const RenderDataRD *p_render_data) const;
