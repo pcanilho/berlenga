@@ -257,6 +257,10 @@ MeshStorage::~MeshStorage() {
 		memdelete(build);
 	}
 	cluster_builds.clear();
+	if (geometry_streaming) {
+		memdelete(geometry_streaming); // Its surfaces' pages go with it.
+		geometry_streaming = nullptr;
+	}
 	//def buffers
 	for (int i = 0; i < DEFAULT_RD_BUFFER_MAX; i++) {
 		RD::get_singleton()->free_rid(mesh_default_rd_buffers[i]);
@@ -771,6 +775,57 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 #endif
 }
 
+// The hierarchy as geometry pages (docs/ideas/geometry-streaming-pool.md): streams are the surface's own, except the
+// positions, stored as float3 always (decoded when the surface is compressed), so every page reads positions the same
+// way and per-cluster dilated positions (foliage) fit in place. Skinned data stays out: pages are for static shapes.
+static GeometryPageBuilder::Output *_mesh_build_geometry_pages(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, const MeshStorage::ClusterPages &p_pages) {
+	const RenderingServer *rs = RenderingServer::get_singleton();
+	const uint32_t vertex_count = p_surface.vertex_count;
+	const uint32_t position_stride = rs->mesh_surface_get_format_vertex_stride(p_surface.format, 1);
+	const uint32_t nt_stride = rs->mesh_surface_get_format_normal_tangent_stride(p_surface.format, 1);
+	const uint32_t attribute_stride = rs->mesh_surface_get_format_attribute_stride(p_surface.format, 1);
+	if (p_positions.size() != vertex_count * 3 || uint64_t(p_surface.vertex_data.size()) < uint64_t(vertex_count) * (position_stride + nt_stride) ||
+			uint64_t(p_surface.attribute_data.size()) < uint64_t(vertex_count) * attribute_stride) {
+		return nullptr;
+	}
+	GeometryPageBuilder::Input input;
+	input.vertex_count = vertex_count;
+	input.streams.push_back({ reinterpret_cast<const uint8_t *>(p_positions.ptr()), 12 });
+	if (nt_stride > 0) {
+		input.streams.push_back({ p_surface.vertex_data.ptr() + uint64_t(vertex_count) * position_stride, nt_stride });
+	}
+	if (attribute_stride > 0) {
+		input.streams.push_back({ p_surface.attribute_data.ptr(), attribute_stride });
+	}
+	LocalVector<uint32_t> indices;
+	const uint32_t index_count = p_pages.indices.size() / (p_pages.index_16 ? 2 : 4);
+	indices.resize(index_count);
+	for (uint32_t i = 0; i < index_count; i++) {
+		indices[i] = p_pages.index_16 ? reinterpret_cast<const uint16_t *>(p_pages.indices.ptr())[i] : reinterpret_cast<const uint32_t *>(p_pages.indices.ptr())[i];
+	}
+	input.indices = indices.ptr();
+	input.cluster_first_index = p_pages.cluster_first_index;
+	input.cluster_index_count = p_pages.cluster_index_count;
+	for (const MeshStorage::ClusterGroup &group : p_pages.groups) {
+		input.group_first_cluster.push_back(group.first_cluster);
+		input.group_cluster_count.push_back(group.cluster_count);
+	}
+	input.group_parent_offsets = p_pages.group_parent_offsets;
+	input.group_parents = p_pages.group_parents;
+	if (!p_pages.cluster_position_first.is_empty()) {
+		input.position_stream = 0;
+		input.cluster_position_first = p_pages.cluster_position_first;
+		input.override_positions = p_pages.override_positions.ptr();
+		input.override_position_count = p_pages.override_positions.size() / 3;
+	}
+	GeometryPageBuilder::Output *output = memnew(GeometryPageBuilder::Output);
+	if (GeometryPageBuilder::build(input, *output) != OK) {
+		memdelete(output);
+		return nullptr;
+	}
+	return output;
+}
+
 void MeshStorage::_cluster_build_task(void *p_build) {
 	ClusterBuild *build = static_cast<ClusterBuild *>(p_build);
 	if (build->cancelled.is_set()) {
@@ -789,6 +844,9 @@ void MeshStorage::_cluster_build_task(void *p_build) {
 			build->levels.push_back(level);
 			build->pages = pages;
 			build->dag = true;
+			if (build->stream && !build->cancelled.is_set()) {
+				build->page_output = _mesh_build_geometry_pages(build->data, positions, *pages);
+			}
 			return;
 		}
 		memdelete(pages);
@@ -847,6 +905,7 @@ static void _print_cluster_pages(const MeshStorage::ClusterPages &p_pages) {
 }
 
 void MeshStorage::process_cluster_builds() {
+	_geometry_streaming_update();
 	for (uint32_t i = 0; i < cluster_builds.size();) {
 		ClusterBuild *build = cluster_builds[i];
 		if (!WorkerThreadPool::get_singleton()->is_task_completed(build->task)) {
@@ -861,8 +920,10 @@ void MeshStorage::process_cluster_builds() {
 			if (s->cluster_pages_build == build->id && build->pages) {
 				if (s->cluster_pages) {
 					memdelete(s->cluster_pages);
+					_surface_drop_streaming(*s);
 				}
 				s->cluster_pages = build->pages; // Host only: the resident draw keeps its own (the mesh's opt-out).
+				_surface_attach_streaming(*s, build);
 				build->pages = nullptr;
 				_print_cluster_pages(*s->cluster_pages);
 			}
@@ -892,8 +953,10 @@ void MeshStorage::process_cluster_builds() {
 			if (build->pages && !(s->cluster_pages && s->cluster_pages->foliage)) {
 				if (s->cluster_pages) {
 					memdelete(s->cluster_pages);
+					_surface_drop_streaming(*s);
 				}
 				s->cluster_pages = build->pages;
+				_surface_attach_streaming(*s, build);
 				build->pages = nullptr;
 				_print_cluster_pages(*s->cluster_pages);
 			}
@@ -918,6 +981,7 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_f
 	if (r_surface.cluster_pages && !keep_pages) {
 		memdelete(r_surface.cluster_pages);
 		r_surface.cluster_pages = nullptr;
+		_surface_drop_streaming(r_surface);
 	}
 	for (ClusterBuild *build : cluster_builds) {
 		// Skipped if not started yet; dropped when it finishes otherwise.
@@ -943,6 +1007,8 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	build->index_16 = p_data.vertex_count <= 65536 && p_data.vertex_count > 0;
 	build->min_triangles = uint32_t(MAX(cluster_min, 1));
 	build->pages_only = p_pages_only;
+	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
+	build->stream = geometry_streaming_on;
 	build->lod = !p_pages_only && cluster_lod && !p_mesh->cluster_lod_off;
 	// A page stores the surface's vertex streams per cluster vertex: positions, normals and tangents, attributes.
 	const RenderingServer *rs = RenderingServer::get_singleton();
@@ -1499,6 +1565,7 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 		if (s->cluster_pages) {
 			memdelete(s->cluster_pages);
 			s->cluster_pages = nullptr;
+			_surface_drop_streaming(*s);
 		}
 		for (ClusterBuild *build : cluster_builds) {
 			if (s->cluster_pages_build && build->id == s->cluster_pages_build) {
@@ -3749,4 +3816,70 @@ void MeshStorage::skeleton_update_dependency(RID p_skeleton, DependencyTracker *
 	ERR_FAIL_NULL(skeleton);
 
 	p_instance->update_dependency(&skeleton->dependency);
+}
+
+/* GEOMETRY STREAMING (docs/ideas/geometry-streaming-pool.md) */
+
+void MeshStorage::_surface_attach_streaming(Mesh::Surface &r_surface, ClusterBuild *p_build) {
+	if (!p_build->page_output) {
+		return;
+	}
+	if (!geometry_streaming) {
+		geometry_streaming = memnew(GeometryStreaming);
+		if (!geometry_streaming->initialize(RD::get_singleton())) {
+			memdelete(geometry_streaming);
+			geometry_streaming = nullptr;
+			return;
+		}
+	}
+	r_surface.streaming_surface = geometry_streaming->add_surface(std::move(*p_build->page_output));
+}
+
+void MeshStorage::_surface_drop_streaming(Mesh::Surface &r_surface) {
+	if (geometry_streaming && r_surface.streaming_surface != GeometryStreaming::INVALID) {
+		geometry_streaming->remove_surface(r_surface.streaming_surface);
+	}
+	r_surface.streaming_surface = GeometryStreaming::INVALID;
+}
+
+void MeshStorage::_geometry_streaming_update() {
+	if (!geometry_streaming) {
+		return;
+	}
+	// Last frame's requests and touches go in; then this frame's begin. BERLENGA_GEOMETRY_STREAMING_REQUEST_ALL=1
+	// asks for every group of every streamed surface (a check of the pool on real meshes before any cut asks), and
+	// BERLENGA_GEOMETRY_STREAMING_STATS=N prints the pool every N frames.
+	static const bool request_all = OS::get_singleton()->get_environment("BERLENGA_GEOMETRY_STREAMING_REQUEST_ALL") == "1";
+	static const int stats_every = OS::get_singleton()->get_environment("BERLENGA_GEOMETRY_STREAMING_STATS").to_int();
+	if (geometry_streaming_frame > 0) {
+		const GeometryPagePool::Frame frame = geometry_streaming->process();
+		static uint64_t loads = 0;
+		static uint64_t evictions = 0;
+		static uint64_t uploaded = 0;
+		loads += frame.plan.loads.size();
+		evictions += frame.plan.evictions.size();
+		uploaded += frame.uploaded_bytes;
+		if (stats_every > 0 && geometry_streaming_frame % uint64_t(stats_every) == 0) {
+			const GeometryPageResidency::Stats &st = geometry_streaming->get_pool().get_residency().get_stats();
+			print_line(vformat("GEOMETRY_STREAMING frame=%d slots=%d resident=%d working_set=%d waiting=%d reads=%d loads=%d evictions=%d uploaded_mb=%.1f scale=%.3f pool_mb=%d",
+					int64_t(geometry_streaming_frame), geometry_streaming->get_pool().get_residency().get_settings().slot_count, st.resident, st.working_set, frame.plan.waiting,
+					geometry_streaming->get_pending_reads(), int64_t(loads), int64_t(evictions), double(uploaded) / (1024.0 * 1024.0), geometry_streaming->quality_scale(),
+					int64_t(geometry_streaming->get_pool().get_size() / (1024 * 1024))));
+		}
+	}
+	geometry_streaming->begin_frame(++geometry_streaming_frame);
+	if (request_all) {
+		for (const RID &rid : mesh_owner.get_owned_list()) {
+			Mesh *mesh = mesh_owner.get_or_null(rid);
+			for (uint32_t i = 0; mesh && i < mesh->surface_count; i++) {
+				const Mesh::Surface *s = mesh->surfaces[i];
+				if (s->streaming_surface == GeometryStreaming::INVALID || !s->cluster_pages) {
+					continue;
+				}
+				for (uint32_t g = 0; g < s->cluster_pages->groups.size(); g++) {
+					geometry_streaming->request_group(s->streaming_surface, g, float(s->cluster_pages->groups[g].depth + 1));
+				}
+			}
+		}
+	}
 }
