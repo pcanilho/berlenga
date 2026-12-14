@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/hash_map.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
@@ -657,6 +658,8 @@ private:
 	VkPipelineCache rt_own_pipeline_cache = VK_NULL_HANDLE;
 	Mutex rt_own_pipeline_cache_mutex;
 	VkPipelineCache _rt_pipeline_cache();
+	SafeNumeric<uint64_t> rt_library_build_count; // RT pipeline libraries created, for the RT_LINK timing line.
+	void _rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages);
 	HashMap<uint64_t, bool> has_comp_alpha;
 
 public:

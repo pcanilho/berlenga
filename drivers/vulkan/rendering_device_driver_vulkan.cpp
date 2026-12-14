@@ -7749,6 +7749,10 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		own_miss_indices.push_back(_remap(p_miss_shader_indices[i]));
 	}
 
+	// PT_PIPELINE lines give one "pipeline" time for libraries and link together; this splits them.
+	const uint64_t libraries_start_usec = OS::get_singleton()->get_ticks_usec();
+	const uint64_t libraries_built_before = rt_library_build_count.get();
+
 	// Hit group libraries, then callable libraries: the link appends library groups in this order, after its own.
 	LocalVector<RaytracingPipelineID> libraries;
 	libraries.resize(p_hit_groups.size() + p_callable_shader_indices.size());
@@ -7832,13 +7836,25 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 				return RaytracingPipelineID();
 			}
 			libraries.insert(0, general);
-			return _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+			const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
+			const RaytracingPipelineID linked = _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+			_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, false);
+			return linked;
 		}
 	}
-	return _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	const uint64_t link_start_usec = OS::get_singleton()->get_ticks_usec();
+	const RaytracingPipelineID linked = _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	_rt_link_timing_print(libraries.size(), rt_library_build_count.get() - libraries_built_before, link_start_usec - libraries_start_usec, OS::get_singleton()->get_ticks_usec() - link_start_usec, own_shaders.size() > 0);
+	return linked;
 #else
 	return RaytracingPipelineID();
 #endif
+}
+
+void RenderingDeviceDriverVulkan::_rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages) {
+	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
+	// Built libraries count every thread's builds meanwhile, so it is exact only while one pipeline builds at a time.
+	print_line(vformat("RT_LINK libraries %d built %d in %.1f ms, link %.1f ms (%s, cache %s)", p_libraries, p_built, p_libraries_usec / 1000.0, p_link_usec / 1000.0, p_own_stages ? "own raygen/miss stages" : "libraries only", (p_own_stages || cache_links) && _rt_pipeline_cache() != VK_NULL_HANDLE ? "on" : "off"));
 }
 
 bool RenderingDeviceDriverVulkan::_rt_general_library_enabled() const {
@@ -7979,6 +7995,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
+	rt_library_build_count.increment();
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, _rt_pipeline_cache(), 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
 
@@ -8103,7 +8120,12 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 
 	// A link of libraries alone compiles nothing, and its key (the library handles) changes with every rebuild: kept
 	// in the pipeline cache, each relink only added a copy of every library's code to the file.
-	const VkPipelineCache link_cache = p_shaders.size() ? _rt_pipeline_cache() : VK_NULL_HANDLE;
+	// A link of libraries alone used to skip the cache (its key held the library handles, so each relink only added
+	// a copy). On the 4090 that link is 5-25 s per variant and was redone on every launch (14 Dec run, two identical
+	// launches); drivers key a linked pipeline on its libraries' content (Mesa RADV radv_rt_pipeline_hash hashes each
+	// library's sha1), so cached links can hit next launch. rendering/pathtracing/precompile/cache_links turns it off.
+	static const bool cache_links = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/cache_links", true));
+	const VkPipelineCache link_cache = (p_shaders.size() || cache_links) ? _rt_pipeline_cache() : VK_NULL_HANDLE;
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, link_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't link Vulkan raytracing pipeline (VkResult error %d).", err));

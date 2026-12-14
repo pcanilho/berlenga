@@ -3506,6 +3506,9 @@
 		<member name="rendering/pathtracing/persistent_instances" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each traced mesh instance keeps its acceleration-structure instances and geometry data from frame to frame, and only instances that changed (moved, changed material, mesh, layers or visibility) are written again. In scenes with many static objects this removes most of the path tracer's per-object CPU work each frame. A changed material rewrites only the instances that use it; changing a mesh, the shadow-caster masks of the lights or the camera's cull mask, or moving the relative origin, rewrites them all once. A MultiMesh above [member rendering/pathtracing/multimesh_merged_blas_max_triangles] keeps its per-record instances the same way, and writes them all again in a frame where any record changes. Skinned, blend-shape, vertex-captured, billboard and mesh-LOD surfaces, merged MultiMeshes and particles are written every frame as before. When disabled, every instance is written every frame, as Godot does; traced frames are the same either way apart from rounding.
 		</member>
+		<member name="rendering/pathtracing/precompile/cache_links" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the link that joins the path tracer's pipeline libraries into one pipeline also goes through the pipeline cache, so the next launch of the same build can take it from the cache. On some GPUs this link takes several seconds per pipeline variant. When disabled, links are redone on every launch and the cache file grows less. The pipeline is the same.
+		</member>
 		<member name="rendering/pathtracing/precompile/general_shader_library" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer's ray generation and miss shaders are compiled once into a pipeline library of their own, kept like the materials' hit group libraries, so a rebuild for new materials only compiles those materials and links. When disabled, every rebuild compiles the ray generation shader again inside the link. The pipeline is the same. Not used on a CPU Vulkan device unless [member rendering/pathtracing/precompile/on_cpu_device] is on: lavapipe traces a wrong image with it.
 		</member>
@@ -3942,11 +3945,17 @@
 			Enable the pipeline cache that is saved to disk if the graphics API supports it.
 			[b]Note:[/b] This property is unable to control the pipeline caching the GPU driver itself does. Only turn this off along with deleting the contents of the driver's cache if you wish to simulate the experience a user will get when starting the game for the first time.
 		</member>
+		<member name="rendering/rendering_device/pipeline_cache/kept_builds" type="int" setter="" getter="" default="3">
+			How many engine builds keep their pipeline cache file for the same rendering method and device, the most recently used first; older builds' files are deleted at startup. More than one lets builds used in turn on the same project (for example to compare two builds) keep their caches.
+		</member>
 		<member name="rendering/rendering_device/pipeline_cache/max_size_mb" type="int" setter="" getter="" default="1024">
-			Maximum size of the pipeline cache on disk. The cache grows with every new pipeline and is never pruned, so a larger cache file is discarded at startup and rebuilt, and saving stops once the cache grows past this size. Capped below 2 GiB, which the cache format cannot represent. The file is kept per engine build (a new build starts a new file and deletes the others for the same rendering method and device), so pipelines of earlier builds do not fill it.
+			Maximum size of the pipeline cache on disk. The cache grows with every new pipeline and is never pruned, so a larger cache file is discarded at startup and rebuilt, and saving stops once the cache grows past this size. Capped below 2 GiB, which the cache format cannot represent. The file is kept per engine build, and only the newest [member rendering/rendering_device/pipeline_cache/kept_builds] builds' files are kept for the same rendering method and device, so pipelines of earlier builds do not fill it.
 		</member>
 		<member name="rendering/rendering_device/pipeline_cache/save_chunk_size_mb" type="float" setter="" getter="" default="3.0">
 			Determines at which interval pipeline cache is saved to disk. The lower the value, the more often it is saved.
+		</member>
+		<member name="rendering/rendering_device/pipeline_cache/seed_from_previous_build" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], an engine build that has no pipeline cache file yet starts from the most recently used other build's file, when that file is under half of [member rendering/rendering_device/pipeline_cache/max_size_mb]. Shaders that did not change between the builds then come from the cache on the first launch. Needs [member rendering/rendering_device/pipeline_cache/kept_builds] above 1.
 		</member>
 		<member name="rendering/rendering_device/staging_buffer/block_size_kb" type="int" setter="" getter="" default="256">
 			The size of a block allocated in the staging buffers. Staging buffers are the intermediate resources the engine uses to upload or download data to the GPU. This setting determines the max amount of data that can be transferred in a copy operation. Increasing this will result in faster data transfers at the cost of extra memory.
