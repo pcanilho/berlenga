@@ -37,6 +37,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
+#include "core/templates/hash_set.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/renderer_canvas_cull.h"
 #include "servers/rendering/renderer_compositor.h"
@@ -990,6 +991,20 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 		}
 	}
 
+	// Berlenga: OpenGL presents each window as soon as its viewport is blitted. When more than one viewport draws to
+	// the same window (the boot splash over the root window), only the last one may swap, and a transparent one
+	// composites over what the earlier ones drew instead of replacing it.
+	HashMap<DisplayServerEnums::WindowID, int> gl_last_blit;
+	HashSet<DisplayServerEnums::WindowID> gl_blitted;
+	if (RSG::rasterizer->is_opengl()) {
+		for (int i = 0; i < sorted_active_viewports.size(); i++) {
+			const Viewport *vp = sorted_active_viewports[i];
+			if (vp->last_pass == draw_viewports_pass && !vp->use_xr && vp->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID && (!vp->viewport_render_direct_to_screen || !RSG::rasterizer->is_low_end())) {
+				gl_last_blit[vp->viewport_to_screen] = i;
+			}
+		}
+	}
+
 	int vertices_drawn = 0;
 	int objects_drawn = 0;
 	int draw_calls_used = 0;
@@ -1076,8 +1091,13 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 				}
 
 				if (RSG::rasterizer->is_opengl()) {
+					blit.blend = vp->transparent_bg && gl_blitted.has(vp->viewport_to_screen);
+					gl_blitted.insert(vp->viewport_to_screen);
 					RSG::rasterizer->blit_render_targets_to_screen(vp->viewport_to_screen, &blit, 1);
-					RSG::rasterizer->gl_end_frame(p_swap_buffers);
+					const int *last = gl_last_blit.getptr(vp->viewport_to_screen);
+					if (last == nullptr || *last == i) {
+						RSG::rasterizer->gl_end_frame(p_swap_buffers);
+					}
 				} else {
 					Vector<RenderingServerTypes::BlitToScreen> *blits = blit_to_screen_list.getptr(vp->viewport_to_screen);
 					if (blits == nullptr) {
