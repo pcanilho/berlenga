@@ -4803,10 +4803,25 @@ Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
   added for this: over `multimesh_merged_blas_max_triangles` a MultiMesh was expanded into one top-level entry per
   record, some 170,000 per glade beech for every near tree), shared by every tree of the variant as the grown leaves'
   near mesh was; prototype meshes stay uncompressed for the bake.
-- Off for needles, palms, clipped shrubs, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
+- Off for needles, palms, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
   stones, beaver waist, fire bands), with `skip_lods`, and under 1,000 leafy shoots (`SHOOT_MIN_NODES`): deer wood
   saplings have under 200 (0.2 MB a mesh) and stand trees over 5,000; on a sapling's few prototypes the leaves read
   some 5% deeper in crown shade than its own (crown occlusion 0.67 vs 0.61), on stand trees within 1%.
+- The shoots' twigs are parts too (14 Dec): each prototype carries its twig's tube (band-mean radius: a tree's twigs are
+  one radius, a fork's second 0.8 of it) as a second surface, "bark", with the far mesh's bark as a part material
+  (meta `tree_shoot_bark`, `_lichen_material(m, true)`): the tree's foot from `assembly_origin`, and the tube's world
+  variation that `_tube` bakes (macro_tint's tone, twist's tile slide and the chestnut spiral) worked in the vertex
+  shader at the vertex's place in the tree with the same value noise (bark_hash, moss_noise ported bit for bit). The
+  tube drops at the first bark LOD level thicker than it, as `_bark_lods` drops it. Per-shoot tubes stay where the
+  bark's per-vertex work reaches twigs (bark lost, flood silt). Glade beech near bark 108 -> 34 MB; deer wood near
+  meshes 755 -> 445 MB; close-up twigs match raster and path traced (grey twig pixels within 0.3%). World cache
+  stage plant_sets_v7 (far meshes carry the part materials).
+- Clipped and grove shrubs (hedge_shrub: hawthorn, blackthorn, hazel, field maple, dog rose, camellia, loropetalum,
+  azalea, tea) take shoots too (14 Dec): their clump normals (5ad) ride in each record's INSTANCE_CUSTOM.rgb, the
+  bend direction at the shoot's leaves' mean in the shoot's own space, which the leaf shader leans the normal toward
+  by the baked leaves' 0.55; the crown box the bend reads holds the shoots' leaf centroids. Old/hedge forms, near
+  meshes 828 -> 326 MB for seven shrubs (tea 127 -> 81 MB); leaf area within 1.1% (tea 129.1 vs 130.5 m2, azalea
+  27.4 vs 27.3, hawthorn hedge 26.7 vs 26.5); raster crown green within 1.4%.
 - Checks (lavapipe, 14 Dec): stand beech near mesh leaf area 199 vs 200 m2, same profile by height and radius; crown
   occlusion mean beech 0.565 vs 0.562, glade beech 0.670 vs 0.678, glade oak 0.640 vs 0.648; inside the beech
   stand (`--stands --plot=0 --inside --raster`, every near cell loaded) mean brightness 72.6 vs 72.5.

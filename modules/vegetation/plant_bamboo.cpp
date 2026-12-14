@@ -23,6 +23,7 @@
 // to 10 cm by 8 to 10 mm, with cross veins).
 
 #include "plant_generator.h"
+#include "plant_parts.h"
 #include "plant_species.h"
 #include "tree_generator.h"
 
@@ -387,48 +388,18 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 		Vector3 by = tw.tb.basis.xform_inv(tw.branch_y);
 		by_l[k] = by.y < 0.0f ? -by : by; // The fork leans either way along it (_bamboo_twig).
 	}
-	LocalVector<float> sorted;
-	sorted = pitch;
-	sorted.sort();
-	float pitch_edge[PITCHES - 1];
-	for (int e = 0; e < PITCHES - 1; e++) {
-		pitch_edge[e] = sorted[MIN(ns - 1, ns * (e + 1) / PITCHES)];
+	// Outer bands: elevation (equal counts) x roll (halves of the half turn); inner: length (PlantParts, shared with
+	// the trees' shoots).
+	const LocalVector<float> pitch_edges = PlantParts::quantile_edges(pitch, PITCHES);
+	LocalVector<int> outer;
+	LocalVector<float> lens;
+	outer.resize(ns);
+	lens.resize(ns);
+	for (int k = 0; k < ns; k++) {
+		outer[k] = PlantParts::band_of(pitch[k], pitch_edges) * ROLLS + MIN(int(roll[k] / (float(Math::PI) / ROLLS)), ROLLS - 1);
+		lens[k] = p_twigs[k].tl;
 	}
-	auto band_of = [&](int k) {
-		int b = 0;
-		while (b < PITCHES - 1 && pitch[k] >= pitch_edge[b]) {
-			b++;
-		}
-		return b * ROLLS + MIN(int(roll[k] / (float(Math::PI) / ROLLS)), ROLLS - 1);
-	};
-	LocalVector<int> proto_of;
-	proto_of.resize(ns);
-	for (int pb = 0; pb < PITCHES * ROLLS; pb++) {
-		LocalVector<float> lens;
-		for (int k = 0; k < ns; k++) {
-			if (band_of(k) == pb) {
-				lens.push_back(p_twigs[k].tl);
-			}
-		}
-		if (lens.is_empty()) {
-			continue;
-		}
-		lens.sort();
-		float len_edge[LENGTHS - 1];
-		for (int e = 0; e < LENGTHS - 1; e++) {
-			len_edge[e] = lens[MIN(int(lens.size()) - 1, int(lens.size()) * (e + 1) / LENGTHS)];
-		}
-		for (int k = 0; k < ns; k++) {
-			if (band_of(k) != pb) {
-				continue;
-			}
-			int g = 0;
-			while (g < LENGTHS - 1 && p_twigs[k].tl >= len_edge[g]) {
-				g++;
-			}
-			proto_of[k] = pb * LENGTHS + g;
-		}
-	}
+	const LocalVector<int> proto_of = PlantParts::nest_bands(outer, PITCHES * ROLLS, lens, LENGTHS);
 	struct Band {
 		double pitch = 0.0, tl = 0.0, u = 0.0, area = 0.0;
 		Vector3 side, by;
@@ -475,24 +446,22 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 		// A prototype stands for some hundreds of twigs, so its own draw of leaf count and sizes would set the band's
 		// leaf area: of a few growths, the one nearest the band's mean, a little over preferred to under (an excess
 		// is thinned away below, a shortfall cannot be made up).
-		float best_err = 1e30f, best_area = 0.0f;
-		for (int attempt = 0; attempt < 32 && best_err > 0.01f; attempt++) {
-			for (Builder &bd : builders) {
-				bd = Builder();
-			}
-			_bamboo_twig(Transform3D(fb, Vector3()), dir, side, tl, u, out, by);
-			const float area = _builder_area(builders[SURFACE_LEAF]);
-			if (area <= 0.0f) {
-				continue;
-			}
-			const float err = Math::abs(area / MAX(target, 1e-9f) - 1.0f) * (area < target ? 3.0f : 1.0f);
-			if (err < best_err) {
-				best_err = err;
-				best_area = area;
-				b.leaves = builders[SURFACE_LEAF];
-				b.stem = builders[SURFACE_STEM];
-			}
-		}
+		float area = 0.0f, best_area = 0.0f;
+		PlantParts::best_of(
+				32, 0.01f,
+				[&](int) {
+					for (Builder &bd : builders) {
+						bd = Builder();
+					}
+					_bamboo_twig(Transform3D(fb, Vector3()), dir, side, tl, u, out, by);
+					area = _builder_area(builders[SURFACE_LEAF]);
+					return area <= 0.0f ? -1.0f : Math::abs(area / MAX(target, 1e-9f) - 1.0f) * (area < target ? 3.0f : 1.0f);
+				},
+				[&]() {
+					best_area = area;
+					b.leaves = builders[SURFACE_LEAF];
+					b.stem = builders[SURFACE_STEM];
+				});
 		b.keep = best_area > 0.0f ? MIN(1.0f, target / best_area) : 0.0f;
 	}
 	for (int sf = 0; sf < SURFACE_MAX; sf++) {
@@ -518,8 +487,7 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 		if (slot[pi] < 0) {
 			continue;
 		}
-		const uint32_t h = hash_murmur3_one_32(uint32_t(k) * 2654435761u, uint32_t(seed) ^ 0x62616d62u);
-		if (b.keep < 1.0f && float(h & 0xffffu) / 65535.0f > b.keep) {
+		if (!PlantParts::kept(uint32_t(k), uint32_t(seed), 0x62616d62u, b.keep)) {
 			continue;
 		}
 		const Vector3 td = p_twigs[k].tb.basis.get_column(2);
