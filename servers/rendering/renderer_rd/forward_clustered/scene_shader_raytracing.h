@@ -196,6 +196,10 @@ public:
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_HINTS = 128; // rendering/pathtracing/ser_coherence_hints: material bits for reordering.
 	// rendering/pathtracing/bounce_hit_groups: rays past the camera's hit take each material's bounce hit group.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_BOUNCE_HIT_GROUPS = 256;
+	// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one shadow ray for the lights' and the sky's samples.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION = 512;
+	// rendering/pathtracing/ser_termination_hint: the reordering's hint also says whether the hit will likely end in the radiance cache.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_TERMINATION_HINT = 1024;
 	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
 	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
 	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;

@@ -29,6 +29,8 @@
 /**************************************************************************/
 
 #include "rendering_device.h"
+
+#include "core/os/slow_call_trace.h"
 #include "rendering_device.compat.inc"
 
 #include "core/config/engine.h"
@@ -2101,6 +2103,7 @@ void RenderingDevice::_staging_buffer_execute_required_action(StagingBuffers &p_
 			// Do nothing.
 		} break;
 		case STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL: {
+			SlowGpuWait gpu_wait(&p_staging_buffers == &upload_staging_buffers ? "upload staging buffer full this frame (flush and stall all)" : "download staging buffer full this frame (flush and stall all)", (uint64_t)p_staging_buffers.blocks.size() * p_staging_buffers.block_size);
 			_flush_and_stall_for_all_frames();
 
 			// Clear the whole staging buffer.
@@ -2113,6 +2116,7 @@ void RenderingDevice::_staging_buffer_execute_required_action(StagingBuffers &p_
 			p_staging_buffers.blocks.write[p_staging_buffers.current].frame_used = frames_drawn;
 		} break;
 		case STAGING_REQUIRED_ACTION_STALL_PREVIOUS: {
+			SlowGpuWait gpu_wait(&p_staging_buffers == &upload_staging_buffers ? "upload staging buffer full over the frames in flight (stall previous)" : "download staging buffer full over the frames in flight (stall previous)", (uint64_t)p_staging_buffers.blocks.size() * p_staging_buffers.block_size);
 			_stall_for_previous_frames();
 
 			for (int i = 0; i < p_staging_buffers.blocks.size(); i++) {
@@ -2439,7 +2443,10 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
 
 	// Flush everything so memory can be safely mapped.
-	_flush_and_stall_for_all_frames();
+	{
+		SlowGpuWait gpu_wait("buffer_get_data (synchronous readback)", p_size);
+		_flush_and_stall_for_all_frames();
+	}
 
 	uint8_t *buffer_mem = driver->buffer_map(tmp_buffer);
 	ERR_FAIL_NULL_V(buffer_mem, Vector<uint8_t>());
@@ -3881,7 +3888,10 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 		draw_graph.add_texture_get_data(tex->driver_id, tex->draw_tracker, tmp_buffer, copy_regions);
 
 		// Flush everything so memory can be safely mapped.
-		_flush_and_stall_for_all_frames();
+		{
+			SlowGpuWait gpu_wait("texture_get_data (synchronous readback)", buffer_size);
+			_flush_and_stall_for_all_frames();
+		}
 
 		const uint8_t *read_ptr = driver->buffer_map(tmp_buffer);
 		ERR_FAIL_NULL_V(read_ptr, Vector<uint8_t>());
@@ -8578,6 +8588,7 @@ void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worke
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
 	}
+	SlowGpuWait gpu_wait("transfer worker fence (resource upload)", p_transfer_worker->staging_buffer_size_in_use);
 	driver->fence_wait(p_transfer_worker->command_fence);
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(0);
@@ -9380,6 +9391,7 @@ void RenderingDevice::sync() {
 	ERR_FAIL_COND_MSG(is_main_instance, "Only local devices can submit and sync.");
 	ERR_FAIL_COND_MSG(!local_device_processing, "sync can only be called after a submit");
 
+	SlowGpuWait gpu_wait("local device sync (waits for its own submission)");
 	_begin_frame(true);
 	local_device_processing = false;
 }
@@ -10616,27 +10628,63 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		}
 		// Keyed by engine build too. A VkPipelineCache is never pruned and its header only names the driver, so a
 		// file carried across builds kept every earlier build's pipelines (each build changes the shaders) until it
-		// reached max_size_mb, after which nothing new was saved. Other builds' files are deleted (one per
-		// method and device), as other engines version their pipeline caches by build.
+		// reached max_size_mb, after which nothing new was saved. So each build has its own file, and only the newest
+		// few builds' files are kept (rendering/rendering_device/pipeline_cache/kept_builds): deleting every other
+		// build's file made two builds used in turn on one project (A/B runs) wipe each other's cache each launch.
+		// A build with no file yet starts from the newest other build's file while that is under half of
+		// max_size_mb (seed_from_previous_build): most shaders do not change between builds and the driver keys its
+		// entries on content, so they hit, and the size bound keeps carried entries from piling up.
 		const String build = String(GODOT_VERSION_HASH).substr(0, 12);
+		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
 		if (!build.is_empty()) {
 			const String prefix = pipeline_cache_file_path.get_file() + ".";
 			pipeline_cache_file_path += "." + build;
-			Ref<DirAccess> da = DirAccess::open(pipeline_cache_file_path.get_base_dir());
+			const String dir = pipeline_cache_file_path.get_base_dir();
+			DirAccess::make_dir_recursive_absolute(dir);
+			Ref<DirAccess> da = DirAccess::open(dir);
 			if (da.is_valid()) {
 				const String own = pipeline_cache_file_path.get_file() + ".cache";
 				const String unversioned = prefix + "cache";
+				struct OtherBuild {
+					String file;
+					uint64_t modified = 0;
+				};
+				LocalVector<OtherBuild> others;
 				for (const String &f : da->get_files()) {
 					// "<prefix><12 hex>.cache" from another build, or the unversioned file older engines wrote.
 					const bool other_build = f.begins_with(prefix) && f.ends_with(".cache") && f != own && f.length() == prefix.length() + 12 + 6 && f.substr(prefix.length(), 12).is_valid_hex_number(false);
-					if (other_build || f == unversioned) {
+					if (f == unversioned) {
 						da->remove(f);
+					} else if (other_build) {
+						others.push_back({ f, FileAccess::get_modified_time(dir.path_join(f)) });
+					}
+				}
+				// Newest first.
+				for (uint32_t i = 1; i < others.size(); i++) {
+					for (uint32_t j = i; j > 0 && others[j].modified > others[j - 1].modified; j--) {
+						SWAP(others[j], others[j - 1]);
+					}
+				}
+				const int kept_builds = MAX(1, int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/kept_builds")));
+				for (uint32_t i = 0; i < others.size(); i++) {
+					if (int(i) >= kept_builds - 1) {
+						da->remove(others[i].file);
+					}
+				}
+				const String own_path = dir.path_join(own);
+				if (!FileAccess::exists(own_path) && !others.is_empty() && kept_builds > 1 && bool(GLOBAL_GET("rendering/rendering_device/pipeline_cache/seed_from_previous_build"))) {
+					const String seed_path = dir.path_join(others[0].file);
+					Ref<FileAccess> seed = FileAccess::open(seed_path, FileAccess::READ);
+					const uint64_t seed_size = seed.is_valid() ? seed->get_length() : 0;
+					seed.unref();
+					if (seed_size > 0 && seed_size <= pipeline_cache_max_size / 2) {
+						const Error copy_err = da->copy(seed_path, own_path);
+						print_verbose(vformat("PSO cache seeded from %s (%.1f MiB)%s", others[0].file, seed_size / (1024.0f * 1024.0f), copy_err == OK ? "" : " failed"));
 					}
 				}
 			}
 		}
 		pipeline_cache_file_path += ".cache";
-		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
 
 		Vector<uint8_t> cache_data = _load_pipeline_cache();
 		pipeline_cache_enabled = driver->pipeline_cache_create(cache_data);

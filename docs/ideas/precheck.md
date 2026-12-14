@@ -80,3 +80,24 @@ branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it befo
   (13 Dec, Mesa 26.0.8 at /opt/lavapipe). Fixed upstream in Mesa 26.2 (gallivm 63b89856, "don't deref a NULL buffer
   descriptor with an empty exec mask"). The precheck refuses those versions and takes the distribution's lavapipe
   (Mesa 25.2 on Ubuntu 24.04) or `PRECHECK_ICD`.
+
+## Memory gate (14 Dec)
+
+Video memory overran the 4090 three times in a week, each found only on the PC: Mega Geometry copies (41 GB, 7 Dec),
+ray proxies on by default (9 Dec, ~16 GB to 23.7 GB peak), and captured merged MultiMesh BLASes on the cluster stack
+(14 Dec: 700 -> 1922 entries, 19 GB, 26.8 GB total). Lessons alone did not stop it, so it is a gate now.
+
+Practice elsewhere: Unreal's Low-Level Memory Tracker tags every allocation by system, and memreport and CSV captures
+of those tags are what budgets are checked against in automated runs; budgets per system, not one total.
+
+- tools/vram_gate.py reads RD_MEMORY_REPORT blocks (and the "RD memory categories" line when the build prints it):
+  FAIL when a category grows in 3 samples in a row by more than 64 MB after the scene settles (a cache with no bound),
+  FAIL when the projected total passes the budget (21 GB on the 4090: render buffers scaled by pixels, acceleration
+  structures by a driver factor), and the per-category meadow budget of docs/ideas/vram-budget.md as WARN until the
+  memory work reaches it (--category-budgets fail then).
+- precheck "memory" stage: one lavapipe launch of the grass bench path traced at 160x90 for 120 frames (~12 min). It
+  catches growth in the code paths that scene runs, not scene-scale totals: the meadow PT on lavapipe is too slow
+  (20 min without a first sample at 640x360) and Mesa's null-hardware layer is Intel-only (crashes on lavapipe).
+- Scene-scale totals are judged where the memory is: each scene's first launch of a new build on the PC is a short
+  memory smoke, judged live by the runner with the same rules, and every launch aborts on an OutOfVRAM line or a
+  total over budget (pc-jobs/BATCH-RULES.md).

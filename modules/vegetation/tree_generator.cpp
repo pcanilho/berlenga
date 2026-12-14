@@ -27122,6 +27122,7 @@ Ref<Shader> TreeGenerator::_shared_shader(const String &p_code) {
 	Ref<Shader> sh;
 	sh.instantiate();
 	sh->set_code(p_code);
+	sh->set_meta(SNAME("_tree_shader_key"), p_code);
 	shared_shaders.insert(p_code, sh);
 	return sh;
 }
@@ -27158,8 +27159,16 @@ Ref<Shader> TreeGenerator::_fire_shader(const String &p_code) {
 	Ref<Shader> sh;
 	sh.instantiate();
 	sh->set_code(WorldContracts::fire_shading_live() ? p_code : _strip_fire(p_code));
+	sh->set_meta(SNAME("_tree_shader_key"), p_code);
 	shared_shaders.insert(p_code, sh);
 	return sh;
+}
+
+Ref<Shader> TreeGenerator::shared_shader_for_loaded(const Ref<Shader> &p_loaded) {
+	if (p_loaded.is_null() || !p_loaded->has_meta(SNAME("_tree_shader_key"))) {
+		return Ref<Shader>();
+	}
+	return _fire_shader(p_loaded->get_meta(SNAME("_tree_shader_key")));
 }
 
 void TreeGenerator::fire_shading_published() {
@@ -27588,7 +27597,9 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 	}
 	static const char *form_names[FORM_MAX] = { " (open)", " (stand)", " (sapling)", " (snag)", " (log)", " (fallen branch)", " (sticks)", " (understory)", " (coppice)", " (young coppice)", " (pollard)", " (flagged)", " (krummholz)", " (bank)", " (thicket)", " (old)", " (hedge)", " (laid hedge)", " (grove)", " (cliff)", " (snow-bent)" };
 	sp->set_name(String(preset_names[p_preset]) + form_names[p_form]);
-	TypedArray<Mesh> meshes = mesh_cache[key];
+	// A copy: an Array assigned shares its storage, so resizing it (a call with fewer variants) cut the variants of every
+	// species already made from this key, and the fire, strike and browse variants appended went into the cache itself.
+	TypedArray<Mesh> meshes = TypedArray<Mesh>(mesh_cache[key].duplicate());
 	if (p_variants < meshes.size()) {
 		meshes.resize(p_variants);
 	}
@@ -27875,7 +27886,54 @@ void TreeGenerator::clear_cache() {
 // clumps), then the open-grown forms in the gaps and at the edges, then the shrub layer. Each
 // canopy tree after the first takes a shade rule, so it fills only gaps the earlier crowns left:
 // in make_woodland() that also lets a later stand grow only where an earlier one did not.
+// A stand (or its edge) is a pure function of the generator's inputs and the code, as a set is (PlantGenerator's world
+// cache stages; docs/ideas/scene-cache.md), and growing one is most of a wooded scene's setup (the deer wood's beech
+// stand 79 s and its edge 56 s of 142 s on the cloud CPU, every launch). Derived data kept by its inputs' key, as
+// Unreal's derived data cache keeps cooked assets and Houdini Engine its cooked outputs: the key is every stored
+// property of the generator, the state make_stand reads beside them (the last stand's lead and shade, which the
+// edge and old growth read) and the call; the stored piece holds the biome and the state the call leaves behind.
 Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
+	return _stand_cached("TreeGenerator.make_stand", p_stand, p_variants, &TreeGenerator::_make_stand);
+}
+
+Ref<Biome> TreeGenerator::make_edge(Stand p_stand, int p_variants) {
+	return _stand_cached("TreeGenerator.make_edge", p_stand, p_variants, &TreeGenerator::_make_edge);
+}
+
+Ref<Biome> TreeGenerator::_stand_cached(const char *p_method, Stand p_stand, int p_variants, Ref<Biome> (TreeGenerator::*p_make)(Stand, int)) {
+	ERR_FAIL_INDEX_V(int(p_stand), int(STAND_MAX), Ref<Biome>());
+	struct Call {
+		TreeGenerator *tg;
+		Ref<Biome> (TreeGenerator::*make)(Stand, int);
+		Stand stand;
+		int variants;
+		static Variant make_fn(void *p_user) {
+			Call &c = *static_cast<Call *>(p_user);
+			const Ref<Biome> b = (c.tg->*c.make)(c.stand, c.variants);
+			if (b.is_null()) {
+				return Variant();
+			}
+			return Array{ b, int(c.tg->last_stand_lead), c.tg->stand_forest_shade };
+		}
+	};
+	Call call{ this, p_make, p_stand, p_variants };
+	// The state the call reads beside the stored properties. The near and variant sources' own fields are empty on a
+	// generator a scene sets up (they belong to the copies the stand makes).
+	Dictionary state = _source_state();
+	for (const char *k : { "near_far_meshes", "near_fire_meshes", "near_strike_meshes", "near_browse_meshes" }) {
+		state.erase(k);
+	}
+	const Array args{ Variant(static_cast<Object *>(this)), state, int(last_stand_lead), stand_forest_shade, needle_sprays, int(p_stand), p_variants };
+	const Array out = PlantGenerator::_set_cached(p_method, args, &Call::make_fn, &call);
+	if (out.size() != 3) {
+		return Ref<Biome>();
+	}
+	last_stand_lead = Preset(int(out[1]));
+	stand_forest_shade = out[2];
+	return out[0];
+}
+
+Ref<Biome> TreeGenerator::_make_stand(Stand p_stand, int p_variants) {
 	ERR_FAIL_INDEX_V(int(p_stand), int(STAND_MAX), Ref<Biome>());
 	TypedArray<PlantSpecies> list;
 	const int patch_seed = 7919 * (int(p_stand) + 1) + seed;
@@ -29195,7 +29253,7 @@ Ref<Biome> TreeGenerator::make_succession(Stand p_stand, int p_variants) {
 // "edge_distance" (Vector2 metres from the canopy's edge, positive inside the stand, negative out in the open) for the
 // placing side, and the edge trees "tree_open_side" (their open side, mesh +X) for it to turn them to face the open.
 // The herb fringe in front belongs to the ground plants.
-Ref<Biome> TreeGenerator::make_edge(Stand p_stand, int p_variants) {
+Ref<Biome> TreeGenerator::_make_edge(Stand p_stand, int p_variants) {
 	ERR_FAIL_INDEX_V(int(p_stand), int(STAND_MAX), Ref<Biome>());
 	make_stand(p_stand, p_variants); // Names the lead (cached meshes; the list itself is not used).
 	// A stand without a leading forest tree (groves, oases, parkland) gets no edge trees, only the mantle.
