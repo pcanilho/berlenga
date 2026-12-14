@@ -36,6 +36,8 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
+#include "core/os/os.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_server_types.h"
 
 #include <platform_gl.h>
@@ -44,6 +46,21 @@ class StringBuilder;
 
 class ShaderGLES3 {
 public:
+	// Berlenga: shaders whose compiles may be deferred under the boot splash (scene materials, sky).
+	bool deferrable = false;
+	// Compiles running in the background, and draws skipped this and last frame for want of a compile.
+	static inline SafeNumeric<uint32_t> gles3_compiles_queued{ 0u };
+	static inline uint32_t gles3_compiles_waiting = 0;
+	static inline uint32_t gles3_compiles_waiting_last = 0;
+	static inline uint64_t gles3_compile_budget_usec = 0; // Spent this frame on compiles done on the spot.
+	static inline bool parallel_compile = false; // GL_KHR_parallel_shader_compile.
+	static void begin_frame() {
+		gles3_compiles_waiting_last = gles3_compiles_waiting;
+		gles3_compiles_waiting = 0;
+		gles3_compile_budget_usec = 0;
+	}
+	static uint32_t get_compiles_in_flight() { return gles3_compiles_queued.get() + gles3_compiles_waiting_last; }
+
 	struct TextureUniformData {
 		StringName name;
 		int array_size;
@@ -107,9 +124,14 @@ private:
 
 	void _get_uniform_locations(Version::Specialization &spec, Version *p_version);
 	void _compile_specialization(Version::Specialization &spec, uint32_t p_variant, Version *p_version, uint64_t p_specialization);
+	// Berlenga: the compile split in two, so a compile can run in the background (KHR_parallel_shader_compile)
+	// between issuing it and reading its status, which is what blocks.
+	void _compile_start(Version::Specialization &spec, uint32_t p_variant, Version *p_version, uint64_t p_specialization);
+	void _compile_finish(Version::Specialization &spec, uint32_t p_variant, Version *p_version, uint64_t p_specialization);
+	bool _compile_deferred(Version *p_version, uint32_t p_variant, uint64_t p_specialization);
 
 	void _clear_version(Version *p_version);
-	void _initialize_version(Version *p_version);
+	void _initialize_version(Version *p_version, bool p_lazy = false);
 
 	RID_Owner<Version, true> version_owner;
 
@@ -187,28 +209,39 @@ protected:
 		ERR_FAIL_NULL_V(version, false);
 
 		if (version->variants.is_empty()) {
-			_initialize_version(version); //may lack initialization
+			// Berlenga: under the boot splash only the specializations drawn are compiled, one at a time (see below).
+			_initialize_version(version, deferrable && rendering_defer_compiles.is_set()); //may lack initialization
 		}
 
 		Version::Specialization *spec = version->variants[p_variant].getptr(p_specialization);
-		if (!spec) {
-			if (false) {
-				// Queue load this specialization and use defaults in the meantime (TODO)
-
-				spec = version->variants[p_variant].getptr(specialization_default_mask);
-			} else {
+		if (!spec || spec->build_queued) {
+			// Berlenga: under the boot splash, material shaders compile without stalling the frame (in the background
+			// where the driver can, otherwise a few per frame); draws that need one still compiling are skipped, and the
+			// splash waits for them (docs/ideas/boot-splash-progress.md, "Steps").
+			if (deferrable && rendering_defer_compiles.is_set()) {
+				if (!_compile_deferred(version, p_variant, p_specialization)) {
+					return false;
+				}
+			} else if (!spec) {
 				// Compile on the spot
 				Version::Specialization s;
 				_compile_specialization(s, p_variant, version, p_specialization);
 				version->variants[p_variant].insert(p_specialization, s);
-				spec = version->variants[p_variant].getptr(p_specialization);
+				rendering_compiles_finished.increment();
+				if (shader_cache_dir_valid) {
+					_save_to_cache(version);
+				}
+			} else {
+				// Queued while the splash was up: wait for it now.
+				_compile_finish(*spec, p_variant, version, p_specialization);
+				spec->build_queued = false;
+				gles3_compiles_queued.decrement();
+				rendering_compiles_finished.increment();
 				if (shader_cache_dir_valid) {
 					_save_to_cache(version);
 				}
 			}
-		} else if (spec->build_queued) {
-			// Still queued, wait
-			spec = version->variants[p_variant].getptr(specialization_default_mask);
+			spec = version->variants[p_variant].getptr(p_specialization);
 		}
 
 		if (!spec || !spec->ok) {

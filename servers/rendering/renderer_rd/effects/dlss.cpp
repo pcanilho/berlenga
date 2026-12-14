@@ -35,6 +35,7 @@
 #endif
 
 #ifdef ENABLE_DLSS
+#include "core/os/os.h"
 #include "drivers/streamline/streamline_context.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
@@ -242,6 +243,18 @@ static uint32_t _dlssg_frames_to_generate(const sl::ViewportHandle &p_viewport) 
 	return MIN(requested, max_frames);
 }
 
+// User interface recomposition (DLSSGOptions::enableUserInterfaceRecomposition, Streamline 2.11+) needs the HUD-less
+// and UI buffers tagged every frame (DLSS-G guide 6.6), so it follows rendering/streamline/frame_generation_ui and
+// drops out while the engine skips those tags (HDR 2D, 2D MSAA, a transparent window: steady conditions, so this
+// does not flip each frame), and needs sl.dlss_g 2.11 or newer. BERLENGA_FG_UI_RECOMPOSITION=0 turns it off for A/B runs.
+static bool _dlssg_ui_recomposition_wanted() {
+	static const bool env_off = OS::get_singleton()->get_environment("BERLENGA_FG_UI_RECOMPOSITION") == "0";
+	const StreamlineContext &ctx = StreamlineContext::get();
+	// sl.dlss_g before 2.11 reads this field as a reserved one: leave it clear for older DLLs.
+	const bool plugin_knows_it = ctx.dlssg_plugin_version.major > 2 || (ctx.dlssg_plugin_version.major == 2 && ctx.dlssg_plugin_version.minor >= 11);
+	return !env_off && plugin_knows_it && ctx.dlssg_ui && ctx.dlssg_ui_skip[0] == '\0';
+}
+
 static String _dlss_texture_desc(RID p_texture) {
 	if (!p_texture.is_valid()) {
 		return "none";
@@ -415,6 +428,9 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 
 	// Set DLSS or DLSS-RR options depending on mode
 	bool use_dlss_rr = p_params.dlss_rr && StreamlineContext::get().slDLSSDSetOptions != nullptr && StreamlineContext::get().streamline_capabilities.dlss_rr_available;
+	if (p_params.dlss_rr && !use_dlss_rr) {
+		WARN_PRINT_ONCE("DLSS Ray Reconstruction is not supported by Streamline on this device; falling back to DLSS without denoising.");
+	}
 
 	if (use_dlss_rr) {
 		// Set DLSS-RR (Ray Reconstruction) options
@@ -588,6 +604,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 			StreamlineContext::get().dlssg_viewport = sl::ViewportHandle(-1);
 			StreamlineContext::get().dlssg_last_status = 0;
 			StreamlineContext::get().dlssg_frames_active = 0;
+			StreamlineContext::get().dlssg_ui_recomposition = false;
 		}
 
 		// Wait for Reflex to be running before starting frame generation, otherwise the first
@@ -597,13 +614,17 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		// Enable a new DLSS-G context if needed, or follow a change of multiplier on the running one
 		// (Streamline DLSS-G programming guide: options take effect at the next present).
 		const uint32_t frames_wanted = wantActivateDLSSG ? _dlssg_frames_to_generate(context->viewport) : 0;
+		const bool recompose_wanted = _dlssg_ui_recomposition_wanted();
 		const bool start = canActivateDLSSG && wantActivateDLSSG && StreamlineContext::get().dlssg_viewport != context->viewport;
-		const bool change = wantActivateDLSSG && StreamlineContext::get().dlssg_viewport == context->viewport && frames_wanted != StreamlineContext::get().dlssg_frames_active;
+		const bool change = wantActivateDLSSG && StreamlineContext::get().dlssg_viewport == context->viewport && (frames_wanted != StreamlineContext::get().dlssg_frames_active || recompose_wanted != StreamlineContext::get().dlssg_ui_recomposition);
 		if (start || change) {
-			WARN_PRINT(vformat("%s DLSS-G on viewport %d: %dx (%d generated per rendered frame).", start ? "Enabling" : "Changing", (unsigned int)context->viewport, frames_wanted + 1, frames_wanted));
+			WARN_PRINT(vformat("%s DLSS-G on viewport %d: %dx (%d generated per rendered frame), UI recomposition %s.", start ? "Enabling" : "Changing", (unsigned int)context->viewport, frames_wanted + 1, frames_wanted, recompose_wanted ? "on" : "off"));
 
 			dlssGOptions.mode = sl::DLSSGMode::eOn;
 			dlssGOptions.numFramesToGenerate = frames_wanted;
+			// Streamline 2.11+ (DLSS-G guide 6.6): with the HUD-less and UI buffers tagged, the scene and the UI are
+			// interpolated separately and composited after, instead of the UI being warped with the scene.
+			dlssGOptions.enableUserInterfaceRecomposition = recompose_wanted ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 			// Strongly recommended by the guide: turning frame generation off (a menu, a pause) keeps its
 			// resources, so turning it back on does not stall to reallocate them.
 			dlssGOptions.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
@@ -615,6 +636,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 
 			StreamlineContext::get().dlssg_viewport = context->viewport;
 			StreamlineContext::get().dlssg_frames_active = frames_wanted;
+			StreamlineContext::get().dlssg_ui_recomposition = recompose_wanted;
 		}
 
 		// Report why frame generation is failing instead of silently presenting magenta frames.

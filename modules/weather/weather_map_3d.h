@@ -400,7 +400,7 @@ private:
 		float texel = 256.0f;
 		float y0 = 0.0f;
 		float y1 = 1.0f;
-		int level = -1; // the level being baked, from the top down; -1 when none
+		int level = -1; // the level being baked, from the top down; kPostLevel in the last stage; -1 when none
 		Vector<float> tau; // x fastest, then z, then level
 		float *tau_w = nullptr;
 		// How much of each texel is sunlit cloud (its opacity across a texel times the sun reaching it), which the
@@ -423,6 +423,23 @@ private:
 		bool evolving = false;
 		float above(int p_level, float p_x, float p_z) const;
 		void row(uint32_t p_row, void *);
+		// The last stage, on the pool after the bottom level: the light grid's filtered levels, the empty-space
+		// grid's and the cloud sky map, which the main thread then only uploads (WeatherMap3D._publish_light_grid()).
+		static constexpr int kPostLevel = -2; // level while the last stage runs
+		enum PostPart {
+			POST_GRID,
+			POST_SKIP,
+			POST_SKY,
+			POST_COUNT,
+		};
+		Vector<Ref<Image>> out_grid;
+		Vector<Ref<Image>> out_skip;
+		Ref<Image> out_sky;
+		void build_grid();
+		void build_skip();
+		void build_sky();
+		void post(uint32_t p_part, void *);
+		void clear_outputs();
 	};
 	LightGridBake *light_grid_bake = nullptr;
 	WorkerThreadPool::GroupID light_grid_task = WorkerThreadPool::INVALID_TASK_ID;
@@ -445,17 +462,16 @@ private:
 	Ref<ImageTexture3D> skip_grid_texture;
 	Vector2 skip_grid_span;
 	static constexpr float kSkipGridWindow = 30.0f; // s of the clouds' evolution each grid bounds, past its bake
-	void _build_skip_grid();
-	// The clouds' sky visibility (WeatherMap3D._build_cloud_sky_map()), over the light grid's box: published as
+	// The clouds' sky visibility (WeatherMap3D::LightGridBake::build_sky()), over the light grid's box: published as
 	// weather_cloud_sky_map and weather_cloud_sky_rect for the surfaces' sky light, raster and path traced.
 	Ref<ImageTexture> cloud_sky_texture;
 	float cloud_sky_ground_y = 0.0f;
-	void _build_cloud_sky_map();
 	void _start_light_grid_bake();
 	void _launch_light_grid_level();
 	void _step_light_grid_bake();
 	void _finish_light_grid_bake(bool p_discard);
-	void _build_light_grid_texture();
+	void _launch_light_grid_post();
+	void _publish_light_grid();
 	void _apply_light_grid();
 	// The cover map (WeatherSkyMaterial's cloud_cover_map; docs/ideas/clouds.md, sky cost): the two cover noises the
 	// cumulus reads at every march sample and every light sample (wc_cover_type, 16 value noises), baked on a 2D grid
