@@ -101,4 +101,8 @@ candidates (`near candidates`), and RT_MEM_RESERVED lists the biggest near insta
 
 Next: capture only the copies within the rest distance inside a near instance (copy positions classified on the GPU,
 a capture capacity sized from the count a few frames before, as the dicer sizes its meshes), so the closest plants
-keep their exact sway while the rest of their cell takes cages.
+keep their exact sway while the rest of their cell takes cages. Unreal does the same per instanced mesh: it simulates
+world position offset in ray tracing for at most r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount instances
+(capped at 256), bucketed by camera distance (a 5 m cluster radius), off by default
+(r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO 0; engine source, InstancedStaticMesh.cpp,
+GetDynamicRayTracingInstances). Built only if the 4090 rerun shows the cages' trace cost or look needs it.
