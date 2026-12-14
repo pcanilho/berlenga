@@ -29,6 +29,8 @@
 /**************************************************************************/
 
 #include "rendering_device.h"
+
+#include "core/os/slow_call_trace.h"
 #include "rendering_device.compat.inc"
 
 #include "core/config/engine.h"
@@ -2101,6 +2103,7 @@ void RenderingDevice::_staging_buffer_execute_required_action(StagingBuffers &p_
 			// Do nothing.
 		} break;
 		case STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL: {
+			SlowGpuWait gpu_wait(&p_staging_buffers == &upload_staging_buffers ? "upload staging buffer full this frame (flush and stall all)" : "download staging buffer full this frame (flush and stall all)", (uint64_t)p_staging_buffers.blocks.size() * p_staging_buffers.block_size);
 			_flush_and_stall_for_all_frames();
 
 			// Clear the whole staging buffer.
@@ -2113,6 +2116,7 @@ void RenderingDevice::_staging_buffer_execute_required_action(StagingBuffers &p_
 			p_staging_buffers.blocks.write[p_staging_buffers.current].frame_used = frames_drawn;
 		} break;
 		case STAGING_REQUIRED_ACTION_STALL_PREVIOUS: {
+			SlowGpuWait gpu_wait(&p_staging_buffers == &upload_staging_buffers ? "upload staging buffer full over the frames in flight (stall previous)" : "download staging buffer full over the frames in flight (stall previous)", (uint64_t)p_staging_buffers.blocks.size() * p_staging_buffers.block_size);
 			_stall_for_previous_frames();
 
 			for (int i = 0; i < p_staging_buffers.blocks.size(); i++) {
@@ -2439,7 +2443,10 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
 
 	// Flush everything so memory can be safely mapped.
-	_flush_and_stall_for_all_frames();
+	{
+		SlowGpuWait gpu_wait("buffer_get_data (synchronous readback)", p_size);
+		_flush_and_stall_for_all_frames();
+	}
 
 	uint8_t *buffer_mem = driver->buffer_map(tmp_buffer);
 	ERR_FAIL_NULL_V(buffer_mem, Vector<uint8_t>());
@@ -3881,7 +3888,10 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 		draw_graph.add_texture_get_data(tex->driver_id, tex->draw_tracker, tmp_buffer, copy_regions);
 
 		// Flush everything so memory can be safely mapped.
-		_flush_and_stall_for_all_frames();
+		{
+			SlowGpuWait gpu_wait("texture_get_data (synchronous readback)", buffer_size);
+			_flush_and_stall_for_all_frames();
+		}
 
 		const uint8_t *read_ptr = driver->buffer_map(tmp_buffer);
 		ERR_FAIL_NULL_V(read_ptr, Vector<uint8_t>());
@@ -8578,6 +8588,7 @@ void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worke
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
 	}
+	SlowGpuWait gpu_wait("transfer worker fence (resource upload)", p_transfer_worker->staging_buffer_size_in_use);
 	driver->fence_wait(p_transfer_worker->command_fence);
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(0);
@@ -9380,6 +9391,7 @@ void RenderingDevice::sync() {
 	ERR_FAIL_COND_MSG(is_main_instance, "Only local devices can submit and sync.");
 	ERR_FAIL_COND_MSG(!local_device_processing, "sync can only be called after a submit");
 
+	SlowGpuWait gpu_wait("local device sync (waits for its own submission)");
 	_begin_frame(true);
 	local_device_processing = false;
 }
@@ -9790,8 +9802,6 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		ERR_FAIL_COND(!reset);
 	}
 
-	_acceleration_structure_scratch_trim();
-
 	if (p_presented) {
 		GodotProfileZoneGrouped(_profile_zone, "update_perf_report");
 		update_perf_report();
@@ -9812,6 +9822,9 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
 	_free_pending_resources(frame);
 	_acceleration_structure_compaction_begin_frame();
+	// After this frame's pending resources are freed: a shrunk scratch buffer goes to this frame's list and is freed
+	// when the frame comes round again, after the frames still in flight (which may build with it) have finished.
+	_acceleration_structure_scratch_trim();
 
 	// Advance staging buffers if used.
 	if (upload_staging_buffers.used) {
