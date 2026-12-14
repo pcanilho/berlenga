@@ -2254,6 +2254,11 @@ private:
 	// may use it. Counts taken at the advance; _begin_frame compares them before freeing.
 	uint32_t _dispose_count(int p_frame) const;
 	int64_t dispose_count_at_advance = -1;
+	// The frame whose dispose lists take a resource freed now. Between the advance and that frame's pending frees
+	// (_begin_frame: _stall_for_frame runs the async download callbacks there, and those may free RIDs), the current
+	// frame's lists are freed right after its old fence, before the frame just submitted has finished. Those frees
+	// go on the frame just submitted instead, so they are freed once it has finished.
+	uint32_t _dispose_frame() const { return dispose_count_at_advance >= 0 ? (frame + frames.size() - 1) % frames.size() : frame; }
 	uint32_t lifetime_violations = 0;
 
 	SafeNumeric<uint64_t> texture_memory;
