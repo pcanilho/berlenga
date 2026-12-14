@@ -164,8 +164,15 @@ jobs:
         run: |
           # The SDK's runtime library, loaded from beside the editor (drivers/aftermath/aftermath_context.cpp).
           curl -sSfL -o am.zip "https://developer.nvidia.com/downloads/assets/tools/secure/nsight-aftermath-sdk/2025_5_0/windows_x64/NVIDIA_Nsight_Aftermath_SDK_2025.5.0.25317-windows_x64.zip"
-          unzip -j -o am.zip lib/x64/GFSDK_Aftermath_Lib.x64.dll -d bin/
-          unzip -p am.zip LICENSE > bin/GFSDK_Aftermath_LICENSE.txt
+          # Python, not unzip: the Windows runner image no longer ships unzip (14 Dec).
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("am.zip") as z:
+              for src, dst in (("lib/x64/GFSDK_Aftermath_Lib.x64.dll", "bin/GFSDK_Aftermath_Lib.x64.dll"), ("LICENSE", "bin/GFSDK_Aftermath_LICENSE.txt")):
+                  with open(dst, "wb") as f:
+                      f.write(z.read(src))
+                  print(dst)
+          PY
 
       - name: Save build cache
         if: always()

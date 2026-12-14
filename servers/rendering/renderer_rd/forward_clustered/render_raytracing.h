@@ -813,6 +813,9 @@ enum {
 	// A cage tet entry shared by every record of a MultiMesh: the record is the cage record table's entry for the hit
 	// instance (RaytracingParams::rt_cage_records), not the primitive's.
 	RT_GEOM_FLAG_CAGE_RECORD = 1024u,
+	// A merged MultiMesh of N copies of a V-vertex source: the attribute buffer is the source's, read at vertex i % V
+	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
+	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
 };
 
 // Facing state of the path traced triangles of one TLAS instance.
@@ -1143,6 +1146,7 @@ struct RTInstanceSource {
 	bool particles = false; // Particle systems have no triangle cap and no CPU fallback.
 	bool world_space = false; // Records are already in world space; the TLAS instance uses identity.
 	bool instanced = false; // multimesh_set_rt_instanced(): one TLAS entry per record, never a merged BLAS.
+	bool merged = false; // multimesh_set_rt_merged(): one merged BLAS whatever the triangle cap (unless instanced).
 	float offscreen_cull = 0.0f; // multimesh_set_rt_offscreen_cull(): degrees; records this small and off screen stay out.
 };
 
@@ -1176,6 +1180,16 @@ struct RTMergeBakeInputs {
 	uint32_t lod = 0;
 };
 
+// Replicated indices of one source surface and LOD, held by the merged MultiMesh entries tracing it (refs). copies
+// only grows: a merge with more copies starts a bigger buffer, older entries keep theirs until they let it go.
+struct RTSharedReplicatedIndices {
+	RID buffer;
+	uint32_t copies = 0; // Copies the buffer holds indices for.
+	uint32_t refs = 0;
+	bool filled = false; // Written by a merge dispatch (MergeShader::BAKE_INDICES_ONLY).
+	bool retired = false; // A bigger buffer replaced it for new entries; freed with its last ref.
+};
+
 // Cache entry for a per-(MultiMesh, surface) merged BLAS.
 // Vertex data (positions, normals, tangents, mesh attributes) is baked per instance; instance
 // color and custom data are read from the instance records at hit time.
@@ -1185,13 +1199,13 @@ struct RTMergedMMEntry {
 	RID merged_vtx_buffer;
 	uint32_t vtx_capacity_bytes = 0;
 
-	// Merged attribute buffer: [UV + color × N*V] replicated per instance.
-	RID merged_attr_buffer;
-	uint32_t attr_capacity_bytes = 0;
+	// Attributes (UVs, colours, CUSTOM0-3) are not copied: the hit reads the source mesh's at the copy's own vertex
+	// (RT_GEOM_FLAG_SHARED_ATTRIBUTES), like a dynamic BLAS that only writes positions.
 
-	// Replicated index buffer: uint32 N*I entries (invalid if non-indexed).
-	RID replicated_idx_buffer;
-	uint32_t idx_capacity = 0;
+	// Replicated index buffer (uint32, copy r's indices offset by r * V), shared by every merge of the same source
+	// surface and LOD: this entry's BLAS reads its first N * I indices. Null if non-indexed.
+	RTSharedReplicatedIndices *shared_indices = nullptr;
+	uint32_t index_count = 0; // Source indices per copy (0 if non-indexed): this entry's BLAS reads last_mm_count of them.
 
 	RID prev_pos_buffer; // Previous-frame float3 positions (N*V) for motion vectors.
 	uint64_t prev_pos_address = 0; // Device address of prev_pos_buffer, taken when it is allocated.
@@ -1212,6 +1226,9 @@ struct RTMergedMMEntry {
 	bool surface_valid = false; // Cleared by structure changes; `surface` is rebuilt by the next traced use.
 	RTMergeBillboardParams baked_billboard; // Billboard inputs of the last bake (camera-dependent entries only).
 	RTCaptureState capture; // Vertex capture held by this entry, for captured MultiMesh and particle surfaces.
+	// The capture budget's estimate of this entry's per-copy geometry (_update_capture_budget's formula: LOD 0, 20 B a
+	// vertex, 64 B a triangle, per copy), against which the measured bytes calibrate the budget.
+	uint64_t estimate_bytes = 0;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -1639,6 +1656,7 @@ class RenderRaytracing {
 			BAKE_TBN = 1u, // Bake normals and tangents.
 			BAKE_CAPTURED = 2u, // Copy positions and TBN from a vertex capture instead of transforming mesh vertices.
 			BAKE_REST = 4u, // With BAKE_CAPTURED: also copy the capture's rest block (vertex() inputs) after the TBN block.
+			BAKE_INDICES_ONLY = 8u, // MODE_INDEXED: write instance_count copies of the indices, no vertices.
 		};
 		MultimeshMergeShaderRD shader;
 		RID version;
@@ -1721,6 +1739,27 @@ class RenderRaytracing {
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
 	} rest_view;
+	// The capture memory budget's state for this frame (_update_capture_budget).
+	struct CaptureBudget {
+		uint32_t frame = UINT32_MAX;
+		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
+		uint64_t reserved_near = 0; // Far-rest surfaces within the rest distance: budgeted nearest first, not reserved (printed only).
+		uint64_t reserved_never = 0; // Of which surfaces whose shader never rests.
+		uint64_t budget = 0; // The budget in bytes this frame, 0 with no cap.
+		// Measured bytes of the resident captured merged entries (buffers and BLASes) over their estimates, from the
+		// previous frame (_measure_capture_memory): the budget compares estimate x ratio, so it holds on the device's
+		// real BLAS sizes (larger before compaction, and per driver) rather than on the 64 B a triangle guess.
+		float ratio = 1.0f;
+		bool ratio_seeded = false;
+		uint64_t cage_bytes = 0; // Measured BLAS bytes of the tetrahedral cages (_measure_capture_memory).
+		uint64_t measured = 0; // Bytes of those entries.
+		bool over = false;
+	} capture_budget;
+	void _update_capture_budget(const RenderDataRD *p_render_data);
+	void _measure_capture_memory(uint32_t p_frame);
+	bool cage_allowed(const void *p_surf) const;
 	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
 	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
 	// through the cage. Each tet is one TLAS instance.

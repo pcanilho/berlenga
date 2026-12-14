@@ -43,6 +43,7 @@
 
 #ifdef GL_API_ENABLED
 #include "drivers/gles3/rasterizer_util_gles3.h"
+#include "drivers/gles3/shader_gles3.h"
 #endif
 
 using namespace GLES3;
@@ -443,6 +444,8 @@ uint64_t Utilities::get_rendering_info(RSE::RenderingInfo p_info) {
 		return buffer_mem_cache;
 	} else if (p_info == RSE::RENDERING_INFO_VIDEO_MEM_USED) {
 		return texture_mem_cache + buffer_mem_cache + render_buffer_mem_cache;
+	} else if (p_info == RSE::RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT) {
+		return ShaderGLES3::get_compiles_in_flight(); // Berlenga: deferred material compiles under the boot splash.
 	}
 	return 0;
 }
