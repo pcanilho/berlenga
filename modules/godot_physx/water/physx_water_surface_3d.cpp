@@ -263,6 +263,11 @@ uniform float shore_curl = 1.0;
 // vertex in the ring), lip_samples + 1 vertices along the top and as many back underneath.
 uniform sampler2D lip_rings_tex : filter_nearest, repeat_disable;
 uniform int lip_samples = 8;
+// physics/physx_3d/water/breakers_gpu_root: each ring moved so its root sits on the surface this frame draws (the
+// crest heights come from the CPU readbacks, a frame or more behind the GPU's).
+uniform bool lip_root_on_surface = false;
+// physics/physx_3d/water/breakers_gpu_splash: each slot carries a second tube, the splash-up the landed jet throws.
+uniform bool lip_splash = false;
 #endif
 uniform float shore_groups = 1.0;
 const float BREAKER = 0.78;
@@ -1890,14 +1895,51 @@ void vertex() {
 		vec4 r2 = texelFetch(lip_rings_tex, rc + ivec2(2, 0), 0);
 		vec4 r3 = texelFetch(lip_rings_tex, rc + ivec2(3, 0), 0);
 		vec3 crest = r0.xyz;
+		if (lip_root_on_surface && r0.w > -0.5) {
+			// The surface's height at the crest as this frame draws it (the node's height plus surface_offset(),
+			// read at the crest's rest point as _sample_height_at() reads its readbacks).
+			crest.y = MODEL_MATRIX[3].y + surface_offset(crest.xz).y;
+		}
 		vec3 up = vec3(0.0, 1.0, 0.0);
 		vec3 p = crest;
 		vec3 n = up;
 		float white = 0.0;
 		vec3 dir = vec3(r1.x, 0.0, r1.y);
-		if (r0.w > 0.5) {
+		int k = max(lip_samples, 1);
+		bool splash = lip_splash && idx >= 2 * (k + 1);
+		if (splash) {
+			// The splash-up (Peregrine 1983; Bonmarin 1989; Erinin et al. 2023): water the landed jet throws back up
+			// ahead of where it touched down. Parcels leave the touchdown point as it travels with the crest, each
+			// rising as high as the crest the jet fell from (Bonmarin's first splash-up "can rise as high as the
+			// original plunging crest elevation": vertical speed g tau_hit) and running ahead of the crest at 0.6 of
+			// the jet's own lead (the splash toe at 1.25-1.37 of the crest's speed, the jet tip at 1.45-1.53: Erinin
+			// et al. 2023, table 2 and 3). The sheet is where the parcels launched over the last splash_age are now.
 			const float g = 9.81;
-			int k = max(lip_samples, 1);
+			int i2 = idx - 2 * (k + 1);
+			bool outer_side = i2 <= k;
+			int jj = outer_side ? i2 : 2 * k + 1 - i2;
+			float f = float(jj) / float(k);
+			float u = r1.z;
+			float tau_hit = r1.w;
+			float w0 = g * tau_hit;
+			float span = min(r3.z, 2.0 * w0 / g);
+			float th = r3.w * (1.0 - 0.5 * f);
+			if (r0.w > 0.5 && span > 0.0 && th > 0.005) {
+				float a = span * f;
+				float v = 0.6 * u;
+				vec3 land = crest + dir * (u * tau_hit) - up * (0.5 * g * tau_hit * tau_hit);
+				p = land + dir * (v * a) + up * (w0 * a - 0.5 * g * a * a);
+				n = normalize(dir * (w0 - g * a) - up * v);
+				white = 1.0;
+				if (!outer_side) {
+					p -= n * max(th, 0.02);
+					n = -n;
+				}
+			} else {
+				p = vec3(uintBitsToFloat(0x7fc00000u)); // no splash on this ring: its triangles drop out
+			}
+		} else if (r0.w > 0.5) {
+			const float g = 9.81;
 			bool outer_side = idx <= k;
 			int jj = outer_side ? idx : 2 * k + 1 - idx;
 			float f = float(jj) / float(k);
@@ -4441,6 +4483,9 @@ void PhysXWaterSurface3D::_breakers_read_settings() {
 	}
 	breaker_thread_on = thread_on;
 	breaker_gpu_samples = CLAMP(int(GLOBAL_GET("physics/physx_3d/water/breakers_gpu_samples")), 2, 32);
+	breaker_gpu_root = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu_root"));
+	breaker_gpu_splash = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu_splash"));
+	breaker_spacing = CLAMP(float(GLOBAL_GET("physics/physx_3d/water/breakers_crest_spacing")), 0.05f, 0.5f);
 	const bool gpu_on = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu"));
 	if (gpu_on != breaker_gpu_on) {
 		breaker_gpu_on = gpu_on;
@@ -4461,6 +4506,7 @@ void PhysXWaterSurface3D::_breakers_kick() {
 	_breakers_read_settings();
 	j.gpu = breaker_gpu_on;
 	j.slot_capacity = breaker_gpu_capacity;
+	j.spacing = breaker_spacing;
 	j.pending = true;
 	if (!breaker_thread_on) {
 		_breakers_compute();
@@ -4534,8 +4580,8 @@ void PhysXWaterSurface3D::_breakers_compute() {
 	// Cross-section samples from the crest to the lip's edge; the ring runs out along the top and back underneath.
 	constexpr int K = 8;
 	constexpr int RING = 2 * (K + 1);
-	// Crest spacing along the lip (m).
-	const float spacing = 0.2f;
+	// Crest spacing along the lip (m): physics/physx_3d/water/breakers_crest_spacing.
+	const float spacing = j.spacing;
 	// Droplets per second per metre of lip at full potential (Ihmsen's k_wc and k_ta).
 	const float k_wave_crest = 60.0f;
 	const float k_trapped_air = 220.0f;
@@ -4721,7 +4767,17 @@ void PhysXWaterSurface3D::_breakers_compute() {
 			// The ring's record: what the lip shader needs to rebuild this cross-section at any sample count.
 			float *rec = o.rings;
 			o.rings += 16;
-			const float vals[16] = { (float)crest.x, (float)crest.y, (float)crest.z, 1.0f, (float)dir.x, (float)dir.z, u, tau_max, hc, sink, thick, grow, face_w, face_q, 0.0f, 0.0f };
+			// The splash-up once the jet has landed (breakers_gpu_splash): the time since it touched down, from the
+			// stage at the CPU's own rate (the lip's flight tau_hit spans the 0.45 of stage it grows over), and its
+			// sheet's thickness, which lasts the droplet region's 0.29-0.40 of a wave period (Erinin et al. 2023).
+			float splash_age = -1.0f;
+			float splash_th = 0.0f;
+			if (landed) {
+				splash_age = (s - 0.45f) / 0.45f * tau_hit;
+				const float period = (float)Math::TAU / MAX(shore_omega[p_t], 1e-3f);
+				splash_th = 0.15f * hc * MIN(2.0f * w, 1.0f) * inside * (1.0f - Math::smoothstep(0.29f * period, 0.40f * period, splash_age));
+			}
+			const float vals[16] = { (float)crest.x, (float)crest.y, (float)crest.z, 1.0f, (float)dir.x, (float)dir.z, u, tau_max, hc, sink, thick, grow, face_w, face_q, splash_age, splash_th };
 			memcpy(rec, vals, sizeof(vals));
 		}
 		for (int j = 0; o.rings == nullptr && j <= K; j++) {
@@ -5164,12 +5220,15 @@ void PhysXWaterSurface3D::_breakers_apply() {
 void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 	BreakerJob &j = breaker_job;
 	const int samples = breaker_gpu_samples;
-	if (j.slots > breaker_gpu_capacity || samples != breaker_gpu_mesh_samples) {
+	if (j.slots > breaker_gpu_capacity || samples != breaker_gpu_mesh_samples || breaker_gpu_splash != breaker_gpu_mesh_splash) {
 		int cap = MAX(breaker_gpu_capacity, 1024);
 		while (cap < j.slots) {
 			cap *= 2;
 		}
-		const int ring = 2 * (samples + 1);
+		// A slot is the lip's tube of 2 (samples + 1) vertices, then (breakers_gpu_splash) the splash-up's as many.
+		const int tube = 2 * (samples + 1);
+		const int tubes = breaker_gpu_splash ? 2 : 1;
+		const int ring = tube * tubes;
 		PackedVector3Array verts;
 		PackedVector3Array normals;
 		PackedVector2Array uv2;
@@ -5196,17 +5255,19 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		int32_t *wi = indices.ptrw();
 		int q = 0;
 		for (int sl = 0; sl + 1 < cap; sl++) {
-			const int r0 = sl * ring;
-			const int r1 = r0 + ring;
-			for (int r = 0; r < ring; r++) {
-				const int rn = (r + 1) % ring;
-				const int qa = r0 + r, qb = r1 + r, qc = r1 + rn, qd = r0 + rn;
-				wi[q++] = qa;
-				wi[q++] = flip ? qc : qb;
-				wi[q++] = flip ? qb : qc;
-				wi[q++] = qa;
-				wi[q++] = flip ? qd : qc;
-				wi[q++] = flip ? qc : qd;
+			for (int tb = 0; tb < tubes; tb++) {
+				const int r0 = sl * ring + tb * tube;
+				const int r1 = r0 + ring;
+				for (int r = 0; r < tube; r++) {
+					const int rn = (r + 1) % tube;
+					const int qa = r0 + r, qb = r1 + r, qc = r1 + rn, qd = r0 + rn;
+					wi[q++] = qa;
+					wi[q++] = flip ? qc : qb;
+					wi[q++] = flip ? qb : qc;
+					wi[q++] = qa;
+					wi[q++] = flip ? qd : qc;
+					wi[q++] = flip ? qc : qd;
+				}
 			}
 		}
 		Array arrays;
@@ -5219,6 +5280,7 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		breaker_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 		breaker_gpu_capacity = cap;
 		breaker_gpu_mesh_samples = samples;
+		breaker_gpu_mesh_splash = breaker_gpu_splash;
 		// The rings land anywhere on the simulated square, up to a few metres above or below the water.
 		const Vector2 half = active_domain_size * 0.5f;
 		breaker_instance->set_custom_aabb(AABB(Vector3(-half.x, -20.0f, -half.y), Vector3(half.x * 2.0f, 40.0f, half.y * 2.0f)));
@@ -5245,6 +5307,8 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 	if (sm.is_valid()) {
 		sm->set_shader_parameter("lip_rings_tex", breaker_rings_tex);
 		sm->set_shader_parameter("lip_samples", samples);
+		sm->set_shader_parameter("lip_root_on_surface", breaker_gpu_root);
+		sm->set_shader_parameter("lip_splash", breaker_gpu_splash);
 	}
 	breaker_instance->set_material_override(mat);
 	breaker_instance->set_visible(p_visible);

@@ -745,6 +745,7 @@ private:
 		bool pending = false; // a compute not yet applied
 		bool gpu = false; // breakers_gpu: ring records instead of a mesh
 		int slot_capacity = 0; // the GPU mesh's ring slots at the kick
+		float spacing = 0.2f; // crest spacing along the lip (m)
 		// Out (_breakers_compute()).
 		bool hide = false;
 		bool has_mesh = false;
@@ -764,9 +765,13 @@ private:
 	// The lips shaped on the GPU (physics/physx_3d/water/breakers_gpu, read every frame; docs/ideas/water.md "The
 	// plunging lips' CPU cost", step 2): the CPU writes one record per ring, the lip shader builds the ring.
 	bool breaker_gpu_on = false;
+	bool breaker_gpu_root = false; // physics/physx_3d/water/breakers_gpu_root: ring roots on the GPU's surface height
 	int breaker_gpu_samples = 8; // physics/physx_3d/water/breakers_gpu_samples: cross-section samples (the CPU's 8)
 	int breaker_gpu_capacity = 0; // ring slots of the GPU mesh (0: the CPU's mesh)
 	int breaker_gpu_mesh_samples = 0;
+	bool breaker_gpu_splash = false; // physics/physx_3d/water/breakers_gpu_splash: the splash-up after the jet lands
+	bool breaker_gpu_mesh_splash = false;
+	float breaker_spacing = 0.2f; // physics/physx_3d/water/breakers_crest_spacing
 	Ref<ImageTexture> breaker_rings_tex;
 	void _breakers_apply_gpu(bool p_visible);
 	void _breakers_read_settings();
