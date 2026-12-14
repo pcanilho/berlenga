@@ -1581,9 +1581,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			// step 5h) then falls with the cascade's texel.
 			const bool shadow_lods = p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP;
 			void *lod_surface = shadow_lods ? (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow) : surf->surface;
+			// Shadow-only levels of a surface (negative edge lengths, rendering/mesh_lod/lod_change/shadow_only_meshes).
+			static const bool shadow_levels = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
 			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, shadow_levels && shadow_lods);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -3497,7 +3499,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 				far_point[a] = Math::abs(p_views[v].eye[a] - lo) > Math::abs(p_views[v].eye[a] - hi) ? lo : hi;
 			}
 			uint32_t far_indices = 0;
-			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices);
+			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices, GLOBAL_GET_CACHED(bool, "rendering/mesh_lod/lod_change/shadow_only_meshes")); // shadow views: shadow-only levels count (PR 498)
 			if (far_lod > p_lods[v]) {
 				last_lod[v] = p_lods[v] + MIN(far_lod - p_lods[v] + 1, MM_CULL_MAX_BANDS) - 1;
 			}
