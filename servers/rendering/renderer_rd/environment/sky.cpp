@@ -1688,14 +1688,11 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 			}
 		}
 
-		if (!light_data_dirty && sky_scene_state.directional_light_updates > 0) {
-			// The lights changed before the other buffer's last write: this one still holds the older lights.
-			sky_scene_state.directional_light_updates--;
-			RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.last_frame_directional_lights);
-		}
+		// Each setup writes its own buffer of the ring: a few hundred bytes. Written only when the lights changed (and
+		// once more for the other buffer), one buffer of the two could keep another viewport's lights (the boot splash's
+		// world draws none): once that viewport was gone, every other frame's sky drew no clouds.
+		RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.directional_lights);
 		if (light_data_dirty) {
-			RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.directional_lights);
-			sky_scene_state.directional_light_updates = 1;
 
 			SkyDirectionalLightData *temp = sky_scene_state.last_frame_directional_lights;
 			sky_scene_state.last_frame_directional_lights = sky_scene_state.directional_lights;

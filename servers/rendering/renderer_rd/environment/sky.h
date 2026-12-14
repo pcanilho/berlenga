@@ -246,7 +246,6 @@ public:
 		LocalVector<RD::Uniform> ring_uniforms[2];
 		RID ring_uniform_buffer[2];
 		uint32_t ring_index = 0;
-		uint32_t directional_light_updates = 0; // Buffers of the ring still holding the lights before their last change.
 		RID fog_uniform_set;
 		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;
