@@ -531,6 +531,24 @@ float rt_debug_texture_mip_level(uint p_tex_idx, MaterialUV p_muv, uint p_mat_fl
 	return clamp(lod + get_rt_param(RT_PARAM_TEXTURE_MIPMAP_BIAS), 0.0, float(levels - 1));
 }
 
+// Custom shader texture() calls (raytracing_custom_texture_inc.glsl): the first of the highest rank wins, rank 2 for a
+// source_color sampler, 1 for any other 2D one. Returns 0 for the comma operator the compiler wraps it in.
+int rt_debug_texture_rank = 0;
+float rt_debug_record_texture(ivec2 p_size, int p_levels, vec2 p_ddx, vec2 p_ddy, int p_rank) {
+	if (p_rank > rt_debug_texture_rank && int(get_rt_param(RT_PARAM_VIS_MODE)) == RT_VIS_TEXTURE_MIP) {
+		rt_debug_texture_rank = p_rank;
+		rt_debug_texture_mip = -1.0;
+		if (p_levels > 1) {
+			vec2 size = vec2(p_size);
+			float rho = max(length(p_ddx * size), length(p_ddy * size));
+			float lod = log2(max(rho, 1e-20)) + get_rt_param(RT_PARAM_TEXTURE_MIPMAP_BIAS);
+			rt_debug_texture_mip = clamp(lod, 0.0, float(p_levels - 1));
+		}
+	}
+	return 0.0;
+}
+#define RT_TEXTURE_MIP_RECORD
+
 // Red (mip 0), orange, yellow, green, cyan, blue, purple, magenta (7+), blended between levels, over the albedo's
 // luminance. Gray: no mip recorded.
 vec3 debug_texture_mip_color(float p_mip, vec3 p_albedo) {
