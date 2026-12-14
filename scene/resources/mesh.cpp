@@ -33,6 +33,7 @@
 #include "core/math/convex_hull.h"
 #include "core/object/class_db.h"
 #include "core/templates/pair.h"
+#include "scene/resources/multimesh.h"
 #include "scene/resources/surface_tool.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -2291,6 +2292,27 @@ Ref<ArrayMesh> ArrayMesh::get_shadow_mesh() const {
 	return shadow_mesh;
 }
 
+void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
+	parts.clear();
+	TypedArray<RID> rids;
+	for (int i = 0; i < p_parts.size(); i++) {
+		const Ref<MultiMesh> mm = p_parts[i];
+		if (mm.is_valid()) {
+			parts.push_back(mm);
+			rids.push_back(mm->get_rid());
+		}
+	}
+	RS::get_singleton()->mesh_set_parts(mesh, rids);
+}
+
+TypedArray<MultiMesh> ArrayMesh::get_parts() const {
+	TypedArray<MultiMesh> out;
+	for (int i = 0; i < parts.size(); i++) {
+		out.push_back(parts[i]);
+	}
+	return out;
+}
+
 void ArrayMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_blend_shape", "name"), &ArrayMesh::add_blend_shape);
 	ClassDB::bind_method(D_METHOD("get_blend_shape_count"), &ArrayMesh::get_blend_shape_count);
@@ -2329,6 +2351,8 @@ void ArrayMesh::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_shadow_mesh", "mesh"), &ArrayMesh::set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("get_shadow_mesh"), &ArrayMesh::get_shadow_mesh);
+	ClassDB::bind_method(D_METHOD("set_parts", "parts"), &ArrayMesh::set_parts);
+	ClassDB::bind_method(D_METHOD("get_parts"), &ArrayMesh::get_parts);
 
 	ClassDB::bind_method(D_METHOD("_set_blend_shape_names", "blend_shape_names"), &ArrayMesh::_set_blend_shape_names);
 	ClassDB::bind_method(D_METHOD("_get_blend_shape_names"), &ArrayMesh::_get_blend_shape_names);
@@ -2341,6 +2365,7 @@ void ArrayMesh::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "blend_shape_mode", PROPERTY_HINT_ENUM, "Normalized,Relative"), "set_blend_shape_mode", "get_blend_shape_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NO_NODEPATH, "suffix:m"), "set_custom_aabb", "get_custom_aabb");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "shadow_mesh", PROPERTY_HINT_RESOURCE_TYPE, ArrayMesh::get_class_static()), "set_shadow_mesh", "get_shadow_mesh");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "parts", PROPERTY_HINT_ARRAY_TYPE, "MultiMesh"), "set_parts", "get_parts");
 }
 
 void ArrayMesh::reload_from_file() {

@@ -30,11 +30,11 @@ with voxels far away and skeletal wind), the newest engine source for it.
 
 ## Bamboo parts built (14 Dec, off by default)
 `PlantGenerator.bamboo_parts`: each twig is grown as before (same draws, so culm and branches are as grown), its leaf
-area measured and its geometry taken back out. Twigs are banded by elevation (3, equal counts) x side roll (2, folded
+area measured and its geometry taken back out. Twigs are banded (PlantParts::nest_bands) by elevation (3, equal counts) x side roll (2, folded
 over a half turn) x length (4, equal counts); a band's prototype is the best of up to 32 growths by leaf area (over
 preferred, then thinned by hash to the band's mean). Stems are drawn per twig from the prototype's stem, so leaves sit
-on them. The mesh carries meta `plant_parts` ([part mesh, MultiMesh] pairs, records in plant space) and
-`plant_part_records` (each MultiMesh buffer on the CPU, since a headless rendering server keeps none); its custom AABB
+on them. The mesh carries its parts as `ArrayMesh.parts` (main b3182f65; MultiMeshes, records in plant space, rt_merged,
+written as one buffer by the shared `PlantParts` helpers, main a7e8e4be, so a headless server keeps them); its custom AABB
 holds the parts; field stats and the far impostor (`flatten_parts`) count the parts' leaves.
 
 Part mode in the plant shader (`#define PLANT_PARTS`, a variant made only when used): the plant frame and custom come

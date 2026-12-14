@@ -25,6 +25,7 @@
 #include "core/object/worker_thread_pool.h"
 
 #include "core/object/class_db.h"
+#include "core/object/script_language.h"
 
 #include <type_traits>
 #include "scene/3d/node_3d.h"
@@ -3367,8 +3368,17 @@ void WorldContracts::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("describe_body", "node"), &WorldContracts::describe_body_bind);
 }
 
+// Overrides and water stubs usually come from scripts; dropped while the script languages still run, since the
+// singleton itself outlives them (freed with the world module after ScriptServer::finish_languages).
+static void _world_contracts_languages_finishing() {
+	if (WorldContracts::get_singleton()) {
+		WorldContracts::get_singleton()->clear_overrides();
+	}
+}
+
 WorldContracts::WorldContracts() {
 	singleton = this;
+	ScriptServer::add_languages_finishing_callback(&_world_contracts_languages_finishing);
 	builtin_weather.instantiate();
 	builtin_water.instantiate();
 	builtin_ground.instantiate();
@@ -3379,6 +3389,7 @@ WorldContracts::WorldContracts() {
 }
 
 WorldContracts::~WorldContracts() {
+	ScriptServer::remove_languages_finishing_callback(&_world_contracts_languages_finishing);
 	_clear_water_stubs();
 	if (singleton == this) {
 		singleton = nullptr;
