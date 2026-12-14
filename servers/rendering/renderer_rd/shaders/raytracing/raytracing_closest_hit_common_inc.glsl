@@ -487,9 +487,9 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return 0xFFu;
+		return ~rt_tiny_bit() & 0xFFu;
 	}
-	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
 }
 
 // ============================================================================
