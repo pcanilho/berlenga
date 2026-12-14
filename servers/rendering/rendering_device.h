@@ -1696,6 +1696,8 @@ public:
 	// The size of one instance record in the driver's layout, and p_instance written in it (for records written on
 	// the GPU, TLASBuild::appended_records). Vulkan and D3D12 only.
 	uint32_t acceleration_structure_get_instance_size() const;
+	// Bytes the structure's memory takes (its compacted size once compacted); 0 for an unknown RID.
+	uint64_t acceleration_structure_get_memory_size(RID p_acceleration_structure);
 	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
@@ -2247,6 +2249,12 @@ public:
 
 private:
 	void _free_pending_resources(int p_frame);
+	// GPU lifetime check (14 Dec, PR 503's scratch trim): a resource queued on the current frame's dispose lists after
+	// the frame index advanced and before that frame's pending frees is freed at once, while the frames still in flight
+	// may use it. Counts taken at the advance; _begin_frame compares them before freeing.
+	uint32_t _dispose_count(int p_frame) const;
+	int64_t dispose_count_at_advance = -1;
+	uint32_t lifetime_violations = 0;
 
 	SafeNumeric<uint64_t> texture_memory;
 	SafeNumeric<uint64_t> buffer_memory;

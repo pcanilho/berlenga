@@ -2502,6 +2502,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_get_bones_per_instance", "multimesh"), &RenderingServer::multimesh_get_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_instanced", "multimesh", "instanced"), &RenderingServer::multimesh_set_rt_instanced);
 	ClassDB::bind_method(D_METHOD("multimesh_is_rt_instanced", "multimesh"), &RenderingServer::multimesh_is_rt_instanced);
+	ClassDB::bind_method(D_METHOD("multimesh_set_rt_merged", "multimesh", "merged"), &RenderingServer::multimesh_set_rt_merged);
+	ClassDB::bind_method(D_METHOD("multimesh_is_rt_merged", "multimesh"), &RenderingServer::multimesh_is_rt_merged);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_offscreen_cull", "multimesh", "min_degrees"), &RenderingServer::multimesh_set_rt_offscreen_cull);
 	ClassDB::bind_method(D_METHOD("multimesh_get_rt_offscreen_cull", "multimesh"), &RenderingServer::multimesh_get_rt_offscreen_cull);
 	ClassDB::bind_method(D_METHOD("multimesh_get_buffer", "multimesh"), &RenderingServer::multimesh_get_buffer);
@@ -3756,6 +3758,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/textures/webp_compression/lossless_compression_factor", PROPERTY_HINT_RANGE, "0,100,1"), 25);
 	// Scans systems load from files at run time, on a CPU (software) rendering device only (scan_texture_limit.h); 0: full size.
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/textures/scans/cpu_device_max_size", PROPERTY_HINT_RANGE, "0,16384,1"), 1024);
+	// Scans loaded at run time are BC7 compressed, cached in the world cache (modules/terrain_deform/scan_texture_bc7.h).
+	GLOBAL_DEF("rendering/textures/scans/compress", true);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/time/time_rollover_secs", PROPERTY_HINT_RANGE, "1,10000,1,or_greater,suffix:s"), 3600);
 
@@ -3785,6 +3789,8 @@ void RenderingServer::init() {
 	// The shadow budget: at most this many positional lights keep a shadow, the most important (energy times size on
 	// screen) first; 0 = as many as the atlas holds (still the most important first).
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/max_shadowed_lights", PROPERTY_HINT_RANGE, "0,256,1"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/moving_caster_update", PROPERTY_HINT_ENUM, "Every Frame,By Distance,By Screen Size"), 2);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage", PROPERTY_HINT_RANGE, "0.01,2.0,0.01"), 0.3);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/2d/shadow_atlas/size", PROPERTY_HINT_RANGE, "128,16384"), 2048);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/2d/batching/item_buffer_size", PROPERTY_HINT_RANGE, "128,1048576,1"), 16384);
@@ -3945,6 +3951,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
+	GLOBAL_DEF("rendering/pathtracing/curved_mirror_motion", true);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_guiding", false);
@@ -4042,6 +4049,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_lod", true);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_async_build", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05,suffix:px"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_memory_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 0);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/deformed_mesh_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,3600,1"), 60);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);
