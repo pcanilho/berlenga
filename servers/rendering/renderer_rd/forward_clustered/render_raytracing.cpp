@@ -2083,6 +2083,13 @@ const RenderRaytracing::RTDagLevels *RenderRaytracing::get_dag_levels(void *p_me
 }
 
 void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
+	if (r_entry.cluster_ptr) {
+		r_entry.cluster_ptr->blas = RID(); // RTClusters' own.
+		memdelete(r_entry.cluster_ptr);
+		r_entry.cluster_ptr = nullptr;
+	}
+	r_entry.cluster_dag_index_buffer = RID();
+	r_entry.cluster_unsupported = false;
 	if (r_entry.cache.ptr) {
 		_free_blas_resources(blas_transform_pool, r_entry.cache.ptr->blas, &r_entry.cache.ptr->blas_transform, 1);
 		memdelete(r_entry.cache.ptr);
@@ -2110,6 +2117,55 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		entry = &dag_level_cache.insert(key, RTDagLevelEntry())->value;
 	}
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
+	// With cluster acceleration structures, the level is a cluster BLAS over CLAS in RTClusters' pool, shared with
+	// the other levels; the plain BLAS below only where the mesh can't (or the pool failed).
+	if (clusters.is_enabled() && !entry->cluster_unsupported) {
+		if (entry->cluster_ptr && (entry->cache.cached_rid_version != p_mesh_rid_version || entry->cache.cached_counter != p_surface_invalidation_counter)) {
+			_free_dag_level(*entry);
+		}
+		entry->cache.cached_counter = p_surface_invalidation_counter;
+		entry->cache.cached_rid_version = p_mesh_rid_version;
+		entry->cache.last_used_frame = current_frame;
+		RD::AccelerationStructureGeometry as_geom;
+		if (!entry->cluster_ptr) {
+			RID dag_ib;
+			uint32_t dag_index_count = 0;
+			bool dag_16 = false;
+			Vector<uint8_t> unused_table;
+			RendererRD::MeshStorage::get_singleton()->mesh_surface_get_cluster_dag(mesh_surface, dag_ib, dag_index_count, dag_16, unused_table);
+			entry->cluster_ptr = memnew(RTSurfaceData);
+			if (!dag_ib.is_valid() || !_fill_surface_blas_geometry(mesh_surface, RID(), dag_ib, false, entry->cluster_ptr, as_geom, 0, dag_index_count / 3) ||
+					(entry->cluster_ptr->geometry.flags & RT_GEOM_FLAG_COMPRESSED) || as_geom.geometry.triangles.vertex_format != RD::DATA_FORMAT_R32G32B32_SFLOAT ||
+					entry->cluster_ptr->geometry.index_format != (dag_16 ? RT_INDEX_FORMAT_UINT16 : RT_INDEX_FORMAT_UINT32)) {
+				_free_dag_level(*entry);
+				entry->cluster_unsupported = true;
+			} else {
+				entry->cluster_dag_index_buffer = dag_ib;
+			}
+		} else {
+			// The vertex buffer again (as_geom is not kept).
+			RTSurfaceData probe;
+			_fill_surface_blas_geometry(mesh_surface, RID(), entry->cluster_dag_index_buffer, false, &probe, as_geom, 0, entry->cluster_ptr->geometry.primitive_count);
+		}
+		if (entry->cluster_ptr) {
+			RTClusterLod lod;
+			bool pending = false;
+			const RID blas = clusters.use_static_level(mesh_surface, as_geom.geometry.triangles.vertex_buffer, as_geom.geometry.triangles.vertex_offset, as_geom.geometry.triangles.vertex_stride,
+					p_level - 1, levels->threshold[p_level - 1], lod, pending);
+			if (blas.is_valid() && lod.dag_index_buffer == entry->cluster_dag_index_buffer) {
+				entry->cluster_ptr->blas = blas;
+				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
+				entry->cluster_ptr->geometry.primitive_count = lod.dag_full_triangles;
+				return entry->cluster_ptr;
+			}
+			entry->cluster_ptr->blas = RID();
+			if (pending) {
+				return nullptr; // Full detail for the few frames until the pool has it.
+			}
+			_free_dag_level(*entry);
+			entry->cluster_unsupported = true;
+		}
+	}
 	if (entry->cache.ptr && entry->cache.ptr->blas.is_valid() && entry->cache.cached_rid_version == p_mesh_rid_version && entry->cache.cached_counter == p_surface_invalidation_counter) {
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
