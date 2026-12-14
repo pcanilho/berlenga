@@ -2691,6 +2691,14 @@
 				Sets a mesh's blend shape mode.
 			</description>
 		</method>
+		<method name="mesh_set_cluster_foliage">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Default: [code]false[/code].
+			</description>
+		</method>
 		<method name="mesh_set_cluster_lod">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />

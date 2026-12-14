@@ -238,6 +238,7 @@ public:
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) = 0;
+	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
