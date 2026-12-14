@@ -44,7 +44,14 @@ class WorldCacheKey {
 	void *ctx = nullptr;
 
 public:
-	explicit WorldCacheKey(const char *p_stage);
+	enum CodeKey {
+		CODE_KEY_BUILD, // the build's code fingerprint (or the executable's stamp) is part of the key
+		// The stage keys its own code: it adds a version of the one encoder that shapes its piece (a third-party
+		// compressor whose output does not change when the generators do), as Unreal's derived data cache keys a
+		// texture on its compressor's version. Pieces then survive rebuilds.
+		CODE_KEY_STAGE_VERSION,
+	};
+	explicit WorldCacheKey(const char *p_stage, CodeKey p_code = CODE_KEY_BUILD);
 	~WorldCacheKey();
 	WorldCacheKey(const WorldCacheKey &) = delete;
 	WorldCacheKey &operator=(const WorldCacheKey &) = delete;

@@ -31,6 +31,7 @@
 #include "scene/resources/packed_scene.h"
 #include "scene/theme/theme_db.h"
 #include "servers/display/display_server.h"
+#include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
 
@@ -87,8 +88,19 @@ void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::
 		image_size = p_image->get_size();
 	}
 	wait_until_ready = GLOBAL_GET("application/boot_splash/wait_until_ready");
+	for (const String &arg : OS::get_singleton()->get_cmdline_args()) {
+		if (arg.begins_with("--boot-splash-from=")) {
+			page_share = CLAMP(arg.get_slicec('=', 1).to_float(), 0.0, 0.99);
+			shown = page_share;
+			target = page_share;
+			phase_time = 1.0;
+		}
+	}
 #ifndef _3D_DISABLED
-	intro = default_image && image_texture.is_valid() && (bool)GLOBAL_GET("application/boot_splash/intro");
+	// Not with the Compatibility renderer: its sky radiance does not blur the reflection card into the approved
+	// gradient (the silver renders dark), so the still mark shows from the start there.
+	intro = default_image && image_texture.is_valid() && (bool)GLOBAL_GET("application/boot_splash/intro") &&
+			OS::get_singleton()->get_current_rendering_method() != "gl_compatibility";
 #endif
 	ready_timeout = GLOBAL_GET("application/boot_splash/ready_timeout");
 	ready_frames = MAX(1, (int)GLOBAL_GET("application/boot_splash/ready_frames"));
@@ -97,7 +109,9 @@ void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::
 Error BootSplash::start_scene_load(const String &p_path) {
 	scene_path = p_path;
 	state = STATE_LOADING;
-	_set_phase("Loading");
+	_set_phase("Loading scene");
+	// The Compatibility renderer compiles material shaders without stalling frames while the splash is up.
+	rendering_defer_compiles.set();
 	finished_base = RenderingServer::get_singleton()->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED);
 	return ResourceLoader::load_threaded_request(p_path, "PackedScene");
 }
@@ -259,7 +273,7 @@ void BootSplash::_scene_loaded() {
 		return;
 	}
 	state = STATE_SCENE;
-	target = MAX(target, GAME_START);
+	target = MAX(target, _after_page(GAME_START));
 	// Runs the scene's _ready(). Work done there blocks the main thread, and the line waits for it.
 	get_tree()->add_current_scene(scene);
 }
@@ -301,9 +315,16 @@ void BootSplash::_step(double p_delta) {
 			float progress = 0.0;
 			ResourceLoader::ThreadLoadStatus status = ResourceLoader::load_threaded_get_status(scene_path, &progress);
 			if (status == ResourceLoader::THREAD_LOAD_IN_PROGRESS) {
-				target = MAX(target, GAME_START * progress);
+				target = MAX(target, _after_page(GAME_START * progress));
 			} else if (status == ResourceLoader::THREAD_LOAD_LOADED) {
-				_scene_loaded();
+				// Adding the scene runs its _ready(), which blocks the main thread: draw a frame naming the step first, so
+				// a long start reads as "Starting scene", not as a stuck load. On the Web the page still covers it.
+				if (page_share > 0.0 || phase == "Starting scene") {
+					_scene_loaded();
+				} else {
+					target = MAX(target, _after_page(GAME_START));
+					_set_phase("Starting scene");
+				}
 			} else {
 				ERR_PRINT("Failed loading scene: " + scene_path + ".");
 				get_tree()->quit(EXIT_FAILURE);
@@ -314,8 +335,8 @@ void BootSplash::_step(double p_delta) {
 			if (released) {
 				state = STATE_FADING;
 			} else if (game_progress >= 0.0 && game_progress < 1.0) {
-				target = MAX(target, GAME_START + (1.0 - GAME_START) * game_progress);
-				_set_phase(game_text.is_empty() ? String("Loading") : game_text);
+				target = MAX(target, _after_page(GAME_START + (1.0 - GAME_START) * game_progress));
+				_set_phase(game_text.is_empty() ? String("Starting scene") : game_text);
 			} else if (wait_until_ready) {
 				state = STATE_WARMING;
 				target = 1.0;
@@ -337,8 +358,15 @@ void BootSplash::_step(double p_delta) {
 			// Animated scenes keep stale geometry set for as long as they move; it is not a warm-up.
 			reasons.clear_flag(RSE::RENDERING_NOT_READY_RT_STALE_GEOMETRY);
 			if (shown > 0.995) {
-				// Every reason left is a shader or pipeline compile (raster, path tracing, or a recorded precompile).
-				_set_phase("Compiling shaders");
+				// Name the step: compiles (raster, Compatibility, path tracing, a recorded precompile), then the path
+				// tracer's first build of the scene.
+				if (reasons.has_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION) || reasons.has_flag(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION) || reasons.has_flag(RSE::RENDERING_NOT_READY_PIPELINE_PRECOMPILE)) {
+					_set_phase("Compiling shaders");
+				} else if (reasons.has_flag(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES)) {
+					_set_phase("Preparing path tracing");
+				} else if (phase != "Compiling shaders" && phase != "Preparing path tracing") {
+					_set_phase("Compiling shaders");
+				}
 			}
 			// The path tracer's reasons flip before they settle, so one clear frame is not enough.
 			if ((uint32_t)reasons == 0) {
@@ -379,6 +407,7 @@ void BootSplash::_step(double p_delta) {
 			if (fade <= 0.0) {
 				fade = 0.0;
 				set_process_internal(false);
+				rendering_defer_compiles.clear();
 				SceneTree *tree = get_tree();
 				// Batch runners tell from this line whether a timed window overlapped the splash.
 				print_line(vformat("BOOT_SPLASH finished frame %d after %.1f s", (int64_t)Engine::get_singleton()->get_frames_drawn(), (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000.0));
@@ -390,7 +419,9 @@ void BootSplash::_step(double p_delta) {
 	}
 
 	// Ease toward the targets; never move back. The shader segment fills after the loading one.
-	const double ease = MIN(1.0, p_delta * 6.0);
+	// A long blocked frame (a scene's _ready, or the Web page's hand-over after the engine started) still eases over
+	// a few frames instead of jumping, so the line carries on from where it was.
+	const double ease = MIN(1.0, MIN(p_delta, 1.0 / 20.0) * 6.0);
 	shown = MAX(shown, shown + (target - shown) * ease);
 	if (shown > 0.995) {
 		shader_shown = MAX(shader_shown, shader_shown + (shader_target - shader_shown) * ease);
@@ -520,7 +551,7 @@ void BootSplash::_redraw() {
 	// No line for short waits: a progress indicator under a second reads as a flicker (Nielsen, "Response Times:
 	// The 3 Important Limits"). It fades in after LINE_DELAY.
 	const double elapsed = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000.0;
-	const float line_alpha = alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
+	const float line_alpha = page_share > 0.0 ? alpha : alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
 	if (line_alpha <= 0.0f) {
 		return;
 	}
@@ -650,6 +681,7 @@ void BootSplash::_notification(int p_what) {
 			_redraw();
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			rendering_defer_compiles.clear();
 			_intro_free();
 			_free_rids();
 		} break;

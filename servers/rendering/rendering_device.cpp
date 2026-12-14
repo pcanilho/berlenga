@@ -29,6 +29,8 @@
 /**************************************************************************/
 
 #include "rendering_device.h"
+
+#include "core/os/slow_call_trace.h"
 #include "rendering_device.compat.inc"
 
 #include "core/config/engine.h"
@@ -308,7 +310,7 @@ Error RenderingDevice::_acceleration_structure_scratch_buffer_create(Acceleratio
 			to_dispose.driver_id = p_acceleration_structure->scratch_buffer;
 			DEV_ASSERT(scratch_buffer_size <= UINT32_MAX);
 			to_dispose.size = scratch_buffer_size;
-			frames[frame].buffers_to_dispose_of.push_back(to_dispose);
+			frames[_dispose_frame()].buffers_to_dispose_of.push_back(to_dispose);
 			p_acceleration_structure->scratch_buffer = RDD::BufferID();
 		}
 	}
@@ -685,6 +687,9 @@ RID RenderingDevice::micromap_create(Span<MicromapUsage> p_usages) {
 	micromap.scratch_size = scratch_size;
 	micromap.storage.size = size;
 	micromap.storage.usage = RDD::BUFFER_USAGE_MICROMAP_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT;
+	if (driver->get_cluster_acceleration_structure_capabilities().supported) {
+		micromap.storage.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT); // Cluster templates reference it by address.
+	}
 	micromap.storage.driver_id = driver->buffer_create(size, micromap.storage.usage, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!micromap.storage.driver_id, RID());
 	buffer_memory.add(micromap.storage.size);
@@ -728,7 +733,7 @@ Error RenderingDevice::micromap_build(RID p_micromap, RID p_data_buffer, uint64_
 	scratch.driver_id = driver->buffer_create(scratch.size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!scratch.driver_id, ERR_CANT_CREATE);
 	buffer_memory.add(scratch.size);
-	frames[frame].buffers_to_dispose_of.push_back(scratch);
+	frames[_dispose_frame()].buffers_to_dispose_of.push_back(scratch);
 
 	RDD::MicromapBuild build;
 	build.micromap = micromap->driver_id;
@@ -754,6 +759,125 @@ uint64_t RenderingDevice::micromap_get_size(RID p_micromap) {
 	Micromap *micromap = micromap_owner.get_or_null(p_micromap);
 	ERR_FAIL_NULL_V(micromap, 0);
 	return micromap->size;
+}
+
+uint64_t RenderingDevice::micromap_get_device_address(RID p_micromap) {
+	ERR_RENDER_THREAD_GUARD_V(0);
+	Micromap *micromap = micromap_owner.get_or_null(p_micromap);
+	ERR_FAIL_NULL_V(micromap, 0);
+	if (!micromap->storage.usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+		return 0;
+	}
+	return driver->buffer_get_device_address(micromap->storage.driver_id);
+}
+
+const RDD::ClusterAccelerationStructureCapabilities &RenderingDevice::get_cluster_acceleration_structure_capabilities() const {
+	return driver->get_cluster_acceleration_structure_capabilities();
+}
+
+void RenderingDevice::cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) {
+	driver->cluster_get_build_sizes(p_limits, r_size, r_scratch_size);
+}
+
+void RenderingDevice::cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_template(p_record, r_dst);
+}
+
+void RenderingDevice::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_instantiate(p_record, r_dst);
+}
+
+void RenderingDevice::cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_bottom_level(p_record, r_dst);
+}
+
+Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+	ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, ERR_UNAVAILABLE, "The current rendering device has no cluster acceleration structures.");
+	ERR_FAIL_COND_V_MSG(_any_list_active(), ERR_INVALID_PARAMETER, "Building clusters is forbidden while a draw, compute or raytracing list is being recorded.");
+	if (p_build.count == 0) {
+		return OK;
+	}
+	ERR_FAIL_COND_V(p_build.limits.max_count < p_build.count, ERR_INVALID_PARAMETER);
+
+	const RDD::ClusterAccelerationStructureCapabilities &caps = driver->get_cluster_acceleration_structure_capabilities();
+	uint32_t record_size = caps.instantiate_record_size;
+	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		record_size = caps.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+		record_size = caps.bottom_level_record_size;
+	}
+
+	Buffer *records = _get_buffer_from_owner(p_build.records);
+	Buffer *dst_addresses = _get_buffer_from_owner(p_build.dst_addresses);
+	Buffer *scratch = _get_buffer_from_owner(p_build.scratch);
+	ERR_FAIL_NULL_V_MSG(records, ERR_INVALID_PARAMETER, "The cluster records are not a valid buffer.");
+	ERR_FAIL_NULL_V_MSG(dst_addresses, ERR_INVALID_PARAMETER, "The cluster destination addresses are not a valid buffer.");
+	ERR_FAIL_NULL_V_MSG(scratch, ERR_INVALID_PARAMETER, "The cluster scratch is not a valid buffer.");
+	const bool implicit = p_build.limits.implicit_destinations;
+	for (const Buffer *input : { records, dst_addresses }) {
+		if (implicit && input == dst_addresses) {
+			ERR_FAIL_COND_V(!input->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER);
+			continue;
+		}
+		ERR_FAIL_COND_V_MSG(!input->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT) || !input->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER, "Cluster build inputs must be created with BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and BUFFER_CREATION_DEVICE_ADDRESS_BIT.");
+	}
+	uint64_t implicit_data = 0;
+	if (implicit) {
+		Buffer *storage = _get_buffer_from_owner(p_build.implicit_storage);
+		ERR_FAIL_NULL_V_MSG(storage, ERR_INVALID_PARAMETER, "Implicit cluster destinations need a valid cluster storage buffer.");
+		ERR_FAIL_COND_V_MSG(!storage->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT), ERR_INVALID_PARAMETER, "The implicit cluster block must be created with BUFFER_CREATION_CLUSTER_STORAGE_BIT.");
+		uint64_t block_size = 0;
+		uint64_t scratch_size = 0;
+		driver->cluster_get_build_sizes(p_build.limits, block_size, scratch_size);
+		ERR_FAIL_COND_V_MSG(p_build.implicit_offset + block_size + caps.cluster_alignment > storage->size, ERR_INVALID_PARAMETER, "The implicit cluster block is too small for the operation's limits.");
+		const uint64_t alignment = MAX(uint64_t(caps.cluster_alignment), uint64_t(1));
+		const uint64_t base = driver->buffer_get_device_address(storage->driver_id) + p_build.implicit_offset;
+		implicit_data = (base + alignment - 1) / alignment * alignment;
+	}
+	ERR_FAIL_COND_V(!scratch->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_build.records_offset + uint64_t(p_build.count) * record_size > records->size, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_build.dst_addresses_offset + uint64_t(p_build.count) * sizeof(uint64_t) > dst_addresses->size, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V_MSG(p_build.dst_addresses_offset % sizeof(uint64_t) != 0, ERR_INVALID_PARAMETER, "Cluster destination addresses must be 8-byte aligned.");
+	_check_transfer_worker_buffer(records);
+	_check_transfer_worker_buffer(dst_addresses);
+
+	RDD::ClusterBuild build;
+	build.limits = p_build.limits;
+	build.count = p_build.count;
+	build.src_records = driver->buffer_get_device_address(records->driver_id) + p_build.records_offset;
+	build.dst_addresses = driver->buffer_get_device_address(dst_addresses->driver_id) + p_build.dst_addresses_offset;
+	build.scratch = driver->buffer_get_device_address(scratch->driver_id);
+	build.implicit_data = implicit_data;
+	if (p_build.count_buffer.is_valid()) {
+		Buffer *count_buffer = _get_buffer_from_owner(p_build.count_buffer);
+		ERR_FAIL_NULL_V_MSG(count_buffer, ERR_INVALID_PARAMETER, "The cluster record count is not a valid buffer.");
+		ERR_FAIL_COND_V_MSG(!count_buffer->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER, "The cluster record count buffer must be created with BUFFER_CREATION_DEVICE_ADDRESS_BIT.");
+		ERR_FAIL_COND_V(p_build.count_offset % sizeof(uint32_t) != 0 || p_build.count_offset + sizeof(uint32_t) > count_buffer->size, ERR_INVALID_PARAMETER);
+		_check_transfer_worker_buffer(count_buffer);
+		build.src_count = driver->buffer_get_device_address(count_buffer->driver_id) + p_build.count_offset;
+	}
+	draw_graph.add_cluster_build(build);
+	return OK;
+}
+
+RID RenderingDevice::blas_create_from_cluster(RID p_storage, uint64_t p_offset) {
+	ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, RID(), "The current rendering device has no cluster acceleration structures.");
+	Buffer *storage = _get_buffer_from_owner(p_storage);
+	ERR_FAIL_NULL_V_MSG(storage, RID(), "The cluster storage is not a valid buffer.");
+	ERR_FAIL_COND_V_MSG(!storage->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT), RID(), "The cluster storage must be created with BUFFER_CREATION_CLUSTER_STORAGE_BIT.");
+	ERR_FAIL_COND_V(p_offset >= storage->size, RID());
+
+	AccelerationStructure acceleration_structure;
+	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+	acceleration_structure.driver_id = driver->blas_create_from_cluster(driver->buffer_get_device_address(storage->driver_id) + p_offset);
+	ERR_FAIL_COND_V(!acceleration_structure.driver_id, RID());
+	// Built by cluster_build(), never by this BLAS: TLAS builds may reference it at once.
+	acceleration_structure.invalidated = false;
+	RID id = acceleration_structure_owner.make_rid(acceleration_structure);
+	// Freeing the storage frees the view with it.
+	_add_dependency(id, p_storage);
+	return id;
 }
 
 bool RenderingDevice::acceleration_structure_is_valid(RID p_acceleration_structure) {
@@ -1176,25 +1300,45 @@ Error RenderingDevice::_acceleration_structure_scratch_grow(uint64_t p_size) {
 		WARN_PRINT_ONCE(vformat("An acceleration structure build needs %d MB of scratch memory, more than rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb. The scratch buffer was grown to fit.", (p_size + 999999) / 1000000));
 		size = p_size;
 	}
+	return _acceleration_structure_scratch_reallocate(size);
+}
 
+// Replaces the shared scratch buffer with a p_size one. Builds recorded with the old one keep it until their frame is
+// done.
+Error RenderingDevice::_acceleration_structure_scratch_reallocate(uint64_t p_size) {
+	AccelerationStructureScratch &scratch = acceleration_structure_scratch;
 	if (scratch.buffer) {
 		Buffer to_dispose;
 		to_dispose.driver_id = scratch.buffer;
 		DEV_ASSERT(scratch.size <= UINT32_MAX);
 		to_dispose.size = scratch.size;
-		frames[frame].buffers_to_dispose_of.push_back(to_dispose);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(to_dispose);
 		scratch.buffer = RDD::BufferID();
 		scratch.size = 0;
 	}
 
-	scratch.buffer = driver->buffer_create(size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!scratch.buffer, ERR_CANT_CREATE);
-	scratch.size = size;
+	scratch.size = p_size;
 	scratch.used = 0;
+	scratch.sizer.record_resize(OS::get_singleton()->get_ticks_msec());
 
-	buffer_memory.add(size);
+	buffer_memory.add(p_size);
 
 	return OK;
+}
+
+// Shrinks the shared scratch buffer when the batches of the last minute used only a fraction of it, so a load spike
+// (a streamed cell, the first frames) doesn't hold up to max_scratch_buffer_size_mb for the session. Between batches.
+void RenderingDevice::_acceleration_structure_scratch_trim() {
+	AccelerationStructureScratch &scratch = acceleration_structure_scratch;
+	if (!scratch.buffer) {
+		return;
+	}
+	const uint64_t size = scratch.sizer.get_shrink_size(scratch.size, OS::get_singleton()->get_ticks_msec());
+	if (size > 0) {
+		_acceleration_structure_scratch_reallocate(size);
+	}
 }
 
 // Places the scratch range of r_build in the shared scratch buffer and appends r_build to the batch.
@@ -1321,6 +1465,11 @@ uint32_t RenderingDevice::acceleration_structure_get_instance_size() const {
 	return driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 }
 
+uint64_t RenderingDevice::acceleration_structure_get_memory_size(RID p_acceleration_structure) {
+	const AccelerationStructure *as = acceleration_structure_owner.get_or_null(p_acceleration_structure);
+	return as ? driver->acceleration_structure_get_size_bytes(as->driver_id) : 0;
+}
+
 Error RenderingDevice::acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 	ERR_FAIL_NULL_V(r_record, ERR_INVALID_PARAMETER);
@@ -1386,6 +1535,7 @@ Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_build
 		draw_graph.add_full_barrier();
 		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute);
 	}
+	acceleration_structure_scratch.sizer.record_peak(acceleration_structure_scratch.batch_peak, OS::get_singleton()->get_ticks_msec());
 	return first_err;
 }
 
@@ -1629,7 +1779,7 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 		ERR_FAIL_COND_V(!buffer, ERR_CANT_CREATE);
 
 		RDG::resource_tracker_free(p_hit_sbt->draw_tracker);
-		frames[frame].buffers_to_dispose_of.push_back(*p_hit_sbt);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*p_hit_sbt);
 
 		p_hit_sbt->driver_id = buffer;
 		p_hit_sbt->size = buffer_size;
@@ -1645,7 +1795,7 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 		ERR_FAIL_COND_V(!buffer, ERR_CANT_CREATE);
 		if (p_hit_sbt->callable_buffer.driver_id) {
 			RDG::resource_tracker_free(p_hit_sbt->callable_buffer.draw_tracker);
-			frames[frame].buffers_to_dispose_of.push_back(p_hit_sbt->callable_buffer);
+			frames[_dispose_frame()].buffers_to_dispose_of.push_back(p_hit_sbt->callable_buffer);
 		}
 		p_hit_sbt->callable_buffer.driver_id = buffer;
 		p_hit_sbt->callable_buffer.size = buffer_size;
@@ -2080,6 +2230,7 @@ void RenderingDevice::_staging_buffer_execute_required_action(StagingBuffers &p_
 			// Do nothing.
 		} break;
 		case STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL: {
+			SlowGpuWait gpu_wait(&p_staging_buffers == &upload_staging_buffers ? "upload staging buffer full this frame (flush and stall all)" : "download staging buffer full this frame (flush and stall all)", (uint64_t)p_staging_buffers.blocks.size() * p_staging_buffers.block_size);
 			_flush_and_stall_for_all_frames();
 
 			// Clear the whole staging buffer.
@@ -2092,6 +2243,7 @@ void RenderingDevice::_staging_buffer_execute_required_action(StagingBuffers &p_
 			p_staging_buffers.blocks.write[p_staging_buffers.current].frame_used = frames_drawn;
 		} break;
 		case STAGING_REQUIRED_ACTION_STALL_PREVIOUS: {
+			SlowGpuWait gpu_wait(&p_staging_buffers == &upload_staging_buffers ? "upload staging buffer full over the frames in flight (stall previous)" : "download staging buffer full over the frames in flight (stall previous)", (uint64_t)p_staging_buffers.blocks.size() * p_staging_buffers.block_size);
 			_stall_for_previous_frames();
 
 			for (int i = 0; i < p_staging_buffers.blocks.size(); i++) {
@@ -2418,7 +2570,10 @@ Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset
 	draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
 
 	// Flush everything so memory can be safely mapped.
-	_flush_and_stall_for_all_frames();
+	{
+		SlowGpuWait gpu_wait("buffer_get_data (synchronous readback)", p_size);
+		_flush_and_stall_for_all_frames();
+	}
 
 	uint8_t *buffer_mem = driver->buffer_map(tmp_buffer);
 	ERR_FAIL_NULL_V(buffer_mem, Vector<uint8_t>());
@@ -2610,6 +2765,11 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	if (p_creation_bits.has_flag(BUFFER_CREATION_MICROMAP_BUILD_INPUT_READ_ONLY_BIT)) {
 		ERR_FAIL_COND_V_MSG(!driver->get_opacity_micromap_capabilities().supported, RID(), "The GPU doesn't support opacity micromaps.");
 		buffer.usage.set_flag(RDD::BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT);
+	}
+	if (p_creation_bits.has_flag(BUFFER_CREATION_CLUSTER_STORAGE_BIT)) {
+		ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, RID(), "The GPU doesn't support cluster acceleration structures.");
+		buffer.usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT);
+		buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
 	}
 
 	buffer.driver_id = driver->buffer_create(buffer.size, buffer.usage, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
@@ -3860,7 +4020,10 @@ Vector<uint8_t> RenderingDevice::texture_get_data(RID p_texture, uint32_t p_laye
 		draw_graph.add_texture_get_data(tex->driver_id, tex->draw_tracker, tmp_buffer, copy_regions);
 
 		// Flush everything so memory can be safely mapped.
-		_flush_and_stall_for_all_frames();
+		{
+			SlowGpuWait gpu_wait("texture_get_data (synchronous readback)", buffer_size);
+			_flush_and_stall_for_all_frames();
+		}
 
 		const uint8_t *read_ptr = driver->buffer_map(tmp_buffer);
 		ERR_FAIL_NULL_V(read_ptr, Vector<uint8_t>());
@@ -8557,6 +8720,7 @@ void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worke
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
 	}
+	SlowGpuWait gpu_wait("transfer worker fence (resource upload)", p_transfer_worker->staging_buffer_size_in_use);
 	driver->fence_wait(p_transfer_worker->command_fence);
 	if (on_render_thread) {
 		stall_gpu_wait_since_usec.set(0);
@@ -8910,11 +9074,11 @@ void RenderingDevice::_free_internal(RID p_id) {
 			}
 		}
 
-		frames[frame].textures_to_dispose_of.push_back(*texture);
+		frames[_dispose_frame()].textures_to_dispose_of.push_back(*texture);
 		texture_owner.free(p_id);
 	} else if (framebuffer_owner.owns(p_id)) {
 		Framebuffer *framebuffer = framebuffer_owner.get_or_null(p_id);
-		frames[frame].framebuffers_to_dispose_of.push_back(*framebuffer);
+		frames[_dispose_frame()].framebuffers_to_dispose_of.push_back(*framebuffer);
 
 		if (framebuffer->invalidated_callback != nullptr) {
 			framebuffer->invalidated_callback(framebuffer->invalidated_callback_userdata);
@@ -8923,14 +9087,14 @@ void RenderingDevice::_free_internal(RID p_id) {
 		framebuffer_owner.free(p_id);
 	} else if (sampler_owner.owns(p_id)) {
 		RDD::SamplerID sampler_driver_id = *sampler_owner.get_or_null(p_id);
-		frames[frame].samplers_to_dispose_of.push_back(sampler_driver_id);
+		frames[_dispose_frame()].samplers_to_dispose_of.push_back(sampler_driver_id);
 		sampler_owner.free(p_id);
 	} else if (vertex_buffer_owner.owns(p_id)) {
 		Buffer *vertex_buffer = vertex_buffer_owner.get_or_null(p_id);
 		_check_transfer_worker_buffer(vertex_buffer);
 
 		RDG::resource_tracker_free(vertex_buffer->draw_tracker);
-		frames[frame].buffers_to_dispose_of.push_back(*vertex_buffer);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*vertex_buffer);
 		vertex_buffer_owner.free(p_id);
 	} else if (vertex_array_owner.owns(p_id)) {
 		vertex_array_owner.free(p_id);
@@ -8939,14 +9103,14 @@ void RenderingDevice::_free_internal(RID p_id) {
 		_check_transfer_worker_buffer(index_buffer);
 
 		RDG::resource_tracker_free(index_buffer->draw_tracker);
-		frames[frame].buffers_to_dispose_of.push_back(*index_buffer);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*index_buffer);
 		index_buffer_owner.free(p_id);
 	} else if (index_array_owner.owns(p_id)) {
 		index_array_owner.free(p_id);
 	} else if (shader_owner.owns(p_id)) {
 		Shader *shader = shader_owner.get_or_null(p_id);
 		if (shader->driver_id) { // Not placeholder?
-			frames[frame].shaders_to_dispose_of.push_back(*shader);
+			frames[_dispose_frame()].shaders_to_dispose_of.push_back(*shader);
 		}
 		shader_owner.free(p_id);
 	} else if (uniform_buffer_owner.owns(p_id)) {
@@ -8954,25 +9118,25 @@ void RenderingDevice::_free_internal(RID p_id) {
 		_check_transfer_worker_buffer(uniform_buffer);
 
 		RDG::resource_tracker_free(uniform_buffer->draw_tracker);
-		frames[frame].buffers_to_dispose_of.push_back(*uniform_buffer);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*uniform_buffer);
 		uniform_buffer_owner.free(p_id);
 	} else if (texture_buffer_owner.owns(p_id)) {
 		Buffer *texture_buffer = texture_buffer_owner.get_or_null(p_id);
 		_check_transfer_worker_buffer(texture_buffer);
 
 		RDG::resource_tracker_free(texture_buffer->draw_tracker);
-		frames[frame].buffers_to_dispose_of.push_back(*texture_buffer);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*texture_buffer);
 		texture_buffer_owner.free(p_id);
 	} else if (storage_buffer_owner.owns(p_id)) {
 		Buffer *storage_buffer = storage_buffer_owner.get_or_null(p_id);
 		_check_transfer_worker_buffer(storage_buffer);
 
 		RDG::resource_tracker_free(storage_buffer->draw_tracker);
-		frames[frame].buffers_to_dispose_of.push_back(*storage_buffer);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*storage_buffer);
 		storage_buffer_owner.free(p_id);
 	} else if (uniform_set_owner.owns(p_id)) {
 		UniformSet *uniform_set = uniform_set_owner.get_or_null(p_id);
-		frames[frame].uniform_sets_to_dispose_of.push_back(*uniform_set);
+		frames[_dispose_frame()].uniform_sets_to_dispose_of.push_back(*uniform_set);
 		uniform_set_owner.free(p_id);
 
 		if (uniform_set->invalidated_callback != nullptr) {
@@ -8980,11 +9144,11 @@ void RenderingDevice::_free_internal(RID p_id) {
 		}
 	} else if (render_pipeline_owner.owns(p_id)) {
 		RenderPipeline *pipeline = render_pipeline_owner.get_or_null(p_id);
-		frames[frame].render_pipelines_to_dispose_of.push_back(*pipeline);
+		frames[_dispose_frame()].render_pipelines_to_dispose_of.push_back(*pipeline);
 		render_pipeline_owner.free(p_id);
 	} else if (compute_pipeline_owner.owns(p_id)) {
 		ComputePipeline *pipeline = compute_pipeline_owner.get_or_null(p_id);
-		frames[frame].compute_pipelines_to_dispose_of.push_back(*pipeline);
+		frames[_dispose_frame()].compute_pipelines_to_dispose_of.push_back(*pipeline);
 		compute_pipeline_owner.free(p_id);
 	} else if (acceleration_structure_owner.owns(p_id)) {
 		AccelerationStructure *acceleration_structure = acceleration_structure_owner.get_or_null(p_id);
@@ -8995,14 +9159,14 @@ void RenderingDevice::_free_internal(RID p_id) {
 			acceleration_structure_compaction.tlases.erase(p_id);
 		}
 		RDG::resource_tracker_free(acceleration_structure->draw_tracker);
-		frames[frame].acceleration_structures_to_dispose_of.push_back(*acceleration_structure);
+		frames[_dispose_frame()].acceleration_structures_to_dispose_of.push_back(*acceleration_structure);
 		acceleration_structure_owner.free(p_id);
 	} else if (micromap_owner.owns(p_id)) {
 		Micromap *micromap = micromap_owner.get_or_null(p_id);
 		RDG::resource_tracker_free(micromap->storage.draw_tracker);
 		micromap->storage.draw_tracker = nullptr;
-		frames[frame].micromaps_to_dispose_of.push_back(micromap->driver_id);
-		frames[frame].buffers_to_dispose_of.push_back(micromap->storage);
+		frames[_dispose_frame()].micromaps_to_dispose_of.push_back(micromap->driver_id);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(micromap->storage);
 		micromap_owner.free(p_id);
 	} else if (raytracing_pipeline_owner.owns(p_id)) {
 		RaytracingPipeline *pipeline = raytracing_pipeline_owner.get_or_null(p_id);
@@ -9011,15 +9175,15 @@ void RenderingDevice::_free_internal(RID p_id) {
 		// would have its buffer disposed of while that copy is still unsubmitted; the copy then wrote freed memory
 		// once the transfer workers were flushed. Make the frame wait for the copy, as every other buffer's free does.
 		_check_transfer_worker_buffer(&pipeline->sbt_buffer);
-		frames[frame].raytracing_pipelines_to_dispose_of.push_back(*pipeline);
+		frames[_dispose_frame()].raytracing_pipelines_to_dispose_of.push_back(*pipeline);
 		raytracing_pipeline_owner.free(p_id);
 	} else if (hit_sbt_owner.owns(p_id)) {
 		HitShaderBindingTable *hit_sbt = hit_sbt_owner.get_or_null(p_id);
 		RDG::resource_tracker_free(hit_sbt->draw_tracker);
-		frames[frame].buffers_to_dispose_of.push_back(*hit_sbt);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*hit_sbt);
 		if (hit_sbt->callable_buffer.driver_id) {
 			RDG::resource_tracker_free(hit_sbt->callable_buffer.draw_tracker);
-			frames[frame].buffers_to_dispose_of.push_back(hit_sbt->callable_buffer);
+			frames[_dispose_frame()].buffers_to_dispose_of.push_back(hit_sbt->callable_buffer);
 		}
 		hit_sbt_owner.free(p_id);
 	} else {
@@ -9106,7 +9270,7 @@ void RenderingDevice::texture_replace_rid(RID p_old_texture, RID p_new_texture) 
 		// Create a temporary UniformSet with only the driver_id so it gets freed.
 		UniformSet old_us_for_disposal;
 		old_us_for_disposal.driver_id = us->driver_id;
-		frames[frame].uniform_sets_to_dispose_of.push_back(old_us_for_disposal);
+		frames[_dispose_frame()].uniform_sets_to_dispose_of.push_back(old_us_for_disposal);
 
 		// Copy new data in.
 		us->driver_id = new_us->driver_id;
@@ -9339,6 +9503,7 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
+	dispose_count_at_advance = _dispose_count(frame);
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
@@ -9359,6 +9524,7 @@ void RenderingDevice::sync() {
 	ERR_FAIL_COND_MSG(is_main_instance, "Only local devices can submit and sync.");
 	ERR_FAIL_COND_MSG(!local_device_processing, "sync can only be called after a submit");
 
+	SlowGpuWait gpu_wait("local device sync (waits for its own submission)");
 	_begin_frame(true);
 	local_device_processing = false;
 }
@@ -9686,6 +9852,66 @@ void RenderingDevice::_log_memory_report() {
 		print_line(vformat("  %8.1f MB  in %d buffers  %s", grouped[i].size * mb, grouped[i].width, grouped[i].name));
 	}
 
+	// One machine-readable line of budget categories (docs/ideas/vram-budget.md), for gates and run-to-run comparison.
+	// Buffers fall into a category by their name's prefix; "unattributed" is whatever nobody named yet.
+	uint64_t cat_mesh = 0;
+	uint64_t cat_multimesh = 0;
+	uint64_t cat_rt_geometry = 0;
+	uint64_t cat_pt_state = 0;
+	uint64_t cat_unattributed = 0;
+	uint64_t cat_other_buffers = 0;
+	for (const Entry &e : entries) {
+		const int space = e.name.find(" ");
+		const String name = space >= 0 ? e.name.substr(space + 1) : e.name; // Without the buffer kind.
+		if (name.begins_with("Mesh ") || name.begins_with("Skeleton")) {
+			cat_mesh += e.size;
+		} else if (name.begins_with("MultiMesh")) {
+			cat_multimesh += e.size;
+		} else if (name.begins_with("RT MM") || name.begins_with("RT vertex capture") || name.begins_with("RT cage") || name.begins_with("RT deformed") ||
+				name.begins_with("RT cluster") || name.begins_with("RT OMM") || name.begins_with("RT swept sphere") || name.begins_with("RT procedural") ||
+				name.begins_with("RT BLAS")) {
+			cat_rt_geometry += e.size;
+		} else if (name.begins_with("RT ")) {
+			cat_pt_state += e.size;
+		} else if (name.begins_with("(unnamed)")) {
+			cat_unattributed += e.size;
+		} else {
+			cat_other_buffers += e.size;
+		}
+	}
+	uint64_t cat_blas = 0;
+	uint64_t cat_blas_captured = 0;
+	uint64_t cat_tlas = 0;
+	for (const RID &rid : acceleration_structure_owner.get_owned_list()) {
+		const AccelerationStructure *as = acceleration_structure_owner.get_or_null(rid);
+		if (as == nullptr || !as->driver_id) {
+			continue;
+		}
+		const uint64_t size = driver->acceleration_structure_get_size_bytes(as->driver_id);
+		if (as->type == RDD::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
+			cat_tlas += size;
+		} else if (as->debug_name.contains("captured")) {
+			cat_blas_captured += size;
+		} else {
+			cat_blas += size;
+		}
+	}
+	{
+		uint64_t video_budget = 0;
+		uint64_t video_usage = 0;
+		driver->get_video_memory_info(video_budget, video_usage);
+		uint64_t allocation_bytes = 0;
+		uint64_t block_bytes = 0;
+		uint32_t allocation_count = 0;
+		uint32_t block_count = 0;
+		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
+		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f",
+				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
+				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb));
+	}
+
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.
 	HashMap<String, Entry> as_groups;
 	for (const RID &rid : acceleration_structure_owner.get_owned_list()) {
@@ -9756,6 +9982,13 @@ void RenderingDevice::_update_recording_settings() {
 	}
 }
 
+uint32_t RenderingDevice::_dispose_count(int p_frame) const {
+	const Frame &f = frames[p_frame];
+	return f.buffers_to_dispose_of.size() + f.textures_to_dispose_of.size() + f.framebuffers_to_dispose_of.size() + f.samplers_to_dispose_of.size() +
+			f.shaders_to_dispose_of.size() + f.uniform_sets_to_dispose_of.size() + f.render_pipelines_to_dispose_of.size() + f.compute_pipelines_to_dispose_of.size() +
+			f.acceleration_structures_to_dispose_of.size() + f.micromaps_to_dispose_of.size() + f.raytracing_pipelines_to_dispose_of.size();
+}
+
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
@@ -9790,8 +10023,40 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 
 	// Erase pending resources.
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
+	static const bool lifetime_selftest = OS::get_singleton()->get_environment("BERLENGA_RD_LIFETIME_SELFTEST") == "1";
+	// On the first frame from 8 that came through swap_buffers() (a stall for all frames also begins a frame, with
+	// no advance, so a fixed frame number can miss the window).
+	static bool lifetime_selftest_done = false;
+	if (lifetime_selftest && !lifetime_selftest_done && dispose_count_at_advance >= 0 && frames_drawn >= 8) {
+		lifetime_selftest_done = true;
+		// Proves the check below fires: a buffer queued here would be freed before the frames in flight finish.
+		Buffer probe;
+		probe.driver_id = driver->buffer_create(256, RDD::BUFFER_USAGE_STORAGE_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+		probe.size = 256;
+		buffer_memory.add(probe.size);
+		frames[frame].buffers_to_dispose_of.push_back(probe);
+		// A free through _dispose_frame() in the same window (as a download callback's) must not count.
+		Buffer routed;
+		routed.driver_id = driver->buffer_create(256, RDD::BUFFER_USAGE_STORAGE_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+		routed.size = 256;
+		buffer_memory.add(routed.size);
+		frames[_dispose_frame()].buffers_to_dispose_of.push_back(routed);
+	}
+	if (dispose_count_at_advance >= 0) {
+		const uint32_t now = _dispose_count(frame);
+		if (now > uint32_t(dispose_count_at_advance)) {
+			lifetime_violations++;
+			if (lifetime_violations <= 8) {
+				ERR_PRINT(vformat("RD lifetime: %d resource(s) were queued for disposal on frame %d after it came round and before its pending frees; they are freed now while the frames still in flight may use them. Queue them on frames[_dispose_frame()], not frames[frame].", now - uint32_t(dispose_count_at_advance), frames_drawn));
+			}
+		}
+		dispose_count_at_advance = -1;
+	}
 	_free_pending_resources(frame);
 	_acceleration_structure_compaction_begin_frame();
+	// After this frame's pending resources are freed: a shrunk scratch buffer goes to this frame's list and is freed
+	// when the frame comes round again, after the frames still in flight (which may build with it) have finished.
+	_acceleration_structure_scratch_trim();
 
 	// Advance staging buffers if used.
 	if (upload_staging_buffers.used) {
@@ -10599,27 +10864,63 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		}
 		// Keyed by engine build too. A VkPipelineCache is never pruned and its header only names the driver, so a
 		// file carried across builds kept every earlier build's pipelines (each build changes the shaders) until it
-		// reached max_size_mb, after which nothing new was saved. Other builds' files are deleted (one per
-		// method and device), as other engines version their pipeline caches by build.
+		// reached max_size_mb, after which nothing new was saved. So each build has its own file, and only the newest
+		// few builds' files are kept (rendering/rendering_device/pipeline_cache/kept_builds): deleting every other
+		// build's file made two builds used in turn on one project (A/B runs) wipe each other's cache each launch.
+		// A build with no file yet starts from the newest other build's file while that is under half of
+		// max_size_mb (seed_from_previous_build): most shaders do not change between builds and the driver keys its
+		// entries on content, so they hit, and the size bound keeps carried entries from piling up.
 		const String build = String(GODOT_VERSION_HASH).substr(0, 12);
+		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
 		if (!build.is_empty()) {
 			const String prefix = pipeline_cache_file_path.get_file() + ".";
 			pipeline_cache_file_path += "." + build;
-			Ref<DirAccess> da = DirAccess::open(pipeline_cache_file_path.get_base_dir());
+			const String dir = pipeline_cache_file_path.get_base_dir();
+			DirAccess::make_dir_recursive_absolute(dir);
+			Ref<DirAccess> da = DirAccess::open(dir);
 			if (da.is_valid()) {
 				const String own = pipeline_cache_file_path.get_file() + ".cache";
 				const String unversioned = prefix + "cache";
+				struct OtherBuild {
+					String file;
+					uint64_t modified = 0;
+				};
+				LocalVector<OtherBuild> others;
 				for (const String &f : da->get_files()) {
 					// "<prefix><12 hex>.cache" from another build, or the unversioned file older engines wrote.
 					const bool other_build = f.begins_with(prefix) && f.ends_with(".cache") && f != own && f.length() == prefix.length() + 12 + 6 && f.substr(prefix.length(), 12).is_valid_hex_number(false);
-					if (other_build || f == unversioned) {
+					if (f == unversioned) {
 						da->remove(f);
+					} else if (other_build) {
+						others.push_back({ f, FileAccess::get_modified_time(dir.path_join(f)) });
+					}
+				}
+				// Newest first.
+				for (uint32_t i = 1; i < others.size(); i++) {
+					for (uint32_t j = i; j > 0 && others[j].modified > others[j - 1].modified; j--) {
+						SWAP(others[j], others[j - 1]);
+					}
+				}
+				const int kept_builds = MAX(1, int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/kept_builds")));
+				for (uint32_t i = 0; i < others.size(); i++) {
+					if (int(i) >= kept_builds - 1) {
+						da->remove(others[i].file);
+					}
+				}
+				const String own_path = dir.path_join(own);
+				if (!FileAccess::exists(own_path) && !others.is_empty() && kept_builds > 1 && bool(GLOBAL_GET("rendering/rendering_device/pipeline_cache/seed_from_previous_build"))) {
+					const String seed_path = dir.path_join(others[0].file);
+					Ref<FileAccess> seed = FileAccess::open(seed_path, FileAccess::READ);
+					const uint64_t seed_size = seed.is_valid() ? seed->get_length() : 0;
+					seed.unref();
+					if (seed_size > 0 && seed_size <= pipeline_cache_max_size / 2) {
+						const Error copy_err = da->copy(seed_path, own_path);
+						print_verbose(vformat("PSO cache seeded from %s (%.1f MiB)%s", others[0].file, seed_size / (1024.0f * 1024.0f), copy_err == OK ? "" : " failed"));
 					}
 				}
 			}
 		}
 		pipeline_cache_file_path += ".cache";
-		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
 
 		Vector<uint8_t> cache_data = _load_pipeline_cache();
 		pipeline_cache_enabled = driver->pipeline_cache_create(cache_data);
@@ -11100,7 +11401,7 @@ void RenderingDevice::finalize() {
 		AccelerationStructure storage;
 		storage.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
 		storage.driver_id = retired.storage;
-		frames[frame].acceleration_structures_to_dispose_of.push_back(storage);
+		frames[_dispose_frame()].acceleration_structures_to_dispose_of.push_back(storage);
 	}
 	acceleration_structure_compaction.retired.clear();
 

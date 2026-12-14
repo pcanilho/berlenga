@@ -93,6 +93,21 @@ Patches:
 - `0006-explicit-includes.patch` ([GH-111557](https://github.com/godotengine/godot/pull/111557))
 
 
+## bend_sss
+
+- Upstream: https://www.bendstudio.com/siggraph (code_final_candidate.zip)
+- Version: SIGGRAPH 2023 release
+- License: Apache 2.0
+
+Files extracted from upstream source:
+
+- `bend_sss_cpu.h`, `bend_sss_gpu.h`
+- `LICENSE.txt` (the Apache 2.0 text the headers point to)
+
+The renderer uses a GLSL port of `bend_sss_gpu.h`
+(`servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl`) and a port of `BuildDispatchList()`.
+
+
 ## brotli
 
 - Upstream: https://github.com/google/brotli
@@ -735,7 +750,7 @@ Update instructions:
 ## meshoptimizer
 
 - Upstream: https://github.com/zeux/meshoptimizer
-- Version: 1.1.1 (b22872835dbabc56a6e4a366ea9917f62b7daf1a, 2026)
+- Version: 1.3 (9e1f07b159d3cb777f1c67ed31fc11fd117986f4, 2026)
 - License: MIT
 
 Files extracted from upstream repository:

@@ -35,6 +35,8 @@
 #include "drivers/streamline/streamline_headers.h"
 
 #include "core/math/vector2i.h"
+#include "core/string/ustring.h"
+
 class StreamlineContext {
 public:
 	// Interposer
@@ -42,6 +44,11 @@ public:
 	PFun_slShutdown *slShutdown = nullptr;
 	PFun_slIsFeatureSupported *slIsFeatureSupported = nullptr;
 	PFun_slGetFeatureFunction *slGetFeatureFunction = nullptr;
+	PFun_slGetFeatureVersion *slGetFeatureVersion = nullptr;
+	// Versions of the user's Streamline plugin DLLs, read after device creation (0.0.0 when not loaded). The headers
+	// may be newer than the DLLs: options added after a plugin's version are only set when the plugin knows them.
+	sl::Version dlssg_plugin_version;
+	String plugin_versions; // "dlss 2.14.16 (ngx 310.5.0), ..." for logs and Streamline.get_frame_generation_state.
 
 	PFun_slGetNewFrameToken *slGetNewFrameToken = nullptr;
 	PFun_slAllocateResources *slAllocateResources = nullptr;
@@ -152,6 +159,8 @@ public:
 	bool dlssg_ui = true;
 	// Whether the last frame tagged them, and if not, why (a short name; empty when tagged or not wanted).
 	bool dlssg_ui_tagged = false;
+	// Whether the active DLSS-G context was set up with user interface recomposition (Streamline 2.11+).
+	bool dlssg_ui_recomposition = false;
 	const char *dlssg_ui_skip = "";
 	// Running totals from dlssg_report_status: frames DLSS-G presented, and rendered frames polled.
 	uint64_t dlssg_presented_total = 0;
