@@ -1,6 +1,6 @@
 # NVIDIA's `nvidia-pt-dlss-dev` commits of 1-3 Nov: what we have, what to take
 
-Status: research note, waiting for Paulo's picks.
+Status: Paulo picked all but position fetch (14 Dec); items 1, 4-9, 11 being ported.
 Date: 2026-12-14.
 
 ## What is actually new
@@ -60,7 +60,25 @@ Theirs: `rendering/pathtracing/ray_cones` (on), isotropic gradients, primary and
 November port, extended since): anisotropic `textureGrad`, cones through every bounce, path footprint, triplanar
 footprints in world units, caustic photon widths, mipmap bias. Nothing to gain.
 
-### 3. Ray cone position fetch (`VK_KHR_ray_tracing_position_fetch`): TAKE OFF, measure, low priority
+### 3. Ray cone position fetch (`VK_KHR_ray_tracing_position_fetch`): PARKED (Paulo, 14 Dec)
+
+Parked, not ported. If we ever want it, this is how NVIDIA built it (`964ff0ecba`) and what ours would need:
+
+- RD: `ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_BIT` (2048) and feature `SUPPORTS_RAYTRACING_POSITION_FETCH` (18),
+  mapped to `VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_KHR` and the extension's feature struct in the Vulkan
+  driver; `blas_create` refuses the flag without the feature.
+- RenderRaytracing: one `_triangle_blas_flags()` used by every triangle BLAS (surfaces, mesh groups, merged
+  MultiMeshes); `_sync_blas_data_access()` frees all geometry caches when the setting flips, so every BLAS is rebuilt
+  with or without the flag.
+- Shaders: `RT_RAY_CONE_POSITION_FETCH` define enables `GL_EXT_ray_tracing_position_fetch` and reads
+  `gl_HitTriangleVertexPositionsEXT[0..2]` instead of three `fetch_position_vertex()` loads.
+- Ours would also have to: keep the flag through compaction (compacted copies keep build flags), OMM builds, cluster
+  BLASes on the Mega Geometry branch (cluster templates have their own flags) and refits; our cone reads positions
+  in `rt_texture_cone()`, which is where the fetch would go.
+- Decide by a 4090 A/B: BLAS memory (`MEMORY_ACCELERATION_STRUCTURES`) and build time against trace time of the
+  meadow and valley, setting `rendering/pathtracing/ray_cones_position_fetch` on vs off.
+
+Original assessment: TAKE OFF, measure, low priority.
 
 Reads the hit triangle's three positions from the BLAS (`gl_HitTriangleVertexPositionsEXT`) instead of the vertex
 buffer. Every triangle BLAS needs `ALLOW_DATA_ACCESS`, which costs AS memory and slightly slower builds
@@ -145,7 +163,7 @@ One PR each, behind the settings named, Precheck green, lavapipe stills, 4090 li
 3. Custom shader mips on our cone.
 4. Curvature-aware mirror motion + Mirror Guides view.
 5. PT-only culling, adapted.
-6. Position fetch, off, A/B only.
+6. Position fetch: parked by Paulo (14 Dec), documented in item 3.
 
 ## Sources
 
