@@ -310,7 +310,7 @@
 			[b]Note:[/b] The image will also show when opening the project in the editor. If you want to display the default splash image in the editor, add an empty override for [code]editor_hint[/code] feature.
 		</member>
 		<member name="application/boot_splash/intro" type="bool" setter="" getter="" default="true">
-			Berlenga: if [code]true[/code], the default splash's silver mark is drawn live for about two seconds, with a light sweeping across it, before it settles into the still image. A key press or click skips it. Only used with the default splash and [member application/boot_splash/show_progress].
+			Berlenga: if [code]true[/code], the default splash's silver mark is drawn live for about two seconds, with a light sweeping across it, before it settles into the still image. A key press or click skips it. Only used with the default splash and [member application/boot_splash/show_progress], and not with the Compatibility renderer.
 		</member>
 		<member name="application/boot_splash/minimum_display_time" type="int" setter="" getter="" default="0">
 			Minimum boot splash display time (in milliseconds). It is not recommended to set too high values for this setting.
@@ -325,7 +325,7 @@
 			If [code]true[/code], displays the image specified in [member application/boot_splash/image] when the engine starts. If [code]false[/code], only displays the plain color specified in [member application/boot_splash/bg_color].
 		</member>
 		<member name="application/boot_splash/show_progress" type="bool" setter="" getter="" default="true">
-			Berlenga: if [code]true[/code], the boot splash keeps drawing until the game takes over, with a progress line and a phase label under it. The line has two parts: loading, then shader and pipeline compiles (raster and path tracing), each with its percentage. The splash composites over the window in a viewport of its own, so images taken from the root viewport ([method Viewport.get_texture]) never show it. The main scene is loaded on a thread, then the splash waits for [method SceneTree.release_boot_splash], for the game's own progress ([method SceneTree.set_boot_splash_progress]) to reach 1, or for rendering to be ready ([member application/boot_splash/wait_until_ready]). If [code]false[/code], the splash is drawn once and the main scene loads on the main thread, as in Godot. Not used in headless runs, when writing a movie, or with the Compatibility renderer.
+			Berlenga: if [code]true[/code], the boot splash keeps drawing until the game takes over, with a progress line and a phase label under it. The line has two parts: loading, then shader and pipeline compiles (raster and path tracing), each with its percentage. The splash composites over the window in a viewport of its own, so images taken from the root viewport ([method Viewport.get_texture]) never show it. The main scene is loaded on a thread, then the splash waits for [method SceneTree.release_boot_splash], for the game's own progress ([method SceneTree.set_boot_splash_progress]) to reach 1, or for rendering to be ready ([member application/boot_splash/wait_until_ready]). If [code]false[/code], the splash is drawn once and the main scene loads on the main thread, as in Godot. Not used in headless runs or when writing a movie. On the Web, the export's HTML page draws the same splash while the game downloads and hands over to this one.
 		</member>
 		<member name="application/boot_splash/stretch_mode" type="int" setter="" getter="" default="1" keywords="disabled, keep, keep_width, keep_height, cover, ignore">
 			Specifies how the splash image will be stretched. For the original size without stretching, set to disabled. See [enum RenderingServer.SplashStretchMode] constants for more information.
@@ -3256,6 +3256,12 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/near_cascades_cached" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+ only.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the first shadow-casting [DirectionalLight3D] also gets screen-space shadows in the Forward+ renderer: short rays marched towards the light through the depth pre-pass add the contact detail the shadow maps lose (small stones, creases). Off by default: on thin backlit foliage it darkens leaves that a high-resolution shadow map leaves lit. Not used with MSAA or multiview. Override with the [code]BERLENGA_SCREEN_SPACE_SHADOWS[/code] environment variable ([code]0[/code] or [code]1[/code]).
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness" type="float" setter="" getter="" default="0.005">
+			The depth each pixel is assumed to have when it casts a screen-space shadow, as a fraction of the non-linear depth between it and the far plane. Larger values join shadows across thin gaps; smaller values keep them off surfaces just behind a caster.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/size" type="int" setter="" getter="" default="4096">
 			The directional shadow's size in pixels. Higher values will result in sharper shadows, at the cost of performance. The value is rounded up to the nearest power of 2.
 		</member>
@@ -4043,7 +4049,7 @@
 			[b]Note:[/b] Frame generation runs only with [member rendering/scaling_3d/mode] set to NVIDIA DLSS (DLAA at scale [code]1.0[/code] counts), on Windows with NVIDIA's DLSS-G, Streamline and Reflex libraries next to the executable, and never in the editor. It turns Reflex on by itself. Turn [member Viewport.frame_generation] off in pause and full-screen menu screens.
 		</member>
 		<member name="rendering/streamline/frame_generation_ui" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], while frame generation runs the window's viewport hands DLSS Frame Generation its frame without the 2D canvas (HUD-less colour) and the canvas' own colour and alpha, so the UI is not warped in generated frames. Costs one copy and two full-screen passes, and two 8-bit textures the size of the window. The presented image is unchanged. Skipped with HDR 2D, 2D MSAA, a transparent window, or a viewport not shown 1:1 in its window.
+			If [code]true[/code], while frame generation runs the window's viewport hands DLSS Frame Generation its frame without the 2D canvas (HUD-less colour) and the canvas' own colour and alpha, so the UI is not warped in generated frames. With Streamline 2.11 or newer libraries, DLSS Frame Generation also interpolates the UI apart from the scene and composites it after (user interface recomposition), which costs a little more GPU time and memory. Costs one copy and two full-screen passes, and two 8-bit textures the size of the window. The presented image is unchanged. Skipped with HDR 2D, 2D MSAA, a transparent window, or a viewport not shown 1:1 in its window.
 			[b]Note:[/b] Between the 3D frame and the end of the canvas, the window's render target holds the UI's coverage in its alpha channel: a canvas shader that reads the alpha of the screen texture sees [code]0[/code] where there is no UI. Turn this setting off for such a UI.
 		</member>
 		<member name="rendering/streamline/reflex_frame_limit_us" type="int" setter="" getter="" default="0">

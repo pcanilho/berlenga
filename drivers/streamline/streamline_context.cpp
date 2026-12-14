@@ -76,6 +76,12 @@ void StreamlineContext::load_functions(bool d3d12) {
 #ifdef _WIN32
 	HMODULE streamline = LoadLibraryA("sl.interposer.dll");
 	if (streamline == nullptr) {
+		const DWORD error = GetLastError();
+		if (error == ERROR_MOD_NOT_FOUND) {
+			print_verbose("Streamline: sl.interposer.dll not found, DLSS/Reflex disabled.");
+		} else {
+			WARN_PRINT(vformat("Streamline: failed to load sl.interposer.dll (error %d), DLSS/Reflex disabled.", (int64_t)error));
+		}
 		return;
 	}
 #define SL_GETPROC(type, name) (type *)(void *)GetProcAddress(streamline, name)
@@ -83,6 +89,7 @@ void StreamlineContext::load_functions(bool d3d12) {
 	this->slShutdown = SL_GETPROC(PFun_slShutdown, "slShutdown");
 	this->slIsFeatureSupported = SL_GETPROC(PFun_slIsFeatureSupported, "slIsFeatureSupported");
 	this->slGetFeatureFunction = SL_GETPROC(PFun_slGetFeatureFunction, "slGetFeatureFunction");
+	this->slGetFeatureVersion = SL_GETPROC(PFun_slGetFeatureVersion, "slGetFeatureVersion");
 	this->slGetNewFrameToken = SL_GETPROC(PFun_slGetNewFrameToken, "slGetNewFrameToken");
 	this->slSetFeatureLoaded = SL_GETPROC(PFun_slSetFeatureLoaded, "slSetFeatureLoaded");
 	this->slSetD3DDevice = SL_GETPROC(PFun_slSetD3DDevice, "slSetD3DDevice");
@@ -130,16 +137,55 @@ void StreamlineContext::load_functions_post_init() {
 
 		slGetFeatureFunction(sl::kFeatureNIS, "slNISSetOptions", (void *&)this->slNISSetOptions);
 	}
+
+	// The DLLs are the user's own: report which versions loaded, so a run shows whether they match the headers
+	// (SL_VERSION_*). Streamline structs are versioned, so older DLLs keep working with newer headers.
+	if (slGetFeatureVersion) {
+		static const struct {
+			sl::Feature feature;
+			const char *name;
+		} features[] = {
+			{ sl::kFeatureDLSS, "dlss" },
+			{ sl::kFeatureDLSS_RR, "dlss_rr" },
+			{ sl::kFeatureDLSS_G, "dlss_g" },
+			{ sl::kFeatureReflex, "reflex" },
+			{ sl::kFeaturePCL, "pcl" },
+		};
+		plugin_versions = "";
+		for (const auto &f : features) {
+			sl::FeatureVersion version;
+			if (slGetFeatureVersion(f.feature, version) != sl::Result::eOk) {
+				continue;
+			}
+			if (f.feature == sl::kFeatureDLSS_G) {
+				dlssg_plugin_version = version.versionSL;
+			}
+			String line = vformat("%s %d.%d.%d", f.name, version.versionSL.major, version.versionSL.minor, version.versionSL.build);
+			if (version.versionNGX) {
+				line += vformat(" (ngx %d.%d.%d)", version.versionNGX.major, version.versionNGX.minor, version.versionNGX.build);
+			}
+			plugin_versions += (plugin_versions.is_empty() ? "" : ", ") + line;
+		}
+		if (!plugin_versions.is_empty()) {
+			print_line(vformat("Streamline headers %d.%d.%d, plugins: %s.", SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH, plugin_versions));
+		}
+	}
+}
+
+static bool _is_feature_supported(StreamlineContext *self, sl::Feature feature, const char *name, sl::AdapterInfo &adapterInfo) {
+	const sl::Result result = self->slIsFeatureSupported(feature, adapterInfo);
+	print_verbose(vformat("Streamline: %s %s.", name, result == sl::Result::eOk ? "supported" : StreamlineContext::result_to_string(result)));
+	return result == sl::Result::eOk;
 }
 
 static void _enumerate_support(StreamlineContext *self, sl::AdapterInfo &adapterInfo, StreamlineCapabilities &outSupport) {
 	if (self->slIsFeatureSupported) {
-		outSupport.dlss_available = self->slIsFeatureSupported(sl::kFeatureDLSS, adapterInfo) == sl::Result::eOk;
-		outSupport.dlss_g_available = self->slIsFeatureSupported(sl::kFeatureDLSS_G, adapterInfo) == sl::Result::eOk;
-		outSupport.dlss_rr_available = self->slIsFeatureSupported(sl::kFeatureDLSS_RR, adapterInfo) == sl::Result::eOk;
-		outSupport.reflex_available = self->slIsFeatureSupported(sl::kFeatureReflex, adapterInfo) == sl::Result::eOk;
-		outSupport.pcl_available = self->slIsFeatureSupported(sl::kFeaturePCL, adapterInfo) == sl::Result::eOk;
-		outSupport.nis_available = self->slIsFeatureSupported(sl::kFeatureNIS, adapterInfo) == sl::Result::eOk;
+		outSupport.dlss_available = _is_feature_supported(self, sl::kFeatureDLSS, "DLSS", adapterInfo);
+		outSupport.dlss_g_available = _is_feature_supported(self, sl::kFeatureDLSS_G, "DLSS-G", adapterInfo);
+		outSupport.dlss_rr_available = _is_feature_supported(self, sl::kFeatureDLSS_RR, "DLSS-RR", adapterInfo);
+		outSupport.reflex_available = _is_feature_supported(self, sl::kFeatureReflex, "Reflex", adapterInfo);
+		outSupport.pcl_available = _is_feature_supported(self, sl::kFeaturePCL, "PCL", adapterInfo);
+		outSupport.nis_available = _is_feature_supported(self, sl::kFeatureNIS, "NIS", adapterInfo);
 	}
 }
 
@@ -334,7 +380,7 @@ void StreamlineContext::dlssg_report_status(const sl::ViewportHandle &p_viewport
 	if (slDLSSGGetState(p_viewport, state, nullptr) != sl::Result::eOk) {
 		return;
 	}
-	// numFramesActuallyPresented counts presents since the previous call (2.10 headers), and this runs once a
+	// numFramesActuallyPresented counts presents since the previous call (2.10 to 2.14 headers), and this runs once a
 	// rendered frame: the running totals give shown frames per rendered frame over any span.
 	dlssg_presented_total += state.numFramesActuallyPresented;
 	dlssg_polled_total++;

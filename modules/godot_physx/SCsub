@@ -300,6 +300,9 @@ for _glsl in _water_blit_glsl:
 # Self-contained (its own Params block), no shared _inc.glsl.
 env_physx.GLSL_HEADER(os.path.join("water", "water_caustics_map.glsl"))
 
+# PhysXLiveWater3D's virtual pipes on the GPU (physics/physx_3d/water/live_water_gpu). Self-contained.
+env_physx.GLSL_HEADER(os.path.join("water", "live_water.glsl"))
+
 # Godot source files
 module_obj = []
 env_physx.add_source_files(module_obj, "*.cpp")
