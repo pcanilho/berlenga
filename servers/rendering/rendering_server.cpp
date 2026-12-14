@@ -3793,6 +3793,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/max_shadowed_lights", PROPERTY_HINT_RANGE, "0,256,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/moving_caster_update", PROPERTY_HINT_ENUM, "Every Frame,By Distance,By Screen Size"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage", PROPERTY_HINT_RANGE, "0.01,2.0,0.01"), 0.3);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius", PROPERTY_HINT_RANGE, "0.0,0.1,0.001"), 0.0);
 	// A light and casters that all moved together keep their cached shadow (docs/ideas/rigid-shadow-reuse.md).
 	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse", true);
 
