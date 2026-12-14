@@ -4773,3 +4773,39 @@ Options (card to Paulo):
    paging path that do not exist yet, for raster and path tracing. Saves only trees far from the camera; the clearing's
    ring of near trees keeps full detail resident, and leaf cards cannot use the cluster simplification as it is.
 3. Both, shoots first, streaming later for bark and far trees if a scene still goes over.
+
+Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
+- `TreeGenerator.shoot_instancing` (on). A broadleaf near mesh (`request_near_mesh`) records each leafy side twig the
+  crown loop asks for (base, direction, length, radius, leaf count, its node's leaf keep) instead of growing it. After
+  the loop the twigs fall into 3 bands of elevation x 3 of leaf count (2 or fewer, 3-5, 6 and more: spur twigs on old
+  wood carry a dozen) x 2 of length (equal counts). Each band's prototype takes the band's mean elevation and length
+  and grows its leaves by the same rules (`twig_leaves`: size, angle, colour, season), with its own LODs, twins and
+  flat copies (`_leaf_lods`). Its leaf count is the band's mean rounded up, and each twig is kept the more rarely to
+  match (`keep_scale`), so the band's leaves in all are the grown ones'. Of 8 draws of its leaves the one whose mean
+  leaf area is nearest the size law's is kept: one prototype stands for thousands of twigs, and its few random sizes
+  had left a first build's crowns 8% short of leaf area.
+- Each twig keeps its own base, heading and elevation (the prototype turned by at most half a band), its 3-sided tube
+  drawn in the bark along the prototype's curve so the leaves sit on it; its node's leaf keep and the browse line keep
+  or drop it whole.
+- Mesh meta `tree_shoots`: [prototype mesh, MultiMesh] pairs, records in the tree's space (64 bytes: transform and
+  INSTANCE_CUSTOM.w = the crown's shade of the sky at the shoot). The shade is `_crown_occlusion` with each placed
+  leaf's triangle area at its centroid as an extra occluder, read at each of its leaves and averaged, as grown leaves
+  are counted (a formula leaf area at the shoot's centre read 2% deeper on the glade beech). The leaf shader's
+  `shoot_parts` uniform reads it, and takes the tree's foot (wind height, fire foot, crown tone and other tree hashes)
+  from the instance uniform `shoot_tree_root` that each shoot node carries: rebuilt from each record's transform it
+  fell either side of the hashes' quarter-metre cells by float error, and a tree's shoots could take another tree's
+  crown tone (a stand beech's crown came out 3% darker). The far mesh carries the shoot material as meta
+  `tree_shoot_leaves`.
+- VegetationField3D near cells draw, per tree, one MultiMeshInstance3D per prototype sharing the variant's MultiMesh
+  (up to 18 draws a near tree), with the cell's range and crossfade and `shoot_tree_root` set to the tree's
+  position. The path tracer merges a MultiMesh once per resource, so all trees of a variant share it.
+- Off for needles, palms, clipped shrubs, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
+  stones, beaver waist, fire bands), with `skip_lods`, and under 1,000 leafy shoots (`SHOOT_MIN_NODES`): deer wood
+  saplings have under 200 (0.2 MB a mesh) and stand trees over 5,000; on a sapling's few prototypes the leaves read
+  some 5% deeper in crown shade than its own (crown occlusion 0.67 vs 0.61), on stand trees within 1%.
+- Checks (lavapipe, 14 Dec): stand beech near mesh leaf area 199 vs 200 m2, same profile by height and radius; crown
+  occlusion mean beech 0.565 vs 0.562, glade beech 0.670 vs 0.678, glade oak 0.640 vs 0.648; inside the beech
+  stand (`--stands --plot=0 --inside --raster`, every near cell loaded) mean brightness 72.6 vs 72.5.
+- Deer wood (`make_stand(STAND_DEER_WOOD, 2)`, every near mesh built): near meshes 3,246 MB to 755 MB. Glade oak
+  variant 1: 860 MB to 134 MB (bark 4.3 M triangles stays). Far meshes (1,445 MB, mostly LOD 0 bark relief and twin
+  leaves kept for the path tracer) are unchanged: next.
