@@ -73,9 +73,6 @@ public:
 	// the camera's LOD and the one whose error fits a texel (as a shadow map's own resolution picks the LOD for virtual
 	// shadow maps). 0: the camera's LOD only.
 	float shadow_lod_floor = 0.0;
-	// SHADOW_TEXEL (docs/ideas/grass-shadow-lod.md): the world size of one texel of the directional cascade this shadow
-	// pass draws (2 / (projection x scale * drawn width)); 0 outside directional shadow passes.
-	float shadow_texel = 0.0;
 
 	uint32_t directional_light_count = 0;
 	float dual_paraboloid_side = 0.0;
@@ -83,8 +80,6 @@ public:
 	bool material_uv2_mode = false;
 	float emissive_exposure_normalization = 0.0;
 	bool shadow_pass = false;
-	bool bake_pass = false; // render_material()'s bake pass (IN_BAKE_PASS)
-	bool stochastic_filtering = false; // SCENE_DATA_FLAGS_STOCHASTIC_FILTERING: the view is resolved temporally and the setting is on
 	uint32_t peel_flags = 0; // SCENE_DATA_FLAGS_PEEL_* for the next uniform buffer setup
 	static constexpr uint32_t PEEL_FRONT = 1 << 11; // SCENE_DATA_FLAGS_PEEL_FRONT
 	static constexpr uint32_t PEEL_BEHIND = 1 << 12; // SCENE_DATA_FLAGS_PEEL_BEHIND
@@ -115,10 +110,6 @@ public:
 	virtual RID get_uniform_buffer() const override;
 
 	static uint32_t get_uniform_buffer_size_bytes() { return sizeof(UBODATA); }
-	// One frame's scene data alone (no previous frame), as the shader's SceneData struct.
-	static uint32_t get_scene_data_size_bytes() { return sizeof(UBO); }
-	// When set, update_ubo() also copies the frame's scene data there (single-pass cascades gather each cascade's).
-	void *scene_data_out = nullptr;
 
 private:
 	RID uniform_buffer; // loaded into this uniform buffer (supplied externally)
@@ -141,11 +132,9 @@ private:
 		SCENE_DATA_FLAGS_PEEL_BEHIND = 1 << 12,
 		SCENE_DATA_FLAGS_PEEL_ACTIVE = 1 << 13, // the transparent pass, with a peeled screen copy
 		SCENE_DATA_FLAGS_PEEL_FRONT_COLOR = 1 << 14, // the front layer, in colour
-		SCENE_DATA_FLAGS_BAKE_PASS = 1 << 15, // render_material()'s bake pass: the material writes BAKE_OUTPUT0..3
 		// One-call motion vectors (docs/ideas/gpu-driven-plants.md, step 3g): materials writing PREVIOUS_VERTEX skip
 		// the previous-frame vertex() call (rendering/gpu_driven/motion_previous_vertex, read every frame).
 		SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX = 1 << 17, // 15: terrain VT bake pass, 16: STF (coordinator allocation)
-		SCENE_DATA_FLAGS_STOCHASTIC_FILTERING = 1 << 16, // STOCHASTIC_FILTERING (docs/ideas/stochastic-texture-filtering.md)
 		SCENE_DATA_FLAGS_MAX
 	};
 
@@ -225,9 +214,6 @@ private:
 		uint32_t frame_number;
 		float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
 		float fog_height_start; // m; the exponential height fog starts this far along the ray.
-
-		float shadow_texel; // SHADOW_TEXEL: a directional shadow pass's texel in world units; 0 in other passes.
-		float shadow_texel_pad[3];
 	};
 
 	struct UBODATA {

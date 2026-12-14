@@ -21,10 +21,16 @@ layout(push_constant, std430) uniform RTLaunchBand {
 	// ORCA per-frame radiance cache (rendering/pathtracing/radiance_cache_per_frame): 0 off, 1 the sparse pass (one
 	// pixel per 4x4 tile traces full paths and fills the cache), 2 the reconstruction pass (the other pixels read it).
 	uint orca_phase;
-	uint pad1;
-	uint pad2;
+	// ORCA: the frame's columns (the sparse pass launches one thread a tile) in the low 16 bits, the frame's draw of
+	// each tile's sparse pixel in the high 16. Read only while orca_phase != 0: the RT GI tier's launch (RT_HYBRID_GI,
+	// always orca_phase 0) carries its variable rate's ray rate here instead, as float bits.
+	uint orca_width_seed;
+	// The RT GI tier's variable rate: the history length at which a block counts as full (0: variable rate off).
+	uint hgi_full_len;
 }
 rt_launch_band;
+// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
+#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
 #define RT_PASS_TRACE 0u
 #define RT_PASS_IR_TEMPORAL 1u // indirect light reuse, temporal (raytracing_indirect_reuse_inc.glsl)
 #define RT_PASS_IR_PAIR 2u // indirect light reuse, the paired spatial shifts
@@ -33,17 +39,33 @@ rt_launch_band;
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
-// In the passes' variant the sample mode field (no use there) holds instead whether a hybrid shift can arise (bit 27:
-// ReSTIR PT Enhanced without guiding; SceneShaderRaytracing::ir_pass_flags()); without it the path replay compiles
-// out of the passes and their hit shaders. The trace's variant keeps the hybrid path (decided per frame there).
-#define RT_IR_PASS_HYBRID (1u << 27)
+// A hybrid shift can only arise with ReSTIR PT Enhanced (RT_FLAG_IR_ENHANCED): without it the path replay compiles out
+// of the passes and their hit shaders. (Not a sample mode bit: hit stages are specialized with those cleared.)
 // One comparison, not || of two: lavapipe fails to link a pipeline whose specialization constant expression joins
 // two tests with a logical operator (9 Dec).
-#define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID)) != RT_FLAG_IR_PASSES)
-// sample_end of the dispatch that only resolves the radiance cache (raygen, before the trace's bands).
-#define RT_LAUNCH_RC_RESOLVE 0xfffffffeu
-#define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
-#define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+#define RT_IR_HYBRID_COMPILED ((RT_FLAGS & (RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED)) != RT_FLAG_IR_PASSES)
+// ORCA: the tile's sparse pixel, drawn per frame (stratified, as SHaRC's 5x5 block; ORCA uses blue or FAST noise).
+uint rt_orca_tile_slot(uvec2 p_tile) {
+	uint h = (p_tile.x * 0x8da6b343u) ^ (p_tile.y * 0xd8163841u) ^ ((rt_launch_band.orca_width_seed >> 16u) * 0xcb1ab31fu);
+	h ^= h >> 16u;
+	h *= 0x7feb352du;
+	h ^= h >> 15u;
+	h *= 0x846ca68bu;
+	h ^= h >> 16u;
+	return h & 15u;
+}
+// The sparse pass launches one thread a 4x4 tile (offset_y in tile rows), so no warp carries 15 idle lanes beside
+// each full path; every stage then sees the tile's sparse pixel as its launch id.
+uvec2 rt_launch_pixel() {
+	uvec2 id = gl_LaunchIDEXT.xy + uvec2(0u, rt_launch_band.offset_y);
+	if (rt_launch_band.orca_phase != 1u) {
+		return id;
+	}
+	uint slot = rt_orca_tile_slot(id);
+	return id * 4u + uvec2(slot & 3u, slot >> 2u);
+}
+#define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
+#define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
 #define SHADER_IS_SRGB false
 
@@ -67,16 +89,16 @@ rt_launch_band;
 // The reuse passes' own variant (render_forward_clustered_pt.cpp): the trace's variant (this bit clear) folds the passes
 // and the hit shaders' replay out, and this one folds the trace out, so neither carries the other's code and registers.
 #define RT_FLAG_IR_PASSES (1u << 19)
+#define RT_FLAG_SCENE_NO_SHADOW_FALLBACK (1u << 20) // No procedural or swept-sphere caster: no traced shadow fallback.
 // rendering/pathtracing/indirect_reuse_enhanced (rt_ir_enhanced()): the Enhanced rules and hybrids compiled in.
 #define RT_FLAG_IR_ENHANCED (1u << 24)
-#define RT_FLAG_SCENE_NO_SHADOW_FALLBACK (1u << 20) // No procedural or swept-sphere caster: no traced shadow fallback.
-#define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
-#define RT_FLAG_SCENE_NO_CAUSTICS (1u << 22) // Caustics off or no medium: rt_caustics_enabled() folds to false.
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
 // lane, bits 2-7 = shadow-caster groups.
-#define RT_VIS_MASK 0x01u
+// rendering/pathtracing/tiny_far_cull takes the last group's bit as a camera-only lane (rt_tiny_bit(), 0 when off): tiny far
+// instances sit on it alone, so camera rays meet them and shadow and bounce rays do not.
+#define RT_VIS_MASK (0x01u | rt_tiny_bit())
 #define RT_TMASK_TRANSPARENT 0x02u
 #ifdef RT_RAY_PROXIES
 // Ray proxies (RenderingServer.mesh_set_ray_proxy_mesh): bit 7 is the diffuse bounce lane, five shadow-caster groups.
@@ -89,7 +111,8 @@ rt_launch_band;
 #endif
 // Bounce rays also meet shadow-only instances (hidden from the camera, as in raster), so
 // a hidden wall or ceiling still bounces light back into the room.
-#define RT_BOUNCE_MASK (RT_VIS_MASK | RT_SHADOW_GROUPS_MASK)
+// The tiny far lane (rt_tiny_bit()) is camera-only: bounce rays leave it out.
+#define RT_BOUNCE_MASK ((0x01u | RT_SHADOW_GROUPS_MASK) & ~rt_tiny_bit())
 // A path segment's mask from its flags (rt_ray_is_diffuse()): diffuse bounces trace the ray proxies, specular ones (a
 // mirror-like puddle or window showing a grove) the exact geometry, as Assassin's Creed Shadows keeps specular exact.
 #ifdef RT_RAY_PROXIES
@@ -99,6 +122,8 @@ rt_launch_band;
 #endif
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
+// Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
+// scene_shader_raytracing.h), so a sample count change keeps every hit group. Read them in raygen alone.
 #define RT_SAMPLE_MODE_SHIFT 26u
 #define RT_SAMPLE_MODE_MASK 0x3u
 #define RT_SAMPLE_MODE_DYNAMIC 3u
@@ -159,6 +184,15 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 
 float get_rt_param(uint idx) {
 	return rt_params[idx >> 2u][idx & 3u];
+}
+
+// RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.
+uint rt_tiny_bit() {
+	return (uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) >> 8u) & 0xFFu;
+}
+
+uint rt_self_shadow_bit() {
+	return uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
 }
 
 // True when the RT_MATERIAL_FEATURE_* setting p_feature is on.

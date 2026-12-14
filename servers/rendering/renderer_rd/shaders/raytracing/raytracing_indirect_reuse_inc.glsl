@@ -57,6 +57,31 @@ rt_ir;
 #define RT_IR_PAIR_UINTS 4u // must match RT_INDIRECT_REUSE_PAIR_UINTS
 #define RT_IR_PAIR_TABLES 8u // must match RT_INDIRECT_REUSE_PAIR_TABLES
 #define RT_IR_REMAP 4096u // must match RT_LIGHTS_MAX: last frame's light index -> this frame's + 1, after the pairing tables
+// Memory layout of the per-pixel words (9 Dec): the code addresses them as if each pixel's reservoir (RT_IR_STRIDE
+// words, per slot) and record (RT_IR_RECORD words) were contiguous (rt_ir_base(), rt_ir_record_base() give virtual
+// addresses, RT_IR_VRES / RT_IR_VREC), and rt_ir_phys() stores them word-major instead:
+// word k of every pixel side by side (all slots' pixels for a reservoir word, then each record word), so a warp's
+// store or load of one word touches consecutive addresses rather than one memory sector a lane 52 or 172 bytes apart.
+// RTXDI keeps its reservoirs in screen-sized arrays for the same reason (Integration.md, block-linear layout). Words
+// before the reservoirs (header) and after the records (pair visibility, tables, remap) map to themselves.
+#define RT_IR_VRES 0x40000000u // reservoirs: bit 30 | (slot * pixels + pixel) << 4 | word
+#define RT_IR_VREC 0x80000000u // records: bit 31 | pixel << 6 | word
+uint rt_ir_phys(uint p_v) {
+	// Virtual addresses built with bit tags and power-of-two strides (rt_ir_base(), rt_ir_record_base()): the compiler
+	// knows the tag bits and that a constant word offset fits in the low bits, so the tests and shifts fold away and a
+	// store costs one multiply-add by the plane's size. Physical words stay below bit 30 (about 10 M pixels).
+	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	if ((p_v & RT_IR_VREC) != 0u) {
+		uint r = p_v ^ RT_IR_VREC;
+		return RT_IR_HEADER + RT_IR_SLOTS * pixels * RT_IR_STRIDE + (r & 63u) * pixels + (r >> 6u);
+	}
+	if ((p_v & RT_IR_VRES) != 0u) {
+		uint r = p_v ^ RT_IR_VRES;
+		return RT_IR_HEADER + (r & 15u) * (RT_IR_SLOTS * pixels) + (r >> 4u);
+	}
+	return p_v;
+}
+
 #define RT_IR_M_CAP 20u // frames of history
 #define RT_IR_FALLBACK_M 1u // confidence of a temporal fallback's history (another surface's): as the fresh sample's (GRIS
 // allows any confidence; at 4 the frame lost 0.13 dB on lavapipe, at RT_IR_M_CAP 0.65 dB, docs/ideas/restir-pt.md)
@@ -132,7 +157,7 @@ bool rt_ir_enabled() {
 		return false;
 	}
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return rt_ir.data[2] == RT_LAUNCH_SIZE.x && rt_ir.data[3] == RT_LAUNCH_SIZE.y &&
+	return rt_ir.data[rt_ir_phys(2)] == RT_LAUNCH_SIZE.x && rt_ir.data[rt_ir_phys(3)] == RT_LAUNCH_SIZE.y &&
 			uint(rt_ir.data.length()) >= RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 					uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS + RT_IR_REMAP;
 }
@@ -149,7 +174,7 @@ bool rt_ir_enhanced() {
 
 uint rt_ir_record_base(ivec2 p_pixel) {
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_IR_HEADER + RT_IR_SLOTS * pixels * RT_IR_STRIDE + (uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * RT_IR_RECORD;
+	return RT_IR_VREC | (((uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) & 0x1FFFFFFu) << 6u); // rt_ir_phys()
 }
 
 uint rt_ir_pack_dir(vec3 v) {
@@ -219,7 +244,7 @@ uint rt_ir_guide_find(vec3 p, vec3 N, bool p_claim) {
 	uint g = rt_ir_guide_base();
 	for (uint i = 0u; i < RT_IR_GUIDE_PROBES; i++) {
 		uint base = g + s * RT_IR_GUIDE_UINTS;
-		uint k = rt_ir.data[base];
+		uint k = rt_ir.data[rt_ir_phys(base)];
 		if (k == key) {
 			return base;
 		}
@@ -227,7 +252,7 @@ uint rt_ir_guide_find(vec3 p, vec3 N, bool p_claim) {
 			if (!p_claim) {
 				return ~0u;
 			}
-			uint was = atomicCompSwap(rt_ir.data[base], 0u, key);
+			uint was = atomicCompSwap(rt_ir.data[rt_ir_phys(base)], 0u, key);
 			if (was == 0u || was == key) {
 				return base;
 			}
@@ -275,11 +300,11 @@ struct IRGuide {
 IRGuide rt_ir_guide_load(uint p_base) {
 	IRGuide g;
 	for (uint k = 0u; k < 2u; k++) {
-		g.mu[k] = rt_ir_unpack_dir(rt_ir.data[p_base + 2u + 3u * k]);
-		g.kappa[k] = uintBitsToFloat(rt_ir.data[p_base + 3u + 3u * k]);
-		g.pi[k] = uintBitsToFloat(rt_ir.data[p_base + 4u + 3u * k]);
+		g.mu[k] = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(p_base + 2u + 3u * k)]);
+		g.kappa[k] = uintBitsToFloat(rt_ir.data[rt_ir_phys(p_base + 3u + 3u * k)]);
+		g.pi[k] = uintBitsToFloat(rt_ir.data[rt_ir_phys(p_base + 4u + 3u * k)]);
 	}
-	g.n = uintBitsToFloat(rt_ir.data[p_base + 8u]);
+	g.n = uintBitsToFloat(rt_ir.data[rt_ir_phys(p_base + 8u)]);
 	return g;
 }
 
@@ -296,7 +321,7 @@ void rt_ir_guide_splat(vec3 x1, vec3 N, vec3 w) {
 		return;
 	}
 	uint frame = rt_ir_guide_frame();
-	rt_ir.data[base + 1u] = frame;
+	rt_ir.data[rt_ir_phys(base + 1u)] = frame;
 	IRGuide g = rt_ir_guide_load(base);
 	float r0;
 	if (g.n > 0.0) {
@@ -314,11 +339,11 @@ void rt_ir_guide_splat(vec3 x1, vec3 N, vec3 w) {
 		if (r <= 0.0) {
 			continue;
 		}
-		atomicAdd(rt_ir.data[acc + 4u * k], uint(r * RT_IR_GUIDE_FIX + 0.5));
+		atomicAdd(rt_ir.data[rt_ir_phys(acc + 4u * k)], uint(r * RT_IR_GUIDE_FIX + 0.5));
 		ivec3 rw = ivec3(round(r * w * RT_IR_GUIDE_FIX));
-		atomicAdd(rt_ir.data[acc + 4u * k + 1u], uint(rw.x));
-		atomicAdd(rt_ir.data[acc + 4u * k + 2u], uint(rw.y));
-		atomicAdd(rt_ir.data[acc + 4u * k + 3u], uint(rw.z));
+		atomicAdd(rt_ir.data[rt_ir_phys(acc + 4u * k + 1u)], uint(rw.x));
+		atomicAdd(rt_ir.data[rt_ir_phys(acc + 4u * k + 2u)], uint(rw.y));
+		atomicAdd(rt_ir.data[rt_ir_phys(acc + 4u * k + 3u)], uint(rw.z));
 	}
 }
 
@@ -332,13 +357,13 @@ void rt_ir_guide_fold(ivec2 p_pixel) {
 		return;
 	}
 	uint base = rt_ir_guide_base() + cell * RT_IR_GUIDE_UINTS;
-	if (rt_ir.data[base] == 0u) {
+	if (rt_ir.data[rt_ir_phys(base)] == 0u) {
 		return;
 	}
 	uint frame = rt_ir_guide_frame();
-	if (frame - rt_ir.data[base + 1u] > RT_IR_GUIDE_STALE) {
+	if (frame - rt_ir.data[rt_ir_phys(base + 1u)] > RT_IR_GUIDE_STALE) {
 		for (uint i = 0u; i < RT_IR_GUIDE_UINTS; i++) {
-			rt_ir.data[base + i] = 0u;
+			rt_ir.data[rt_ir_phys(base + i)] = 0u;
 		}
 		return;
 	}
@@ -348,20 +373,20 @@ void rt_ir_guide_fold(ivec2 p_pixel) {
 	for (uint k = 0u; k < 2u; k++) {
 		uint a = acc + 4u * k;
 		uint s = base + 12u + 4u * k; // carried statistics
-		w[k] = RT_IR_GUIDE_KEEP * uintBitsToFloat(rt_ir.data[s]) + float(rt_ir.data[a]) / RT_IR_GUIDE_FIX;
-		rw[k] = RT_IR_GUIDE_KEEP * uintBitsToFloat(uvec3(rt_ir.data[s + 1u], rt_ir.data[s + 2u], rt_ir.data[s + 3u])) +
-				vec3(int(rt_ir.data[a + 1u]), int(rt_ir.data[a + 2u]), int(rt_ir.data[a + 3u])) / RT_IR_GUIDE_FIX;
-		rt_ir.data[s] = floatBitsToUint(w[k]);
-		rt_ir.data[s + 1u] = floatBitsToUint(rw[k].x);
-		rt_ir.data[s + 2u] = floatBitsToUint(rw[k].y);
-		rt_ir.data[s + 3u] = floatBitsToUint(rw[k].z);
+		w[k] = RT_IR_GUIDE_KEEP * uintBitsToFloat(rt_ir.data[rt_ir_phys(s)]) + float(rt_ir.data[rt_ir_phys(a)]) / RT_IR_GUIDE_FIX;
+		rw[k] = RT_IR_GUIDE_KEEP * uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(s + 1u)], rt_ir.data[rt_ir_phys(s + 2u)], rt_ir.data[rt_ir_phys(s + 3u)])) +
+				vec3(int(rt_ir.data[rt_ir_phys(a + 1u)]), int(rt_ir.data[rt_ir_phys(a + 2u)]), int(rt_ir.data[rt_ir_phys(a + 3u)])) / RT_IR_GUIDE_FIX;
+		rt_ir.data[rt_ir_phys(s)] = floatBitsToUint(w[k]);
+		rt_ir.data[rt_ir_phys(s + 1u)] = floatBitsToUint(rw[k].x);
+		rt_ir.data[rt_ir_phys(s + 2u)] = floatBitsToUint(rw[k].y);
+		rt_ir.data[rt_ir_phys(s + 3u)] = floatBitsToUint(rw[k].z);
 		for (uint i = 0u; i < 4u; i++) {
-			rt_ir.data[a + i] = 0u;
+			rt_ir.data[rt_ir_phys(a + i)] = 0u;
 		}
 	}
 	float total = w[0] + w[1];
 	if (!(total > 0.0)) {
-		rt_ir.data[base + 8u] = floatBitsToUint(0.0);
+		rt_ir.data[rt_ir_phys(base + 8u)] = floatBitsToUint(0.0);
 		return;
 	}
 	for (uint k = 0u; k < 2u; k++) {
@@ -369,11 +394,11 @@ void rt_ir_guide_fold(ivec2 p_pixel) {
 		float r = w[k] > 0.0 ? clamp(len / w[k], 0.0, 0.999) : 0.0;
 		float kappa = min(r * (3.0 - r * r) / (1.0 - r * r), RT_IR_GUIDE_KAPPA_MAX);
 		vec3 mu = len > 0.0 ? rw[k] / len : vec3(0.0, 0.0, 1.0);
-		rt_ir.data[base + 2u + 3u * k] = rt_ir_pack_dir(mu);
-		rt_ir.data[base + 3u + 3u * k] = floatBitsToUint(kappa);
-		rt_ir.data[base + 4u + 3u * k] = floatBitsToUint(w[k] / total);
+		rt_ir.data[rt_ir_phys(base + 2u + 3u * k)] = rt_ir_pack_dir(mu);
+		rt_ir.data[rt_ir_phys(base + 3u + 3u * k)] = floatBitsToUint(kappa);
+		rt_ir.data[rt_ir_phys(base + 4u + 3u * k)] = floatBitsToUint(w[k] / total);
 	}
-	rt_ir.data[base + 8u] = floatBitsToUint(total);
+	rt_ir.data[rt_ir_phys(base + 8u)] = floatBitsToUint(total);
 }
 #endif
 
@@ -447,15 +472,15 @@ struct IRSurface {
 IRSurface rt_ir_surface(ivec2 p_pixel) {
 	uint b = rt_ir_record_base(p_pixel);
 	IRSurface s;
-	s.N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	s.Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
-	s.V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
-	vec2 rg = unpackHalf2x16(rt_ir.data[b + 10u]);
-	vec2 b_metal = unpackHalf2x16(rt_ir.data[b + 11u]);
-	vec2 dz_f0 = unpackHalf2x16(rt_ir.data[b + 5u]);
-	vec2 w_rough = unpackHalf2x16(rt_ir.data[b + 1u]);
-	vec2 ec_rg = unpackHalf2x16(rt_ir.data[b + 12u]);
-	uint ec_b_modes = rt_ir.data[b + 13u];
+	s.N = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 2u)]);
+	s.Ng = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 3u)]);
+	s.V = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 7u)]);
+	vec2 rg = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 10u)]);
+	vec2 b_metal = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 11u)]);
+	vec2 dz_f0 = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 5u)]);
+	vec2 w_rough = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 1u)]);
+	vec2 ec_rg = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 12u)]);
+	uint ec_b_modes = rt_ir.data[rt_ir_phys(b + 13u)];
 	vec2 ec_b = unpackHalf2x16(ec_b_modes & 0xFFFFu);
 	uint modes = ec_b_modes >> 16u;
 	s.mat.baseColor = vec3(rg, b_metal.x);
@@ -482,11 +507,11 @@ IRSurface rt_ir_surface(ivec2 p_pixel) {
 	s.mat.hairCards = false;
 	s.mat.anisotropy = 0.0;
 	s.mat.anisoTangent = vec3(1.0, 0.0, 0.0);
-	uint lw = rt_ir.data[b + 23u];
+	uint lw = rt_ir.data[rt_ir_phys(b + 23u)];
 	s.lights = (lw & 0x80000000u) != 0u;
 	s.shadow_mask = lw & 0xFFu;
 	s.layers = (lw >> 8u) & 0xFFFFFu;
-	s.offset = s.lights ? vec3(unpackHalf2x16(rt_ir.data[b + 24u]), unpackHalf2x16(rt_ir.data[b + 22u]).y) : vec3(0.0);
+	s.offset = s.lights ? vec3(unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 24u)]), unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 22u)]).y) : vec3(0.0);
 	return s;
 }
 
@@ -504,7 +529,7 @@ vec3 rt_ir_f(IRSurface s, vec3 L) {
 
 uint rt_ir_base(uint p_slot, ivec2 p_pixel) {
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_IR_HEADER + (p_slot * pixels + uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * RT_IR_STRIDE;
+	return RT_IR_VRES | (((p_slot * pixels + uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) & 0x3FFFFFFu) << 4u); // rt_ir_phys()
 }
 
 // Radiance in 32 bits: RGB9E5, three 9-bit mantissas over a shared 5-bit exponent (EXT_texture_shared_exponent), as
@@ -535,15 +560,15 @@ vec3 rt_ir_unpack_rgb(uint p) {
 IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	uint b = rt_ir_base(p_slot, p_pixel);
 	IRReservoir r;
-	r.x1 = uintBitsToFloat(uvec3(rt_ir.data[b], rt_ir.data[b + 1u], rt_ir.data[b + 2u]));
-	r.n1 = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
-	r.dir = rt_ir_unpack_dir(rt_ir.data[b + 4u]);
-	r.dist = uintBitsToFloat(rt_ir.data[b + 5u]);
-	r.n2 = rt_ir_unpack_dir(rt_ir.data[b + 6u]);
-	r.u = r.dist < 0.0 ? unpackUnorm2x16(rt_ir.data[b + 6u]) : vec2(0.0);
-	r.L = rt_ir_unpack_rgb(rt_ir.data[b + 7u]);
-	r.W = uintBitsToFloat(rt_ir.data[b + 8u]);
-	uint f = rt_ir.data[b + 9u];
+	r.x1 = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b)], rt_ir.data[rt_ir_phys(b + 1u)], rt_ir.data[rt_ir_phys(b + 2u)]));
+	r.n1 = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 3u)]);
+	r.dir = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 4u)]);
+	r.dist = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 5u)]);
+	r.n2 = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 6u)]);
+	r.u = r.dist < 0.0 ? unpackUnorm2x16(rt_ir.data[rt_ir_phys(b + 6u)]) : vec2(0.0);
+	r.L = rt_ir_unpack_rgb(rt_ir.data[rt_ir_phys(b + 7u)]);
+	r.W = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 8u)]);
+	uint f = rt_ir.data[rt_ir_phys(b + 9u)];
 	r.M = f & 0xFFu;
 	r.age = (f >> RT_IR_AGE_SHIFT) & RT_IR_AGE_MAX;
 	r.rough = (f & RT_IR_ROUGH_BIT) != 0u;
@@ -551,31 +576,31 @@ IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	uint st = f >> RT_IR_STAGNANCY_SHIFT;
 	r.stagnancy = st == RT_IR_STAGNANCY_NONE ? -1.0 : float(st) / float(RT_IR_STAGNANCY_NONE - 1u);
 	// Word 10: a hybrid sample's contribution (its own target is that's luminance), else the own target.
-	r.F = r.hybrid ? rt_ir_unpack_rgb(rt_ir.data[b + 10u]) : vec3(0.0);
-	r.t = r.hybrid ? luminance(r.F) : uintBitsToFloat(rt_ir.data[b + 10u]);
-	r.lobe_rng = rt_ir.data[b + 11u];
-	r.seed = rt_ir.data[b + 12u];
+	r.F = r.hybrid ? rt_ir_unpack_rgb(rt_ir.data[rt_ir_phys(b + 10u)]) : vec3(0.0);
+	r.t = r.hybrid ? luminance(r.F) : uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 10u)]);
+	r.lobe_rng = rt_ir.data[rt_ir_phys(b + 11u)];
+	r.seed = rt_ir.data[rt_ir_phys(b + 12u)];
 	return r;
 }
 
 void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 	uint b = rt_ir_base(p_slot, p_pixel);
 	bool has = r.W > 0.0 && !isinf(r.W) && !isnan(r.W) && all(lessThan(r.L, vec3(65000.0)));
-	rt_ir.data[b] = floatBitsToUint(r.x1.x);
-	rt_ir.data[b + 1u] = floatBitsToUint(r.x1.y);
-	rt_ir.data[b + 2u] = floatBitsToUint(r.x1.z);
-	rt_ir.data[b + 3u] = rt_ir_pack_dir(r.n1);
-	rt_ir.data[b + 4u] = rt_ir_pack_dir(r.dir);
-	rt_ir.data[b + 5u] = floatBitsToUint(r.dist);
-	rt_ir.data[b + 6u] = r.dist < 0.0 ? packUnorm2x16(r.u) : rt_ir_pack_dir(r.n2);
-	rt_ir.data[b + 7u] = has ? rt_ir_pack_rgb(r.L) : 0u;
-	rt_ir.data[b + 8u] = floatBitsToUint(has ? r.W : 0.0);
+	rt_ir.data[rt_ir_phys(b)] = floatBitsToUint(r.x1.x);
+	rt_ir.data[rt_ir_phys(b + 1u)] = floatBitsToUint(r.x1.y);
+	rt_ir.data[rt_ir_phys(b + 2u)] = floatBitsToUint(r.x1.z);
+	rt_ir.data[rt_ir_phys(b + 3u)] = rt_ir_pack_dir(r.n1);
+	rt_ir.data[rt_ir_phys(b + 4u)] = rt_ir_pack_dir(r.dir);
+	rt_ir.data[rt_ir_phys(b + 5u)] = floatBitsToUint(r.dist);
+	rt_ir.data[rt_ir_phys(b + 6u)] = r.dist < 0.0 ? packUnorm2x16(r.u) : rt_ir_pack_dir(r.n2);
+	rt_ir.data[rt_ir_phys(b + 7u)] = has ? rt_ir_pack_rgb(r.L) : 0u;
+	rt_ir.data[rt_ir_phys(b + 8u)] = floatBitsToUint(has ? r.W : 0.0);
 	uint st = r.stagnancy < 0.0 ? RT_IR_STAGNANCY_NONE : uint(round(clamp(r.stagnancy, 0.0, 1.0) * float(RT_IR_STAGNANCY_NONE - 1u)));
-	rt_ir.data[b + 9u] = min(r.M, 255u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT) | (r.rough ? RT_IR_ROUGH_BIT : 0u) |
+	rt_ir.data[rt_ir_phys(b + 9u)] = min(r.M, 255u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT) | (r.rough ? RT_IR_ROUGH_BIT : 0u) |
 			(r.hybrid ? RT_IR_HYBRID_BIT : 0u) | (st << RT_IR_STAGNANCY_SHIFT);
-	rt_ir.data[b + 10u] = r.hybrid ? (has ? rt_ir_pack_rgb(r.F) : 0u) : floatBitsToUint(has && r.t >= 0.0 ? r.t : -1.0);
-	rt_ir.data[b + 11u] = r.lobe_rng;
-	rt_ir.data[b + 12u] = has ? r.seed : 0u;
+	rt_ir.data[rt_ir_phys(b + 10u)] = r.hybrid ? (has ? rt_ir_pack_rgb(r.F) : 0u) : floatBitsToUint(has && r.t >= 0.0 ? r.t : -1.0);
+	rt_ir.data[rt_ir_phys(b + 11u)] = r.lobe_rng;
+	rt_ir.data[rt_ir_phys(b + 12u)] = has ? r.seed : 0u;
 }
 
 // Last frame's reservoir at p_pixel, if its surface matches this one (seen where it was last frame).
@@ -604,7 +629,7 @@ uint rt_ir_decorrelated_cap(ivec2 p_pixel, IRReservoir r, inout uint rng) {
 		ivec2 q = p_pixel + ivec2(int(rand(rng) * 17.0) - 8, int(rand(rng) * 17.0) - 8);
 		bool inside = q != p_pixel && all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(RT_LAUNCH_SIZE.xy)));
 		// One word a tap: the copy's identity (rt_ir_store() writes 0 for an empty reservoir).
-		same += inside && rt_ir.data[rt_ir_base(slot, q) + 12u] == r.seed ? 1u : 0u;
+		same += inside && rt_ir.data[rt_ir_phys(rt_ir_base(slot, q) + 12u)] == r.seed ? 1u : 0u;
 	}
 	float D = float(same) / float(RT_IR_DUP_TAPS);
 	return uint(round(mix(float(RT_IR_M_CAP), 1.0, pow(D, 0.1))));
@@ -682,8 +707,8 @@ vec3 rt_ir_shifted_rgb(IRReservoir r, vec3 p_target_rgb, vec3 p_vis) {
 // p_pixel: the surface x1 belongs to; p_rough2: x2's roughness.
 bool rt_ir_reconnectable_at(ivec2 p_pixel, vec3 x0, vec3 x1, vec3 x2, vec3 n2, float p_rough2) {
 	uint b = rt_ir_record_base(p_pixel);
-	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
+	vec3 N = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 2u)]);
+	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 3u)]);
 	float rough2 = p_rough2;
 	vec3 d = x2 - x1;
 	float d2 = dot(d, d);
@@ -698,8 +723,8 @@ bool rt_ir_reconnectable_at(ivec2 p_pixel, vec3 x0, vec3 x1, vec3 x2, vec3 n2, f
 	float c0 = max(abs(dot(N, e * inversesqrt(e2))), 1e-3);
 	float rhs = RT_IR_FOOTPRINT_C * 4.0 * PI * e2 / c0;
 	float footprint = PI * d2 / max(c1 * c2, 1e-8);
-	if (unpackHalf2x16(rt_ir.data[b + 11u]).y >= 0.5) {
-		float r1 = unpackHalf2x16(rt_ir.data[b + 1u]).y;
+	if (unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 11u)]).y >= 0.5) {
+		float r1 = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 1u)]).y;
 		float a1 = r1 * r1;
 		footprint = 4.0 * PI * a1 * a1 * d2 / max(c2, 1e-8);
 	}
@@ -710,7 +735,7 @@ bool rt_ir_reconnectable_at(ivec2 p_pixel, vec3 x0, vec3 x1, vec3 x2, vec3 n2, f
 
 bool rt_ir_reconnectable(vec3 x0, vec3 x1, vec3 x2, vec3 n2) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
-	return rt_ir_reconnectable_at(pixel, x0, x1, x2, n2, uintBitsToFloat(rt_ir.data[rt_ir_record_base(pixel) + 6u]));
+	return rt_ir_reconnectable_at(pixel, x0, x1, x2, n2, uintBitsToFloat(rt_ir.data[rt_ir_phys(rt_ir_record_base(pixel) + 6u)]));
 }
 
 // Step 3b-2: whether the edge from a rough x2 to x3 may be reconnected (the reconnection vertex of a hybrid shift),
@@ -721,7 +746,7 @@ bool rt_ir_edge_reconnectable(ivec2 p_pixel, vec3 x0, vec3 x1, vec3 x2, vec3 n2,
 		return true;
 	}
 	uint b = rt_ir_record_base(p_pixel);
-	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
+	vec3 N = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 2u)]);
 	vec3 e = x0 - x1;
 	float e2 = dot(e, e);
 	vec3 d = x3 - x2;
@@ -776,9 +801,9 @@ float rt_ir_rate(vec3 x1, float p_eye_dist) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint state = rt_ir_state();
 	uint b = rt_ir_record_base(pixel);
-	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	vec2 d_xy = unpackHalf2x16(rt_ir.data[b + 4u]);
-	vec2 d_z = unpackHalf2x16(rt_ir.data[b + 5u]);
+	vec3 N = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 2u)]);
+	vec2 d_xy = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 4u)]);
+	vec2 d_z = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 5u)]);
 	vec3 prev_pos = x1 + vec3(d_xy, d_z.x);
 	vec2 prev_px = vec2(pixel) + 0.5 + rt_motion_vector(x1, prev_pos) * vec2(RT_LAUNCH_SIZE.xy);
 	IRReservoir prev;
@@ -786,11 +811,11 @@ float rt_ir_rate(vec3 x1, float p_eye_dist) {
 	bool settled = has_prev && prev.M >= RT_IR_M_CAP;
 	uint parity = uint(get_rt_param(RT_PARAM_FRAME_INDEX)) & 1u;
 	if (((pixel.x | pixel.y) & 3) == 0) {
-		atomicAdd(rt_ir.data[4u + 3u * parity + (settled ? 2u : 1u)], 1u);
+		atomicAdd(rt_ir.data[rt_ir_phys(4u + 3u * parity + (settled ? 2u : 1u))], 1u);
 	}
 	uint last = 4u + 3u * (1u - parity);
-	float n_young = float(rt_ir.data[last + 1u]);
-	float n_settled = float(rt_ir.data[last + 2u]);
+	float n_young = float(rt_ir.data[rt_ir_phys(last + 1u)]);
+	float n_settled = float(rt_ir.data[rt_ir_phys(last + 2u)]);
 	float budget = rt_ir_rate_budget();
 	if (n_settled <= 0.0) {
 		return 1.0;
@@ -834,74 +859,74 @@ IRFresh rt_ir_fresh_init() {
 // invocation writes and reads them, in program order.
 void rt_ir_keep_x1(vec3 x1) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 30u;
-	rt_ir.data[b] = floatBitsToUint(x1.x);
-	rt_ir.data[b + 1u] = floatBitsToUint(x1.y);
-	rt_ir.data[b + 2u] = floatBitsToUint(x1.z);
+	rt_ir.data[rt_ir_phys(b)] = floatBitsToUint(x1.x);
+	rt_ir.data[rt_ir_phys(b + 1u)] = floatBitsToUint(x1.y);
+	rt_ir.data[rt_ir_phys(b + 2u)] = floatBitsToUint(x1.z);
 }
 
 vec3 rt_ir_kept_x1() {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 30u;
-	return uintBitsToFloat(uvec3(rt_ir.data[b], rt_ir.data[b + 1u], rt_ir.data[b + 2u]));
+	return uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b)], rt_ir.data[rt_ir_phys(b + 1u)], rt_ir.data[rt_ir_phys(b + 2u)]));
 }
 
 void rt_ir_keep_bounce(vec3 p_radiance, vec3 p_throughput, vec3 p_dir) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 33u;
-	rt_ir.data[b] = floatBitsToUint(p_radiance.r);
-	rt_ir.data[b + 1u] = floatBitsToUint(p_radiance.g);
-	rt_ir.data[b + 2u] = floatBitsToUint(p_radiance.b);
-	rt_ir.data[b + 3u] = packHalf2x16(p_throughput.rg); // fp16, as the registers held it
-	rt_ir.data[b + 4u] = packHalf2x16(vec2(p_throughput.b, 0.0));
-	rt_ir.data[b + 5u] = rt_ir_pack_dir(p_dir);
+	rt_ir.data[rt_ir_phys(b)] = floatBitsToUint(p_radiance.r);
+	rt_ir.data[rt_ir_phys(b + 1u)] = floatBitsToUint(p_radiance.g);
+	rt_ir.data[rt_ir_phys(b + 2u)] = floatBitsToUint(p_radiance.b);
+	rt_ir.data[rt_ir_phys(b + 3u)] = packHalf2x16(p_throughput.rg); // fp16, as the registers held it
+	rt_ir.data[rt_ir_phys(b + 4u)] = packHalf2x16(vec2(p_throughput.b, 0.0));
+	rt_ir.data[rt_ir_phys(b + 5u)] = rt_ir_pack_dir(p_dir);
 }
 
 void rt_ir_kept_bounce(out vec3 r_radiance, out vec3 r_throughput, out vec3 r_dir) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 33u;
-	r_radiance = uintBitsToFloat(uvec3(rt_ir.data[b], rt_ir.data[b + 1u], rt_ir.data[b + 2u]));
-	r_throughput = vec3(unpackHalf2x16(rt_ir.data[b + 3u]), unpackHalf2x16(rt_ir.data[b + 4u]).x);
-	r_dir = rt_ir_unpack_dir(rt_ir.data[b + 5u]);
+	r_radiance = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b)], rt_ir.data[rt_ir_phys(b + 1u)], rt_ir.data[rt_ir_phys(b + 2u)]));
+	r_throughput = vec3(unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 3u)]), unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 4u)]).x);
+	r_dir = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 5u)]);
 }
 
 void rt_ir_keep_x2(vec3 x2, vec3 n2) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 39u;
-	rt_ir.data[b] = floatBitsToUint(x2.x);
-	rt_ir.data[b + 1u] = floatBitsToUint(x2.y);
-	rt_ir.data[b + 2u] = floatBitsToUint(x2.z);
-	rt_ir.data[b + 3u] = rt_ir_pack_dir(n2);
+	rt_ir.data[rt_ir_phys(b)] = floatBitsToUint(x2.x);
+	rt_ir.data[rt_ir_phys(b + 1u)] = floatBitsToUint(x2.y);
+	rt_ir.data[rt_ir_phys(b + 2u)] = floatBitsToUint(x2.z);
+	rt_ir.data[rt_ir_phys(b + 3u)] = rt_ir_pack_dir(n2);
 }
 
 void rt_ir_kept_x2(out vec3 r_x2, out vec3 r_n2) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 39u;
-	r_x2 = uintBitsToFloat(uvec3(rt_ir.data[b], rt_ir.data[b + 1u], rt_ir.data[b + 2u]));
-	r_n2 = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
+	r_x2 = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b)], rt_ir.data[rt_ir_phys(b + 1u)], rt_ir.data[rt_ir_phys(b + 2u)]));
+	r_n2 = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 3u)]);
 }
 
 void rt_ir_hybrid_keep_E2(vec3 E2) {
-	rt_ir.data[rt_ir_base(RT_IR_TEMPORAL_SLOT, ivec2(RT_LAUNCH_ID.xy))] = rt_ir_pack_rgb(E2);
+	rt_ir.data[rt_ir_phys(rt_ir_base(RT_IR_TEMPORAL_SLOT, ivec2(RT_LAUNCH_ID.xy)))] = rt_ir_pack_rgb(E2);
 }
 
 void rt_ir_hybrid_keep_x3(vec3 x3, vec3 n3, vec3 dir2, vec3 p_radiance, vec3 p_throughput) {
 	uint b = rt_ir_base(RT_IR_TEMPORAL_SLOT, ivec2(RT_LAUNCH_ID.xy));
-	rt_ir.data[b + 1u] = floatBitsToUint(x3.x);
-	rt_ir.data[b + 2u] = floatBitsToUint(x3.y);
-	rt_ir.data[b + 3u] = floatBitsToUint(x3.z);
-	rt_ir.data[b + 4u] = rt_ir_pack_dir(n3);
-	rt_ir.data[b + 5u] = rt_ir_pack_dir(dir2);
-	rt_ir.data[b + 6u] = floatBitsToUint(p_radiance.r);
-	rt_ir.data[b + 7u] = floatBitsToUint(p_radiance.g);
-	rt_ir.data[b + 8u] = floatBitsToUint(p_radiance.b);
-	rt_ir.data[b + 9u] = floatBitsToUint(p_throughput.r);
-	rt_ir.data[b + 10u] = floatBitsToUint(p_throughput.g);
-	rt_ir.data[b + 11u] = floatBitsToUint(p_throughput.b);
+	rt_ir.data[rt_ir_phys(b + 1u)] = floatBitsToUint(x3.x);
+	rt_ir.data[rt_ir_phys(b + 2u)] = floatBitsToUint(x3.y);
+	rt_ir.data[rt_ir_phys(b + 3u)] = floatBitsToUint(x3.z);
+	rt_ir.data[rt_ir_phys(b + 4u)] = rt_ir_pack_dir(n3);
+	rt_ir.data[rt_ir_phys(b + 5u)] = rt_ir_pack_dir(dir2);
+	rt_ir.data[rt_ir_phys(b + 6u)] = floatBitsToUint(p_radiance.r);
+	rt_ir.data[rt_ir_phys(b + 7u)] = floatBitsToUint(p_radiance.g);
+	rt_ir.data[rt_ir_phys(b + 8u)] = floatBitsToUint(p_radiance.b);
+	rt_ir.data[rt_ir_phys(b + 9u)] = floatBitsToUint(p_throughput.r);
+	rt_ir.data[rt_ir_phys(b + 10u)] = floatBitsToUint(p_throughput.g);
+	rt_ir.data[rt_ir_phys(b + 11u)] = floatBitsToUint(p_throughput.b);
 }
 
 void rt_ir_hybrid_kept(out vec3 E2, out vec3 x3, out vec3 n3, out vec3 dir2, out vec3 r_radiance, out vec3 r_throughput) {
 	uint b = rt_ir_base(RT_IR_TEMPORAL_SLOT, ivec2(RT_LAUNCH_ID.xy));
-	E2 = rt_ir_unpack_rgb(rt_ir.data[b]);
-	x3 = uintBitsToFloat(uvec3(rt_ir.data[b + 1u], rt_ir.data[b + 2u], rt_ir.data[b + 3u]));
-	n3 = rt_ir_unpack_dir(rt_ir.data[b + 4u]);
-	dir2 = rt_ir_unpack_dir(rt_ir.data[b + 5u]);
-	r_radiance = uintBitsToFloat(uvec3(rt_ir.data[b + 6u], rt_ir.data[b + 7u], rt_ir.data[b + 8u]));
-	r_throughput = uintBitsToFloat(uvec3(rt_ir.data[b + 9u], rt_ir.data[b + 10u], rt_ir.data[b + 11u]));
+	E2 = rt_ir_unpack_rgb(rt_ir.data[rt_ir_phys(b)]);
+	x3 = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b + 1u)], rt_ir.data[rt_ir_phys(b + 2u)], rt_ir.data[rt_ir_phys(b + 3u)]));
+	n3 = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 4u)]);
+	dir2 = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 5u)]);
+	r_radiance = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b + 6u)], rt_ir.data[rt_ir_phys(b + 7u)], rt_ir.data[rt_ir_phys(b + 8u)]));
+	r_throughput = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b + 9u)], rt_ir.data[rt_ir_phys(b + 10u)], rt_ir.data[rt_ir_phys(b + 11u)]));
 }
 
 // The reservoir a pixel without a candidate stores (its x1, n1, M and W are set by rt_ir_write_initial()).
@@ -957,14 +982,14 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.W = 0.0;
 	c.age = 0u;
 	c.stagnancy = 0.0;
-	c.lobe_rng = rt_ir.data[b + 25u];
+	c.lobe_rng = rt_ir.data[rt_ir_phys(b + 25u)];
 	c.hybrid = false;
 	c.F = vec3(0.0);
 	c.seed = rt_ir_sample_id(rng, f.k);
 	c.t = -1.0;
 	// The path's density for the direction (all the surface's lobes, surface_continuation_pdf(), recorded by the
 	// hit), in area measure at x2 when it reached a surface.
-	float pdf = uintBitsToFloat(rt_ir.data[b + 14u]);
+	float pdf = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 14u)]);
 	if (!(pdf > 0.0)) {
 		return;
 	}
@@ -1006,25 +1031,25 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 // rt_ir_fresh_add_light()).
 void rt_ir_take_light(inout vec3 p_radiance) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
-	uint word = rt_ir.data[b + 15u];
+	uint word = rt_ir.data[rt_ir_phys(b + 15u)];
 	if ((word & 0x80000000u) == 0u) {
 		return;
 	}
-	vec3 throughput = vec3(unpackHalf2x16(rt_ir.data[b]), unpackHalf2x16(rt_ir.data[b + 1u]).x);
-	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[b + 18u], rt_ir.data[b + 19u], rt_ir.data[b + 20u]));
+	vec3 throughput = vec3(unpackHalf2x16(rt_ir.data[rt_ir_phys(b)]), unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 1u)]).x);
+	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b + 18u)], rt_ir.data[rt_ir_phys(b + 19u)], rt_ir.data[rt_ir_phys(b + 20u)]));
 	p_radiance -= throughput * added;
 }
 
 // Its candidate (the rest of rt_ir_fresh_add_light()), from the record alone.
 void rt_ir_light_candidate(inout IRFresh f, vec3 x1, inout uint rng) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
-	uint word = rt_ir.data[b + 15u];
+	uint word = rt_ir.data[rt_ir_phys(b + 15u)];
 	if ((word & 0x80000000u) == 0u) {
 		return;
 	}
-	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[b + 18u], rt_ir.data[b + 19u], rt_ir.data[b + 20u]));
+	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b + 18u)], rt_ir.data[rt_ir_phys(b + 19u)], rt_ir.data[rt_ir_phys(b + 20u)]));
 	uint light = word & 0xFFFFu;
-	float pdf = uintBitsToFloat(rt_ir.data[b + 17u]);
+	float pdf = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 17u)]);
 	if (light == 0u || !(pdf > 0.0) || !(max(added.r, max(added.g, added.b)) > 0.0)) {
 		return; // none, blocked, or nothing towards the eye: no candidate
 	}
@@ -1035,8 +1060,8 @@ void rt_ir_light_candidate(inout IRFresh f, vec3 x1, inout uint rng) {
 	c.dir = surf.N;
 	c.dist = -float(light);
 	c.n2 = surf.N;
-	c.u = unpackUnorm2x16(rt_ir.data[b + 16u]);
-	c.L = vec3(unpackHalf2x16(rt_ir.data[b + 21u]), unpackHalf2x16(rt_ir.data[b + 22u]).x);
+	c.u = unpackUnorm2x16(rt_ir.data[rt_ir_phys(b + 16u)]);
+	c.L = vec3(unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 21u)]), unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 22u)]).x);
 	c.M = 1u;
 	c.rough = true; // a light sample moves to any surface
 	c.W = 0.0;
@@ -1076,9 +1101,9 @@ bool rt_ir_fresh_add_hybrid(inout IRFresh f, vec3 x0, vec3 x1, vec3 p_dir1, vec3
 		vec3 E2, vec3 L3, uint p_seed, inout uint rng) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint b = rt_ir_record_base(pixel);
-	float p1 = uintBitsToFloat(rt_ir.data[b + 14u]);
-	float p2 = uintBitsToFloat(rt_ir.data[b + 26u]);
-	vec3 f2 = uintBitsToFloat(uvec3(rt_ir.data[b + 27u], rt_ir.data[b + 28u], rt_ir.data[b + 29u]));
+	float p1 = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 14u)]);
+	float p2 = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 26u)]);
+	vec3 f2 = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b + 27u)], rt_ir.data[rt_ir_phys(b + 28u)], rt_ir.data[rt_ir_phys(b + 29u)]));
 	if (!(p1 > 0.0) || !(p2 > 0.0) || !rt_ir_edge_reconnectable(pixel, x0, x1, x2, n2, p_x3_hit, x3, n3)) {
 		return false;
 	}
@@ -1099,7 +1124,7 @@ bool rt_ir_fresh_add_hybrid(inout IRFresh f, vec3 x0, vec3 x1, vec3 p_dir1, vec3
 	c.n2 = p_x3_hit ? n3 : surf.N;
 	c.L = L3;
 	c.M = 1u;
-	c.lobe_rng = rt_ir.data[b + 25u];
+	c.lobe_rng = rt_ir.data[rt_ir_phys(b + 25u)];
 	c.hybrid = true;
 	c.seed = p_seed;
 	c.F = rt_ir_f(surf, p_dir1) / p1 * g * (E2 * p2 + f2 * L3);
@@ -1379,7 +1404,7 @@ void rt_ir_finish_initial(vec3 x1, IRFresh p_fresh) {
 	IRReservoir fresh = p_fresh.w_sum > 0.0 ? rt_ir_load(rt_ir_state() & 1u, pixel) : rt_ir_fresh_none();
 	bool kept = fresh.W > 0.0;
 	fresh.x1 = x1;
-	fresh.n1 = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
+	fresh.n1 = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 2u)]);
 	fresh.M = 1u; // however many candidates built it (RTXDI)
 	fresh.W = p_fresh.w_sum > 0.0 && kept ? p_fresh.w_sum / (float(p_fresh.k) * p_fresh.t) : 0.0;
 	fresh.t = -1.0; // the candidates' x1 may differ from the pixel's (several samples); the temporal pass evaluates it
@@ -1402,18 +1427,18 @@ void rt_ir_finish_initial(vec3 x1, IRFresh p_fresh) {
 
 void rt_ir_defer(uint p_flags, vec3 p_L, float p_rate) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
-	rt_ir.data[b + 33u] = floatBitsToUint(p_L.r);
-	rt_ir.data[b + 34u] = floatBitsToUint(p_L.g);
-	rt_ir.data[b + 35u] = floatBitsToUint(p_L.b);
-	rt_ir.data[b + 36u] = floatBitsToUint(p_rate);
-	rt_ir.data[b + 37u] = p_flags;
+	rt_ir.data[rt_ir_phys(b + 33u)] = floatBitsToUint(p_L.r);
+	rt_ir.data[rt_ir_phys(b + 34u)] = floatBitsToUint(p_L.g);
+	rt_ir.data[rt_ir_phys(b + 35u)] = floatBitsToUint(p_L.b);
+	rt_ir.data[rt_ir_phys(b + 36u)] = floatBitsToUint(p_rate);
+	rt_ir.data[rt_ir_phys(b + 37u)] = p_flags;
 }
 
 void rt_ir_defer_L3(vec3 p_L3) {
 	uint b = rt_ir_base(RT_IR_TEMPORAL_SLOT, ivec2(RT_LAUNCH_ID.xy));
-	rt_ir.data[b + 6u] = floatBitsToUint(p_L3.r);
-	rt_ir.data[b + 7u] = floatBitsToUint(p_L3.g);
-	rt_ir.data[b + 8u] = floatBitsToUint(p_L3.b);
+	rt_ir.data[rt_ir_phys(b + 6u)] = floatBitsToUint(p_L3.r);
+	rt_ir.data[rt_ir_phys(b + 7u)] = floatBitsToUint(p_L3.g);
+	rt_ir.data[rt_ir_phys(b + 8u)] = floatBitsToUint(p_L3.b);
 }
 
 void rt_camera_ray(uvec2 p_pixel, out vec3 r_origin, out vec3 r_direction, out vec3 r_ray_origin); // raygen
@@ -1421,17 +1446,17 @@ void rt_camera_ray(uvec2 p_pixel, out vec3 r_origin, out vec3 r_direction, out v
 void rt_ir_build_deferred() {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint b = rt_ir_record_base(pixel);
-	uint fl = rt_ir.data[b + 37u];
+	uint fl = rt_ir.data[rt_ir_phys(b + 37u)];
 	if ((fl & RT_IR_DEFER_ACTIVE) == 0u) {
 		return; // no diffuse sample: the trace stored the empty reservoir
 	}
 	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
 	uint rng = init_rng(uvec2(pixel), frame, 104729u); // the trace's ir_rng
 	IRFresh f = rt_ir_fresh_init();
-	f.rate = uintBitsToFloat(rt_ir.data[b + 36u]);
+	f.rate = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 36u)]);
 	vec3 x1 = rt_ir_kept_x1();
-	vec3 L = uintBitsToFloat(uvec3(rt_ir.data[b + 33u], rt_ir.data[b + 34u], rt_ir.data[b + 35u]));
-	vec3 dir = rt_ir_unpack_dir(rt_ir.data[b + 38u]);
+	vec3 L = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(b + 33u)], rt_ir.data[rt_ir_phys(b + 34u)], rt_ir.data[rt_ir_phys(b + 35u)]));
+	vec3 dir = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 38u)]);
 	bool has_x2 = (fl & RT_IR_DEFER_HAS_X2) != 0u;
 	vec3 x2 = vec3(0.0);
 	vec3 n2 = vec3(0.0, 0.0, 1.0);
@@ -1457,15 +1482,15 @@ void rt_ir_build_deferred() {
 void rt_ir_write_initial(vec3 x1, vec3 V, float p_eye_dist, IRFresh p_fresh, float p_share) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint b = rt_ir_record_base(pixel);
-	rt_ir.data[b + 9u] = floatBitsToUint(p_share);
+	rt_ir.data[rt_ir_phys(b + 9u)] = floatBitsToUint(p_share);
 	if (p_share < 0.0) {
 		// No surface: an empty reservoir out at RT_IR_NO_SURFACE, so this slot holds nothing older for next frame's
 		// history and neighbour selection reads the pixel's absence from the slot alone (rt_ir_select_score()).
 		rt_ir_store(rt_ir_state() & 1u, pixel, rt_ir_empty(vec3(RT_IR_NO_SURFACE), vec3(0.0, 0.0, 1.0)));
 		return;
 	}
-	rt_ir.data[b + 7u] = rt_ir_pack_dir(V);
-	rt_ir.data[b + 8u] = floatBitsToUint(p_eye_dist);
+	rt_ir.data[rt_ir_phys(b + 7u)] = rt_ir_pack_dir(V);
+	rt_ir.data[rt_ir_phys(b + 8u)] = floatBitsToUint(p_eye_dist);
 	rt_ir_finish_initial(x1, p_fresh);
 }
 
@@ -1484,7 +1509,7 @@ void rt_ir_temporal_pass() {
 	}
 	uint state = rt_ir_state();
 	uint b = rt_ir_record_base(pixel);
-	float share = uintBitsToFloat(rt_ir.data[b + 9u]);
+	float share = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 9u)]);
 	if (share < 0.0) {
 		IRReservoir none = rt_ir_empty(vec3(0.0), vec3(0.0, 0.0, 1.0));
 		rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, none);
@@ -1495,11 +1520,11 @@ void rt_ir_temporal_pass() {
 	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 130363u);
 	IRReservoir fresh = rt_ir_load(state & 1u, pixel);
 	vec3 x1 = fresh.x1;
-	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	vec2 d_xy = unpackHalf2x16(rt_ir.data[b + 4u]);
-	vec2 d_z = unpackHalf2x16(rt_ir.data[b + 5u]);
+	vec3 N = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 2u)]);
+	vec2 d_xy = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 4u)]);
+	vec2 d_z = unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 5u)]);
 	vec3 prev_pos = x1 + vec3(d_xy, d_z.x);
-	float eye_dist = uintBitsToFloat(rt_ir.data[b + 8u]);
+	float eye_dist = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 8u)]);
 	vec2 prev_px = vec2(pixel) + 0.5 + rt_motion_vector(x1, prev_pos) * vec2(RT_LAUNCH_SIZE.xy);
 	bool history = (state & 2u) != 0u;
 
@@ -1552,7 +1577,7 @@ void rt_ir_temporal_pass() {
 		uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
 		uint remap = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 				uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS;
-		uint now = old < min(rt_ir.data[1], RT_IR_REMAP) ? rt_ir.data[remap + old] : 0u;
+		uint now = old < min(rt_ir.data[rt_ir_phys(1)], RT_IR_REMAP) ? rt_ir.data[rt_ir_phys(remap + old)] : 0u;
 		prev.dist = -float(now);
 		if (now == 0u) {
 			prev.W = 0.0;
@@ -1623,7 +1648,7 @@ ivec2 rt_ir_partner(ivec2 p_pixel, uint p_table) {
 	ivec2 q = ivec2(fx ? -p_pixel.x : p_pixel.x, fy ? -p_pixel.y : p_pixel.y) + ivec2(int(f & 0xFFu), int((f >> 8u) & 0xFFu));
 	q = ((q % RT_IR_PAIR_SIZE) + RT_IR_PAIR_SIZE) % RT_IR_PAIR_SIZE;
 	uint base = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints());
-	uint w = rt_ir.data[base + uint(q.y * RT_IR_PAIR_SIZE + q.x) * RT_IR_PAIR_UINTS + (p_table >> 1u)] >> ((p_table & 1u) * 16u);
+	uint w = rt_ir.data[rt_ir_phys(base + uint(q.y * RT_IR_PAIR_SIZE + q.x) * RT_IR_PAIR_UINTS + (p_table >> 1u))] >> ((p_table & 1u) * 16u);
 	ivec2 d = ivec2(int(w << 24u) >> 24, int(w << 16u) >> 24);
 	return p_pixel + ivec2(fx ? -d.x : d.x, fy ? -d.y : d.y);
 }
@@ -1653,7 +1678,7 @@ float rt_ir_select_score(vec3 x, vec3 n, vec3 p_eye, float p_d, ivec2 q) {
 		return 0.0;
 	}
 	uint o = rt_ir_base(rt_ir_state() & 1u, q);
-	uvec4 w = uvec4(rt_ir.data[o], rt_ir.data[o + 1u], rt_ir.data[o + 2u], rt_ir.data[o + 3u]);
+	uvec4 w = uvec4(rt_ir.data[rt_ir_phys(o)], rt_ir.data[rt_ir_phys(o + 1u)], rt_ir.data[rt_ir_phys(o + 2u)], rt_ir.data[rt_ir_phys(o + 3u)]);
 	vec3 y = uintBitsToFloat(w.xyz);
 	if (!(y.x < RT_IR_NO_SURFACE)) {
 		return 0.0; // no surface to reuse on there (rt_ir_write_initial())
@@ -1680,14 +1705,14 @@ float rt_ir_select_key(ivec2 a, ivec2 b, uint p_table, float p_score) {
 // slot, or move x1, must move the selection to its own dispatch, or the reads race.
 uint rt_ir_select(ivec2 p_pixel) {
 	uint b = rt_ir_record_base(p_pixel);
-	if (uintBitsToFloat(rt_ir.data[b + 9u]) < 0.0) {
+	if (uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 9u)]) < 0.0) {
 		return 0u;
 	}
 	uint o = rt_ir_base(rt_ir_state() & 1u, p_pixel);
-	vec3 x = uintBitsToFloat(uvec3(rt_ir.data[o], rt_ir.data[o + 1u], rt_ir.data[o + 2u]));
-	vec3 n = rt_ir_unpack_dir(rt_ir.data[o + 3u]);
-	float d = uintBitsToFloat(rt_ir.data[b + 8u]);
-	vec3 eye = x + rt_ir_unpack_dir(rt_ir.data[b + 7u]) * d;
+	vec3 x = uintBitsToFloat(uvec3(rt_ir.data[rt_ir_phys(o)], rt_ir.data[rt_ir_phys(o + 1u)], rt_ir.data[rt_ir_phys(o + 2u)]));
+	vec3 n = rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(o + 3u)]);
+	float d = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 8u)]);
+	vec3 eye = x + rt_ir_unpack_dir(rt_ir.data[rt_ir_phys(b + 7u)]) * d;
 	// This frame's order of the tables (Fisher-Yates on one hash), the same for every pixel.
 	uint order[RT_IR_PAIR_TABLES];
 	for (uint k = 0u; k < RT_IR_PAIR_TABLES; k++) {
@@ -1734,12 +1759,12 @@ uint rt_ir_select(ivec2 p_pixel) {
 }
 
 void rt_ir_select_store(ivec2 p_pixel) {
-	rt_ir.data[rt_ir_pair_vis_base(p_pixel) + RT_IR_SELECT_WORD] = rt_ir_select(p_pixel);
+	rt_ir.data[rt_ir_phys(rt_ir_pair_vis_base(p_pixel) + RT_IR_SELECT_WORD)] = rt_ir_select(p_pixel);
 }
 
 // The tables p_pixel resamples with this frame (without neighbour selection, the first RT_IR_NEIGHBOURS).
 uint rt_ir_selected(ivec2 p_pixel) {
-	return rt_ir_selecting() ? rt_ir.data[rt_ir_pair_vis_base(p_pixel) + RT_IR_SELECT_WORD] : (1u << RT_IR_NEIGHBOURS) - 1u;
+	return rt_ir_selecting() ? rt_ir.data[rt_ir_phys(rt_ir_pair_vis_base(p_pixel) + RT_IR_SELECT_WORD)] : (1u << RT_IR_NEIGHBOURS) - 1u;
 }
 
 // Adaptive neighbour count: RTXDI's spatial resampling takes more neighbours where a pixel's history is short
@@ -1756,7 +1781,7 @@ uint rt_ir_kept_tables(ivec2 p_pixel) {
 	if (!rt_ir_adaptive_neighbours() || m == 0u) {
 		return m;
 	}
-	uint f = rt_ir.data[rt_ir_base(RT_IR_TEMPORAL_SLOT, p_pixel) + 9u];
+	uint f = rt_ir.data[rt_ir_phys(rt_ir_base(RT_IR_TEMPORAL_SLOT, p_pixel) + 9u)];
 	if ((f & 0xFFu) < RT_IR_SETTLED_M) {
 		return m;
 	}
@@ -1777,12 +1802,12 @@ bool rt_ir_pair_compatible(ivec2 a, IRReservoir r_a, float p_share_a, float p_ey
 		return false;
 	}
 	uint bb = rt_ir_record_base(b);
-	float sb = uintBitsToFloat(rt_ir.data[bb + 9u]);
+	float sb = uintBitsToFloat(rt_ir.data[rt_ir_phys(bb + 9u)]);
 	if (p_share_a < 0.0 || sb < 0.0) {
 		return false;
 	}
 	r_b = rt_ir_load(RT_IR_TEMPORAL_SLOT, b);
-	float eb = uintBitsToFloat(rt_ir.data[bb + 8u]);
+	float eb = uintBitsToFloat(rt_ir.data[rt_ir_phys(bb + 8u)]);
 	return r_a.M > 0u && r_b.M > 0u && dot(r_a.n1, r_b.n1) >= RT_IR_NORMAL &&
 			abs(dot(r_a.n1, r_b.x1 - r_a.x1)) <= RT_IR_PLANE * p_eye_a && abs(dot(r_b.n1, r_a.x1 - r_b.x1)) <= RT_IR_PLANE * eb;
 }
@@ -1794,7 +1819,7 @@ vec3 rt_ir_shift_vis(IRReservoir r, ivec2 p_at, IRReservoir at, inout uint rng) 
 		return vec3(0.0);
 	}
 	uint b = rt_ir_record_base(p_at);
-	float eye = uintBitsToFloat(rt_ir.data[b + 8u]);
+	float eye = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 8u)]);
 	vec3 d;
 	float dist;
 	vec3 vis;
@@ -1805,13 +1830,13 @@ vec3 rt_ir_shift_vis(IRReservoir r, ivec2 p_at, IRReservoir at, inout uint rng) 
 
 void rt_ir_store_pair_vis(ivec2 p_pixel, uint p_table, vec3 v) {
 	uint b = rt_ir_pair_vis_base(p_pixel) + 2u * p_table;
-	rt_ir.data[b] = packHalf2x16(v.rg);
-	rt_ir.data[b + 1u] = packHalf2x16(vec2(v.b, 0.0));
+	rt_ir.data[rt_ir_phys(b)] = packHalf2x16(v.rg);
+	rt_ir.data[rt_ir_phys(b + 1u)] = packHalf2x16(vec2(v.b, 0.0));
 }
 
 vec3 rt_ir_load_pair_vis(ivec2 p_pixel, uint p_table) {
 	uint b = rt_ir_pair_vis_base(p_pixel) + 2u * p_table;
-	return vec3(unpackHalf2x16(rt_ir.data[b]), unpackHalf2x16(rt_ir.data[b + 1u]).x);
+	return vec3(unpackHalf2x16(rt_ir.data[rt_ir_phys(b)]), unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 1u)]).x);
 }
 
 // Pair pass (after the temporal pass): the pair's first pixel traces both shifts and writes each pixel its own.
@@ -1825,8 +1850,8 @@ void rt_ir_pair_pass() {
 	uint todo = 0u; // the pairs this pixel traces
 	// This pixel's reservoir and record, read once for every table.
 	uint bp = rt_ir_record_base(pixel);
-	float share = uintBitsToFloat(rt_ir.data[bp + 9u]);
-	float eye = uintBitsToFloat(rt_ir.data[bp + 8u]);
+	float share = uintBitsToFloat(rt_ir.data[rt_ir_phys(bp + 9u)]);
+	float eye = uintBitsToFloat(rt_ir.data[rt_ir_phys(bp + 8u)]);
 	IRReservoir a = rt_ir_load(RT_IR_TEMPORAL_SLOT, pixel);
 	for (uint j = 0u; j < (selecting ? RT_IR_PAIR_TABLES : RT_IR_NEIGHBOURS); j++) {
 		ivec2 q = rt_ir_partner(pixel, j);
@@ -1880,13 +1905,13 @@ void rt_ir_spatial_pass() {
 	if (pixel == ivec2(0)) {
 		// Next frame's variable rate counters (rt_ir_rate()); this frame's trace has read them as last frame's.
 		uint next = (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) + 1u) & 1u;
-		rt_ir.data[4u + 3u * next] = 0u;
-		rt_ir.data[5u + 3u * next] = 0u;
-		rt_ir.data[6u + 3u * next] = 0u;
+		rt_ir.data[rt_ir_phys(4u + 3u * next)] = 0u;
+		rt_ir.data[rt_ir_phys(5u + 3u * next)] = 0u;
+		rt_ir.data[rt_ir_phys(6u + 3u * next)] = 0u;
 	}
 	uint state = rt_ir_state();
 	uint b = rt_ir_record_base(pixel);
-	float share = uintBitsToFloat(rt_ir.data[b + 9u]);
+	float share = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 9u)]);
 	if (share < 0.0) {
 		return;
 	}
@@ -1896,9 +1921,9 @@ void rt_ir_spatial_pass() {
 		return;
 	}
 	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 611953u);
-	vec2 w_rg = unpackHalf2x16(rt_ir.data[b]);
-	vec3 weight = vec3(w_rg, unpackHalf2x16(rt_ir.data[b + 1u]).x); // the throughput before the surface's BSDF
-	float eye_dist = uintBitsToFloat(rt_ir.data[b + 8u]);
+	vec2 w_rg = unpackHalf2x16(rt_ir.data[rt_ir_phys(b)]);
+	vec3 weight = vec3(w_rg, unpackHalf2x16(rt_ir.data[rt_ir_phys(b + 1u)]).x); // the throughput before the surface's BSDF
+	float eye_dist = uintBitsToFloat(rt_ir.data[rt_ir_phys(b + 8u)]);
 	vec3 x1 = self_r.x1;
 
 	IRReservoir res[RT_IR_MAX_CANDIDATES];
@@ -1934,7 +1959,7 @@ void rt_ir_spatial_pass() {
 	// reservoir, which the store below replaces): read whole only when it is shown.
 	bool own = false;
 	IRReservoir initial;
-	if ((RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u && uintBitsToFloat(rt_ir.data[rt_ir_base(state & 1u, pixel) + 8u]) > 0.0) {
+	if ((RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u && uintBitsToFloat(rt_ir.data[rt_ir_phys(rt_ir_base(state & 1u, pixel) + 8u)]) > 0.0) {
 		float p = clamp(4.0 * RT_IR_DECORRELATION * sqrt(out_r.stagnancy), 0.0, 1.0);
 		if (rand(rng) < p) {
 			initial = rt_ir_load(state & 1u, pixel);

@@ -555,17 +555,65 @@ Vector2 base_range(const State &p_state, Vector2 p_xz, float p_base, float p_rea
 	return r;
 }
 
+// A channel of one cover map at uv (0..1), filtered as the sky's linear sampler.
+static float cover_map_texel(const float *p_data, int p_n, Vector2 p_uv, int p_channel) {
+	const float x = p_uv.x * p_n - 0.5f;
+	const float y = p_uv.y * p_n - 0.5f;
+	const int x0 = CLAMP(int(Math::floor(x)), 0, p_n - 1);
+	const int y0 = CLAMP(int(Math::floor(y)), 0, p_n - 1);
+	const int x1 = MIN(x0 + 1, p_n - 1);
+	const int y1 = MIN(y0 + 1, p_n - 1);
+	const float fx = CLAMP(x - Math::floor(x), 0.0f, 1.0f);
+	const float fy = CLAMP(y - Math::floor(y), 0.0f, 1.0f);
+	const float a = Math::lerp(p_data[(y0 * p_n + x0) * 2 + p_channel], p_data[(y0 * p_n + x1) * 2 + p_channel], fx);
+	const float b = Math::lerp(p_data[(y1 * p_n + x0) * 2 + p_channel], p_data[(y1 * p_n + x1) * 2 + p_channel], fx);
+	return Math::lerp(a, b, fy);
+}
+
+// The two cover noises from the cover map (wc_cover_map in the shader): false outside either bake or with none.
+static bool cover_map_read(const State &p_state, Vector2 p_xz, Vector2 &r_n) {
+	const int n = p_state.cover_map_n;
+	if (n < 2 || p_state.cover_map_size <= 0.0f || p_state.cover_map_a.size() != n * n * 2 || p_state.cover_map_b.size() != n * n * 2) {
+		return false;
+	}
+	const Vector2 qv = wind_stretch(p_state, p_xz) - p_state.drift;
+	const Vector2 qu = p_xz - p_state.drift;
+	const float inv = 1.0f / p_state.cover_map_size;
+	const Vector4 &ra = p_state.cover_map_a_rect;
+	const Vector4 &rb = p_state.cover_map_b_rect;
+	const Vector2 av = Vector2(qv.x - ra.x, qv.y - ra.y) * inv;
+	const Vector2 au = Vector2(qu.x - ra.z, qu.y - ra.w) * inv;
+	const Vector2 bv = Vector2(qv.x - rb.x, qv.y - rb.y) * inv;
+	const Vector2 bu = Vector2(qu.x - rb.z, qu.y - rb.w) * inv;
+	const float m = 0.5f / n; // half a texel in from the edges, where the filter would clamp
+	const float lo = MIN(MIN(MIN(av.x, av.y), MIN(au.x, au.y)), MIN(MIN(bv.x, bv.y), MIN(bu.x, bu.y)));
+	const float hi = MAX(MAX(MAX(av.x, av.y), MAX(au.x, au.y)), MAX(MAX(bv.x, bv.y), MAX(bu.x, bu.y)));
+	if (lo < m || hi > 1.0f - m) {
+		return false;
+	}
+	const float *a = p_state.cover_map_a.ptr();
+	const float *b = p_state.cover_map_b.ptr();
+	const float w = p_state.cover_map_blend;
+	r_n.x = Math::lerp(cover_map_texel(a, n, av, 0), cover_map_texel(b, n, bv, 0), w);
+	r_n.y = Math::lerp(cover_map_texel(a, n, au, 1), cover_map_texel(b, n, bu, 1), w);
+	return true;
+}
+
 Vector2 cover_type_at(const State &p_state, Vector2 p_xz) {
 	float cover = p_state.cover;
 	float t = p_state.type;
+	// The noises from the cover map where the sky reads it: the CPU's clouds (the cloud shadows, the light grid, the
+	// density queries) then match the sky's, at two filtered reads where the noises were most of the bakes' time.
+	Vector2 nm;
+	const bool mapped = cover_map_read(p_state, p_xz, nm);
 	if (p_state.variation > 0.0f) {
 		// The patches vary with the cover, not by a fixed amount: a 0.1 sky with 0.35 of variation had
 		// stretches at 0.45 that filled half a clear sky.
-		cover = CLAMP(cover + (cover_noise(wind_stretch(p_state, p_xz), p_state.drift, p_state.cover_scale, p_state.evolve) - 0.5f) * 2.0f * p_state.variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
+		cover = CLAMP(cover + ((mapped ? float(nm.x) : cover_noise(wind_stretch(p_state, p_xz), p_state.drift, p_state.cover_scale, p_state.evolve)) - 0.5f) * 2.0f * p_state.variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
 	}
 	// Clusters (wc_cover_type in the shader): the threshold wanders by cloud-sized patches, so neighbouring clouds
 	// come out large and merged or small and few, not a field of puffs all one size. Overcast decks keep theirs.
-	cover = CLAMP(cover * Math::lerp(CLAMP(1.0f + 4.0f * (cover_noise(p_xz + Vector2(5311.0f, 2719.0f), p_state.drift, p_state.shape_scale * 1.3f, p_state.evolve) - 0.5f), 0.15f, 1.9f), 1.0f, smoothstep(0.5f, 0.85f, cover)), 0.0f, 1.0f);
+	cover = CLAMP(cover * Math::lerp(CLAMP(1.0f + 4.0f * ((mapped ? float(nm.y) : cover_noise(p_xz + Vector2(5311.0f, 2719.0f), p_state.drift, p_state.shape_scale * 1.3f, p_state.evolve)) - 0.5f), 0.15f, 1.9f), 1.0f, smoothstep(0.5f, 0.85f, cover)), 0.0f, 1.0f);
 	for (int i = 0; i < p_state.storm_count; i++) {
 		const float *s = p_state.storms[i];
 		const float dx = p_xz.x - s[0];

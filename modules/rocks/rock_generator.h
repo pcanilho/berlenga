@@ -124,6 +124,7 @@ private:
 
 	static HashMap<int, Ref<ShaderMaterial>> material_cache;
 	static Ref<Shader> shared_shader;
+	static Ref<Shader> displacing_shader;
 
 protected:
 	static void _bind_methods();
@@ -184,6 +185,9 @@ public:
 	// engine's weather lines, contact with the ground) and one material per rock type.
 	static String get_shader_code();
 	static Ref<ShaderMaterial> get_material(RockType p_type);
+	// The shared shader, or its variant whose vertex() writes the stone scans' relief as DISPLACEMENT (a material that
+	// displaces is diced by the renderer, so stones without scan relief keep the plain one).
+	static Ref<Shader> get_shader(bool p_displacing = false);
 	// Frees the shared shader and materials (module uninitialisation).
 	static void finish();
 };

@@ -206,8 +206,9 @@ private:
 	bool _in_stem(const Vector2 &p_xz, float p_margin) const;
 	static float near_radius_published;
 	void _publish_near_radius(float p_radius);
-	static float _foot_radius(const Ref<Mesh> &p_mesh, float p_cap);
-	static float _crown_base(const Ref<Mesh> &p_mesh);
+	static float _foot_radius(const Ref<Mesh> &p_mesh, float p_cap, const TypedArray<Array> *p_arrays = nullptr);
+	static float _crown_base(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
+	static Array _surface_arrays(const Ref<Mesh> &p_mesh, int p_surface, const TypedArray<Array> *p_arrays);
 	float _shade_at(const Vector2 &p_xz, float *r_conifer = nullptr) const; // No lock: main thread, or under crown_lock.
 
 	Ref<Biome> biome;
@@ -466,7 +467,24 @@ private:
 	static constexpr float EDGE_CLOSED = 0.35f; // Canopy species' summed density times suitability that counts as forest.
 	Rect2 _update_stand(PlaceSetup &r_setup, const Rect2 &p_area) const;
 	// p_rocks: the rocks round these tiles (a rock_field's), read in place of p_setup.obstacles.
+	// What one species of _place() leaves to the next, so a placement can stop between species and go on (_place_run()).
+	struct PlaceRun {
+		bool started = false;
+		int next_species = 0;
+		int next_tile = 0; // In next_species' halo, row by row.
+		const WorldGround *frost_ground = nullptr;
+		HashMap<Vector2i, float> bare_cells;
+		HashMap<Vector2i, float> july_cells;
+		HashMap<Vector2i, LocalVector<int>> grid;
+		LocalVector<Placed> placed;
+		LocalVector<Crown> local_crowns;
+		HashMap<Vector2i, LocalVector<int>> local_crown_grid;
+		LocalVector<Deadwood> local_deadwood;
+		HashMap<Vector2i, LocalVector<int>> local_deadwood_grid;
+		HashMap<Vector2i, float> drift_cache;
+	};
 	void _place(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks = nullptr) const;
+	bool _place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const;
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
 	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
@@ -635,7 +653,8 @@ private:
 	bool _update_far_shell(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
 	MeshInstance3D *_build_far_shell_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_columns);
 	float _far_shell_start() const;
-	static Color _mesh_albedo(const Ref<Mesh> &p_mesh);
+	static Color _mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
+	static Color _mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays);
 	void _free_far_shell();
 	Ref<StandardMaterial3D> _far_volume_mat() const;
 	// Small species (PlantSpecies.detail_size > 0) drawn out to where they are still detail_pixels tall
@@ -824,9 +843,15 @@ private:
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
 		LocalVector<TileOut> out;
-		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		PlaceRun run; // Where the placement stopped between slices.
+		Mutex mutex; // Guards task and prev_task.
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // The slice the main thread waits for last.
+		WorkerThreadPool::TaskID prev_task = WorkerThreadPool::INVALID_TASK_ID; // The slice that queued it, waited for by it.
 		SafeFlag done;
+		SafeFlag cancel;
 	};
+	static constexpr uint64_t STREAM_SLICE_USEC = 4000; // A tile job's slice (whole halo tiles: one can run longer).
+	void _stream_job_finish(StreamJob *p_job, bool p_cancel);
 	HashMap<Vector2i, StreamTile *> stream_tiles;
 	LocalVector<StreamJob *> stream_jobs;
 	PlaceSetup stream_setup;
@@ -909,6 +934,7 @@ private:
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
 	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	static void _declare_vertex_bound(const Ref<Mesh> &p_mesh);
 	bool impostors_traced = false;
 	double impostor_check = 0.0;
 	// Live fires (WorldFire.burn_changed): checked twice a second; streamed tiles over the changed area are placed
@@ -1009,6 +1035,9 @@ protected:
 
 public:
 	int get_flood_replaced_tiles() const { return flood_tiles; }
+	// The numbers the field reads from a plant mesh (far albedo, crown base, foot radius), worked out from the caller's
+	// CPU copy of its surface arrays (none: read back once) and kept on the mesh as metadata, so the field never reads the mesh back.
+	static void prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_surface_arrays = TypedArray<Array>());
 	static String get_floor_shader_code();
 	// Scanned detail for the forest floor and its moss (docs/ideas/scan-textures.md): floor_scans.cfg beside the
 	// ground scans, sections [leaves], [needles], [moss] (scan folder, tile metres). Each albedo's luminance over its mean,

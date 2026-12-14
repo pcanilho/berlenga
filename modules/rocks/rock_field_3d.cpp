@@ -10570,6 +10570,20 @@ void RockField3D::_apply_ground(const Ref<ShaderMaterial> &p_material) const {
 			p_material->set_shader_parameter(StringName(String("stone_scan_scale_") + sfx[i]), 1.0f / sc.tile);
 			p_material->set_shader_parameter(StringName(String("stone_scan_normal_") + sfx[i]), sc.normal);
 			p_material->set_shader_parameter(StringName(String("stone_scan_normal_strength_") + sfx[i]), sc.normal.is_valid() ? sc.normal_strength : 0.0f);
+			p_material->set_shader_parameter(StringName(String("stone_scan_height_") + sfx[i]), sc.height);
+			p_material->set_shader_parameter(StringName(String("stone_scan_displacement_") + sfx[i]), scan_displacement && sc.displaces() ? sc.displacement : 0.0f);
+			p_material->set_shader_parameter(StringName(String("stone_scan_midlevel_") + sfx[i]), sc.midlevel);
+		}
+	}
+	// Only materials whose scans carry relief take the displacing variant: the renderer dices every displacing
+	// surface near the camera, so a plain stone stays on its own mesh. Other shaders (pedestals) are left alone.
+	{
+		const Ref<Shader> plain = RockGenerator::get_shader(false);
+		const Ref<Shader> displacing = RockGenerator::get_shader(true);
+		const Ref<Shader> current = p_material->get_shader();
+		if (current == plain || current == displacing) {
+			const bool displaces = scans && scan_displacement && (stone_scans[st][0].displaces() || stone_scans[st][1].displaces());
+			p_material->set_shader(displaces ? displacing : plain);
 		}
 	}
 	p_material->set_shader_parameter("ground_blend_height", ground_blend_height);
@@ -10691,6 +10705,13 @@ void RockField3D::_remeasure_sea() {
 	Node *sea = gen ? gen->get_sea_node() : nullptr;
 	if (sea && sea->has_method("remeasure_seabed") && bool(sea->get("seabed_from_floor"))) {
 		sea->call("remeasure_seabed");
+	}
+}
+
+void RockField3D::set_scan_displacement(bool p_enabled) {
+	scan_displacement = p_enabled;
+	for (KeyValue<int, Ref<ShaderMaterial>> &kv : materials) {
+		_apply_ground(kv.value);
 	}
 }
 
@@ -13013,6 +13034,8 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_variants"), &RockField3D::get_variants);
 	ClassDB::bind_method(D_METHOD("set_detail", "detail"), &RockField3D::set_detail);
 	ClassDB::bind_method(D_METHOD("get_detail"), &RockField3D::get_detail);
+	ClassDB::bind_method(D_METHOD("set_scan_displacement", "enabled"), &RockField3D::set_scan_displacement);
+	ClassDB::bind_method(D_METHOD("is_scan_displacement"), &RockField3D::is_scan_displacement);
 	ClassDB::bind_method(D_METHOD("set_mineral_glints", "enabled"), &RockField3D::set_mineral_glints);
 	ClassDB::bind_method(D_METHOD("is_mineral_glints"), &RockField3D::is_mineral_glints);
 	ClassDB::bind_method(D_METHOD("set_coast_collision", "enabled"), &RockField3D::set_coast_collision);
@@ -13209,6 +13232,7 @@ void RockField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "moss_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_moss_cover", "get_moss_cover");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_blend"), "set_ground_blend", "is_ground_blend");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mineral_glints"), "set_mineral_glints", "is_mineral_glints");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scan_displacement"), "set_scan_displacement", "is_scan_displacement");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_blend_height", PROPERTY_HINT_RANGE, "0,1,0.01,suffix:m"), "set_ground_blend_height", "get_ground_blend_height");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ground_material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial"), "set_ground_material", "get_ground_material");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_contact"), "set_ground_contact", "is_ground_contact_enabled");

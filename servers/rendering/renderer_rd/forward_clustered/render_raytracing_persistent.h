@@ -154,6 +154,35 @@ struct RTPersistentInstances {
 		return true;
 	}
 
+	// Why can_keep() turned a slot down (BERLENGA_PERSISTENT_STATS): no slot or not static, the instance changed
+	// (generation), a rewrite was asked (it moved), a record crossed a LOD switch, a material changed.
+	enum KeepMiss {
+		MISS_NO_SLOT,
+		MISS_GENERATION,
+		MISS_REWRITE,
+		MISS_LOD,
+		MISS_MATERIAL,
+		MISS_KEPT,
+		MISS_COUNT,
+	};
+	KeepMiss keep_miss(uint32_t p_rt_index, uint64_t p_generation) const {
+		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED)) != (SLOT_STATIC | SLOT_ENABLED)) {
+			return MISS_NO_SLOT;
+		}
+		if (generations[p_rt_index] != p_generation) {
+			return MISS_GENERATION;
+		}
+		if (flags[p_rt_index] & SLOT_REWRITE) {
+			return MISS_REWRITE;
+		}
+		const Vector4 &lod = lod_keep[p_rt_index];
+		if (lod.w != real_t(Math::INF) && camera.distance_squared_to(Vector3(lod.x, lod.y, lod.z)) >= lod.w * lod.w) {
+			return MISS_LOD;
+		}
+		return can_keep(p_rt_index, p_generation) ? MISS_KEPT : MISS_MATERIAL;
+	}
+	uint64_t keep_misses[MISS_COUNT] = {};
+
 	// check_clean without the stamp, for the parallel pass: reads only.
 	bool can_keep(uint32_t p_rt_index, uint64_t p_generation) const {
 		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED | SLOT_REWRITE)) != (SLOT_STATIC | SLOT_ENABLED) ||

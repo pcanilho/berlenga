@@ -36,7 +36,14 @@ struct RockScan {
 	Vector3 mean = Vector3(1, 1, 1); // the albedo's linear mean
 	float tile = 2.0f; // metres one repeat covers (the scan's real size)
 	float normal_strength = 1.0f;
+	// Relief as geometry (docs/ideas/tessellated-displacement.md): the scan's height map and its range in metres, the
+	// scan author's published displacement (Poly Haven's reference material: a world-space Displacement node, offset
+	// = (height - midlevel) * scale). scans.cfg "displacement" and "midlevel"; none (0) keeps the stone's own mesh.
+	Ref<Texture2D> height;
+	float displacement = 0.0f;
+	float midlevel = 0.5f;
 	bool is_valid() const { return albedo.is_valid(); }
+	bool displaces() const { return height.is_valid() && displacement > 0.0f; }
 };
 
 inline Ref<Texture2D> rock_scan_texture(const String &p_path, bool p_normal, Vector3 *r_mean) {
@@ -65,7 +72,8 @@ inline Ref<Texture2D> rock_scan_texture(const String &p_path, bool p_normal, Vec
 	return ImageTexture::create_from_image(img);
 }
 
-// One section of <dir>/scans.cfg (scan = folder and file prefix, tile = metres, normal = strength).
+// One section of <dir>/scans.cfg (scan = folder and file prefix, tile = metres, normal = strength, displacement =
+// metres of relief over the height map's range, midlevel = the height map value of the undisplaced surface).
 inline bool rock_scan_load(const String &p_dir, const String &p_section, RockScan &r_scan) {
 	r_scan = RockScan();
 	Ref<ConfigFile> cfg;
@@ -79,5 +87,10 @@ inline bool rock_scan_load(const String &p_dir, const String &p_section, RockSca
 	r_scan.normal = rock_scan_texture(base + "_normal.jpg", true, nullptr);
 	r_scan.tile = MAX(float(cfg->get_value(p_section, "tile", 2.0f)), 0.01f);
 	r_scan.normal_strength = cfg->get_value(p_section, "normal", 1.0f);
+	r_scan.displacement = MAX(float(cfg->get_value(p_section, "displacement", 0.0f)), 0.0f);
+	r_scan.midlevel = CLAMP(float(cfg->get_value(p_section, "midlevel", 0.5f)), 0.0f, 1.0f);
+	if (r_scan.displacement > 0.0f) {
+		r_scan.height = rock_scan_texture(base + "_height.jpg", false, nullptr);
+	}
 	return r_scan.is_valid();
 }

@@ -192,3 +192,55 @@ Headless S1 with the trace at 15 ms (12 min): neither shows any more; the worst 
 FallVeil, Snow together). Median 7.6 ms.
 Left: FallVeil (PhysXWaterMist3D of the waterfalls) 6-12 ms in a quarter of the over-15 ms steps; Prints up to 20 ms;
 WeatherMap3D's cell update (about 20% of the main thread, rain_update, valley fog, drainage, foehn) at update_rate.
+
+Worker pool (9 Dec, main 6016130e). BERLENGA_SLOW_POOL_MS=N prints every pool task, or group share, that ran longer
+than N ms: its description (or Callable method), the code address that added it (PIE: subtract the load base from
+/proc/PID/maps), priority and worker thread. Headless S1 at 30 ms, measured window (about 5 min, 4 cores, 4 workers,
+1 low-priority slot):
+- No high-priority task over 30 ms except one WeatherMap3D cells share (50 ms, the 74 ms Weather step).
+- The one low-priority slot is busy all the time with a back-to-back chain repeating every 7-8 s: Sky cloud shadow
+  2.8-3.4 s, Cloud shadow 1.6-2.4 s, Cloud light grid 0.4-0.7 s, VegetationField3D tiles 0.1-1 s each, WaterMistStep
+  70-100 ms. A low-priority group runs all its items in one share (only one low slot), so a cloud shadow bake holds
+  the slot for seconds, and every other low task waits behind it: the waterfall mist steps run about once per cycle,
+  and vegetation tiles wait up to 3 s.
+Fix: a low-priority group share now takes 10 ms turns (LOW_PRIORITY_SLICE_USEC) while other low-priority tasks wait:
+past its slice it goes to the back of the low queue and the next low task runs (round robin, as an OS scheduler's
+time quantum); the items it leaves go to the group's other shares or to it on its next turn. Nothing changes without
+competition. Checked: a stress project (10 low groups of 400 items, 10 low single tasks, 10 high groups waited on from
+main) sums every group's items exactly once and completes every task, 3 runs of 3. Headless S1 (same 30 ms trace, same
+length): cloud shadow bakes now run in slices (longest share 63 ms, was 3.4 s), the waterfall mist steps ran 1,015
+times instead of 51, frame median 7.93 -> 7.63 ms, p90 10.75 -> 9.52, worst main step 75 -> 46 ms. Left on the low
+slot: VegetationField3D tiles, single tasks of up to 2.3 s (a single task cannot be sliced; the owner could split it).
+
+Round 12 (10 Dec, main 788a4620). Profile of the measured window (90 s, main thread): PhysXWaterSurface3D breakers
+29% (lips built on the physics thread since 2ef52b3a), WeatherMap3D 17%, GrassField3D trample 12.5% (of it the water
+current's reads 5%), GroundSurface3D 11.5%.
+30. WaterCurrentBend samples shared: the valley's three grass fields trample the same square round the camera and
+   each read the water over it every 0.25 s. A field due to resample now takes a sample another field made over the
+   same grid and ground less than 0.25 s ago (four slots, main thread), so each field's bend is at most 0.25 s old,
+   as with its own sample.
+31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
+   only when weather time moves (the steps are the only reader). Same values.
+Headless S1 A/B, same session, 12 min each: median 7.04 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.16 -> 7.08 (small; the cloud main thread is near its floor here).
+
+## Physics off the main thread: what the PhysX step costs (13 Dec)
+
+Measured, not assumed. The 4090's W1 slow-tick log (d5117884, BERLENGA_SLOW_TICK_MS=30) splits each long physics step
+into server sync, tree + navigation, server step and end: over 182 slow steps the PhysX server step (simulate +
+fetchResults + pull of the active actors) averaged 0.65 ms, at most 2 ms, server sync 0.0; the 83 ms to 24 s steps were
+all tree work (the nodes' _physics_process). So an asynchronous PhysX step can win at most about 0.65 ms a tick.
+
+Sources (newest first):
+- Unreal Engine 5 Chaos async physics (project setting Tick Physics Async, p.DefaultAsyncDt, p.UseAsyncInterpolation;
+  forum threads 2025-2026 "Is Async Physics Tick really async?", "Async physics slows down at low game thread FPS"):
+  the solver runs fixed steps on its own thread and the game reads interpolated results one step behind; when the
+  game thread falls behind, the physics slows with it (catch-up is capped), it is not a free speed-up.
+- PhysX 5 manual, Simulation (simulate() returns at once, fetchResults(false) polls; writes during a step are buffered):
+  the step can overlap other work only by reading last step's results, i.e. one tick of latency.
+- Background, no newer source with a number: Fiedler, "Fix Your Timestep!" (2004), the spiral of death; Unity's
+  Maximum Allowed Timestep (default 0.333 s) and Unreal's MaxSubsteps / MaxPhysicsDeltaTime cap catch-up the same way
+  as Godot's physics/common/max_physics_steps_per_frame (8).
+
+Conclusion: the step itself stays synchronous (no visible gain, one tick of latency for every body). The lever is the
+catch-up cap: a frame that overruns runs up to 8 ticks of tree work next frame. Capping it (game time slows under
+overload, as Chaos async and Unity do) is a feel decision, put to Paulo on a card.

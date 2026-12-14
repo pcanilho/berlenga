@@ -790,11 +790,6 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.front_face = p_pipeline_key.front_face;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
-	// Berlenga: a draw that can discard shades at 1x1 under adaptive VRS (World of Warcraft 2024, NVIDIA Adaptive
-	// Shading 2019: a coarse pixel's discard drops all its pixels, and its coarser derivatives pick blurrier mips). The
-	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), so those keep VRS.
-	const bool cutout_discard_compiled_out = discard_only_camera_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
-	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !cutout_discard_compiled_out);
 
 	if (p_pipeline_key.version == PIPELINE_VERSION_RT_CAPTURE) {
 		// One point per vertex; the vertex stage stores its output and nothing is rasterized.
@@ -1215,21 +1210,6 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		// SHADER_VERSION_RT_CAPTURE. Always reads normals and tangents so every mesh format captures a full TBN.
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_RT_CAPTURE, "\n#define MODE_RENDER_DEPTH\n#define MODE_RT_CAPTURE\n#define NORMAL_USED\n#define TANGENT_USED\n", false));
-		// SHADER_VERSION_MESH_DEPTH_PASS to SHADER_VERSION_MESH_MAX.
-		const String mesh_define = "\n#define USE_MESH_SHADING\n";
-		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n", false));
-		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", false));
-		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_RENDER_VOXEL_GI\n", false));
-		for (int i = 0; i < 4; i++) {
-			String version = mesh_define;
-			if (i & 1) {
-				version += color_pass_flags[1]; // SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR
-			}
-			if (i & 2) {
-				version += color_pass_flags[4]; // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
-			}
-			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
-		}
 		// SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS and its ubershader.
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_VISIBILITY_IDS, "\n#define UBERSHADER\n\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_VISIBILITY_IDS\n", false));
@@ -1244,6 +1224,21 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_PREPASS_MOTION, modes[m], false));
 				shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_PREPASS_MOTION, String("\n#define UBERSHADER\n") + modes[m], false));
 			}
+		}
+		// SHADER_VERSION_MESH_DEPTH_PASS to SHADER_VERSION_MESH_MAX.
+		const String mesh_define = "\n#define USE_MESH_SHADING\n";
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n", false));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", false));
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n#define MODE_RENDER_VOXEL_GI\n", false));
+		for (int i = 0; i < 4; i++) {
+			String version = mesh_define;
+			if (i & 1) {
+				version += color_pass_flags[1]; // SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR
+			}
+			if (i & 2) {
+				version += color_pass_flags[4]; // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
+			}
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
 		}
 
 		Vector<uint64_t> dynamic_buffers;
@@ -1274,11 +1269,6 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 			shader.enable_group(SHADER_GROUP_MULTIVIEW);
-		}
-		// Check for devices without mesh shaders (lavapipe smoke): compile every material's mesh shading variants, so
-		// their GLSL errors print here too. The pipelines are never created (drawing checks the device's support).
-		if (OS::get_singleton()->has_environment("BERLENGA_COMPILE_MESH_VARIANTS")) {
-			shader.enable_group(SHADER_GROUP_MESH);
 		}
 	}
 
@@ -1333,7 +1323,6 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_IN_SHADOW_PASS)";
 		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_forward_clustered_inc.glsl
-		actions.renames["SHADOW_TEXEL"] = "global_shadow_texel"; // The drawn view's (single-pass cascades: per view).
 		actions.renames["PREVIOUS_FRAME"] = "global_previous_frame";
 		// Instance state (scene_forward_clustered.glsl, instance_state_read()).
 		for (int i = 0; i < 4; i++) {
@@ -1350,19 +1339,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.prev_data.main_cam_inv_view_matrix";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
-		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
-		actions.renames["IN_RAY_TRACING"] = "false";
-		actions.renames["IN_DEPTH_ONLY_PASS"] = "SHADER_IN_DEPTH_ONLY_PASS";
-		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_forward_clustered_inc.glsl
-		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
-		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
-		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
-		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
-		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
-		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
-		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1462,7 +1440,6 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["AO_LIGHT_AFFECT"] = "#define AO_USED\n";
 		actions.usage_defines["UV"] = "#define UV_USED\n";
 		actions.usage_defines["STREAMING_UV"] = "#define STREAMING_UV_USED\n";
-		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n";
 		actions.usage_defines["UV2"] = "#define UV2_USED\n";
 		actions.usage_defines["BONE_INDICES"] = "#define BONES_USED\n";
 		actions.usage_defines["BONE_WEIGHTS"] = "#define WEIGHTS_USED\n";
@@ -1600,7 +1577,6 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["PREVIOUS_FRAME"] = "state_previous";
 		actions.renames["EXPOSURE"] = "1.0";
 		actions.renames["IN_SHADOW_PASS"] = "false";
-		actions.renames["SHADOW_TEXEL"] = "0.0";
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "false";

@@ -136,3 +136,64 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 	out["reach"] = reach_max;
 	return out;
 }
+
+// The most the plant shader (plant_pose()) can move any vertex from its rest position, every effect at its cap, in the
+// mesh's units: a press (trample, worn ground, snow) laying a part down by 1.3 rad about its base, the leaf cards' own
+// turn, far cards grown up to 1 / sqrt(0.125) = 2.83x about their pivot as their neighbours drop out (card reduction),
+// and the far scale (vegetation_far_scale(), up to 1.6x about the root). Culling that trusts the rest pose loses
+// whatever these carry out of it: this is the bound to grow the culling volumes by, as Unreal's materials declare
+// their largest World Position Offset (Max World Position Offset Displacement) so Nanite grows its instance and
+// cluster bounds by it. Shrinking effects (fire, the far fade to nothing, torn-out plants) stay inside the rest box
+// when it holds the root, so the box should be merged with the origin too.
+float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
+	ERR_FAIL_COND_V(p_mesh.is_null(), 0.0f);
+	static constexpr float CARD_GROWTH = 1.8285f; // 1 / sqrt(0.125) - 1: plant_pose()'s card reduction at its floor
+	static constexpr float FAR_GROWTH = 0.6f; // vegetation_far_scale() at most 1.6
+	static constexpr float PRESS_ANGLE = 1.3f; // plant_pose()'s cap on the main bend
+	const float card_turn = 0.25f + 0.1f + float(Math::PI) * 0.25f; // spray swing, flutter bend and twist at their caps
+	float bound = 0.0f;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		bool rigid = false;
+		float rigid_weight = 0.6f;
+		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
+		if (mat.is_valid()) {
+			rigid = bool(mat->get_shader_parameter(SNAME("rigid_sway")));
+			const Variant rw = mat->get_shader_parameter(SNAME("rigid_weight"));
+			if (rw.get_type() == Variant::FLOAT || rw.get_type() == Variant::INT) {
+				rigid_weight = rw;
+			}
+		}
+		const Array arrays = p_mesh->surface_get_arrays(s);
+		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+		const PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
+		const PackedFloat32Array custom0 = arrays[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(arrays[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
+		const bool has_uv2 = uv2.size() == verts.size();
+		const bool has_cards = custom0.size() == verts.size() * 4;
+		for (int i = 0; i < verts.size(); i++) {
+			const float w = rigid ? rigid_weight : (has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f);
+			float r_card = 0.0f;
+			if (has_cards && custom0[i * 4 + 3] >= 1.0f) {
+				r_card = verts[i].distance_to(Vector3(custom0[i * 4], custom0[i * 4 + 1], custom0[i * 4 + 2]));
+			}
+			const float grown = CARD_GROWTH * r_card;
+			float move = grown;
+			if (w > 0.0f) {
+				float r = 0.0f;
+				if (rigid) {
+					r = verts[i].length() + grown;
+				} else {
+					const float turns = Math::floor(uv2[i].y);
+					const float dist = (uv2[i].y - turns) * 2.0f;
+					const float ha = (turns + 0.5f) / 1024.0f * float(Math::TAU);
+					const Vector3 pivot(Math::cos(ha) * dist, 0.0f, Math::sin(ha) * dist);
+					r = verts[i].distance_to(pivot) + r_card + grown;
+					move += (r_card + grown) * card_turn + 0.006f * w;
+				}
+				move += 2.0f * r * Math::sin(0.5f * PRESS_ANGLE * w);
+			}
+			// The far scale multiplies the posed vertex, at most |v| + move from the root.
+			bound = MAX(bound, move + FAR_GROWTH * (verts[i].length() + move));
+		}
+	}
+	return bound;
+}

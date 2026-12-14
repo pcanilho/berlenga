@@ -52,6 +52,48 @@ acceleration structure (CLAS) memory held to a budget. Built on the GPU-driven p
    BLASes for static instances (RTXMG's sharing and caching); a softer cut off screen and when occluded (RTXMG
    "Soft" culling, which needs a view-independent check for secondary rays).
 
+## Mega Geometry 2.0 streaming: what is left, and in what order (13 Dec)
+
+Read again against the newest releases: RTXMG 2.2.1 (6 Nov 2026, `docs/ClusterLOD.md`) and nvpro `vk_lod_clusters`
+(4 Dec 2026: `docs/streaming.md`, `blas_sharing.md`, `blas_caching.md`, `blas_merging.md`, `clas_allocation.md`,
+`hitbased_streaming.md`). No newer public source found. What they add over steps 1 to 4 here:
+
+- **Streaming by group.** Geometry and CLAS pools (2 GB each), GPU requests read back a frame later, up to 256 group
+  loads a frame through an upload ring, the coarsest groups always resident, groups aged out when no traversal or hit
+  touched them (hit-based streaming keeps groups that only secondary rays reach).
+- **BLAS sharing, caching, merging.** Instances are classified to a conservative LoD range from two spheres per level
+  (rotation invariant), without a full traversal. Instances whose range starts at a cached discrete level use that
+  level's BLAS, built once per geometry; one detailed instance can lend its BLAS to coarser ones; near instances can
+  share one merged BLAS at the finest detail any of them needs. Caching needs the persistent CLAS allocator (fixed
+  CLAS addresses while resident).
+
+What applies to this engine:
+
+- Meshes are resident in RAM and VRAM as whole meshes, and the PT memory that grew without bound was the captured
+  animated plants, which the capture budget (ece662937c) now caps and the per-copy cut already thins. Group streaming
+  from RAM to VRAM pays only once a scene's static mesh data itself presses on VRAM; no measured scene does yet
+  (meadow 12.6 GB RD with proxies off, 9 Dec). So streaming is not the next step.
+- The part with a measurable target is far static geometry traced at full detail (rocks, trunks, cliffs: shared mesh
+  BLASes, 147 k triangles a scanned rock at 250 m). Caching is the RTXMG piece that fits it: one BLAS per geometry per
+  coarse DAG level, chosen per instance by the conservative range test, no per-frame builds, memory a few levels per
+  mesh. The engine already traces discrete Godot LODs for MultiMesh records (`mesh_lod`, `mesh_lod_per_record`,
+  stack f0303976d0, off by default), which is the same mechanism with coarser error control.
+
+Order:
+
+1. 4090 data first (next-batch-mega-geometry.md "13 Dec"): meadow `cluster_lod` and `mesh_lod` per-frame A/Bs in one
+   launch, the cluster_lod rocks pair, and an open world `mesh_lod` launch. If far LOD in the trace pays nothing on
+   the 4090, stop here and record it (lesson 9: no savings quoted before the owner's data).
+2. If it pays: cached DAG-level BLASes for static instances (`blas_caching.md`): per mesh with a hierarchy, BLASes
+   for the coarsest N levels (default 4, cluster BLAS from that level's clusters, or a plain BLAS over that level's
+   index range where cluster AS is off); per instance and frame the conservative minimum level from its sphere at
+   the nearest point and the level's maximum error (the `blas_sharing.md` test, 1 px); the instance's TLAS record
+   points at the cached BLAS of that level, else at the full mesh BLAS. Replaces `mesh_lod`'s Godot LOD pick for
+   meshes that have a hierarchy; parity gate 45 dB crops against full detail.
+3. GPU classification (one thread per instance, writes the record's BLAS address) once step 2's CPU pick shows in
+   RT_TLAS_CPU at open-world counts; the GPU TLAS records pass already writes records on the GPU.
+4. Group streaming with pools, readback requests and hit-based ageing, only when a scene's static mesh data needs it.
+
 ## Status
 
 Steps 1 to 4 are built (render_raytracing_clusters.cpp `_dag_template`, `_partition_dag`, `_cut`,

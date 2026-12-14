@@ -18,6 +18,10 @@
 
 #include "grass_field_3d.h"
 
+#ifdef __linux__
+#include <time.h>
+#endif
+
 #include "core/templates/hash_set.h"
 #include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
@@ -49,6 +53,7 @@
 #include "scene/resources/3d/sky_material.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/sky.h"
+#include "servers/rendering/shader_types.h"
 #include "scene/resources/material.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "plant_generator.h"
@@ -1314,6 +1319,9 @@ void fragment() {
 		if (blade_pose_state) {
 			code += "#define GRASS_BLADE_POSE\n"; // Step 3f: the blade's whole pose per blade (else 3d: its wind only).
 		}
+		if (_shadow_thin_supported()) {
+			code += "#define GRASS_SHADOW_THIN\n"; // The cull thins the blades per cascade; the kept ones widen here.
+		}
 		code += R"(
 varying float v_t;
 varying float v_dry;
@@ -1341,6 +1349,11 @@ uniform float color_variation;
 uniform float fibre_shading = 0.8;
 uniform float blade_arch = 0.0;
 uniform bool blade_state = true; // GrassField3D.blade_state: the wind from instance_state() (off: per vertex, A/B).
+#ifdef GRASS_SHADOW_THIN
+// Coverage-preserving shadow thinning (GrassField3D.shadow_thinning; docs/ideas/grass-shadow-lod.md): the blade width
+// and least keep fraction the tiles' MultiMeshes cull by (multimesh_set_shadow_thinning()); x 0: off.
+uniform vec2 shadow_thin;
+#endif
 )";
 		code += GRASS_COLOR_CODE;
 		code += VegetationLight::SHADER_CODE;
@@ -1909,7 +1922,16 @@ void vertex() {
 	vec3 across = vec3(1.0, 0.0, 0.0);
 	vec3 tangent = vec3(0.0, 1.0, 0.0);
 	if (shape) {
-		p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
+		float side_w = side;
+#ifdef GRASS_SHADOW_THIN
+		// In a cascade whose texel is wider than a blade the cull keeps a share p of the blades (by a hash of each one's
+		// position): each kept blade casts 1 / p as wide, so the shadow's coverage stays (Cook et al. 2007, stochastic
+		// simplification). The same p as the cull's: clamp(width / texel, keep_min, 1).
+		if (SHADOW_TEXEL > 0.0 && shadow_thin.x > 0.0) {
+			side_w = side / clamp(shadow_thin.x / SHADOW_TEXEL, shadow_thin.y, 1.0);
+		}
+#endif
+		p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
 		// Rounded across its width, as a real blade.
 		vec3 n = normalize(cross(across, tangent));
 		// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
@@ -2222,6 +2244,7 @@ void fragment() {
 	_publish_graze();
 	_publish_mow();
 	material->set_shader_parameter("view_facing", view_facing);
+	material->set_shader_parameter("shadow_thin", _shadow_thin_params());
 	material->set_shader_parameter("fibre_shading", fibre_shading);
 	material->set_shader_parameter("blade_arch", blade_arch);
 	material->set_shader_parameter("blade_state", blade_state);
@@ -3857,6 +3880,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 		tile.mmi->set_multimesh(mm);
 		tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 		tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+		_shadow_thin_apply(tile.mmi);
 		add_child(tile.mmi, false, INTERNAL_MODE_BACK);
 		_attach_ray_shell(tile.mmi, p_map);
 		blade_count += xforms.size();
@@ -4082,6 +4106,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 	tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(0));
+	_shadow_thin_apply(tile.mmi);
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ray_shell(tile.mmi, p_map);
 	blade_count += count;
@@ -4531,6 +4556,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	// Shadows from the nearer rings only: past a hundred metres or so a blade's shadow is under a pixel (the near
 	// tiles' self shade in their light term carries the sward's darkening).
 	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
+	_shadow_thin_apply(r_tile.mmi);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << level), p_map);
@@ -4650,6 +4676,7 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	r_tile.mmi = memnew(MultiMeshInstance3D);
 	r_tile.mmi->set_multimesh(mm);
 	r_tile.mmi->set_cast_shadows_setting((GeometryInstance3D::ShadowCastingSetting)_blade_shadows(level));
+	_shadow_thin_apply(r_tile.mmi);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
 	_attach_ring_ray_shell(r_tile.mmi, Vector2i(p_key.x, p_key.y), RING_TILE * float(1 << p_key.z), p_map);
@@ -4828,8 +4855,14 @@ bool GrassField3D::_ray_shells_wanted() const {
 }
 
 float GrassField3D::_ray_shell_size() const {
-	// The sward's mean standing height: how far the shell's top may be from any blade's.
-	return MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
+	// The sward's mean standing height: how far the shell's top may be from any blade's. The renderer hands every ray to
+	// the shell where a camera pixel times rendering/pathtracing/ray_proxy_camera_pixels reaches the size given here, so
+	// the height is scaled to switch where the sward stands ray_shell_pixels tall on screen instead: NVIDIA's foliage path
+	// tracer merges and swaps instances at 4 px of screen-space error (van Antwerpen et al., "Real-time Path Tracing of
+	// Massive Dynamic Foliage", HPG 2026), about 60 m at 1080p and a 60 degree view for a 0.26 m sward.
+	const float height = MAX(0.5f * (blade_height.x + blade_height.y) * season_height * 0.75f, 0.05f);
+	const float band = float(GLOBAL_GET("rendering/pathtracing/ray_proxy_camera_pixels"));
+	return height * (band > 0.0f ? band : 1.0f) / MAX(ray_shell_pixels, 0.05f);
 }
 
 void GrassField3D::_link_ray_shell(MultiMeshInstance3D *p_target, MeshInstance3D *p_shell) {
@@ -4931,6 +4964,17 @@ void GrassField3D::_count_ray_shell_free(MultiMeshInstance3D *p_mmi) {
 		ray_shell_triangles -= mi->get_mesh()->surface_get_array_index_len(0) / 3;
 	}
 	_detach_ray_shell(p_mmi);
+}
+
+void GrassField3D::set_ray_shell_pixels(float p_pixels) {
+	p_pixels = MAX(p_pixels, 0.05f);
+	if (ray_shell_pixels == p_pixels) {
+		return;
+	}
+	ray_shell_pixels = p_pixels;
+	if (ray_shells) {
+		rebuild(); // The shells link again with the new size.
+	}
 }
 
 void GrassField3D::set_ray_shells(bool p_enabled) {
@@ -5156,10 +5200,66 @@ Ref<ArrayMesh> GrassField3D::_shell_mesh(const Vector2i &p_key, float p_tile, in
 			idx.append_array(PackedInt32Array({ first_v, first_v + 1, first_v + 2, first_v, first_v + 2, first_v + 3 }));
 		}
 	};
+	if (p_ray) {
+		// The path tracing stand-in is one sheet over the sward, not columns: the columns' walls and steps, fine where a
+		// pixel is wider than the sward is tall, showed as dark blocks once the stand-in took the camera's rays nearer
+		// (60 m at 1080p). Each corner stands at the mean height of the four cells round it, so the sheet follows the
+		// sward's top and slopes to the ground at its edges; cells with no sward are left out, so paths, water and bare
+		// patches stay open (cut out as geometry, so the stand-in stays opaque with no any-hit). NVIDIA's foliage path
+		// tracer stands distant small plants in as a surface over the terrain the same way (van Antwerpen et al., HPG 2026).
+		LocalVector<int> vid;
+		vid.resize(m * m);
+		for (int j = 0; j < m; j++) {
+			for (int i = 0; i < m; i++) {
+				vid[j * m + i] = -1;
+			}
+		}
+		auto corner_h = [&](int p_i, int p_j) -> float {
+			return 0.25f * (hgt[p_j * n + p_i] + hgt[p_j * n + p_i + 1] + hgt[(p_j + 1) * n + p_i] + hgt[(p_j + 1) * n + p_i + 1]);
+		};
+		auto top = [&](int p_i, int p_j) -> Vector3 {
+			p_i = CLAMP(p_i, 0, m - 1);
+			p_j = CLAMP(p_j, 0, m - 1);
+			return corner[p_j * m + p_i] + Vector3(0.0f, corner_h(p_i, p_j), 0.0f);
+		};
+		auto vertex_of = [&](int p_i, int p_j) -> int {
+			int &v = vid[p_j * m + p_i];
+			if (v < 0) {
+				v = verts.size();
+				const float ch = corner_h(p_i, p_j);
+				Vector3 nn = (top(p_i, p_j + 1) - top(p_i, p_j - 1)).cross(top(p_i + 1, p_j) - top(p_i - 1, p_j));
+				if (nn.y < 0.0f) {
+					nn = -nn;
+				}
+				nn = nn.length_squared() > 1e-12f ? nn.normalized() : Vector3(0, 1, 0);
+				verts.push_back(to_local.xform(top(p_i, p_j)));
+				normals.push_back(to_local.basis.xform(nn).normalized());
+				colors.push_back(Color(1.0f, 1.0f, 1.0f, 1.0f));
+				uv2s.push_back(Vector2(ch, 0.0f));
+			}
+			return v;
+		};
+		for (int j = 0; j < p_cells; j++) {
+			for (int i = 0; i < p_cells; i++) {
+				if (hgt[(j + 1) * n + i + 1] <= 0.0f) {
+					continue;
+				}
+				columns++;
+				const int q[4] = { vertex_of(i, j), vertex_of(i + 1, j), vertex_of(i + 1, j + 1), vertex_of(i, j + 1) };
+				// Facing up (front faces wind clockwise seen from their front in Godot).
+				const Vector3 a0 = top(i, j), a1 = top(i + 1, j), a2 = top(i + 1, j + 1);
+				if ((a1 - a0).cross(a2 - a0).y > 0.0f) {
+					idx.append_array(PackedInt32Array({ q[0], q[2], q[1], q[0], q[3], q[2] }));
+				} else {
+					idx.append_array(PackedInt32Array({ q[0], q[1], q[2], q[0], q[2], q[3] }));
+				}
+			}
+		}
+	}
 	// The four sides: neighbour offset, and the two corners (in the corner grid) of the shared edge.
 	const int side_d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 	const int side_c[4][4] = { { 1, 0, 1, 1 }, { 0, 1, 0, 0 }, { 1, 1, 0, 1 }, { 0, 0, 1, 0 } };
-	for (int j = 0; j < p_cells; j++) {
+	for (int j = 0; j < (p_ray ? 0 : p_cells); j++) {
 		for (int i = 0; i < p_cells; i++) {
 			const float h = hgt[(j + 1) * n + i + 1];
 			if (h <= 0.0f) {
@@ -5625,6 +5725,18 @@ Vector3 GrassField3D::get_snowmelt_at(const Vector3 &p_position, int p_day) cons
 // same water before (several fields, four ground reads a cell), now the first field to step in a process frame moves
 // the shared map on and the rest show its texture (the flyweight pattern: shared state held once, Gamma et al. 1994).
 namespace {
+// The calling thread's CPU time (Linux; 0 elsewhere): a slow step whose CPU time is far below its wall time waited
+// (a lock, or the thread was not scheduled) rather than worked.
+uint64_t thread_cpu_usec() {
+#ifdef __linux__
+	timespec t;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+	return uint64_t(t.tv_sec) * 1000000 + uint64_t(t.tv_nsec) / 1000;
+#else
+	return 0;
+#endif
+}
+
 struct FloodShared {
 	int users = 0;
 	uint64_t frame = UINT64_MAX; // the process frame the map last moved on
@@ -5710,11 +5822,27 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			// where the sea reads the ground four times for the beach's slope: four rows a frame were 20 ms frames).
 			const uint64_t budget_end = OS::get_singleton()->get_ticks_usec() + FLOOD_BUDGET_USEC;
 			int done = 0;
+			// BERLENGA_SLOW_TICK_MS: the slowest single water read of a step over a fifth of it is printed with its cell.
+			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+			uint64_t slow_us = 0;
+			uint64_t slow_cpu_us = 0;
+			Vector3 slow_pos;
+			const uint64_t cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
 			while (fs.row < FLOOD_N) {
 				const int x = fs.col;
 				const int y = fs.row;
 				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
+				const uint64_t read_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+				const uint64_t read_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
 				const Vector4 hw = water->high_water_at(pos);
+				if (slow_ms > 0.0f) {
+					const uint64_t read_us = OS::get_singleton()->get_ticks_usec() - read_t;
+					if (read_us > slow_us) {
+						slow_us = read_us;
+						slow_cpu_us = thread_cpu_usec() - read_cpu_t;
+						slow_pos = pos;
+					}
+				}
 				Color &c = fs.cells[y * FLOOD_N + x];
 				if (hw.x > -1e20f && hw.y >= 0.0f) {
 					const Vector2 d(hw.z, hw.w);
@@ -5731,6 +5859,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 					break;
 				}
 			}
+			const uint64_t finish_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
 			if (fs.row >= FLOOD_N) {
 				fs.row = -1;
 				fs.origin = fs.pending_origin;
@@ -5738,6 +5867,13 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 				fs.serial++;
 				if (fs.any) {
 					_flood_finish(fs.cells, fs.texture);
+					_motion_bump_tiles();
+				}
+			}
+			if (slow_ms > 0.0f) {
+				const uint64_t end_t = OS::get_singleton()->get_ticks_usec();
+				if (float(end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f > 0.2f * slow_ms) {
+					print_line(vformat("GRASS_FLOOD_SLOW frame %d: %.1f ms (cpu %.1f), %d cells, slowest read %.1f ms (cpu %.1f) at %s, finish %.1f ms", int64_t(frame), (end_t - (budget_end - FLOOD_BUDGET_USEC)) * 0.001f, (thread_cpu_usec() - cpu_t) * 0.001f, done, slow_us * 0.001f, slow_cpu_us * 0.001f, slow_pos, (end_t - finish_t) * 0.001f));
 				}
 			}
 		}
@@ -5751,7 +5887,6 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 		material->set_shader_parameter("flood_rect", Vector4());
 		return;
 	}
-	_motion_bump_tiles();
 	material->set_shader_parameter("flood_map", fs.texture);
 	material->set_shader_parameter("flood_rect", Vector4(fs.origin.x * FLOOD_CELL, fs.origin.y * FLOOD_CELL, FLOOD_N * FLOOD_CELL, FLOOD_N * FLOOD_CELL));
 }
@@ -6279,6 +6414,7 @@ void GrassField3D::_far_bake_free() {
 	far_bake_blades = nullptr;
 	far_bake_ground_mat.unref();
 	far_bake_state = -1;
+	far_bake_serial++; // A readback under way is of this bake: dropped when it lands.
 }
 
 void GrassField3D::_far_bake_start() {
@@ -6465,6 +6601,7 @@ void GrassField3D::_far_bake_start() {
 	far_bake_blades = mmi;
 	far_bake_state = 0;
 	far_bake_wait = 0;
+	far_bake_landed = 0;
 	_far_bake_step(); // Sets up the first view.
 }
 
@@ -6504,8 +6641,10 @@ void GrassField3D::_follow_blade_shadows() {
 void GrassField3D::_far_bake_step() {
 	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
 	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
-	constexpr int VIEWS = PER_ELEVATION * FAR_ELEVATIONS;
 	static_assert(sizeof(FAR_BAKE_ELEVATIONS_DEG) / sizeof(float) == FAR_ELEVATIONS);
+	if (far_bake_state >= PER_ELEVATION * FAR_ELEVATIONS) {
+		return; // Every view drawn: waiting for the last readbacks (_far_bake_take()).
+	}
 	if (far_bake_wait == 0) {
 		const int sub = far_bake_state % PER_ELEVATION;
 		const float elev = FAR_BAKE_ELEVATIONS_DEG[far_bake_state / PER_ELEVATION];
@@ -6521,8 +6660,63 @@ void GrassField3D::_far_bake_step() {
 	if (++far_bake_wait <= FAR_BAKE_FRAMES + (far_bake_state == 0 ? 2 : 0)) {
 		return;
 	}
-	far_bake_wait = 0;
-	Ref<Image> img = far_bake_vp->get_texture()->get_image();
+	// Read back without waiting: a synchronous get_image() stalls the main thread until the GPU has drawn the frame
+	// (a hitch of a frame's GPU time, or far more on a software device). The copy is issued on the render thread and
+	// lands a frame or two later (RenderingDevice::texture_get_data_async, the deferred readback every engine uses for
+	// GPU-to-CPU data: Unreal's FRHIGPUTextureReadback, Unity's AsyncGPUReadback). The copy is queued on the render
+	// thread ahead of the next view's changes and the next draw, so it holds the frame get_image() read, and the next
+	// view starts on the same frame as before: the bake is unchanged, frame for frame.
+	RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &GrassField3D::_far_bake_issue).bind(far_bake_vp->get_texture()->get_rid(), far_bake_serial, far_bake_state));
+	far_bake_state++;
+	far_bake_wait = 0; // The next process frame sets up the next view.
+}
+
+// On the render thread: copy the bake's frame as it stands and hand it back later.
+void GrassField3D::_far_bake_issue(RID p_viewport_texture, uint32_t p_serial, int p_view) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingDevice *rd = rs->get_rendering_device();
+	const RID tex = rd ? rs->texture_get_rd_texture(p_viewport_texture) : RID();
+	if (!tex.is_valid() || !rd->texture_is_valid(tex)) {
+		callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(Ref<Image>(), p_serial, p_view);
+		return;
+	}
+	const RD::TextureFormat tf = rd->texture_get_format(tex);
+	const Error err = rd->texture_get_data_async(tex, 0, callable_mp(this, &GrassField3D::_far_bake_on_data).bind(int(tf.width), int(tf.height), int(tf.format), p_serial, p_view));
+	if (err != OK) {
+		callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(Ref<Image>(), p_serial, p_view);
+	}
+}
+
+// When the copy lands: the image get_image() made of it (the same formats), for the main thread.
+void GrassField3D::_far_bake_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format, uint32_t p_serial, int p_view) {
+	Image::Format format = Image::FORMAT_MAX;
+	switch (p_format) {
+		case RD::DATA_FORMAT_R16G16B16A16_SFLOAT:
+			format = Image::FORMAT_RGBAH; // HDR 2D: linear.
+			break;
+		case RD::DATA_FORMAT_R8G8B8A8_UNORM:
+		case RD::DATA_FORMAT_R8G8B8A8_SRGB:
+			format = Image::FORMAT_RGBA8;
+			break;
+		default:
+			break;
+	}
+	Ref<Image> img;
+	if (format != Image::FORMAT_MAX && p_width > 0 && p_height > 0 && p_data.size() == Image::get_image_data_size(p_width, p_height, format, false)) {
+		img = Image::create_from_data(p_width, p_height, false, format, p_data);
+	}
+	callable_mp(this, &GrassField3D::_far_bake_take).call_deferred(img, p_serial, p_view);
+}
+
+// On the main thread: the view's mean, then the next view, or the bake's result after the last.
+void GrassField3D::_far_bake_take(const Ref<Image> &p_img, uint32_t p_serial, int p_view) {
+	constexpr int WHITE = FAR_BAKE_AZIMUTHS;
+	constexpr int PER_ELEVATION = 2 * FAR_BAKE_AZIMUTHS + 1;
+	constexpr int VIEWS = PER_ELEVATION * FAR_ELEVATIONS;
+	if (p_serial != far_bake_serial || !far_bake_vp || p_view < 0 || p_view >= VIEWS) {
+		return; // A bake since freed or started again.
+	}
+	Ref<Image> img = p_img;
 	if (img.is_null() || img->is_empty()) {
 		_far_bake_free();
 		return;
@@ -6536,9 +6730,9 @@ void GrassField3D::_far_bake_step() {
 			sum += img->get_pixel(x, y);
 		}
 	}
-	far_bake_view[far_bake_state] = sum / float(img->get_width() * img->get_height());
-	if (++far_bake_state < VIEWS) {
-		return;
+	far_bake_view[p_view] = sum / float(img->get_width() * img->get_height());
+	if (++far_bake_landed < VIEWS) {
+		return; // More views to draw or land.
 	}
 	_far_bake_free();
 	// Per elevation: the albedo each azimuth needs. The white's diffuse light does not turn with the
@@ -8218,6 +8412,52 @@ void GrassField3D::set_blade_state(bool p_enabled) {
 	}
 }
 
+// Coverage-preserving grass shadow LOD (docs/ideas/grass-shadow-lod.md; Cook, Halstead, Planck and Ryu 2007,
+// "Stochastic Simplification of Aggregate Detail"): in a cascade whose texel (SHADOW_TEXEL) is wider than a blade, the
+// GPU cull keeps a share p = clamp(blade_width / texel, keep_min, 1) of the blades and the material widens each kept
+// one by 1 / p. Needs the engine's SHADOW_TEXEL; without it the blades stay whole in every cascade.
+bool GrassField3D::_shadow_thin_supported() {
+	static const bool supported = ShaderTypes::get_singleton() && ShaderTypes::get_singleton()->get_functions(RSE::SHADER_SPATIAL).has("global") && ShaderTypes::get_singleton()->get_functions(RSE::SHADER_SPATIAL)["global"].built_ins.has("SHADOW_TEXEL");
+	return supported;
+}
+
+Vector2 GrassField3D::_shadow_thin_params() const {
+	return shadow_thinning && _shadow_thin_supported() ? Vector2(blade_width, shadow_thin_keep_min) : Vector2();
+}
+
+void GrassField3D::_shadow_thin_apply(MultiMeshInstance3D *p_mmi) const {
+	if (p_mmi && p_mmi->get_multimesh().is_valid()) {
+		const Vector2 t = _shadow_thin_params();
+		RenderingServer::get_singleton()->multimesh_set_shadow_thinning(p_mmi->get_multimesh()->get_rid(), t.x, t.y);
+	}
+}
+
+void GrassField3D::_shadow_thin_update() {
+	if (material.is_valid()) {
+		material->set_shader_parameter("shadow_thin", _shadow_thin_params());
+	}
+	for (KeyValue<Vector2i, Tile> &E : tiles) {
+		if (E.value.mmi) {
+			_shadow_thin_apply(E.value.mmi);
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &E : ring_tiles) {
+		if (E.value.mmi) {
+			_shadow_thin_apply(E.value.mmi);
+		}
+	}
+}
+
+void GrassField3D::set_shadow_thinning(bool p_enabled) {
+	shadow_thinning = p_enabled;
+	_shadow_thin_update();
+}
+
+void GrassField3D::set_shadow_thin_keep_min(float p_keep) {
+	shadow_thin_keep_min = CLAMP(p_keep, 0.01f, 1.0f);
+	_shadow_thin_update();
+}
+
 void GrassField3D::set_blade_pose_state(bool p_enabled) {
 	if (blade_pose_state == p_enabled) {
 		return;
@@ -8407,7 +8647,11 @@ void GrassField3D::_trample_step(double p_delta) {
 	trample_last = seen;
 	// The current in any water over the sward lays it downstream (WaterCurrentBend, Luhar and Nepf 2011).
 	if ((int)trample.size() == trample_resolution * trample_resolution) {
-		water_current.update(trample_origin, trample_resolution, trample_size / trample_resolution, p_delta, [&](const Vector3 &p) { return map ? map->get_height_at(p) : ground_y; });
+		// The ground the samples stand on: the data map's, or this field's flat height (its key for sharing).
+		uint32_t gy_bits;
+		memcpy(&gy_bits, &ground_y, sizeof(gy_bits));
+		const uint64_t ground_key = map ? (uint64_t(map->get_instance_id()) | 1) : ((uint64_t(gy_bits) << 1) | (uint64_t(1) << 63));
+		water_current.update(trample_origin, trample_resolution, trample_size / trample_resolution, p_delta, [&](const Vector3 &p) { return map ? map->get_height_at(p) : ground_y; }, ground_key);
 		trample_active = water_current.apply(trample, trample_resolution) || trample_active;
 	}
 	if (trample_active) {
@@ -8707,21 +8951,38 @@ void GrassField3D::_notification(int p_what) {
 				_season_step();
 				break;
 			}
+			// BERLENGA_SLOW_TICK_MS=N (the tree's slow step trace): a step of this field longer than N ms prints its
+			// phases, so a rare long step names its part.
+			static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+			uint64_t phase_us[8] = {};
+			uint64_t phase_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+			const uint64_t step_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			auto phase = [&](int p_i) {
+				if (slow_ms > 0.0f) {
+					const uint64_t now = OS::get_singleton()->get_ticks_usec();
+					phase_us[p_i] += now - phase_t;
+					phase_t = now;
+				}
+			};
 			Viewport *vp = get_viewport();
 			Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
 			if (cam) {
 				update_at(cam->get_global_position());
+				phase(0);
 				if (fade_owner == this) {
 					_publish_sun_view(cam->get_global_position());
+					phase(1);
 					_far_view_step(cam);
 				} else if (_is_crop_view()) {
 					_far_view_step(cam);
 				}
+				phase(2);
 			}
 			if (trample_enabled && !trample.is_empty() && !still_frozen) {
 				_trample_step(get_process_delta_time());
 			}
 			_motion_bound_step(get_process_delta_time());
+			phase(3);
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
 				if (wm->has_provider()) {
@@ -8730,14 +8991,28 @@ void GrassField3D::_notification(int p_what) {
 					_lodge_rows(LODGE_ROWS_PER_FRAME, cam->get_global_position());
 				}
 			}
+			phase(4);
 			if (flood_wash && cam) {
 				_flood_step(cam->get_global_position(), false);
 			}
+			phase(5);
 			_season_step();
+			phase(6);
 			if (far_bake_vp) {
 				_far_bake_step();
 			} else if (far_bake_queued && far_bake) {
 				_far_bake_start();
+			}
+			phase(7);
+			if (slow_ms > 0.0f) {
+				uint64_t total = 0;
+				for (int i = 0; i < 8; i++) {
+					total += phase_us[i];
+				}
+				if (total * 0.001f > slow_ms) {
+					print_line(vformat("GRASS_SLOW %s frame %d: %.1f ms, cpu %.1f (update_at %.1f, sun %.1f, far_view %.1f, trample %.1f, lodge %.1f, flood %.1f, season %.1f, far_bake %.1f)", get_name(), int64_t(Engine::get_singleton()->get_process_frames()), total * 0.001f, (thread_cpu_usec() - step_cpu_t) * 0.001f,
+							phase_us[0] * 0.001f, phase_us[1] * 0.001f, phase_us[2] * 0.001f, phase_us[3] * 0.001f, phase_us[4] * 0.001f, phase_us[5] * 0.001f, phase_us[6] * 0.001f, phase_us[7] * 0.001f));
+				}
 			}
 		} break;
 	}
@@ -9358,6 +9633,8 @@ void GrassField3D::_bind_methods() {
 	GRASS_BIND(set_shadow_lods, is_shadow_lods, "enabled")
 	GRASS_BIND(set_blade_state, is_blade_state, "enabled")
 	GRASS_BIND(set_blade_pose_state, is_blade_pose_state, "enabled")
+	GRASS_BIND(set_shadow_thinning, is_shadow_thinning, "enabled")
+	GRASS_BIND(set_shadow_thin_keep_min, get_shadow_thin_keep_min, "keep")
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &GrassField3D::set_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_shot"), &GrassField3D::is_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_frozen"), &GrassField3D::is_still_frozen);
@@ -9471,6 +9748,8 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_lods"), "set_shadow_lods", "is_shadow_lods");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_state"), "set_blade_state", "is_blade_state");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "blade_pose_state"), "set_blade_pose_state", "is_blade_pose_state");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_thinning"), "set_shadow_thinning", "is_shadow_thinning");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shadow_thin_keep_min", PROPERTY_HINT_RANGE, "0.01,1,0.01"), "set_shadow_thin_keep_min", "get_shadow_thin_keep_min");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lean", PROPERTY_HINT_RANGE, "0,1.4,0.01,radians_as_degrees"), "set_lean", "get_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "base_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_base_color", "get_base_color");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "tip_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_tip_color", "get_tip_color");
@@ -9488,6 +9767,9 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_rings"), "set_far_rings", "is_far_rings");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_ring_range", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_far_ring_range", "get_far_ring_range");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_shells"), "set_ray_shells", "is_ray_shells");
+	ClassDB::bind_method(D_METHOD("set_ray_shell_pixels", "pixels"), &GrassField3D::set_ray_shell_pixels);
+	ClassDB::bind_method(D_METHOD("get_ray_shell_pixels"), &GrassField3D::get_ray_shell_pixels);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_shell_pixels", PROPERTY_HINT_RANGE, "0.25,16,0.25"), "set_ray_shell_pixels", "get_ray_shell_pixels");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_shell"), "set_far_shell", "is_far_shell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_bake"), "set_far_bake", "is_far_bake");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_shell_range", PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m"), "set_far_shell_range", "get_far_shell_range");

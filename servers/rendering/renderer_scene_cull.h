@@ -388,7 +388,6 @@ public:
 	virtual void scenario_set_camera_attributes(RID p_scenario, RID p_attributes);
 	virtual void scenario_set_fallback_environment(RID p_scenario, RID p_environment);
 	virtual void scenario_set_compositor(RID p_scenario, RID p_compositor);
-	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region);
 	virtual void scenario_set_reflection_atlas_size(RID p_scenario, int p_reflection_size, int p_reflection_count);
 	virtual bool is_scenario(RID p_scenario) const;
 	virtual RID scenario_get_environment(RID p_scenario);
@@ -1318,8 +1317,6 @@ public:
 				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
 				// shadows' widest blocker search.
 				bool masked = false;
-				// Cached: its moving part may be culled to the receivers (the still part serves later views).
-				bool moving_masked = false;
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;
@@ -1353,10 +1350,10 @@ public:
 
 		// Raytracing: wider AABB cull volume for TLAS and light gathering.
 		bool rt_enabled = false;
-		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		// The ray-traced instance lists are gathered: path tracing, or a raster frame's ray-traced GI tier
 		// (docs/ideas/raster-selective-rt-tier.md), which keeps raster shadows (rt_enabled false).
 		bool rt_gather = false;
+		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance
 		// stay out of the TLAS (rendering/pathtracing/cull_min_size); 0 keeps them.

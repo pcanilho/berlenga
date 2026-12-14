@@ -50,19 +50,6 @@ uint vertex_record_fade;
 #else
 #define SHADER_IN_PATH_TRACER false
 #endif
-// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
-#ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
-#else
-#define SHADER_IN_BAKE_PASS false
-#endif
-// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the plain depth pre-pass), so a material can skip
-// its colour work there.
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
-#define SHADER_IN_DEPTH_ONLY_PASS true
-#else
-#define SHADER_IN_DEPTH_ONLY_PASS false
-#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -184,7 +171,6 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 float global_time;
 float global_prev_time;
 bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
-float global_shadow_texel = 0.0; // SHADOW_TEXEL: the drawn view's (vertex_shader() sets it from its scene data)
 
 // INSTANCE_STATE_VALID: the half this call reads (previous frame in the motion pass's first call) was written for the
 // time this call runs at. A MultiMesh no pass of this frame gathered (or one with no state) reads as not valid, so
@@ -232,11 +218,6 @@ layout(location = 9) out float dp_clip;
 #endif
 
 layout(location = 10) out flat uint instance_index_interp;
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-// Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
-layout(location = 13) out flat uint shadow_view_interp; // 13 is vertex lighting's, never in depth; 15 on are varyings
-out float gl_ClipDistance[4];
-#endif
 
 #ifdef MODE_VISIBILITY_IDS
 // The GPU-culled record's key, for the triangle IDs (MODE_VISIBILITY_IDS). Location 12 is vertex lighting's, never in depth.
@@ -343,7 +324,6 @@ void vertex_shader(vec3 vertex_input,
 		in vec3 model_precision,
 #endif
 		out vec4 screen_pos) {
-	global_shadow_texel = scene_data.shadow_texel;
 	vec4 instance_custom = vec4(0.0);
 #if defined(COLOR_USED)
 	color_interp = color_attrib;
@@ -587,6 +567,7 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #endif
 
+	global_previous_vertex = vertex; // PREVIOUS_VERTEX: rigid motion only, where vertex() leaves it.
 #ifdef DISPLACEMENT_SPACING_USED
 #ifdef MODE_RT_CAPTURE
 	// The diced capture's point spacing at this point's distance (rt_rest_vertex is in view space).
@@ -596,7 +577,6 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #endif
 
-	global_previous_vertex = vertex; // PREVIOUS_VERTEX: rigid motion only, where vertex() leaves it.
 	{
 #CODE : VERTEX
 	}
@@ -1003,7 +983,6 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 void vertex_main() {
 #else
 void main() {
-#endif
 #ifdef MODE_VISIBILITY_IDS
 	uint visibility_key = 0u;
 #endif
@@ -1020,6 +999,7 @@ void main() {
 		visibility_key = (sc_multimesh() && cull_list != 0u) ? (0x80000000u | (cull_list - 1u + uint(vertex_instance_index))) : 0u;
 #endif
 	}
+#endif
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;
@@ -1116,41 +1096,6 @@ void main() {
 	global_time = scene_data_block.data.time;
 	global_prev_time = scene_data_block.prev_data.time;
 	global_previous_frame = false;
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-	if (sc_shadow_views()) {
-		// The cascade: from the culled record's slot for a GPU-culled MultiMesh, else from the instance's flags. Its
-		// scene data already maps the cascade onto its rectangle of the atlas; the clip planes keep it there.
-		uint view_flags = instances.data[instance_index].flags;
-		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
-		uint view = bool(view_flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL) && cull_list != 0u ? cull_list_views.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
-		shadow_view_interp = view;
-		vertex_shader(vertex,
-#ifdef NORMAL_USED
-				normal,
-#endif
-#ifdef TANGENT_USED
-				tangent,
-				binormal,
-#endif
-				instance_index, draw_call.multimesh_motion_vectors_current_offset, shadow_views.data[view], instances.data[instance_index].transform,
-#ifdef USE_DOUBLE_PRECISION
-				instances.data[instance_index].model_precision.xyz,
-#endif
-				screen_position);
-		// rect: x min, x max, y min, y max of the cascade's rectangle in clip space (over w).
-		vec4 r = shadow_views.rect[view];
-		gl_ClipDistance[0] = gl_Position.x - r.x * gl_Position.w;
-		gl_ClipDistance[1] = r.y * gl_Position.w - gl_Position.x;
-		gl_ClipDistance[2] = gl_Position.y - r.z * gl_Position.w;
-		gl_ClipDistance[3] = r.w * gl_Position.w - gl_Position.y;
-		return;
-	}
-	shadow_view_interp = 0u;
-	gl_ClipDistance[0] = 1.0;
-	gl_ClipDistance[1] = 1.0;
-	gl_ClipDistance[2] = 1.0;
-	gl_ClipDistance[3] = 1.0;
-#endif
 	vertex_shader(vertex,
 #ifdef NORMAL_USED
 			normal,
@@ -1186,19 +1131,6 @@ void main() {
 #define SHADER_IN_PATH_TRACER true
 #else
 #define SHADER_IN_PATH_TRACER false
-#endif
-// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
-#ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
-#else
-#define SHADER_IN_BAKE_PASS false
-#endif
-// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the plain depth pre-pass), so a material can skip
-// its colour work there.
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
-#define SHADER_IN_DEPTH_ONLY_PASS true
-#else
-#define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
 
 #ifdef USE_MULTIVIEW
@@ -1271,9 +1203,6 @@ layout(location = 9) in float dp_clip;
 #endif
 
 layout(location = 10) in flat uint instance_index_interp;
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-layout(location = 13) in flat uint shadow_view_interp;
-#endif
 
 #ifdef MODE_VISIBILITY_IDS
 layout(location = 12) in flat uint visibility_record_interp;
@@ -1381,7 +1310,6 @@ layout(location = 14) in vec2 point_coord_interp;
 #define global_time scene_data_block.data.time
 #define global_prev_time scene_data_block.prev_data.time
 #define global_previous_frame false
-float global_shadow_texel = 0.0; // SHADOW_TEXEL: the drawn view's (fragment_shader() sets it from its scene data)
 
 // SCENE_DEPTH: opaque scene depth at this fragment (pre-transparent depth copy).
 float scene_depth_fetch() {
@@ -1591,14 +1519,6 @@ vec4 peel_depth_merge(vec2 uv, vec4 depth) {
 	depth.r = max(depth.r, peel_layer_depth(uv));
 #endif
 	return depth;
-}
-
-// STOCHASTIC_RANDOM: interleaved gradient noise (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced
-// Warfare", SIGGRAPH 2014), shifted each frame by 5.588238 pixels along the diagonal over a 64-frame cycle as Unreal's
-// temporal AA does, so neighbouring pixels and consecutive frames take well spread values for TAA or DLSS to average.
-float stochastic_random() {
-	vec2 p = gl_FragCoord.xy + 5.588238 * float(scene_data_block.data.frame_number % 64u);
-	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 #GLOBALS
@@ -1995,7 +1915,6 @@ bool prepass_cut_done() {
 }
 
 void fragment_shader(in SceneData scene_data) {
-	global_shadow_texel = scene_data.shadow_texel;
 	uint instance_index = instance_index_interp & 0xFFFFFFu;
 	{
 		// A MultiMesh record crossfading between two forms by its own distance (multimesh_cull.glsl, step 4): one
@@ -2036,12 +1955,6 @@ void fragment_shader(in SceneData scene_data) {
 	float specular = 0.5;
 	vec3 emission = vec3(0.0);
 	float emission_indirect = 1.0;
-	// BAKE_OUTPUT0..3: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
-	vec4 bake_output0 = vec4(0.0);
-	vec4 bake_output1 = vec4(0.0);
-	vec4 bake_output2 = vec4(0.0);
-	vec4 bake_output3 = vec4(0.0);
-	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -2189,24 +2102,6 @@ void fragment_shader(in SceneData scene_data) {
 	{
 #CODE : FRAGMENT
 	}
-
-#if defined(PAGE_FEEDBACK_USED) && !defined(MODE_RENDER_DEPTH)
-	// Page feedback (id Tech 5; Call of Duty's terrain, Advances 2023): one pixel of each 8 x 8 cell, a different one
-	// each frame, stores the page it wanted; the CPU reads the buffer back a few frames later. Unsynchronised like
-	// Call of Duty's: overlapping fragments of that pixel may leave either request.
-	if (page_feedback != uvec2(0u) && !SHADER_IN_BAKE_PASS && !gl_HelperInvocation) {
-		uvec2 fb_px = uvec2(gl_FragCoord.xy);
-		uint fb_pick = (scene_data.frame_number * 37u) & 63u;
-		if (((fb_px.x & 7u) | ((fb_px.y & 7u) << 3u)) == fb_pick) {
-			uvec2 fb_cell = fb_px >> 3u;
-			uint fb_w = (uint(scene_data.viewport_size.x) + 7u) >> 3u;
-			uint fb_i = fb_cell.y * fb_w + fb_cell.x;
-			if (fb_i < PAGE_FEEDBACK_CELLS) {
-				page_feedback_buffer.data[fb_i] = page_feedback;
-			}
-		}
-	}
-#endif
 
 	float roughness = roughness_highp;
 	float metallic = metallic_highp;
@@ -4016,15 +3911,6 @@ void fragment_shader(in SceneData scene_data) {
 
 #ifdef MODE_RENDER_MATERIAL
 
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
-		albedo_output_buffer = bake_output0;
-		normal_output_buffer = bake_output1;
-		orm_output_buffer = bake_output2;
-		emission_output_buffer = bake_output3;
-		depth_output_buffer.r = -vertex.z;
-		return;
-	}
-
 	albedo_output_buffer.rgb = albedo;
 	albedo_output_buffer.a = alpha;
 
@@ -4201,12 +4087,5 @@ void main() {
 #endif
 	}
 #endif
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-	if (sc_shadow_views()) {
-		fragment_shader(shadow_views.data[shadow_view_interp]);
-	} else
-#endif
-	{
-		fragment_shader(scene_data_block.data);
-	}
+	fragment_shader(scene_data_block.data);
 }

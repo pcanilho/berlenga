@@ -48,6 +48,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 
 	RenderRaytracing *raytracing = nullptr;
 	RTFogShadows *fog_shadows = nullptr;
+	bool rt_startup_precompile_checked = false;
 	// Tessellated displacement for raster and path tracing; null where meshes have no device addresses.
 	RTDisplacementDicer *dicer = nullptr;
 	bool dicer_checked = false;
@@ -58,7 +59,6 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	RTDisplacementDicer *_get_dicer();
 	// Dices this raster view's displacing mesh surfaces and points them at their dice meshes (is_raster_diced).
 	void _prepare_raster_dicing(const RenderDataRD *p_render_data);
-	bool rt_startup_precompile_checked = false;
 
 	RID rt_capture_framebuffer;
 	LocalVector<RTCaptureRequest> rt_capture_requests;

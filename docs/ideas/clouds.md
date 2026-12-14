@@ -2071,3 +2071,56 @@ run K times), which a one-wave pass has room for. Distance segments (cloud_segme
 Lavapipe (480x270, cover 0.6, 4x4 groups, RD_SKY_ASYNC=compute): K=2 and K=4 against K=1 55.2 and 55.1 dB (worst tile
 53 dB; with one sample in K instead of runs of four, K=4 fell to 44 dB through the reuse spacing). Lavapipe measures the
 sum, so it pays the extra work: half-res pass +66% (K=2), +139% (K=4). The 4090 line is pc-jobs/next-batch-sky-split.md.
+
+## The CPU cloud bakes read the sky's cover map (9 Dec 2026)
+
+The valley's slow-pool trace showed the CPU cloud bakes (the ground's cloud shadow, the sky's 40 km cloud shadow
+and the light grid) taking 0.4 to 3.4 s each, every few seconds. Sampling the bake threads (gdb on a symbol build of
+the weather bench) put about 65% of their time in `cover_type_at`: the two cover noises (the wind-stretched cover
+noise and the cluster noise, each a rotated multi-octave value noise) computed at every density sample and again
+at every cell centre `cells_at` looks at.
+
+How shipped engines do it: Unreal's volumetric clouds render their sun shadow as a "Beer shadow map" on the GPU
+from the same material the clouds march (Hillaire, Physically Based and Unified Volumetric Rendering in Frostbite,
+SIGGRAPH 2015; Hillaire, SIGGRAPH 2020 Physically Based Shading course, Unreal's sky and clouds); Frostbite bakes its
+cloud shadow texture on the GPU from the clouds' own 2D weather data (Hillaire 2016, Physically Based Sky,
+Atmosphere and Cloud Rendering in Frostbite); Guerrilla's Nubis Cubed (2023) reads its 2D cloud map, baked once, in
+every later pass and time-slices the rest. The common thread: the 2D cloud-type field is baked once and every
+consumer reads it, it is never recomputed per sample.
+
+Done: `WeatherClouds::cover_type_at` reads the cover map the sky already reads (the two bakes that bracket the
+evolve, blended as `wc_cover_map` blends them, filtered as the sky's linear sampler), where it covers the point;
+elsewhere, and with `cloud_cover_map` off, it computes the noises as before. The CPU's clouds now match the sky's
+exactly where the sky uses the map. Env BERLENGA_CLOUD_CPU_COVER_MAP=0 restores the noises (A/B).
+
+Cloud box, weather bench headless, `update_cloud_shadow()` (all three bakes, synchronous; low priority pool):
+10.2 to 12.3 s before, 5.6 to 7.4 s after (-46%). The ground cloud shadow is byte-identical (8-bit); 12,288 density
+queries over 24 km differ by at most 0.003 /m (where the map's 60 m texels smooth the noise), sums within 0.03%.
+
+Still open: the rest of the bakes' time (shape noise reads, cells, wave clouds) is next; a GPU bake of the sky's
+40 km shadow (no CPU reader needs it) and skipping bakes while clouds and sun stand still are the larger steps.
+
+## Sky cost: split lighting lit side by side, and the relaxed short steps on by default (10 Dec 2026; issue 435)
+
+The 4090 run on d5117884 (meadow PT and raster at 0.75) put split lighting k2/k4 4 to 12% slower than k1 in the
+half-res pass. The cause is in the warp, not the work: the compute group is 4x4 pixels by K invocations
+(local_size_z = K), so a pixel's invocations sit in the same warp, and each lit its own runs of samples as the
+march reached them. In SIMT a branch costs every lane the time of the lanes that take it, so while one
+invocation lit its run the others waited, and the warp still ran every sample's lighting, plus each invocation's
+march. Smolder (Mueller, SIGGRAPH 2026 Advances) gets its gain from lighting cooperatively across a wave, which
+needs the lanes to light at the same time; Laine et al. 2013 (Megakernels considered harmful) is the general
+case: divergent work in one kernel runs at the cost of its union.
+
+Done: a dense sample's lighting inputs (point, distance, cover, step, visibility, extinction, profile, weight) go
+into four register slots (selects, not an indexed array, which would go to memory), and a lighting loop runs
+when they are due: at once with one invocation a pixel (the frame is byte-identical, 99 dB, and lavapipe cost
+within its run-to-run spread), and with split lighting every K runs of four, when each invocation holds its own
+run, so the pixel's invocations light their runs together, side by side. Lavapipe cannot show this (it measures
+summed work: k2 +63..71% as before, 53 dB worst tile); the 4090 line decides.
+
+Also from the same run, the unshipped cuts stacked on lavapipe (async compute sky, cover 0.6 shafts, two launches
+each): cell table, baked sky probes, grazing cap 1.5 and relax 3 together -19..-23% half res, -8..-19% octmap,
+47.1 dB worst tile; relax 3 alone -13% half res, -10.5% octmap, 48.3 dB; the cell table, the sky probes and the
+grazing cap each within the 4% spread. cloud_refine_relax now defaults to 3 (the short steps lengthen up to three
+times as the view's transmittance falls from 0.7 to 0.15, where a sample's share of the pixel is small); it also
+shortens the longest rays (the ones deep in thick cloud), which is what bounds the 4090's sky passes.

@@ -19,7 +19,8 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(set = 0, binding = 0, std140) uniform Params {
+// A push constant, so the passes of a step run in one compute list with no buffer copy between them.
+layout(push_constant, std430) uniform Params {
 	ivec4 p; // x = N, y = ns, z = horiz (1 or 0), w unused
 };
 

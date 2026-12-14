@@ -238,9 +238,10 @@ void Streamline::set_parameter(StreamlineParameterType p_parameter_type, const V
 		}
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSSG_MULTIPLIER: {
 			// Frames to generate per rendered frame is the multiplier less one; 0 asks for the most the GPU allows
-			// (DLSSGState::numFramesToGenerateMax: 1 on RTX 40, 3 on RTX 50 with Streamline 2.10).
+			// (DLSSGState::numFramesToGenerateMax: 1 on RTX 40; up to 5, i.e. 6x, on RTX 50 with Streamline 2.14 and
+			// a DLSS 4.5 frame generation DLL). Anything above the GPU's limit is clamped to it when applied.
 			const int multiplier = (int)p_value;
-			StreamlineContext::get().dlssg_frames_requested = multiplier <= 0 ? 0 : CLAMP(multiplier - 1, 1, 3);
+			StreamlineContext::get().dlssg_frames_requested = multiplier <= 0 ? 0 : CLAMP(multiplier - 1, 1, 5);
 			break;
 		}
 		case StreamlineParameterType::STREAMLINE_PARAM_DLSSG_UI: {
@@ -315,6 +316,11 @@ Dictionary Streamline::get_frame_generation_state() {
 	state["multiplier"] = (int)ctx.dlssg_frames_active + 1;
 	state["ui_tagged"] = ctx.dlssg_ui_tagged;
 	state["ui_skip"] = String(ctx.dlssg_ui_skip);
+	state["ui_recomposition"] = ctx.dlssg_ui_recomposition;
+	state["plugin_versions"] = ctx.plugin_versions;
+	// For an options menu (DLSS-G guide 14.2, 22.1): both are D3D12 only in Streamline 2.14, so false on Vulkan.
+	state["dynamic_supported"] = sl_state.bIsDynamicMFGSupported == sl::Boolean::eTrue;
+	state["vsync_supported"] = sl_state.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
 	// Running totals (frames presented by DLSS-G, rendered frames): the difference of two reads over a span gives
 	// shown frames per rendered frame, which "presented" (since the previous poll) cannot.
 	state["presented_total"] = (int64_t)ctx.dlssg_presented_total;

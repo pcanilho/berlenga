@@ -104,23 +104,18 @@ public:
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
 		// trace's variant folds the passes and the hit shaders' replay out, so its raygen keeps only the trace's state.
 		RT_FLAG_IR_PASSES = (1 << 19),
-		// rendering/pathtracing/indirect_reuse_enhanced, with indirect_reuse: the Enhanced rules and the hybrid shift are
-		// compiled in only then (off, the trace's hit shader is about a sixth smaller).
-		RT_FLAG_IR_ENHANCED = (1 << 24),
 		// Not a material feature: no procedural or swept-sphere caster exists, so an inline shadow ray never needs the
 		// pipeline fallback and the closest hit drops its traced shadow ray (rendering/pathtracing/shadow_fallback_elision).
 		RT_FLAG_SCENE_NO_SHADOW_FALLBACK = (1 << 20),
+		// rendering/pathtracing/indirect_reuse_enhanced, with indirect_reuse: the Enhanced rules and the hybrid shift are
+		// compiled in only then (off, the trace's hit shader is about a sixth smaller).
+		RT_FLAG_IR_ENHANCED = (1 << 24),
 		// The ray-traced GI tier's gather (docs/ideas/raster-selective-rt-tier.md): raygen traces one diffuse ray per
 		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
 		RT_FLAG_HYBRID_GI = (1 << 23),
-		// Not material features: no simulated or dense gas volume was published lately (RTVolumes::seen_recently()), and
-		// caustics are off or find no medium to refract into (RenderRaytracing::scene_elision_flags()). Their code is
-		// the raygen's two largest optional blocks (docs/ideas/pt-raygen-scene-elision.md).
-		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
-		RT_FLAG_SCENE_NO_CAUSTICS = (1 << 22),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
-				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_CAUSTICS,
+				RT_FLAG_SCENE_NO_SHADOW_FALLBACK,
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
@@ -143,11 +138,13 @@ public:
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
 	static_assert(uint32_t(RT_FLAG_IR_ENHANCED) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
+	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
+	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
+	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT);
 
-	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp). The passes read no
-	// sample count, so its sample mode field holds instead whether a hybrid shift can arise (bit 27: ReSTIR PT Enhanced
-	// without guiding); without it the path replay compiles out of the passes (raytracing_common_inc.glsl).
-	constexpr static uint32_t RT_IR_PASS_HYBRID = 1u << 27;
+	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp): sample mode cleared,
+	// RT_FLAG_IR_PASSES set.
 	static uint32_t ir_pass_flags(uint32_t p_rt_flags);
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
@@ -156,7 +153,7 @@ public:
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
-	static constexpr int RT_PARAM_COUNT = 128;
+	static constexpr int RT_PARAM_COUNT = 124;
 	static_assert(RT_PARAM_COUNT % 4 == 0, "rt_params is a std140 vec4 array.");
 
 	// Pathtracing parameter indices for the params buffer.
@@ -184,7 +181,7 @@ public:
 	static constexpr int RT_PARAM_TRANSPARENCY_DOMINANT_LAYER_ALPHA = 18; // 0 = transparent layers never own depth/velocity.
 	static constexpr int RT_PARAM_MAX_TRANSPARENCY_LAYERS_REFLECTION = 19;
 	static constexpr int RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT = 20;
-	static constexpr int RT_PARAM_SELF_SHADOW_MASK = 21; // RTShadowGroupTable::self_shadow_bit.
+	static constexpr int RT_PARAM_SELF_SHADOW_MASK = 21; // RTShadowGroupTable::self_shadow_bit | tiny_bit << 8.
 	static constexpr int RT_PARAM_VOLUMETRIC_FOG_SAMPLING = 22; // RSE::EnvironmentVolumetricFogSampling.
 	static constexpr int RT_PARAM_MATERIAL_FEATURES = 23; // RT_MATERIAL_FEATURE_* bits of the traced material features.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_CLEARCOAT = 1; // rendering/pathtracing/clearcoat.
@@ -350,8 +347,6 @@ public:
 	static constexpr int RT_PARAM_GROUND_BEACH_HEIGHT = 121;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_HEIGHT = 122;
 	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_HEIGHT = 123;
-	// Raster first hit: 0 off, else the relative margin short of the raster depth where camera rays start.
-	static constexpr int RT_PARAM_RASTER_FIRST_HIT = 124;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture
@@ -907,6 +902,24 @@ private:
 	bool async_compilation_enabled = true;
 	bool parallel_builds = false; // rendering/pathtracing/precompile/parallel_hit_groups on a device that allows it.
 	Mutex spirv_compile_mutex; // Serialize glslang calls (RD::shader_compile_spirv_from_source).
+	// Hit group and base shaders shared by the variants that compile them from the same SPIR-V (variants that differ
+	// only in what the stages read as specialization constants), so the driver's per hit group libraries, keyed on
+	// the shader and its specialization constants, are reused instead of compiled again for every variant. Counted:
+	// a bundle releases its shaders with _shader_release(). Any thread.
+	struct SharedShader {
+		RID rid;
+		uint32_t refs = 0;
+	};
+	HashMap<uint64_t, SharedShader> shared_shaders;
+	HashMap<RID, uint64_t> shared_shader_keys;
+	Mutex shared_shaders_mutex;
+	static uint64_t _shader_key(const Vector<RD::ShaderStageSPIRVData> &p_stages);
+	static uint64_t _shader_key(const Vector<uint8_t> &p_binary);
+	RID _shader_acquire(uint64_t p_key);
+	RID _shader_share(uint64_t p_key, RID p_new);
+	RID _shader_from_bytecode_shared(const Vector<uint8_t> &p_binary);
+	void _shader_release(RID p_shader);
+	static Vector<RD::PipelineSpecializationConstant> _hit_stage_spec_constants(uint32_t p_rt_flags);
 	CompileLane compile_lane;
 	uint32_t ready_version = 0;
 

@@ -2603,41 +2603,52 @@ void VegetationField3D::_publish_deadwood(const LocalVector<const LocalVector<De
 }
 
 void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks) const {
+	PlaceRun run;
+	_place_run(p_setup, p_tiles, p_halo, r_tiles, p_rocks, run, 0);
+}
+
+// _place() in slices: species after species, halo tile after halo tile, until p_deadline_usec (0: none) has passed,
+// then false with where it stopped kept in r_run, which holds everything one species leaves to the next. Called again with the same r_run it
+// goes on where it stopped, so the tiles come out as one call makes them.
+bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const {
 	const VegetationObstacles &rocks = p_rocks ? *p_rocks : p_setup.obstacles;
-	// The climate's bare share (WorldContracts::climate_bare_share_at) on 32 m cells: it follows the climate map's
-	// slow change, the patches themselves come from bare_patch at each plant.
-	HashMap<Vector2i, float> bare_cells;
-	// The July mean on the same cells (WorldContracts::climate_july_at at the cell's ground), for the cover's cold stature.
-	HashMap<Vector2i, float> july_cells;
-	// Frost-sorted ground's producer (RockField3D), when one is registered.
-	const WorldGround *frost_ground = nullptr;
-	if (const LocalVector<WorldFrostSortedProvider *> *fl = WorldContracts::frost_sorted_providers_list(); fl && !fl->is_empty()) {
-		frost_ground = WorldContracts::ground();
-	}
-	const WorldFrostSortedBatch frost_batch; // (the producer keeps the climate and fall lines over this placement)
 	const int species_count = p_setup.species.size();
 	const float ts = p_setup.tile_size;
 	const Rect2 &rect = p_setup.rect;
 	TerrainDataMap3D *map = p_setup.map;
-	r_tiles.resize(p_tiles.size.x * p_tiles.size.y);
-	for (int i = 0; i < int(r_tiles.size()); i++) {
-		TileOut &t = r_tiles[i];
-		t.tile = p_tiles.position + Vector2i(i % p_tiles.size.x, i / p_tiles.size.x);
-		t.species.resize(species_count);
+	if (!r_run.started) {
+		r_run.started = true;
+		r_tiles.resize(p_tiles.size.x * p_tiles.size.y);
+		for (int i = 0; i < int(r_tiles.size()); i++) {
+			TileOut &t = r_tiles[i];
+			t.tile = p_tiles.position + Vector2i(i % p_tiles.size.x, i / p_tiles.size.x);
+			t.species.resize(species_count);
+		}
+		// Frost-sorted ground's producer (RockField3D), when one is registered.
+		if (const LocalVector<WorldFrostSortedProvider *> *fl = WorldContracts::frost_sorted_providers_list(); fl && !fl->is_empty()) {
+			r_run.frost_ground = WorldContracts::ground();
+		}
 	}
+	// The climate's bare share (WorldContracts::climate_bare_share_at) on 32 m cells: it follows the climate map's
+	// slow change, the patches themselves come from bare_patch at each plant.
+	HashMap<Vector2i, float> &bare_cells = r_run.bare_cells;
+	// The July mean on the same cells (WorldContracts::climate_july_at at the cell's ground), for the cover's cold stature.
+	HashMap<Vector2i, float> &july_cells = r_run.july_cells;
+	const WorldGround *frost_ground = r_run.frost_ground;
+	const WorldFrostSortedBatch frost_batch; // (the producer keeps the climate and fall lines over this placement)
 	const Rect2 core(Vector2(p_tiles.position) * ts, Vector2(p_tiles.size) * ts);
 	// Footprints of placed plants and the crowns placed so far, in hash grids.
 	const float grid_cell = p_setup.grid_cell;
-	HashMap<Vector2i, LocalVector<int>> grid;
-	LocalVector<Placed> placed;
-	LocalVector<Crown> local_crowns;
-	HashMap<Vector2i, LocalVector<int>> local_crown_grid;
-	LocalVector<Deadwood> local_deadwood; // Logs placed so far (and the canopy field's, through _deadwood_at()).
-	HashMap<Vector2i, LocalVector<int>> local_deadwood_grid;
+	HashMap<Vector2i, LocalVector<int>> &grid = r_run.grid;
+	LocalVector<Placed> &placed = r_run.placed;
+	LocalVector<Crown> &local_crowns = r_run.local_crowns;
+	HashMap<Vector2i, LocalVector<int>> &local_crown_grid = r_run.local_crown_grid;
+	LocalVector<Deadwood> &local_deadwood = r_run.local_deadwood; // Logs placed so far (and the canopy field's, through _deadwood_at()).
+	HashMap<Vector2i, LocalVector<int>> &local_deadwood_grid = r_run.local_deadwood_grid;
 	const float crown_reach = p_setup.crown_max * 1.4f;
 	// Leaf drift (_litter_drift), cached on DRIFT_CELL cells as the litter species ask for it (they come after the trees
 	// and logs, so those are placed by then).
-	HashMap<Vector2i, float> drift_cache;
+	HashMap<Vector2i, float> &drift_cache = r_run.drift_cache;
 	auto drift_at = [&](const Vector2 &p_xz) -> float {
 		const Vector2i k(int(Math::floor(p_xz.x / DRIFT_CELL)), int(Math::floor(p_xz.y / DRIFT_CELL)));
 		if (const float *c = drift_cache.getptr(k)) {
@@ -2670,7 +2681,9 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 	const int map_tx1 = int(Math::ceil((rect.position.x + rect.size.x) / ts));
 	const int map_tz1 = int(Math::ceil((rect.position.y + rect.size.y) / ts));
 
-	for (int s = 0; s < species_count; s++) {
+	const int first_species = r_run.next_species;
+	const int first_tile = r_run.next_tile;
+	for (int s = first_species; s < species_count; s++) {
 		const PlaceSpecies &ps = p_setup.species[s];
 		const Ref<PlantSpecies> &sp = ps.sp;
 		if (sp.is_null()) {
@@ -2767,8 +2780,20 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		LocalVector<float> row_rank;
 		LocalVector<uint32_t> row_key;
 
-		for (int tz = tz0; tz < tz1; tz++) {
-			for (int tx = tx0; tx < tx1; tx++) {
+		// The halo's tiles in rows; a slice can stop before any of them (each tile starts its mounds and rows afresh,
+		// and all a tile leaves to the next is in r_run).
+		const int tiles_w = MAX(tx1 - tx0, 0);
+		const int tiles_n = tiles_w * MAX(tz1 - tz0, 0);
+		const int tile_from = s == first_species ? first_tile : 0;
+		for (int tile_k = tile_from; tile_k < tiles_n; tile_k++) {
+			if (p_deadline_usec && (s > first_species || tile_k > first_tile) && OS::get_singleton()->get_ticks_usec() >= p_deadline_usec) {
+				r_run.next_species = s;
+				r_run.next_tile = tile_k;
+				return false;
+			}
+			{
+				const int tz = tz0 + tile_k / tiles_w;
+				const int tx = tx0 + tile_k % tiles_w;
 				const Vector2i tile(tx, tz);
 				const bool in_core = p_tiles.has_point(tile);
 				TileOut *out = in_core ? &r_tiles[(tz - p_tiles.position.y) * p_tiles.size.x + (tx - p_tiles.position.x)] : nullptr;
@@ -3830,6 +3855,8 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 			}
 		}
 	}
+	r_run.next_species = species_count;
+	return true;
 }
 
 // A cell's MultiMesh: one record per plant, or for a rigged tree one per bone, which TreeWind3D
@@ -3873,6 +3900,51 @@ static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms,
 	}
 }
 
+// The plant shader moves vertices well past the rest pose (PlantGenerator::get_displacement_bound(): a press lays a part
+// down, far cards grow, the far scale), with no wind too. Culling trusts a mesh's AABB, so each plant mesh drawn here
+// declares a box that holds every pose as its custom AABB (Godot's contract for vertex-moving shaders; Unreal's Max
+// World Position Offset Displacement, by which Nanite grows its instance and cluster bounds): the CPU culler and the
+// GPU-driven cull (which also grows each cluster's sphere by it) then never drop a plant whose leaves still show.
+// Impostor quads lean as a whole (plant_impostor.cpp, at most 1.1 rad) and take the far scale. Meshes that already
+// carry a custom AABB keep their producer's.
+void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
+	Ref<ArrayMesh> am = p_mesh;
+	if (am.is_null() || am->get_custom_aabb() != AABB() || am->get_surface_count() == 0) {
+		return;
+	}
+	static Mutex mutex;
+	static HashSet<ObjectID> declared;
+	{
+		MutexLock lock(mutex);
+		if (declared.has(am->get_instance_id())) {
+			return;
+		}
+		declared.insert(am->get_instance_id());
+	}
+	const Ref<ShaderMaterial> mat = am->surface_get_material(0);
+	if (mat.is_null()) {
+		return; // Crown hulls (StandardMaterial3D) do not move.
+	}
+	const AABB rest = am->get_aabb();
+	float bound = 0.0f;
+	if (am->has_meta(SNAME("impostor_of"))) {
+		const float top = MAX(rest.get_end().y, 0.0f);
+		const float reach = MAX(rest.position.abs().length(), rest.get_end().abs().length());
+		const float lean = Math::sin(1.1f) * 0.5f * top;
+		bound = lean + 0.6f * (reach + lean);
+	} else {
+		if (mat->get_shader().is_null() || !mat->get_shader()->get_code().contains("plant_pose(")) {
+			return; // Not PlantGenerator's plant shader (trees sway by their own bones).
+		}
+		bound = PlantGenerator::get_displacement_bound(am);
+	}
+	if (bound <= 0.0f) {
+		return;
+	}
+	// The root too: the shrinking effects (fire, the far fade, torn out) pull vertices towards it.
+	am->set_custom_aabb(rest.merge(AABB(Vector3(), Vector3())).grow(bound));
+}
+
 void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
 #ifdef VEGETATION_HAS_TREE_WIND
 	if (TreeWind3D::get_mesh_bone_count(p_mesh) > 0) {
@@ -3880,6 +3952,7 @@ void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &
 		return;
 	}
 #endif
+	_declare_vertex_bound(p_mesh);
 	p_mm->set_instance_count(p_xforms.size());
 	for (uint32_t i = 0; i < p_xforms.size(); i++) {
 		p_mm->set_instance_transform(i, p_xforms[i]);
@@ -4066,6 +4139,18 @@ float VegetationField3D::_far_keep(float p_range, float p_reach, float p_distanc
 	return tail * CLAMP((p_reach - p_distance) / (p_reach * 0.25f), 0.0f, 1.0f);
 }
 
+// A surface with leaf cards ranked for the plant shader's card reduction (PlantGenerator._card_lods(): CUSTOM0 as four
+// floats, pivot and length + rank).
+static bool _mesh_has_cards(const Ref<Mesh> &p_mesh) {
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		const uint64_t format = p_mesh->surface_get_format(s);
+		if ((format & Mesh::ARRAY_FORMAT_CUSTOM0) && ((format >> Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT) & Mesh::ARRAY_FORMAT_CUSTOM_MASK) == Mesh::ARRAY_CUSTOM_RGBA_FLOAT) {
+			return true;
+		}
+	}
+	return false;
+}
+
 MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, int p_species, int p_variant, int p_pass, const Ref<Mesh> &p_draw_mesh, bool p_near_swap, bool p_hull, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_name) {
 	const PlaceSpecies &ps = p_setup.species[p_species];
 	const float range = ps.range;
@@ -4082,6 +4167,16 @@ MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, in
 	if (ps.sp->get_detail_size() > 0.0f) {
 		// Small items (PlantSpecies.detail_size): the path tracer instances their shared shapes (vegetation_detail.h).
 		VegetationDetail::trace_instanced(mm);
+	}
+	if (range > 0.0f || _mesh_has_cards(p_draw_mesh)) {
+		// The plant shader shrinks leaf cards out by rank and grows the survivors to keep the covered area, and past
+		// 35% of the range thins whole plants and grows the rest (plant_pose()); the mesh's own LODs drop only what it
+		// has already shrunk. A cluster LOD hierarchy (Forward+ GPU-driven step 5c) simplifies the rest shape by
+		// edge collapse, which takes area out of the cards the shader keeps and grows: blocks of such plants (more
+		// than 64, so GPU-culled by clusters) drew a sparser, brighter sward than cells at the same distance. Nanite
+		// meets the same loss with Preserve Area (it dilates the open edges of what survives); these meshes already
+		// keep their area through their own LODs, so they keep those.
+		RS::get_singleton()->mesh_set_cluster_lod(p_draw_mesh->get_rid(), false);
 	}
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_lod_bias(_lod_scale(p_xforms));
@@ -4183,6 +4278,7 @@ void VegetationField3D::_draw_block_prepare(const DrawBlock &p_blk, DrawBlock::M
 	}
 	r_member.packed.resize(r_member.xforms.size() * DRAW_BLOCK_STRIDE);
 	_draw_block_member_records(r_member.xforms, r_member.customs, r_member.packed.ptrw());
+	_declare_vertex_bound(p_blk.draw_mesh);
 	r_member.box = _draw_block_member_aabb(p_blk.draw_mesh->get_aabb(), r_member.xforms);
 	r_member.bias = _lod_scale(r_member.xforms);
 }
@@ -5260,21 +5356,85 @@ void VegetationField3D::_free_far_shell() {
 	far_shell_columns = 0;
 }
 
+// A surface's arrays: the caller's CPU copy where it has one, else read back from the rendering server. A read back
+// (RenderingServer.mesh_get_surface) maps each of the surface's GPU buffers after flushing and waiting for every frame
+// in flight: a valley's Cover made about 35 of them while loading (valley CPU trace, 13 Dec). The engine keeps no CPU
+// copy of a mesh (as Unreal's Allow CPU Access or Unity's Read/Write Enabled would), so the numbers the field reads
+// from its plants are worked out where the arrays still are (prime_mesh_stats) and travel with the mesh as metadata,
+// through the world cache too.
+Array VegetationField3D::_surface_arrays(const Ref<Mesh> &p_mesh, int p_surface, const TypedArray<Array> *p_arrays) {
+	if (p_arrays && p_surface < p_arrays->size()) {
+		return (*p_arrays)[p_surface];
+	}
+	if (OS::get_singleton()->is_stdout_verbose()) {
+		print_line(vformat("VegetationField3D: read back surface %d of %s (%s).", p_surface, p_mesh->get_name(), p_mesh->get_path()));
+	}
+	return p_mesh->surface_get_arrays(p_surface);
+}
+
+void VegetationField3D::prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_surface_arrays) {
+	if (p_mesh.is_null()) {
+		return;
+	}
+	const TypedArray<Array> *arrays = p_surface_arrays.size() >= p_mesh->get_surface_count() ? &p_surface_arrays : nullptr;
+	_mesh_albedo(p_mesh, arrays);
+	_crown_base(p_mesh, arrays);
+	_foot_radius(p_mesh, 1e9f, arrays);
+}
+
 // A plant mesh's mean albedo as the plant shader draws it (linear): base_color times the vertex colour, the worn
 // share (vertex alpha) yellowed and browned as the shader does, by triangle area over every surface. The far shell's
 // colour, so the far stand has the near plants' own hue (a dry sward's gold, not its leaves' green).
-Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh) {
+Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
 	if (p_mesh.is_null()) {
 		return Color(0, 0, 0, 0);
 	}
+	// Kept with what it was worked out from on the materials side (each surface's colour parameters and texture), so
+	// a material changed after the mesh was grown is read again rather than drawn with a stale colour.
+	uint32_t looks = hash_murmur3_one_32(p_mesh->get_surface_count());
+	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
+		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(si);
+		if (sm.is_null()) {
+			looks = hash_murmur3_one_32(0, looks);
+			continue;
+		}
+		looks = hash_murmur3_one_32(sm->get_shader_parameter(SNAME("base_color")).hash(), looks);
+		looks = hash_murmur3_one_32(sm->get_shader_parameter(SNAME("dead_color")).hash(), looks);
+		const Ref<Texture2D> tex = sm->get_shader_parameter(SNAME("albedo_tex"));
+		if (tex.is_valid()) {
+			looks = hash_murmur3_one_32(tex->get_path().hash(), looks);
+			looks = hash_murmur3_one_32(tex->get_width() * 65536 + tex->get_height(), looks);
+		}
+	}
+	static const StringName key = SNAME("_vegetation_albedo"), key_looks = SNAME("_vegetation_albedo_looks");
+	if (p_mesh->has_meta(key) && int64_t(p_mesh->get_meta(key_looks, -1)) == int64_t(looks)) {
+		return p_mesh->get_meta(key);
+	}
+	const Color albedo = _mesh_albedo_of(p_mesh, p_arrays);
+	p_mesh->set_meta(key, albedo);
+	p_mesh->set_meta(key_looks, int64_t(looks));
+	return albedo;
+}
+
+Color VegetationField3D::_mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
 	double r = 0.0, g = 0.0, b = 0.0, area = 0.0;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
 		if (p_mesh->surface_get_primitive_type(si) != Mesh::PRIMITIVE_TRIANGLES) {
 			continue;
 		}
-		const Array arr = p_mesh->surface_get_arrays(si);
+		const Array arr = _surface_arrays(p_mesh, si, p_arrays);
 		const PackedVector3Array v = arr[Mesh::ARRAY_VERTEX];
-		const PackedColorArray c = arr[Mesh::ARRAY_COLOR];
+		PackedColorArray c = arr[Mesh::ARRAY_COLOR];
+		if (p_arrays) {
+			// The mesh holds its colours as RGBA8 (RenderingServer's vertex format), and a read-back returns those
+			// bytes: the CPU copy is rounded the same way, so both give the colour that is drawn, to the bit.
+			Color *cw = c.ptrw();
+			for (int i = 0; i < c.size(); i++) {
+				for (int k = 0; k < 4; k++) {
+					cw[i].components[k] = uint8_t(CLAMP(cw[i].components[k] * 255.0, 0.0, 255.0)) / 255.0;
+				}
+			}
+		}
 		const PackedInt32Array ix = arr[Mesh::ARRAY_INDEX];
 		Color base(1, 1, 1), dead_c(0.36f, 0.24f, 0.11f);
 		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(si);
@@ -7617,7 +7777,7 @@ Error VegetationField3D::populate() {
 // The crown base height (fire behaviour's CBH, the lowest foliage that carries a fire up into the crown): the 5th
 // percentile height of the "leaves" or "needles" surfaces' vertices, so a stray low twig does not set it. A mesh
 // without such surfaces: a third of its height.
-float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh) {
+float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
 	if (p_mesh.is_null()) {
 		return 0.0f;
 	}
@@ -7632,7 +7792,7 @@ float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh) {
 		if (name != "leaves" && name != "needles") {
 			continue;
 		}
-		const Array arrays = am->surface_get_arrays(si);
+		const Array arrays = _surface_arrays(p_mesh, si, p_arrays);
 		if (arrays.size() <= Mesh::ARRAY_VERTEX) {
 			continue;
 		}
@@ -7668,7 +7828,7 @@ PackedFloat32Array VegetationField3D::get_crowns_in(const Rect2 &p_rect) const {
 	return res;
 }
 
-float VegetationField3D::_foot_radius(const Ref<Mesh> &p_mesh, float p_cap) {
+float VegetationField3D::_foot_radius(const Ref<Mesh> &p_mesh, float p_cap, const TypedArray<Array> *p_arrays) {
 	if (p_mesh.is_null()) {
 		return 0.0f;
 	}
@@ -7680,7 +7840,7 @@ float VegetationField3D::_foot_radius(const Ref<Mesh> &p_mesh, float p_cap) {
 	constexpr float soil = 0.02f;
 	float r = 0.0f;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
-		const Array arrays = p_mesh->surface_get_arrays(si);
+		const Array arrays = _surface_arrays(p_mesh, si, p_arrays);
 		if (arrays.size() <= Mesh::ARRAY_INDEX) {
 			continue;
 		}
@@ -8648,10 +8808,49 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 // The main thread adds a placed tile's species to the scene within stream_budget_msec a frame,
 // only out to each species' visibility range, and frees tiles once they are past the radius.
 
+// A tile is placed in slices of about STREAM_SLICE_USEC (_place_run(), a halo tile at a time), each its own
+// low-priority task that queues the next as it ends: other low-priority work (the mist's steps, other fields' tiles)
+// takes its turn between them instead of waiting behind a whole tile (up to 2.3 s in the valley). Cooperative time
+// slicing of long jobs, as a job system wants them (Gyrling, "Parallelizing the Naughty Dog Engine Using Fibers",
+// GDC 2015: keep jobs short so none holds a worker; Unreal's UE::Tasks and Unity's jobs say the same). Each slice
+// waits for the one that queued it, so every task is waited for once; the main thread waits for the last.
 void VegetationField3D::_stream_job(void *p_job) {
 	StreamJob *job = static_cast<StreamJob *>(p_job);
-	job->field->_place(job->field->stream_setup, Rect2i(job->tile, Vector2i(1, 1)), true, job->out, job->own_rocks ? &job->rocks : nullptr);
+	WorkerThreadPool::TaskID prev;
+	{
+		MutexLock lock(job->mutex);
+		prev = job->prev_task;
+		job->prev_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	if (prev != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(prev); // Has queued this one and is returning.
+	}
+	if (!job->cancel.is_set()) {
+		const uint64_t deadline = OS::get_singleton()->get_ticks_usec() + STREAM_SLICE_USEC;
+		if (!job->field->_place_run(job->field->stream_setup, Rect2i(job->tile, Vector2i(1, 1)), true, job->out, job->own_rocks ? &job->rocks : nullptr, job->run, deadline)) {
+			MutexLock lock(job->mutex);
+			job->prev_task = job->task;
+			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
+			return;
+		}
+	}
 	job->done.set();
+}
+
+// Ends a tile's job: a slice under way finishes, the rest are not run (cancel), then the last one is waited for.
+void VegetationField3D::_stream_job_finish(StreamJob *p_job, bool p_cancel) {
+	if (p_cancel) {
+		p_job->cancel.set();
+		while (!p_job->done.is_set()) {
+			OS::get_singleton()->delay_usec(100);
+		}
+	}
+	WorkerThreadPool::TaskID last;
+	{
+		MutexLock lock(p_job->mutex);
+		last = p_job->task;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(last);
 }
 
 // Skyline trees (trees.md 9c; silhouettes kept in simplification as Luebke and Erikson 1997 and Sander et al. 2000
@@ -8746,7 +8945,7 @@ void VegetationField3D::_stream_clear() {
 	stream_setup_valid = false; // The maps job's result is dropped.
 	_stream_maps_finish();
 	for (StreamJob *job : stream_jobs) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		_stream_job_finish(job, true);
 		memdelete(job);
 	}
 	stream_jobs.clear();
@@ -8817,7 +9016,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			i++;
 			continue;
 		}
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		_stream_job_finish(job, false);
 		StreamTile **existing = stream_tiles.getptr(job->tile);
 		StreamTile *old_tile = (existing && (*existing)->stale) ? *existing : nullptr;
 		if (stream_views.margin_xz(tile_rect(job->tile)) <= ts * 1.5f && (!existing || old_tile)) {
@@ -9163,7 +9362,10 @@ void VegetationField3D::_stream_update(double p_delta) {
 			job->density = stream_setup.preview_density;
 			// A rock_field's stones round the tile, fetched here on the main thread (RockField3D places its cells here).
 			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(job->tile) * ts, Vector2(ts, ts)), job->rocks);
-			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
+			{
+				MutexLock lock(job->mutex); // Its first slice reads job->task once this is stored.
+				job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
+			}
 			stream_jobs.push_back(job);
 		}
 	}

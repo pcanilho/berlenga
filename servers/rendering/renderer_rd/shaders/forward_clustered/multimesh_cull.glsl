@@ -238,10 +238,10 @@ struct ClusterJob {
 	uint cluster_count;
 	uint record_count; // records dispatched for (the instance job's count; 1 for a lone mesh)
 	uint command_offset; // first uint of this job's commands in ClusterCommands
-	uint count_slot; // the uint in ClusterCommands holding how many commands survived
+	uint count_slot; // the uint in ClusterCounts holding how many commands survived
 	uint flags; // 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
-	uint counters; // first uint in ClusterCommands of the per cluster counts of records it survived in
+	uint counters; // first uint in ClusterCounts of the per cluster counts of records it survived in
 	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
 	float lod_threshold; // screen share a cluster's error may cover (0: original geometry only)
 	float lod_floor; // least distance x multiplier (the shadow LOD floor)
@@ -249,7 +249,7 @@ struct ClusterJob {
 	// Two-phase prepass occlusion (flag 4 jobs): first uint in the list buffer of a bit per record slot x cluster, set
 	// when phase 1 drew the pair; 0xFFFFFFFF: none.
 	uint drawn_bits;
-	uint pad_c0;
+	float displacement; // how far the shader can move a vertex past the rest pose (the mesh's custom AABB), mesh units
 	uint pad_c1;
 	uint pad_c2;
 };
@@ -259,12 +259,19 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
 }
 cluster_jobs;
 
-// Draw counts, then per job: per cluster counts, and the compacted indexed indirect commands (index count, records,
-// first index, 0, first instance: where the cluster's list of records sits, from the instance job's list).
-layout(set = 0, binding = 6, std430) restrict buffer ClusterCommands {
+// Per job, the compacted indexed indirect commands (index count, records, first index, 0, first instance: where the
+// cluster's list of records sits, from the instance job's list).
+layout(set = 0, binding = 6, std430) restrict writeonly buffer ClusterCommands {
 	uint data[];
 }
 cluster_commands;
+
+// Draw counts (a slot per job), then per job its per cluster counts of the records each survived in. Apart from the
+// commands so that neither buffer passes the per buffer cap (MM_CULL_MAX_BUFFER_BYTES).
+layout(set = 0, binding = 14, std430) restrict buffer ClusterCounts {
+	uint data[];
+}
+cluster_counts;
 
 #if defined(MODE_CLUSTER) || defined(MODE_CLUSTER_FILL)
 
@@ -601,7 +608,7 @@ void main() {
 		}
 	}
 	vec3 centre = (m * vec4(c.sphere.xyz, 1.0)).xyz;
-	float radius = c.sphere.w * scale + cj.eye.w;
+	float radius = (c.sphere.w + cj.displacement) * scale + cj.eye.w;
 	bool visible = true;
 	for (uint p = 0u; p < cj.plane_count; p++) {
 		if (dot(cj.planes[p].xyz, centre) - cj.planes[p].w > radius) {
@@ -637,7 +644,7 @@ void main() {
 	if (visible) {
 		// Counted per cluster, and for a MultiMesh the record's list entry (fade bits too) appended to the cluster's
 		// list: MODE_CLUSTER_FILL turns each cluster into one instanced draw over the records it survived in.
-		uint k = atomicAdd(cluster_commands.data[cj.counters + ci], 1u);
+		uint k = atomicAdd(cluster_counts.data[cj.counters + ci], 1u);
 		if (cj.instance_job != 0xFFFFFFFFu) {
 			Job j = jobs.data[cj.instance_job];
 			lists.data[cj.cluster_list + ci * cj.record_count + k] = lists.data[j.list_offset + cj.band * j.count + slot];
@@ -649,12 +656,12 @@ void main() {
 	if (ci >= cj.cluster_count) {
 		return;
 	}
-	uint n = cluster_commands.data[cj.counters + ci];
+	uint n = cluster_counts.data[cj.counters + ci];
 	if (n == 0u) {
 		return;
 	}
 	Cluster c = clusters.data[ci];
-	uint at = cj.command_offset + atomicAdd(cluster_commands.data[cj.count_slot], 1u) * 5u;
+	uint at = cj.command_offset + atomicAdd(cluster_counts.data[cj.count_slot], 1u) * 5u;
 	cluster_commands.data[at + 0u] = c.range.y;
 	cluster_commands.data[at + 1u] = n;
 	cluster_commands.data[at + 2u] = c.range.x;

@@ -360,7 +360,7 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
 
 // Downloads: mark the build for this system.
 (() => {
-  const items = document.querySelectorAll('.dl-item');
+  const items = document.querySelectorAll('.dl-row');
   if (!items.length) return;
   const ua = navigator.userAgent, plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
   let os = '';

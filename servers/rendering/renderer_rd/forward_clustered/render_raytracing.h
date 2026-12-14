@@ -664,6 +664,10 @@ enum {
 	// Radiance cache (binding 45, raytracing_radiance_cache_inc.glsl): 16 uints an entry.
 	RT_RADIANCE_CACHE_ENTRIES = 1 << 18,
 	RT_RADIANCE_CACHE_UINTS = RT_RADIANCE_CACHE_ENTRIES * 16,
+	// ORCA's per-frame map after the cells (RT_ORCA_ENTRIES / RT_ORCA_BASE in raytracing_radiance_cache_inc.glsl):
+	// 8 uints an entry, 8 MiB, made only once ORCA is wanted.
+	RT_ORCA_ENTRIES = 1 << 18,
+	RT_ORCA_UINTS = RT_ORCA_ENTRIES * 8,
 	// Water caustics map (binding 46, raytracing_caustics_inc.glsl): three cascades of three slots,
 	// RES x RES texels for cascade 0 and RES_OUTER x RES_OUTER for the other two, 3 uints a texel,
 	// then 4 uints a slot of header. Must match the shader's. 13.5 MiB, and 9 MiB more for the lamp maps.
@@ -1036,9 +1040,8 @@ struct RTMaterialData {
 	uint32_t rt_sbt_offset = 0;
 	bool is_custom_shader = false;
 	float alpha_scissor_threshold = 0.5f; // A custom shader's alpha_scissor_threshold uniform (opacity micromaps).
-	RID uniform_buffer; // Unused since every material lives in the pool (kept for the validation layer's lookup).
-	uint32_t uniform_pool_slot = UINT32_MAX; // First slot of the material's run in the material UBO pool, or UINT32_MAX (unused)
-	uint32_t uniform_pool_slots = 0; // Slots in that run (uniform size rounded up to whole slots).
+	RID uniform_buffer; // Buffer pointer for mats > 512 bytes.
+	uint32_t uniform_pool_slot = UINT32_MAX; // Index into the material UBO pool, or UINT32_MAX (unused)
 	RID albedo_texture_rd;
 	RID normal_texture_rd;
 	RID orm_texture_rd;
@@ -1265,6 +1268,7 @@ struct RTMergedMMEntry {
 	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
 	uint64_t cached_mm_last_change = 0;
+	uint64_t source_id = 0; // Full RID id of the MultiMesh or particles it was built from: freed with them (prepare_frame).
 	bool blas_built_once = false;
 	bool indexed = false; // selects MODE_INDEXED vs MODE_NON_INDEXED variant
 	RTSurfaceData surface; // Traced geometry over the merged buffers, without motion vectors or BLAS.
@@ -1440,14 +1444,24 @@ struct RTShadowGroupTable {
 	HashMap<uint32_t, uint32_t> signature_to_group;
 	uint8_t self_shadow_bit = 0; // Group bit of SELF_SHADOWING casters; 0 when none this frame.
 	uint32_t max_groups = rt_ray_proxies_enabled() ? 5 : 6; // RT_PROXY_BIT takes the last group with ray proxies.
+	// rendering/pathtracing/tiny_far_cull: the last group bit under max_groups (0x80, or 0x40 beside RT_PROXY_BIT) becomes
+	// a camera-only lane. Tiny far instances move to it, so camera rays still meet them while shadow and bounce rays do not
+	// (RenderRaytracing::_apply_tiny_far_cull()).
+	// Set before reset(); world groups then share the rest (group_capacity()).
+	bool tiny_enabled = false;
+	uint8_t tiny_bit = 0;
 
 	static constexpr uint8_t group_bit(uint32_t p_group) { return uint8_t(1u << (2u + p_group)); }
+	// Groups for world casters: max_groups less the tiny lane when it is on.
+	uint32_t group_capacity() const { return tiny_bit ? max_groups - 1u : max_groups; }
 
 	void reset() {
 		caster_masks.clear();
 		group_signatures.clear();
 		signature_to_group.clear();
 		self_shadow_bit = 0;
+		max_groups = rt_ray_proxies_enabled() ? 5 : 6; // Follows the setting, so the tiny lane never lands on RT_PROXY_BIT.
+		tiny_bit = tiny_enabled ? group_bit(max_groups - 1u) : 0;
 	}
 
 	// Must run before group_bits_for_layers, so world groups never fill the slot or merge into it.
@@ -1492,13 +1506,13 @@ struct RTShadowGroupTable {
 		uint32_t group;
 		if (found) {
 			group = *found;
-		} else if (group_signatures.size() < max_groups) {
+		} else if (group_signatures.size() < group_capacity()) {
 			group = group_signatures.size();
 			group_signatures.push_back(sig);
 			signature_to_group.insert(sig, group);
 		} else {
-			WARN_PRINT_ONCE(vformat("Raytracing: more than %d shadow-caster layer groups in a frame; merging (shadows may over-cast).", max_groups));
-			group = max_groups - 1;
+			WARN_PRINT_ONCE(vformat("Raytracing: more than %d shadow-caster layer groups in a frame; merging (shadows may over-cast).", group_capacity()));
+			group = group_capacity() - 1;
 			group_signatures[group] |= sig;
 			signature_to_group.insert(sig, group);
 		}
@@ -1508,7 +1522,7 @@ struct RTShadowGroupTable {
 	uint8_t ray_mask_for_caster_mask(uint32_t p_caster_mask) const {
 		int64_t idx = caster_masks.find(p_caster_mask);
 		if (idx < 0) {
-			return rt_shadow_groups_mask(); // Unregistered (overflow): hit every group.
+			return rt_shadow_groups_mask() & ~tiny_bit; // Unregistered (overflow): hit every group.
 		}
 		uint8_t mask = 0;
 		for (uint32_t g = 0; g < group_signatures.size(); g++) {
@@ -1587,11 +1601,9 @@ struct RTViewportState {
 	// Light visibility memory (binding 44): a hash table of (place, light) -> recent
 	// shadow-ray hits and tries, which light selection reads. Kept across frames.
 	RID light_visibility_buffer;
-	Size2i light_visibility_pixels; // the per-pixel shadow outcomes after it (shadow_penumbra_reuse), 0 when none
 	RID radiance_cache_buffer;
-	// The buffer holds ORCA's per-frame map (RenderRaytracing::orca_wanted()) rather than history cells: cleared on the
-	// way back, so the history cache never reads the map as cells.
-	bool radiance_cache_holds_orca = false;
+	// The buffer also holds ORCA's per-frame map after the cells (RenderRaytracing::orca_wanted()).
+	bool radiance_cache_has_orca = false;
 	// Water caustics map (binding 46): made when first enabled, kept.
 	RID caustics_buffer;
 	uint32_t caustics_slot = 0; // written this frame
@@ -1644,6 +1656,15 @@ struct RTViewportState {
 	// so instances keep their persistent slots between; invalid for orthographic cameras.
 	bool cull_band_valid = false;
 	Transform3D cull_band_camera;
+	// rendering/pathtracing/tiny_far_cull, set by build_tlas() for _apply_tiny_far_cull(): the eye (trace space), the
+	// tangent of the angle an instance's bounding sphere must stay under, and the sun shadows' stretch.
+	bool tiny_cull_valid = false;
+	Vector3 tiny_cull_eye;
+	float tiny_cull_tan = 0.0f;
+	float tiny_cull_stretch = 1.0f;
+	// By main TLAS entry: the mask the entry had before it moved to the tiny lane, 0 while it has its own mask.
+	LocalVector<uint8_t> tiny_base_masks;
+	uint32_t tiny_culled = 0; // Entries on the tiny lane after the last build (render info).
 	Plane cull_band_planes[4];
 
 	// Set per frame: the screen-space sky texture was drawn and primary-ray
@@ -1652,9 +1673,6 @@ struct RTViewportState {
 	// Set per frame with it: the screen sky is drawn after the trace (docs/ideas/pt-sky-after-trace.md). Misses leave
 	// it out and write their throughput to RB_TEX_RT_SKY_WEIGHT; sky_after_trace_composite() adds sky x weight.
 	bool sky_after_trace = false;
-	// Set per frame: a full-detail opaque depth pre-pass was drawn into the render buffers' depth this frame, and
-	// camera rays start short of it (rendering/pathtracing/raster_first_hit; binding 29, RT_PARAM_RASTER_FIRST_HIT).
-	bool raster_first_hit = false;
 	Color default_bg_color; // The viewport clear color (ENV_BG_CLEAR_COLOR), from update_scene_ubo().
 	// The transparent pass's traced light cache (#72): two image pairs, written in turn.
 	RID light_cache[4];
@@ -1735,6 +1753,8 @@ class RenderRaytracing {
 	RID_Owner<RTMergedMMEntry> merged_mm_pool;
 	RTPoolSweep deformed_sweep; // TTL eviction of deformed_pool.
 	RTPoolSweep merged_mm_sweep; // TTL eviction of merged_mm_pool.
+	uint64_t merged_mm_resident_bytes = 0; // Last measure of merged_mm_pool (_evict_merged_mm_over_budget).
+	uint32_t merged_mm_budget_evicted = 0; // Entries the resident budget freed since the last RT_MEM_STATS line.
 
 	RTDeformedCacheEntry *_access_deformed_slot(RID &r_handle);
 	RTDeformedCacheEntry *_access_capture_entry(RID &r_handle);
@@ -1984,15 +2004,6 @@ class RenderRaytracing {
 		RID version_shader;
 		RID pipeline;
 	} sky_composite_shader;
-	// The sky's importance map for its light sample (sky_importance.glsl). Variant 1 reads an array radiance map.
-	struct SkyImportanceShader {
-		SkyImportanceShaderRD shader;
-		RID version;
-		RID version_shader[2];
-		RID pipeline[2];
-	} sky_importance_shader;
-	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
-	static void _rt_ir_pairing_tables(uint32_t *r_dst);
 	// Instanced MultiMesh copies whose TLAS records the GPU writes from their record buffer
 	// (rendering/pathtracing/gpu_tlas_records, multimesh_tlas_records.glsl; docs/ideas/gpu-tlas-records.md). Their
 	// records sit in the cage block (record_first counts on from cage_record_count) and share one entry per level and
@@ -2027,6 +2038,7 @@ class RenderRaytracing {
 	uint32_t mm_record_job_capacity = 0;
 	RID mm_record_view_buffer;
 	bool mm_gpu_records = false; // The pass is ready and the driver's records have a layout it writes.
+	bool mm_gpu_records_all = false; // rendering/pathtracing/gpu_tlas_records: every eligible copy, not only ray proxies.
 	struct MMRecordsShader {
 		MultimeshTlasRecordsShaderRD shader;
 		RID version;
@@ -2037,6 +2049,15 @@ class RenderRaytracing {
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	bool _write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base);
+	// The sky's importance map for its light sample (sky_importance.glsl). Variant 1 reads an array radiance map.
+	struct SkyImportanceShader {
+		SkyImportanceShaderRD shader;
+		RID version;
+		RID version_shader[2];
+		RID pipeline[2];
+	} sky_importance_shader;
+	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
+	static void _rt_ir_pairing_tables(uint32_t *r_dst);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
 	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
@@ -2065,6 +2086,7 @@ class RenderRaytracing {
 	void _snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count);
 	void _free_merged_mm_entry(RID p_handle);
 	void _print_mem_stats(uint32_t p_frame);
+	void _evict_merged_mm_over_budget(uint32_t p_frame);
 	uint32_t mem_stats_pending_surfaces = 0; // Summed over the frame's views for RT_MEM_STATS.
 	uint64_t trace_primitives = 0; // Primitives in this frame's TLAS (largest view), for the trace's dispatch sizing.
 
@@ -2120,6 +2142,8 @@ private:
 	RTPlanArena &_open_plan_arena(RTViewportState *p_state, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx);
 	void _update_trace_origin(RTViewportState *p_state, const RenderDataRD *p_render_data);
 	void _update_cull_band(RTViewportState *p_state, const RenderDataRD *p_render_data);
+	void _update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data);
+	void _apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent);
 
 	// Persistent instance slots (render_raytracing_persistent.h).
 	bool _persistent_wanted(const RenderDataRD *p_render_data) const;
@@ -2170,6 +2194,8 @@ private:
 	uint64_t omm_processed_frame = UINT64_MAX;
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
+	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
+	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
 	RID omm_sampler;
 	// MultiMesh records near enough to dice on their own, per surface this view: the merged capture collapses them
 	// (capture_skip_records) and each traces its own dice mesh as a TLAS instance of its own.
@@ -2207,6 +2233,7 @@ private:
 	struct OmmStats {
 		uint32_t baked = 0;
 		uint32_t failed = 0;
+		uint32_t over_budget = 0; // Surfaces the scene budget left without a micromap.
 		uint64_t micromap_bytes = 0;
 		uint64_t descriptors = 0;
 		uint64_t primitives = 0;
@@ -2387,24 +2414,19 @@ private:
 	void _free_viewport_state_internal(RTViewportState *p_state);
 
 	// Material UBO sub-allocation pool. One large device-address buffer divided
-	// into fixed-size slots; a material larger than one slot takes a run of
-	// adjacent slots. The pool is bound in the trace's uniform set (binding 60)
-	// so the render graph orders every update before the trace and waits for
-	// the initial upload: hit shaders only read it through BDA.
+	// into fixed-size slots for performance reasons, and easier to debug.
 	RID mat_ubo_pool_buffer;
 	uint64_t mat_ubo_pool_bda = 0;
-	HashMap<uint32_t, LocalVector<uint32_t>> mat_ubo_pool_free_runs; // Run length -> first slots of free runs.
+	LocalVector<uint32_t> mat_ubo_pool_free_slots;
+	uint32_t mat_ubo_pool_free_count = 0;
 	uint32_t mat_ubo_pool_next_slot = 0;
 
 	void mat_ubo_pool_ensure_initialized();
 	static bool _debug_skip_custom_hit_group(RID p_material);
-	uint32_t mat_ubo_pool_allocate(uint32_t p_slots); // Returns the first slot of a run of p_slots, or UINT32_MAX if the pool is exhausted.
-	void mat_ubo_pool_release(uint32_t p_slot, uint32_t p_slots);
-	void mat_ubo_pool_update(uint32_t p_slot, uint32_t p_slots, const void *p_data, uint32_t p_size);
+	uint32_t mat_ubo_pool_allocate(); // Returns slot index or UINT32_MAX if pool is exhausted.
+	void mat_ubo_pool_release(uint32_t p_slot);
+	void mat_ubo_pool_update(uint32_t p_slot, const void *p_data, uint32_t p_size);
 	uint64_t mat_ubo_pool_get_address(uint32_t p_slot) const;
-	uint64_t mat_ubo_pool_get_zero_address() const; // A run of zeros as large as the biggest material, never written.
-	static uint32_t mat_ubo_pool_slots_for(uint32_t p_size);
-	static bool _material_uniform_guards();
 
 	// Frees the uniform buffer of a material that didn't fit a pool slot.
 	void _mat_free_dedicated_buffer(RTMaterialData *p_mat_data);
@@ -2575,7 +2597,8 @@ public:
 	uint32_t add_cage_job(const void *p_surf, const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_entry_base,
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
-	bool has_mm_gpu_records() const { return mm_gpu_records; }
+	// Whether a still MultiMesh copy is written on the GPU: every eligible one with gpu_tlas_records, ray proxy copies always.
+	bool has_mm_gpu_records(bool p_ray_proxy = false) const { return mm_gpu_records && (mm_gpu_records_all || p_ray_proxy); }
 	// Queues the GPU-written records of p_count instanced MultiMesh copies (multimesh_tlas_records.glsl); returns the
 	// first record's index in the cage block.
 	uint32_t add_mm_record_job(const MMRecordJob &p_job, RID p_mm_buffer);
@@ -2606,10 +2629,7 @@ public:
 	uint32_t gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances = nullptr);
 	// The world grid of positional light lists the shaders pick lights from (layout in
 	// render_raytracing.cpp).
-	static void build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid, uint32_t p_frame = 0, float p_power_cull_threshold = 0.0f);
-	// Light power culling (render_raytracing.cpp, before build_light_grid).
-	static float light_power_cull_xi(const float *p_position, uint32_t p_frame);
-	static float light_power_cull_radius(const RT_LightData &p_light, uint32_t p_frame, float p_threshold);
+	static void build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid);
 	LocalVector<RT_LightData> rt_light_scratch;
 	LocalVector<uint32_t> rt_light_grid_scratch;
 	LocalVector<RID> rt_light_instances_scratch; // light instances by index (light reuse)
@@ -2638,18 +2658,15 @@ public:
 	// The sky after the trace: rendering/pathtracing/sky_after_trace (RT_SKY_AFTER_TRACE=0/1 overrides it), with a
 	// single view. The weight texture is made on first use.
 	static bool sky_after_trace_wanted();
-	// rendering/pathtracing/raster_first_hit (RT_RASTER_FIRST_HIT=0/1 overrides it): the margin camera rays start short
-	// of the depth pre-pass's surface by, or 0 when off.
-	static float raster_first_hit_margin();
 	void rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_render_buffers, bool p_used);
 	// The after-trace sky's depth mask (pt-sky-after-trace.md "Sky mask"): the weight's alpha is 0 where camera rays
 	// reached the sky, 1 elsewhere; copied into a D16 mask, the sky's own depth test (GREATER_OR_EQUAL at depth 0)
 	// rejects every other pixel before shading, as the raster sky's test against scene depth does.
 	static bool sky_after_trace_mask_wanted();
-	// ORCA, the radiance cache rebuilt every frame (rendering/pathtracing/radiance_cache_per_frame,
-	// docs/ideas/orca-radiance-cache.md): the trace runs as a sparse pass then a reconstruction pass, in the history
-	// cache's buffer, which is off meanwhile. Not with indirect light reuse or a depth composite.
-	static bool orca_wanted(const RTViewportState *p_state, uint32_t p_rt_flags);
+	// ORCA, a radiance cache rebuilt every frame (rendering/pathtracing/radiance_cache_per_frame,
+	// docs/ideas/orca-radiance-cache.md): the trace runs as a sparse pass then a reconstruction pass, the map after the
+	// history cache's cells in its buffer. Not with indirect light reuse or a depth composite.
+	static bool orca_wanted(uint32_t p_rt_flags);
 	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
 	static bool sky_band_beside_trace_wanted();
 	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
@@ -2679,9 +2696,6 @@ public:
 #endif
 
 	SceneShaderRaytracing *get_shader() const { return shader; }
-	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_CAUSTICS while caustics would not run
-	// (off, or no material bounds a medium): the traced variants' spec-constant elision bits.
-	uint32_t scene_elision_flags();
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }

@@ -530,7 +530,6 @@ private:
 	VRSMethod vrs_method = VRS_METHOD_NONE;
 	DataFormat vrs_format = DATA_FORMAT_MAX;
 	Size2i vrs_texel_size;
-	Size2i vrs_max_fragment_size = Size2i(1, 1); // Berlenga: the coarsest fragment the rate attachment can ask for.
 
 	static RDG::ResourceUsage _vrs_usage_from_method(VRSMethod p_method);
 	static RDD::PipelineStageBits _vrs_stages_from_method(VRSMethod p_method);
@@ -541,7 +540,6 @@ public:
 	VRSMethod vrs_get_method() const;
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
-	Size2i vrs_get_max_fragment_size() const { return vrs_max_fragment_size; }
 
 	/*********************/
 	/**** FRAMEBUFFER ****/
@@ -1284,9 +1282,15 @@ private:
 	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
 	String pipeline_cache_file_path;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t pipeline_cache_check_usec = 0;
+	// Guards the fields above, never held across a driver call. The driver's cache reads wait while another thread
+	// compiles a pipeline against that cache (minutes for a large ray tracing pipeline), so they run on the save task
+	// and under no lock the render thread takes.
+	Mutex pipeline_cache_mutex;
 
 	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
+	void _update_pipeline_cache_now(bool p_closing);
 
 	struct ComputePipeline {
 		RID shader;
@@ -2039,10 +2043,11 @@ public:
 	void draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances = 1, uint32_t p_procedural_vertices = 0);
 	void draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
 	// Indexed indirect draws, as many as the uint32 at p_count_offset in the same buffer says (at most p_max_draw_count).
-	void draw_list_draw_indexed_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride);
+	// p_count_buffer: the buffer holding the count (null: p_buffer), so commands and counts can sit in separate buffers.
+	void draw_list_draw_indexed_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride, RID p_count_buffer = RID());
 
 private:
-	void _draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset);
+	void _draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset, RID p_count_buffer = RID());
 
 public:
 	// Mesh shading pipelines (is_mesh_shading_supported()): p_x * p_y * p_z task workgroups, or mesh workgroups

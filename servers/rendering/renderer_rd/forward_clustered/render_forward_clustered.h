@@ -30,7 +30,6 @@
 
 #pragma once
 
-#include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
@@ -104,7 +103,6 @@ protected:
 	/* Scene Shader */
 
 	SceneShaderForwardClustered scene_shader;
-	PageFeedbackRD page_feedback; // PAGE_FEEDBACK requests (virtual textures), set 1 binding 47
 
 public:
 	virtual bool supports_cached_shadows() const override { return true; }
@@ -373,10 +371,6 @@ protected:
 
 	// When changing any of these enums, remember to change the corresponding enums in the shader files as well.
 	enum {
-		// Single-pass cascades: the instance's cascade (bits 0-1); a culled MultiMesh's records' cascades in CullListViews
-		// (bit 16, which only particles use for their trail).
-		INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT = 0,
-		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
 		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
@@ -587,20 +581,9 @@ protected:
 			Vector3 copy_from_pos;
 			// Only the copy: a cached cascade's layer scrolled into the other one before its pages are drawn.
 			bool copy_only = false;
-			// Single-pass cascades: the ShadowViews buffer (shadow_views_buffers) this pass draws with, -1: none.
-			int shadow_views = -1;
-			// Grouped shadow copies (group_shadow_cache_copies): a lone copy into the atlas goes with the other atlas copies,
-			// and a pass drawn over such copies (single-pass cascades) after them.
-			bool copy_to_atlas = false;
-			bool after_copies = false;
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
-		// Single-pass cascades (docs/ideas/shadow-caching.md): per merged pass this frame, its cascades' clip rects
-		// and scene data; a one-cascade stand-in for every other pass.
-		LocalVector<RID> shadow_views_buffers;
-		uint32_t shadow_views_used = 0;
-		RID shadow_views_dummy;
 
 		void grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append);
 	} scene_state;
@@ -663,11 +646,6 @@ protected:
 
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_alpha_only = false);
-	// Path tracer's raster first hit (render_forward_clustered_pt.cpp): an alpha-only fill also puts every surface
-	// the raster depth pre-pass draws into the opaque list, and counts the surfaces the path tracer's camera rays
-	// see as opaque that the pre-pass leaves out (their depth would be missing, so the bound is off that frame).
-	bool fill_first_hit_depth = false;
-	uint32_t first_hit_depth_missing = 0;
 
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 
@@ -757,6 +735,10 @@ protected:
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
+		// The mesh's shadow mesh surface when it has this surface's own vertex format: shadow passes (not the camera's
+		// depth prepass) draw it with the surface's own material and pick its LOD from its own list. Lets a mesh carry
+		// cheaper shadow-only levels, such as foliage merged to the shadow texel (coverage kept).
+		void *surface_shadow_only = nullptr;
 
 		// Set on the surface's own material pass. next_pass and overlay passes reuse the surface but are not traced.
 		bool rt_base_pass = false;
@@ -1067,35 +1049,6 @@ protected:
 	void _render_shadow_begin();
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
 	void _render_shadow_process();
-	// Single-pass cascades: a directional light's cached cascades gathered by _render_shadow_pass() and drawn over
-	// their copied layers in one pass per light when the shadows are processed.
-	struct ShadowViewPending {
-		RID light;
-		RID framebuffer;
-		Rect2i rect; // the cascade's rectangle of the atlas
-		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
-		Projection projection;
-		Transform3D transform;
-		float zfar = 0.0;
-		bool reverse_cull_face = false;
-		bool use_pancake = false;
-		bool flip_y = false;
-		float lod_distance_multiplier = 0.0;
-		float screen_mesh_lod_threshold = 0.0;
-		uint32_t receiver_mask = 0xFFFFFFFF;
-		RenderingServerTypes::RenderInfo *render_info = nullptr;
-		Size2i viewport_size;
-		Transform3D main_cam_transform;
-	};
-	LocalVector<ShadowViewPending> shadow_view_pending;
-	uint32_t fill_instance_flags_or = 0; // OR'd into every instance's flags by _fill_instance_data()
-	RID shadow_views_bind; // the ShadowViews buffer for the render pass uniform set being made
-	// Single-pass cascades: _fill_instance_data() also keeps a copy of each instance's data from this element on.
-	LocalVector<SceneState::InstanceData> *fill_instance_capture = nullptr;
-	uint32_t fill_instance_capture_from = 0;
-	void _render_shadow_flush_views();
-	void _render_shadow_append_views(const ShadowViewPending *p_views, uint32_t p_count);
-	RID _shadow_views_buffer(uint32_t p_index);
 	void _render_shadow_end();
 	static bool shadow_copies_grouped(); // rendering/lights_and_shadows/group_shadow_cache_copies, env RD_SHADOW_COPIES_GROUPED.
 
@@ -1253,10 +1206,6 @@ protected:
 		};
 		static_assert(sizeof(JobView) == 160);
 		LocalVector<JobView> job_views;
-		// Single-pass cascades (_render_shadow_append_views()): the multi-view job a surface's element draws in place of
-		// its own, and whether the element just culled drew one (its instance then reads its cascade per record).
-		HashMap<const GeometryInstanceSurfaceDataCache *, uint32_t> forced_job;
-		bool element_multi_view = false;
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;
 		uint32_t job_views_uploaded = 0;
@@ -1381,6 +1330,16 @@ protected:
 		HashSet<uint32_t> stat_clustered_jobs; // instance jobs whose draws go through cluster jobs
 		uint32_t stat_shadow_views = 0;
 		uint32_t list_used = 0;
+		// What this render's jobs wanted past a full buffer, summed (each refused job's own size): the next frame grows to
+		// used + spill in one step. Without it a frame only asked for the used part plus its largest refused job, and a
+		// view that wants several times the room grew by doubling over many frames, its plants drawn uncut meanwhile.
+		uint64_t job_spill = 0;
+		uint64_t list_spill = 0;
+		uint64_t command_spill = 0;
+		uint64_t job_view_spill = 0;
+		uint64_t cluster_job_spill = 0;
+		uint64_t cluster_command_spill = 0;
+		uint64_t cluster_count_spill = 0;
 		uint32_t jobs_dispatched = 0;
 		uint32_t commands_dispatched = 0;
 
@@ -1409,16 +1368,17 @@ protected:
 			uint32_t cluster_count;
 			uint32_t record_count;
 			uint32_t command_offset; // uints into cluster_command_buffer: a command per cluster (compacted)
-			uint32_t count_slot; // how many commands
+			uint32_t count_slot; // uint in cluster_count_buffer: how many commands
 			uint32_t flags; // 1: backface cones, 2: against the depth pyramid
 			uint32_t band; // the instance job's LOD band it reads
-			uint32_t counters; // uints into cluster_command_buffer: per cluster, the records it survived in
+			uint32_t counters; // uints into cluster_count_buffer: per cluster, the records it survived in
 			uint32_t cluster_list; // into the list buffer: per cluster, record_count entries (MultiMesh only)
 			float lod_threshold; // cluster LOD (step 5c): 0 draws the original geometry only
 			float lod_floor;
 			float lod_eye[4]; // xyz: the main camera, w: the LOD distance multiplier
 			uint32_t drawn_bits; // two-phase prepass (flag 4): a bit per record slot x cluster phase 1 drew; 0xFFFFFFFF: none
-			uint32_t pad_c[3];
+			float displacement; // how far a vertex can move past the rest box (the mesh's custom AABB), mesh units
+			uint32_t pad_c[2];
 		};
 		static_assert(sizeof(ClusterJob) == 240);
 		RID pipeline_cluster;
@@ -1427,14 +1387,20 @@ protected:
 		LocalVector<RID> cluster_job_multimesh; // null for a lone mesh
 		LocalVector<RID> cluster_job_table;
 		LocalVector<RID> cluster_job_index_array;
-		uint32_t cluster_commands_used = 0; // uints after the count slots
+		uint32_t cluster_commands_used = 0; // uints
+		uint32_t cluster_counts_used = 0; // uints after the count slots
 		uint32_t cluster_jobs_dispatched = 0;
 		uint32_t cluster_job_capacity = 0;
 		uint32_t cluster_command_capacity = 0; // uints
+		uint32_t cluster_count_capacity = 0; // uints after the count slots
 		uint32_t cluster_job_needed = 0;
 		uint32_t cluster_command_needed = 0;
+		uint32_t cluster_count_needed = 0;
 		RID cluster_job_buffer;
-		RID cluster_command_buffer; // cluster_job_capacity count slots, then the commands
+		// Two buffers, each under MM_CULL_MAX_BUFFER_BYTES: the compacted commands (5 uints per cluster), and the
+		// counts (cluster_job_capacity count slots, then per cluster the records it survived in).
+		RID cluster_command_buffer;
+		RID cluster_count_buffer;
 		RID dummy_buffer; // set 1 for a lone mesh
 		RID dummy_set;
 		bool view_shadow = false;
@@ -1452,21 +1418,6 @@ protected:
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
-	// A shadow view's cull state (_mm_cull_set_view() and the receiver mask), kept for a multi-view job.
-	struct MultiMeshViewCull {
-		Plane planes[6];
-		uint32_t plane_count = 0;
-		Vector3 eye;
-		bool lod = false;
-		float lod_multiplier = 0.0f;
-		float lod_threshold = 0.0f;
-		float lod_floor = 0.0f;
-		bool camera_free = false;
-		uint32_t receiver_mask = 0xFFFFFFFF;
-	};
-	void _mm_cull_view_snapshot(MultiMeshViewCull &r_view) const;
-	// One job for a MultiMesh surface in the cascades of p_mask (at their p_lods), 0xFFFFFFFF when it can't be one.
-	uint32_t _mm_cull_multi_view_job(GeometryInstanceSurfaceDataCache *p_surface, const MultiMeshViewCull *p_views, const uint32_t *p_lods, uint32_t p_mask);
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.

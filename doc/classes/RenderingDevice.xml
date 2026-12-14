@@ -2915,6 +2915,9 @@
 		<constant name="SUPPORTS_SHADER_DEVICE_CLOCK" value="14" enum="Features">
 			Support for a device-wide shader clock. On Vulkan, requires [code]VK_KHR_shader_clock[/code] and its [code]shaderDeviceClock[/code] feature. Clock ticks are coherent across ray tracing calls and shader invocation reordering, but their period is implementation-dependent.
 		</constant>
+		<constant name="SUPPORTS_VERTEX_PIPELINE_STORES" value="15" enum="Features">
+			Support for storage buffer writes from vertex shaders. On Vulkan, requires the [code]vertexPipelineStoresAndAtomics[/code] feature.
+		</constant>
 		<constant name="SUPPORTS_RAYTRACING_INVOCATION_REORDER" value="16" enum="Features">
 			Support for shader execution reordering in ray tracing pipelines. On Vulkan, requires [code]VK_EXT_ray_tracing_invocation_reorder[/code] and its [code]rayTracingInvocationReorder[/code] feature. The path tracer uses it only when this is supported.
 		</constant>
@@ -2923,8 +2926,6 @@
 		</constant>
 		<constant name="SUPPORTS_COMPUTE_SHADER_DERIVATIVES" value="18" enum="Features">
 			Support for derivatives in compute shaders over 2x2 quads of a workgroup ([code]dFdx[/code], [code]fwidth[/code] and implicit level of detail texture reads). On Vulkan, requires [code]VK_KHR_compute_shader_derivatives[/code] or [code]VK_NV_compute_shader_derivatives[/code] and its [code]computeDerivativeGroupQuads[/code] feature. Shaders enable it with [code]#extension GL_NV_compute_shader_derivatives[/code] and [code]layout(derivative_group_quadsNV) in;[/code].
-		<constant name="SUPPORTS_VERTEX_PIPELINE_STORES" value="15" enum="Features">
-			Support for storage buffer writes from vertex shaders. On Vulkan, requires the [code]vertexPipelineStoresAndAtomics[/code] feature.
 		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.

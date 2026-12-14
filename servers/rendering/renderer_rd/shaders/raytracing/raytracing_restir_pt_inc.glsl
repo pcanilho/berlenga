@@ -11,7 +11,7 @@
 // Slice 4b: a positional light's sample in the unified reservoir is the light's index and the two random numbers u
 // its cone sample took; it moves to another surface by replaying u there (random replay, Jacobian 1 in primary
 // sample space). Its value at a surface: the light's unshadowed contribution through the BSDF, as
-// lights_evaluate_light() takes it for a lamp, from p_origin (the surface's shadow ray origin). r_L, r_dist: the shadow ray.
+// lights_evaluate_light() takes it, from p_origin (the surface's shadow ray origin). r_L, r_dist: the shadow ray.
 vec3 rt_pt_light_unshadowed(RTLightData light, vec3 p_origin, vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, vec2 u, uint p_layers,
 		out vec3 r_L, out float r_dist) {
 	r_L = N;
@@ -88,14 +88,14 @@ void rt_pt_lobe_taken(uint p_total_bounces, MaterialProperties p_material, float
 // state back through the payload) picks the same lobe with the same numbers.
 void rt_pt_lobe_begin(PathState ps) {
 	if (rt_ir_enabled() && RT_IN_TRACE && rt_pt_x1_here && get_total_bounces(ps.packed_bounces_flags) == 0u) {
-		rt_ir.data[rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 25u] = ps.rng_state;
+		rt_ir.data[rt_ir_phys(rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 25u)] = ps.rng_state;
 	}
 }
 
 // The density of the bounce direction over all of x1's lobes (surface_continuation_pdf()), for the initial reservoir.
 void rt_pt_x1_pdf(float p_pdf) {
 	if (rt_pt_lobe_armed) {
-		rt_ir.data[rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 14u] = floatBitsToUint(p_pdf);
+		rt_ir.data[rt_ir_phys(rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 14u)] = floatBitsToUint(p_pdf);
 	}
 }
 
@@ -170,7 +170,7 @@ void rt_pt_guide_weight(vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, 
 // hit, x2, shades its own light with the path's stream as the trace did (shade_local_surface()), without the radiance
 // cache, caustics, guides or any record or memory write, and rt_pt_x2_eval() reports its BSDF towards x3.
 bool rt_pt_replaying() {
-	return (RT_FLAGS & (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID)) == (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_IR_PASS_HYBRID);
+	return (RT_FLAGS & (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED)) == (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_PASSES | RT_FLAG_IR_ENHANCED);
 }
 
 // Whether x2 (the bounce's hit off a reused camera hit, p_flags its path's flags on arrival) may start a hybrid shift:
@@ -242,10 +242,10 @@ void rt_pt_x2_eval(vec3 p_hit_pos, vec3 Ng, float p_hit_t, MaterialProperties p_
 		ps.bsdf_pdf = pdf;
 	} else {
 		uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
-		rt_ir.data[b + 26u] = floatBitsToUint(pdf);
-		rt_ir.data[b + 27u] = floatBitsToUint(f.r);
-		rt_ir.data[b + 28u] = floatBitsToUint(f.g);
-		rt_ir.data[b + 29u] = floatBitsToUint(f.b);
+		rt_ir.data[rt_ir_phys(b + 26u)] = floatBitsToUint(pdf);
+		rt_ir.data[rt_ir_phys(b + 27u)] = floatBitsToUint(f.r);
+		rt_ir.data[rt_ir_phys(b + 28u)] = floatBitsToUint(f.g);
+		rt_ir.data[rt_ir_phys(b + 29u)] = floatBitsToUint(f.b);
 	}
 }
 
@@ -254,17 +254,17 @@ void rt_pt_x1_record(vec3 p_hit_pos, vec3 p_prev_pos, vec3 N, vec3 Ng, MaterialP
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
 	vec3 w = rt_pt_lobe_armed ? rt_pt_throughput : vec3(0.0);
 	vec3 d = p_prev_pos - p_hit_pos;
-	rt_ir.data[b] = packHalf2x16(w.rg);
-	rt_ir.data[b + 1u] = packHalf2x16(vec2(w.b, p_material.roughness));
-	rt_ir.data[b + 2u] = rt_ir_pack_dir(N);
-	rt_ir.data[b + 3u] = rt_ir_pack_dir(Ng);
-	rt_ir.data[b + 4u] = packHalf2x16(d.xy);
-	rt_ir.data[b + 5u] = packHalf2x16(vec2(d.z, p_material.dielectricF0));
-	rt_ir.data[b + 10u] = packHalf2x16(p_material.baseColor.rg);
-	rt_ir.data[b + 11u] = packHalf2x16(vec2(p_material.baseColor.b, p_material.metalness));
-	rt_ir.data[b + 12u] = packHalf2x16(p_material.energyCompensation.rg);
+	rt_ir.data[rt_ir_phys(b)] = packHalf2x16(w.rg);
+	rt_ir.data[rt_ir_phys(b + 1u)] = packHalf2x16(vec2(w.b, p_material.roughness));
+	rt_ir.data[rt_ir_phys(b + 2u)] = rt_ir_pack_dir(N);
+	rt_ir.data[rt_ir_phys(b + 3u)] = rt_ir_pack_dir(Ng);
+	rt_ir.data[rt_ir_phys(b + 4u)] = packHalf2x16(d.xy);
+	rt_ir.data[rt_ir_phys(b + 5u)] = packHalf2x16(vec2(d.z, p_material.dielectricF0));
+	rt_ir.data[rt_ir_phys(b + 10u)] = packHalf2x16(p_material.baseColor.rg);
+	rt_ir.data[rt_ir_phys(b + 11u)] = packHalf2x16(vec2(p_material.baseColor.b, p_material.metalness));
+	rt_ir.data[rt_ir_phys(b + 12u)] = packHalf2x16(p_material.energyCompensation.rg);
 	// The modes take the high half: no coat is kept, since rt_pt_x1_eligible() surfaces have none.
-	rt_ir.data[b + 13u] = (packHalf2x16(vec2(p_material.energyCompensation.b, 0.0)) & 0xFFFFu) |
+	rt_ir.data[rt_ir_phys(b + 13u)] = (packHalf2x16(vec2(p_material.energyCompensation.b, 0.0)) & 0xFFFFu) |
 			(((p_material.diffuseMode & 0xFFu) | ((p_material.specularMode & 0xFFu) << 8u)) << 16u);
 }
 
@@ -277,12 +277,12 @@ bool rt_pt_defers_lights(vec3 p_hit_pos, vec3 p_origin, MaterialProperties p_mat
 	}
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
 	bool defer = RT_GET_MAX_BOUNCES() > 0u && rt_pt_x1_eligible(p_material) && !light_reuse_enabled() && !rt_caustics_covers(p_hit_pos);
-	rt_ir.data[b + 15u] = 0u;
-	rt_ir.data[b + 23u] = defer ? (0x80000000u | (p_shadow_mask & 0xFFu) | ((p_layers & 0xFFFFFu) << 8u)) : 0u;
+	rt_ir.data[rt_ir_phys(b + 15u)] = 0u;
+	rt_ir.data[rt_ir_phys(b + 23u)] = defer ? (0x80000000u | (p_shadow_mask & 0xFFu) | ((p_layers & 0xFFFFFu) << 8u)) : 0u;
 	if (defer) {
 		vec3 d = p_origin - p_hit_pos;
-		rt_ir.data[b + 24u] = packHalf2x16(d.xy);
-		rt_ir.data[b + 22u] = (rt_ir.data[b + 22u] & 0xFFFFu) | (packHalf2x16(vec2(0.0, d.z)) & 0xFFFF0000u);
+		rt_ir.data[rt_ir_phys(b + 24u)] = packHalf2x16(d.xy);
+		rt_ir.data[rt_ir_phys(b + 22u)] = (rt_ir.data[rt_ir_phys(b + 22u)] & 0xFFFFu) | (packHalf2x16(vec2(0.0, d.z)) & 0xFFFF0000u);
 	}
 	return defer;
 }
@@ -297,18 +297,40 @@ vec3 rt_pt_x1_lights(vec3 p_origin, vec3 N, vec3 V, MaterialProperties p_materia
 	rt_pt_cap_light = 0u;
 	rt_pt_cap_u = vec2(0.0);
 	rt_pt_cap_vis = vec3(-1.0);
+	rt_pt_cap_added = vec3(0.0);
+#ifdef RT_SHADOW_DEFER_NEE
+	rt_pt_cap_req = RT_PT_CAP_NONE;
+#endif
 	vec3 lit = lights_evaluate_direct_lighting_per_group(p_origin, N, V, p_material, rng_state, false, p_light_count, p_layers, p_shadow_mask);
 	rt_pt_capture = false;
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
 	vec3 added = rt_pt_cap_light != 0u ? rt_pt_cap_added : vec3(0.0);
-	rt_ir.data[b + 15u] = 0x80000000u | rt_pt_cap_light;
-	rt_ir.data[b + 16u] = packUnorm2x16(rt_pt_cap_u);
-	rt_ir.data[b + 17u] = floatBitsToUint(rt_pt_cap_pdf);
-	rt_ir.data[b + 18u] = floatBitsToUint(added.r);
-	rt_ir.data[b + 19u] = floatBitsToUint(added.g);
-	rt_ir.data[b + 20u] = floatBitsToUint(added.b);
-	rt_ir.data[b + 21u] = packHalf2x16(rt_pt_cap_vis.rg);
-	rt_ir.data[b + 22u] = (rt_ir.data[b + 22u] & 0xFFFF0000u) | (packHalf2x16(vec2(rt_pt_cap_vis.b, 0.0)) & 0xFFFFu);
+	rt_ir.data[rt_ir_phys(b + 15u)] = 0x80000000u | rt_pt_cap_light;
+	rt_ir.data[rt_ir_phys(b + 16u)] = packUnorm2x16(rt_pt_cap_u);
+	rt_ir.data[rt_ir_phys(b + 17u)] = floatBitsToUint(rt_pt_cap_pdf);
+	rt_ir.data[rt_ir_phys(b + 18u)] = floatBitsToUint(added.r);
+	rt_ir.data[rt_ir_phys(b + 19u)] = floatBitsToUint(added.g);
+	rt_ir.data[rt_ir_phys(b + 20u)] = floatBitsToUint(added.b);
+	rt_ir.data[rt_ir_phys(b + 21u)] = packHalf2x16(rt_pt_cap_vis.rg);
+	rt_ir.data[rt_ir_phys(b + 22u)] = (rt_ir.data[rt_ir_phys(b + 22u)] & 0xFFFF0000u) | (packHalf2x16(vec2(rt_pt_cap_vis.b, 0.0)) & 0xFFFFu);
 	return lit;
 }
+
+#ifdef RT_SHADOW_DEFER_NEE
+// After rt_shadow_resolve(): a captured positional sample whose shadow ray was queued (shadow_single_site) gets the
+// transmittance and light rt_pt_x1_lights() could not know yet (it wrote none, -1: no candidate until now).
+void rt_pt_x1_light_resolved() {
+	if (rt_pt_cap_req != RT_PT_CAP_RESOLVED) {
+		rt_pt_cap_req = RT_PT_CAP_NONE;
+		return;
+	}
+	rt_pt_cap_req = RT_PT_CAP_NONE;
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
+	rt_ir.data[rt_ir_phys(b + 18u)] = floatBitsToUint(rt_pt_cap_added.r);
+	rt_ir.data[rt_ir_phys(b + 19u)] = floatBitsToUint(rt_pt_cap_added.g);
+	rt_ir.data[rt_ir_phys(b + 20u)] = floatBitsToUint(rt_pt_cap_added.b);
+	rt_ir.data[rt_ir_phys(b + 21u)] = packHalf2x16(rt_pt_cap_vis.rg);
+	rt_ir.data[rt_ir_phys(b + 22u)] = (rt_ir.data[rt_ir_phys(b + 22u)] & 0xFFFF0000u) | (packHalf2x16(vec2(rt_pt_cap_vis.b, 0.0)) & 0xFFFFu);
+}
+#endif
 #endif

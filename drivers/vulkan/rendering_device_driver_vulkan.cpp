@@ -444,14 +444,14 @@ uint32_t RenderingDeviceDriverVulkan::SubgroupCapabilities::supported_stages_fla
 	if (supported_stages & VK_SHADER_STAGE_INTERSECTION_BIT_KHR) {
 		flags += SHADER_STAGE_INTERSECTION_BIT;
 	}
+	if (supported_stages & VK_SHADER_STAGE_CALLABLE_BIT_KHR) {
+		flags += SHADER_STAGE_CALLABLE_BIT;
+	}
 	if (supported_stages & VK_SHADER_STAGE_TASK_BIT_EXT) {
 		flags += SHADER_STAGE_TASK_BIT;
 	}
 	if (supported_stages & VK_SHADER_STAGE_MESH_BIT_EXT) {
 		flags += SHADER_STAGE_MESH_BIT;
-	}
-	if (supported_stages & VK_SHADER_STAGE_CALLABLE_BIT_KHR) {
-		flags += SHADER_STAGE_CALLABLE_BIT;
 	}
 
 	return flags;
@@ -810,6 +810,8 @@ void RenderingDeviceDriverVulkan::_check_driver_workarounds(const VkPhysicalDevi
 	}
 
 	if (p_driver_properties != nullptr) {
+		lavapipe_stale_indirect_count = p_driver_properties->driverID == VK_DRIVER_ID_MESA_LLVMPIPE;
+
 		// Workaround for Adreno drivers where ubershaders with a lot of constant literals crash the compiler.
 		driver_workarounds.disable_ubershaders =
 				p_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM &&
@@ -1286,7 +1288,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 					ptlas_features.partitionedAccelerationStructure;
 		}
 		if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && !opacity_micromap_capabilities.supported) {
-			WARN_PRINT("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
+			// On by default, so a device without them is ordinary: verbose only.
+			print_verbose("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
 		}
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
 		shader_capabilities.compute_derivative_quads_is_supported = compute_derivatives_features.computeDerivativeGroupQuads;
@@ -2306,6 +2309,17 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 	breadcrumb_buffer = buffer_create(2u * sizeof(uint32_t) * BREADCRUMB_BUFFER_ENTRIES, BufferUsageBits::BUFFER_USAGE_TRANSFER_TO_BIT, MemoryAllocationType::MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
 	breadcrumb_labels.resize(BREADCRUMB_BUFFER_ENTRIES);
 #endif
+
+	if (lavapipe_stale_indirect_count && draw_indirect_count_support) {
+		lavapipe_count_ones = buffer_create(sizeof(uint32_t), BUFFER_USAGE_INDIRECT_BIT, MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
+		uint8_t *ones = lavapipe_count_ones ? buffer_map(lavapipe_count_ones) : nullptr;
+		if (ones != nullptr) {
+			const uint32_t all_draws = UINT32_MAX;
+			memcpy(ones, &all_draws, sizeof(all_draws));
+			buffer_unmap(lavapipe_count_ones);
+		}
+		print_verbose("Vulkan: lavapipe draws plain indirect draws through the count path (stale indirect count workaround).");
+	}
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	swappy_frame_pacer_enable = GLOBAL_GET("display/window/frame_pacing/android/enable_frame_pacing");
@@ -6058,8 +6072,37 @@ bool RenderingDeviceDriverVulkan::pipeline_cache_create(const Vector<uint8_t> &p
 	return true;
 }
 
+// The driver serialises access to one VkPipelineCache internally (no VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT
+// here), and a ray tracing pipeline with many hit groups can take minutes to compile. BERLENGA_RT_PIPELINE_CACHE=own
+// gives ray tracing pipelines a cache of their own (kept for the run, not saved; the Vulkan guide's per-thread caches
+// merged later, without the merge) and =none compiles them with no cache, to tell whether other threads' pipeline
+// creation waits on that compile.
+VkPipelineCache RenderingDeviceDriverVulkan::_rt_pipeline_cache() {
+	static const String mode = OS::get_singleton()->get_environment("BERLENGA_RT_PIPELINE_CACHE");
+	if (mode == "none") {
+		return VK_NULL_HANDLE;
+	}
+	if (mode != "own") {
+		return pipelines_cache.vk_cache;
+	}
+	MutexLock lock(rt_own_pipeline_cache_mutex);
+	if (rt_own_pipeline_cache == VK_NULL_HANDLE) {
+		VkPipelineCacheCreateInfo cache_info = {};
+		cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+		if (vkCreatePipelineCache(vk_device, &cache_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE), &rt_own_pipeline_cache) != VK_SUCCESS) {
+			rt_own_pipeline_cache = VK_NULL_HANDLE;
+		}
+		print_line(vformat("RT pipelines compile against their own pipeline cache (%s).", rt_own_pipeline_cache != VK_NULL_HANDLE ? "created" : "failed, none used"));
+	}
+	return rt_own_pipeline_cache;
+}
+
 void RenderingDeviceDriverVulkan::pipeline_cache_free() {
 	DEV_ASSERT(pipelines_cache.vk_cache);
+	if (rt_own_pipeline_cache != VK_NULL_HANDLE) {
+		vkDestroyPipelineCache(vk_device, rt_own_pipeline_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
+		rt_own_pipeline_cache = VK_NULL_HANDLE;
+	}
 
 	vkDestroyPipelineCache(vk_device, pipelines_cache.vk_cache, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE_CACHE));
 	pipelines_cache.vk_cache = VK_NULL_HANDLE;
@@ -6478,6 +6521,11 @@ void RenderingDeviceDriverVulkan::command_render_draw_indexed(CommandBufferID p_
 void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
+	if (lavapipe_count_ones) {
+		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
+		vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndexedIndirectCommand))));
+		return;
+	}
 	vkCmdDrawIndexedIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
 }
 
@@ -6491,6 +6539,11 @@ void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect_count(Com
 void RenderingDeviceDriverVulkan::command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
+	if (lavapipe_count_ones) {
+		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
+		vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndirectCommand))));
+		return;
+	}
 	vkCmdDrawIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
 }
 
@@ -6902,12 +6955,6 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		fsr_create_info->fragmentSize = { 4, 4 };
 		fsr_create_info->combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR; // We don't use pipeline/primitive FSR so this really doesn't matter.
 		fsr_create_info->combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR; // Always use the outcome of attachment FSR if enabled.
-		if (p_rasterization_state.full_rate_shading) {
-			// Berlenga: the pipeline's own 1x1 kept over the attachment (KEEP needs no non-trivial combiner support; with
-			// no pipeline shading rate support the fragment size is ignored and the draw shades at 1x1 anyway).
-			fsr_create_info->fragmentSize = { 1, 1 };
-			fsr_create_info->combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
-		}
 
 		graphics_pipeline_nextptr = fsr_create_info;
 	}
@@ -8515,7 +8562,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	_rt_pipeline_allow_clusters(pipeline_create_info, clusters_info);
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
-	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
+	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, _rt_pipeline_cache(), 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't create Vulkan raytracing pipeline library (VkResult error %d).", err));
 
 	return RaytracingPipelineID(vk_pipeline);
@@ -8641,7 +8688,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 
 	// A link of libraries alone compiles nothing, and its key (the library handles) changes with every rebuild: kept
 	// in the pipeline cache, each relink only added a copy of every library's code to the file.
-	const VkPipelineCache link_cache = p_shaders.size() ? pipelines_cache.vk_cache : VK_NULL_HANDLE;
+	const VkPipelineCache link_cache = p_shaders.size() ? _rt_pipeline_cache() : VK_NULL_HANDLE;
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, link_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
 	ERR_FAIL_COND_V_MSG(err, RaytracingPipelineID(), vformat("Couldn't link Vulkan raytracing pipeline (VkResult error %d).", err));
@@ -9736,6 +9783,9 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 		buffer_free(breadcrumb_buffer);
 	}
 #endif
+	if (lavapipe_count_ones) {
+		buffer_free(lavapipe_count_ones);
+	}
 
 	while (small_allocs_pools.size()) {
 		HashMap<uint32_t, VmaPool>::Iterator E = small_allocs_pools.begin();

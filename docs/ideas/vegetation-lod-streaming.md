@@ -326,6 +326,38 @@ species' committed eye come from the nearest view, so a second viewer gets the f
 far shell, far trees and maps still follow the camera. Bench: docs/bench/vegetation `--test`,
 "streaming sources".
 
+## 7. Shadow texel levels (9 Dec)
+
+Problem (shadow census, meadow bamboo shot 2560x1440, 9 Dec): the sun's cascades were front-end bound and their
+triangles came mostly from small meadow herbs. Silver grass drew 9 to 19k leaf triangles a plant into cascades
+whose texels are 3 to 15 cm, mugwort about 1.7k and field horsetail 2.3k (its whorls are a stem surface that
+meshoptimizer collapses away past 11 cm, losing the shadow).
+
+Why the chains stop: the card chain's error is how far a dropped card's area moves, about its length. Silver grass
+blades are 22 cm long but about 0.5 cm wide, so the chain keeps nearly every blade until the error passes a metre.
+A shadow texel only records how much of it the blades cover.
+
+The established approach for detail finer than the target's sample: keep a stratified share of the elements and
+grow the survivors so the covered area holds (Cook, Halstead, Planck and Ryu 2007, "Stochastic Simplification of
+Aggregate Detail"; the card chain's own Preserve Area). For shadows the sample is the texel. Unreal 5.7's Nanite
+Foliage turns distant foliage into coverage voxels sized to the view and shadow resolution for the same reason.
+
+Built: `PlantGenerator._shadow_texel_mesh()`. For every surface with at least 24 islands (leaf cards, stems,
+tepals), each island's area, axis, width and midline (three or four segments) are measured. Level k keeps the
+islands ranked below k (the card chain's Weyl rank) and draws each as a strip along its midline, widened by 1/k
+so its area holds. Flat cards keep their own plane. Closed tubes take a strip of half their surface, turned about
+their axis by rank, since a tube's mean projection is a quarter of its surface and a card's half. The level's
+error is the larger of the mean grown width and the strips' bend (nine islands in ten within it), so a level is
+picked only where a strip is no wider than a texel. The strips sit on their own vertices with CUSTOM0.w 0, so the
+shader's card reduction and card wind leave them alone and the main bend still moves them.
+
+They go into `ArrayMesh.shadow_mesh`: the surface's arrays plus the strips, its own chain, then the shadow
+levels, kept monotonic. Surfaces without islands get a one-triangle position-only stand-in. Forward+ draws a
+shadow mesh surface that has the surface's own vertex format in shadow passes only, never the camera's depth
+prepass, with the surface's own material and its own LODs (`rendering/mesh_lod/lod_change/shadow_only_meshes`,
+on). The importer's position-only shadow meshes keep their old path. The cascade's texel floor
+(`shadow_texel_lod`) picks the level.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).

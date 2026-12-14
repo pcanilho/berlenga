@@ -55,9 +55,9 @@ public:
 		SHADER_GROUP_OIT_MULTIVIEW,
 		SHADER_GROUP_OIT_UNUSED, // OIT combos that are never requested; never enabled.
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
-		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
 		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
 		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
+		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -87,26 +87,26 @@ public:
 
 	// Single variant after the color pass combinations; has no ubershader.
 	static constexpr uint16_t SHADER_VERSION_RT_CAPTURE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
-	// Task and mesh stages instead of the vertex stage (docs/ideas/raster-mesh-shader-clusters.md); no ubershader.
-	// Depth, depth with normal and roughness (and voxel GI), then opaque colour by separate specular (bit 0) and motion
-	// vectors (bit 1).
-	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS = SHADER_VERSION_RT_CAPTURE + 1;
-	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS = SHADER_VERSION_MESH_DEPTH_PASS + 1;
-	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI = SHADER_VERSION_MESH_DEPTH_PASS + 2;
-	static constexpr uint16_t SHADER_VERSION_MESH_COLOR_PASS = SHADER_VERSION_MESH_DEPTH_PASS + 3;
-	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
-	// The color pass flags a mesh shading colour variant exists for.
-	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
-	// After the mesh versions: the normal-roughness prepass that also writes triangle IDs (docs/ideas/visibility-buffer.md), then its ubershader.
+	// The normal-roughness prepass that also writes triangle IDs (docs/ideas/visibility-buffer.md), then its ubershader.
 	// A version, not a specialization: its fragment stage has a second output, which only the IDs' framebuffer takes.
-	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS = SHADER_VERSION_MESH_MAX;
-	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER = SHADER_VERSION_MESH_MAX + 1;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS = SHADER_VERSION_RT_CAPTURE + 1;
+	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER = SHADER_VERSION_RT_CAPTURE + 2;
 	// The prepass's moving surfaces writing their motion vectors too (docs/ideas/gpu-driven-plants.md, step 3h; UE's
 	// r.VelocityOutputPass 0): the depth versions with the color pass key's MOTION_VECTORS flag, then each ubershader.
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_MOTION = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER + 1;
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 2;
 	static constexpr uint16_t SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION = SHADER_VERSION_DEPTH_PASS_MOTION + 4;
 	static constexpr uint16_t SHADER_VERSION_LAST = SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + 1;
+	// Task and mesh stages instead of the vertex stage (docs/ideas/raster-mesh-shader-clusters.md); no ubershader.
+	// Depth, depth with normal and roughness (and voxel GI), then opaque colour by separate specular (bit 0) and motion
+	// vectors (bit 1).
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS = SHADER_VERSION_LAST; // After PR 441's visibility ID and motion versions.
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS = SHADER_VERSION_MESH_DEPTH_PASS + 1;
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI = SHADER_VERSION_MESH_DEPTH_PASS + 2;
+	static constexpr uint16_t SHADER_VERSION_MESH_COLOR_PASS = SHADER_VERSION_MESH_DEPTH_PASS + 3;
+	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
+	// The color pass flags a mesh shading colour variant exists for.
+	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -174,7 +174,7 @@ public:
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
-				uint32_t shadow_views : 1; // A light's cascades in one pass (ShadowViews; docs/ideas/shadow-caching.md).
+				uint32_t reserved_shadow_views : 1; // Bit 16: shadow_views on the single-pass cascades branch.
 				uint32_t dither_fade : 1; // A visibility-range fade drawn opaque, dithered (rendering/visibility_range/dithered_fade).
 				uint32_t color_after_prepass : 1; // Colour pass of a surface the depth prepass cut out already: no alpha-test or crossfade discard.
 			};
@@ -288,7 +288,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_LAST + 1;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_MAX;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;

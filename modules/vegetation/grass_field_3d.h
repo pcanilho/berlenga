@@ -547,6 +547,7 @@ private:
 	// Path tracing stand-ins (docs/ideas/grass-ray-standin.md): each blade tile gets a static sward shell, handed to
 	// RenderingServer.instance_set_ray_proxy_instance (called by name; acts with rendering/pathtracing/ray_proxies).
 	bool ray_shells = true;
+	float ray_shell_pixels = 4.0f; // The sward's height on screen (px) below which the shell takes every ray.
 	Ref<ShaderMaterial> ray_shell_material;
 	int ray_shell_triangles = 0;
 	struct RayShellArea {
@@ -558,6 +559,11 @@ private:
 	static HashMap<Vector2i, RayShellArea> ray_shell_areas;
 	static LocalVector<GrassField3D *> meadow_nodes; // Meadow (not crop) fields in the tree: the shells' layers.
 	bool _ray_shells_wanted() const;
+public:
+	void set_ray_shell_pixels(float p_pixels);
+	float get_ray_shell_pixels() const { return ray_shell_pixels; }
+
+private:
 	float _ray_shell_size() const;
 	void _link_ray_shell(MultiMeshInstance3D *p_target, MeshInstance3D *p_shell);
 	MeshInstance3D *_make_ray_shell(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, int &r_tris);
@@ -572,6 +578,12 @@ private:
 	bool blade_mesh_plain = false; // blade_mesh is the plain strip (not a crop's), with shadow LODs.
 	bool shadow_lods = true;
 	bool blade_state = true; // The blade's wind worked out once per blade per frame in compute (instance_state()).
+	bool shadow_thinning = true; // Coverage-preserving blade thinning per shadow cascade (needs SHADOW_TEXEL)
+	float shadow_thin_keep_min = 0.25f; // The least share of blades a cascade keeps (each then 4x as wide)
+	static bool _shadow_thin_supported();
+	Vector2 _shadow_thin_params() const;
+	void _shadow_thin_apply(MultiMeshInstance3D *p_mmi) const;
+	void _shadow_thin_update();
 	bool blade_pose_state = true; // With blade_state: the blade's whole pose per blade (3 vec4), not only its wind (1).
 	Ref<ShaderMaterial> material;
 	int blade_count = 0;
@@ -586,7 +598,9 @@ private:
 	MultiMeshInstance3D *far_bake_blades = nullptr;
 	Ref<StandardMaterial3D> far_bake_ground_mat;
 	int far_bake_state = -1;
-	int far_bake_wait = 0;
+	int far_bake_wait = 0; // Frames the view has drawn.
+	int far_bake_landed = 0; // Views whose readback has landed.
+	uint32_t far_bake_serial = 0; // Bumped when a bake is freed, so a readback of it landing late is dropped.
 	float far_bake_sun_energy = 1.0f; // The scene sun's energy the far colour was baked under.
 	bool far_bake_queued = false;
 	bool far_baked = false;
@@ -651,6 +665,9 @@ private:
 	void _far_view_step(class Camera3D *p_cam);
 	void _far_view_start(int p_wait);
 	void _far_view_issue(RID p_viewport_texture);
+	void _far_bake_issue(RID p_viewport_texture, uint32_t p_serial, int p_view);
+	void _far_bake_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format, uint32_t p_serial, int p_view);
+	void _far_bake_take(const Ref<Image> &p_img, uint32_t p_serial, int p_view);
 	void _far_view_on_data(const PackedByteArray &p_data, int p_width, int p_height, int p_format);
 	void _far_view_apply(const Color &p_ratio, int p_pairs);
 	Color _far_color_hand() const;
@@ -788,6 +805,10 @@ public:
 	bool is_blade_state() const { return blade_state; }
 	void set_blade_pose_state(bool p_enabled);
 	bool is_blade_pose_state() const { return blade_pose_state; }
+	void set_shadow_thinning(bool p_enabled);
+	bool is_shadow_thinning() const { return shadow_thinning; }
+	void set_shadow_thin_keep_min(float p_keep);
+	float get_shadow_thin_keep_min() const { return shadow_thin_keep_min; }
 	void set_ground_tint(const Color &p_color);
 	Color get_ground_tint() const { return ground_tint; }
 	void set_ground_tint_enabled(bool p_enabled);

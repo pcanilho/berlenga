@@ -45,6 +45,8 @@ extends Node3D
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
 #                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg[=N] adds DLSS frame generation
 #                    at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --window=exclusive|borderless  window for frame generation A/Bs: exclusive full screen, or a borderless window
+#                    exactly the screen's size (no 2 px overhang or clip region, unlike Godot's own full screen)
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
@@ -166,8 +168,8 @@ extends Node3D
 #                    thins under it (GrassField3D.undergrowth_field), unless --sward-shade=0
 #   --far=0          without the plants' colour on the ground beyond their range (before/after)
 #   --far            a high view over the land, to see plants thin out and the ground take over
-#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames); GRASS_DOLLY: each walking
-#                    frame's wall time and the grass tiles it built
+#   --dolly          from that corner, walk in 0.3 m a frame (with --clip and --frames); --dolly=M walks M m a frame
+#                    GRASS_DOLLY: each walking frame's wall time and the grass tiles it built
 #   --terrain-material  the ground drawn with TerrainMaterial3D (its grass tint calls grass_ground())
 #   --clearing       a closed wood with a clearing opened by VegetationField3D.density_mask, seen
 #                    from 40 m up across its edge; --clearing=0 the same wood and camera, no mask
@@ -293,6 +295,7 @@ const CLEARING_C := Vector2(0.0, 24.0)
 var dolly := false
 var dolly_last_us := 0 # --dolly: the last walking frame's time and tile builds (GRASS_DOLLY lines).
 var dolly_builds := Vector3i()
+var dolly_step := 0.3
 var swamp := false
 var swamp_close := false
 var ground_mat: ShaderMaterial
@@ -320,7 +323,7 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "pt-scale", "fg", "reflex"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "fg", "reflex", "pt-scale"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
@@ -469,7 +472,6 @@ func _species_hash() -> String:
 					elif not (v is Object):
 						ctx.update(var_to_bytes(v))
 	return "%d meshes %s" % [seen.size(), ctx.finish().hex_encode()]
-
 # --no-blade-state: every field, also those made later.
 func _no_blade_state(p_node: Node) -> void:
 	if p_node is GrassField3D:
@@ -494,6 +496,17 @@ func _no_shadow_lods(p_node: Node) -> void:
 func _ready() -> void:
 	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	_t("ready")
+	for a in OS.get_cmdline_user_args():
+		if a == "--window=exclusive":
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+		elif a == "--window=borderless":
+			var screen := DisplayServer.window_get_current_screen()
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+			DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
+			DisplayServer.window_set_position(DisplayServer.screen_get_position(screen))
+			DisplayServer.window_set_size(DisplayServer.screen_get_size(screen))
+		if a.begins_with("--window="):
+			print("GRASS_WINDOW %s mode=%d size=%s screen=%s" % [a.substr(9), DisplayServer.window_get_mode(), DisplayServer.window_get_size(), DisplayServer.screen_get_size()])
 	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_cmdline_user_args().has("--tet-cages"):
@@ -513,7 +526,6 @@ func _ready() -> void:
 		if a.begins_with("--set="): # --set=<setting path>:<value>, e.g. --set=rendering/pathtracing/radiance_cache:0
 			var kv := a.substr(6).split(":")
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
-	_follow_vrs_mode()
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
@@ -630,9 +642,11 @@ func _ready() -> void:
 		elif a == "--clearing" or a == "--clearing=0":
 			forest = true
 			clearing = 0 if a.ends_with("=0") else 1
-		elif a == "--dolly":
+		elif a == "--dolly" or a.begins_with("--dolly="):
 			far_view = true
 			dolly = true
+			if a.contains("="):
+				dolly_step = float(a.get_slice("=", 1))
 		elif a == "--terrain-material": terrain_mat = true
 		elif a == "--far-cover": far_cover = true
 		elif a == "--forest=in":
@@ -4417,7 +4431,7 @@ func _process(dt: float) -> void:
 		# Walk into the land: plants grow in one by one as they come into range.
 		var fwd := -cam.global_transform.basis.z
 		fwd.y = 0.0
-		var p := cam.position + fwd.normalized() * 0.3
+		var p := cam.position + fwd.normalized() * dolly_step
 		cam.position = Vector3(p.x, height(p.x, p.z) + 2.0, p.z)
 	# Before/after of the far colour bake: the earlier hand-matched far colour, set over the baked one.
 	if OS.get_environment("GRASS_DIAG").contains("handfar") and n == frames - 5:
@@ -4574,6 +4588,9 @@ func _process(dt: float) -> void:
 		for kv in [["tlas_instances", Viewport.RENDER_INFO_RT_TLAS_INSTANCES], ["blas_builds", Viewport.RENDER_INFO_RT_BLAS_BUILDS], ["blas_refits", Viewport.RENDER_INFO_RT_BLAS_REFITS], ["tris_built", Viewport.RENDER_INFO_RT_TRIANGLES_BUILT], ["tris_refit", Viewport.RENDER_INFO_RT_TRIANGLES_REFIT], ["captured_meshes", Viewport.RENDER_INFO_RT_CAPTURED_MESHES], ["captured_vertices", Viewport.RENDER_INFO_RT_CAPTURED_VERTICES], ["dynamic_updated", Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED], ["dynamic_held", Viewport.RENDER_INFO_RT_DYNAMIC_HELD], ["budget_limited", Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED]]:
 			rti.append("%s=%d" % [kv[0], vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, kv[1])])
 		print("GRASS_RT ", " ".join(rti))
+	# Shadow pass primitives and draws of the last frame (all cascades), beside the camera's.
+	var svp := get_viewport()
+	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_DRAW_CALLS_IN_FRAME), svp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)])
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
@@ -4759,7 +4776,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "pt-scale": pt_scale, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4817,16 +4834,6 @@ func _pt_scaling() -> void:
 		get_viewport().scaling_3d_scale = _raster_scale
 
 
-# rendering/vrs/mode is read once at startup for the root viewport; the bench follows a --set of it (launch or shot) so
-# Adaptive and Disabled (no rate attachment at all) can be compared in one launch. rendering/vrs/adaptive_sensitivity
-# is read every frame by the renderer (0 = all tiles at full rate, with the attachment still bound).
-func _follow_vrs_mode() -> void:
-	var m := int(ProjectSettings.get_setting("rendering/vrs/mode", 0))
-	if get_viewport().vrs_mode != m:
-		get_viewport().vrs_mode = m as Viewport.VRSMode
-		print("GRASS_VRS mode %d" % m)
-
-
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
@@ -4843,7 +4850,6 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
-	_follow_vrs_mode()
 	if realtime > 0.0:
 		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
 		get_viewport().scaling_3d_scale = realtime

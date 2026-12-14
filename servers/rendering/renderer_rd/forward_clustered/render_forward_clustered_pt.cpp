@@ -122,10 +122,6 @@ using namespace RendererSceneRenderImplementation;
 
 void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	ERR_FAIL_NULL(p_render_data);
-	// Page feedback (RenderForwardClustered::_render_scene does the same; once a frame either way).
-	if (PageFeedbackRD *pf = PageFeedbackRD::get_singleton()) {
-		pf->begin_scene(RD::get_singleton()->get_frames_drawn());
-	}
 
 	// Before the path tracer's captures run vertex() (docs/ideas/gpu-driven-plants.md).
 	_update_instance_states(p_render_data);
@@ -190,7 +186,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
-		rt_flags |= raytracing->scene_elision_flags();
+		rt_flags |= SceneShaderRaytracing::compute_scene_elision_flags();
 		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
@@ -202,8 +198,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// otherwise draw this frame raster.
 		SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 		const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
+		// The last variant stands in only for a subset of this frame's features: one switched off since has had its
+		// resources released this frame (light reuse's reservoirs, the timing image, ...; render_raytracing.cpp frees
+		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
+		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
+		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
+		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
 		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
-				(!(last_traced_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) || scale_is_dlss) &&
+				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
 				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
 			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
@@ -244,7 +246,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// passes shade the reused light, so a trace with reuse and no passes would leave it out), otherwise raster.
 		if (use_rt && (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED)) {
 			if (!rt_shader->request_pipeline_bundle(SceneShaderRaytracing::ir_pass_flags(rt_flags))) {
-				const uint32_t no_reuse = rt_flags & ~uint32_t(SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED);
+				const uint32_t no_reuse = rt_flags & ~uint32_t(SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_IR_ENHANCED); // the plain variant, not one of its own
 				if (rt_shader->request_pipeline_bundle(no_reuse)) {
 					rt_flags = no_reuse;
 				} else {
@@ -297,7 +299,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	p_render_data->cluster_size = current_cluster_builder->get_cluster_size();
 	p_render_data->cluster_max_elements = current_cluster_builder->get_max_cluster_elements();
 
-	_update_vrs(rb, true); // Berlenga: adaptive VRS keeps path traced frames' raster overlays at full rate.
+	_update_vrs(rb);
 
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
@@ -366,19 +368,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// depth, as the weather's distant veils) are no world geometry to trace: they stay out of the TLAS
 	// (rt_base_pass) and are drawn over the traced frame against the traced depth, under path-traced transparency too.
 	bool pt_overlays = false;
-	// Raster first hit (docs/ideas/engine-frame-budgets.md, "Item 1 design", form A): a depth pre-pass of the opaque
-	// list bounds the camera rays from the front. One view without MSAA (the trace reads the single-sample depth), and
-	// not under a depth composite, whose co-tenant's depth binding 29 already carries.
-	// The fill below adds the pre-pass's surfaces to the opaque list beside the alpha-only lists, which stay as they
-	// were. A surface the camera rays meet as opaque that the pre-pass leaves out (raster classes it as alpha: a shader
-	// that reads the screen or depth, depth_draw_never, a fade, `#if defined(RT)` overrides) would be stepped past, so
-	// with any in view the bound is off for the frame.
-	bool pt_raster_first_hit = rb_data.is_valid() && raytracing && raytracing->get_shader() &&
-			RenderRaytracing::raster_first_hit_margin() > 0.0f && p_render_data->scene_data->view_count == 1 &&
-			rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && rb_data->get_depth_fb().is_valid() &&
-			(rt_flags & SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED) == 0;
-	fill_first_hit_depth = pt_raster_first_hit;
-	first_hit_depth_missing = 0;
 	if (pt_transparency) {
 		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
 		LocalVector<GeometryInstanceSurfaceDataCache *> &alpha = render_list[RENDER_LIST_ALPHA].elements;
@@ -400,27 +389,13 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 	} else {
 		// TLAS is built from rt_instances and the path tracer writes velocity itself,
-		// so this collapses to populating the ALPHA (transparent) list only (and the opaque one for the raster first hit).
+		// so this collapses to populating the ALPHA (transparent) list only.
 		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
 
 		int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 
 		render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 		_fill_instance_data(RENDER_LIST_ALPHA, render_info);
-	}
-
-	fill_first_hit_depth = false;
-	if (pt_raster_first_hit && first_hit_depth_missing > 0) {
-		static bool missing_reported = false;
-		if (!missing_reported || OS::get_singleton()->is_stdout_verbose()) {
-			print_line(vformat("PT raster first hit: off this frame, %d surface(s) traced as opaque have no raster depth (shown once; --verbose: every frame).", first_hit_depth_missing));
-			missing_reported = true;
-		}
-		pt_raster_first_hit = false;
-	}
-	if (pt_raster_first_hit) {
-		render_list[RENDER_LIST_OPAQUE].sort_by_key();
-		_fill_instance_data(RENDER_LIST_OPAQUE, nullptr);
 	}
 
 	// Captured from build_tlas/update_uniform_set so the trace-dispatch block
@@ -477,7 +452,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
 			rt_state->sky_after_trace = pt_sky_after_trace;
-			rt_state->raster_first_hit = pt_raster_first_hit;
 			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -660,18 +634,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 	}
 
-	// The raster first hit's depth pre-pass, into the render buffers' depth (the trace's own depth replaces it after the
-	// trace). Opaque and discard surfaces, as the raster renderer's pre-pass draws them.
-	if (rt_state && rt_state->raster_first_hit) {
-		RENDER_TIMESTAMP("Render Depth Pre-Pass (Raster First Hit)");
-		RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Raster First Hit)");
-		Vector<Color> depth_pass_clear;
-		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers, scene_uniform_buffer_index);
-		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_DEPTH, 0, false, p_render_data->directional_light_soft_shadows, rp_uniform_set, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, 1, 0, base_specialization);
-		_render_list_with_draw_list(&render_list_params, rb_data->get_depth_fb(), RD::DRAW_CLEAR_ALL, depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
-		RD::get_singleton()->draw_command_end_label();
-	}
-
 	// Execute raytracing (replaces the opaque + motion vector pass). Without a built TLAS and its uniform set there is nothing valid to trace.
 	bool trace = rb_data.is_valid() && raytracing && raytracing->get_shader() && rt_state && rt_uniform_set.is_valid();
 #ifdef RT_VALIDATION_ENABLED
@@ -721,17 +683,27 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// the TLAS's primitives counts as a new, unmeasured cost (the small first cap) until a trace made after it has
 		// been timed (timestamps come back up to the frames in flight late: 8 traces later is safe), as Cycles'
 		// scheduler restarts small after a scene change.
+		// A new pipeline counts the same: a variant swap (flags) or a background rebuild that brings custom hit
+		// groups in (water, terrain: several times the standard group's cost a hit) changes the cost a sample at
+		// once, and a cap sized on the standard group ran a valley trace past the watchdog the frame the custom
+		// variant landed. Cycles' RenderScheduler::reset() drops its measured path trace time on every session
+		// reset (scene or shader change) the same way.
 		static uint64_t traces = 0;
 		static uint64_t content_change_trace = 0;
 		static uint64_t content_primitives = 0;
+		static RID content_pipeline;
+		static uint32_t content_flags = 0;
 		traces++;
 		{
 			const uint64_t primitives = raytracing->get_trace_primitives();
-			if (primitives > content_primitives + content_primitives / 4 + 1024) {
+			const bool pipeline_changed = rt_pipeline != content_pipeline || rt_flags != content_flags;
+			if (pipeline_changed || primitives > content_primitives + content_primitives / 4 + 1024) {
 				content_change_trace = traces;
 				ns_per_sample = 0.0;
 			}
 			content_primitives = primitives;
+			content_pipeline = rt_pipeline;
+			content_flags = rt_flags;
 		}
 		const bool measured_after_change = traces > content_change_trace + 8;
 		{
@@ -766,7 +738,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// reuse's reservoir or a co-tenant's depth composite, which traces as bands of whole pixels.
 		// ORCA (RenderRaytracing::orca_wanted()): the sparse pixels trace first and fill the map, cleared here once a
 		// frame, then the others read it; each pass is its own raytracing list so the second waits for the first.
-		const bool orca = RenderRaytracing::orca_wanted(rt_state, rt_flags);
+		const bool orca = RenderRaytracing::orca_wanted(rt_flags) && rt_state->radiance_cache_has_orca && rt_state->radiance_cache_buffer.is_valid();
 		const bool split_samples = !orca && (rt_flags & (SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == 0;
 		const uint64_t run_samples = (split_samples && width * spp > cap) ? MAX(cap / width, (uint64_t)1) : spp;
 		const uint32_t band_rows = (uint32_t)CLAMP(cap / (width * run_samples), (uint64_t)1, height);
@@ -777,9 +749,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (dispatch_log) {
 			const uint64_t runs = (spp + run_samples - 1) / run_samples;
 			const uint64_t bands = (height + band_rows - 1) / band_rows;
-			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d",
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
 					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
-					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives));
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)content_primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
 		}
 
 		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as
@@ -802,14 +774,19 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RD::get_singleton()->raytracing_list_trace_rays(resolve_list, 0, hit_sbt, RC_RESOLVE_SIDE, RC_RESOLVE_SIDE, 1);
 			RD::get_singleton()->raytracing_list_end();
 		}
-		// ORCA (RenderRaytracing::orca_wanted()): the map is cleared after the resolve (which leaves it alone: the history
-		// cache is off) and before the sparse pass.
-		if (orca || rt_state->radiance_cache_holds_orca) {
-			RD::get_singleton()->buffer_clear(rt_state->radiance_cache_buffer, 0, RT_RADIANCE_CACHE_UINTS * sizeof(uint32_t));
-			rt_state->radiance_cache_holds_orca = orca;
+		// ORCA (RenderRaytracing::orca_wanted()): the map, after the history cells (which the resolve above serves), is
+		// cleared before the sparse pass.
+		if (orca) {
+			RD::get_singleton()->buffer_clear(rt_state->radiance_cache_buffer, RT_RADIANCE_CACHE_UINTS * sizeof(uint32_t), RT_ORCA_UINTS * sizeof(uint32_t));
 		}
+		// ORCA's per-frame draw of each tile's sparse pixel (rt_orca_tile_slot()).
+		static uint32_t orca_seed = 0;
+		orca_seed += orca ? 1u : 0u;
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		for (uint32_t phase = orca ? 1u : 0u; phase <= (orca ? 2u : 0u); phase++) {
+			// The sparse pass launches one thread a 4x4 tile, in bands of tile rows (raytracing_common_inc.glsl).
+			const uint32_t launch_w = phase == 1u ? uint32_t((width + 3) / 4) : uint32_t(width);
+			const uint32_t launch_h = phase == 1u ? uint32_t((height + 3) / 4) : uint32_t(height);
 			for (uint64_t s0 = 0; s0 < spp; s0 += run_samples) {
 				RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
 				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(raytracing_list, rt_pipeline);
@@ -822,10 +799,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				const bool whole = run_samples >= spp;
 				const uint32_t sample_begin = whole ? 0u : uint32_t(s0);
 				const uint32_t sample_end = whole ? 0u : (s0 + run_samples >= spp ? UINT32_MAX : uint32_t(s0 + run_samples));
-				for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
-					const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, phase, 0u, 0u };
+				for (uint32_t y = 0; y < launch_h; y += band_rows) {
+					const uint32_t band[8] = { y, (uint32_t)height, sample_begin, sample_end, 0u, phase, ((uint32_t)width & 0xffffu) | (orca_seed << 16), 0u };
 					RD::get_singleton()->raytracing_list_set_push_constant(raytracing_list, band, sizeof(band));
-					RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+					RD::get_singleton()->raytracing_list_trace_rays(raytracing_list, 0, hit_sbt, launch_w, MIN(band_rows, launch_h - y), 1);
 				}
 				RD::get_singleton()->raytracing_list_end();
 			}
@@ -1637,7 +1614,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// ready the raster ambient stays.
 	SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 	const uint32_t full_flags = _rt_gi_flags(p_render_data->environment);
-	uint32_t flags = full_flags | raytracing->scene_elision_flags();
+	uint32_t flags = full_flags | SceneShaderRaytracing::compute_scene_elision_flags();
 	if (rt_shader->request_pipeline_bundle(flags)) {
 		if (!rt_shader->is_pipeline_bundle_complete(flags) && full_flags != flags && rt_shader->is_pipeline_bundle_complete(full_flags)) {
 			flags = full_flags;
@@ -1717,7 +1694,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 			memcpy(&cutoff_bits, &trace_cutoff, sizeof(cutoff_bits));
 		}
 		// The raygen's RTLaunchBand, 8 words as PR 439 (ReSTIR) laid it out: pass 0 is the trace.
-		// Variable rate: pad2 the full history length (0 = off), pad1 the ray rate of a block whose history was full
+		// Variable rate: word 7 (hgi_full_len) the full history length (0 = off), word 6 the ray rate of a block whose history was full
 		// (word 5 is ORCA's phase, PR 461: 0, so the gather's hits never take the per-frame cache).
 		const float converged_rate = CLAMP((float)GLOBAL_GET_CACHED(float, "rendering/raytraced_gi/converged_ray_rate"), 0.0f, 1.0f);
 		const uint32_t max_frames = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/temporal_max_frames"), 1, 255);

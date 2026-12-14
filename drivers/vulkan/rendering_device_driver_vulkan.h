@@ -178,6 +178,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	RenderingShaderContainerFormatVulkan shader_container_format;
 	bool buffer_device_address_support = false;
 	bool draw_indirect_count_support = false;
+	// Mesa lavapipe (up to at least 25.2 and main, Dec 2026): handle_draw_indirect() in lvp_execute.c never clears the
+	// count buffer the previous vkCmdDraw*IndirectCount left in its pipe_draw_indirect_info, so a plain indirect draw
+	// after a count draw in the same command buffer draws min(that stale count, drawCount) times: none when it is 0.
+	// Plain indirect draws there go through the count path with a count that never limits (lavapipe_count_ones).
+	bool lavapipe_stale_indirect_count = false;
+	BufferID lavapipe_count_ones;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
@@ -656,6 +662,11 @@ private:
 	static int caching_instance_count;
 	PipelineCache pipelines_cache;
 	String pipeline_cache_id;
+	// BERLENGA_RT_PIPELINE_CACHE=own|none: ray tracing pipelines compile against their own cache (not saved) or none,
+	// a diagnostic for a render thread stalled behind a long ray tracing pipeline compile on the shared cache.
+	VkPipelineCache rt_own_pipeline_cache = VK_NULL_HANDLE;
+	Mutex rt_own_pipeline_cache_mutex;
+	VkPipelineCache _rt_pipeline_cache();
 	HashMap<uint64_t, bool> has_comp_alpha;
 
 public:

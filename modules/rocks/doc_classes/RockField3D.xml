@@ -672,6 +672,9 @@
 		<member name="rockfall_radius" type="float" setter="set_layer_radius" getter="get_layer_radius" default="600.0">
 			How far round the follow target rockfall blocks are built.
 		</member>
+		<member name="scan_displacement" type="bool" setter="set_scan_displacement" getter="is_scan_displacement" default="true">
+			If [code]true[/code], stones whose scan (load_scan_set) gives a relief range ([code]displacement[/code] and [code]midlevel[/code] in [code]scans.cfg[/code]) carry that relief as geometry: the scan's height map moves the surface along its normal, and the renderer subdivides nearby stones finely enough to show it (see [member ProjectSettings.rendering/pathtracing/tessellated_displacement]). Stones without a range keep their own mesh.
+		</member>
 		<member name="scree_density" type="float" setter="set_layer_density" getter="get_layer_density" default="1.0">
 			Scales how many scree stones are placed.
 		</member>

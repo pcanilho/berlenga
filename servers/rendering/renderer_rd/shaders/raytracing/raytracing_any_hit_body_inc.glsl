@@ -12,19 +12,20 @@
 	uint entry_flags = rt_entry_material_flags(geometry_idx);
 	bool transparent = (entry_flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
 	bool alpha_scissor = (entry_flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
+	// The sky's visibility ray (SKY_SHADOW_FLAG) passes nothing a bounce ray would stop at: no light through glass,
+	// back-lit leaves or blended surfaces, which the bounce finds the sky past as vertices of their own.
+	bool light_shadow = is_shadow_ray(payload.packed_bounces_flags) && (payload.packed_bounces_flags & SKY_SHADOW_FLAG) == 0u;
 #ifdef RT_OPAQUE_SHADOW_TRAVERSAL
-	// Blended, faded, glass and back-lit surfaces lose the opaque geometry flag only so shadow rays filter through
-	// them (_rt_geometry_opaque()); every other ray accepts them as the flag did.
-	if (!alpha_scissor && !is_shadow_ray(payload.packed_bounces_flags)) {
+	// Blended, faded, glass and back-lit surfaces lose the opaque geometry flag only so light shadow rays filter
+	// through them (_rt_geometry_opaque()); every other ray, the sky's visibility ray included, accepts them as the
+	// flag did.
+	if (!alpha_scissor && !light_shadow) {
 		return;
 	}
 #endif
 	// Thin glass lets shadow rays through; other rays hit it as an opaque surface.
 	bool shadow_transmission = rt_material_feature(RT_MATERIAL_FEATURE_TRANSMISSION);
 	bool shadow_back_lighting = rt_material_feature(RT_MATERIAL_FEATURE_BACK_LIGHTING);
-	// The sky's visibility ray (SKY_SHADOW_FLAG) passes nothing a bounce ray would stop at: no light through glass,
-	// back-lit leaves or blended surfaces, which the bounce finds the sky past as vertices of their own.
-	bool light_shadow = is_shadow_ray(payload.packed_bounces_flags) && (payload.packed_bounces_flags & SKY_SHADOW_FLAG) == 0u;
 	bool transmissive_shadow = !transparent && !alpha_scissor && light_shadow &&
 			(((entry_flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u && shadow_transmission) || ((entry_flags & RT_MAT_FLAG_BACKLIT) != 0u && shadow_back_lighting) ||
 					((entry_flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && (shadow_transmission || shadow_back_lighting)));

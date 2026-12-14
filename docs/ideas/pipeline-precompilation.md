@@ -201,13 +201,11 @@ GPU compilers inline every call, and two finite-difference normals evaluated a l
 compiled four times over: `tm_rock_detail` (the 8 KB `tm_rd_height`) and `tm_cl_normal` (`tm_cl_disp`, beds, joints and
 noise, called twice, so eight copies).
 
-Both are now written as four-iteration loops: the same arithmetic in the same order, so a compiler that unrolls them
-gets the old code back and one that keeps the loop compiles the helper once. They were first applied as replacements
-on the generated code (`TM_COMPACT_LOOPS`); the terrain virtual texture work then wrote them, and the cliff relief's
-second normal and ledge-shadow march, as single-call-site loops in the source itself, marked `[[dont_unroll]]` so
-GPU compilers keep them too (docs/ideas/terrain-virtual-texture.md, "The ground shader's size"). Setting
-`rendering/terrain/material/compact_shader_loops` (on) off drops the `[[dont_unroll]]` marks and leaves the loops to
-the compiler.
+Both are now written as four-iteration loops (`TerrainMaterial3D::get_shader_code`, `TM_COMPACT_LOOPS`): the same
+arithmetic in the same order, so a compiler that unrolls them gets the old code back and one that keeps the loop
+compiles the helper once. They are applied as replacements on the generated code, so the straight-line source stays
+readable; if an edit stops a pattern matching, a warning says so and that part compiles as written. Setting
+`rendering/terrain/material/compact_shader_loops` (on) turns it off.
 
 Lavapipe, harness with flat soil and a 70 degree rock face, rock detail live: colour pipeline 48.7 s to 26.7 s, the
 two depth pipelines 10.5 and 10.8 s to 3.9 and 6.2 s, first frame 100 s to 71 s, image byte-identical. On the dumped
@@ -282,3 +280,27 @@ across engine builds, kept every build's pipelines until the cap and then saved 
 the engine build (12 hex of the commit) and other builds' files for the same method and device are deleted at start;
 library-only RT links (which compile nothing and whose key changes on every rebuild) no longer go through the cache.
 Later option: VK_KHR_pipeline_binary for a bounded LRU cache of our own.
+
+## Sample count swaps keep the hit groups (9 Dec)
+
+On the 4090 (#432, d5117884, landscape valley) a shot that changed only the sample count (1 to 16 spp, variant
+0x2007e18a to 0x2c07e18a) rebuilt the pipeline for 138.5 s. The landscape bench runs with
+`rendering/pathtracing/async_shader_compilation=false`, so that build ran on the render thread
+(`finalize_custom_shaders()` drains the lane inline), which is why no frame was drawn. It was not a lock.
+
+Why it took that long: every hit stage was specialized on the whole `rt_flags`, sample mode bits included, and every
+variant made its own hit group shaders. The driver's per hit group library cache is keyed on the shader and its
+specialization constants, so all 19 custom hit groups compiled again.
+
+- Hit stages are now specialized on `rt_flags & RT_HIT_STAGE_FLAGS_MASK` (the sample mode bits cleared). Only the ray
+  generation shader reads them (`RT_GET_SAMPLE_MODE/COUNT`).
+- Variants that compile a hit group or base shader from the same SPIR-V share one RD shader (counted, released with
+  the bundle). With both, a sample count swap reuses every hit group library and compiles only raygen, miss and the
+  link. This follows what `VK_KHR_pipeline_library` is for (compile hit groups once, link them into many pipelines);
+  we found no newer engine talk on splitting specialization constants by stage.
+- Separately, `RenderingDevice::update_pipeline_cache()` read the driver cache (`vkGetPipelineCacheData`) under the
+  device's global lock, and the save serialized the whole cache under it too (upstream Godot does the same). Drivers
+  synchronize a `VkPipelineCache` internally (Khronos, VK_EXT_pipeline_creation_cache_control: "the most common case of
+  locks inside vkCreate*Pipelines is internal synchronization of the VkPipelineCache object"), so a long compile on
+  another thread could hold every device call. The size check and the save now run on the save task under a lock of
+  their own, at most once per half second.

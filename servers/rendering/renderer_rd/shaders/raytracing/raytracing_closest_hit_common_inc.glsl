@@ -144,15 +144,6 @@ layout(set = 0, binding = 54, std430) restrict readonly buffer RTStreamingIndex 
 }
 rt_streaming_index;
 
-// The custom material uniform pool. Custom hit shaders read their uniforms through
-// RT_MaterialData::uniform_address (a pointer into this buffer); the binding is
-// never read by name. It exists so the render graph orders material uniform
-// updates before the trace and waits for the pool's upload.
-layout(set = 0, binding = 60, std430) restrict readonly buffer RTMaterialUniformPool {
-	uint data[];
-}
-rt_material_uniform_pool;
-
 // After rt_texture_cone(): the footprint in the material's UV1, as the derivatives raster sees.
 void rt_streaming_report(uint p_geometry_idx) {
 	if (rt_cone_width <= 0.0) {
@@ -503,9 +494,9 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return 0xFFu;
+		return ~rt_tiny_bit() & 0xFFu;
 	}
-	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
 }
 
 // ============================================================================
@@ -1304,6 +1295,7 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	}
 #if defined(RT_SHADOW_DEFER_NEE) && !defined(RT_SHADOW_RESOLVE_AT_END)
 	lit += rt_shadow_resolve(rng_state);
+	rt_pt_x1_light_resolved();
 #endif
 	return lit;
 }
@@ -1762,10 +1754,10 @@ bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 
 // ORCA (rendering/pathtracing/radiance_cache_per_frame): in the reconstruction pass, the first bounce hit after a
 // diffuse-lobe scatter reads this frame's cache (rt_orca_lookup(), keyed on the ray's direction and dithered over
-// the cell) and ends there; a miss, or a path off a glossy lobe, traces on in full. Under environment fog the map holds
-// the surfaces' fog-free light (raygen strips the segment's fog from each record, as ReSTIR's reconnection carries
-// f(x2) alone), and the caller lays this ray's own segment fog over it; a fog-disabled surface, whose light would be
-// fogged twice, shades in full.
+// the cell) and ends there; a miss, or a path off a glossy lobe, goes on (reading the history cache as without ORCA).
+// Under environment fog the map holds the surfaces' fog-free light (raygen strips the segment's fog from each record,
+// as the history cache's records), and the caller lays this ray's own segment fog over it; a fog-disabled surface,
+// whose light would be fogged twice, shades in full.
 bool rt_orca_end_before_material(HitData h, uint p_flags) {
 	if (rt_orca_phase() != 2u || get_total_bounces(p_flags) != 1u || !rt_ray_is_diffuse(p_flags) || rt_caustics_covers(h.hit_pos) ||
 			((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u)) {
@@ -1783,11 +1775,8 @@ bool rt_rc_end_before_material(HitData h) {
 	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || rt_pt_replaying()) {
 		return false; // a replayed vertex (ReSTIR PT's hybrid shift) is shaded in full, never read from the cache
 	}
-	if (rt_orca_phase() != 0u) {
-		if (!rt_orca_end_before_material(h, flags)) {
-			return false;
-		}
-	} else if (!rt_rc_end_before_material_lookup(h, flags)) {
+	// ORCA's map first (reconstruction pass, first bounce); where it misses, the history cache as without it.
+	if (!rt_orca_end_before_material(h, flags) && !rt_rc_end_before_material_lookup(h, flags)) {
 		return false;
 	}
 	// The payload's light alone changes (path_pack() would re-encode every field); the path ends.
@@ -1954,7 +1943,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 				ps.packed_bounces_flags &= ~RT_IR_DIFFUSE_FLAG;
 			} else if (enhanced && !ir_x3) {
 				// Raygen decides with the footprint test (rt_ir_reconnectable()).
-				rt_ir.data[rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 6u] = floatBitsToUint(m.roughness);
+				rt_ir.data[rt_ir_phys(rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 6u)] = floatBitsToUint(m.roughness);
 			}
 		}
 
@@ -1977,8 +1966,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// cache (raygen, rt_orca_insert()). Surfaces too shiny for a direction bin are left out, so a lookup there
 		// falls to a coarser cell or misses and traces in full.
 		// Under fog the record keeps the surface's light without the segment's fog (raygen), as the history cache's.
-		rc_training = rc_training || (rt_orca_phase() == 1u && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS &&
-												((RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u));
+		bool orca_fog_ok = (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u;
+		rc_training = rc_training || (rt_orca_phase() == 1u && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && orca_fog_ok);
 		// A surface too shiny to cache keeps its cell from being read before the material for a while
 		// (rt_rc_end_before_material(), which looked the cell up). Only a cell that has an entry can be marked: a shiny
 		// surface in a cell no path has made yet goes unmarked until its first shiny hit after the entry exists, but
@@ -2180,6 +2169,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	vec3 resolved_radiance = ps.radiance;
 	uint resolve_rng = ps.rng_state;
 	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
+	rt_pt_x1_light_resolved();
 	payload_set_radiance(payload, resolved_radiance);
 	if (!peel) {
 		payload.rng_state = resolve_rng;

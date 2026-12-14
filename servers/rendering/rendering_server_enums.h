@@ -632,7 +632,6 @@ enum ViewportVRSMode {
 	VIEWPORT_VRS_DISABLED,
 	VIEWPORT_VRS_TEXTURE,
 	VIEWPORT_VRS_XR,
-	VIEWPORT_VRS_ADAPTIVE, // Rates from the previous frame's image (docs/ideas/adaptive-vrs.md).
 	VIEWPORT_VRS_MAX,
 };
 

@@ -223,6 +223,7 @@ private:
 	bool coast_collision = true;
 	bool cave_mouths = false; // portal blocks set into limestone cliff feet, their passages opened as terrain holes; off until the entrance is meshed with the cave behind it
 	bool mineral_glints = true;
+	bool scan_displacement = true; // the stone scans' relief as geometry where the scan set gives its range
 	bool coast_seabed_dirty = false;
 	void _remeasure_sea();
 	real_t ground_blend_height = 0.45;
@@ -962,6 +963,8 @@ public:
 	real_t get_moss_cover() const { return moss_cover; }
 	void set_mineral_glints(bool p_enabled);
 	bool is_mineral_glints() const { return mineral_glints; }
+	void set_scan_displacement(bool p_enabled);
+	bool is_scan_displacement() const { return scan_displacement; }
 	void set_coast_collision(bool p_enabled);
 	bool is_coast_collision() const { return coast_collision; }
 	void set_cave_mouths(bool p_enabled);

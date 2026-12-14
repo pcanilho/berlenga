@@ -4813,7 +4813,6 @@ void RenderingDevice::_vrs_detect_method() {
 		case VRS_METHOD_FRAGMENT_SHADING_RATE:
 			vrs_format = DATA_FORMAT_R8_UINT;
 			vrs_texel_size = Vector2i(16, 16).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
-			vrs_max_fragment_size = fsr_capabilities.max_fragment_size.max(Size2i(1, 1));
 			break;
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
 			vrs_format = DATA_FORMAT_R8G8_UNORM;
@@ -7644,12 +7643,12 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 	_draw_list_draw_indirect(p_list, p_use_indices, p_buffer, p_offset, p_draw_count, p_stride, -1);
 }
 
-void RenderingDevice::draw_list_draw_indexed_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+void RenderingDevice::draw_list_draw_indexed_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride, RID p_count_buffer) {
 	ERR_FAIL_COND_MSG(!driver->has_feature(SUPPORTS_DRAW_INDIRECT_COUNT), "Indirect draws with a GPU count are not supported on this device.");
-	_draw_list_draw_indirect(p_list, true, p_buffer, p_offset, p_max_draw_count, p_stride, int64_t(p_count_offset));
+	_draw_list_draw_indirect(p_list, true, p_buffer, p_offset, p_max_draw_count, p_stride, int64_t(p_count_offset), p_count_buffer);
 }
 
-void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset) {
+void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset, RID p_count_buffer) {
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND(!draw_list.active);
@@ -7658,6 +7657,9 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 	ERR_FAIL_NULL(buffer);
 
 	ERR_FAIL_COND_MSG(!buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Buffer provided was not created to do indirect dispatch.");
+	Buffer *count_buffer = p_count_buffer.is_valid() ? storage_buffer_owner.get_or_null(p_count_buffer) : buffer;
+	ERR_FAIL_NULL(count_buffer);
+	ERR_FAIL_COND_MSG(!count_buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Count buffer provided was not created to do indirect dispatch.");
 
 #ifdef DEBUG_ENABLED
 	ERR_FAIL_COND_MSG(!draw_list.validation.pipeline_active,
@@ -7743,8 +7745,8 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 		ERR_FAIL_COND_MSG(p_offset + 20 > buffer->size, "Offset provided (+20) is past the end of buffer.");
 
 		if (p_count_offset >= 0) {
-			ERR_FAIL_COND_MSG(uint64_t(p_count_offset) + 4 > buffer->size, "Count offset provided (+4) is past the end of buffer.");
-			draw_graph.add_draw_list_draw_indexed_indirect_count(buffer->driver_id, p_offset, uint32_t(p_count_offset), p_draw_count, p_stride);
+			ERR_FAIL_COND_MSG(uint64_t(p_count_offset) + 4 > count_buffer->size, "Count offset provided (+4) is past the end of the count buffer.");
+			draw_graph.add_draw_list_draw_indexed_indirect_count(buffer->driver_id, p_offset, uint32_t(p_count_offset), p_draw_count, p_stride, count_buffer->driver_id);
 		} else {
 			draw_graph.add_draw_list_draw_indexed_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
 		}
@@ -7759,8 +7761,14 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 	if (buffer->draw_tracker != nullptr) {
 		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
 	}
+	if (count_buffer != buffer && count_buffer->draw_tracker != nullptr) {
+		draw_graph.add_draw_list_usage(count_buffer->draw_tracker, RDG::RESOURCE_USAGE_INDIRECT_BUFFER_READ);
+	}
 
 	_check_transfer_worker_buffer(buffer);
+	if (count_buffer != buffer) {
+		_check_transfer_worker_buffer(count_buffer);
+	}
 }
 
 // The shared part of the mesh task draws: validation and the uniform sets the pipeline expects. False on an error.
@@ -9355,6 +9363,11 @@ void RenderingDevice::_free_internal(RID p_id) {
 		micromap_owner.free(p_id);
 	} else if (raytracing_pipeline_owner.owns(p_id)) {
 		RaytracingPipeline *pipeline = raytracing_pipeline_owner.get_or_null(p_id);
+		// The shader binding table is filled by a transfer worker (_buffer_initialize) when the pipeline is made. A
+		// pipeline freed before any trace bound it (a variant built on a worker and dropped, or made as the app quits)
+		// would have its buffer disposed of while that copy is still unsubmitted; the copy then wrote freed memory
+		// once the transfer workers were flushed. Make the frame wait for the copy, as every other buffer's free does.
+		_check_transfer_worker_buffer(&pipeline->sbt_buffer);
 		frames[frame].raytracing_pipelines_to_dispose_of.push_back(*pipeline);
 		raytracing_pipeline_owner.free(p_id);
 	} else if (hit_sbt_owner.owns(p_id)) {
@@ -10994,72 +11007,83 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 }
 
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
-	_THREAD_SAFE_METHOD_
-
-	{
-		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
-		if (still_saving) {
-			if (p_closing) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
-				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
-			} else {
-				// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
-				return;
-			}
+	// Not under _thread_safe_: reading the driver's cache waits for any pipeline another thread is compiling against
+	// it, and holding the device lock meanwhile stalled every thread that touched the device, the render thread with
+	// them. The size check and the save run on a worker task, at most one at a time.
+	if (p_closing) {
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		{
+			MutexLock lock(pipeline_cache_mutex);
+			task = pipeline_cache_save_task;
+			pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 		}
-	}
-
-	if (pipeline_cache_full) {
+		if (task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+		}
+		_update_pipeline_cache_now(true);
 		return;
 	}
 
+	MutexLock lock(pipeline_cache_mutex);
+	if (pipeline_cache_full) {
+		return;
+	}
+	if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
+			// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
+			return;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
+		pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	// Pipelines come in bursts while a scene loads: one check per half second covers them.
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now - pipeline_cache_check_usec < 500000) {
+		return;
+	}
+	pipeline_cache_check_usec = now;
+	pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
+}
+
+void RenderingDevice::_save_pipeline_cache(void *p_data) {
+	static_cast<RenderingDevice *>(p_data)->_update_pipeline_cache_now(false);
+}
+
+void RenderingDevice::_update_pipeline_cache_now(bool p_closing) {
+	const size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
+	ERR_FAIL_COND(!new_pipelines_cache_size);
 	{
-		size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
-		ERR_FAIL_COND(!new_pipelines_cache_size);
+		MutexLock lock(pipeline_cache_mutex);
+		if (pipeline_cache_full) {
+			return;
+		}
 		if (new_pipelines_cache_size > pipeline_cache_max_size) {
 			// The driver cache is never pruned; serializing past 2 GiB overflows the cache format.
 			pipeline_cache_full = true;
 			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", new_pipelines_cache_size / (1024.0f * 1024.0f)));
 			return;
 		}
-		size_t difference = new_pipelines_cache_size - pipeline_cache_size;
-
+		const size_t difference = new_pipelines_cache_size > pipeline_cache_size ? new_pipelines_cache_size - pipeline_cache_size : 0;
 		bool must_save = false;
-
 		if (p_closing) {
 			must_save = difference > 0;
 		} else {
 			float save_interval = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
 			must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
 		}
-
-		if (must_save) {
-			pipeline_cache_size = new_pipelines_cache_size;
-		} else {
+		if (!must_save) {
 			return;
 		}
+		pipeline_cache_size = new_pipelines_cache_size;
 	}
 
-	if (p_closing) {
-		_save_pipeline_cache(this);
-	} else {
-		pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
-	}
-}
-
-void RenderingDevice::_save_pipeline_cache(void *p_data) {
-	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
-
-	self->_thread_safe_.lock();
-	Vector<uint8_t> cache_blob = self->driver->pipeline_cache_serialize();
-	self->_thread_safe_.unlock();
-
+	Vector<uint8_t> cache_blob = driver->pipeline_cache_serialize();
 	if (cache_blob.is_empty()) {
 		return;
 	}
 	print_verbose(vformat("Updated PSO cache (%.1f MiB)", cache_blob.size() / (1024.0f * 1024.0f)));
 
-	Ref<FileAccess> f = FileAccess::open(self->pipeline_cache_file_path, FileAccess::WRITE, nullptr);
+	Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::WRITE, nullptr);
 	if (f.is_valid()) {
 		f->store_buffer(cache_blob);
 	}

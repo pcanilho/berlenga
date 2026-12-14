@@ -485,43 +485,6 @@ void RendererSceneCull::scenario_set_compositor(RID p_scenario, RID p_compositor
 	scenario->compositor = p_compositor;
 }
 
-void RendererSceneCull::scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) {
-	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
-	ERR_FAIL_NULL(scenario);
-	ERR_FAIL_COND(p_framebuffer.is_null());
-
-	update_dirty_instances();
-
-	struct CullBake {
-		RID material;
-		PagedArray<RenderGeometryInstance *> *instances = nullptr;
-		_FORCE_INLINE_ bool operator()(void *p_data) {
-			Instance *instance = (Instance *)p_data;
-			if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !instance->base_data) {
-				return false;
-			}
-			if (material.is_valid() && instance->material_override != material) {
-				return false;
-			}
-			InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
-			if (geom->geometry_instance) {
-				instances->push_back(geom->geometry_instance);
-			}
-			return false;
-		}
-	};
-
-	PagedArray<RenderGeometryInstance *> instances;
-	instances.set_page_pool(&geometry_instance_cull_page_pool);
-	CullBake cull;
-	cull.material = p_material;
-	cull.instances = &instances;
-	scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(p_aabb, cull);
-	// Drawn even with nothing in it: the pass clears the region.
-	scene_render->render_material(p_camera, p_projection, true, instances, p_framebuffer, p_region, true);
-	instances.reset();
-}
-
 void RendererSceneCull::scenario_set_fallback_environment(RID p_scenario, RID p_environment) {
 	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
 	ERR_FAIL_NULL(scenario);
@@ -2888,8 +2851,6 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// A cascade kept for the next frame serves receivers that frame's camera may not see: only what is drawn
 		// for this frame alone is culled to its receivers (a cached cascade's moving casters, not its still layer).
 		cascade.masked = cull.receiver_mask && !(every_other && i >= from);
-		// PR 443's masked already covers a cached cascade's moving casters (its candidates); no separate pass.
-		cascade.moving_masked = false;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
 			k.projection = cascade.projection;
 			k.transform = cascade.transform;
@@ -4820,7 +4781,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				RendererSceneRender::RenderShadowData &rsd = render_shadow_data[max_shadows_used];
 				rsd.light = cull.shadows[i].light_instance;
 				rsd.pass = j;
-				rsd.receiver_masked = c.masked || c.moving_masked;
+				rsd.receiver_masked = c.masked;
 				rsd.receiver_near = c.receiver_near;
 				rsd.receiver_far = c.receiver_far;
 				rsd.soft_expand = c.soft_expand;
@@ -5774,6 +5735,7 @@ bool RendererSceneCull::free(RID p_rid) {
 		while (!instance->visibility_dependencies.is_empty()) {
 			instance_set_visibility_parent((*instance->visibility_dependencies.begin())->self, RID());
 		}
+
 		// A freed target loses its proxy link, a freed proxy its target's (the geometry instances unlink in set_base).
 		for (const RID &rid : instance->rt_ray_proxy_targets) {
 			if (Instance *target = instance_owner.get_or_null(rid)) {

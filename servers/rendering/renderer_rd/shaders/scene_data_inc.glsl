@@ -18,9 +18,7 @@
 #define SCENE_DATA_FLAGS_PEEL_BEHIND (1 << 12)
 #define SCENE_DATA_FLAGS_PEEL_ACTIVE (1 << 13)
 #define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
-#define SCENE_DATA_FLAGS_BAKE_PASS (1 << 15)
 #define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 17) // rendering/gpu_driven/motion_previous_vertex
-#define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
 
 struct SceneData {
 	mat4 projection_matrix;
@@ -95,10 +93,4 @@ struct SceneData {
 	uint frame_number; // Monotonic, unlike taa_frame_count which wraps with the jitter cycle.
 	float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
 	float fog_height_start; // m along the ray.
-
-	// SHADOW_TEXEL: a directional shadow pass's texel size in world units (m); 0 in every other pass.
-	float shadow_texel;
-	float shadow_texel_pad0;
-	float shadow_texel_pad1;
-	float shadow_texel_pad2;
 };

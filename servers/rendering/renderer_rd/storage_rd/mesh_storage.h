@@ -33,6 +33,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/self_list.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
@@ -198,6 +199,8 @@ private:
 
 		AABB aabb;
 		AABB custom_aabb;
+		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
+		bool cluster_lod_off = false;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -473,8 +476,12 @@ public:
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
+	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
+	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
+	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
+	AABB mesh_get_rest_aabb(RID p_mesh) const;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
 	virtual void mesh_set_ray_proxy_mesh(RID p_mesh, RID p_ray_proxy_mesh) override;
 	virtual void mesh_set_ray_proxy_size(RID p_mesh, float p_size) override {
@@ -553,10 +560,6 @@ public:
 		return surface->vertex_count;
 	}
 
-	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
-		return reinterpret_cast<Mesh::Surface *>(p_surface)->lod_count;
-	}
-
 	_FORCE_INLINE_ bool mesh_surface_has_cluster_dag(void *p_surface) const {
 		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_dag;
 	}
@@ -577,6 +580,10 @@ public:
 		r_index_array = s->cluster_levels[p_lod].index_array;
 		r_table = s->cluster_levels[p_lod].table;
 		return s->cluster_levels[p_lod].count;
+	}
+
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->lod_count;
 	}
 
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
@@ -893,21 +900,6 @@ public:
 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
 	virtual void update_mesh_instances() override;
 
-	// Uploads finished meshlet builds. Called once a frame.
-	void meshlets_process();
-	bool meshlets_is_enabled() const { return meshlets_enabled; }
-	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
-	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
-		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
-		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
-			return false;
-		}
-		r_address = s->meshlet_address;
-		r_offset = s->meshlet_lods[p_lod].offset;
-		r_count = s->meshlet_lods[p_lod].count;
-		return true;
-	}
-
 	/* CLUSTERS (docs/ideas/gpu-driven-plants.md, step 5): built on a worker, attached on the render thread */
 
 	struct ClusterBuildLevel {
@@ -924,6 +916,7 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		SafeFlag cancelled; // Its surface went, or the server is closing: a build not yet started skips its work.
 		// Results.
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
@@ -934,6 +927,21 @@ public:
 	void _surface_free_clusters(Mesh::Surface &r_surface);
 	// Attaches the builds the workers finished (from the renderer, once per frame).
 	void process_cluster_builds();
+
+	// Uploads finished meshlet builds. Called once a frame.
+	void meshlets_process();
+	bool meshlets_is_enabled() const { return meshlets_enabled; }
+	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
+	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
+			return false;
+		}
+		r_address = s->meshlet_address;
+		r_offset = s->meshlet_lods[p_lod].offset;
+		r_count = s->meshlet_lods[p_lod].count;
+		return true;
+	}
 
 	/* MULTIMESH API */
 

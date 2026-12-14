@@ -42,7 +42,8 @@ more (mesh shading, other ray tracing stages, other feature variants), and Windo
 
 1. **Static** (seconds, also the pre-commit hooks): `check_shader_preprocessor.py` (`#if`/`#endif` pairing per stage
    section), `check_shader_allocations.py` (an `RT_FLAG_*` bit or `rt_params` slot taken by two names, or different in
-   C++ and GLSL), `check_gpu_records.py` (hit group offsets built without `RT_SBT_RAY_TYPES`; C++ structs whose
+   C++ and GLSL; a flag in the sample mode bits hit stages are specialized without, `RT_HIT_STAGE_FLAGS_MASK`, or hit stage
+   code reading them), `check_gpu_records.py` (hit group offsets built without `RT_SBT_RAY_TYPES`; C++ structs whose
    `static_assert` size differs from the GLSL struct's std430 size), `check_rt_stage_builtins.py` (hit-only built-ins reachable from callables and the raygen's inline
    shadows), `check_msvc_builtins.py` (GCC/Clang-only `__builtin_` outside a GCC/Clang guard).
 2. **clang syntax** on the C++ changed since the base, in single precision and with `-DREAL_T_IS_DOUBLE`
@@ -72,3 +73,10 @@ branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it befo
   process (cloth_pt on lavapipe, 9 Dec).
 - Benches that live on a feature branch (rt_gi, mesh_shading, shadow_rays) show as SKIP on trees without them;
   the integration tree has them all.
+- Lavapipe from Mesa 26.0 and 26.1 crashes the path tracer (SIGSEGV in JIT code, then the crash handler's
+  `propagate_notification()` thread error on /root): llvmpipe takes a divergent storage buffer descriptor from lane 0
+  when a branch runs with no invocation active, and lane 0's descriptor is null there. The light visibility memory's
+  list claim (`lights_vis_list_slot()`) hits it with any positional light, so the shadow_rays bench crashed on main
+  (13 Dec, Mesa 26.0.8 at /opt/lavapipe). Fixed upstream in Mesa 26.2 (gallivm 63b89856, "don't deref a NULL buffer
+  descriptor with an empty exec mask"). The precheck refuses those versions and takes the distribution's lavapipe
+  (Mesa 25.2 on Ubuntu 24.04) or `PRECHECK_ICD`.
