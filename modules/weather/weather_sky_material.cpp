@@ -145,7 +145,7 @@ uniform float cloud_radiance_refine : hint_range(0.1, 1) = 0.33;
 // The short steps lengthen, up to this many times (never past a long step), as the view's transmittance falls from
 // 0.7 to 0.15: behind most of a cloud a sample's share of the pixel is small (1: off). Default 3: on lavapipe -13% half res, -10% radiance map, 48 dB worst tile (9 Dec).
 uniform float cloud_refine_relax : hint_range(1, 4) = 3.0;
-uniform float cloud_debug_cost = 0.0; // 1: the cumulus march's cost per pixel in place of the sky (iterations / 1024, cloud samples / 512, density reads / 8192), unscaled, with a 0 to 1 ramp along the top 3% (sky bench --debug-cost)
+uniform float cloud_debug_cost = 0.0; // 1: the cumulus march's cost per pixel in place of the sky (iterations / 1024, cloud samples / 512, density reads / 8192), unscaled, with a 0 to 1 ramp along the top 3% (sky bench --debug-cost); 2: the iterations split into clear-air long steps / 1024, empty short steps / 512, samples / 8192
 // Iridescence on thin, newly formed wave cloud near the sun (diffraction by small uniform droplets): its strength.
 uniform float cloud_iridescence : hint_range(0, 1) = 0.8;
 group_uniforms;
@@ -532,6 +532,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	int dbg_iter = 0;
 	int dbg_samp = 0;
 	int dbg_eval = 0;
+	int dbg_fine_empty = 0;
 	// Early termination across segments (docs/ideas/async-sky.md; Moloney et al. 2011's occlusion passed between pieces):
 	// the transmittance of the segments in front, 1 for a whole ray. The gates that read how much of the pixel still
 	// shows (light detail, lighting LOD, sky occlusion, the stop) read this segment's transmittance times it, so a
@@ -576,6 +577,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			float sigma = wc_extinction_p(p, ct, fine || refine >= 1.0, min(st, t * p_pixel), profile);
 			if (sigma <= 1e-6) {
 				if (fine) {
+					dbg_fine_empty++;
 					empty++;
 					if (empty >= 4) {
 						fine = false;
@@ -993,6 +995,11 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	}
 	if (cloud_debug_cost > 0.5) {
 		r_depth = t0;
+		// cloud_debug_cost 2: the iterations split by kind (red long steps in clear air, green short steps that found nothing,
+		// blue samples), for where the longest rays spend their steps.
+		if (cloud_debug_cost > 1.5) {
+			return vec4(float(dbg_iter - dbg_fine_empty - dbg_samp) / 1024.0, float(dbg_fine_empty) / 512.0, float(dbg_samp) / 8192.0, 0.0);
+		}
 		return vec4(float(dbg_iter) / 1024.0, float(dbg_samp) / 512.0, float(dbg_eval) / 8192.0, 0.0);
 	}
 	// Far clouds fade into the air.

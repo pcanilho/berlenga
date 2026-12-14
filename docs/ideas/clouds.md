@@ -2166,3 +2166,30 @@ cost 490 to 560 ms a frame on lavapipe at this size (41k rays a frame, more than
 Found on the way: since the sky's uniforms became a ring of two (frame overlap), one buffer of the ring could keep
 another viewport's lights (the boot splash's), and once the splash had gone every other frame drew no clouds at all.
 Fixed in PR 509; 4090 sky timings taken since then measured about half the cloud work.
+
+## Sky cost: plan stages 2, 4 and 5 (14 Dec 2026; issue 435)
+
+Stage 2 (a 2D cloud map and tiling 3D noise) is already in: the cover map bake (cover and cluster channels round the
+camera, 60 m texels, read by the sky and the CPU bakes) and the tiling noise volumes. What was left to bake was the
+cell walk (wc_cells): run twice over, it moved the half-res pass by 0 to 0.6% on lavapipe (noise about 5%), so it is
+under 3% of the cost and a bake of it gains nothing.
+
+Stage 4 (distance-field steps; Hart 1996, Nubis Cubed 2023's max(sdf, step), Moinet and Neyret 2025's bounded
+jumps) is the empty-space grid already in (cloud_skip, 128x128x32, whole long steps only): mean iterations -18%,
+the 99th percentile -2%. Tried on top of it and parked (fork/clouds/parked_14dec/clear_reach.diff): an exact
+analytic clearance, the gap to the nearest of the nine cells' widest outlines and the cover map's slope (per channel,
+baked) to the deck threshold, jumped in whole long steps. Frames identical (99 dB), but mean iterations -0.5% (fair),
+0 with a deck (cover 0.6: the deck may sit anywhere), the 99th percentile unchanged, and the pass 11 to 12% slower
+from the extra reads. The cells are 1.2 km and every cell may hold a cloud, so no point is more than about half a cell
+from an outline, a long step or two: the clear air left on the longest rays is between clouds, not round them.
+Also tried and dropped: a whole-grid jump that also ended the short steps early (-1 to -3% iterations, 53.6 dB) and
+fewer empty short steps before a long one (+3 to 4% slower).
+
+cloud_debug_cost 2 splits a pixel's iterations by kind (red long steps in clear air / 1024, green short steps that
+found nothing / 512, blue samples / 8192). Shafts view (sun 12, cover 0.6): mean 37.7 long, 15.6 empty short, 1.9
+samples; at the 99th percentile 65 long, 76 empty short. The longest rays are grazing ones that skim cloud edges: the
+long steps' cheap sample finds an edge, the short steps walk four empties and go back to long steps, over and over.
+What shortens them is fewer such rays (the far panorama, stage 1) or a cheaper short step, not longer jumps.
+
+Stage 5 (a near/far split) is stage 1's split: cloud_far_split (12 km) marches the near clouds every frame and takes
+the far ones from the panorama; the 4090 line takes splits of 8, 12 and 20 km.
