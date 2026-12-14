@@ -9894,7 +9894,11 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	// Erase pending resources.
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
 	static const bool lifetime_selftest = OS::get_singleton()->get_environment("BERLENGA_RD_LIFETIME_SELFTEST") == "1";
-	if (lifetime_selftest && dispose_count_at_advance >= 0 && frames_drawn == 8) {
+	// On the first frame from 8 that came through swap_buffers() (a stall for all frames also begins a frame, with
+	// no advance, so a fixed frame number can miss the window).
+	static bool lifetime_selftest_done = false;
+	if (lifetime_selftest && !lifetime_selftest_done && dispose_count_at_advance >= 0 && frames_drawn >= 8) {
+		lifetime_selftest_done = true;
 		// Proves the check below fires: a buffer queued here would be freed before the frames in flight finish.
 		Buffer probe;
 		probe.driver_id = driver->buffer_create(256, RDD::BUFFER_USAGE_STORAGE_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
