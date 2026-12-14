@@ -744,7 +744,22 @@ The far trees take the trees thread's thinned hulls (9e17fdd8: TreeGenerator.cro
 their counter) and lay the lobe indices again from lobe 0's faces, so a band leafier than the generator's season
 gets back the lobes its hull dropped.
 
-Not yet: the skyline trees (trees.md 9c) are not a separate set.
+Skyline trees in the band (14 Dec, built). The research of 6 Dec (impostors-hlod.md, newest first: Unreal 5.9
+Nanite Foliage and Impostor Baker, Simplygon 2026, Wu et al. CGF 2025) still holds for the form; what the band
+lacked was outline. A simplified far view keeps silhouettes (Luebke and Erikson 1997; Sander et al. 2000), and for a
+ring of forested mountains seen from a basin that is the crowns along each ridge against the sky, which the band's
+inverse-square thinning and its fade onto the ground band (colour, no outline) both remove. The streamed tail
+already keeps its skyline trees (trees.md 9c); the band now does the same: a tree its thinning or fade would leave
+out stays, unwidened, where its crown top is on the skyline from the stream centre (`_on_skyline`, the same test:
+no ground behind rising over the line of sight, no canopy as tall in front), to the band's end. Inside the streamed
+tail's reach the tail keeps its own. The test samples the ground up to 2.5 km behind the crown; for the band a line
+that leaves the data map first counts as hidden (nothing is known past the edge), so world edges keep fewer, never
+more. Tiles are built again when the eye moves a tenth of their distance in any direction (a higher eye sees another
+skyline). Species meta `far_skyline` = false thins them too; `get_far_tree_skyline_count()`.
+
+Vegetation bench `--far-trees`, `VEG_FAR_RIDGE=1` (a 70 m ridge across the valley 1.1 km out, 8 km world),
+`NO_SKYLINE=1` for the before: 822 far trees without, 4,738 with (3,916 on the skyline, the crest's front 50 m or so).
+The plain valley (4 km map, its rims at the map's edge) is unchanged: 782 and 0.
 
 
 ## Measured parameters audit (Paulo, 30 Nov: every physical value from measured data)

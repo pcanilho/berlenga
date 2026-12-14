@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix, setup, shotlist, map. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix, setup, shotlist, map, freezes. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -406,6 +406,10 @@ func _run(shot: String) -> void:
 			print("MAP undo leaves %d sampled pixels changed" % back)
 			_find("Button", "Paint Mask").button_pressed = false
 			await _wait(1.0)
+		"freezes":
+			# Silent freeze sweep (editor-tools.md, "Finding silent freezes"): run under BERLENGA_FREEZE_WATCH, each edit a
+			# designer makes in turn; the engine warns "Silent editor freeze" for any frame over 0.5 s with no progress shown.
+			await _freeze_sweep(w)
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"
@@ -566,3 +570,121 @@ func _watch_env() -> void:
 			print("ENV ", Time.get_ticks_msec() / 1000, " ", s)
 			last = s
 
+
+
+func _freeze_step(name: String) -> void:
+	print("FREEZE step ", name)
+	await _wait(float(args.get("step_wait", "8")))
+
+
+func _freeze_sweep(w: Node) -> void:
+	var gen = w.get_node("Generator")
+	var veg = w.get_node("Vegetation")
+	var f := _focus()
+	if args.has("world_size"):
+		# A bigger world first (--world_size=4096): the stalls that grow with it show past the half second sooner.
+		print("FREEZE step world size ", args["world_size"])
+		gen.size = Vector2.ONE * float(args["world_size"])
+		w.get_node("DataMap").size = float(args["world_size"])
+		await _freeze_step("after world size")
+		while not gen.has_result():
+			await _wait(1.0)
+	print("FREEZE step generator property (seed)")
+	gen.seed = gen.seed + 1
+	await _freeze_step("after seed")
+	print("FREEZE step paint density mask")
+	veg.density_mask_rect = Rect2(f.x - 150.0, f.z - 150.0, 300.0, 300.0)
+	_select(veg)
+	await _wait(0.5)
+	_find("Button", "Paint Mask").button_pressed = true
+	await _wait(0.3)
+	_choose(_slot_option(), "density_mask")
+	_spin_after("Value", 0.0)
+	_spin_after("Radius", 8.0)
+	await _stroke(Vector2(0.3, 0.6), Vector2(0.7, 0.55))
+	_find("Button", "Paint Mask").button_pressed = false
+	await _freeze_step("after paint")
+	print("FREEZE step sculpt")
+	var layer := TerrainSculptLayer3D.new()
+	layer.name = "Sculpt"
+	layer.height_map_rect = Rect2(f.x - 150.0, f.z - 150.0, 300.0, 300.0)
+	gen.add_child(layer)
+	layer.owner = w
+	_select(layer)
+	await _wait(0.5)
+	_find("Button", "Paint Mask").button_pressed = true
+	await _wait(0.3)
+	_spin_after("Value", 4.0)
+	_spin_after("Radius", 8.0)
+	await _stroke(Vector2(0.3, 0.6), Vector2(0.7, 0.5))
+	_find("Button", "Paint Mask").button_pressed = false
+	await _freeze_step("after sculpt")
+	print("FREEZE step river")
+	var rv := TerrainRiver3D.new()
+	rv.name = "River"
+	rv.curve = Curve3D.new()
+	gen.add_child(rv)
+	rv.owner = w
+	_select(rv)
+	for xz in [Vector2(270, -90), Vector2(150, -120), Vector2(60, -150)]:
+		rv.curve.add_point(Vector3(xz.x, gen.get_height(Vector3(xz.x, 0, xz.y)), xz.y))
+		await _wait(3.0)
+	await _freeze_step("after river")
+	print("FREEZE step keep-out")
+	var ex := WorldExclusion3D.new()
+	ex.name = "KeepOut"
+	ex.size = Vector2(24, 24)
+	w.add_child(ex)
+	ex.owner = w
+	ex.global_position = Vector3(f.x, gen.get_height(f), f.z)
+	_select(ex)
+	await _wait(1.0)
+	ex.global_position += Vector3(10, 0, 0)
+	await _freeze_step("after keep-out")
+	print("FREEZE step populate")
+	veg.populate()
+	await _freeze_step("after populate")
+	print("FREEZE step data map bake")
+	w.get_node("DataMap").bake()
+	await _freeze_step("after data map bake")
+	print("FREEZE step grass rebuild")
+	w.get_node("Grass").rebuild()
+	await _freeze_step("after grass")
+	if w.get_node_or_null("Rocks"):
+		print("FREEZE step rocks rebuild")
+		w.get_node("Rocks").rebuild()
+		await _freeze_step("after rocks")
+	print("FREEZE step rocks property (seed)")
+	w.get_node("Rocks").seed = 5
+	await _freeze_step("after rocks seed")
+	print("FREEZE step grass property (density)")
+	w.get_node("Grass").density = 0.7
+	await _freeze_step("after grass density")
+	print("FREEZE step data map property (resolution)")
+	var dm = w.get_node("DataMap")
+	dm.resolution = dm.resolution * 2
+	await _freeze_step("after data map resolution")
+	print("FREEZE step weather node")
+	var weather: Node3D = ClassDB.instantiate("WeatherMap3D")
+	weather.name = "Weather"
+	w.add_child(weather)
+	weather.owner = w
+	weather.set("cloud_cover", 0.5)
+	await _freeze_step("after weather")
+	print("FREEZE step biome species edit")
+	veg.biome.species[1].spacing = 2.5
+	veg.biome.emit_changed()
+	await _freeze_step("after species edit")
+	print("FREEZE step world map")
+	var views: Array = _ei().get_base_control().find_children("*", "WorldMapView", true, false)
+	if views.size() > 0:
+		views[0].show_panel()
+	await _freeze_step("after map")
+	print("FREEZE step undo sculpt")
+	var ur = EditorInterface.get_editor_undo_redo()
+	ur.get_history_undo_redo(ur.get_object_history_id(layer)).undo()
+	await _freeze_step("after undo")
+	print("FREEZE step generator property (size 2048)")
+	gen.size = Vector2(2048, 2048)
+	await _freeze_step("after size")
+	print("FREEZE sweep done")

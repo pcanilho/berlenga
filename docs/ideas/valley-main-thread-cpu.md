@@ -222,3 +222,79 @@ current's reads 5%), GroundSurface3D 11.5%.
 31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
    only when weather time moves (the steps are the only reader). Same values.
 Headless S1 A/B, same session, 12 min each: median 7.04 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.16 -> 7.08 (small; the cloud main thread is near its floor here).
+
+## Physics off the main thread: what the PhysX step costs (13 Dec)
+
+Measured, not assumed. The 4090's W1 slow-tick log (d5117884, BERLENGA_SLOW_TICK_MS=30) splits each long physics step
+into server sync, tree + navigation, server step and end: over 182 slow steps the PhysX server step (simulate +
+fetchResults + pull of the active actors) averaged 0.65 ms, at most 2 ms, server sync 0.0; the 83 ms to 24 s steps were
+all tree work (the nodes' _physics_process). So an asynchronous PhysX step can win at most about 0.65 ms a tick.
+
+Sources (newest first):
+- Unreal Engine 5 Chaos async physics (project setting Tick Physics Async, p.DefaultAsyncDt, p.UseAsyncInterpolation;
+  forum threads 2025-2026 "Is Async Physics Tick really async?", "Async physics slows down at low game thread FPS"):
+  the solver runs fixed steps on its own thread and the game reads interpolated results one step behind; when the
+  game thread falls behind, the physics slows with it (catch-up is capped), it is not a free speed-up.
+- PhysX 5 manual, Simulation (simulate() returns at once, fetchResults(false) polls; writes during a step are buffered):
+  the step can overlap other work only by reading last step's results, i.e. one tick of latency.
+- Background, no newer source with a number: Fiedler, "Fix Your Timestep!" (2004), the spiral of death; Unity's
+  Maximum Allowed Timestep (default 0.333 s) and Unreal's MaxSubsteps / MaxPhysicsDeltaTime cap catch-up the same way
+  as Godot's physics/common/max_physics_steps_per_frame (8).
+
+Conclusion: the step itself stays synchronous (no visible gain, one tick of latency for every body). The lever is the
+catch-up cap: a frame that overruns runs up to 8 ticks of tree work next frame. Capping it (game time slows under
+overload, as Chaos async and Unity do) is a feel decision, put to Paulo on a card.
+
+## Group waits help (13 Dec)
+
+The slow tick trace on the cloud S1 (lavapipe, 960 raster realtime) shows WeatherMap3D at 25-122 ms a physics step,
+against 5-12 ms headless. Its cell pass is a high-priority WorkerThreadPool group the main thread waits for
+(wait_for_group_task_completion); that wait slept on the group's semaphore, so when every worker was busy with a
+long task (pipeline compiles of 0.3-3.3 s on lavapipe, cloud shadow bakes, vegetation tiles) the main thread sat idle
+until a worker came free. The same stall was behind the breakers' 95-160 ms waits (2ef52b3a moved them off the pool)
+and the round-5 note "don't fan out short main-thread work to groups on the cloud".
+
+What shipped job systems do: the waiting thread runs the work it waits for. Unreal's Tasks System retracts a task
+that has not started and runs it on the waiting thread (FTaskBase::TryRetractAndExecute; UE 5.5+ also wakes another
+worker while one waits, "oversubscription", Tasks System docs, UE 5.9); oneTBB's task_group::wait() has the calling
+thread take part in the group's work; Unity's JobHandle.Complete() runs scheduled jobs on the main thread.
+
+Built: WorkerThreadPool::wait_for_group_task_completion now runs the group's untaken items on the waiting thread
+(_wait_help_group: take an index, run it, count it; the thread that completes the last item posts and frees the
+userdata, as in _process_task). Items are independent by the group contract, so results are the same. A wait now
+costs at most the group's serial time, never a wait behind unrelated tasks. BERLENGA_WTP_WAIT_HELPS=0 restores the
+old wait for A/B.
+
+## GPU waits on the main thread (13 Dec)
+
+Headless runs the dummy rendering server, so every RenderingServer call costs nothing there. On the 4090 the
+project's thread model is "Safe" (rendering/driver/threads/thread_model): the rendering server runs on the main
+thread and a call from a node's physics or process step runs inline. Three things in RenderingDevice then make that
+step wait on the GPU, which is busy with the previous frames (S1 PT about 120 ms of GPU a frame):
+- a synchronous readback (buffer_get_data, texture_get_data): flush, then wait for every frame in flight;
+- the upload staging buffer full (rendering/rendering_device/staging_buffer/max_size_mb, 128 MB by default, across
+  the frames in flight): "stall previous" waits for the older frames, "flush and stall all" for this one too;
+- a local RenderingDevice's sync() right after its submit(), and a transfer worker's fence.
+This matches what the PC shows and headless does not: on 1a71b98d, S1 had one physics step of 100-380 ms about
+once a second, headless never over about 60 ms. Note: TIME_PROCESS (REALTIME_CPU process_ms) includes
+RenderingServer::draw and its frame pacing wait in the Safe model, so process_ms near the frame time is not by
+itself CPU-bound evidence; physics_ms is (no draw in it).
+
+Trace (built on the slow tick trace): with BERLENGA_SLOW_TICK_MS set, every RenderingServer and PhysicsServer call
+times its outermost call per thread (SERVER_CALL_TRACE in the server wrappers), and the RenderingDevice waits above
+count per thread and print a "GPU WAIT <ms>: <reason>, in <server call>, <thread> thread" line when at least
+BERLENGA_GPU_WAIT_MS long (default 2). SLOW TICK lines then add, per slow node, its time in server calls and GPU
+waits, and the step's slowest server calls with counts. Frame pacing (the wait at the start of each frame) is not
+counted: that is the GPU setting the frame, not a stall.
+
+Fixes by cause, as shipped engines do them:
+- Readback: request it and use it frames later (RenderingDevice buffer_get_data_async / texture_get_data_async, as
+  WaterSolverGPU's shared path does; D3D12 readback heaps behind a fence, Microsoft, "Fence-based resource
+  management"; NVIDIA, "Advanced API Performance: Synchronization", 2023: never wait on a fence the GPU has not
+  passed yet in the frame that issued it).
+- Staging full: an upload budget per frame (big texture and buffer updates spread over frames) and the upload ring
+  sized to the budget times the frames in flight; first uploads of new resources through the transfer workers
+  (Godot 4.4), which never wait on the frame.
+- Local device: submit in one tick and read the result in a later one (double buffering), never submit + sync in
+  the same step.
+No newer (2024-26) talk on this specific point was found; these are the standing recommendations of the API owners.

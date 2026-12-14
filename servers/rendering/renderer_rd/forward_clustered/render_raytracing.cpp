@@ -596,6 +596,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		lss_enabled = lss_shader.pipeline.is_valid();
 	}
 
+	// Bounds of captured points, for the scheduler's refit-by-bounds rule.
+	{
+		Vector<String> bounds_modes;
+		bounds_modes.push_back("\n");
+		capture_bounds_shader.shader.initialize(bounds_modes);
+		capture_bounds_shader.version = capture_bounds_shader.shader.version_create();
+		capture_bounds_shader.version_shader = capture_bounds_shader.shader.version_get_shader(capture_bounds_shader.version, 0);
+		capture_bounds_shader.pipeline = RD::get_singleton()->compute_pipeline_create(capture_bounds_shader.version_shader);
+	}
+
 	// Transforms of animated tetrahedral cages.
 	{
 		Vector<String> cage_modes;
@@ -667,6 +677,10 @@ RenderRaytracing::~RenderRaytracing() {
 	_free_cage_buffers();
 	if (cage_shader.version.is_valid()) {
 		cage_shader.shader.version_free(cage_shader.version);
+	}
+	_free_capture_bounds_buffers();
+	if (capture_bounds_shader.version.is_valid()) {
+		capture_bounds_shader.shader.version_free(capture_bounds_shader.version);
 	}
 	if (sky_composite_shader.version.is_valid()) {
 		sky_composite_shader.shader.version_free(sky_composite_shader.version);
@@ -1262,6 +1276,7 @@ void RenderRaytracing::cleanup_caches() {
 	}
 	surface_lod_cache.clear();
 
+	_wait_cage_builds();
 	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		_free_cage_surface(*kv.value);
 		memdelete(kv.value);
@@ -1521,6 +1536,7 @@ void RenderRaytracing::_begin_dynamic_scheduler_frame() {
 		return;
 	}
 	dynamic_scheduler_frame = frame;
+	_apply_capture_bounds_readbacks();
 	RTSchedulerBudgets budgets;
 	budgets.max_operations = GLOBAL_GET_CACHED(uint32_t, "rendering/pathtracing/dynamic_blas_max_operations");
 	budgets.build_triangles = GLOBAL_GET_CACHED(uint64_t, "rendering/pathtracing/dynamic_blas_build_triangle_budget");
@@ -1560,6 +1576,10 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_UPDATED] += stats.get_updated() - stats_before.get_updated();
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_HELD] += stats.held - stats_before.held;
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED] += stats.budget_limited - stats_before.budget_limited;
+	}
+	static const bool refit_log = OS::get_singleton()->get_environment("BERLENGA_PT_REFIT_LOG").to_int() != 0;
+	if (refit_log && stats.measured_rebuilds > stats_before.measured_rebuilds) {
+		print_line(vformat("PT_REFIT frame %d: %d BLASes rebuilt as their measured bounds grew past dynamic_refit_area_ratio", frame_context.frame, stats.measured_rebuilds - stats_before.measured_rebuilds));
 	}
 }
 
@@ -2431,12 +2451,13 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	RTCageSurface *cage = found ? *found : nullptr;
 	if (cage && cage->rid_version == mesh_rid_version && cage->surface_counter == p_surface_counter) {
 		cage->last_used_frame = frame;
-		r_pending = !cage->tried;
+		r_pending = !cage->tried || cage->building;
 		return cage->built ? cage : nullptr;
 	}
 	if (cage) {
 		_free_cage_surface(*cage);
 		cage->tried = false;
+		cage->building = false; // A build still running for the old mesh is dropped when it ends.
 	} else {
 		cage = memnew(RTCageSurface);
 		cage_surfaces.insert(cache_key, cage);
@@ -2457,14 +2478,43 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	return nullptr;
 }
 
+// Cage builds run in two halves. The render thread reads the mesh and starts a worker task for the CPU half (the cages
+// of every level, clipped and encoded: about a second for a 650k-triangle grove before 13 Dec, all inside one frame),
+// then, once it is done, uploads one level's piece mesh a view and makes the BLASes and tables in the view after.
+// Instances trace their plain mesh meanwhile and count as pending, as they did while the build was queued.
 void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_list) {
 	const bool enabled = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cages");
 	if (enabled != tet_cages) {
 		tet_cages = enabled;
 		cage_version++;
 	}
-	// A cage of a big mesh takes a while on the CPU: one a view.
-	while (!cage_requests.is_empty()) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+
+	// rendering/pathtracing/tet_cage_async_build off: each build is waited for in the view that starts it and lands
+	// whole there, one a view, as before 13 Dec, so launches repeat frame for frame (pixel gates).
+	const bool async = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cage_async_build");
+
+	// One step a view for the oldest done build: upload one level's piece mesh, or, once all are up, make the BLASes and
+	// tables (a grove's level is tens of MB of vertices). A build whose surface went, or changed, is dropped.
+	for (uint32_t i = 0; i < cage_builds.size(); i++) {
+		CageBuild *build = cage_builds[i];
+		if (!build->waited) {
+			if (!pool->is_task_completed(build->task)) {
+				continue;
+			}
+			pool->wait_for_task_completion(build->task);
+			build->waited = true;
+		}
+		if (_step_cage_build(build, r_dirty_blas_list, false)) {
+			cage_builds.remove_at(i);
+			_free_cage_build(build);
+		}
+		break;
+	}
+
+	// Start queued builds while fewer than two run: each holds its source mesh and its cages until finished.
+	static constexpr uint32_t MAX_RUNNING = 2;
+	while (!cage_requests.is_empty() && cage_builds.size() < (async ? MAX_RUNNING : 1u)) {
 		const CageRequest request = cage_requests[0];
 		cage_requests.remove_at(0);
 		RTCageSurface **cage = cage_surfaces.getptr(request.cache_key);
@@ -2472,10 +2522,72 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 			continue;
 		}
 		(*cage)->tried = true;
-		_build_cage_surface(request, **cage, r_dirty_blas_list);
-		cage_version++;
-		break;
+		(*cage)->building = _start_cage_build(request, **cage);
+		if ((*cage)->building && !async) {
+			CageBuild *build = cage_builds[cage_builds.size() - 1];
+			pool->wait_for_task_completion(build->task);
+			build->waited = true;
+			_step_cage_build(build, r_dirty_blas_list, true);
+			cage_builds.remove_at(cage_builds.size() - 1);
+			_free_cage_build(build);
+			break;
+		}
 	}
+}
+
+// One render-thread step of a done build (every step with p_all). True once the build is finished or dropped.
+bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_dirty_blas_list, bool p_all) {
+	static const bool stats = !OS::get_singleton()->get_environment("RT_CAGE_BUILD_STATS").is_empty();
+	RTCageSurface **cage = cage_surfaces.getptr(p_build->request.cache_key);
+	if (!cage || !(*cage)->building || (*cage)->rid_version != p_build->rid_version || (*cage)->surface_counter != p_build->surface_counter) {
+		return true;
+	}
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	while (p_build->meshes.size() < p_build->levels.size()) {
+		CageBuildLevel &level = p_build->levels[p_build->meshes.size()];
+		RID mesh;
+		if (level.ok) {
+			RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+			mesh = mesh_storage->mesh_allocate();
+			mesh_storage->mesh_initialize(mesh);
+			mesh_storage->mesh_add_surface(mesh, level.pieces);
+		}
+		level.pieces = RenderingServerTypes::SurfaceData(); // Uploaded: the CPU copy goes.
+		p_build->meshes.push_back(mesh);
+		if (!p_all) {
+			p_build->render_usec += OS::get_singleton()->get_ticks_usec() - start;
+			return false;
+		}
+	}
+	(*cage)->building = false;
+	_finish_cage_surface(*p_build, **cage, r_dirty_blas_list);
+	cage_version++;
+	p_build->render_usec += OS::get_singleton()->get_ticks_usec() - start;
+	if (stats) {
+		print_line(vformat("RT_CAGE_BUILD surface %d: worker %.1f ms, render thread %.1f ms over %d views, built %s", p_build->request.cache_key, p_build->usec / 1000.0, p_build->render_usec / 1000.0, p_all ? 1u : p_build->levels.size() + 1, (*cage)->built ? "yes" : "no"));
+	}
+	return true;
+}
+
+// Waits for every running cage build and drops its result (the caches are being cleared, or the renderer is going).
+void RenderRaytracing::_wait_cage_builds() {
+	for (CageBuild *build : cage_builds) {
+		if (!build->waited) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
+		}
+		_free_cage_build(build);
+	}
+	cage_builds.clear();
+}
+
+// Frees a build's piece meshes that no surface took.
+void RenderRaytracing::_free_cage_build(CageBuild *p_build) {
+	for (const RID &mesh : p_build->meshes) {
+		if (mesh.is_valid()) {
+			RendererRD::MeshStorage::get_singleton()->mesh_free(mesh);
+		}
+	}
+	memdelete(p_build);
 }
 
 // The source's attributes at each piece vertex: linear ones interpolated on the source triangle as the rasterizer
@@ -2702,38 +2814,111 @@ static Array _rt_cage_arrays(const Array &p_source, uint64_t p_format, const RTT
 	return out;
 }
 
-void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list) {
+bool RenderRaytracing::_start_cage_build(const CageRequest &p_request, const RTCageSurface &p_cage) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	if (!p_request.mesh.is_valid() || !mesh_storage->owns_mesh(p_request.mesh) || int(p_request.surface_index) >= mesh_storage->mesh_get_surface_count(p_request.mesh) || mesh_storage->mesh_get_blend_shape_count(p_request.mesh) > 0) {
-		return;
+		return false;
 	}
 	const RenderingServerTypes::SurfaceData source = static_cast<const RendererRD::MeshStorage *>(mesh_storage)->mesh_get_surface(p_request.mesh, int(p_request.surface_index));
 	if (source.primitive != RSE::PRIMITIVE_TRIANGLES || (source.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || source.vertex_count == 0) {
-		return;
+		return false;
 	}
-	const Array arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(source);
-	const PackedVector3Array positions = arrays[RSE::ARRAY_VERTEX];
-	const PackedInt32Array indices = arrays[RSE::ARRAY_INDEX];
-	LocalVector<Vector3> cage_positions;
-	cage_positions.resize(positions.size());
-	for (int i = 0; i < positions.size(); i++) {
-		cage_positions[i] = positions[i];
-	}
-	LocalVector<uint32_t> cage_indices;
-	cage_indices.resize(indices.size());
-	for (int i = 0; i < indices.size(); i++) {
-		cage_indices[i] = uint32_t(indices[i]);
-	}
-	const RTTetCage cage = rt_build_tet_cage(cage_positions.ptr(), cage_positions.size(), cage_indices.is_empty() ? nullptr : cage_indices.ptr(), cage_indices.size());
-	if (cage.is_empty()) {
-		return;
-	}
+	CageBuild *build = memnew(CageBuild);
+	build->request = p_request;
+	build->rid_version = p_cage.rid_version;
+	build->surface_counter = p_cage.surface_counter;
+	build->arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(source);
+	build->format = source.format;
 	// Uncompressed: every tet's BLAS reads the same positions with no decode transform.
-	const uint64_t flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
-	const String name = "RT BLAS cage [" + itos(p_request.cache_key) + "]";
+	build->flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
+	build->indices = build->arrays[RSE::ARRAY_INDEX];
+	const PackedVector3Array positions = build->arrays[RSE::ARRAY_VERTEX];
+	build->positions.resize(positions.size());
+	for (int i = 0; i < positions.size(); i++) {
+		build->positions[i] = positions[i];
+	}
+	build->cage_indices.resize(build->indices.size());
+	for (int i = 0; i < build->indices.size(); i++) {
+		build->cage_indices[i] = uint32_t(build->indices[i]);
+	}
+	build->max_levels = uint32_t(CLAMP(OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").is_empty() ? 2 : OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").to_int(), 0, 2));
+	build->task = WorkerThreadPool::get_singleton()->add_native_task(&RenderRaytracing::_cage_build_task, build, false, "RT cage build");
+	cage_builds.push_back(build);
+	return true;
+}
 
-	// The captured corners: L0's, then those only coarser levels use, keyed by their point on L0's grid.
-	RTTetCage corners = cage;
+// The CPU half of a cage build, on a worker thread: touches only its CageBuild.
+void RenderRaytracing::_cage_build_task(void *p_build) {
+	CageBuild &build = *static_cast<CageBuild *>(p_build);
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	const uint32_t *indices = build.cage_indices.is_empty() ? nullptr : build.cage_indices.ptr();
+	// The pieces of one level as one mesh surface, tet by tet (a 16-bit index range then starts on a 4-byte boundary,
+	// as the hit shaders read them: a tet with an odd triangle count gets a degenerate one, outside its BLAS).
+	const auto encode = [&](CageBuildLevel &r_level) {
+		const RTTetCage &level = r_level.cage;
+		Array out = _rt_cage_arrays(build.arrays, build.format, level, build.indices, build.positions.size());
+		PackedInt32Array out_indices;
+		for (uint32_t t = 0; t < level.tet_count(); t++) {
+			r_level.first.push_back(out_indices.size() / 3);
+			r_level.count.push_back(level.tet_first_triangle[t + 1] - level.tet_first_triangle[t]);
+			for (uint32_t p = level.tet_first_triangle[t] * 3; p < level.tet_first_triangle[t + 1] * 3; p++) {
+				out_indices.push_back(int32_t(level.indices[p]));
+			}
+			if (r_level.count[t] & 1) {
+				const int32_t v = int32_t(level.indices[level.tet_first_triangle[t] * 3]);
+				out_indices.push_back(v);
+				out_indices.push_back(v);
+				out_indices.push_back(v);
+			}
+		}
+		out[RSE::ARRAY_INDEX] = out_indices;
+		r_level.ok = RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&r_level.pieces, RSE::PRIMITIVE_TRIANGLES, out, Array(), Dictionary(), build.flags) == OK;
+	};
+
+	build.levels.resize(1);
+	build.levels[0].cage = rt_build_tet_cage(build.positions.ptr(), build.positions.size(), indices, build.cage_indices.size());
+	if (build.levels[0].cage.is_empty()) {
+		build.levels.clear();
+		build.usec = OS::get_singleton()->get_ticks_usec() - start;
+		return;
+	}
+	encode(build.levels[0]);
+	// Coarser levels: the same grid origin, cells 2 and 4 times larger, while they have fewer tets.
+	const RTTetCage &fine = build.levels[0].cage;
+	for (uint32_t k = 1; k <= build.max_levels && build.levels[k - 1].ok; k++) {
+		if (fine.cells[0] <= (1u << (k - 1)) && fine.cells[1] <= (1u << (k - 1)) && fine.cells[2] <= (1u << (k - 1))) {
+			break; // The previous level was one cell already.
+		}
+		RTTetCage::Settings settings;
+		settings.forced_cell_size = fine.cell_size * float(1u << k);
+		settings.forced_origin = fine.origin;
+		RTTetCage coarse = rt_build_tet_cage(build.positions.ptr(), build.positions.size(), indices, build.cage_indices.size(), settings);
+		if (coarse.is_empty() || coarse.tet_count() >= build.levels[k - 1].cage.tet_count()) {
+			break;
+		}
+		build.levels.push_back(CageBuildLevel());
+		build.levels[k].cage = std::move(coarse);
+		encode(build.levels[k]);
+	}
+	build.usec = OS::get_singleton()->get_ticks_usec() - start;
+}
+
+void RenderRaytracing::_finish_cage_surface(CageBuild &p_build, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (p_build.levels.is_empty() || p_build.meshes.size() != p_build.levels.size()) {
+		return;
+	}
+	const RTTetCage &cage = p_build.levels[0].cage;
+	const Array &arrays = p_build.arrays;
+	const uint32_t source_vertex_count = p_build.positions.size();
+	const uint64_t flags = p_build.flags;
+	const String name = "RT BLAS cage [" + itos(p_build.request.cache_key) + "]";
+
+	// The captured corners: L0's, then those only coarser levels use, keyed by their point on L0's grid (only the
+	// corners and their nearest vertices: the pieces stay with the levels).
+	RTTetCage corners;
+	corners.cage_vertices = cage.cage_vertices;
+	corners.cage_nearest_vertex = cage.cage_nearest_vertex;
 	HashMap<uint64_t, uint32_t> corner_of;
 	const auto grid_key = [&](const Vector3 &p_point) -> uint64_t {
 		const Vector3 g = ((p_point - cage.origin) / cage.cell_size).round();
@@ -2746,32 +2931,17 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 	r_cage.level_first.clear();
 	r_cage.level_first.push_back(0);
 
-	// One level: its pieces as one internal mesh, tet by tet (a 16-bit index range then starts on a 4-byte boundary, as
-	// the hit shaders read them: a tet with an odd triangle count gets a degenerate one, outside its BLAS), one BLAS per
-	// tet over its range, and its tets' corners (in the captured corners) and rest inverses.
-	const auto add_level = [&](const RTTetCage &p_level, RTSurfaceData &r_surface, RID &r_mesh, RD::AccelerationStructureGeometry *r_whole) -> bool {
-		Array out = _rt_cage_arrays(arrays, source.format, p_level, indices, positions.size());
-		PackedInt32Array out_indices;
-		LocalVector<uint32_t> first, count;
-		for (uint32_t t = 0; t < p_level.tet_count(); t++) {
-			first.push_back(out_indices.size() / 3);
-			count.push_back(p_level.tet_first_triangle[t + 1] - p_level.tet_first_triangle[t]);
-			for (uint32_t p = p_level.tet_first_triangle[t] * 3; p < p_level.tet_first_triangle[t + 1] * 3; p++) {
-				out_indices.push_back(int32_t(p_level.indices[p]));
-			}
-			if (count[t] & 1) {
-				const int32_t v = int32_t(p_level.indices[p_level.tet_first_triangle[t] * 3]);
-				out_indices.push_back(v);
-				out_indices.push_back(v);
-				out_indices.push_back(v);
-			}
-		}
-		out[RSE::ARRAY_INDEX] = out_indices;
-		RenderingServerTypes::SurfaceData pieces;
-		ERR_FAIL_COND_V(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&pieces, RSE::PRIMITIVE_TRIANGLES, out, Array(), Dictionary(), flags) != OK, false);
-		r_mesh = mesh_storage->mesh_allocate();
-		mesh_storage->mesh_initialize(r_mesh);
-		mesh_storage->mesh_add_surface(r_mesh, pieces);
+	// One level: its pieces as one internal mesh (encoded by the worker), one BLAS per tet over its range, and its tets'
+	// corners (in the captured corners) and rest inverses.
+	const auto add_level = [&](const CageBuildLevel &p_built, RID &p_mesh, RTSurfaceData &r_surface, RID &r_mesh, RD::AccelerationStructureGeometry *r_whole) -> bool {
+		const RTTetCage &p_level = p_built.cage;
+		const LocalVector<uint32_t> &first = p_built.first;
+		const LocalVector<uint32_t> &count = p_built.count;
+		ERR_FAIL_COND_V(!p_built.ok || !p_mesh.is_valid(), false);
+		// The level's piece mesh, uploaded in an earlier view: this surface owns it from here.
+		r_mesh = p_mesh;
+		p_mesh = RID();
+
 		void *piece_surface = mesh_storage->mesh_get_surface(r_mesh, 0u);
 		ERR_FAIL_NULL_V(piece_surface, false);
 		RD::AccelerationStructureGeometry as_geom;
@@ -2826,7 +2996,7 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 	};
 
 	RD::AccelerationStructureGeometry whole;
-	if (!add_level(cage, r_cage.surface, r_cage.mesh, &whole)) {
+	if (!add_level(p_build.levels[0], p_build.meshes[0], r_cage.surface, r_cage.mesh, &whole)) {
 		_free_cage_surface(r_cage);
 		return;
 	}
@@ -2865,22 +3035,11 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 		}
 	};
 
-	// Coarser levels: the same grid origin, cells 2 and 4 times larger, while they have fewer tets.
-	const uint32_t max_levels = uint32_t(CLAMP(OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").is_empty() ? 2 : OS::get_singleton()->get_environment("RT_CAGE_LOD_LEVELS").to_int(), 0, 2));
-	for (uint32_t k = 1; k <= max_levels; k++) {
-		if (cage.cells[0] <= (1u << (k - 1)) && cage.cells[1] <= (1u << (k - 1)) && cage.cells[2] <= (1u << (k - 1))) {
-			break; // The previous level was one cell already.
-		}
-		RTTetCage::Settings settings;
-		settings.forced_cell_size = cage.cell_size * float(1u << k);
-		settings.forced_origin = cage.origin;
-		const RTTetCage coarse = rt_build_tet_cage(cage_positions.ptr(), cage_positions.size(), cage_indices.is_empty() ? nullptr : cage_indices.ptr(), cage_indices.size(), settings);
-		if (coarse.is_empty() || coarse.tet_count() >= r_cage.level_tet_count(r_cage.level_count() - 1)) {
-			break;
-		}
+	// Coarser levels (the worker kept those with fewer tets than the level before).
+	for (uint32_t k = 1; k < p_build.levels.size(); k++) {
 		RTSurfaceData level_surface;
 		RID level_mesh;
-		const bool ok = add_level(coarse, level_surface, level_mesh, nullptr);
+		const bool ok = add_level(p_build.levels[k], p_build.meshes[k], level_surface, level_mesh, nullptr);
 		if (level_mesh.is_valid()) {
 			r_cage.level_meshes.push_back(level_mesh);
 		}
@@ -2920,7 +3079,7 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 
 	// The corners for animation.
 	RenderingServerTypes::SurfaceData corner_points;
-	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, positions.size()), Array(), Dictionary(), flags) != OK);
+	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, source_vertex_count), Array(), Dictionary(), flags) != OK);
 	r_cage.point_mesh = mesh_storage->mesh_allocate();
 	mesh_storage->mesh_initialize(r_cage.point_mesh);
 	mesh_storage->mesh_add_surface(r_cage.point_mesh, corner_points);
@@ -2930,7 +3089,7 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 	for (uint32_t l = 0; l < r_cage.level_count(); l++) {
 		levels += (l ? ", " : "") + itos(r_cage.level_tet_count(l));
 	}
-	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces; tets per level %s; %d corners.", p_request.cache_key, indices.is_empty() ? positions.size() / 3 : indices.size() / 3, cage.tet_count(), r_cage.piece_triangles, levels, r_cage.corner_count));
+	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces; tets per level %s; %d corners.", p_build.request.cache_key, p_build.indices.is_empty() ? source_vertex_count / 3 : uint32_t(p_build.indices.size()) / 3, cage.tet_count(), r_cage.piece_triangles, levels, r_cage.corner_count));
 }
 
 void RenderRaytracing::_free_cage_surface(RTCageSurface &r_cage) {
@@ -3638,6 +3797,7 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 	RTPlanArena &arena = p_state->plan_arenas[p_state->plan_current];
 	if (!opened) {
 		_update_cull_band(p_state, p_render_data); // Before the slots are checked: a new band drops the culling instances' slots.
+		_update_tiny_cull(p_state, p_render_data); // Before the shadow-caster groups are rebuilt: it reserves the tiny lane.
 		_persistent_open(p_state, p_render_data, p_ctx);
 		RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
 		if (persistent) {
@@ -4151,6 +4311,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_requests) {
 	r_requests.clear();
 	capture_params.clear();
+	capture_measure_tags.clear();
 	cage_captures.clear();
 	_clear_capture_bindings();
 	capture_candidates.clear();
@@ -4214,6 +4375,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		candidate.binding.rebuild = candidate.binding.rebuild || dynamic_actions[i] == RT_SCHEDULER_REBUILD;
 		_bind_capture(candidate.surf, candidate.binding);
 		r_requests.push_back(request);
+		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
 		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position));
 		arena_size += candidate.layout.total_bytes();
 	}
@@ -4224,6 +4386,170 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	}
 
 	_rt_update_or_grow_storage(capture_params_buffer, capture_params_capacity, capture_params.ptr(), capture_params.size() * sizeof(RTVertexCapture::DrawParams), "RT vertex capture params");
+}
+
+// ---------------------------------------------------------------------------
+// Measured capture bounds (docs/ideas/dynamic-blas-compaction.md, "Measured bounds")
+// ---------------------------------------------------------------------------
+
+// The view that reads back capture bounds (one RenderRaytracing at a time, as with cage levels).
+static RenderRaytracing *_rt_bounds_owner = nullptr;
+
+// Points per workgroup of capture_bounds.glsl: 16 per invocation.
+static constexpr uint32_t RT_BOUNDS_CHUNK_POINTS = 256 * 16;
+
+// Inverse of order_float in capture_bounds.glsl, which maps floats to uints of the same order for its atomics.
+static float _rt_unorder_float(uint32_t p_ordered) {
+	const uint32_t bits = (p_ordered & 0x80000000u) ? p_ordered & 0x7FFFFFFFu : ~p_ordered;
+	float value;
+	memcpy(&value, &bits, sizeof(value));
+	return value;
+}
+
+void RenderRaytracing::measure_capture_bounds(const LocalVector<RTCaptureRequest> &p_requests) {
+	// BERLENGA_PT_MEASURED_BOUNDS=0: the AABB test alone, as before (the A/B for trace time and rebuild counts).
+	static const bool enabled = OS::get_singleton()->get_environment("BERLENGA_PT_MEASURED_BOUNDS") != "0";
+	if (!enabled || !capture_bounds_shader.pipeline.is_valid() || capture_arena.is_null()) {
+		return;
+	}
+	capture_bounds_jobs.clear();
+	capture_bounds_chunks.clear();
+	LocalVector<RTSchedulerMeasureTag> tags;
+	const uint32_t count = MIN(p_requests.size(), capture_measure_tags.size());
+	for (uint32_t i = 0; i < count; i++) {
+		const RTCaptureRequest &request = p_requests[i];
+		const RTSchedulerMeasureTag &tag = capture_measure_tags[i];
+		const uint64_t points = request.layout.point_count();
+		if (tag.slot == UINT32_MAX || !request.recorded || points == 0 || points > UINT32_MAX) {
+			continue;
+		}
+		CaptureBoundsJob job;
+		job.position_word = request.arena_offset / 4;
+		job.point_count = uint32_t(points);
+		for (int k = 0; k < 3; k++) {
+			job.bounds_min[k] = UINT32_MAX;
+			job.bounds_max[k] = 0;
+		}
+		const uint32_t job_index = capture_bounds_jobs.size();
+		for (uint32_t first = 0; first < job.point_count; first += RT_BOUNDS_CHUNK_POINTS) {
+			CaptureBoundsChunk chunk;
+			chunk.job = job_index;
+			chunk.first_point = first;
+			chunk.point_count = MIN(RT_BOUNDS_CHUNK_POINTS, job.point_count - first);
+			capture_bounds_chunks.push_back(chunk);
+		}
+		capture_bounds_jobs.push_back(job);
+		tags.push_back(tag);
+	}
+	if (capture_bounds_jobs.is_empty()) {
+		return;
+	}
+
+	RD *rd = RD::get_singleton();
+	const uint32_t job_bytes = capture_bounds_jobs.size() * sizeof(CaptureBoundsJob);
+	const uint32_t chunk_bytes = capture_bounds_chunks.size() * sizeof(CaptureBoundsChunk);
+	if (job_bytes > capture_bounds_job_capacity) {
+		_free_rid_if_valid(capture_bounds_job_buffer);
+		capture_bounds_job_capacity = job_bytes + job_bytes / 2;
+		capture_bounds_job_buffer = rd->storage_buffer_create(capture_bounds_job_capacity);
+		rd->set_resource_name(capture_bounds_job_buffer, "RT capture bounds");
+	}
+	if (chunk_bytes > capture_bounds_chunk_capacity) {
+		_free_rid_if_valid(capture_bounds_chunk_buffer);
+		capture_bounds_chunk_capacity = chunk_bytes + chunk_bytes / 2;
+		capture_bounds_chunk_buffer = rd->storage_buffer_create(capture_bounds_chunk_capacity);
+		rd->set_resource_name(capture_bounds_chunk_buffer, "RT capture bounds chunks");
+	}
+	rd->buffer_update(capture_bounds_job_buffer, 0, job_bytes, capture_bounds_jobs.ptr());
+	rd->buffer_update(capture_bounds_chunk_buffer, 0, chunk_bytes, capture_bounds_chunks.ptr());
+
+	Vector<RD::Uniform> uniforms;
+	const RID buffers[] = { capture_arena, capture_bounds_job_buffer, capture_bounds_chunk_buffer };
+	for (int b = 0; b < 3; b++) {
+		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]);
+		uniforms.push_back(u);
+	}
+	RID uniform_set = rd->uniform_set_create(uniforms, capture_bounds_shader.version_shader, 0, /*p_linear_pool=*/true);
+	ERR_FAIL_COND_MSG(!uniform_set.is_valid(), "Couldn't bind the capture bounds pass.");
+	const uint32_t chunks = capture_bounds_chunks.size();
+	const uint32_t push[4] = { chunks, 0, 0, 0 };
+	const uint32_t groups_x = MIN(chunks, 65535u);
+	RD::get_singleton()->draw_command_begin_label("RT Capture Bounds");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, capture_bounds_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+	rd->compute_list_set_push_constant(list, push, sizeof(push));
+	rd->compute_list_dispatch(list, groups_x, (chunks + groups_x - 1) / groups_x, 1);
+	rd->compute_list_end();
+	rd->free_rid(uniform_set);
+	RD::get_singleton()->draw_command_end_label();
+
+	const uint64_t ticket = capture_bounds_next_ticket++;
+	if (rd->buffer_get_data_async(capture_bounds_job_buffer, callable_mp_static(&RenderRaytracing::_on_capture_bounds_read).bind(ticket), 0, job_bytes) == OK) {
+		_rt_bounds_owner = this;
+		capture_bounds_pending[ticket] = tags;
+	}
+}
+
+// Called by RenderingDevice as it begins a later frame: applied before that frame's scheduling.
+void RenderRaytracing::_on_capture_bounds_read(const PackedByteArray &p_data, uint64_t p_ticket) {
+	if (_rt_bounds_owner == nullptr) {
+		return;
+	}
+	CaptureBoundsReadback readback;
+	readback.ticket = p_ticket;
+	readback.data = p_data;
+	_rt_bounds_owner->capture_bounds_readbacks.push_back(readback);
+}
+
+void RenderRaytracing::_apply_capture_bounds_readbacks() {
+	// 1: the bounds of each rebuild; 2: of every measured update too.
+	static const int refit_log = OS::get_singleton()->get_environment("BERLENGA_PT_REFIT_LOG").to_int();
+	for (const CaptureBoundsReadback &readback : capture_bounds_readbacks) {
+		const LocalVector<RTSchedulerMeasureTag> *tags = capture_bounds_pending.getptr(readback.ticket);
+		if (!tags) {
+			continue;
+		}
+		const CaptureBoundsJob *jobs = reinterpret_cast<const CaptureBoundsJob *>(readback.data.ptr());
+		const uint32_t count = MIN(tags->size(), uint32_t(readback.data.size() / sizeof(CaptureBoundsJob)));
+		for (uint32_t j = 0; j < count; j++) {
+			Vector3 size;
+			for (int k = 0; k < 3; k++) {
+				size[k] = MAX(_rt_unorder_float(jobs[j].bounds_max[k]) - _rt_unorder_float(jobs[j].bounds_min[k]), 0.0f);
+			}
+			const float area = float(2.0 * (size.x * size.y + size.y * size.z + size.z * size.x));
+			if (!Math::is_finite(area)) {
+				continue;
+			}
+			const RTSchedulerMeasureTag &tag = (*tags)[j];
+			dynamic_scheduler.apply_measured_area(tag, area);
+			if (refit_log >= (tag.rebuilt ? 1 : 2)) {
+				print_line(vformat("PT_REFIT slot %d %s on bounds of %s m (area %.6f m2, %d points, build %d)", tag.slot, tag.rebuilt ? "built" : "refit", size, area, jobs[j].point_count, tag.build_serial));
+			}
+		}
+		capture_bounds_pending.erase(readback.ticket);
+	}
+	capture_bounds_readbacks.clear();
+	// Tickets whose read-back never came (the buffer was freed).
+	const uint64_t oldest = capture_bounds_next_ticket > 64 ? capture_bounds_next_ticket - 64 : 0;
+	LocalVector<uint64_t> stale;
+	for (const KeyValue<uint64_t, LocalVector<RTSchedulerMeasureTag>> &kv : capture_bounds_pending) {
+		if (kv.key < oldest) {
+			stale.push_back(kv.key);
+		}
+	}
+	for (uint64_t ticket : stale) {
+		capture_bounds_pending.erase(ticket);
+	}
+}
+
+void RenderRaytracing::_free_capture_bounds_buffers() {
+	_free_rid_if_valid(capture_bounds_job_buffer);
+	_free_rid_if_valid(capture_bounds_chunk_buffer);
+	capture_bounds_job_capacity = capture_bounds_chunk_capacity = 0;
+	if (_rt_bounds_owner == this) {
+		_rt_bounds_owner = nullptr;
+	}
 }
 
 // Adds 50% headroom past p_size, at most MAX_HEADROOM, so ramping capture sizes don't reallocate every frame. Never
@@ -5763,6 +6089,8 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	key = hash_murmur3_one_64(omm_version, key);
 	// So does a cage that landed or went.
 	key = hash_murmur3_one_64(cage_version, key);
+	// The tiny lane takes a shadow-caster group bit: switching it regroups every slot's mask.
+	key = hash_murmur3_one_64(uint64_t(p_state->shadow_groups.tiny_enabled), key);
 	bool reset = key != p.global_key;
 	p.global_key = key;
 
@@ -5943,6 +6271,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		// Built even when empty so the raygen binding stays valid.
 		_prepare_tlas(p_state->tlas_transparent, p_state->tlas_transparent_max_instances, tlas_transparent_instances, "RT TLAS Transparent", tlas_transparent_instance_scratch);
 	}
+	_apply_tiny_far_cull(p_state, persistent);
 	RD::TLASBuild tlas_builds[] = {
 		{ p_state->tlas, persistent ? Span<RD::AccelerationStructureInstance>(persistent->tlas.ptr(), persistent->tlas.size()) : Span<RD::AccelerationStructureInstance>(tlas_instance_scratch.ptr(), tlas_instance_scratch.size()) },
 		{ p_state->tlas_transparent, persistent ? Span<RD::AccelerationStructureInstance>(persistent->transparent.ptr(), persistent->transparent.size()) : Span<RD::AccelerationStructureInstance>(tlas_transparent_instance_scratch.ptr(), tlas_transparent_instance_scratch.size()) },
@@ -8384,6 +8713,140 @@ void RenderRaytracing::_update_cull_band(RTViewportState *p_state, const RenderD
 	bump_culling();
 }
 
+// rendering/pathtracing/tiny_far_cull (docs/ideas/pt-tiny-far-cull.md): instances whose bounding sphere spans less than
+// tiny_far_cull_pixels on screen (counting how far the lowest shadowing sun stretches their shadow) move to a
+// camera-only lane of the TLAS mask. Camera rays, refraction and peels still meet them, so every pixel keeps them;
+// shadow and bounce rays skip them, as Unreal's ray tracing culling angle does for whole instances.
+void RenderRaytracing::_update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data) {
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const bool enabled = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tiny_far_cull") && scene_data && !scene_data->cam_orthogonal &&
+			scene_data->view_count == 1 && p_render_data->render_buffers.is_valid();
+	p_state->shadow_groups.tiny_enabled = enabled;
+	p_state->tiny_cull_valid = false;
+	if (!enabled) {
+		return;
+	}
+	const Projection &proj = scene_data->cam_projection;
+	const real_t fov = proj.get_fov();
+	const real_t aspect = proj.get_aspect();
+	const int32_t height = p_render_data->render_buffers->get_target_size().y;
+	const float pixels = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/tiny_far_cull_pixels"), 0.0f);
+	if (!(fov > 0.0) || !(aspect > 0.0) || height <= 0 || !(pixels > 0.0f)) {
+		return;
+	}
+	// Output pixels, not traced ones: the upscaler rebuilds detail at the output size.
+	const real_t fovy = Projection::get_fovy(fov, 1.0 / aspect);
+	p_state->tiny_cull_tan = pixels * float(Math::tan(Math::deg_to_rad(fovy * 0.5)) / real_t(height)); // Radius over distance.
+	// A low sun stretches a small caster's shadow along the ground by up to 1 / sin(elevation); the lowest shadowing
+	// directional light sets the stretch, capped at 10 (5.7 degrees).
+	float stretch = 1.0f;
+	RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+	if (p_render_data->lights) {
+		const PagedArray<RID> &lights = *p_render_data->lights;
+		for (uint32_t li = 0; li < (uint32_t)lights.size(); li++) {
+			const RID base = ls->light_instance_get_base_light(lights[li]);
+			if (ls->light_get_type(base) != RSE::LIGHT_DIRECTIONAL || !ls->light_has_shadow(base)) {
+				continue;
+			}
+			const Vector3 to_light = ls->light_instance_get_base_transform(lights[li]).basis.get_column(2).normalized();
+			stretch = MAX(stretch, 1.0f / MAX(float(to_light.y), 0.1f));
+		}
+	}
+	p_state->tiny_cull_stretch = stretch;
+	p_state->tiny_cull_eye = scene_data->cam_transform.origin - trace_origin;
+	p_state->tiny_cull_valid = true;
+}
+
+void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent) {
+	LocalVector<RD::AccelerationStructureInstance> &entries = p_persistent ? p_persistent->tlas : tlas_instance_scratch;
+	LocalVector<uint8_t> &base = p_state->tiny_base_masks;
+	const uint8_t tiny = p_state->shadow_groups.tiny_bit;
+	const uint32_t count = entries.size();
+	const uint32_t persistent_end = p_persistent ? MIN(p_persistent->tlas_end, count) : 0;
+	p_state->tiny_culled = 0;
+	// Without slots every entry is written each frame with its own mask, and so is every slot after a reset (switching
+	// the setting resets them: RenderRaytracing::_persistent_open() keys on it).
+	if (!p_persistent || p_persistent->changed_all || tiny == 0) {
+		base.clear();
+	} else {
+		// Entries written this frame carry their own mask again.
+		for (uint32_t i : p_persistent->changed_tlas) {
+			if (i < base.size()) {
+				base[i] = 0;
+			}
+		}
+	}
+	if (base.size() > persistent_end) {
+		base.resize(persistent_end); // Per-frame entries follow the slots and are new each frame.
+	}
+	if (tiny != 0 && !p_state->tiny_cull_valid) {
+		// No size to measure against this frame (orthogonal or stereo view): the slots on the lane get their masks back.
+		for (uint32_t i = 0; i < base.size(); i++) {
+			if (base[i] != 0) {
+				entries[i].mask = base[i];
+				p_persistent->changed_tlas.push_back(i);
+			}
+		}
+		base.clear();
+	}
+	if (tiny == 0 || !p_state->tiny_cull_valid) {
+		return;
+	}
+	const uint32_t kept = base.size();
+	base.resize(count);
+	for (uint32_t i = kept; i < count; i++) {
+		base[i] = 0;
+	}
+	const uint32_t rows_end = p_persistent ? p_persistent->rows_end : 0;
+	const Vector3 eye = p_state->tiny_cull_eye;
+	const float tan_cull = p_state->tiny_cull_tan;
+	const float stretch = p_state->tiny_cull_stretch;
+	for (uint32_t i = 0; i < count; i++) {
+		RD::AccelerationStructureInstance &e = entries[i];
+		const bool on_lane = base[i] != 0;
+		const uint8_t own = on_lane ? base[i] : e.mask;
+		// Opaque camera-visible entries only: shadow-only casters and transparent lanes keep their masks.
+		if (!e.blas.is_valid() || (own & RT_VIS_BIT) == 0 || (own & RT_MASK_TRANSPARENT) != 0) {
+			continue;
+		}
+		const RT_GeometryData *g = nullptr;
+		if (p_persistent && e.id < rows_end) {
+			g = e.id < p_persistent->rows.size() ? &p_persistent->rows[e.id] : nullptr;
+		} else {
+			const uint32_t row = e.id - rows_end;
+			g = row < geometry_data.size() ? &geometry_data[row] : nullptr;
+		}
+		if (!g) {
+			continue;
+		}
+		const Vector3 size(g->aabb_size_x, g->aabb_size_y, g->aabb_size_z);
+		const float local_radius = size.length() * 0.5f;
+		if (!(local_radius > 0.0f) || !Math::is_finite(local_radius)) {
+			continue;
+		}
+		const Basis &b = e.transform.basis;
+		const float scale = MAX(b.get_column(0).length(), MAX(b.get_column(1).length(), b.get_column(2).length()));
+		const Vector3 center = e.transform.xform(Vector3(g->aabb_pos_x, g->aabb_pos_y, g->aabb_pos_z) + size * 0.5f);
+		const float radius = local_radius * scale * stretch;
+		const float distance = center.distance_to(eye);
+		// Hysteresis on slots that persist: an entry leaves the lane only past 1.25 times the threshold.
+		const bool want = radius < tan_cull * (on_lane && i < persistent_end ? 1.25f : 1.0f) * distance;
+		if (want != on_lane) {
+			e.mask = want ? tiny : own;
+			base[i] = want ? own : 0;
+			if (p_persistent && i < persistent_end) {
+				p_persistent->changed_tlas.push_back(i);
+			}
+		}
+		p_state->tiny_culled += want ? 1 : 0;
+	}
+	// RT_TINY_FAR_CULL_STATS=1: entries on the lane every 8 frames.
+	static const bool stats = !OS::get_singleton()->get_environment("RT_TINY_FAR_CULL_STATS").is_empty();
+	if (stats && (Engine::get_singleton()->get_frames_drawn() % 8) == 0) {
+		print_line(vformat("RT_TINY_FAR_CULL entries=%d culled=%d stretch=%.2f", count, p_state->tiny_culled, stretch));
+	}
+}
+
 // The cage pass's level pick (docs/ideas/cage-lod.md): a copy takes the coarsest level whose measured error is under
 // tet_cage_lod_pixel_error pixels at its distance. RT_CAGE_LOD=-1 keeps L0 and 0 to 3 forces a level, for A/B.
 void RenderRaytracing::_update_cage_lod(const RenderDataRD *p_render_data) {
@@ -9394,6 +9857,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MAX_BOUNCES] = (float)env_storage->environment_get_pathtracing_max_bounces(env);
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DENOISER] = (float)(int)SceneShaderRaytracing::get_effective_denoiser(env);
 		}
+		{
+			// The bias the bound samplers (bindings 16-27, below) add to every texture read's level.
+			const RendererRD::MaterialStorage::Samplers samplers = rb->get_samplers();
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TEXTURE_MIPMAP_BIAS] = samplers.is_null() ? 0.0f : samplers.mipmap_bias;
+		}
 
 		// rt_params layout (see RaytracingParamIndex enum):
 		// [0] = VIS_MODE, [1] = SAMPLE_COUNT, [2] = MAX_BOUNCES,
@@ -9481,7 +9949,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, rt_light_grid_scratch);
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(p_state->shadow_groups.self_shadow_bit) : 0.0f;
+		// Low byte: the SELF_SHADOWING group bit; next byte: the tiny far lane's bit (rendering/pathtracing/tiny_far_cull),
+		// which shadow and bounce rays leave out.
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(uint32_t(p_state->shadow_groups.self_shadow_bit) | (uint32_t(p_state->shadow_groups.tiny_bit) << 8)) : 0.0f;
 		// The light visibility memory only weighs positional lights against each other and against the directional group
 		// (raytracing_lights_inc.glsl): with directional lights alone it can change no choice, so it is off and the hit
 		// shaders skip its region lookup. Directional lights come first in the list (gather_lights()).

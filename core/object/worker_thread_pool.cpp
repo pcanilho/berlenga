@@ -739,6 +739,10 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 
 	} else {
 		group->tasks_used = p_tasks;
+		group->callable = p_callable;
+		group->native_group_func = p_func;
+		group->native_func_userdata = p_userdata;
+		group->template_userdata = p_template_userdata;
 		tasks_posted = (Task **)alloca(sizeof(Task *) * p_tasks);
 		for (int i = 0; i < p_tasks; i++) {
 			Task *task = task_allocator.alloc();
@@ -786,6 +790,34 @@ bool WorkerThreadPool::is_group_task_completed(GroupID p_group) const {
 	return (*groupp)->completed.is_set();
 }
 
+// Run the items of a group nobody has taken yet on the waiting thread, as the pool's threads do (_process_task): take
+// an index, run it, count it; the thread that completes the last item posts the group's semaphore and frees its
+// template userdata. Items are independent by contract, so which thread runs one changes nothing in its result. The
+// userdata cannot be freed while an index below max is held: the last completion comes after every item has run.
+void WorkerThreadPool::_wait_help_group(Group *p_group) {
+	while (true) {
+		const uint32_t work_index = p_group->index.postincrement();
+		if (work_index >= p_group->max) {
+			return;
+		}
+		if (p_group->native_group_func) {
+			p_group->native_group_func(p_group->native_func_userdata, work_index);
+		} else if (p_group->template_userdata) {
+			p_group->template_userdata->callback_indexed(work_index);
+		} else {
+			p_group->callable.call(work_index);
+		}
+		if (p_group->completed_index.increment() == p_group->max) {
+			if (p_group->template_userdata) {
+				memdelete(p_group->template_userdata);
+			}
+			p_group->done_semaphore.post();
+			p_group->completed.set_to(true);
+			return;
+		}
+	}
+}
+
 void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 #ifdef THREADS_ENABLED
 	task_mutex.lock();
@@ -800,6 +832,9 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 
 		if (this == singleton) {
 			_unlock_unlockable_mutexes();
+		}
+		if (wait_helps) {
+			_wait_help_group(group);
 		}
 		group->done_semaphore.wait();
 		if (this == singleton) {
@@ -873,6 +908,9 @@ void WorkerThreadPool::thread_exit_unlock_allowance_zone(uint32_t p_zone_id) {
 void WorkerThreadPool::init(int p_thread_count, float p_low_priority_task_ratio) {
 	if (OS::get_singleton() && OS::get_singleton()->has_environment("BERLENGA_SLOW_POOL_MS")) {
 		slow_task_usec = (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_POOL_MS").to_float() * 1000.0, 1.0);
+	}
+	if (OS::get_singleton() && OS::get_singleton()->get_environment("BERLENGA_WTP_WAIT_HELPS") == "0") {
+		wait_helps = false;
 	}
 	ERR_FAIL_COND(threads.size() > 0);
 
