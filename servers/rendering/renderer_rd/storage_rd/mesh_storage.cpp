@@ -467,7 +467,7 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 // their shared borders locked, level after level. Every level's clusters go into one index buffer, each row
 // carrying its own group's simplified bounds and the bounds of the group it came from: the GPU draws a cluster when
 // its own group is too coarse for the view and the finer one fine enough, the cut Nanite draws, crack-free.
-static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
+static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, LocalVector<MeshStorage::ClusterGroup> &r_groups) {
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 	const uint32_t index_size = p_index_16 ? 2 : 4;
 	const uint32_t vertex_count = p_positions.size() / 3;
@@ -501,7 +501,11 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		}
 	}
 
+	// 128-triangle clusters in groups of about 16 (clodDefaultConfig's partition_size), so a group fits one 128 KB page:
+	// 16 x (128 vertices x 40 B + 384 indices x 4 B) = 106 KB. The partitioner can overshoot its target; such groups are
+	// split below.
 	clodConfig config = clodDefaultConfig(128);
+	config.partition_size = 16;
 	// Regular simplification only: it keeps attribute seams (UVs, hard normals) where permissive and sloppy would cross
 	// them; a group that cannot simplify far enough stays finer, which costs triangles, never looks.
 	config.simplify_permissive = false;
@@ -530,14 +534,37 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		LocalVector<uint32_t> cluster_first;
 		LocalVector<uint32_t> cluster_count;
 		LocalVector<uint32_t> indices;
+		LocalVector<MeshStorage::ClusterGroup> groups_out;
 	} out;
 	const LocalVector<float> &positions = p_positions;
 	clodBuild(config, mesh, [&](clodGroup p_group, const clodCluster *p_clusters, size_t p_cluster_count) -> int {
 		const int group_id = int(out.groups.size());
 		out.groups.push_back(p_group.simplified);
+		// Page-sized runs of the group's clusters (all one run unless the partitioner overshot).
+		MeshStorage::ClusterGroup run;
+		run.depth = p_group.depth;
+		run.center[0] = p_group.simplified.center[0];
+		run.center[1] = p_group.simplified.center[1];
+		run.center[2] = p_group.simplified.center[2];
+		run.radius = p_group.simplified.radius;
+		run.error = p_group.simplified.error;
+		run.first_cluster = out.cluster_group.size();
+		run.first_index = out.indices.size();
 		LocalVector<uint32_t> flipped;
 		for (size_t i = 0; i < p_cluster_count; i++) {
 			const clodCluster &cl = p_clusters[i];
+			const uint32_t cluster_bytes = uint32_t(cl.vertex_count) * MeshStorage::CLUSTER_VERTEX_BYTES + uint32_t(cl.index_count) * 4;
+			if (run.cluster_count > 0 && run.bytes + cluster_bytes > MeshStorage::CLUSTER_PAGE_SIZE) {
+				out.groups_out.push_back(run);
+				run.first_cluster += run.cluster_count;
+				run.first_index += run.index_count;
+				run.cluster_count = 0;
+				run.index_count = 0;
+				run.bytes = 0;
+			}
+			run.cluster_count++;
+			run.index_count += cl.index_count;
+			run.bytes += cluster_bytes;
 			// The cone from the triangles wound counter-clockwise (Godot's front faces are clockwise).
 			flipped.resize(cl.index_count);
 			for (size_t t = 0; t < cl.index_count; t += 3) {
@@ -553,6 +580,9 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			for (size_t k = 0; k < cl.index_count; k++) {
 				out.indices.push_back(cl.indices[k]);
 			}
+		}
+		if (run.cluster_count > 0) {
+			out.groups_out.push_back(run);
 		}
 		return group_id;
 	});
@@ -588,6 +618,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error);
 	}
 	r_count = count;
+	r_groups = out.groups_out;
 	return true;
 #else
 	return false;
@@ -606,7 +637,7 @@ void MeshStorage::_cluster_build_task(void *p_build) {
 	// Step 5c: one cluster LOD hierarchy in place of the discrete levels (their LODs stay for everything else).
 	if (build->lod) {
 		ClusterBuildLevel level;
-		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, level.indices, level.table, level.count)) {
+		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, level.indices, level.table, level.count, level.groups)) {
 			build->levels.push_back(level);
 			build->dag = true;
 			return;
@@ -651,6 +682,7 @@ void MeshStorage::process_cluster_builds() {
 				cl.index_16 = build->index_16;
 				if (build->dag && l == 0) {
 					cl.table_host = level.table;
+					cl.groups = level.groups;
 				}
 			}
 			s->cluster_dag = build->dag;

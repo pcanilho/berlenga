@@ -45,6 +45,21 @@ namespace RendererRD {
 
 class MeshStorage : public RendererMeshStorage {
 public:
+	// A run of a hierarchy's clusters (first_cluster .. + cluster_count, contiguous in the table and the index
+	// buffer) that clodBuild made as one group, or part of one split to fit a page. center/radius/error: the
+	// group's simplified bounds (the clusters' own error in the table rows); depth: the DAG level.
+	struct ClusterGroup {
+		uint32_t first_cluster = 0;
+		uint32_t cluster_count = 0;
+		uint32_t first_index = 0;
+		uint32_t index_count = 0;
+		uint32_t bytes = 0; // As a page counts them.
+		int32_t depth = 0;
+		float center[3] = {};
+		float radius = 0.0f;
+		float error = 0.0f;
+	};
+
 	enum DefaultRDBuffer {
 		DEFAULT_RD_BUFFER_VERTEX,
 		DEFAULT_RD_BUFFER_NORMAL,
@@ -138,6 +153,7 @@ private:
 				uint32_t count = 0;
 				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
 				Vector<uint8_t> table_host;
+				LocalVector<ClusterGroup> groups; // Host copy, hierarchy only.
 				uint32_t index_count = 0;
 				bool index_16 = false;
 			};
@@ -514,6 +530,11 @@ public:
 
 	// 64-byte rows of 5a grew to carry 5c's LOD bounds: multimesh_cull.glsl's Cluster.
 	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
+	// Cluster LOD hierarchy groups, the unit a geometry pager moves (docs/ideas/cluster-blas-main.md, nvpro
+	// vk_lod_clusters): each fits one CLUSTER_PAGE_SIZE page, counted as CLUSTER_VERTEX_BYTES per cluster vertex (each
+	// cluster keeps its own vertices) and 4 bytes per index.
+	static constexpr uint32_t CLUSTER_PAGE_SIZE = 128 * 1024;
+	static constexpr uint32_t CLUSTER_VERTEX_BYTES = 40;
 
 	// Step 5's clusters of a level (0 the full mesh, i + 1 LOD i), if it has them (index array of the reordered
 	// triangles, table, count).
@@ -548,6 +569,17 @@ public:
 		r_index_16 = l.index_16;
 		r_table = l.table_host;
 		return l.count;
+	}
+
+	// The cluster LOD hierarchy's groups (level 0 when cluster_dag), in table order; nullptr and 0 when it has none.
+	_FORCE_INLINE_ const ClusterGroup *mesh_surface_get_cluster_groups(void *p_surface, uint32_t &r_count) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (!s->cluster_dag || s->cluster_level_count == 0) {
+			r_count = 0;
+			return nullptr;
+		}
+		r_count = s->cluster_levels[0].groups.size();
+		return s->cluster_levels[0].groups.ptr();
 	}
 
 	// The error (edge length) a LOD level was made at, as mesh_surface_get_lod() tests it; 0 for the full mesh.
@@ -847,6 +879,7 @@ public:
 	struct ClusterBuildLevel {
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
+		LocalVector<ClusterGroup> groups;
 		uint32_t count = 0;
 	};
 	struct ClusterBuild {
