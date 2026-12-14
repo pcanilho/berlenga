@@ -7689,8 +7689,11 @@ private:
 	static const Transform3D &_prev_transform(const Instance &p_inst) {
 		return p_inst.transform_status == Instance::TransformStatus::TELEPORTED ? p_inst.transform : p_inst.prev_transform;
 	}
+	// The scene cull sets the transform again whenever it updates an instance (a MultiMesh's bounds after a buffer
+	// upload, a material), and that alone marks it moved: only a changed transform is a move here, so a still
+	// instance keeps its persistent slot and a still MultiMesh its GPU-written copies, with no motion entries.
 	static bool _moved(const Instance &p_inst) {
-		return p_inst.transform_status == Instance::TransformStatus::MOVED;
+		return p_inst.transform_status == Instance::TransformStatus::MOVED && p_inst.prev_transform != p_inst.transform;
 	}
 
 	static bool _casts_self_shadow(const Instance &p_inst) { return p_inst.rt_self_shadowing && p_inst.rt_shadow_caster; }
