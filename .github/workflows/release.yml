@@ -645,6 +645,15 @@ jobs:
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
 
+      - name: Gradle cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: release-android-gradle-${{ hashFiles('platform/android/java/**/*.gradle', 'platform/android/java/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: release-android-gradle-
+
       - name: Gradle (android_debug.apk, android_release.apk, android_source.zip)
         run: |
           find platform/android/java/lib/libs -name '*.so' | sort
@@ -653,7 +662,13 @@ jobs:
           done
           export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
           cd platform/android/java
-          ./gradlew generateGodotTemplates --no-daemon
+          # Maven Central rate-limits hosted runners (HTTP 429) now and then: retry with a pause.
+          for attempt in 1 2 3 4; do
+            ./gradlew generateGodotTemplates --no-daemon && break
+            [ $attempt -lt 4 ] || exit 1
+            echo "Gradle failed (attempt $attempt), retrying in $((attempt * 60)) s"
+            sleep $((attempt * 60))
+          done
           cd ../../..
           mkdir -p "$TPL_DIR"
           cp bin/android_debug.apk bin/android_release.apk bin/android_source.zip "$TPL_DIR"/
