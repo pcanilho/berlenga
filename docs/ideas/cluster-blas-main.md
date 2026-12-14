@@ -88,3 +88,16 @@ parent sphere and error), as in `vk_lod_clusters`.
 
 - No per-copy cut for merged MultiMesh copies (one cut per merge is later work).
 - No GPU cut until the CPU cut shows in RT_TLAS_CPU at open-world counts.
+
+## Agreed with the streaming thread (14 Dec, their note docs/ideas/geometry-streaming-pool.md)
+
+- Pages are 128 KB and hold whole groups of one surface. A group's worst case is clusters x (max_vertices x 40 B +
+  128 triangles x 3 x 4 B) = about 6.6 KB a cluster, so the build caps `partition_size` at 16 clusters (106 KB worst
+  case). meshopt's partitioner targets that size and can overshoot slightly, so the build checks every group's real
+  bytes and splits an oversize group's run in two before the hierarchy is stored. The pager assigns page indices (their
+  side of `mesh_surface_get_cluster_groups`).
+- Residency: one 64-bit word per group, as in nvpro: the resident address, or the top bit plus the frame it was last
+  requested. The cut reads it lock-free, traces resident groups, and skips a request already made this frame.
+  Requests: (surface, group, priority = projected error / threshold), a CPU list for now.
+- Persistent CLAS allocator (scratch build, then a move, 128 B units): the streaming thread writes it as a generic RD
+  class (their step 5). Cached DAG levels (step 5 here) wait for it; nothing earlier needs it.
