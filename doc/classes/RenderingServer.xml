@@ -2668,6 +2668,13 @@
 				Returns a mesh's custom aabb.
 			</description>
 		</method>
+		<method name="mesh_get_parts" qualifiers="const">
+			<return type="RID[]" />
+			<param index="0" name="mesh" type="RID" />
+			<description>
+				Returns the [MultiMesh] RIDs drawn as parts of [param mesh]. See [method mesh_set_parts].
+			</description>
+		</method>
 		<method name="mesh_get_surface">
 			<return type="Dictionary" />
 			<param index="0" name="mesh" type="RID" />
@@ -2705,6 +2712,14 @@
 			<param index="1" name="aabb" type="AABB" />
 			<description>
 				Sets a mesh's custom aabb.
+			</description>
+		</method>
+		<method name="mesh_set_parts">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="multimeshes" type="RID[]" />
+			<description>
+				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. Each part also receives the frame of the instance that owns it, since a part's [code]MODEL_MATRIX[/code] includes its own record's transform: the instance shader parameters [code]assembly_origin[/code], [code]assembly_basis_x[/code], [code]assembly_basis_y[/code] and [code]assembly_basis_z[/code] (each declared as [code]instance uniform vec3[/code] by shaders that read them). Instance shader parameters set on the owner are passed to its parts as well. Parts are drawn for mesh instances only, not yet when the mesh is drawn through a multimesh. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
 			</description>
 		</method>
 		<method name="mesh_set_shadow_mesh">

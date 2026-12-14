@@ -3351,6 +3351,12 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/max_shadowed_lights" type="int" setter="" getter="" default="0">
 			The shadow budget: at most this many positional lights ([OmniLight3D], [SpotLight3D], [AreaLight3D]) keep a shadow each frame, the most important first (light energy times the light's size on screen, as Unreal's shadow priority and HDRP's maximum shadows on screen). The others shade unshadowed and give their space in the shadow atlas back. At [code]0[/code], every light that fits keeps its shadow, still placed in the atlas most important first, so when the atlas is full it is the least important lights that go without. The path tracer is unaffected: it traces every light's shadow.
 		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage" type="float" setter="" getter="" default="0.3">
+			With [member rendering/lights_and_shadows/positional_shadow/moving_caster_update] at By Screen Size, a light at least this large on screen (its range's diameter over the viewport's width plus height, the size that picks its shadow atlas slot) redraws its moving casters every frame; each halving below it adds a frame, up to every 4th. [code]0.3[/code] is a 10 m lamp 30 m from a 75 degree camera.
+		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/moving_caster_update" type="int" setter="" getter="" default="2">
+			How often a positional light whose only changes are moving casters redraws its shadow. A change to the light or its still casters always redraws at once. Every Frame ([code]0[/code]): always. By Distance ([code]1[/code]): every frame within 30 m of the camera, then every 2nd to 4th frame. By Screen Size ([code]2[/code]): by the light's size on screen (see [member rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage]), as Unreal's virtual shadow maps and HDRP pick a local light's shadow detail, so a long lens keeps the light over its subject every frame. Each light's skipped frames fall on a phase of its own.
+		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_quadrant_0_subdiv" type="int" setter="" getter="" default="2">
 			The subdivision amount of the first quadrant on the shadow atlas. See the [url=$DOCS_URL/tutorials/3d/lights_and_shadows.html#shadow-atlas]documentation[/url] for more information.
 		</member>
@@ -3452,6 +3458,9 @@
 		</member>
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
+		</member>
+		<member name="rendering/pathtracing/curved_mirror_motion" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature [i]k[/i] shows a point at distance [i]d[/i] at virtual depth [i]d / (1 + 2kd)[/i], magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing. Primary surface replacement (the reflected surface's guides standing in for a perfect mirror's) then only runs on mirrors that are flat over the reflection distance. If [code]false[/code], every reflector is treated as a plane. Takes effect on the next frame.
 		</member>
 		<member name="rendering/pathtracing/debug_heatmap_max_ticks" type="float" setter="" getter="" default="100000.0">
 			Elapsed device clock ticks mapped to purple in [constant Environment.RT_DEBUG_TIMING_HEATMAP]. Zero ticks map to green, with cyan halfway through the range. Larger durations saturate at purple. Adjust this to the scene and GPU; Vulkan does not define a portable clock period for shader clocks. Measures all samples per pixel together.
@@ -4205,6 +4214,12 @@
 		</member>
 		<member name="rendering/textures/lossless_compression/force_png" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the texture importer will import lossless textures using the PNG format. Otherwise, it will default to using WebP.
+		</member>
+		<member name="rendering/textures/scans/compress" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the colour, roughness and height maps of the scanned textures that systems load from files at run time ([method TerrainMaterial3D.load_scan_set], [method RockField3D.load_scan_set], [method CaveNetwork3D.load_scan_set]) are compressed to BC7 as the texture importer would: a quarter of the video memory of the uncompressed texture, and a quarter of its bandwidth when sampled. Normal maps and the bark scans' detail encodings stay uncompressed. The compressed copy is kept in the world cache, keyed on the scan's content, so only the first launch after a scan changes compresses it. Ignored on devices that cannot sample BC7, and in builds without a BC7 compressor when the cache has no copy.
+		</member>
+		<member name="rendering/textures/scans/cpu_device_max_size" type="int" setter="" getter="" default="1024">
+			The largest edge of a scanned texture that systems load from files at run time, on a CPU (software) rendering device only. Larger scans are halved until they fit. [code]0[/code] keeps every scan at full size. GPU devices always keep the full size.
 		</member>
 		<member name="rendering/textures/streaming/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], enables texture streaming. This system dynamically loads and unloads texture mipmaps based on visibility, reducing VRAM usage. Useful for projects with many large textures.

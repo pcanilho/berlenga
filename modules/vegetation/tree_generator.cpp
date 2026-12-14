@@ -23741,9 +23741,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		mesh->set_meta(SNAME("tree_static_materials"), static_materials);
 	}
 	if (!shoot_parts.is_empty()) {
-		// Instanced shoots (trees.md 9j): [prototype mesh, MultiMesh of its records in this mesh's space] pairs, drawn
-		// with the mesh by VegetationField3D's near cells.
-		mesh->set_meta(SNAME("tree_shoots"), shoot_parts);
+		// Instanced shoots (trees.md 9j, plant-assemblies.md): the mesh's parts, MultiMeshes of each prototype's records
+		// in this mesh's space, drawn by every instance of the mesh (RenderingServer.mesh_set_parts).
+		TypedArray<MultiMesh> parts;
+		for (int k = 1; k < shoot_parts.size(); k += 2) {
+			parts.push_back(shoot_parts[k]);
+		}
+		mesh->set_parts(parts);
 	}
 	shoot_parts = Array();
 	shoot_sites.clear();
@@ -24543,17 +24547,17 @@ vec3 plant_wind(vec3 wp, float h) {
 		}
 		wind += l + "\n";
 	}
-	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\ninstance uniform vec3 shoot_tree_root;\n";
+	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\ninstance uniform vec3 assembly_origin;\n";
 	const String body = R"(
 	// The crown's shade of the sky (TreeGenerator._crown_occlusion, trees.md 5bl): CUSTOM0.r, or a placed shoot's
 	// INSTANCE_CUSTOM.w (instanced shoots, trees.md 9j).
 	crown_occ = (shoot_parts > 0.5 ? INSTANCE_CUSTOM.w : CUSTOM0.r) * crown_occlusion_on;
 	// The tree's foot and scale for the fire, from the vertex stage (a MultiMesh instance's transform is in
-	// MODEL_MATRIX only here). A shoot takes the tree's foot from its node (shoot_tree_root, one value for all of
+	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (assembly_origin, one value for all of
 	// a tree's shoots: rebuilt from each record's own transform it fell either side of the tree hashes' cell edges
 	// by float error, and a tree's shoots took two crown tones). It is placed unscaled, so its MODEL_MATRIX scales as
 	// the tree's.
-	vec3 tree_root = shoot_parts > 0.5 ? shoot_tree_root : MODEL_MATRIX[3].xyz;
+	vec3 tree_root = shoot_parts > 0.5 ? assembly_origin : MODEL_MATRIX[3].xyz;
 	leaf_tree = vec4(tree_root, pow(abs(determinant(mat3(MODEL_MATRIX))), 1.0 / 3.0));
 	// Per-tree crown tone (trees.md 5bm), hashed here because a MultiMesh instance's own transform is in
 	// MODEL_MATRIX only in the vertex stage.

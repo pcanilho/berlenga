@@ -4046,25 +4046,30 @@ void VegetationField3D::_lazy_near_update(const Vector3 &p_camera) {
 		// Instanced shoots (trees.md 9j): the near mesh's leafy twigs as prototype MultiMeshes in the tree's space,
 		// shared by every tree of the variant; each tree draws them under its own transform, with the near cell's
 		// range and crossfade.
-		if (p_mesh->has_meta(SNAME("tree_shoots"))) {
-			const Array parts = p_mesh->get_meta(SNAME("tree_shoots"));
-			for (uint32_t t = 0; t < c.xforms.size(); t++) {
-				for (int k = 0; k + 1 < parts.size(); k += 2) {
-					const Ref<MultiMesh> smm = parts[k + 1];
-					if (smm.is_null()) {
-						continue;
-					}
-					MultiMeshInstance3D *si = memnew(MultiMeshInstance3D);
-					si->set_multimesh(smm);
-					si->set_transform(c.xforms[t]);
-					si->set_lod_bias(_lod_scale(c.xforms));
-					si->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
-					si->set_visibility_range_end(c.range);
-					si->set_visibility_range_end_margin(margin);
-					c.near->add_child(si, false, INTERNAL_MODE_BACK);
-					// The tree's foot for its leaf shader (wind height, tree hashes): one value for all its shoots.
-					si->set_instance_shader_parameter(SNAME("shoot_tree_root"), si->is_inside_tree() ? si->get_global_transform().origin : (c.near->get_transform() * c.xforms[t]).origin);
+		// A mesh's parts (instanced shoots, ArrayMesh.parts): the cell draws its trees from one MultiMesh, and a part
+		// can't hang under a MultiMesh record, so each tree draws them from nodes of its own (plant-assemblies.md, step 4)
+		// with the frame RenderingServer.mesh_set_parts would give them.
+		const Ref<ArrayMesh> am = p_mesh;
+		const TypedArray<MultiMesh> parts = am.is_valid() ? am->get_parts() : TypedArray<MultiMesh>();
+		for (uint32_t t = 0; t < c.xforms.size() && !parts.is_empty(); t++) {
+			for (int k = 0; k < parts.size(); k++) {
+				const Ref<MultiMesh> smm = parts[k];
+				if (smm.is_null()) {
+					continue;
 				}
+				MultiMeshInstance3D *si = memnew(MultiMeshInstance3D);
+				si->set_multimesh(smm);
+				si->set_transform(c.xforms[t]);
+				si->set_lod_bias(_lod_scale(c.xforms));
+				si->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
+				si->set_visibility_range_end(c.range);
+				si->set_visibility_range_end_margin(margin);
+				c.near->add_child(si, false, INTERNAL_MODE_BACK);
+				const Transform3D owner = si->is_inside_tree() ? si->get_global_transform() : c.near->get_transform() * c.xforms[t];
+				si->set_instance_shader_parameter(SNAME("assembly_origin"), owner.origin);
+				si->set_instance_shader_parameter(SNAME("assembly_basis_x"), owner.basis.get_column(0));
+				si->set_instance_shader_parameter(SNAME("assembly_basis_y"), owner.basis.get_column(1));
+				si->set_instance_shader_parameter(SNAME("assembly_basis_z"), owner.basis.get_column(2));
 			}
 		}
 		c.far->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);

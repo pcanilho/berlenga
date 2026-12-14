@@ -4787,18 +4787,19 @@ Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
 - Each twig keeps its own base, heading and elevation (the prototype turned by at most half a band), its 3-sided tube
   drawn in the bark along the prototype's curve so the leaves sit on it; its node's leaf keep and the browse line keep
   or drop it whole.
-- Mesh meta `tree_shoots`: [prototype mesh, MultiMesh] pairs, records in the tree's space (64 bytes: transform and
+- `ArrayMesh.parts` (RenderingServer.mesh_set_parts, plant-assemblies.md step 1; first a mesh meta): one MultiMesh per prototype, records in the tree's space (64 bytes: transform and
   INSTANCE_CUSTOM.w = the crown's shade of the sky at the shoot). The shade is `_crown_occlusion` with each placed
   leaf's triangle area at its centroid as an extra occluder, read at each of its leaves and averaged, as grown leaves
   are counted (a formula leaf area at the shoot's centre read 2% deeper on the glade beech). The leaf shader's
   `shoot_parts` uniform reads it, and takes the tree's foot (wind height, fire foot, crown tone and other tree hashes)
-  from the instance uniform `shoot_tree_root` that each shoot node carries: rebuilt from each record's transform it
+  from the instance uniform `assembly_origin` that the parts get from their owner: rebuilt from each record's transform it
   fell either side of the hashes' quarter-metre cells by float error, and a tree's shoots could take another tree's
   crown tone (a stand beech's crown came out 3% darker). The far mesh carries the shoot material as meta
   `tree_shoot_leaves`.
-- VegetationField3D near cells draw, per tree, one MultiMeshInstance3D per prototype sharing the variant's MultiMesh
-  (up to 18 draws a near tree), with the cell's range and crossfade and `shoot_tree_root` set to the tree's
-  position. The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
+- A MeshInstance3D draws the parts by itself. VegetationField3D near cells draw trees as MultiMesh records, which parts
+  can't hang under yet, so per tree one MultiMeshInstance3D per prototype shares the variant's MultiMesh (up to 18
+  draws a near tree), with the cell's range and crossfade and the tree's frame as `assembly_*`; plant-assemblies.md
+  step 4 replaces these nodes (parts under MultiMesh records on the GPU-driven plants pass). The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
   added for this: over `multimesh_merged_blas_max_triangles` a MultiMesh was expanded into one top-level entry per
   record, some 170,000 per glade beech for every near tree), shared by every tree of the variant as the grown leaves'
   near mesh was; prototype meshes stay uncompressed for the bake.
