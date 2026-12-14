@@ -1,0 +1,2 @@
+### Changed
+- A thread waiting for a WorkerThreadPool task that no pool thread has started takes it off the queue and runs it itself (task retraction), so a wait for one pipeline no longer sits behind every queued compile; a pool thread that waits runs its awaited task before the rest of the queue. Resource loads stay on pool threads (`WorkerThreadPool::keep_task_on_pool`); `BERLENGA_WTP_WAIT_RETRACTS=0` turns it off.

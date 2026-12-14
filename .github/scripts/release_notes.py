@@ -95,14 +95,19 @@ def main():
                     file, digest = line[2:].rsplit(": ", 1)
                     exe_hashes.append(f"| `{file}` | `{digest.strip()}` |")
 
-    tpz = os.path.exists(os.path.join(dist, f"berlenga-export-templates-{short}.tpz"))
+    tpz = bool(glob.glob(os.path.join(dist, "berlenga-export-templates*.tpz")))
     api = os.path.exists(os.path.join(dist, f"berlenga-gdextension-api-{short}.zip"))
     double = False
     for tag, label in (("", ""), ("-double", ", double precision")):
         path = os.path.join(dist, f"berlenga-export-templates{tag}-{short}.tpz")
         if os.path.exists(path):
-            rows.append(row(f"Export templates{label}", f"{template_platforms(path)}; debug and release; PhysX libraries for Windows and Linux", path))
+            rows.append(row(f"Export templates{label}", f"{template_platforms(path)}; debug and release; PhysX libraries included", path))
             double |= bool(tag)
+        for group, name in (("web", "Web"), ("android", "Android"), ("macos", "macOS"), ("ios", "iOS")):
+            path = os.path.join(dist, f"berlenga-export-templates-{group}{tag}-{short}.tpz")
+            if os.path.exists(path):
+                rows.append(row(f"Export templates, {name}{label}", f"{template_platforms(path)}; debug and release; no PhysX", path))
+                double |= bool(tag)
         path = os.path.join(dist, f"berlenga-gdextension-api{tag}-{short}.zip")
         if os.path.exists(path):
             rows.append(row(f"GDExtension API{label}", "extension_api.json and the interface files, for godot-cpp and godot-rust", path))
@@ -116,7 +121,7 @@ def main():
         "- Windows: the DLSS, Streamline and Reflex DLLs are not included. Take them from NVIDIA's Streamline and DLSS SDKs (or the NVIDIA-RTX/godot releases) and place them next to the exe; they stay under NVIDIA's terms.",
     ]
     if tpz:
-        out.append("- Export templates: in the editor, Editor > Manage Export Templates > Install from File, and pick the .tpz. Exports to Windows and Linux then carry the PhysX libraries the game needs. Web, Android, macOS and iOS run without PhysX (no SDK for them): use Jolt or Godot Physics there, and the Compatibility renderer on the Web.")
+        out.append("- Export templates: in the editor, Editor > Manage Export Templates > Install from File, and pick the .tpz. The main one holds Windows and Linux, and exports to them carry the PhysX libraries the game needs. Web, Android, macOS and iOS each have their own .tpz: install the ones you export to, next to the main one. They run without PhysX (no SDK for them): use Jolt or Godot Physics there, and the Compatibility renderer on the Web.")
     if api:
         out.append("- GDExtension API: build C++ (godot-cpp) or Rust (godot-rust) extensions against it to use Berlenga's classes; see Getting started on berlenga.dev.")
     if double:

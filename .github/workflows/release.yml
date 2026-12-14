@@ -788,20 +788,41 @@ jobs:
           mkdir -p /tmp/built && git show "$SHA:version.py" > /tmp/built/version.py
           version=$(python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config)")
           expected="windows_release_x86_64.exe windows_debug_x86_64.exe linux_release.x86_64 linux_debug.x86_64 linux_release.arm64 linux_debug.arm64"
+          # One .tpz per platform group, so a download holds only what it exports to: the core
+          # (Windows and Linux, with the PhysX libraries) and one each for Web, Android, macOS
+          # and iOS. The editor adds each one installed to the same version folder.
+          pack() {  # pack <name> <ver> <file>...: the .tpz holds a folder named templates
+            local name=$1 ver=$2; shift 2
+            rm -rf /tmp/pack && mkdir -p /tmp/pack/templates
+            cp -R "$@" /tmp/pack/templates/
+            echo "$ver" > /tmp/pack/templates/version.txt
+            (cd /tmp/pack && zip -9 -q -r "$GITHUB_WORKSPACE/dist/$name" templates)
+            echo "$name: $(cd /tmp/pack/templates && ls | tr '\n' ' ')"
+          }
           for precision in single double; do
             dir=dist/templates; tag=""; ver=$version
             if [ $precision = double ]; then dir=dist/templates-double; tag="-double"; ver="$version.double"; fi
             [ -d "$dir" ] || continue
+            echo "Templates ($precision) for $ver"
+            shopt -s nullglob
+            for group in web android macos ios; do
+              case $group in
+                web) files=("$dir"/web_*.zip) ;;
+                android) files=("$dir"/android_*) ;;
+                *) files=(); [ -f "$dir/$group.zip" ] && files=("$dir/$group.zip") ;;
+              esac
+              if [ ${#files[@]} -gt 0 ]; then
+                pack "berlenga-export-templates-$group$tag-$SHORT.tpz" "$ver" "${files[@]}"
+                rm -f "${files[@]}"
+              fi
+            done
+            shopt -u nullglob
             missing=""
             for f in $expected; do [ -f "$dir/$f" ] || missing="$missing $f"; done
             if [ -n "$missing" ]; then
-              echo "::warning::Export templates ($precision) incomplete, missing:$missing; this release has no $precision templates."
+              echo "::warning::Windows and Linux export templates ($precision) incomplete, missing:$missing; this release has no $precision core templates."
             else
-              echo "$ver" > "$dir/version.txt"
-              echo "Templates ($precision) for $ver"
-              # the .tpz holds a folder named templates
-              rm -rf /tmp/pack && mkdir /tmp/pack && cp -R "$dir" /tmp/pack/templates
-              (cd /tmp/pack && zip -9 -r "$GITHUB_WORKSPACE/dist/berlenga-export-templates$tag-$SHORT.tpz" templates)
+              pack "berlenga-export-templates$tag-$SHORT.tpz" "$ver" "$dir"/*
             fi
             rm -rf "$dir"
           done

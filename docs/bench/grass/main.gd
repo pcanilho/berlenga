@@ -22,12 +22,15 @@ extends Node3D
 #   --rc-per-frame   rendering/pathtracing/radiance_cache_per_frame on: ORCA, the cache rebuilt every frame from a
 #                    sparse pass (docs/ideas/orca-radiance-cache.md)
 #   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
+#   --cage-sync      rendering/pathtracing/tet_cage_async_build off: each cage lands whole in the frame that starts its
+#                    build, so launches repeat frame for frame (image gates between launches)
 #   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
 #                    every frame (realtime timings are only valid with every plant moving)
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
-#                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg[=N] adds DLSS frame generation
-#                    at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile; worst= the longest frame, which
+#                    perf_gate does not gate). --fg[=N] adds DLSS frame generation at Nx (2, 3, 4; 0 = most the GPU
+#                    allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
 #   --window=exclusive|borderless  window for frame generation A/Bs: exclusive full screen, or a borderless window
 #                    exactly the screen's size (no 2 px overhang or clip region, unlike Godot's own full screen)
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
@@ -468,6 +471,8 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_cmdline_user_args().has("--tet-cages"):
 		ProjectSettings.set_setting("rendering/pathtracing/tet_cages", true)
+	if OS.get_cmdline_user_args().has("--cage-sync"):
+		ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	if OS.get_cmdline_user_args().has("--no-rc-before-material"):
 		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
 	if OS.get_cmdline_user_args().has("--rc-every-bounce"):
@@ -2483,7 +2488,8 @@ func _stand_trees() -> Array:
 		tg.fire_variants = false
 		tg.lightning_variants = false
 		var which := TreeGenerator.STAND_DEER_WOOD if deer_wood > 0.0 else TreeGenerator.STAND_BEECH
-		var tb: Biome = tg.make_stand(which, 2)
+		# One variant a species: what the wood drew before, when growing its edge cut the stand's lists to one.
+		var tb: Biome = tg.make_stand(which, 1)
 		deer_trees = Array(tb.species)
 		# The clearing's edge (make_edge, by the canopy's edge distance): unbrowsed, a mantle of shrubs and low-limbed
 		# edge trees; under the deer, edge trees clipped to the browse line and no mantle.
@@ -4863,8 +4869,8 @@ func _time_realtime() -> void:
 	mean /= maxf(1.0, ms.size())
 	var size := get_viewport().get_visible_rect().size
 	var vp := get_viewport()
-	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
-			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d worst=%.2f" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
+			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED), sorted[sorted.size() - 1] if sorted.size() > 0 else 0.0])
 	print(_frame_gen_report(frame_gen, mean, fg_start))
 
 # --fg[=N]: DLSS frame generation at N x (2, 3 or 4 frames shown per rendered frame; 0 = the most the GPU allows; plain

@@ -48,7 +48,8 @@ extends Node3D
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
 #   --dlss=S        path traced through DLSS (Ray Reconstruction) upscaling from S of the output, as a game runs it
 #                   (e.g. 0.75; 1 = DLAA); without it the bench traces at the output size with no denoiser
-#   --frames=N      frames rendered before --out is saved (default 12)
+#   --frames=N      frames rendered before --out is saved (default 12); with no output asked for (--out, --flow-out,
+#                   --whitecaps), a given --frames ends the run there, after the --perf lines
 #   --set=setting:value  any project setting, e.g. --set=rendering/pathtracing/refraction:0
 #   --out=path.png  save the last frame and quit
 #   --height-out=path.png  the surface height over 160 m of open sea (sample_height), and the slope spread along x and
@@ -151,6 +152,7 @@ var whitecap_sum := Vector3.ZERO
 var whitecap_count := 0
 var profile := false
 var perf := false
+var frames_given := false # --frames on the command line: a run with no output file quits there
 var ab_key := ""
 var ab_vals: Array = []
 var ab_frames := 120
@@ -241,7 +243,9 @@ func _ready() -> void:
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--dlss="): dlss_scale = float(a.substr(7))
 		elif a.begins_with("--bounces="): bounces = int(a.substr(10))
-		elif a.begins_with("--frames="): frames = int(a.substr(9))
+		elif a.begins_with("--frames="):
+			frames = int(a.substr(9))
+			frames_given = true
 		elif a.begins_with("--height-out="): height_out = a.substr(13)
 		elif a.begins_with("--whitecaps="):
 			for w in a.substr(12).split(","): whitecap_winds.push_back(float(w))
@@ -1036,6 +1040,10 @@ func _process(_delta: float) -> void:
 		if (n - frames) % seq_step == 0:
 			await RenderingServer.frame_post_draw
 			get_viewport().get_texture().get_image().save_png(out.get_basename() + "_%04d.png" % ((n - frames) / seq_step))
+		return
+	if out == "" and frames_given and whitecap_winds.is_empty() and n >= frames:
+		# Timing-only runs (--perf, --ab, --breakers with no --out): their lines are printed at frames - 1.
+		get_tree().quit()
 		return
 	if out != "" and n >= frames + seq * seq_step:
 		await RenderingServer.frame_post_draw

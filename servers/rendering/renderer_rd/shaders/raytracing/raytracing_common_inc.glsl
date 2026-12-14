@@ -96,12 +96,14 @@ uvec2 rt_launch_pixel() {
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
 // lane, bits 2-7 = shadow-caster groups.
-#define RT_VIS_MASK 0x01u
+// rendering/pathtracing/tiny_far_cull takes the last group's bit as a camera-only lane (rt_tiny_bit(), 0 when off): tiny far
+// instances sit on it alone, so camera rays meet them and shadow and bounce rays do not.
+#define RT_VIS_MASK (0x01u | rt_tiny_bit())
 #define RT_TMASK_TRANSPARENT 0x02u
 #define RT_SHADOW_GROUPS_MASK 0xFCu
 // Bounce rays also meet shadow-only instances (hidden from the camera, as in raster), so
 // a hidden wall or ceiling still bounces light back into the room.
-#define RT_BOUNCE_MASK (RT_VIS_MASK | RT_SHADOW_GROUPS_MASK)
+#define RT_BOUNCE_MASK ((0x01u | RT_SHADOW_GROUPS_MASK) & ~rt_tiny_bit())
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 // Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
@@ -162,6 +164,15 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 
 float get_rt_param(uint idx) {
 	return rt_params[idx >> 2u][idx & 3u];
+}
+
+// RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.
+uint rt_tiny_bit() {
+	return (uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) >> 8u) & 0xFFu;
+}
+
+uint rt_self_shadow_bit() {
+	return uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
 }
 
 // True when the RT_MATERIAL_FEATURE_* setting p_feature is on.
