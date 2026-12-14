@@ -75,6 +75,9 @@ SafeNumeric<uint64_t> evicted_count;
 SafeNumeric<uint64_t> evicted_bytes;
 uint64_t budget = 0; // bytes, 0 = no cap
 const int64_t DEFAULT_BUDGET_MB = 4096;
+// The largest piece a load takes (decompressed in one buffer). A grown woodland stand is about 2.5 GB of meshes (the
+// deer wood's beech stand: 90M vertices, 200M indices), past the 2 GB this was.
+const uint64_t MAX_RAW = uint64_t(8) << 30;
 const uint32_t FILE_MAGIC = 0x31435742; // "BWC1"
 const uint64_t HEADER_SIZE = 20; // magic, raw size (u64), packed size, reserved
 
@@ -396,7 +399,7 @@ bool WorldCache::load_any(const char *p_stage, const String &p_name, Vector<uint
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	uint64_t raw = 0;
 	Vector<uint8_t> src;
-	if (!read_piece(p_stage, p_name, raw, src) || raw > (uint64_t(1) << 31)) {
+	if (!read_piece(p_stage, p_name, raw, src) || raw > MAX_RAW) {
 		note_load(p_stage, p_name, t0, false);
 		return false;
 	}
@@ -415,11 +418,14 @@ void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t 
 	if (!is_enabled()) {
 		return;
 	}
+	if (uint64_t(p_size) > MAX_RAW) {
+		return; // A piece no load would take.
+	}
 	Vector<uint8_t> dst;
 	dst.resize(Compression::get_max_compressed_buffer_size(int64_t(p_size), Compression::MODE_ZSTD));
 	const int64_t packed = p_size > 0 ? Compression::compress(dst.ptrw(), p_data, int64_t(p_size), Compression::MODE_ZSTD) : 0;
-	if (packed < 0) {
-		return;
+	if (packed < 0 || packed > int64_t(UINT32_MAX)) {
+		return; // The header holds the packed size in 32 bits.
 	}
 	if (!make_shard(p_name)) {
 		return;

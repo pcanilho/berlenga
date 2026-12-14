@@ -146,6 +146,39 @@ void continuation_reservoir_add(inout ContinuationReservoir r, PathState candida
 	}
 }
 
+#ifdef USE_SER
+// rendering/pathtracing/ser_termination_hint: whether the closest hit this hit object will run is likely to end the
+// path in the radiance cache before the material (rt_rc_end_before_material()), from what the raygen knows before it
+// runs: the closest hit's cheap tests (ray kind, bounce count, the path's footprint against the cell, training pixel)
+// on the hit object's distance and point. The cell's own state (samples, shiny marks) needs the surface normal and is
+// left to the hit, so the hint is a prediction; reordering only moves threads, so a wrong one costs speed, never the
+// image. The reordering's coherence hint carries it as its most significant bit, as the Khronos SER guide (Nov 2025)
+// and NVIDIA's SER whitepaper advise for whether a path loop is about to end, and as Indiana Jones' path tracer
+// passes its last-bounce bit (NVIDIA, 2025): threads that read a cell and return then share warps, and those that run
+// the material, its light samples and the next ray share theirs.
+bool rt_ser_hit_ends_early(uint p_flags, vec3 p_hit, float p_t) {
+	if ((p_flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(p_flags)) {
+		return false;
+	}
+	uint bounces = get_total_bounces(p_flags);
+	if (bounces == 0u) {
+		return false;
+	}
+	if (rt_orca_phase() == 2u && bounces == 1u && rt_ray_is_diffuse(p_flags)) {
+		return true; // ORCA's reconstruction pass reads its map at the first bounce (rt_orca_end_before_material())
+	}
+	if (!rt_rc_enabled() || get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) < 0.5 || (p_flags & RT_IR_DIFFUSE_FLAG) != 0u) {
+		return false;
+	}
+	bool every = rt_rc_every_bounce();
+	if (!every && bounces != 1u) {
+		return false;
+	}
+	float reach = every ? max(p_t, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * p_t) : p_t;
+	return reach >= 0.5 * rt_rc_cell_size(p_hit) && !rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
+}
+#endif
+
 // Russian roulette thresholds on the strongest throughput channel, per bounce; the last entry covers
 // deeper bounces. The first bounce carries most of the visible indirect light, so it is cut least.
 const float RT_RUSSIAN_ROULETTE_THRESHOLDS[2] = float[](0.1, 0.25);
@@ -1891,7 +1924,13 @@ void main() {
 					uint hint_flags = rt_entry_material_flags(hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject));
 					ser_hint = ((hint_flags & (RT_MAT_FLAG_TRANSMISSIVE | RT_MAT_FLAG_VOLUME)) != 0u ? 1u : 0u) | ((hint_flags & RT_MAT_FLAG_HAIR) != 0u ? 2u : 0u);
 				}
-				reorderThreadEXT(hitObject, ser_hint, 2u);
+				// Third and most significant bit: the hit will likely end the path in the radiance cache (above).
+				const bool end_hint = rt_material_feature(RT_MATERIAL_FEATURE_SER_TERMINATION_HINT);
+				if (end_hint && bounce > 0u && hitObjectIsHitEXT(hitObject)) {
+					float hit_t = hitObjectGetRayTMaxEXT(hitObject);
+					ser_hint |= rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t) ? 4u : 0u;
+				}
+				reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
 				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
 				traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);

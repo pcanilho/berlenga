@@ -2144,3 +2144,108 @@ Default off (0). Lavapipe, 480x270, raster, no reprojection, against budget 0: w
 which is what the budget bounds. The cost map (--debug-cost) shows the radiance, not the cost, over the near clouds in
 the shafts view, so its numbers there are not used. The 4090 A/B (meadow PT sky passes, budget 0 / 16 / 24 through the
 grass bench's --sky-params) decides the default.
+
+## Sky cost: a lighting budget a ray, and where the longest rays go (13 Dec 2026; issue 435)
+
+Built on the sample budget (PR 475). Research, latest first: Unreal 5.5/5.6 bounds its view rays by sample count and
+distance (r.VolumetricCloud.ViewRaySampleMaxCount, DistanceToSampleCountMax) and scales its shadow samples down along
+the view ray (ShadowViewSampleCountScale); Nubis Cubed (Schneider 2023) reads a baked light field instead of marching
+toward the sun; the HPG 2026 neural cloud shading paper replaces the light march with a small network (a later
+option). The common move is to spend full lighting on the first samples of a ray only.
+
+`cloud_light_budget` (0 off, the default): a ray's cloud samples past it are lit as the samples behind 85% of the
+pixel's cover already are (no near detail reads, no sky probes, the grid read at the sample itself); outside the light
+grid's box they also skip the coarse sun march and take four doubling steps from 256 m to the layer's top (16 reads
+to 4). Lavapipe, 480x270, async compute sky, vs off:
+
+| view | budget | half res | worst 32 px wave, reads p99 | worst 256 px tile |
+|---|---|---|---|---|
+| clouds_up | 8 | -4 to -8% | 182 -> 159 (-13%) | 49.0 dB |
+| clouds_up | 16 | ~0 | 182 | 96 dB |
+| shafts (low sun, cover 0.6) | 8 / 16 | within noise | unchanged | 75.6 / 76 dB |
+
+Where the longest rays go: the cost map's top half (sky only; the bottom half is ground, which polluted earlier
+maxima) in the low-sun horizon view shows the longest rays are clear-air long steps out to the far horizon (130 to 210
+iterations, under 13 cloud samples), not lighting. A step budget (steps growing 1.1x past N iterations, as Frostbite
+and Unreal's distance caps) cut the longest rays' iterations by half at N 64 but lost the far clouds (31.7 dB; N 96
+36.9 dB; N 128 62 dB for -4%): not shipped. The exact lever for those rays is empty-space skipping past the light
+grid's box, from the cells' reach mask (76.8 km window, 8 texels a 1.2 km cell): next.
+
+Tried next (13 Dec, not shipped): a far empty-space skip on the cell lattice (per cell of the cells' 77 km window,
+the Chebyshev radius of the block no cell's largest outline can reach and no deck can form in, read by the long
+steps in clear air past the light grid's box, whole steps only). Frames byte-identical, but it never fired: every
+cell's own cloud outline (0.2 to 0.95 cells round a middle inside the cell) reaches its cell, and at cover 0.3 and
+up nearly every cell's cloud is present (present = cover x 2.9 against a uniform draw), so no cell is provably
+clear; the gaps are between the clouds inside the cells, which the light grid's 3D skip already covers near the
+camera. The grazing cap (cloud_steps_grazing_max 1.5) cuts the longest rays' iterations 210 -> 186 (wave p99
+167 -> 154, 55 dB). The far horizon's long rays stay the open item: a far-field cache (the clouds past the light
+grid's box marched into a low-rate panorama, Nubis's and Unreal's distant-cloud approach) is the next candidate.
+
+## Sky cost: the far clouds from a panorama (14 Dec 2026; issue 435, plan stage 1)
+
+Stage 1 of the 1 ms plan. The longest rays of the sky passes are the grazing ones over the horizon (130 to 210
+clear-air iterations at a low sun, up to 200 km of path), and on the 4090 a pass costs its slowest warp, so they
+set its time. Far clouds change slowly on screen: Nubis (Schneider, SIGGRAPH 2015, 2017; Nubis Cubed 2023) and
+Frostbite (Hillaire 2016) keep their far skies over many frames, and Unreal's real-time sky light capture is
+time-sliced over frames. A search for newer primary work (2025 and 2026 talks and engine notes) found no newer far
+cloud cache; a 2026 engine blog (Cinevva) describes blending a baked horizon cubemap past a fade distance, the same
+idea without parallax.
+
+Built (rendering/environment/sky/far_panorama, off; RD_SKY_PANORAMA overrides): a cylindrical band of directions
+(far_panorama_size 4096x640 over far_panorama_elevation -10 to 35 degrees) drawn by the sky shader's own half-res
+pass (AT_PANORAMA_PASS), a band of columns a frame (far_panorama_frames 64), on async compute where the radiance
+band runs. It holds the cumulus past cloud_far_split (12 km) from where it was started: premultiplied colour,
+transmittance, and an opacity-weighted depth. Two take turns (read the last finished, draw the next). The screen and
+radiance map passes march the cumulus up to the split and put the panorama's far clouds behind it, read along the
+parallax (the direction from the panorama's origin to the point at its depth), while the camera stays within
+cloud_far_panorama_reach (5%) of the split from that origin. A sun jump over a degree or another sky starts over.
+The near side marches the whole ray's lattice of long steps up to the first past the split and the panorama from
+there (marched with the steps of its own 12 km, the near side took eight times as many through clear air), so the
+two together sample what the whole ray would. cloud_far_panorama_blend (a running mean over the turns) is off: it
+kept the warm-up panorama (37.7 dB against the march; 46.1 dB without it). cloud_far_panorama 2 and 3 show the far
+clouds alone, as read and as marched.
+
+Lavapipe (480x270, panorama 2048x320 over 16 frames, frozen clouds, async compute variants):
+
+| view | half res | octmap | worst 256 px tile |
+|---|---|---|---|
+| shafts, sun 12, cover 0.6, reprojected | -47% | -36% | 48.3 dB |
+| shafts, no reprojection | -48% | -26% | 46.1 dB |
+| fair, sun 40, cover 0.35, no reprojection | -57% | -24% | 48.7 dB |
+| clouds overhead | -1% | -28% | 77.3 dB |
+
+Mean march iterations a pixel -12 to -20%, but the 99th percentile only -2 to -8%: the longest rays left are the
+near ones through cloud, so the 4090 (slowest warp) may gain less than lavapipe's summed work. The panorama itself
+cost 490 to 560 ms a frame on lavapipe at this size (41k rays a frame, more than the 480x270 screen's): the 4090 line
+(pc-jobs/next-batch-sky-far-panorama.md) measures it on the async queue, beside the frame, with splits 8, 12 and 20 km.
+
+Found on the way: since the sky's uniforms became a ring of two (frame overlap), one buffer of the ring could keep
+another viewport's lights (the boot splash's), and once the splash had gone every other frame drew no clouds at all.
+Fixed in PR 509; 4090 sky timings taken since then measured about half the cloud work.
+
+## Sky cost: plan stages 2, 4 and 5 (14 Dec 2026; issue 435)
+
+Stage 2 (a 2D cloud map and tiling 3D noise) is already in: the cover map bake (cover and cluster channels round the
+camera, 60 m texels, read by the sky and the CPU bakes) and the tiling noise volumes. What was left to bake was the
+cell walk (wc_cells): run twice over, it moved the half-res pass by 0 to 0.6% on lavapipe (noise about 5%), so it is
+under 3% of the cost and a bake of it gains nothing.
+
+Stage 4 (distance-field steps; Hart 1996, Nubis Cubed 2023's max(sdf, step), Moinet and Neyret 2025's bounded
+jumps) is the empty-space grid already in (cloud_skip, 128x128x32, whole long steps only): mean iterations -18%,
+the 99th percentile -2%. Tried on top of it and parked (fork/clouds/parked_14dec/clear_reach.diff): an exact
+analytic clearance, the gap to the nearest of the nine cells' widest outlines and the cover map's slope (per channel,
+baked) to the deck threshold, jumped in whole long steps. Frames identical (99 dB), but mean iterations -0.5% (fair),
+0 with a deck (cover 0.6: the deck may sit anywhere), the 99th percentile unchanged, and the pass 11 to 12% slower
+from the extra reads. The cells are 1.2 km and every cell may hold a cloud, so no point is more than about half a cell
+from an outline, a long step or two: the clear air left on the longest rays is between clouds, not round them.
+Also tried and dropped: a whole-grid jump that also ended the short steps early (-1 to -3% iterations, 53.6 dB) and
+fewer empty short steps before a long one (+3 to 4% slower).
+
+cloud_debug_cost 2 splits a pixel's iterations by kind (red long steps in clear air / 1024, green short steps that
+found nothing / 512, blue samples / 8192). Shafts view (sun 12, cover 0.6): mean 37.7 long, 15.6 empty short, 1.9
+samples; at the 99th percentile 65 long, 76 empty short. The longest rays are grazing ones that skim cloud edges: the
+long steps' cheap sample finds an edge, the short steps walk four empties and go back to long steps, over and over.
+What shortens them is fewer such rays (the far panorama, stage 1) or a cheaper short step, not longer jumps.
+
+Stage 5 (a near/far split) is stage 1's split: cloud_far_split (12 km) marches the near clouds every frame and takes
+the far ones from the panorama; the 4090 line takes splits of 8, 12 and 20 km.
