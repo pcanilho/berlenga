@@ -1698,6 +1698,8 @@ public:
 	// The size of one instance record in the driver's layout, and p_instance written in it (for records written on
 	// the GPU, TLASBuild::appended_records). Vulkan and D3D12 only.
 	uint32_t acceleration_structure_get_instance_size() const;
+	// Bytes the structure's memory takes (its compacted size once compacted); 0 for an unknown RID.
+	uint64_t acceleration_structure_get_memory_size(RID p_acceleration_structure);
 	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;

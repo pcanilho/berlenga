@@ -176,3 +176,36 @@ Built:
 - Games can still use their own: `html/custom_html_shell` on the Web, the `application/boot_splash/*` settings, or
   their own loading scene with `SceneTree.release_boot_splash()`.
 
+
+## Steps, never frozen (14 Dec 2026)
+
+Asked, with a Web export sitting at "LOADING 36%": "could we actually display the current step in the loading? it just
+seems stuck which is bad UX?" Paulo picked option A on the card: name each step, and never let the splash freeze.
+
+What others do, checked 14 Dec, latest first:
+
+- **PC Gamer, Aug 2025** ("The 'compiling shaders' screen is the worst"): players accept the wait when the screen says
+  what it is doing and shows it moving (a count or a percent); a bar that stops reads as a hang.
+- **Microsoft Advanced Shader Delivery** (DirectX, Aug 2025, Xbox Ally): ship precompiled shaders so the step mostly
+  goes away; where it cannot, it is named.
+- **Unreal Engine 5.4 to 5.6** ([PSO precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)):
+  the loading screen waits on `FShaderPipelineCache::NumPrecompilesRemaining()` and shows it; the loading screen itself
+  runs on its own thread (MoviePlayer / PreLoadScreen) so it keeps moving while the game thread is blocked.
+- **Godot Web shell / Unity 6 Web templates**: the page names the download, then the engine start.
+
+Built:
+
+- Step names in the caption: DOWNLOADING (Web page, with percent), STARTING ENGINE (Web page, wasm compile and setup,
+  no percent), LOADING SCENE, STARTING SCENE (a frame is drawn naming it before the scene's `_ready()` blocks),
+  COMPILING SHADERS, PREPARING PATH TRACING (the path tracer's first build of the scene). A game's own
+  `set_boot_splash_progress(f, text)` still replaces the text.
+- The Compatibility renderer used to compile every variant of a material's shader in the first frame that drew it,
+  so a scene with many materials froze the splash for seconds (120 materials on llvmpipe: one 12 s frame, 33 frames in
+  51 s). While the splash is up it now compiles only what is drawn, in the background where the driver has
+  `KHR_parallel_shader_compile` (WebGL in Chrome and Firefox, Mesa, NVIDIA), held to 8 ms of issuing per frame and a
+  few compiles in flight per core; without the extension, at most 8 ms of compiles per frame (one always goes). Draws
+  whose shader is still compiling are skipped, which the splash hides, and the splash waits for them
+  (`RENDERING_NOT_READY_PIPELINE_COMPILATION`, compile counters as on RD). Same test: 252 frames, worst 0.3 s.
+- After the splash nothing changes: compiles happen on the spot as before, and one still in the background is waited for.
+- Left: a game's own long `_ready()` still blocks the main thread; the frame before it names the step. A loading thread
+  like Unreal's would need the splash drawn off the main thread.

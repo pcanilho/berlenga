@@ -36,6 +36,7 @@
 #include "core/os/os.h"
 #include "core/string/ustring.h"
 #include "drivers/gles3/rasterizer_util_gles3.h"
+#include "drivers/gles3/shader_gles3.h"
 
 #ifdef ANDROID_ENABLED
 #include <platform_egl.h>
@@ -83,6 +84,10 @@ Config::Config() {
 		}
 	}
 #endif
+
+	// Berlenga: background shader compiles (ShaderGLES3::_compile_deferred()); the ARB name has the same enum.
+	ShaderGLES3::parallel_compile = extensions.has("GL_KHR_parallel_shader_compile") || extensions.has("GL_ARB_parallel_shader_compile");
+	print_verbose(vformat("OpenGL: background shader compiles (KHR_parallel_shader_compile): %s.", ShaderGLES3::parallel_compile ? "yes" : "no"));
 
 	bptc_supported = extensions.has("GL_ARB_texture_compression_bptc") || extensions.has("GL_EXT_texture_compression_bptc");
 	astc_3d_supported = extensions.has("GL_OES_texture_compression_astc");
