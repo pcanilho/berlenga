@@ -181,6 +181,7 @@ private:
 
 		AABB aabb;
 		AABB custom_aabb;
+		AABB parts_aabb; // mesh_set_parts_aabb()
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
 		uint64_t skeleton_aabb_version = 0;
@@ -289,6 +290,9 @@ private:
 
 		RID buffer; //storage buffer
 		RID uniform_set_3d;
+		// Mesh parts drawn under these records (RenderingServer.mesh_set_parts): per part MultiMesh, the set 2 of its
+		// draws, these records and state beside the part's records (binding 2). Freed with either buffer by RD.
+		HashMap<RID, RID> assembly_uniform_sets;
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
 		// Instance state (docs/ideas/gpu-driven-plants.md): what a material's instance_state() writes in compute each
@@ -448,6 +452,9 @@ public:
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
+	// Its parts' box (RenderingServer.mesh_set_parts) in mesh space, merged into mesh_get_aabb().
+	virtual void mesh_set_parts_aabb(RID p_mesh, const AABB &p_aabb) override;
+	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
 	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
 	AABB mesh_get_rest_aabb(RID p_mesh) const;
@@ -1067,11 +1074,23 @@ public:
 			us.binding = 1;
 			us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
 			uniforms.push_back(us);
+			RD::Uniform ua;
+			ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			ua.binding = 2;
+			ua.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(ua);
 			multimesh->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 
 		return multimesh->uniform_set_3d;
 	}
+
+	// The set 2 of a mesh part drawn under p_multimesh's records (RenderingServer.mesh_set_parts): the records and their
+	// state as multimesh_get_3d_uniform_set(), the part MultiMesh's records at binding 2.
+	RID multimesh_get_3d_assembly_uniform_set(RID p_multimesh, RID p_part, RID p_shader, uint32_t p_set) const;
+	// How a part MultiMesh's records read under another's (the scene shaders' draw_call.assembly word): its records,
+	// vec4s per record, colour and custom data bits. 0 when it can't be drawn as parts (not 3D, no records, too many).
+	uint32_t multimesh_get_assembly_word(RID p_part) const;
 
 	_FORCE_INLINE_ RID multimesh_get_2d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
@@ -1141,6 +1160,11 @@ public:
 			us.binding = 1;
 			us.append_id(instance_state_dummy_buffer);
 			uniforms.push_back(us);
+			RD::Uniform ua;
+			ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			ua.binding = 2; // Mesh parts' records (multimesh_get_3d_assembly_uniform_set()).
+			ua.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(ua);
 			skeleton->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 

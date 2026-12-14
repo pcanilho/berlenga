@@ -82,6 +82,13 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) {}
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) {}
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
+	// Draw this part MultiMesh's mesh under each record of the base MultiMesh (RenderingServer.mesh_set_parts), each
+	// record drawing every part record; RID(): draw the base. Only when the renderer supports it
+	// (RendererSceneRender::geometry_instance_supports_assembly_parts()).
+	virtual void set_assembly_part(RID p_part_multimesh) {}
+	// A part of a single instance's mesh (RenderingServer.mesh_set_parts): the instance's transform is the assembly's
+	// (the shaders' ASSEMBLY_MATRIX), not its records'.
+	virtual void set_assembly_single_owner(bool p_enable) {}
 };
 
 // Base implementation of RenderGeometryInstance shared by internal renderers.

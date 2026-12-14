@@ -7914,11 +7914,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v7"; // v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v8"; // v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v4"; // v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v5"; // v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8323,14 +8323,9 @@ uniform float sway_damping = 0.15; // Its damping ratio.
 uniform bool rigid_sway = false;
 uniform float rigid_weight = 0.6;
 #ifdef PLANT_PARTS
-// Instanced parts: the plant's frame (basis columns, its scale included) and its custom, set on each part's node.
-// To become the ASSEMBLY_MATRIX and ASSEMBLY_CUSTOM built-ins with mesh_set_parts (parts drawn under MultiMesh records,
-// on PR 441's GPU-driven path); PLANT_M and PLANT_C are the only readers.
-instance uniform vec3 assembly_origin;
-instance uniform vec3 assembly_basis_x;
-instance uniform vec3 assembly_basis_y;
-instance uniform vec3 assembly_basis_z;
-instance uniform vec4 assembly_custom;
+// Instanced parts: the plant's frame (its scale included) and custom are its owner's, the ASSEMBLY_MATRIX and
+// ASSEMBLY_CUSTOM built-ins (RenderingServer.mesh_set_parts: the plant's node, or its MultiMesh record); PLANT_M and
+// PLANT_C are the only readers.
 #else
 #define PLANT_M MODEL_MATRIX
 #define PLANT_C INSTANCE_CUSTOM
@@ -8672,11 +8667,11 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 void vertex() {
 #ifdef PLANT_PARTS
 	// Instanced parts (ArrayMesh.parts, PlantGenerator::_assemble_with_parts): MODEL_MATRIX is the plant's frame times
-	// this part's record. The plant's own frame and custom come from the assembly uniforms on the part's node; the
+	// this part's record. The plant's own frame and custom are its owner's (ASSEMBLY_MATRIX, ASSEMBLY_CUSTOM); the
 	// part's vertex is shaped in the plant's space, as a grown leaf's, and put back in the record's after.
-	mat4 PLANT_M = mat4(vec4(assembly_basis_x, 0.0), vec4(assembly_basis_y, 0.0), vec4(assembly_basis_z, 0.0), vec4(assembly_origin, 1.0));
+	mat4 PLANT_M = ASSEMBLY_MATRIX;
 	mat4 part_m = inverse(PLANT_M) * MODEL_MATRIX;
-	vec4 PLANT_C = assembly_custom;
+	vec4 PLANT_C = ASSEMBLY_CUSTOM;
 	vec4 PLANT_CUSTOM0 = vec4((part_m * vec4(CUSTOM0.xyz, 1.0)).xyz, CUSTOM0.w);
 	// A part's record sits at the part, not at the plant's root, so what instance_state() worked out at its
 	// MODEL_MATRIX is not the plant's: a part works its per-plant values out here.

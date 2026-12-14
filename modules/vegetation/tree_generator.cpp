@@ -24376,14 +24376,14 @@ uniform float wood_scan_strength = 0.0;
 	// without a MultiMesh instance's own transform (every tree of a field read the field's origin).
 	if (p_parts) {
 		// A part's twig (instanced shoots, trees.md 9j; RenderingServer.mesh_set_parts): the tree's foot from its owner
-		// (MODEL_MATRIX is the owner's times the record's), and the bark's world variation that _tube bakes into a
-		// tube's colour and UVs (macro_tint, twist) worked here at the vertex's place in the tree, with the same noise.
+		// (ASSEMBLY_MATRIX; MODEL_MATRIX is the owner's times the part record's), and the bark's world variation that
+		// _tube bakes into a tube's colour and UVs (macro_tint, twist) worked here at the vertex's place in the tree,
+		// with the same noise.
 		code = code.insert(vx + String("void vertex() {").length(), R"(
-	bark_tree_y = assembly_origin.y;
-	bark_scan_off = fract(assembly_origin.xz * vec2(0.1373, 0.0917));
+	bark_tree_y = ASSEMBLY_MATRIX[3].y;
+	bark_scan_off = fract(ASSEMBLY_MATRIX[3].xz * vec2(0.1373, 0.0917));
 	{
-		vec3 bark_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz - assembly_origin;
-		vec3 bark_p = inverse(mat3(assembly_basis_x, assembly_basis_y, assembly_basis_z)) * bark_w;
+		vec3 bark_p = (inverse(ASSEMBLY_MATRIX) * (MODEL_MATRIX * vec4(VERTEX, 1.0))).xyz;
 		float bark_b = bark_moss_noise(bark_p * 1.3 + vec3(3.3, 0.0, 9.1), 0x6d616372u);
 		float bark_wt = bark_moss_noise(bark_p * 0.7 + vec3(5.9, 0.0, 1.7), 0x6d616373u) - 0.5;
 		float bark_k = mix(0.88, 1.12, bark_b);
@@ -24391,11 +24391,7 @@ uniform float wood_scan_strength = 0.0;
 		UV.x += 0.6 * (bark_moss_noise(bark_p * 0.45 + vec3(2.7, 0.0, 6.1), 0x74776973u) - 0.5) + bark_tube_spiral * bark_p.y;
 	}
 )");
-		const String parts_code = R"(instance uniform vec3 assembly_origin;
-instance uniform vec3 assembly_basis_x;
-instance uniform vec3 assembly_basis_y;
-instance uniform vec3 assembly_basis_z;
-uniform float bark_tube_spiral = 0.0;
+		const String parts_code = R"(uniform float bark_tube_spiral = 0.0;
 // TreeGenerator's bark_hash and moss_noise (value noise on the integer lattice), bit for bit.
 float bark_hash_l(int p_x, int p_y, uint p_salt) {
 	uint h = uint(p_x) * 374761393u + uint(p_y) * 668265263u + p_salt * 2246822519u;
@@ -24669,7 +24665,7 @@ vec3 plant_wind(vec3 wp, float h) {
 		}
 		wind += l + "\n";
 	}
-	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\ninstance uniform vec3 assembly_origin;\n";
+	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\n";
 	const String body = R"(
 	// The crown's shade of the sky (TreeGenerator._crown_occlusion, trees.md 5bl): CUSTOM0.r, or a placed shoot's
 	// INSTANCE_CUSTOM.w (instanced shoots, trees.md 9j).
@@ -24681,11 +24677,11 @@ vec3 plant_wind(vec3 wp, float h) {
 		NORMAL = normalize(mix(dot(NORMAL, clump_out) < 0.0 ? -NORMAL : NORMAL, clump_out, 0.55));
 	}
 	// The tree's foot and scale for the fire, from the vertex stage (a MultiMesh instance's transform is in
-	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (assembly_origin, one value for all of
+	// MODEL_MATRIX only here). A shoot takes the tree's foot from its owner (ASSEMBLY_MATRIX, one value for all of
 	// a tree's shoots: rebuilt from each record's own transform it fell either side of the tree hashes' cell edges
-	// by float error, and a tree's shoots took two crown tones). It is placed unscaled, so its MODEL_MATRIX scales as
-	// the tree's.
-	vec3 tree_root = shoot_parts > 0.5 ? assembly_origin : MODEL_MATRIX[3].xyz;
+	// by float error, and a tree's shoots took two crown tones; a whole tree's ASSEMBLY_MATRIX is its MODEL_MATRIX).
+	// It is placed unscaled, so its MODEL_MATRIX scales as the tree's.
+	vec3 tree_root = ASSEMBLY_MATRIX[3].xyz;
 	leaf_tree = vec4(tree_root, pow(abs(determinant(mat3(MODEL_MATRIX))), 1.0 / 3.0));
 	// Per-tree crown tone (trees.md 5bm), hashed here because a MultiMesh instance's own transform is in
 	// MODEL_MATRIX only in the vertex stage.

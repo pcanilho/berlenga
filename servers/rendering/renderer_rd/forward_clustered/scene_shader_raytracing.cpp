@@ -1669,6 +1669,7 @@ const VertexBuiltinDependency vertex_builtin_dependencies[] = {
 	{ "EYE_OFFSET", RTVertexCapture::DEP_CAMERA },
 	{ "VIEW_INDEX", RTVertexCapture::DEP_CAMERA },
 	{ "MODEL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
+	{ "ASSEMBLY_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "MODEL_NORMAL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_WORLD", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_VIEW", RTVertexCapture::DEP_CAMERA | RTVertexCapture::DEP_MODEL_TRANSFORM },
@@ -3570,6 +3571,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		actions.renames["MODEL_MATRIX"] = "read_model_matrix";
 		actions.renames["MODEL_NORMAL_MATRIX"] = "model_normal_matrix";
+		// A part's TLAS entry is its owner (or the owner's record) over the part's merged records
+		// (RenderingServer.mesh_set_parts): its object-to-world, before a merged record's own transform is folded in.
+		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["VIEW_MATRIX"] = "read_view_matrix";
 		actions.renames["INV_VIEW_MATRIX"] = "inv_view_matrix";
 		actions.renames["PROJECTION_MATRIX"] = "projection_matrix";

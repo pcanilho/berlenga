@@ -75,6 +75,10 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend class RTTlasBuilder;
 
 protected:
+	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
+	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
+
 	enum {
 		SCENE_UNIFORM_SET = 0,
 		RENDER_PASS_UNIFORM_SET = 1,
@@ -417,6 +421,7 @@ protected:
 			uint32_t uv_offset; //packed
 			uint32_t multimesh_motion_vectors_current_offset;
 			uint32_t multimesh_motion_vectors_previous_offset;
+			uint32_t assembly; // Mesh parts (scene shaders' draw_call.assembly; MeshStorage::multimesh_get_assembly_word()).
 			PushConstantUbershader ubershader;
 		};
 
@@ -729,6 +734,11 @@ protected:
 		bool in_camera_cutout = true;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
 		RID instance_state_material;
+		// A mesh part drawn under the base MultiMesh's records (RenderingServer.mesh_set_parts): the part MultiMesh, whose
+		// mesh this draws, and the push constant's assembly word (0: not drawn, the part can't be).
+		RID assembly_part;
+		uint32_t assembly = 0;
+		bool assembly_single_owner = false; // set_assembly_single_owner()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
@@ -779,6 +789,8 @@ protected:
 		virtual void pair_voxel_gi_instances(const RID *p_voxel_gi_instances, uint32_t p_voxel_gi_instance_count) override;
 
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
+		virtual void set_assembly_part(RID p_part_multimesh) override;
+		virtual void set_assembly_single_owner(bool p_enable) override;
 
 		void age_out_motion(uint64_t p_frame);
 	};
@@ -1121,8 +1133,10 @@ protected:
 			// view's texel in world metres (MultiMeshCull::view_shadow_texel, 0: not a shadow view), w 0. A record is kept
 			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 			float shadow_thin[4];
+			// [0]: a mesh part's job (RenderingServer.mesh_set_parts), the part records each kept record draws; 0: none.
+			uint32_t assembly[4];
 		};
-		static_assert(sizeof(Job) == 320);
+		static_assert(sizeof(Job) == 336); // multimesh_cull.glsl Job, std430
 		// A view of a multi-view job: its planes, LOD band edges (lod_edge[7]: its shadow LOD floor) and receiver mask,
 		// in place of the job's own.
 		struct JobView {
@@ -1472,6 +1486,7 @@ public:
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
+	virtual bool geometry_instance_supports_assembly_parts() const override { return true; }
 
 	/* PIPELINES */
 

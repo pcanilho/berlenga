@@ -504,6 +504,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		}
 
 		push_constant.base_index = i + p_params->element_offset;
+		push_constant.assembly = surf->owner->assembly;
 
 		RID material_uniform_set;
 		void *mesh_surface;
@@ -799,6 +800,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			uint32_t instance_count = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
 			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 				instance_count /= surf->owner->trail_steps;
+			}
+			if (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
+				// A mesh part under the records: each record draws every part record (draw_call.assembly).
+				instance_count = surf->owner->instance_count * (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK);
 			}
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
@@ -3228,7 +3233,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	uint32_t band_skip = 0;
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
-	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	const bool dag = c.cluster_supported && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
 	if (c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
@@ -3287,6 +3292,12 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		if (ranges && count >= (1u << 24)) {
 			return 0; // The fade rides in the list entry's top byte.
 		}
+		// A mesh part under the records: each kept record draws every part record, so instance indices run to
+		// bands x count x parts (multimesh_cull.glsl's fill, the scene shaders' draw_call.assembly).
+		const uint32_t parts = inst->assembly & ASSEMBLY_PART_COUNT_MASK;
+		if (parts && uint64_t(count) * MM_CULL_MAX_BANDS * parts >= (uint64_t(1) << 32)) {
+			return 0;
+		}
 		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
 		const bool rejects = c.two_phase && c.view_recull && !occlusion;
 		const uint64_t entries = uint64_t(count) * bands + (rejects ? count + 1 : 0);
@@ -3301,7 +3312,8 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
 		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
-		const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		// A mesh part's: its part records' box in the record's space.
+		const AABB aabb = parts ? mesh_storage->multimesh_get_aabb(inst->assembly_part) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
 		const float margin = 0.33f * float(aabb.get_longest_axis_size());
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
@@ -3344,6 +3356,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
 		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF; // step 5j, decided in _mm_cull_dispatch()
+		job.assembly[0] = parts;
 		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
 		if (c.view_shadow && thin_test.size() == 3) {
 			job.shadow_thin[0] = thin_test[0];
@@ -3382,7 +3395,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.commands.push_back(0); // instance count, from the band's counter
 		c.commands.push_back(0);
 		c.commands.push_back(0);
-		c.commands.push_back(b * job.count); // first instance: the band's list follows the one before
+		c.commands.push_back(b * job.count * MAX(job.assembly[0], 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
@@ -3414,6 +3427,9 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	const bool multimesh = inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
 	if (multimesh && p_instance_job == 0xFFFFFFFF) {
 		return 0;
+	}
+	if (p_surface->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
+		return 0; // A mesh part under the records draws by its records x part records (_mm_cull_element()).
 	}
 	// Shadow passes, and the camera's depth prepass where the material has no vertex() of its own, draw the mesh's
 	// shadow mesh (surface_shadow: a Godot import's merged, position-only copy) with its own vertex buffer. The clusters
@@ -7415,8 +7431,24 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 		} break;
 
 		case RSE::INSTANCE_MULTIMESH: {
-			RID mesh = mesh_storage->multimesh_get_mesh(ginstance->data->base);
-			if (mesh.is_valid()) {
+			// A mesh part under the records (set_assembly_part()) draws the part MultiMesh's mesh, each record drawing
+			// all its part records; a part that can't be drawn so (multimesh_get_assembly_word()) draws nothing.
+			const bool part = ginstance->assembly_part.is_valid();
+			ginstance->assembly = part ? mesh_storage->multimesh_get_assembly_word(ginstance->assembly_part) : (ginstance->assembly_single_owner ? ASSEMBLY_SINGLE_OWNER : 0);
+			RID mesh = part ? ((ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) ? mesh_storage->multimesh_get_mesh(ginstance->assembly_part) : RID()) : mesh_storage->multimesh_get_mesh(ginstance->data->base);
+			if (mesh.is_valid() && part) {
+				const RID *materials = nullptr;
+				uint32_t surface_count;
+				// The part's own materials; the records' instance state is the owner's (its materials run it).
+				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+				ginstance->instance_state_material = RID();
+				if (materials) {
+					for (uint32_t j = 0; j < surface_count; j++) {
+						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+					}
+				}
+				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
+			} else if (mesh.is_valid()) {
 				const RID *materials = nullptr;
 				uint32_t surface_count;
 
@@ -7449,6 +7481,9 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 			if (ginstance->data->dirty_dependencies) {
 				// The path tracer's persistent slots follow the records through DEPENDENCY_CHANGED_MULTIMESH_DATA.
 				RSG::utilities->base_update_dependency(ginstance->data->base, &ginstance->data->dependency_tracker);
+				if (part) {
+					RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				}
 			}
 
 		} break;
@@ -7513,7 +7548,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->transforms_uniform_set = (ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -8333,6 +8368,23 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::pair_voxel_gi_ins
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) {
 	using_projectors = p_projector;
 	using_softshadows = p_softshadow;
+	_mark_dirty();
+}
+
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_part(RID p_part_multimesh) {
+	if (assembly_part == p_part_multimesh) {
+		return;
+	}
+	assembly_part = p_part_multimesh;
+	data->dirty_dependencies = true;
+	_mark_dirty();
+}
+
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_single_owner(bool p_enable) {
+	if (assembly_single_owner == p_enable) {
+		return;
+	}
+	assembly_single_owner = p_enable;
 	_mark_dirty();
 }
 

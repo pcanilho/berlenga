@@ -1226,6 +1226,25 @@ AABB MeshStorage::mesh_get_rest_aabb(RID p_mesh) const {
 }
 
 AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
+	const AABB own = _mesh_get_own_aabb(p_mesh, p_skeleton);
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	if (mesh == nullptr || mesh->parts_aabb == AABB()) {
+		return own;
+	}
+	return own.merge(mesh->parts_aabb);
+}
+
+void MeshStorage::mesh_set_parts_aabb(RID p_mesh, const AABB &p_aabb) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	if (mesh->parts_aabb == p_aabb) {
+		return;
+	}
+	mesh->parts_aabb = p_aabb;
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+AABB MeshStorage::_mesh_get_own_aabb(RID p_mesh, RID p_skeleton) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, AABB());
 
@@ -2099,6 +2118,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		multimesh->buffer = RID();
 		multimesh->uniform_set_2d = RID(); //cleared by dependency
 		multimesh->uniform_set_3d = RID(); //cleared by dependency
+		multimesh->assembly_uniform_sets.clear(); // Cleared by dependency.
 	}
 
 	if (multimesh->data_cache_dirty_regions) {
@@ -2274,6 +2294,52 @@ RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, u
 	uniforms.push_back(us);
 	multimesh->cull_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 	return multimesh->cull_compute_set;
+}
+
+RID MeshStorage::multimesh_get_3d_assembly_uniform_set(RID p_multimesh, RID p_part, RID p_shader, uint32_t p_set) const {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	const MultiMesh *part = multimesh_owner.get_or_null(p_part);
+	if (multimesh == nullptr || part == nullptr || !multimesh->buffer.is_valid() || !part->buffer.is_valid()) {
+		return RID();
+	}
+	const RID *found = multimesh->assembly_uniform_sets.getptr(p_part);
+	if (found && RD::get_singleton()->uniform_set_is_valid(*found)) {
+		return *found;
+	}
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 0;
+	u.append_id(multimesh->buffer);
+	uniforms.push_back(u);
+	RD::Uniform us;
+	us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	us.binding = 1;
+	us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+	uniforms.push_back(us);
+	RD::Uniform ua;
+	ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	ua.binding = 2;
+	ua.append_id(part->buffer);
+	uniforms.push_back(ua);
+	const RID set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
+	multimesh->assembly_uniform_sets[p_part] = set;
+	return set;
+}
+
+uint32_t MeshStorage::multimesh_get_assembly_word(RID p_part) const {
+	const MultiMesh *part = multimesh_owner.get_or_null(p_part);
+	if (part == nullptr || !part->buffer.is_valid() || part->xform_format != RSE::MULTIMESH_TRANSFORM_3D || part->indirect) {
+		return 0;
+	}
+	// The shaders read the first half of the buffer (static records: a part MultiMesh with motion vectors holds the
+	// same records in both halves once settled).
+	const uint32_t records = multimesh_get_instances_to_draw(p_part);
+	const uint32_t stride = part->stride_cache / 4;
+	if (records == 0 || records >= (1u << 24) || stride > 7) {
+		return 0;
+	}
+	return records | (stride << 24) | (part->uses_colors ? (1u << 27) : 0) | (part->uses_custom_data ? (1u << 28) : 0);
 }
 
 bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const {
