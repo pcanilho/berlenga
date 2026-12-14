@@ -4191,6 +4191,9 @@
 		<member name="rendering/streaming/geometry_streaming" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], meshes with a cluster LOD hierarchy also build geometry pages and register them with the streaming pool ([member rendering/streaming/geometry_pool_mb]). Experimental: nothing draws from the pages yet. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
+		<member name="rendering/streaming/geometry_page_cache" type="String" setter="" getter="" default="&quot;user://geometry_pages&quot;">
+			Folder that streamed geometry pages are written to (one page file per surface, named by a hash of the surface's data and its cluster hierarchy), so that system memory keeps only each surface's coarsest pages and its tables, and every other page is read from disk when the streaming pool loads it. Files are reused by later runs and rewritten when the data changes. Empty keeps every page in system memory. Only used with [member rendering/streaming/geometry_streaming]. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
 		<member name="rendering/streaming/geometry_pool_mb" type="int" setter="" getter="" default="0">
 			Size of the fixed video memory pool that streamed geometry pages are loaded into, in megabytes. [code]0[/code] picks it from the video memory budget: one forty-eighth, between 256 MB and 2 GB. The pool is created once at its full size and never grows; when the geometry a view needs does not fit, detail is lowered instead. Read when the pool is created. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>

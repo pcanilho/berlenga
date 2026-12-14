@@ -946,7 +946,10 @@ public:
 		LocalVector<ClusterBuildLevel> levels;
 		ClusterPages *pages = nullptr; // The hierarchy's, when dag; handed to the surface or freed with the build.
 		bool stream = false; // rendering/streaming/geometry_streaming when the build started: also build the pages.
-		GeometryPageBuilder::Output *page_output = nullptr; // Its geometry pages, when stream.
+		GeometryPageBuilder::Output *page_output = nullptr; // Its geometry pages, when stream (and no page file).
+		// rendering/streaming/geometry_page_cache when the build started (empty: pages stay in system memory).
+		String page_cache;
+		String page_file; // The pages on disk (stage B), when the cache had or took them; page_output then is gone.
 		~ClusterBuild() {
 			if (pages) {
 				memdelete(pages);
