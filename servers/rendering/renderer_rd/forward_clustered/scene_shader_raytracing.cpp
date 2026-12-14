@@ -3268,6 +3268,15 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
+	// Shader execution reordering through NVIDIA's extension where the device has it (the SER variants only read it).
+	// The 4090 (driver 621.47) lost the device on the EXT path with rays hitting dense strand hair; NV is the path
+	// NVIDIA's titles ship on. BERLENGA_PT_SER_EXTENSION=ext keeps the EXT one for an A/B.
+	// The offline shader check (BERLENGA_SHADER_CHECK) compiles the NV spelling on any device with BERLENGA_PT_SER_EXTENSION=nv.
+	const bool ser_nv_check = !OS::get_singleton()->get_environment("BERLENGA_SHADER_CHECK").is_empty() && OS::get_singleton()->get_environment("BERLENGA_PT_SER_EXTENSION").strip_edges().to_lower() == "nv";
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV) || ser_nv_check) {
+		defines += "\n#define RT_SER_NV\n";
+		print_line("Path tracing: shader execution reordering through VK_NV_ray_tracing_invocation_reorder where the device has SER.");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}

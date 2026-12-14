@@ -1080,6 +1080,7 @@ public:
 		SUPPORTS_RAYTRACING_INVOCATION_REORDER,
 		SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES,
 		SUPPORTS_COMPUTE_SHADER_DERIVATIVES,
+		SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV, // Shader execution reordering through the NV extension (GL_NV_shader_invocation_reorder).
 	};
 
 	enum SubgroupOperations {
