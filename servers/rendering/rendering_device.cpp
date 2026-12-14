@@ -1176,7 +1176,13 @@ Error RenderingDevice::_acceleration_structure_scratch_grow(uint64_t p_size) {
 		WARN_PRINT_ONCE(vformat("An acceleration structure build needs %d MB of scratch memory, more than rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb. The scratch buffer was grown to fit.", (p_size + 999999) / 1000000));
 		size = p_size;
 	}
+	return _acceleration_structure_scratch_reallocate(size);
+}
 
+// Replaces the shared scratch buffer with a p_size one. Builds recorded with the old one keep it until their frame is
+// done.
+Error RenderingDevice::_acceleration_structure_scratch_reallocate(uint64_t p_size) {
+	AccelerationStructureScratch &scratch = acceleration_structure_scratch;
 	if (scratch.buffer) {
 		Buffer to_dispose;
 		to_dispose.driver_id = scratch.buffer;
@@ -1187,14 +1193,28 @@ Error RenderingDevice::_acceleration_structure_scratch_grow(uint64_t p_size) {
 		scratch.size = 0;
 	}
 
-	scratch.buffer = driver->buffer_create(size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+	scratch.buffer = driver->buffer_create(p_size, RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!scratch.buffer, ERR_CANT_CREATE);
-	scratch.size = size;
+	scratch.size = p_size;
 	scratch.used = 0;
+	scratch.sizer.record_resize(OS::get_singleton()->get_ticks_msec());
 
-	buffer_memory.add(size);
+	buffer_memory.add(p_size);
 
 	return OK;
+}
+
+// Shrinks the shared scratch buffer when the batches of the last minute used only a fraction of it, so a load spike
+// (a streamed cell, the first frames) doesn't hold up to max_scratch_buffer_size_mb for the session. Between batches.
+void RenderingDevice::_acceleration_structure_scratch_trim() {
+	AccelerationStructureScratch &scratch = acceleration_structure_scratch;
+	if (!scratch.buffer) {
+		return;
+	}
+	const uint64_t size = scratch.sizer.get_shrink_size(scratch.size, OS::get_singleton()->get_ticks_msec());
+	if (size > 0) {
+		_acceleration_structure_scratch_reallocate(size);
+	}
 }
 
 // Places the scratch range of r_build in the shared scratch buffer and appends r_build to the batch.
@@ -1386,6 +1406,7 @@ Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_build
 		draw_graph.add_full_barrier();
 		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute);
 	}
+	acceleration_structure_scratch.sizer.record_peak(acceleration_structure_scratch.batch_peak, OS::get_singleton()->get_ticks_msec());
 	return first_err;
 }
 
@@ -9768,6 +9789,8 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 		bool reset = driver->command_pool_reset(frames[frame].command_pool);
 		ERR_FAIL_COND(!reset);
 	}
+
+	_acceleration_structure_scratch_trim();
 
 	if (p_presented) {
 		GodotProfileZoneGrouped(_profile_zone, "update_perf_report");
