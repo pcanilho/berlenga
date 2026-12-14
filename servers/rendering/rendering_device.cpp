@@ -9371,6 +9371,7 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	// Advance to the next frame and begin recording again.
 	frame = (frame + 1) % frames.size();
+	dispose_count_at_advance = _dispose_count(frame);
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
@@ -9786,6 +9787,13 @@ void RenderingDevice::_update_recording_settings() {
 	}
 }
 
+uint32_t RenderingDevice::_dispose_count(int p_frame) const {
+	const Frame &f = frames[p_frame];
+	return f.buffers_to_dispose_of.size() + f.textures_to_dispose_of.size() + f.framebuffers_to_dispose_of.size() + f.samplers_to_dispose_of.size() +
+			f.shaders_to_dispose_of.size() + f.uniform_sets_to_dispose_of.size() + f.render_pipelines_to_dispose_of.size() + f.compute_pipelines_to_dispose_of.size() +
+			f.acceleration_structures_to_dispose_of.size() + f.micromaps_to_dispose_of.size() + f.raytracing_pipelines_to_dispose_of.size();
+}
+
 void RenderingDevice::_begin_frame(bool p_presented) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
@@ -9820,6 +9828,25 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 
 	// Erase pending resources.
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
+	static const bool lifetime_selftest = OS::get_singleton()->get_environment("BERLENGA_RD_LIFETIME_SELFTEST") == "1";
+	if (lifetime_selftest && dispose_count_at_advance >= 0 && frames_drawn == 8) {
+		// Proves the check below fires: a buffer queued here would be freed before the frames in flight finish.
+		Buffer probe;
+		probe.driver_id = driver->buffer_create(256, RDD::BUFFER_USAGE_STORAGE_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
+		probe.size = 256;
+		buffer_memory.add(probe.size);
+		frames[frame].buffers_to_dispose_of.push_back(probe);
+	}
+	if (dispose_count_at_advance >= 0) {
+		const uint32_t now = _dispose_count(frame);
+		if (now > uint32_t(dispose_count_at_advance)) {
+			lifetime_violations++;
+			if (lifetime_violations <= 8) {
+				ERR_PRINT(vformat("RD lifetime: %d resource(s) were queued for disposal on frame %d after it came round and before its pending frees; they are freed now while the frames still in flight may use them. Queue them after _free_pending_resources(), or on the frame that last used them.", now - uint32_t(dispose_count_at_advance), frames_drawn));
+			}
+		}
+		dispose_count_at_advance = -1;
+	}
 	_free_pending_resources(frame);
 	_acceleration_structure_compaction_begin_frame();
 	// After this frame's pending resources are freed: a shrunk scratch buffer goes to this frame's list and is freed

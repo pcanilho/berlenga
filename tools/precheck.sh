@@ -19,6 +19,7 @@
 #   smoke    (minutes)  one lavapipe launch of docs/bench/rt_gi: the RT GI tier and a path traced shot with ReSTIR
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
+#   lifetime (seconds)  any launch above that printed "RD lifetime:" (a GPU resource freed while frames in flight use it)
 #   --projects "DIR|ARGS ..."  bench projects for the shader pass (ARGS after the project's "--", | for spaces)
 #   --quick  static + clang only (the pre-commit hook)
 #   PRECHECK_ICD=FILE  the lavapipe ICD json to draw with (default: the distribution's, else /opt/lavapipe; Mesa 26.0
@@ -192,7 +193,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ ! -f docs/bench/rt_gi/project.godot ]; 
 elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; then
 	echo "== smoke: rt_gi tier + path traced shot with ReSTIR reuse on (lavapipe)"
 	# A crash, a script error, a pipeline or shader that failed, a uniform set the pipeline does not accept.
-	BAD='SCRIPT ERROR|Error compiling|PT_PIPELINE failed|SHADER_CHECK FAIL|Unable to retrieve SPIR-V|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform|binding)'
+	BAD='SCRIPT ERROR|Error compiling|PT_PIPELINE failed|SHADER_CHECK FAIL|Unable to retrieve SPIR-V|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|RD lifetime:|ERROR: .*(pipeline|shader|uniform|binding)'
 	bench_snapshot docs/bench/rt_gi
 	VK_ICD_FILENAMES=$ICD timeout 2400 xvfb-run -a "$GODOT" --path docs/bench/rt_gi --rendering-driver vulkan --fixed-fps 30 -- \
 		--res=320x180 --frames=6 --pt-spp=1 --pt-frames=2 --wait-max=1500 --out="$OUT/smoke_rtgi.png" \
@@ -205,6 +206,14 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 	else
 		result PASS "smoke rt_gi tier + ReSTIR pt ($(ls "$OUT"/smoke_rtgi_*.png 2>/dev/null | wc -l) stills)"
 	fi
+fi
+
+# GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after
+# it came round and before its pending frees (freed while the frames in flight still use it; PR 503's scratch trim).
+# Lavapipe completes every submit, so the launch itself never fails: only the line shows it.
+if [ $QUICK = 0 ] && ls "$OUT"/*.log >/dev/null 2>&1; then
+	lt=$(grep -l 'RD lifetime:' "$OUT"/*.log 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')
+	if [ -n "$lt" ]; then result FAIL "GPU lifetime (RD lifetime: in $lt)"; else result PASS "GPU lifetime (no RD lifetime: line in any launch)"; fi
 fi
 
 echo; echo "== precheck summary ($(git rev-parse --short HEAD))"
