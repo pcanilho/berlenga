@@ -62,8 +62,12 @@ static void _mesh_name_surface_buffers(const String &p_path, RID p_vertex, RID p
 
 void MeshStorage::_mesh_name_buffers(Mesh *p_mesh, uint32_t p_surface) {
 	const Mesh::Surface *s = p_mesh->surfaces[p_surface];
-	_mesh_name_surface_buffers(p_mesh->path, s->vertex_buffer, s->attribute_buffer, s->skin_buffer, s->index_buffer, s->blend_shape_buffer);
-	const String suffix = p_mesh->path.is_empty() ? String() : " [" + p_mesh->path + "]";
+	// Meshes built at run time have no path: their size names them instead (vertices, LOD0 indices, compressed or not).
+	const String label = p_mesh->path.is_empty()
+			? vformat("%d v, %d i%s", s->vertex_count, s->index_count, (s->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? ", compressed" : "")
+			: p_mesh->path;
+	_mesh_name_surface_buffers(label, s->vertex_buffer, s->attribute_buffer, s->skin_buffer, s->index_buffer, s->blend_shape_buffer);
+	const String suffix = " [" + label + "]";
 	for (uint32_t i = 0; i < s->lod_count; i++) {
 		if (s->lods[i].index_buffer.is_valid()) {
 			RD::get_singleton()->set_resource_name(s->lods[i].index_buffer, "Mesh LOD index" + suffix);

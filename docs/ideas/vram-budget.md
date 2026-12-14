@@ -84,6 +84,27 @@ Textures and render targets are within budget. The overrun is geometry, all of i
    were. Now named (`Mesh vertex`, `Mesh index`, `Mesh LOD index`, `MultiMesh records`, ...), with the mesh's resource
    path in the largest-buffer list.
 
+## The wood scene's mesh data (lavapipe, 14 Dec)
+
+The 8 GB of unnamed vertex and index buffers in the 4090 wood scene are raster mesh data: the deer wood (grass bench
+`--deer-wood=0`, raster, 480x270) holds 5.4 GB of `mesh` (vertex 1.75 GB, attributes 1.74 GB, indices 1.40 GB, LOD
+indices 0.50 GB in about 1000 meshes). The largest are single tree variants from `TreeGenerator.make_stand` (2 or 3
+variants a species, instanced by VegetationField3D): 17.7 M vertices and 18.7 M triangles each at LOD 0, already
+compressed, about 620 MB a variant with its LODs. That is the real-leaf close-up detail Paulo kept on 4 Dec; the
+memory comes from every leaf being its own geometry in the variant's buffers, all LODs resident all the time.
+
+What engines do with that much detail per tree:
+- Unreal 5.7 Nanite Foliage builds a tree from instanced parts (Nanite Assemblies: leaves, twigs, branches placed by
+  transforms). Epic's example tree went from 3.5 GB to about 29 MB on disk, and its streaming memory in one view from
+  about 36 MB to 2.7 MB.
+- RTX Mega Geometry 2.0 and Nanite stream cluster LOD pages into a fixed pool (Zorah: 31 GB of mesh data, 1.5 GB
+  resident at 4K).
+- Alan Wake 2's largest trees are 96,000 to 110,000 vertices at LOD 0, with 3 or 4 variants.
+
+So the lever is in the tree generator and the mesh pipeline, not the path tracer: leaf and twig parts as instanced
+assemblies inside a variant, or cluster LOD pages streamed into a budget. Routed to the trees thread and the
+GPU-driven geometry thread (PR 441's cluster LOD); not built here.
+
 ## Reductions, largest first
 
 | Lever | Category | Expected | Owner / state |
@@ -91,7 +112,7 @@ Textures and render targets are within budget. The overrun is geometry, all of i
 | Captured plants: cap + cages past the budget (Paulo's pick, 7 Dec) | blas_captured, rt_geometry | -15 GB on B at frame 10500 | Mega Geometry thread, PR 451 |
 | Rest-pose plants traced as instances without the TLAS cost: merged tiles only where a tile's records are tiny (pebbles), instances elsewhere with GPU-written TLAS records (RTXPT 1.9; built on the cluster-LOD stack, off, not on main) so the extra instances cost no CPU | blas, rt_geometry | -3.3 GB | this thread, after the attribution run |
 | Merged copies read source attributes and indices | rt_geometry | -1.6 GB (wood) | Mega Geometry branch b19f2f864a; port to main |
-| Attribute the unnamed 8 GB (wood) / 2.4 GB (meadow) and cut what they are | mesh | to be measured | this thread (names landed) |
+| Wood: tree variants of 18 M triangles each, all LODs resident (5.4 GB mesh on lavapipe) | mesh | toward the 1.5 GB mesh budget | trees thread + PR 441 owner: instanced leaf/twig assemblies or streamed cluster LOD |
 | Ray-geometry LOD for plants by screen-space error (NVIDIA HPG 2026 foliage: 1 px near, 4 px far; Unreal solid angle 1 degree) | blas, rt_geometry | to be measured | after PR 451; Mega cluster LOD |
 | Allocator: free space inside blocks 1.9 GB (9%) | allocator_free | to 10% of a smaller total | follows the geometry cuts |
 
