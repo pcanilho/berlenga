@@ -206,12 +206,14 @@ uniform float cloud_steps_grazing_max : hint_range(1, 3) = 3.0; // the most long
 // The far panorama (rendering/environment/sky/far_panorama): the cumulus past cloud_far_split is drawn into it from the
 // camera, a band of columns a frame, and the screen's and the radiance map's passes read it there instead of marching
 // it (cloud_far_panorama, a switch). Read while the camera is within cloud_far_panorama_reach of the split from where
-// it was drawn (the read follows the parallax by its depth); each panorama keeps cloud_far_panorama_blend of the last
-// (a running mean over its turns: the march's jitter averages out as the screen's reprojection averages it).
+// it was drawn (the read follows the parallax by its depth). cloud_far_panorama_blend keeps that share of the last
+// panorama in each new one (a running mean over the turns, against the march's jitter noise); off by default, since a
+// mean also keeps what the earlier turns drew (a panorama from the warm-up: 37.7 dB against the march, 46.1 dB off).
+// cloud_far_panorama 2 and 3 (debug): the screen shows the far clouds alone, as read from the panorama or as marched.
 uniform float cloud_far_split : hint_range(2000, 100000, 100) = 12000.0;
 uniform float cloud_far_panorama = 1.0;
 uniform float cloud_far_panorama_reach : hint_range(0, 0.5) = 0.05;
-uniform float cloud_far_panorama_blend : hint_range(0, 0.95) = 0.5;
+uniform float cloud_far_panorama_blend : hint_range(0, 0.95) = 0.0;
 
 float henyey_greenstein(float cos_theta, float g) {
 	const float k = 0.0795774715459;
@@ -453,9 +455,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		return vec4(0.0, 0.0, 0.0, 1.0);
 	}
 	t1 = min(t1, t0 + far);
-	t0 = max(t0, p_range.x);
-	t1 = min(t1, p_range.y);
-	if (t0 >= t1) {
+	if (max(t0, p_range.x) >= min(t1, p_range.y)) {
+		r_depth = t1;
 		return vec4(0.0, 0.0, 0.0, 1.0);
 	}
 	float depth_sum = 0.0;
@@ -480,6 +481,19 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			r_depth = t1;
 			return vec4(0.0, 0.0, 0.0, 1.0);
 		}
+	}
+	// The far panorama's split: the near side marches the whole ray's long steps up to the first past the split, the
+	// far side (the panorama) from there on, so the two together sample what the whole ray would, at its step length
+	// (the near side marched alone with the steps of its own length took eight times as many through clear air).
+	if (p_range.x > t0) {
+		seg_t0 = max(seg_t0, t0 + ceil((p_range.x - t0) / ds) * ds);
+	}
+	if (p_range.y < t1) {
+		seg_t1 = min(seg_t1, t0 + ceil((p_range.y - t0) / ds) * ds);
+	}
+	if (seg_t0 >= seg_t1) {
+		r_depth = t1;
+		return vec4(0.0, 0.0, 0.0, 1.0);
 	}
 	float cos_theta = dot(rd, sun_dir);
 	// A low sun's light crosses the deck for kilometres: two more doubling steps (to 6.4 km) under 15 degrees,
@@ -2733,6 +2747,14 @@ void sky() {
 				clouds = march_cloud_layers(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, cloud_steps, jitter, pixel_angle, 0, 1, false, vec2(cloud_far_split, 1e30), vec4(0.0, 0.0, 0.0, 1.0), 0.0, cloud_depth);
 			}
 			far_panorama_out(rd, clouds, cloud_depth, COLOR, ALPHA, REPROJECTION_DEPTH);
+		} else if (cloud_far_panorama > 1.5 && !AT_CUBEMAP_PASS) {
+			// Debug (cloud_far_panorama 2, 3): the far clouds alone, as read from the panorama or as marched here.
+			clouds = far_c;
+			if (cloud_far_panorama > 2.5) {
+				clouds = march_cloud_layers(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, cloud_steps, jitter, pixel_angle, 0, 1, false, vec2(cloud_far_split, 1e30), vec4(0.0, 0.0, 0.0, 1.0), 0.0, cloud_depth);
+			}
+			COLOR = clouds.rgb * exposure + vec3(0.0, 0.0, clouds.a < 0.0 ? 1.0 : 0.0);
+			ALPHA = 1.0;
 		} else {
 		if (dot(e0, vec3(1.0)) > 0.0 || cloud_light_count > 0 || town_count > 0) {
 			clouds = march_clouds(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, seg, segs, cu_range, far_c, far_d, cloud_depth);
