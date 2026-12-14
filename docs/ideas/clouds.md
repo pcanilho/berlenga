@@ -2125,6 +2125,26 @@ grazing cap each within the 4% spread. cloud_refine_relax now defaults to 3 (the
 times as the view's transmittance falls from 0.7 to 0.15, where a sample's share of the pixel is small); it also
 shortens the longest rays (the ones deep in thick cloud), which is what bounds the 4090's sky passes.
 
+## A ray's sample budget with growing steps (13 Dec 2026; PT gap lever 1)
+
+The 4090's sky passes are one wave each, so they last as long as their longest rays (above). Research, latest first:
+Unreal 5.6 still caps a view ray's samples (r.VolumetricCloud.ViewRaySampleMaxCount, 768, with the count growing with
+the path to DistanceToSampleMaxCount); Frostbite (Hillaire 2016) and Nubis Cubed (Schneider 2023) grow their light steps
+geometrically; Smolder (Mueller, SIGGRAPH 2026 Advances) shares a long ray's lighting across the wave instead (built here
+as split lighting, 9 Dec). A plain cap (stop after N samples) was tried and dropped earlier: it cuts a cloud off. So the
+budget here does not stop the ray: past cloud_sample_budget dense samples the march stops stepping back for short steps,
+and every further step, clear or cloudy, is cloud_sample_growth (1.5) times the last, from one long step. A ray's samples
+are then bounded (about log of the remaining path) and the far part of a long ray is still integrated, coarsely
+(energy-conserving steps, so it keeps its opacity).
+
+Default off (0). Lavapipe, 480x270, raster, no reprojection, against budget 0: weather bench --view=clouds_up, budget 16
+77.6 dB (worst 32 px tile 58.8 dB), the longest ray's density reads 233 -> 198 (-15%); budget 8 48.5 dB (worst tile
+36.8 dB, visible). --view=shafts --cover=0.6 --sun-up=8: budget 24 and 32 identical, 16 98.2 dB (worst tile 80 dB), 12
+78.9 dB (62 dB). Few rays here take more than 16 samples, so lavapipe's sum barely moves; the 4090 pays the longest ray,
+which is what the budget bounds. The cost map (--debug-cost) shows the radiance, not the cost, over the near clouds in
+the shafts view, so its numbers there are not used. The 4090 A/B (meadow PT sky passes, budget 0 / 16 / 24 through the
+grass bench's --sky-params) decides the default.
+
 ## Sky cost: the far clouds from a panorama (14 Dec 2026; issue 435, plan stage 1)
 
 Stage 1 of the 1 ms plan. The longest rays of the sky passes are the grazing ones over the horizon (130 to 210

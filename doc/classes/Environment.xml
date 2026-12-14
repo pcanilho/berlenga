@@ -591,6 +591,9 @@
 			Shows which geometry costs per-frame acceleration structure work, over dim grayscale shading. Red: its bottom-level acceleration structure (BLAS) was rebuilt. Yellow: its BLAS was refit. Magenta and blue: the same for a BLAS built or refit from a vertex capture. Faint green: only its transform in the top-level acceleration structure changed this frame. Gray: static.
 			Work done this frame is drawn at full strength. Earlier work fades out over 60 frames, so items updated only on some frames (for example by the dynamic update scheduler) stay visible. Skinned, blend shape, vertex captured, MultiMesh and particle geometry whose last BLAS work was a rebuild fades to dark red (dark magenta when captured) instead of gray and stays so until it is updated again. Transparent layers are peeled as in normal rendering and drawn over what's behind them, with their material alpha clamped to between [code]0.35[/code] and [code]0.75[/code]. Compare with [constant Viewport.RENDER_INFO_RT_BLAS_BUILDS], [constant Viewport.RENDER_INFO_RT_BLAS_REFITS] and [constant Viewport.RENDER_INFO_RT_CAPTURED_MESHES].
 		</constant>
+		<constant name="RT_DEBUG_TEXTURE_MIP" value="30" enum="PathtracingDebugMode">
+			Colors each primary hit by the mip level its albedo texture is read at, over the albedo's luminance: red (mip 0, full resolution), orange, yellow, green, cyan, blue, purple and magenta (mip 7 or coarser), blended between levels. Gray: no albedo texture, a texture without mipmaps, or a [ShaderMaterial]. Includes the viewport's texture mipmap bias. Metallic mirrors (roughness up to [code]0.05[/code]) show the mips of what they reflect. Compare with the rasterizer to check that path tracing keeps the same texture detail.
+		</constant>
 		<constant name="FOG_MODE_EXPONENTIAL" value="0" enum="FogMode">
 			Use a physically-based fog model defined primarily by fog density.
 		</constant>

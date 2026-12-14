@@ -3988,8 +3988,18 @@ void Main::setup_boot_logo() {
 	GodotProfileZone("setup_boot_logo");
 	MAIN_PRINT("Main: Load Boot Image");
 
+	// Berlenga: the splash keeps drawing, with loading progress, until the game takes over. Defined before the
+	// logo block, which the Web skips, so reading them never warns.
+	GLOBAL_DEF_BASIC("application/boot_splash/show_progress", true);
+	GLOBAL_DEF("application/boot_splash/wait_until_ready", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "application/boot_splash/ready_timeout", PROPERTY_HINT_RANGE, "0,600,1,or_greater,suffix:s"), 120.0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "application/boot_splash/ready_frames", PROPERTY_HINT_RANGE, "1,240,1"), 30);
+	GLOBAL_DEF_BASIC("application/boot_splash/intro", true);
+
 #if !defined(TOOLS_ENABLED) && defined(WEB_ENABLED)
-	bool show_logo = false;
+	// The page shows the splash while the game downloads. With progress on, the engine carries it on from there
+	// (misc/dist/html/full-size.html), so it needs the image; otherwise the page's splash is the only one, as in Godot.
+	bool show_logo = GLOBAL_GET("application/boot_splash/show_progress");
 #else
 	bool show_logo = true;
 #endif
@@ -4036,12 +4046,6 @@ void Main::setup_boot_logo() {
 #if defined(TOOLS_ENABLED) && !defined(NO_EDITOR_SPLASH)
 		boot_bg_color = GLOBAL_DEF_BASIC("application/boot_splash/bg_color", (editor || project_manager) ? boot_splash_editor_bg_color : boot_splash_bg_color);
 #endif
-		// Berlenga: the splash keeps drawing, with loading progress, until the game takes over.
-		GLOBAL_DEF_BASIC("application/boot_splash/show_progress", true);
-		GLOBAL_DEF("application/boot_splash/wait_until_ready", true);
-		GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "application/boot_splash/ready_timeout", PROPERTY_HINT_RANGE, "0,600,1,or_greater,suffix:s"), 120.0);
-		GLOBAL_DEF(PropertyInfo(Variant::INT, "application/boot_splash/ready_frames", PROPERTY_HINT_RANGE, "1,240,1"), 30);
-		GLOBAL_DEF_BASIC("application/boot_splash/intro", true);
 
 		if (boot_logo.is_valid()) {
 			RenderingServer::get_singleton()->set_boot_image_with_stretch(boot_logo, boot_bg_color, boot_stretch_mode, boot_logo_filter);
@@ -4847,8 +4851,7 @@ int Main::start() {
 				// (screenshots, stills) never hold it.
 				const bool splash_progress = GLOBAL_GET("application/boot_splash/show_progress") && boot_splash_image.is_valid() &&
 						DisplayServer::get_singleton()->get_name() != "headless" &&
-						Engine::get_singleton()->get_write_movie_path().is_empty() &&
-						OS::get_singleton()->get_current_rendering_method() != "gl_compatibility"; // Composites as a second screen blit (RD only).
+						Engine::get_singleton()->get_write_movie_path().is_empty(); // Composites as a second screen blit (RD and OpenGL).
 				if (splash_progress) {
 					BootSplash *splash = memnew(BootSplash);
 					splash->setup(boot_splash_image, boot_splash_image_bg, boot_splash_image_stretch, boot_splash_image_filter, boot_splash_image_default, minimum_time_msec);
