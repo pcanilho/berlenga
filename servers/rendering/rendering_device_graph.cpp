@@ -1573,12 +1573,17 @@ RenderingDeviceGraph::EngineClass RenderingDeviceGraph::_engine_class(RecordedCo
 		case RecordedCommand::TYPE_BOTTOM_LEVEL_ACCELERATION_STRUCTURE_UPDATE:
 		case RecordedCommand::TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH:
 		case RecordedCommand::TYPE_MICROMAP_BUILD:
+		case RecordedCommand::TYPE_CLUSTER_BUILD:
 			return ENGINE_COMPUTE;
 		case RecordedCommand::TYPE_DRIVER_CALLBACK:
 			return ENGINE_CALLBACK;
-		default:
+		case RecordedCommand::TYPE_NONE:
+		case RecordedCommand::TYPE_CAPTURE_TIMESTAMP:
+		case RecordedCommand::TYPE_FULL_BARRIER:
+		case RecordedCommand::TYPE_MAX:
 			return ENGINE_NONE;
 	}
+	return ENGINE_NONE;
 }
 
 uint32_t RenderingDeviceGraph::_count_engine_switches(const LocalVector<RecordedCommandSort> &p_sorted_commands, const LocalVector<uint32_t> &p_level_starts) const {
