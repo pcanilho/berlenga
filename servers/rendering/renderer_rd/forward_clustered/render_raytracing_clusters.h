@@ -23,6 +23,7 @@
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/variant/variant.h"
+#include "servers/rendering/renderer_rd/storage_rd/clas_pool.h"
 
 // Cluster acceleration structures (RTX Mega Geometry; docs/ideas/mega-geometry.md), with
 // rendering/pathtracing/cluster_acceleration_structures on a device that has VK_NV_cluster_acceleration_structure.
@@ -163,6 +164,62 @@ class RTClusters {
 		uint64_t template_bytes = 0;
 	} stats;
 
+	// Cached cluster LOD levels of static copies (rendering/pathtracing/cluster_lod_static; vk_lod_clusters'
+	// blas_caching): a level is a fixed cut of a surface's hierarchy; its clusters' CLAS live in a persistent pool
+	// (ClasPool: built into scratch, moved in by the pool), one page group (MeshStorage::ClusterPages) a pool group, so
+	// levels that share clusters share their CLAS; each level is one cluster BLAS over its clusters' pool addresses,
+	// built once and kept while copies use it.
+	static constexpr uint32_t STATIC_GROUP_CLUSTERS = 32; // Cluster slots a pool group gets; bigger groups can't use the pool.
+	static constexpr uint32_t STATIC_MAX_LEVELS = 8;
+	struct StaticLevel {
+		float threshold = -1.0f;
+		LocalVector<uint32_t> clusters; // Hierarchy clusters of the cut, in table order.
+		LocalVector<uint32_t> groups; // Page groups they are in.
+		RID storage;
+		uint64_t bytes = 0;
+		RID blas;
+		uint64_t used_frame = 0;
+		bool built = false;
+	};
+	struct StaticSurface {
+		RTClusterTemplate *source = nullptr; // A ref held.
+		uint64_t vertex_address = 0;
+		uint32_t vertex_stride = 0;
+		LocalVector<uint32_t> group_first_cluster;
+		LocalVector<uint32_t> group_cluster_count;
+		LocalVector<uint32_t> cluster_group;
+		LocalVector<int32_t> group_slot; // Pool group slot, -1: not in the pool.
+		LocalVector<uint32_t> group_refs; // Built levels using the group.
+		LocalVector<uint8_t> group_resident;
+		StaticLevel levels[STATIC_MAX_LEVELS];
+		uint64_t used_frame = 0;
+	};
+	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
+	ClasPool static_pool;
+	bool static_pool_failed = false;
+	LocalVector<uint32_t> static_free_slots;
+	LocalVector<uint32_t> static_unloads; // Slots freed since the last flush, for its pool update.
+	uint32_t static_slot_count = 0;
+	RID static_records; // Instantiate records of this update's loads.
+	uint64_t static_records_capacity = 0;
+	RID static_built_addresses; // Where the loads' CLAS were built (scratch), and their sizes.
+	uint64_t static_built_addresses_capacity = 0;
+	RID static_built_sizes;
+	uint64_t static_built_sizes_capacity = 0;
+	RID static_staging; // Implicit destinations of the loads' CLAS, until the pool moves them.
+	uint64_t static_staging_capacity = 0;
+	RID static_level_addresses; // Per level being built: its clusters' pool addresses, gathered.
+	uint64_t static_level_addresses_capacity = 0;
+	RID static_level_records;
+	uint64_t static_level_records_capacity = 0;
+	RID static_level_blas_addresses;
+	uint64_t static_level_blas_addresses_capacity = 0;
+	uint64_t static_bytes = 0;
+	bool _static_pool_ready();
+	void _static_free_level(StaticSurface &r_surface, StaticLevel &r_level);
+	void _static_free_surface(StaticSurface *p_surface);
+	Error _flush_static(uint64_t p_frame);
+
 	static void _on_indices_read(const PackedByteArray &p_data, uint64_t p_ticket);
 	void _request_template(RTClusterTemplate *p_template, RID p_index_buffer, uint32_t p_index_bytes);
 	RTClusterTemplate *_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create);
@@ -201,6 +258,14 @@ public:
 	// of that hierarchy for its view (rendering/pathtracing/cluster_lod) once the hierarchy's templates are built,
 	// and says so in its out fields; p_lod is then ignored.
 	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm = nullptr, RTClusterLod *p_cluster_lod = nullptr);
+	// A static copy's cached level (see StaticSurface): the cluster BLAS of the cut of p_mesh_surface's hierarchy at
+	// p_threshold (mesh units: the clusters whose own group's error is past it and whose refined error is not), slot
+	// p_level of at most STATIC_MAX_LEVELS. p_vertices: the mesh's float3 positions (device address, build input) at
+	// p_vertex_offset with p_vertex_stride. RID() until the flush that loads its groups and builds it (trace the plain
+	// path meanwhile); then valid until it goes unused for 120 frames. Ask every frame it is used.
+	// r_lod gets the hierarchy's index buffer and full-detail triangles (hit shading reads the hierarchy's triangles).
+	// r_pending: RID() for now, but it is on its way (else the surface can't use the pool: trace plain levels).
+	RID use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending);
 	// Whether templates still reference the micromap of p_serial (it must outlive them).
 	bool is_micromap_used(uint64_t p_serial) const;
 	// The micromap of p_serial is going: its templates stop being handed out, and are freed once unused.
@@ -216,5 +281,5 @@ public:
 	uint32_t get_cluster_count() const { return stats.clusters; }
 	uint32_t get_lod_cut_clusters() const { return stats.lod_clusters; } // Clusters the cuts picked in the last flush.
 	float get_lod_error_scale() const { return lod_error_scale; }
-	uint64_t get_memory_bytes() const { return stats.clas_bytes + stats.blas_bytes + stats.template_bytes; }
+	uint64_t get_memory_bytes() const { return stats.clas_bytes + stats.blas_bytes + stats.template_bytes + static_bytes; }
 };

@@ -1677,6 +1677,11 @@ private:
 	struct RTDagLevelEntry {
 		RTCacheEntry cache;
 		RID index_buffer;
+		// With cluster acceleration structures: the level as a cluster BLAS of RTClusters' pool (not owned), hit
+		// shading reading the hierarchy's own index buffer. cluster_unsupported: the mesh can't (compressed positions).
+		RTSurfaceData *cluster_ptr = nullptr;
+		RID cluster_dag_index_buffer;
+		bool cluster_unsupported = false;
 	};
 	HashMap<uint32_t, RTDagLevels> dag_levels;
 	HashMap<uint64_t, RTDagLevelEntry> dag_level_cache;
