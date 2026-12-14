@@ -303,3 +303,26 @@ Checked with the same helping (before the two branches were joined), headless S1
 - Plant impostor bakes (pool threads waiting on their own groups): 18 waits totalling 7.8 s / 4.3 s.
 - Generation output identical (the 58 terrain, water, dune and rock summary lines match); measured window median 7.04 /
   7.04 ms, p90 7.24 / 7.24 (the steady state had no slow waits to remove).
+
+## Task retraction for single-task waits (14 Dec)
+
+The 4090 valley runs of 14 Dec (pc-results/14dec, out_v21_A2 logs) show the main thread in SLOW TASK WAIT on
+"PipelineCompilation ... queued when the wait began" for up to 78 s (66 s, 61 s, several of 2.7-2.8 s), while all 31
+workers compiled other pipelines (single compiles of 46-77 s, PT pipelines) with 11-34 more queued. The renderer
+needs that one pipeline now (PipelineHashMapRD::get_pipeline with wait, PipelineDeferredRD::_wait), but its task sat
+in the FIFO behind every compile queued before it. Group waits already help since PR 483; single tasks did not.
+Research (latest first):
+- Unreal Tasks System: a wait first tries FTaskBase::TryRetractAndExecute, which takes a task no worker has picked up
+  and runs it on the waiting thread (UE 5.x API reference); 5.5 replaced busy waiting with oversubscription; 5.6 runs
+  a decompression task inline when every worker is busy (Epic, "When and where to allow oversubscription").
+- .NET TPL: Task.Wait asks TaskScheduler.TryExecuteTaskInline to run a queued task on the waiting thread and remove it
+  from the queue: "the more tasks that can be inlined, the better the scheduler will scale ... a scheduler that inlines
+  too little may be prone to deadlocks" (learn.microsoft.com).
+- oneTBB / Cilk work stealing: the joining thread runs the work it joins first.
+Built: wait_for_task_completion from a thread outside the pool takes a task that no pool thread has started off its
+queue (normal or low priority; a promoted low task gives its slot to the next) and runs it on the waiting thread, then
+completes it as a pool thread would (other waiters released, pool waiters woken). A pool thread waiting
+collaboratively now runs its awaited task first if it is still queued, instead of the queue's head. Not retracted:
+Callable tasks (scripting's thread setup), pump tasks, and tasks marked WorkerThreadPool::keep_task_on_pool:
+ResourceLoader load tasks, which tell their pool thread from the caller's by task id. BERLENGA_WTP_WAIT_RETRACTS=0 gives
+the old wait. The wait for a pipeline becomes that pipeline's own compile time.
