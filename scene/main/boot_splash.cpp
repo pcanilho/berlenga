@@ -396,7 +396,9 @@ void BootSplash::_step(double p_delta) {
 	}
 
 	// Ease toward the targets; never move back. The shader segment fills after the loading one.
-	const double ease = MIN(1.0, p_delta * 6.0);
+	// A long blocked frame (a scene's _ready, or the Web page's hand-over after the engine started) still eases over
+	// a few frames instead of jumping, so the line carries on from where it was.
+	const double ease = MIN(1.0, MIN(p_delta, 1.0 / 20.0) * 6.0);
 	shown = MAX(shown, shown + (target - shown) * ease);
 	if (shown > 0.995) {
 		shader_shown = MAX(shader_shown, shader_shown + (shader_target - shader_shown) * ease);
