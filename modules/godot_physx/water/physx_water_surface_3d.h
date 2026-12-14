@@ -734,7 +734,7 @@ private:
 	LocalVector<StringName> breaker_params;
 	Ref<Material> _breaker_material();
 	void _update_breakers();
-	// The lips' build on its own thread (physics/physx_3d/water/breakers_thread, read at enter): see _update_breakers().
+	// The lips' build on its own thread (physics/physx_3d/water/breakers_thread, read every frame): see _update_breakers().
 	struct BreakerJob {
 		// In (main thread, _breakers_kick()).
 		float time = 0.0f;
@@ -743,6 +743,8 @@ private:
 		float winding = 1.0f;
 		bool enabled = false;
 		bool pending = false; // a compute not yet applied
+		bool gpu = false; // breakers_gpu: ring records instead of a mesh
+		int slot_capacity = 0; // the GPU mesh's ring slots at the kick
 		// Out (_breakers_compute()).
 		bool hide = false;
 		bool has_mesh = false;
@@ -756,7 +758,19 @@ private:
 		int vertices = 0;
 		int triangles = 0;
 		float compute_ms = 0.0f;
+		int slots = 0; // breakers_gpu: ring slots this tick's pieces take
+		Vector<float> rings; // breakers_gpu: 16 floats a slot (see the lip shader's lip_rings_tex)
 	} breaker_job;
+	// The lips shaped on the GPU (physics/physx_3d/water/breakers_gpu, read every frame; docs/ideas/water.md "The
+	// plunging lips' CPU cost", step 2): the CPU writes one record per ring, the lip shader builds the ring.
+	bool breaker_gpu_on = false;
+	int breaker_gpu_samples = 8; // physics/physx_3d/water/breakers_gpu_samples: cross-section samples (the CPU's 8)
+	int breaker_gpu_capacity = 0; // ring slots of the GPU mesh (0: the CPU's mesh)
+	int breaker_gpu_mesh_samples = 0;
+	Ref<ImageTexture> breaker_rings_tex;
+	void _breakers_apply_gpu(bool p_visible);
+	void _breakers_read_settings();
+	String _breaker_defines() const;
 	bool breaker_thread_on = true;
 	bool breaker_busy = false;
 	Thread breaker_thread;
