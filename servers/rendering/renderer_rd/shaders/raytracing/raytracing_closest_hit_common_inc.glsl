@@ -1657,16 +1657,20 @@ bool dlss_rr_curved_mirrors() {
 	return get_rt_param(RT_PARAM_DLSS_RR_CURVED_MIRRORS) > 0.5;
 }
 
-// Signed normal curvature of the hit triangle as seen (1 / world radius, > 0 convex), averaged over two edges from
-// the vertex normals' change along them; 0 for flat or normal-less meshes and procedural hits. Closest hits only.
-float rt_hit_curvature(HitData h) {
+// The hit triangle's curvature as seen: x the signed mean curvature (1 / world radius, > 0 convex), which scales the
+// virtual image, y the largest principal curvature's magnitude, which decides flatness. The face's second
+// fundamental form is fitted to the vertex normals' change along its three edges by least squares (Rusinkiewicz,
+// "Estimating Curvatures and Their Derivatives on Triangle Meshes", 3DPVT 2004), so a long thin triangle (a
+// cylinder's strip) keeps the curvature across it instead of averaging in the zero along it, as a per-edge mean
+// (NVIDIA's 964ff0ecba) does. vec2(0) for flat or normal-less meshes and procedural hits. Closest hits only.
+vec2 rt_hit_curvature(HitData h) {
 	GeometryData geom = geometries[h.geometry_idx];
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul
 #ifdef ENABLE_INTERSECTION_SHADERS
 			|| (geom.flags & FLAG_PROCEDURAL) != 0u
 #endif
 	) {
-		return 0.0;
+		return vec2(0.0);
 	}
 	uint i0, i1, i2;
 	get_triangle_indices(geom, i0, i1, i2);
@@ -1677,28 +1681,61 @@ float rt_hit_curvature(HitData h) {
 	vec3 p0 = fetch_object_position(geom, i0);
 	mat3 o2w = mat3(RT_OBJECT_TO_WORLD);
 	mat3 normal_matrix = mat3(normalize(o2w[0]), normalize(o2w[1]), normalize(o2w[2]));
-	vec3 e1 = o2w * (fetch_object_position(geom, i1) - p0);
-	vec3 e2 = o2w * (fetch_object_position(geom, i2) - p0);
-	vec3 dn1 = normal_matrix * (n1 - n0);
-	vec3 dn2 = normal_matrix * (n2 - n0);
+	vec3 e[3];
+	e[0] = o2w * (fetch_object_position(geom, i1) - p0);
+	e[1] = o2w * (fetch_object_position(geom, i2) - p0);
+	e[2] = e[1] - e[0];
+	vec3 dn[3];
+	dn[0] = normal_matrix * (n1 - n0);
+	dn[1] = normal_matrix * (n2 - n0);
+	dn[2] = dn[1] - dn[0];
 	const float min_sq = RT_CURVATURE_NORMAL_DELTA_MIN * RT_CURVATURE_NORMAL_DELTA_MIN;
-	float k1 = dot(dn1, dn1) > min_sq ? dot(dn1, e1) / max(dot(e1, e1), 1e-12) : 0.0;
-	float k2 = dot(dn2, dn2) > min_sq ? dot(dn2, e2) / max(dot(e2, e2), 1e-12) : 0.0;
+	if (max(dot(dn[0], dn[0]), max(dot(dn[1], dn[1]), dot(dn[2], dn[2]))) <= min_sq) {
+		return vec2(0.0);
+	}
+	// Face frame (u, v) and the form II = [[a, b], [b, c]] with II * (e.u, e.v) = (dn.u, dn.v) for each edge.
+	vec3 w = cross(e[0], e[1]);
+	if (dot(w, w) < 1e-24) {
+		return vec2(0.0);
+	}
+	vec3 u = normalize(e[0]);
+	vec3 v = normalize(cross(normalize(w), u));
+	mat3 ata = mat3(0.0);
+	vec3 atb = vec3(0.0);
+	for (int i = 0; i < 3; i++) {
+		float eu = dot(e[i], u), ev = dot(e[i], v);
+		float nu = dot(dn[i], u), nv = dot(dn[i], v);
+		// Rows (eu, ev, 0) -> nu and (0, eu, ev) -> nv over the unknowns (a, b, c).
+		ata[0][0] += eu * eu;
+		ata[1][1] += ev * ev + eu * eu;
+		ata[2][2] += ev * ev;
+		ata[0][1] += eu * ev;
+		ata[1][2] += eu * ev;
+		atb += vec3(eu * nu, ev * nu + eu * nv, ev * nv);
+	}
+	ata[1][0] = ata[0][1];
+	ata[2][1] = ata[1][2];
+	if (abs(determinant(ata)) < 1e-30) {
+		return vec2(0.0);
+	}
+	vec3 abc = inverse(ata) * atb;
+	float mean = 0.5 * (abc.x + abc.z);
+	float spread = sqrt(0.25 * (abc.x - abc.z) * (abc.x - abc.z) + abc.y * abc.y);
 	// A side-checked back face is seen from inside: convex flips to concave.
 	vec3 mesh_n = normal_matrix * normalize(n0 + n1 + n2);
 	float side = dot(mesh_n, h.geometry_normal) < 0.0 ? -1.0 : 1.0;
-	return side * 0.5 * (k1 + k2);
+	return vec2(side * mean, abs(mean) + spread);
 }
 
 // The curvature the specular motion takes: rt_hit_curvature() where curved mirrors are on and the reflection is sharp
 // enough to have its own motion (dlss_rr_specular_motion_vector() uses the surface's past the threshold).
-float dlss_rr_mirror_curvature(HitData h, float p_roughness) {
-	return dlss_rr_curved_mirrors() && p_roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD ? rt_hit_curvature(h) : 0.0;
+vec2 dlss_rr_mirror_curvature(HitData h, float p_roughness) {
+	return dlss_rr_curved_mirrors() && p_roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD ? rt_hit_curvature(h) : vec2(0.0);
 }
 
 // Primary surface replacement maps hits through the mirror plane: only where the mirror is flat over the reflection.
-bool dlss_rr_reflection_is_planar(float p_curvature, float p_spec_t) {
-	return abs(p_curvature) * min(p_spec_t, DLSS_RR_FLAT_MIRROR_MAX_DISTANCE) <= DLSS_RR_FLAT_MIRROR_MAX_CURVATURE_DISTANCE;
+bool dlss_rr_reflection_is_planar(vec2 p_curvature, float p_spec_t) {
+	return p_curvature.y * min(p_spec_t, DLSS_RR_FLAT_MIRROR_MAX_DISTANCE) <= DLSS_RR_FLAT_MIRROR_MAX_CURVATURE_DISTANCE;
 }
 
 // Specular motion vector guide (rt_velocity_image convention). Treats the reflector as a thin mirror of
@@ -1773,10 +1810,10 @@ uint dlss_rr_debug_mirror_guide(HitData h, MaterialResult m, out float r_power) 
 	if (m.metalness < DLSS_RR_SPECULAR_ONLY_METALNESS || roughness >= MAX_DENOISER_SPECULAR_HIT_THRESHOLD) {
 		return RT_MIRROR_GUIDE_NONE;
 	}
-	float curvature = dlss_rr_mirror_curvature(h, roughness);
+	vec2 curvature = dlss_rr_mirror_curvature(h, roughness);
 	float spec_t;
-	dlss_rr_specular_motion_vector(h.hit_pos, h.hit_pos, h.geometry_normal, curvature, -RT_WORLD_RAY_DIRECTION, roughness, RT_VIS_MASK, spec_t);
-	r_power = 2.0 * curvature * min(spec_t, DLSS_RR_FLAT_MIRROR_MAX_DISTANCE);
+	dlss_rr_specular_motion_vector(h.hit_pos, h.hit_pos, h.geometry_normal, curvature.x, -RT_WORLD_RAY_DIRECTION, roughness, RT_VIS_MASK, spec_t);
+	r_power = 2.0 * curvature.x * min(spec_t, DLSS_RR_FLAT_MIRROR_MAX_DISTANCE);
 	return dlss_rr_is_replaceable_mirror(h, m) && dlss_rr_reflection_is_planar(curvature, spec_t) ? RT_MIRROR_GUIDE_REPLACED : RT_MIRROR_GUIDE_REFLECTION;
 }
 #endif // RT_DEBUG_ENABLED
@@ -1865,7 +1902,7 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 	if (share >= 0.5) {
 		float spec_t;
 		float rr_roughness = dlss_rr_roughness(m);
-		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, dlss_rr_mirror_curvature(h, rr_roughness), V, rr_roughness, RT_VIS_MASK | RT_TMASK_TRANSPARENT, spec_t);
+		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, dlss_rr_mirror_curvature(h, rr_roughness).x, V, rr_roughness, RT_VIS_MASK | RT_TMASK_TRANSPARENT, spec_t);
 		dlss_rr_write_specular_motion_vector(specular_mv);
 	}
 }
@@ -2244,9 +2281,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			dlss_rr_store_albedo_guides(m, NdotV);
 			float rr_roughness = dlss_rr_roughness(m);
 			imageStore(dlss_rr_normal_roughness, pixel, vec4(N, rr_roughness));
-			float curvature = dlss_rr_mirror_curvature(h, rr_roughness);
+			vec2 curvature = dlss_rr_mirror_curvature(h, rr_roughness);
 			float spec_t;
-			vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, curvature, V, rr_roughness, RT_VIS_MASK, spec_t);
+			vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, curvature.x, V, rr_roughness, RT_VIS_MASK, spec_t);
 			dlss_rr_write_specular_motion_vector(specular_mv);
 			// Metals show nothing of their own, so primary motion follows the reflection (which is the
 			// surface motion again past the spec MV roughness limit).

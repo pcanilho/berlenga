@@ -290,19 +290,12 @@ func _mirrors() -> void:
 	cyl.material_override = chrome
 	cyl.position = Vector3(2.6, 0.75, -0.6)
 	add_child(cyl)
-	# The inside of an upturned dome: normals into the bowl.
+	# A concave dish: a spherical cap of 1.5 m radius, 0.8 m across the rim, normals toward its centre of curvature.
 	var dish := MeshInstance3D.new()
-	var dm := SphereMesh.new()
-	dm.radius = 0.9
-	dm.height = 0.9
-	dm.is_hemisphere = true
-	dm.radial_segments = 128
-	dm.rings = 48
-	dm.flip_faces = true
-	dish.mesh = dm
+	dish.mesh = _dish_mesh(1.5, 0.8)
 	dish.material_override = chrome
-	dish.rotation_degrees = Vector3(180, 0, 0)
-	dish.position = Vector3(-1.2, 0.9, 1.4)
+	dish.position = Vector3(-1.2, 0.35, 1.4)
+	dish.rotation_degrees = Vector3(35, 0, 0)
 	add_child(dish)
 	var plate := MeshInstance3D.new()
 	var pm := BoxMesh.new()
@@ -312,6 +305,42 @@ func _mirrors() -> void:
 	plate.position = Vector3(1.2, 0.6, 1.2)
 	plate.rotation_degrees = Vector3(0, -30, 0)
 	add_child(plate)
+
+
+# Spherical cap opening up (+Y) with centre of curvature at (0, p_radius, 0), p_aperture across the rim.
+func _dish_mesh(p_radius: float, p_aperture: float) -> ArrayMesh:
+	var rings := 24
+	var segs := 96
+	var theta_max := asin(p_aperture * 0.5 / p_radius)
+	var centre := Vector3(0, p_radius, 0)
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	for r in rings + 1:
+		var th := theta_max * r / rings
+		for sgi in segs + 1:
+			var ph := TAU * sgi / segs
+			var pnt := Vector3(p_radius * sin(th) * cos(ph), p_radius * (1.0 - cos(th)), p_radius * sin(th) * sin(ph))
+			verts.append(pnt)
+			normals.append((centre - pnt).normalized())
+	var idx := PackedInt32Array()
+	for r in rings:
+		for sgi in segs:
+			var a := r * (segs + 1) + sgi
+			var b := a + segs + 1
+			for tri in [[a, b, a + 1], [a + 1, b, b + 1]]:
+				# Godot's front faces wind clockwise seen from the normal's side.
+				var n: Vector3 = normals[tri[0]]
+				if (verts[tri[1]] - verts[tri[0]]).cross(verts[tri[2]] - verts[tri[0]]).dot(n) > 0.0:
+					tri = [tri[0], tri[2], tri[1]]
+				idx.append_array(tri)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = normals
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
 
 
 func _sphere(p_pos: Vector3, p_mat: Material) -> void:
