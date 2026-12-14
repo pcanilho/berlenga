@@ -1257,6 +1257,7 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
+	raytracing->measure_capture_bounds(rt_capture_requests);
 }
 
 bool RenderForwardClusteredPT::_rt_capture_variant_ready(const SceneShaderForwardClustered::ShaderData *p_shader) {

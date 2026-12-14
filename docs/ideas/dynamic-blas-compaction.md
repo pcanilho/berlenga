@@ -15,6 +15,13 @@ the same traced frames. Switch: `rendering/rendering_device/acceleration_structu
 - Vulkan spec, vkCmdBuildAccelerationStructuresKHR: an update's destination needs at least the build size "or the
   result of querying the corresponding VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR" when updating a
   compacted structure: refits in compacted storage are legal and never need more than the compacted size.
+- NVIDIA, "Best Practices for Using NVIDIA RTX Ray Tracing (Updated)" (2022, revised July 2023): refits suit limited
+  deformation; large deformation since the last rebuild makes tracing slow; "detecting when a rebuild is needed is
+  hard", so a periodic rebuild is a reasonable default. Degenerate (collapsed) primitives in a refitted BLAS make it
+  non-optimal. No numeric threshold.
+- Unreal Engine 5.6/5.7 (Epic, forum answer and UE-358780, Dec 2025 to May 2026): dynamic geometry is refitted and
+  rebuilt by force after `r.RayTracing.DynamicGeometry.ForceBuild.MinUpdatesSinceLastBuild` updates, at most
+  `...ForceBuild.MaxPrimitivesPerFrame` primitives a frame: an update count, not a bounds test.
 - Background, no newer source with a number: refits keep the tree and only loosen its boxes, so the traversal cost
   grows with the bounds' surface area (the SAH); RT-DEFORM (Lauterbach et al. 2006) and asynchronous BVH rebuilds
   (Ize et al. 2007) rebuild when that cost has grown. No published threshold exists; 1.5x is the starting value and
@@ -31,6 +38,39 @@ the same traced frames. Switch: `rendering/rendering_device/acceleration_structu
   every `dynamic_rebuild_interval_frames` updates, and rebuilt once their bounds' surface area exceeds
   `rendering/pathtracing/dynamic_refit_area_ratio` (1.5) times the area at their last rebuild (spreading particles,
   large deformations). Shader `rt_blas_rebuild` and per-instance Rebuild Only are unchanged.
+
+## Measured bounds (13 Dec)
+
+The area test above reads the instance's AABB. Two cases it can't see. The second is the likely cause of the PT hang
+on a talking head with bound facial hair (brows alone, 131k triangles, hangs too); the 4090 check with compaction off
+(pc-jobs next-batch-hair-binding.md 0b) is still to run:
+
+- A fixed custom AABB (PhysXHair3D, any node with `custom_aabb`): the geometry inside can grow or collapse and the
+  AABB never changes, so the item is refitted forever.
+- A first build on points that were all in one place: the hair's positions texture starts as zeros until the
+  solver's first step, and a capture recorded before it collapses every strand. The BLAS keeps that build's tree;
+  once the real points are in, every refitted node spans the whole groom, and every ray tests nearly every triangle
+  (the 4090 logs show 10 s+ frames still advancing before the device loss). With compaction off a rebuild every 4
+  updates replaces the tree within frames, and lavapipe rebuilds on update anyway, so the cloud never showed it.
+
+So the scheduler also compares the bounds of the captured points themselves: `capture_bounds.glsl` reduces each
+recorded capture of an Auto item (min/max per workgroup of 4096 points, ordered-integer atomics per capture, about
+12 bytes a point read once, right after the capture wrote them), the result is read back a few frames later, and an
+item is rebuilt when its latest measured area exceeds the ratio times the area measured on the points of its last
+rebuild (a collapsed build measures 0, so any real extent counts). Measurements of an older build are dropped (a
+serial per rebuild). The AABB test stays: it needs no read-back. A rebuild for grown bounds now takes the frame's
+first build past the triangle budget, as REBUILD items do: a groom of a few million triangles is larger than the
+whole 500k budget, so before this its bounds rebuild could never run.
+
+`BERLENGA_PT_REFIT_LOG=1` prints the bounds each rebuild was measured on (`PT_REFIT slot N built on bounds of ...`;
+2: every measured refit too) and a line for each frame with rebuilds the measured bounds asked for.
+`BERLENGA_PT_MEASURED_BOUNDS=0` turns the measurement off (the AABB test alone, as before) for A/B runs.
+
+Swaying plants are measured too: a stem built upright and refitted while bent is rebuilt once its bent bounds pass
+the ratio, then refits again (a rebuild resets the reference, and shrinking never rebuilds), so each plant settles
+after a few rebuilds near its widest sway. The 4090 A/B counts these on the meadow and times the trace. Not covered, as no published test exists for
+it: a tangle under fixed root bounds (strands crossing over in wind). UE's update-count rebuild is the answer if the
+4090 shows it.
 
 ## Cloud proof (lavapipe)
 
