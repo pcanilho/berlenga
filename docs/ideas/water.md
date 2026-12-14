@@ -4207,6 +4207,14 @@ fallback should the walk's remaining events still cost too much.
 Still off by default (-1). Judge it against the full walk's high-sample reference, as the cap was meant to be.
 Cloud check (lavapipe, below) first, then the 4090 lines.
 
+Tried and dropped (14 Dec): the bed reached through the similar medium lighting itself through it too (its sun
+shadow rays with SHADOW_SIMILAR_MEDIUM_FLAG, carried to the hit by a payload bit). Lavapipe sea view, 320x180, 16 spp
+x 4 frames, mean of the water rows against the uncapped walk (R, G, B): cap 1 went from 0.969 0.947 0.948 to 1.000
+1.025 1.035, cap 0 from 0.978 0.963 0.980 to 1.039 1.085 1.100. It overshoots: the bed's direct sun is the unscattered
+beam, which the full extinction counts right; the similar medium's extinction only stands for the diffuse light. So
+the bed keeps the full extinction, and the cap's few-percent darkening is not its shadow. Left for the 4090 judge
+against the 256 spp reference, where cap 2 (0.989 0.980 0.976 here) is the likely pick.
+
 ### An opaque open sea per ray type (13 Dec)
 
 The cut-out is not the only reason the sea runs its any-hit everywhere. The water writes TRANSMISSION, so its
