@@ -1829,7 +1829,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		singles++;
 		singles_used += e->last_used_frame + 2 >= p_frame ? 1 : 0;
 		singles_bytes += uint64_t(e->owned_vb_full_capacity) + e->prev_pos_vb_capacity + uint64_t(e->owned_ib_index_count) * (e->owned_ib_format == RD::INDEX_BUFFER_FORMAT_UINT16 ? 2u : 4u);
-		if (e->ptr) {
+		if (e->ptr && !e->cluster_instance && !e->dice_cluster) {
 			singles_blas_bytes += rd->acceleration_structure_get_memory_size(e->ptr->blas);
 		}
 	}
@@ -1857,9 +1857,9 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		count++;
 		built += e->blas_built_once ? 1 : 0;
 		captured += e->capture.stamp != 0 ? 1 : 0;
-		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes;
+		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes; // Attributes and indices are shared per surface.
 		bytes += b;
-		merged_blas_bytes += rd->acceleration_structure_get_memory_size(e->blas);
+		merged_blas_bytes += e->cluster_instance ? 0 : rd->acceleration_structure_get_memory_size(e->blas);
 		if (e->last_used_frame + 2 >= p_frame) {
 			used++;
 			used_bytes += b;
@@ -2766,11 +2766,10 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 	uint64_t estimated = 0;
 	for (const RID &rid : merged_mm_pool.get_owned_list()) {
 		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
-		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
+		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->cluster_instance || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
 			continue;
 		}
-		measured += uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes +
-				rd->acceleration_structure_get_memory_size(e->blas);
+		measured += uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes + rd->acceleration_structure_get_memory_size(e->blas);
 		estimated += e->estimate_bytes;
 	}
 	capture_budget.measured = measured;
@@ -2873,7 +2872,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 			copies = source.count;
 		}
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
-			if (!surf->shader || !is_capture_surface(surf, mode)) {
+			if (!surf->shader || surf->rt_ray_proxy || !is_capture_surface(surf, mode)) {
 				continue;
 			}
 			const bool far_rest = surf->shader->rt_capture.far_rest;
