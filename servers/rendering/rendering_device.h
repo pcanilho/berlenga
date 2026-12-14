@@ -45,6 +45,7 @@
 #include "servers/rendering/rendering_device_driver.h"
 #include "servers/rendering/rendering_device_enums.h"
 #include "servers/rendering/rendering_device_graph.h"
+#include "servers/rendering/rendering_device_rt_scratch_sizer.h"
 
 class RDTextureFormat;
 class RDTextureView;
@@ -1444,6 +1445,7 @@ private:
 		uint64_t used = 0;
 		uint64_t batch_peak = 0;
 		uint32_t batch_rollovers = 0;
+		RenderingDeviceRTScratchSizer sizer; // Shrinks the buffer back after build spikes.
 	};
 
 	struct AccelerationStructureBatch {
@@ -1546,6 +1548,8 @@ private:
 	bool _any_list_active() const;
 	Error _acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure);
 	Error _acceleration_structure_scratch_grow(uint64_t p_size);
+	Error _acceleration_structure_scratch_reallocate(uint64_t p_size);
+	void _acceleration_structure_scratch_trim();
 	Error _acceleration_structure_batch_push(RDG::RecordedAccelerationStructureBuild &r_build);
 	Error _blas_batch_add(RID p_blas, bool p_refit);
 	void _blas_remove_tlas_dependencies(AccelerationStructure *p_blas, RID p_blas_id);
@@ -1692,6 +1696,8 @@ public:
 	// The size of one instance record in the driver's layout, and p_instance written in it (for records written on
 	// the GPU, TLASBuild::appended_records). Vulkan and D3D12 only.
 	uint32_t acceleration_structure_get_instance_size() const;
+	// Bytes the structure's memory takes (its compacted size once compacted); 0 for an unknown RID.
+	uint64_t acceleration_structure_get_memory_size(RID p_acceleration_structure);
 	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
@@ -2243,6 +2249,12 @@ public:
 
 private:
 	void _free_pending_resources(int p_frame);
+	// GPU lifetime check (14 Dec, PR 503's scratch trim): a resource queued on the current frame's dispose lists after
+	// the frame index advanced and before that frame's pending frees is freed at once, while the frames still in flight
+	// may use it. Counts taken at the advance; _begin_frame compares them before freeing.
+	uint32_t _dispose_count(int p_frame) const;
+	int64_t dispose_count_at_advance = -1;
+	uint32_t lifetime_violations = 0;
 
 	SafeNumeric<uint64_t> texture_memory;
 	SafeNumeric<uint64_t> buffer_memory;

@@ -28,6 +28,7 @@
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
 
+#include "modules/terrain_deform/scan_texture_bc7.h"
 #include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/vegetation/grass_field_3d.h"
 
@@ -3891,7 +3892,8 @@ static Ref<Texture2D> _tm_scan_texture(const String &p_path, bool p_normal, bool
 		}
 	}
 	img->generate_mipmaps(p_normal);
-	return ImageTexture::create_from_image(img);
+	// BC7 as an import would (scan_texture_bc7.h); normal maps stay uncompressed (BC7 keeps 30-42 dB of them).
+	return p_normal ? ImageTexture::create_from_image(img) : scan_texture_create(img);
 }
 
 int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArray &p_slots, const String &p_maps) {
@@ -3965,6 +3967,7 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 		}
 		n++;
 	}
+	scan_texture_print_stats("TerrainMaterial3D");
 	return n;
 }
 

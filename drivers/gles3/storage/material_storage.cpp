@@ -1600,6 +1600,11 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["REPROJECTION_SEGMENTS"] = "1u";
 		actions.renames["segment_front_transmittance"] = "sky_segment_front_transmittance";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
+		// No far panorama here (rendering/environment/sky/far_panorama): never drawn, nothing to read.
+		actions.renames["AT_PANORAMA_PASS"] = "false";
+		actions.renames["PANORAMA_ORIGIN"] = "vec4(0.0)";
+		actions.renames["far_panorama"] = "sky_far_panorama";
+		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
 		actions.render_mode_defines["disable_fog"] = "#define DISABLE_FOG\n";
