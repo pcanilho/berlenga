@@ -993,6 +993,8 @@ private:
 	};
 	uint32_t shader_features = 0;
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
+	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
+	void _seed_shader_features();
 	String _water_src() const;
 	void _set_shader_feature(uint32_t p_feature, bool p_on);
 	Vector2 current;
