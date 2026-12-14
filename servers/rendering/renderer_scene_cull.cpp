@@ -334,6 +334,7 @@ void RendererSceneCull::_instance_unpair(Instance *p_A, Instance *p_B) {
 
 		geom->lights.erase(B);
 		light->geometries.erase(A);
+		light->rigid_relative_moved.erase(A);
 
 		if (geom->can_cast_shadows && _casts_into(B->base, A->layer_mask)) {
 			light->make_shadow_dirty();
@@ -1024,6 +1025,20 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 	}
 
 #endif
+	if (_rigid_reuse_enabled() && (instance->base_type == RSE::INSTANCE_LIGHT || ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK))) {
+		// Rigid shadow reuse: where this frame's move started, compared with the lights' and casters' moves once a frame.
+		if (instance->rigid_frame != rigid_epoch) {
+			if (instance->rigid_listed) {
+				instance->rigid_stale = true; // an earlier epoch's move nobody resolved
+			}
+			instance->rigid_from = instance->transform;
+			instance->rigid_frame = rigid_epoch;
+		}
+		if (!instance->rigid_listed) {
+			instance->rigid_listed = true;
+			rigid_moved.push_back(instance);
+		}
+	}
 	instance->transform = p_transform;
 	_instance_queue_update(instance, true);
 }
@@ -1719,6 +1734,11 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			// A directional light's cached cascades key on what they were drawn with (its axes, held while it turns
 			// under half a texel, its size, depth range and face culling), not on every update.
 			light->make_shadow_dirty_moving();
+		} else if (p_instance->rigid_listed && p_instance->rigid_frame == rigid_epoch && _rigid_reuse_enabled()) {
+			// Moved: redrawn, but whether its still casters' part holds (they slid along with it) is for
+			// _resolve_rigid_shadow_motion to say.
+			light->make_shadow_dirty_moving();
+			light->moved_since_drawn = true;
 		} else {
 			light->make_shadow_dirty();
 		}
@@ -1816,6 +1836,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			if (!placing) {
 				p_instance->shadow_moved_frame = frame;
 			}
+			const bool rigid_move = p_instance->rigid_listed && p_instance->rigid_frame == rigid_epoch && _rigid_reuse_enabled();
 			for (const Instance *E : geom->lights) {
 				if (!_casts_into(E->base, p_instance->layer_mask)) {
 					continue;
@@ -1823,9 +1844,11 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 				InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
 				if (placing) {
 					light->make_shadow_dirty();
-				} else {
+				} else if (!rigid_move || RSG::light_storage->light_get_type(E->base) == RSE::LIGHT_DIRECTIONAL) {
 					light->make_shadow_dirty_moving();
 				}
+				// (a positional light's caster moved this frame: _resolve_rigid_shadow_motion dirties it if it moved
+				// relative to the light)
 			}
 		}
 
@@ -2796,14 +2819,30 @@ bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64
 	return !(p_instance->vertex_motion_bound >= 0.0f && p_texel_size > 0.0 && 4.0 * p_instance->vertex_motion_bound < p_texel_size);
 }
 
-void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature) {
+void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, InstanceLightData *p_light) {
 	const InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
 	// A renderer that draws no cached shadow gets every caster as one set.
 	if (!scene_render->supports_cached_shadows()) {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
 		return;
 	}
-	const bool moving = _shadow_caster_moving(p_instance, Engine::get_singleton()->get_frames_drawn());
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	bool moving;
+	if (p_light && _rigid_reuse_enabled()) {
+		// Moving for this light: changed lately relative to it (sliding along with it is no change), or animated.
+		moving = p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid() || geom->material_is_animated;
+		if (!moving) {
+			const uint64_t *rel = p_light->rigid_relative_moved.getptr(p_instance);
+			if (rel) {
+				moving = frame - *rel < SHADOW_MOVING_FRAMES;
+				if (!moving) {
+					p_light->rigid_relative_moved.erase(p_instance);
+				}
+			}
+		}
+	} else {
+		moving = _shadow_caster_moving(p_instance, frame);
+	}
 	if (moving) {
 		p_shadow_data.dynamic_instances.push_back(geom->geometry_instance);
 		// a sum, so the order the culling meets them in (it changes as they move) does not count
@@ -2811,6 +2850,94 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 	} else {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
 	}
+}
+
+// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md). A positional shadow map is drawn in the light's own space: when
+// the light and its casters all move together (a level slid under a still camera, a vehicle carrying its lamps, an
+// origin shift), the still casters' part is the same and is kept, where Unreal's and HDRP's shadow caches drop it on any
+// light move. Omni lights (cube and dual paraboloid) keep it only under translation; spot lights under any rigid motion.
+bool RendererSceneCull::_rigid_reuse_enabled() {
+	return GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse");
+}
+
+static bool _rigid_motion_equal(const Transform3D &p_a, const Transform3D &p_b) {
+	// 1 mm and 1e-4 per basis term: float noise of a few hundred metres' positions, far under a shadow texel.
+	if ((p_a.origin - p_b.origin).length_squared() > 1e-6f) {
+		return false;
+	}
+	for (int i = 0; i < 3; i++) {
+		if ((p_a.basis.rows[i] - p_b.basis.rows[i]).length_squared() > 1e-8f) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Both moved this epoch, by the same world-space motion.
+bool RendererSceneCull::_rigid_same_motion(const Instance *p_a, const Instance *p_b, uint64_t p_epoch) {
+	if (p_a->rigid_frame != p_epoch || p_b->rigid_frame != p_epoch || p_a->rigid_stale || p_b->rigid_stale) {
+		return false;
+	}
+	return _rigid_motion_equal(p_a->transform * p_a->rigid_from.affine_inverse(), p_b->transform * p_b->rigid_from.affine_inverse());
+}
+
+void RendererSceneCull::_resolve_rigid_shadow_motion() {
+	const uint64_t epoch = rigid_epoch;
+	rigid_epoch++; // moves from here on start the next epoch
+	if (rigid_moved.is_empty()) {
+		return;
+	}
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	for (Instance *ins : rigid_moved) {
+		ins->rigid_listed = false;
+	}
+	for (Instance *ins : rigid_moved) {
+		const bool resolvable = ins->rigid_frame == epoch && !ins->rigid_stale;
+		if (ins->base_type == RSE::INSTANCE_LIGHT) {
+			if (!ins->base_data || RSG::light_storage->light_get_type(ins->base) == RSE::LIGHT_DIRECTIONAL) {
+				continue;
+			}
+			InstanceLightData *light = static_cast<InstanceLightData *>(ins->base_data);
+			bool rigid = resolvable;
+			if (rigid && RSG::light_storage->light_get_type(ins->base) != RSE::LIGHT_SPOT) {
+				// cube faces and paraboloids keep world axes: translation only
+				const Basis turn = ins->transform.basis.orthonormalized() * ins->rigid_from.basis.orthonormalized().inverse();
+				rigid = _rigid_motion_equal(Transform3D(turn, Vector3()), Transform3D());
+			}
+			if (!rigid) {
+				light->make_shadow_dirty();
+				continue;
+			}
+			// Its casters that did not slide along with it moved relative to it.
+			for (Instance *g : light->geometries) {
+				if (!g->base_data || !static_cast<InstanceGeometryData *>(g->base_data)->can_cast_shadows || !_casts_into(ins->base, g->layer_mask)) {
+					continue;
+				}
+				if (!_rigid_same_motion(ins, g, epoch)) {
+					light->rigid_relative_moved[g] = frame;
+				}
+			}
+		} else if (((1 << ins->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && ins->base_data) {
+			InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(ins->base_data);
+			if (!geom->can_cast_shadows || frame - ins->placed_frame <= SHADOW_PLACED_FRAMES) {
+				continue;
+			}
+			for (Instance *E : geom->lights) {
+				if (!E->base_data || RSG::light_storage->light_get_type(E->base) == RSE::LIGHT_DIRECTIONAL || !_casts_into(E->base, ins->layer_mask)) {
+					continue;
+				}
+				InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+				if (!resolvable || !_rigid_same_motion(ins, E, epoch)) {
+					light->rigid_relative_moved[ins] = frame;
+					light->make_shadow_dirty_moving();
+				}
+			}
+		}
+	}
+	for (Instance *ins : rigid_moved) {
+		ins->rigid_stale = false;
+	}
+	rigid_moved.clear();
 }
 
 // A cached cascade's still layer this frame (docs/ideas/shadow-caching.md). The window moves by whole texels, so
@@ -3211,7 +3338,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
-					if (!light->is_shadow_update_full()) {
+					if (!light->is_shadow_update_full() && !(scene_render->supports_cached_shadows() && _rigid_reuse_enabled())) {
 						light_culler->cull_regular_light(instance_shadow_cull_result);
 					}
 
@@ -3314,7 +3441,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 							}
 						}
 
-						_shadow_caster_push(shadow_data, instance, moving_signature);
+						_shadow_caster_push(shadow_data, instance, moving_signature, light);
 					}
 
 					RSG::mesh_storage->update_mesh_instances();
@@ -3391,7 +3518,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 						RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
 					}
 				}
-				_shadow_caster_push(shadow_data, instance, moving_signature);
+				_shadow_caster_push(shadow_data, instance, moving_signature, light);
 			}
 
 			RSG::mesh_storage->update_mesh_instances();
@@ -3444,7 +3571,8 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
-			if (!light->is_shadow_update_full()) {
+			// (cached, the still casters' part outlives the camera it was culled for: kept whole)
+			if (!light->is_shadow_update_full() && !(scene_render->supports_cached_shadows() && _rigid_reuse_enabled())) {
 				light_culler->cull_regular_light(instance_shadow_cull_result);
 			}
 
@@ -4657,6 +4785,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			positional_shadow_order.sort_custom<PositionalShadowOrder>();
 		}
 		const int max_shadowed = GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/positional_shadow/max_shadowed_lights");
+		if (!positional_shadow_order.is_empty()) {
+			_resolve_rigid_shadow_motion();
+		}
 		for (uint32_t k = 0; k < positional_shadow_order.size(); k++) {
 			const uint32_t i = positional_shadow_order[k].index;
 			const float coverage = positional_shadow_order[k].coverage;
@@ -4696,7 +4827,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				// the lamp over its subject as large as a wide one at 30 m, and it updates every frame. Each halving
 				// of the size below moving_caster_full_rate_coverage adds a frame (rendering/lights_and_shadows/
 				// positional_shadow/moving_caster_update: 0 every frame, 1 by distance as before, 2 by screen size).
-				if (allow_redraw && !light->static_shadow_dirty) {
+				// (a light that moved, still casters' part kept or not, redraws at once: its matrices changed)
+				if (allow_redraw && !light->static_shadow_dirty && !light->moved_since_drawn) {
 					const int mode = GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/positional_shadow/moving_caster_update");
 					uint32_t every = 1;
 					if (mode == 1) {
@@ -4713,6 +4845,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				if (allow_redraw) {
 					light->last_version++;
 					light->decrement_shadow_dirty();
+					light->moved_since_drawn = false;
 				}
 			}
 
@@ -5568,6 +5701,11 @@ bool RendererSceneCull::free(RID p_rid) {
 		update_dirty_instances();
 
 		Instance *instance = instance_owner.get_or_null(p_rid);
+
+		if (instance->rigid_listed) {
+			rigid_moved.erase(instance);
+			instance->rigid_listed = false;
+		}
 
 		// Out of the visibility tree both ways: a parent keeps raw pointers to its dependencies, so an instance freed
 		// while hung on one (or with instances hung on it) would leave a dangling pointer the next base change reads.

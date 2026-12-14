@@ -500,6 +500,12 @@ public:
 		float vertex_motion_bound = -1.0f;
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
+		// Rigid shadow reuse (positional_shadow/rigid_motion_reuse): the transform it had when it first moved this
+		// frame, that frame, and whether it waits in rigid_moved for _resolve_rigid_shadow_motion.
+		Transform3D rigid_from;
+		uint64_t rigid_frame = UINT64_MAX;
+		bool rigid_listed = false;
+		bool rigid_stale = false; // moved in an epoch never resolved (no positional shadows drawn then)
 
 		InstanceBaseData *base_data = nullptr;
 
@@ -727,6 +733,11 @@ public:
 		bool shadow_budget_kept = false; // held a shadow under the budget last frame (hysteresis)
 
 		HashSet<Instance *> geometries;
+		// Rigid shadow reuse: the frame each caster last moved relative to this light (casters that slid along with
+		// it are left out). A caster counts among this light's moving casters for SHADOW_MOVING_FRAMES after it.
+		HashMap<Instance *, uint64_t> rigid_relative_moved;
+		// Moved since its shadow was last drawn: its matrices are stale, so it is not held back by moving_caster_update.
+		bool moved_since_drawn = false;
 
 		Instance *baked_light = nullptr;
 
@@ -1173,7 +1184,15 @@ public:
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
 	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size = 0.0);
-	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature);
+	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, InstanceLightData *p_light = nullptr);
+	// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md): lights and casters moved this frame, resolved once a
+	// frame before the positional shadows into "moved relative to this light" or "slid along with it".
+	mutable LocalVector<Instance *> rigid_moved;
+	// Moves between two resolutions share an epoch (the render thread's own count, not frames drawn).
+	uint64_t rigid_epoch = 0;
+	static bool _rigid_reuse_enabled();
+	static bool _rigid_same_motion(const Instance *p_a, const Instance *p_b, uint64_t p_frame);
+	void _resolve_rigid_shadow_motion();
 	uint32_t max_shadows_used = 0;
 
 	RendererSceneRender::RenderSDFGIData render_sdfgi_data[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
