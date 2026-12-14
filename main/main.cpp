@@ -4847,8 +4847,7 @@ int Main::start() {
 				// (screenshots, stills) never hold it.
 				const bool splash_progress = GLOBAL_GET("application/boot_splash/show_progress") && boot_splash_image.is_valid() &&
 						DisplayServer::get_singleton()->get_name() != "headless" &&
-						Engine::get_singleton()->get_write_movie_path().is_empty() &&
-						OS::get_singleton()->get_current_rendering_method() != "gl_compatibility"; // Composites as a second screen blit (RD only).
+						Engine::get_singleton()->get_write_movie_path().is_empty(); // Composites as a second screen blit (RD and OpenGL).
 				if (splash_progress) {
 					BootSplash *splash = memnew(BootSplash);
 					splash->setup(boot_splash_image, boot_splash_image_bg, boot_splash_image_stretch, boot_splash_image_filter, boot_splash_image_default, minimum_time_msec);

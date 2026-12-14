@@ -83,6 +83,7 @@ void StreamlineContext::load_functions(bool d3d12) {
 	this->slShutdown = SL_GETPROC(PFun_slShutdown, "slShutdown");
 	this->slIsFeatureSupported = SL_GETPROC(PFun_slIsFeatureSupported, "slIsFeatureSupported");
 	this->slGetFeatureFunction = SL_GETPROC(PFun_slGetFeatureFunction, "slGetFeatureFunction");
+	this->slGetFeatureVersion = SL_GETPROC(PFun_slGetFeatureVersion, "slGetFeatureVersion");
 	this->slGetNewFrameToken = SL_GETPROC(PFun_slGetNewFrameToken, "slGetNewFrameToken");
 	this->slSetFeatureLoaded = SL_GETPROC(PFun_slSetFeatureLoaded, "slSetFeatureLoaded");
 	this->slSetD3DDevice = SL_GETPROC(PFun_slSetD3DDevice, "slSetD3DDevice");
@@ -129,6 +130,39 @@ void StreamlineContext::load_functions_post_init() {
 		slGetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDSetOptions", (void *&)this->slDLSSDSetOptions);
 
 		slGetFeatureFunction(sl::kFeatureNIS, "slNISSetOptions", (void *&)this->slNISSetOptions);
+	}
+
+	// The DLLs are the user's own: report which versions loaded, so a run shows whether they match the headers
+	// (SL_VERSION_*). Streamline structs are versioned, so older DLLs keep working with newer headers.
+	if (slGetFeatureVersion) {
+		static const struct {
+			sl::Feature feature;
+			const char *name;
+		} features[] = {
+			{ sl::kFeatureDLSS, "dlss" },
+			{ sl::kFeatureDLSS_RR, "dlss_rr" },
+			{ sl::kFeatureDLSS_G, "dlss_g" },
+			{ sl::kFeatureReflex, "reflex" },
+			{ sl::kFeaturePCL, "pcl" },
+		};
+		plugin_versions = "";
+		for (const auto &f : features) {
+			sl::FeatureVersion version;
+			if (slGetFeatureVersion(f.feature, version) != sl::Result::eOk) {
+				continue;
+			}
+			if (f.feature == sl::kFeatureDLSS_G) {
+				dlssg_plugin_version = version.versionSL;
+			}
+			String line = vformat("%s %d.%d.%d", f.name, version.versionSL.major, version.versionSL.minor, version.versionSL.build);
+			if (version.versionNGX) {
+				line += vformat(" (ngx %d.%d.%d)", version.versionNGX.major, version.versionNGX.minor, version.versionNGX.build);
+			}
+			plugin_versions += (plugin_versions.is_empty() ? "" : ", ") + line;
+		}
+		if (!plugin_versions.is_empty()) {
+			print_line(vformat("Streamline headers %d.%d.%d, plugins: %s.", SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH, plugin_versions));
+		}
 	}
 }
 
@@ -334,7 +368,7 @@ void StreamlineContext::dlssg_report_status(const sl::ViewportHandle &p_viewport
 	if (slDLSSGGetState(p_viewport, state, nullptr) != sl::Result::eOk) {
 		return;
 	}
-	// numFramesActuallyPresented counts presents since the previous call (2.10 headers), and this runs once a
+	// numFramesActuallyPresented counts presents since the previous call (2.10 to 2.14 headers), and this runs once a
 	// rendered frame: the running totals give shown frames per rendered frame over any span.
 	dlssg_presented_total += state.numFramesActuallyPresented;
 	dlssg_polled_total++;

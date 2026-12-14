@@ -222,3 +222,25 @@ current's reads 5%), GroundSurface3D 11.5%.
 31. Canopy water (_rain_update): the wind's length once a cell instead of three calls, and the canopy's evaporation
    only when weather time moves (the steps are the only reader). Same values.
 Headless S1 A/B, same session, 12 min each: median 7.04 -> 6.99 ms, p90 7.40 -> 7.24, mean 7.16 -> 7.08 (small; the cloud main thread is near its floor here).
+
+## Physics off the main thread: what the PhysX step costs (13 Dec)
+
+Measured, not assumed. The 4090's W1 slow-tick log (d5117884, BERLENGA_SLOW_TICK_MS=30) splits each long physics step
+into server sync, tree + navigation, server step and end: over 182 slow steps the PhysX server step (simulate +
+fetchResults + pull of the active actors) averaged 0.65 ms, at most 2 ms, server sync 0.0; the 83 ms to 24 s steps were
+all tree work (the nodes' _physics_process). So an asynchronous PhysX step can win at most about 0.65 ms a tick.
+
+Sources (newest first):
+- Unreal Engine 5 Chaos async physics (project setting Tick Physics Async, p.DefaultAsyncDt, p.UseAsyncInterpolation;
+  forum threads 2025-2026 "Is Async Physics Tick really async?", "Async physics slows down at low game thread FPS"):
+  the solver runs fixed steps on its own thread and the game reads interpolated results one step behind; when the
+  game thread falls behind, the physics slows with it (catch-up is capped), it is not a free speed-up.
+- PhysX 5 manual, Simulation (simulate() returns at once, fetchResults(false) polls; writes during a step are buffered):
+  the step can overlap other work only by reading last step's results, i.e. one tick of latency.
+- Background, no newer source with a number: Fiedler, "Fix Your Timestep!" (2004), the spiral of death; Unity's
+  Maximum Allowed Timestep (default 0.333 s) and Unreal's MaxSubsteps / MaxPhysicsDeltaTime cap catch-up the same way
+  as Godot's physics/common/max_physics_steps_per_frame (8).
+
+Conclusion: the step itself stays synchronous (no visible gain, one tick of latency for every body). The lever is the
+catch-up cap: a frame that overruns runs up to 8 ticks of tree work next frame. Capping it (game time slows under
+overload, as Chaos async and Unity do) is a feel decision, put to Paulo on a card.
