@@ -177,6 +177,13 @@ Built and tested in the cloud, not yet wired to any surface (that needs PR 441's
   (device address + AS build input), root buffer per surface, 64-bit residency words mirrored to a buffer, requests by
   group (steps 2-3). `BERLENGA_GEOMETRY_STREAMING_SELFTEST=1` on lavapipe: 23 pages through a 34-slot pool, every
   page read back identical, words match, a second surface evicts 12 pages of the first and fully loads.
+- Stage B: `servers/rendering/storage/geometry_page_file.*` (one file per hierarchy: tables, root pages, 16-byte
+  aligned page blobs; bounds checked before sizing anything), `GeometryStreaming::add_surface_from_file`: streamed
+  pages read on low priority worker tasks, slots held and kept from eviction while a read is in flight, a group's
+  word turns resident only once its page and every page it depends on are on the device. Unit test: file round trip,
+  truncated file refused. Self-test stage B on lavapipe: settles in 3 frames, 0 order violations, pages identical.
+  Not yet written by an importer (the hierarchy is built at mesh_add_surface on PR 441; the importer step goes in
+  when that lands).
 - Settings `rendering/streaming/geometry_pool_mb` (0 auto), `max_page_uploads` 64, `min_page_age_frames` 16.
   Memory report keys `geometry_pool`, `geometry_root` (tools/vram_gate.py counts them with mesh + multimesh).
 

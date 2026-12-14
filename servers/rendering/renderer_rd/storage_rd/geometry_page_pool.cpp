@@ -70,9 +70,19 @@ GeometryPagePool::Frame GeometryPagePool::process() {
 	for (const GeometryPageResidency::Load &load : frame.plan.loads) {
 		uint32_t size = 0;
 		const uint8_t *data = source(source_userdata, load.surface, load.page, size);
-		ERR_CONTINUE(data == nullptr || size == 0 || size > PAGE_SIZE);
-		rd->buffer_update(buffer, uint32_t(get_slot_offset(load.slot)), size, data);
+		if (data == nullptr && size == 0) {
+			frame.deferred.push_back(load);
+			continue;
+		}
+		ERR_CONTINUE(data == nullptr || size > PAGE_SIZE);
+		upload(load.slot, data, size);
 		frame.uploaded_bytes += size;
 	}
 	return frame;
+}
+
+void GeometryPagePool::upload(uint32_t p_slot, const uint8_t *p_data, uint32_t p_size) {
+	ERR_FAIL_COND(buffer.is_null() || p_size == 0 || p_size > PAGE_SIZE);
+	ERR_FAIL_COND(get_slot_offset(p_slot) + PAGE_SIZE > buffer_size);
+	rd->buffer_update(buffer, uint32_t(get_slot_offset(p_slot)), p_size, p_data);
 }

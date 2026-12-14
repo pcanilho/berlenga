@@ -20,7 +20,11 @@
 
 TEST_FORCE_LINK(test_geometry_page_builder)
 
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/os/os.h"
 #include "servers/rendering/storage/geometry_page_builder.h"
+#include "servers/rendering/storage/geometry_page_file.h"
 
 namespace TestGeometryPageBuilder {
 
@@ -154,6 +158,52 @@ TEST_CASE("[GeometryPageBuilder] A group larger than a page is refused") {
 	ERR_PRINT_OFF;
 	CHECK(B::build(input, output) == ERR_INVALID_DATA);
 	ERR_PRINT_ON;
+}
+
+TEST_CASE("[GeometryPageFile] A page file gives back the tables, root pages and every page") {
+	const uint32_t quads = 512;
+	const Mesh mesh = make_strip(quads);
+	const B::Input input = make_input(mesh, quads, 4, 1, 4096);
+	B::Output output;
+	REQUIRE(B::build(input, output) == OK);
+	const String path = OS::get_singleton()->get_cache_path().path_join("berlenga_test_pages.begp");
+	REQUIRE(GeometryPageFile::save(path, output) == OK);
+
+	B::Output loaded;
+	LocalVector<GeometryPageFile::PageEntry> entries;
+	REQUIRE(GeometryPageFile::load_tables(path, loaded, entries) == OK);
+	auto same = [](const auto &a, const auto &b) {
+		return a.size() == b.size() && (a.size() == 0 || memcmp(a.ptr(), b.ptr(), a.size() * sizeof(a[0])) == 0);
+	};
+	CHECK(same(loaded.page_parent_offsets, output.page_parent_offsets));
+	CHECK(same(loaded.page_parents, output.page_parents));
+	CHECK(same(loaded.group_page, output.group_page));
+	CHECK(same(loaded.group_is_root, output.group_is_root));
+	REQUIRE(loaded.root_pages.size() == output.root_pages.size());
+	for (uint32_t i = 0; i < output.root_pages.size(); i++) {
+		CHECK(loaded.root_pages[i] == output.root_pages[i]);
+	}
+	REQUIRE(entries.size() == output.pages.size());
+	for (uint32_t i = 0; i < output.pages.size(); i++) {
+		CHECK(loaded.pages[i].is_empty()); // Streamed pages stay on disk.
+		CHECK(entries[i].offset % 16 == 0);
+		Vector<uint8_t> page;
+		REQUIRE(GeometryPageFile::read_page(path, entries[i], page) == OK);
+		CHECK(page == output.pages[i]);
+	}
+
+	// A cut-short file is refused, not read past its end.
+	{
+		Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+		Vector<uint8_t> bytes = f->get_buffer(f->get_length() / 2);
+		f.unref();
+		Ref<FileAccess> w = FileAccess::open(path, FileAccess::WRITE);
+		w->store_buffer(bytes);
+	}
+	ERR_PRINT_OFF;
+	CHECK(GeometryPageFile::load_tables(path, loaded, entries) != OK);
+	ERR_PRINT_ON;
+	DirAccess::remove_absolute(path);
 }
 
 } // namespace TestGeometryPageBuilder

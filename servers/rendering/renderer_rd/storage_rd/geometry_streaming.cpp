@@ -18,6 +18,7 @@
 
 #include "geometry_streaming.h"
 
+#include "core/io/dir_access.h"
 #include "core/os/os.h"
 
 const uint8_t *GeometryStreaming::_page_source(void *p_self, uint32_t p_surface, uint32_t p_page, uint32_t &r_size) {
@@ -27,6 +28,10 @@ const uint8_t *GeometryStreaming::_page_source(void *p_self, uint32_t p_surface,
 		return nullptr;
 	}
 	ERR_FAIL_UNSIGNED_INDEX_V(p_page, s->pages.pages.size(), nullptr);
+	if (!s->file_path.is_empty()) {
+		r_size = 0;
+		return nullptr; // Read from disk: deferred.
+	}
 	r_size = s->pages.pages[p_page].size();
 	return s->pages.pages[p_page].ptr();
 }
@@ -43,6 +48,7 @@ void GeometryStreaming::finalize() {
 		}
 	}
 	pool.finalize();
+	DEV_ASSERT(pending_reads.is_empty());
 }
 
 uint64_t GeometryStreaming::_resident_word(const Surface &p_surface, uint32_t p_group) const {
@@ -59,6 +65,19 @@ uint64_t GeometryStreaming::_resident_word(const Surface &p_surface, uint32_t p_
 }
 
 uint32_t GeometryStreaming::add_surface(GeometryPageBuilder::Output &&p_pages) {
+	return _add(std::move(p_pages), String(), LocalVector<GeometryPageFile::PageEntry>());
+}
+
+uint32_t GeometryStreaming::add_surface_from_file(const String &p_path) {
+	GeometryPageBuilder::Output pages;
+	LocalVector<GeometryPageFile::PageEntry> entries;
+	if (GeometryPageFile::load_tables(p_path, pages, entries) != OK) {
+		return INVALID;
+	}
+	return _add(std::move(pages), p_path, std::move(entries));
+}
+
+uint32_t GeometryStreaming::_add(GeometryPageBuilder::Output &&p_pages, const String &p_file_path, LocalVector<GeometryPageFile::PageEntry> &&p_entries) {
 	ERR_FAIL_COND_V(!pool.is_initialized(), INVALID);
 	uint32_t id;
 	if (!free_surfaces.is_empty()) {
@@ -72,6 +91,9 @@ uint32_t GeometryStreaming::add_surface(GeometryPageBuilder::Output &&p_pages) {
 	s = Surface();
 	s.used = true;
 	s.pages = std::move(p_pages);
+	s.file_path = p_file_path;
+	s.entries = std::move(p_entries);
+	s.live.resize_initialized(s.pages.pages.size());
 
 	// The residency hands out its own surface ids: keep both directions.
 	s.residency = pool.get_residency().add_surface(s.pages.pages.size(), s.pages.page_parent_offsets.ptr(), s.pages.page_parents.ptr());
@@ -83,27 +105,27 @@ uint32_t GeometryStreaming::add_surface(GeometryPageBuilder::Output &&p_pages) {
 	const uint32_t group_count = s.pages.group_page.size();
 	s.group_in_page.resize(group_count);
 	s.page_groups.resize(s.pages.pages.size());
-	auto read_groups = [&](const Vector<uint8_t> &p_page, bool p_root, uint32_t p_page_index) {
-		GeometryPageBuilder::PageHeader header;
-		memcpy(&header, p_page.ptr(), sizeof(header));
-		for (uint32_t i = 0; i < header.group_count; i++) {
-			GeometryPageBuilder::PageGroup group;
-			memcpy(&group, p_page.ptr() + header.groups_offset + i * sizeof(group), sizeof(group));
-			ERR_CONTINUE(group.group >= group_count);
-			s.group_in_page[group.group] = i;
-			if (!p_root) {
-				s.page_groups[p_page_index].push_back(group.group);
-			}
+	// The builder packs groups into pages in increasing group order, so a group's index in its page is its rank among
+	// the groups of that page; no page needs to be in memory to know it (stage B keeps streamed pages on disk).
+	LocalVector<uint32_t> root_fill;
+	root_fill.resize_initialized(s.pages.root_pages.size());
+	LocalVector<uint32_t> page_fill;
+	page_fill.resize_initialized(s.pages.pages.size());
+	for (uint32_t g = 0; g < group_count; g++) {
+		const uint32_t page = s.pages.group_page[g];
+		if (s.pages.group_is_root[g]) {
+			ERR_FAIL_UNSIGNED_INDEX_V(page, root_fill.size(), INVALID);
+			s.group_in_page[g] = root_fill[page]++;
+		} else {
+			ERR_FAIL_UNSIGNED_INDEX_V(page, page_fill.size(), INVALID);
+			s.group_in_page[g] = page_fill[page]++;
+			s.page_groups[page].push_back(g);
 		}
-	};
+	}
 	uint32_t root_size = 0;
 	for (uint32_t p = 0; p < s.pages.root_pages.size(); p++) {
-		read_groups(s.pages.root_pages[p], true, p);
 		s.root_page_offsets.push_back(root_size);
 		root_size += (s.pages.root_pages[p].size() + 15) & ~15;
-	}
-	for (uint32_t p = 0; p < s.pages.pages.size(); p++) {
-		read_groups(s.pages.pages[p], false, p);
 	}
 
 	if (root_size > 0) {
@@ -139,6 +161,16 @@ uint32_t GeometryStreaming::add_surface(GeometryPageBuilder::Output &&p_pages) {
 void GeometryStreaming::remove_surface(uint32_t p_surface) {
 	Surface *s = _surface(p_surface);
 	ERR_FAIL_NULL(s);
+	for (uint32_t i = 0; i < pending_reads.size();) {
+		PendingRead *read = pending_reads[i];
+		if (read->surface != p_surface) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(read->task);
+		memdelete(read);
+		pending_reads.remove_at_unordered(i);
+	}
 	if (pool.is_initialized() && s->residency != INVALID) {
 		pool.get_residency().remove_surface(s->residency);
 	}
@@ -180,7 +212,51 @@ void GeometryStreaming::touch_group(uint32_t p_surface, uint32_t p_group) {
 	}
 }
 
+void GeometryStreaming::_read_task(void *p_read) {
+	PendingRead *read = static_cast<PendingRead *>(p_read);
+	read->error = GeometryPageFile::read_page(read->path, read->entry, read->bytes);
+}
+
+void GeometryStreaming::_start_read(PendingRead *p_read) {
+	// Low priority, as WorldPartition3D loads its cells: reads never hold up frame work on the pool's threads.
+	p_read->task = WorkerThreadPool::get_singleton()->add_native_task(&GeometryStreaming::_read_task, p_read, false, "Geometry page read");
+}
+
+void GeometryStreaming::_settle_live(Surface &r_surface) {
+	// Uploaded pages turn live once every page they depend on is live; parents come first in page order, so one pass
+	// in page order settles chains that landed together.
+	if (r_surface.awaiting_live.is_empty()) {
+		return;
+	}
+	r_surface.awaiting_live.sort();
+	for (uint32_t i = 0; i < r_surface.awaiting_live.size();) {
+		const uint32_t page = r_surface.awaiting_live[i];
+		bool parents_live = true;
+		for (uint32_t j = r_surface.pages.page_parent_offsets[page]; j < r_surface.pages.page_parent_offsets[page + 1] && parents_live; j++) {
+			parents_live = r_surface.live[r_surface.pages.page_parents[j]] != 0;
+		}
+		if (!parents_live) {
+			i++;
+			continue;
+		}
+		r_surface.live[page] = 1;
+		for (uint32_t g : r_surface.page_groups[page]) {
+			r_surface.words[g] = _resident_word(r_surface, g);
+		}
+		r_surface.words_dirty = true;
+		r_surface.awaiting_live.remove_at(i);
+	}
+}
+
 GeometryPagePool::Frame GeometryStreaming::process() {
+	// Pages being read hold their slots: keep them from looking unused.
+	for (const PendingRead *read : pending_reads) {
+		const Surface *s = _surface(read->surface);
+		if (s != nullptr) {
+			pool.get_residency().touch(s->residency, read->page);
+		}
+	}
+
 	GeometryPagePool::Frame result = pool.process();
 	auto streaming_surface = [&](uint32_t p_residency) -> Surface * {
 		return p_residency < residency_owner.size() ? _surface(residency_owner[p_residency]) : nullptr;
@@ -191,18 +267,65 @@ GeometryPagePool::Frame GeometryStreaming::process() {
 		for (uint32_t g : s->page_groups[e.page]) {
 			s->words[g] = WORD_MISSING;
 		}
+		s->live[e.page] = 0;
+		s->awaiting_live.erase(e.page);
 		s->words_dirty = true;
 	}
 	for (const GeometryPageResidency::Load &l : result.plan.loads) {
 		Surface *s = streaming_surface(l.surface);
 		ERR_CONTINUE(s == nullptr);
-		for (uint32_t g : s->page_groups[l.page]) {
-			s->words[g] = _resident_word(*s, g);
+		bool deferred = false;
+		for (const GeometryPageResidency::Load &d : result.deferred) {
+			deferred = deferred || (d.surface == l.surface && d.page == l.page);
 		}
-		s->words_dirty = true;
+		if (!deferred) {
+			s->awaiting_live.push_back(l.page); // Uploaded by the pool already.
+		}
 	}
+	for (const GeometryPageResidency::Load &d : result.deferred) {
+		const uint32_t id = d.surface < residency_owner.size() ? residency_owner[d.surface] : INVALID;
+		Surface *s = _surface(id);
+		ERR_CONTINUE(s == nullptr || d.page >= s->entries.size());
+		PendingRead *read = memnew(PendingRead);
+		read->surface = id;
+		read->page = d.page;
+		read->slot = d.slot;
+		read->path = s->file_path;
+		read->entry = s->entries[d.page];
+		pending_reads.push_back(read);
+		_start_read(read);
+	}
+
+	// Reads that landed: upload into their slots.
+	for (uint32_t i = 0; i < pending_reads.size();) {
+		PendingRead *read = pending_reads[i];
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(read->task)) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(read->task);
+		Surface *s = _surface(read->surface);
+		if (s != nullptr && read->error == OK && !read->bytes.is_empty()) {
+			pool.upload(read->slot, read->bytes.ptr(), read->bytes.size());
+			result.uploaded_bytes += read->bytes.size();
+			s->awaiting_live.push_back(read->page);
+		} else if (s != nullptr) {
+			ERR_PRINT(vformat("Geometry page %d of '%s' could not be read (%s); retrying.", read->page, read->path, error_names[read->error]));
+			read->bytes.clear();
+			_start_read(read);
+			i++;
+			continue;
+		}
+		memdelete(read);
+		pending_reads.remove_at_unordered(i);
+	}
+
 	for (Surface &s : surfaces) {
-		if (s.used && s.words_dirty && s.words_buffer.is_valid()) {
+		if (!s.used) {
+			continue;
+		}
+		_settle_live(s);
+		if (s.words_dirty && s.words_buffer.is_valid()) {
 			rd->buffer_update(s.words_buffer, 0, s.words.size() * sizeof(uint64_t), s.words.ptr());
 		}
 		s.words_dirty = false;
@@ -229,7 +352,7 @@ GeometryStreaming::GroupLocation GeometryStreaming::get_group_location(uint32_t 
 		location.slot_or_root_page = s->pages.group_page[p_group];
 	} else {
 		location.slot_or_root_page = pool.get_residency().get_slot(s->residency, s->pages.group_page[p_group]);
-		location.resident = location.slot_or_root_page != INVALID;
+		location.resident = location.slot_or_root_page != INVALID && s->live[s->pages.group_page[p_group]];
 	}
 	return location;
 }
@@ -374,8 +497,65 @@ void GeometryStreaming::self_test(RenderingDevice *p_rd) {
 		b_resident = b_resident && streaming.is_group_resident(surface_b, g);
 	}
 	const bool pressure = expected_pages.size() * 2 > slots;
+	const uint32_t root_pages = streaming.surfaces[surface].root_page_offsets.size();
+
+	// Stage B: the same hierarchy from a page file, read on worker threads. Every frame, no group may be resident
+	// while a page it depends on is not.
+	streaming.remove_surface(surface);
+	streaming.remove_surface(surface_b);
+	GeometryPageBuilder::Output built_c;
+	GeometryPageBuilder::build(input, built_c);
+	const String file_path = OS::get_singleton()->get_cache_path().path_join("berlenga_geometry_selftest.begp");
+	bool file_ok = GeometryPageFile::save(file_path, built_c) == OK;
+	const uint32_t surface_c = file_ok ? streaming.add_surface_from_file(file_path) : INVALID;
+	file_ok = file_ok && surface_c != INVALID;
+	uint32_t order_violations = 0;
+	uint32_t file_frames = 0;
+	bool file_settled = false;
+	for (uint32_t n = 0; file_ok && n < 4000; n++) {
+		streaming.begin_frame(++frame);
+		for (uint32_t g = 0; g < group_count; g++) {
+			streaming.request_group(surface_c, g, 1.0f);
+		}
+		const GeometryPagePool::Frame f = streaming.process();
+		const Surface &sc = streaming.surfaces[surface_c];
+		for (uint32_t g = 0; g < group_count; g++) {
+			if (sc.pages.group_is_root[g] || (sc.words[g] & WORD_MISSING)) {
+				continue;
+			}
+			const uint32_t page = sc.pages.group_page[g];
+			for (uint32_t j = sc.pages.page_parent_offsets[page]; j < sc.pages.page_parent_offsets[page + 1]; j++) {
+				order_violations += sc.live[sc.pages.page_parents[j]] ? 0 : 1;
+			}
+		}
+		file_frames++;
+		if (f.plan.loads.is_empty() && f.plan.waiting == 0 && streaming.get_pending_reads() == 0) {
+			file_settled = true;
+			break;
+		}
+		OS::get_singleton()->delay_usec(500);
+	}
+	uint32_t file_mismatches = 0;
+	if (file_settled) {
+		const Vector<uint8_t> pool_after = p_rd->buffer_get_data(streaming.pool.get_buffer());
+		for (uint32_t p = 0; p < expected_pages.size(); p++) {
+			const uint32_t slot = streaming.pool.get_residency().get_slot(streaming.surfaces[surface_c].residency, p);
+			if (slot == INVALID || !streaming.surfaces[surface_c].live[p] ||
+					memcmp(pool_after.ptr() + streaming.pool.get_slot_offset(slot), expected_pages[p].ptr(), expected_pages[p].size()) != 0) {
+				file_mismatches++;
+			}
+		}
+		for (uint32_t g = 0; g < group_count; g++) {
+			file_mismatches += streaming.is_group_resident(surface_c, g) ? 0 : 1;
+		}
+	}
+	if (file_ok) {
+		DirAccess::remove_absolute(file_path);
+	}
+	print_line(vformat("GEOMETRY_STREAMING_SELFTEST stage_b %s frames=%d order_violations=%d mismatches=%d",
+			(file_ok && file_settled && order_violations == 0 && file_mismatches == 0) ? "ok" : "FAIL", file_frames, order_violations, file_mismatches));
 	print_line(vformat("GEOMETRY_STREAMING_SELFTEST %s pages=%d root_pages=%d slots=%d loads=%d frames=%d resident=%d mismatches=%d bad_words=%d second_surface_resident=%s evictions=%d (pressure=%s) device_addresses=%s",
-			(mismatches == 0 && bad_words == 0 && b_resident) ? "ok" : "FAIL", expected_pages.size(), streaming.surfaces[surface].root_page_offsets.size(), slots, loads, frame - frame_b,
+			(mismatches == 0 && bad_words == 0 && b_resident) ? "ok" : "FAIL", expected_pages.size(), root_pages, slots, loads, frame - frame_b,
 			resident_pages, mismatches, bad_words, b_resident ? "yes" : "no", evictions, pressure ? "yes" : "no", streaming.pool.get_slot_address(0) != 0 ? "yes" : "no"));
 	streaming.finalize();
 }

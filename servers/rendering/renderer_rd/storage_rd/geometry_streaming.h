@@ -19,11 +19,17 @@
 #pragma once
 
 #include "geometry_page_pool.h"
+#include "core/object/worker_thread_pool.h"
 #include "servers/rendering/storage/geometry_page_builder.h"
+#include "servers/rendering/storage/geometry_page_file.h"
 
 // Geometry streaming (docs/ideas/geometry-streaming-pool.md, steps 2 and 3): surfaces with a cluster LOD hierarchy
 // hand over their pages (GeometryPageBuilder); root pages go to a small buffer of the surface's own, always resident,
-// the rest stream through the fixed GeometryPagePool. Stage A: every page stays in system memory here.
+// the rest stream through the fixed GeometryPagePool. Stage A (add_surface): every page stays in system memory here.
+// Stage B (add_surface_from_file): only root pages and tables do; a page the pool loads is read from its page file on
+// a low priority worker task and uploaded when the read lands, its slot held (and kept from eviction) meanwhile.
+// A group's word turns resident only once its page is on the device and every page it depends on is too, so the
+// cut never finds a finer group whose coarser data is still missing.
 //
 // Users of the hierarchy (the path tracer's cut, later the raster traversal) work per group, as agreed with the
 // cluster BLAS step (docs/ideas/cluster-blas-main.md). Each group has a 64-bit residency word, as in nvpro
@@ -60,7 +66,28 @@ private:
 		LocalVector<uint64_t> words;
 		RID words_buffer;
 		bool words_dirty = true;
+		// Stage B.
+		String file_path;
+		LocalVector<GeometryPageFile::PageEntry> entries;
+		LocalVector<uint8_t> live; // Per streamed page: on the device and its words resident.
+		LocalVector<uint32_t> awaiting_live; // Uploaded pages waiting for their parents to be live.
 	};
+
+	struct PendingRead {
+		uint32_t surface = INVALID;
+		uint32_t page = INVALID;
+		uint32_t slot = INVALID;
+		String path;
+		GeometryPageFile::PageEntry entry;
+		Vector<uint8_t> bytes;
+		Error error = OK;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	LocalVector<PendingRead *> pending_reads;
+	static void _read_task(void *p_read);
+	void _start_read(PendingRead *p_read);
+	void _settle_live(Surface &r_surface);
+	uint32_t _add(GeometryPageBuilder::Output &&p_pages, const String &p_file_path, LocalVector<GeometryPageFile::PageEntry> &&p_entries);
 
 	RenderingDevice *rd = nullptr;
 	GeometryPagePool pool;
@@ -87,6 +114,9 @@ public:
 
 	// Takes the surface's pages; returns its id (INVALID on failure).
 	uint32_t add_surface(GeometryPageBuilder::Output &&p_pages);
+	// Stage B: the surface's page file (GeometryPageFile::save); INVALID when it can't be read.
+	uint32_t add_surface_from_file(const String &p_path);
+	uint32_t get_pending_reads() const { return pending_reads.size(); }
 	void remove_surface(uint32_t p_surface);
 
 	void begin_frame(uint64_t p_frame);

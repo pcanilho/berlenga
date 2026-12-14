@@ -33,11 +33,14 @@ class GeometryPagePool {
 public:
 	static constexpr uint32_t PAGE_SIZE = 128 * 1024; // Nanite's streaming page.
 
-	// Bytes of a page (at most PAGE_SIZE), valid until the call returns. Stage A: pages kept in system memory.
+	// Bytes of a page (at most PAGE_SIZE), valid until the call returns. Stage A: pages kept in system memory. nullptr
+	// with r_size 0: not in memory yet (stage B, read from disk); the load is listed in Frame::deferred and the caller
+	// uploads it with upload() when the read lands (its slot is already taken).
 	typedef const uint8_t *(*PageSource)(void *p_userdata, uint32_t p_surface, uint32_t p_page, uint32_t &r_size);
 
 	struct Frame {
 		GeometryPageResidency::Plan plan;
+		LocalVector<GeometryPageResidency::Load> deferred;
 		uint64_t uploaded_bytes = 0;
 	};
 
@@ -67,6 +70,8 @@ public:
 	// Plans this frame's loads and evictions after the requests and touches, and uploads the loaded pages into their
 	// slots (RD orders the uploads before the frame's draws). The caller patches its residency table from the plan.
 	Frame process(); // After get_residency().begin_frame() and this frame's requests and touches.
+
+	void upload(uint32_t p_slot, const uint8_t *p_data, uint32_t p_size);
 
 	~GeometryPagePool() { finalize(); }
 };
