@@ -1623,7 +1623,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		return;
 	}
 	uint32_t count = 0, built = 0, used = 0, captured = 0;
-	uint64_t bytes = 0, used_bytes = 0;
+	uint64_t bytes = 0, used_bytes = 0, tris = 0, used_tris = 0, captured_tris = 0;
 	for (const RID &rid : merged_mm_pool.get_owned_list()) {
 		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
 		if (!e) {
@@ -1634,14 +1634,20 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		captured += e->capture.stamp != 0 ? 1 : 0;
 		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes;
 		bytes += b;
+		// Triangles in the entry's BLAS: its replicated indices; unindexed entries count as if their whole vertex block
+		// were float3 positions (an upper bound).
+		const uint64_t t = e->indexed ? uint64_t(e->idx_capacity) / 3 : uint64_t(e->vtx_capacity_bytes) / 36;
+		tris += t;
+		captured_tris += e->capture.stamp != 0 ? t : 0;
 		if (e->last_used_frame + 2 >= p_frame) {
 			used++;
 			used_bytes += b;
+			used_tris += t;
 		}
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
-	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d budget_evicted=%d",
-			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted));
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_mtris=%.2f used_mtris=%.2f captured_mtris=%.2f pending_surfaces=%d budget_evicted=%d",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, tris * 1e-6, used_tris * 1e-6, captured_tris * 1e-6, mem_stats_pending_surfaces, merged_mm_budget_evicted));
 	mem_stats_pending_surfaces = 0;
 	merged_mm_budget_evicted = 0;
 }
