@@ -767,6 +767,8 @@ public:
 		bool static_shadow_dirty = true;
 		// The set of moving casters last drawn: when one stops (or starts), the still part changes.
 		uint64_t moving_signature = 0;
+		// The set of still casters last drawn (rigid reuse): a still part is kept while it is the same.
+		uint64_t still_signature = 0;
 		// A directional light's cascades as last drawn, kept for a frame that does not redraw
 		// the far ones: the frame, the camera and the light's direction they were drawn for.
 		// The light's direction last frame, and its turn since (sine of the angle, and the axis), for building
@@ -1184,7 +1186,8 @@ public:
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
 	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size = 0.0);
-	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, InstanceLightData *p_light = nullptr);
+	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, InstanceLightData *p_light = nullptr, uint64_t *r_still_signature = nullptr);
+	static bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, uint64_t p_still_signature);
 	// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md): lights and casters moved this frame, resolved once a
 	// frame before the positional shadows into "moved relative to this light" or "slid along with it".
 	mutable LocalVector<Instance *> rigid_moved;

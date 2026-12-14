@@ -30,6 +30,10 @@ lamp redrew all its casters each frame (or every 2nd-4th frame for the movers' p
     counts as moving relative to that light only, for SHADOW_MOVING_FRAMES, and is drawn as a moving caster;
   - omni lights (cube faces and paraboloids keep world axes) reuse only under translation; spot lights under
     any rigid motion. A light that turned, or a move from an epoch never resolved, redraws whole as before.
+- A caster entering or leaving a light's range (the still train under a sliding lamp, a passing car) no longer
+  redraws the light's still part: the still part is redrawn when the set of still casters itself changes (a
+  signature of them, kept per light), not when the set of moving ones does. On the metro ride the train and
+  traffic crossed lamp ranges every frame, so before this every lamp redrew whole every frame.
 - With it on, a cached positional shadow no longer culls its casters to the camera frustum (the tight caster
   culling for dirty lights): its still part outlives the camera it was drawn for. Before, a static layer drawn
   while tight-culled stayed incomplete when the camera then moved.

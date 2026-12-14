@@ -211,7 +211,13 @@ void RendererSceneCull::_instance_pair(Instance *p_A, Instance *p_B) {
 		light->geometries.insert(A);
 
 		if (geom->can_cast_shadows && _casts_into(B->base, A->layer_mask)) {
-			light->make_shadow_dirty();
+			if (_rigid_reuse_enabled() && RSG::light_storage->light_get_type(B->base) != RSE::LIGHT_DIRECTIONAL) {
+				// Whether it joins the still casters' part is seen by their signature when drawn: a caster passing
+				// through the light's range (the train under a sliding lamp) only redraws the moving part.
+				light->make_shadow_dirty_moving();
+			} else {
+				light->make_shadow_dirty();
+			}
 		}
 
 		if (A->scenario && A->array_index >= 0) {
@@ -337,7 +343,11 @@ void RendererSceneCull::_instance_unpair(Instance *p_A, Instance *p_B) {
 		light->rigid_relative_moved.erase(A);
 
 		if (geom->can_cast_shadows && _casts_into(B->base, A->layer_mask)) {
-			light->make_shadow_dirty();
+			if (_rigid_reuse_enabled() && RSG::light_storage->light_get_type(B->base) != RSE::LIGHT_DIRECTIONAL) {
+				light->make_shadow_dirty_moving(); // (as when paired)
+			} else {
+				light->make_shadow_dirty();
+			}
 		}
 
 		if (A->scenario && A->array_index >= 0) {
@@ -2819,7 +2829,7 @@ bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64
 	return !(p_instance->vertex_motion_bound >= 0.0f && p_texel_size > 0.0 && 4.0 * p_instance->vertex_motion_bound < p_texel_size);
 }
 
-void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, InstanceLightData *p_light) {
+void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, InstanceLightData *p_light, uint64_t *r_still_signature) {
 	const InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
 	// A renderer that draws no cached shadow gets every caster as one set.
 	if (!scene_render->supports_cached_shadows()) {
@@ -2849,6 +2859,9 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 		r_moving_signature += hash_murmur3_one_64((uint64_t)p_instance);
 	} else {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
+		if (r_still_signature) {
+			*r_still_signature += hash_murmur3_one_64((uint64_t)p_instance);
+		}
 	}
 }
 
@@ -2919,7 +2932,8 @@ void RendererSceneCull::_resolve_rigid_shadow_motion() {
 			}
 		} else if (((1 << ins->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && ins->base_data) {
 			InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(ins->base_data);
-			if (!geom->can_cast_shadows || frame - ins->placed_frame <= SHADOW_PLACED_FRAMES) {
+			// (a caster being placed is still marked: the lights it is placed into redraw their still part anyway)
+			if (!geom->can_cast_shadows) {
 				continue;
 			}
 			for (Instance *E : geom->lights) {
@@ -2938,6 +2952,19 @@ void RendererSceneCull::_resolve_rigid_shadow_motion() {
 		ins->rigid_stale = false;
 	}
 	rigid_moved.clear();
+}
+
+// Whether a cached positional shadow's still casters' part must be drawn again. With rigid reuse, by the set of still
+// casters itself (a moving caster entering or leaving the light leaves it as it was); else by the set of moving ones.
+bool RendererSceneCull::_static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, uint64_t p_still_signature) {
+	bool changed = p_light->static_shadow_dirty;
+	if (_rigid_reuse_enabled()) {
+		changed = changed || p_still_signature != p_light->still_signature;
+	} else {
+		changed = changed || p_moving_signature != p_light->moving_signature;
+	}
+	p_light->still_signature = p_still_signature;
+	return changed;
 }
 
 // A cached cascade's still layer this frame (docs/ideas/shadow-caching.md). The window moves by whole texels, so
@@ -3378,6 +3405,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 				cm.set_perspective(90, 1, z_near, radius);
 
 				uint64_t moving_signature = 0;
+				uint64_t still_signature = 0;
 				const int first_face = max_shadows_used;
 
 				for (int i = 0; i < 6; i++) {
@@ -3441,7 +3469,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 							}
 						}
 
-						_shadow_caster_push(shadow_data, instance, moving_signature, light);
+						_shadow_caster_push(shadow_data, instance, moving_signature, light, &still_signature);
 					}
 
 					RSG::mesh_storage->update_mesh_instances();
@@ -3451,7 +3479,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					shadow_data.pass = i;
 				}
 
-				const bool static_redraw = light->static_shadow_dirty || moving_signature != light->moving_signature;
+				const bool static_redraw = _static_shadow_changed(light, moving_signature, still_signature);
 				for (int f = first_face; f < max_shadows_used; f++) {
 					render_shadow_data[f].cached = true;
 					render_shadow_data[f].static_redraw = static_redraw;
@@ -3503,6 +3531,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			// The still casters are kept drawn, so all of them, not only those the camera
 			// can see the shadow of (the tighter culling would leave the copy short).
 			uint64_t moving_signature = 0;
+			uint64_t still_signature = 0;
 
 			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 				Instance *instance = instance_shadow_cull_result[j];
@@ -3518,7 +3547,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 						RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
 					}
 				}
-				_shadow_caster_push(shadow_data, instance, moving_signature, light);
+				_shadow_caster_push(shadow_data, instance, moving_signature, light, &still_signature);
 			}
 
 			RSG::mesh_storage->update_mesh_instances();
@@ -3527,7 +3556,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			shadow_data.light = light->instance;
 			shadow_data.pass = 0;
 			shadow_data.cached = true;
-			shadow_data.static_redraw = light->static_shadow_dirty || moving_signature != light->moving_signature;
+			shadow_data.static_redraw = _static_shadow_changed(light, moving_signature, still_signature);
 			light->static_shadow_dirty = false;
 			light->moving_signature = moving_signature;
 
