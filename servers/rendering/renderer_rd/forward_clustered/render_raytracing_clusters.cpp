@@ -18,6 +18,8 @@
 
 #include "render_raytracing_clusters.h"
 
+#include "rt_cluster_cut.h"
+
 #include "core/config/project_settings.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
@@ -73,6 +75,11 @@ struct RTClusterTemplate {
 		float refined_error = -1.0f; // -1: a full-detail cluster.
 	};
 	LocalVector<LodRow> lod_rows;
+	// Geometry streaming (MeshStorage::ClusterPages, rt_cluster_cut.h): per row, its page groups; set when the
+	// hierarchy has a page source.
+	LocalVector<RTCutRow> cut_rows;
+	LocalVector<uint32_t> cut_groups;
+	bool has_groups = false;
 };
 
 struct RTClusterInstance {
@@ -324,6 +331,36 @@ RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_ve
 		t->state = RTClusterTemplate::STATE_FAILED;
 		return t;
 	}
+	// The groups, for a cut that keeps to the streamed groups that are resident.
+	const RendererRD::MeshStorage::ClusterPages *pages = mesh_storage->mesh_surface_get_cluster_pages(p_mesh_surface);
+	if (pages && !pages->foliage && pages->cluster_count == count && pages->cluster_group.size() == count && pages->cluster_refined.size() == count &&
+			pages->cluster_source_group.size() == count) {
+		// The groups array is the page source's hierarchy-group table as is; rows point into it.
+		const uint32_t hierarchy_groups = pages->refined_group_offsets.size();
+		t->cut_groups = pages->refined_groups;
+		t->cut_rows.resize(count);
+		t->has_groups = hierarchy_groups > 1;
+		for (uint32_t i = 0; i < count && t->has_groups; i++) {
+			RTCutRow &row = t->cut_rows[i];
+			row.page_group = pages->cluster_group[i];
+			const uint32_t own = pages->cluster_source_group[i];
+			const int32_t refined = pages->cluster_refined[i];
+			if (own + 1 >= hierarchy_groups || (refined >= 0 && uint32_t(refined) + 1 >= hierarchy_groups)) {
+				t->has_groups = false;
+				break;
+			}
+			row.self_first = pages->refined_group_offsets[own];
+			row.self_count = pages->refined_group_offsets[own + 1] - row.self_first;
+			if (refined >= 0) {
+				row.refined_first = pages->refined_group_offsets[refined];
+				row.refined_count = pages->refined_group_offsets[refined + 1] - row.refined_first;
+			}
+		}
+		if (!t->has_groups) {
+			t->cut_rows.clear();
+			t->cut_groups.clear();
+		}
+	}
 	_request_template(t, index_buffer, index_count * (index_16 ? 2u : 4u));
 	return t;
 }
@@ -368,11 +405,17 @@ bool RTClusters::_partition_dag(RTClusterTemplate *p_template, const uint8_t *p_
 	return true;
 }
 
-// The clusters of the hierarchy to trace for the copy's view: see RTClusterLod.
-void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod) {
+// The clusters of the hierarchy to trace for the copy's view: see RTClusterLod. With geometry streaming
+// (p_streaming: the surface's GeometryStreaming id), the cut keeps to resident groups, as Nanite's: a cluster is
+// traced only from a resident group, and stands in for its finer groups while they are fine enough or not all
+// resident (they come in together, so the swap stays crack-free). The finer groups it wants are requested, by how far
+// their error is past the threshold, and the groups it traces are touched; the pool's quality scale coarsens the cut
+// while what the view needs does not fit.
+void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, uint32_t p_streaming) {
 	const RTClusterTemplate *t = p_instance->source;
 	const RTClusterLodView *view = p_lod.view;
-	const float threshold = view ? view->threshold * lod_error_scale : 0.0f;
+	GeometryStreaming *streaming = (p_streaming != GeometryStreaming::INVALID && t->has_groups) ? RendererRD::MeshStorage::get_singleton()->get_geometry_streaming() : nullptr;
+	const float threshold = view ? view->threshold * lod_error_scale * (streaming ? streaming->quality_scale() : 1.0f) : 0.0f;
 	const Basis &basis = p_lod.transform.basis;
 	const float scale = MAX(basis.get_column(0).length(), MAX(basis.get_column(1).length(), basis.get_column(2).length()));
 	// The error a group's simplification shows from this view, as a fraction of the distance (or in world units).
@@ -393,23 +436,36 @@ void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod) 
 	p_instance->selection_vertices = 0;
 	p_instance->selection_max_triangles = 0;
 	p_instance->selection_max_vertices = 0;
-	for (uint32_t k = 0; k < t->lod_rows.size(); k++) {
-		const RTClusterTemplate::LodRow &row = t->lod_rows[k];
-		bool draw;
-		if (threshold <= 0.0f || scale <= 0.0f) {
-			draw = row.refined_error < 0.0f; // Full detail.
-		} else {
-			draw = seen_error(row.self, row.self_error) > threshold && (row.refined_error < 0.0f || seen_error(row.refined, row.refined_error) <= threshold);
-		}
-		if (!draw) {
-			continue;
-		}
+	const bool full_detail = threshold <= 0.0f || scale <= 0.0f;
+	const auto take = [&](uint32_t k) {
 		const RTClusterPartition::Cluster &cluster = t->partition.clusters[k];
 		p_instance->selection.push_back(k);
 		p_instance->selection_triangles += cluster.triangle_count;
 		p_instance->selection_vertices += cluster.vertex_count;
 		p_instance->selection_max_triangles = MAX(p_instance->selection_max_triangles, cluster.triangle_count);
 		p_instance->selection_max_vertices = MAX(p_instance->selection_max_vertices, cluster.vertex_count);
+	};
+	if (streaming) {
+		rt_cluster_cut_resident(
+				t->lod_rows.size(), t->cut_rows.ptr(), t->cut_groups.ptr(),
+				[&](uint32_t k) { return full_detail || seen_error(t->lod_rows[k].self, t->lod_rows[k].self_error) > threshold; },
+				[&](uint32_t k) { return full_detail ? 1e6f : seen_error(t->lod_rows[k].refined, t->lod_rows[k].refined_error) / threshold; },
+				[&](uint32_t g) { return streaming->is_group_resident(p_streaming, g); },
+				[&](uint32_t g, float p_priority) { streaming->request_group(p_streaming, g, p_priority); },
+				[&](uint32_t g) { streaming->touch_group(p_streaming, g); },
+				take);
+	}
+	for (uint32_t k = 0; k < t->lod_rows.size() && !streaming; k++) {
+		const RTClusterTemplate::LodRow &row = t->lod_rows[k];
+		bool draw;
+		if (full_detail) {
+			draw = row.refined_error < 0.0f; // Full detail.
+		} else {
+			draw = seen_error(row.self, row.self_error) > threshold && (row.refined_error < 0.0f || seen_error(row.refined, row.refined_error) <= threshold);
+		}
+		if (draw) {
+			take(k);
+		}
 	}
 	bool same = previous.size() == p_instance->selection.size() && p_instance->cut_once;
 	for (uint32_t i = 0; same && i < previous.size(); i++) {
@@ -794,7 +850,7 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 		}
 	}
 	if (t->dag) {
-		_cut(instance, *p_cluster_lod);
+		_cut(instance, *p_cluster_lod, mesh_storage->mesh_surface_get_streaming(p_mesh_surface));
 		p_cluster_lod->dag_index_buffer = t->dag_index_buffer;
 		p_cluster_lod->dag_index_count = t->triangle_count * 3;
 		p_cluster_lod->dag_full_triangles = t->dag_full_triangles;
