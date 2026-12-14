@@ -25,6 +25,9 @@
 #include "core/templates/safe_refcount.h"
 
 inline SafeNumeric<uint64_t> rendering_compiles_finished;
+// Set while the boot splash is up: the Compatibility renderer then compiles material shaders without stalling frames
+// (in the background where the driver can, or a few per frame) and skips draws until they are ready.
+inline SafeFlag rendering_defer_compiles;
 // Path tracing variants being built or queued for a precompile; raster pipelines count in
 // pipeline_hash_map_rd_compilations_in_flight.
 inline SafeNumeric<uint32_t> rendering_rt_compiles_in_flight;

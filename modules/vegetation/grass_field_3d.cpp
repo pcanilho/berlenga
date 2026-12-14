@@ -2647,20 +2647,62 @@ void GrassField3D::_build_hedges() {
 	// bricks"), each level a MultiMesh per 8 m cell: a visibility range is measured to the
 	// instance's AABB centre, so one MultiMesh for a whole field would switch all its hedges
 	// together.
-	auto add_levels = [&](const Ref<Mesh> &p_full, const LocalVector<Transform3D> &p_xf, const String &p_key, const float *p_voxels, const float *p_ranges, const String &p_name, int p_levels) {
-		for (int lod = 0; lod < p_levels; lod++) {
-			Ref<Mesh> lm = p_full;
-			if (lod > 0) {
-				const String key = vformat("%s_%d_%d", p_key, lod, hedge_day);
-				if (!hedge_shell_cache.has(key)) {
-					hedge_shell_cache[key] = VegetationVoxelLod::make_shell(p_full, p_voxels[lod], 7 + lod * 13 + uint32_t(p_key.hash() & 0xFF));
+	// A shrub or tree as its generator's call grows it: the method, the preset, the form (or the variant count), the
+	// variants and the season.
+	auto make_source = [&](const char *p_method, int p_preset, int p_form) {
+		Array src;
+		src.push_back(String(p_method));
+		src.push_back(p_preset);
+		src.push_back(p_form);
+		src.push_back(VARIANTS);
+		src.push_back(season);
+		return src;
+	};
+	// p_source: what p_full is grown from (the generator's call), the key of its shells in the world cache.
+	auto add_levels = [&](const Ref<Mesh> &p_full, const Array &p_source, const LocalVector<Transform3D> &p_xf, const String &p_key, const float *p_voxels, const float *p_ranges, const String &p_name, int p_levels) {
+		// The voxel shells, every level made from one read of the source's surfaces and kept in the world cache under
+		// what the source is grown from: a launch that loads them reads nothing back from the GPU (a read-back flushes
+		// and waits for every frame in flight: 0.5 to 0.8 s in the valley's warm launch, 14 Dec), as engines keep
+		// their baked far levels with the asset rather than rebuilding them from the GPU copy.
+		Array shells;
+		if (hedge_voxel_lods && p_levels > 1) {
+			const String key = vformat("%s_%d", p_key, hedge_day);
+			if (hedge_shell_cache.has(key)) {
+				shells = hedge_shell_cache[key];
+			} else {
+				struct ShellJob {
+					Ref<Mesh> full;
+					Vector<float> voxels;
+					Vector<uint32_t> seeds;
+					static Variant make(void *p_job) {
+						const ShellJob &job = *static_cast<ShellJob *>(p_job);
+						return VegetationVoxelLod::make_shells(job.full, job.voxels, job.seeds);
+					}
+				} job;
+				job.full = p_full;
+				PackedFloat32Array voxels;
+				PackedInt32Array seeds;
+				for (int lod = 0; lod < p_levels; lod++) {
+					job.voxels.push_back(lod > 0 ? p_voxels[lod] : 0.0f);
+					job.seeds.push_back(7 + lod * 13 + uint32_t(p_key.hash() & 0xFF));
+					voxels.push_back(job.voxels[lod]);
+					seeds.push_back(int32_t(job.seeds[lod]));
 				}
-				lm = hedge_shell_cache[key];
+				Array args;
+				args.push_back(p_key);
+				args.push_back(p_source);
+				args.push_back(voxels);
+				args.push_back(seeds);
+				shells = PlantGenerator::_set_cached("grass_hedge_shells", args, &ShellJob::make, &job);
+				hedge_shell_cache[key] = shells;
 			}
-			if (lm.is_null() || lm->get_surface_count() == 0) {
+		}
+		for (int lod = 0; lod < p_levels; lod++) {
+			if (!hedge_voxel_lods && lod > 0) {
 				continue;
 			}
-			if (!hedge_voxel_lods && lod > 0) {
+			const Ref<Mesh> lm = lod == 0 ? p_full : (lod < shells.size() ? Ref<Mesh>(shells[lod]) : Ref<Mesh>());
+			if (lm.is_null() || lm->get_surface_count() == 0) {
 				continue;
 			}
 			HashMap<Vector2i, LocalVector<Transform3D>> cells;
@@ -2716,11 +2758,12 @@ void GrassField3D::_build_hedges() {
 			continue;
 		}
 		const TypedArray<Mesh> meshes = TreeGenerator::get_living_meshes(species[k]);
+		const Array source = make_source("make_shrub_species", int(mix[k].preset), int(TreeGenerator::SHRUB_HEDGE));
 		for (int v = 0; v < VARIANTS; v++) {
 			if (xf[k][v].is_empty() || meshes.is_empty()) {
 				continue;
 			}
-			add_levels(meshes[v % meshes.size()], xf[k][v], vformat("hedge_%d_%d", int(mix[k].preset), v), seg_voxels, seg_ranges, vformat("Hedge%d_%d", k, v), 5);
+			add_levels(meshes[v % meshes.size()], source, xf[k][v], vformat("hedge_%d_%d", int(mix[k].preset), v), seg_voxels, seg_ranges, vformat("Hedge%d_%d", k, v), 5);
 		}
 	}
 	// Standards: crowns of 5 to 10 m, coarser voxels and further ranges.
@@ -2751,11 +2794,12 @@ void GrassField3D::_build_hedges() {
 			continue;
 		}
 		const TypedArray<Mesh> meshes = TreeGenerator::get_living_meshes(sp);
+		const Array source = std_presets[k] == TreeGenerator::PRESET_OAK ? make_source("make_species", int(std_presets[k]), 2) : make_source("make_shrub_species", int(std_presets[k]), int(TreeGenerator::SHRUB_MATURE));
 		for (int v = 0; v < VARIANTS; v++) {
 			if (std_xf[k][v].is_empty() || meshes.is_empty()) {
 				continue;
 			}
-			add_levels(meshes[v % meshes.size()], std_xf[k][v], vformat("standard_%d_%d", int(std_presets[k]), v), std_voxels, std_ranges, vformat("Standard%d_%d", k, v), 4);
+			add_levels(meshes[v % meshes.size()], source, std_xf[k][v], vformat("standard_%d_%d", int(std_presets[k]), v), std_voxels, std_ranges, vformat("Standard%d_%d", k, v), 4);
 		}
 	}
 }

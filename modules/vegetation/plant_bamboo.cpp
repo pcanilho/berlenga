@@ -23,6 +23,7 @@
 // to 10 cm by 8 to 10 mm, with cross veins).
 
 #include "plant_generator.h"
+#include "plant_parts.h"
 #include "plant_species.h"
 #include "tree_generator.h"
 
@@ -95,6 +96,66 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 	}
 	_tag_organ(b);
 	plant_height = MAX(plant_height, p_rings[p_rings.size() - 1].origin.y);
+}
+
+// A fan of leaves at a branchlet's tip (_build_bamboo).
+void PlantGenerator::_bamboo_leaf_fan(const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min, int p_max) {
+	// The leaf: lanceolate with a short petiole-like base, held out and drooping (Flora of China, P. edulis: blades 4 to 11 by 0.5 to 1.2 cm).
+	Leaf lf;
+	lf.shape = LEAF_LANCEOLATE;
+	lf.petiole = 0.06f;
+	lf.fold = 0.25f;
+	lf.segments = 2;
+	// "Leaves 2-4 per ultimate branch", blades "small, thin, 4-11 x 0.5-1.2 cm" (Flora of China, P. edulis), set
+	// two-ranked near its tip. Held near level: moso leaf angles are planophile (Wu et al. 2019, Forests 10:686,
+	// 312 inclinations a crown, the share falling as the blade steepens), so the crown reads as layered sprays.
+	const int n = int(_rand(float(p_min), float(p_max) + 0.99f));
+	const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
+	for (int k = 0; k < n; k++) {
+		const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
+		const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.3f, 0.1f), 0)).normalized();
+		Leaf l = lf;
+		l.length = _rand(0.04f, 0.11f) * p_size;
+		l.width = CLAMP(l.length * _rand(0.1f, 0.14f), 0.005f, 0.012f);
+		l.bend = _rand(0.4f, 1.0f);
+		l.twist = _rand(-0.5f, 0.5f);
+		_add_leaf(SURFACE_LEAF, Transform3D(bam_frame(d, Vector3(0, 1, 0)), p_tip.origin), l, 0.85f);
+	}
+}
+
+// One twig of a branch (_build_bamboo): its stem, the fan at its tip, ultimate branchlets in pairs along it and a fork
+// half way with its own fan. p_tb is the twig's base frame (forward = p_td), p_side the side its pairs leave by, p_u
+// the branch's place in the crown (0 at its foot, 1 at the top), p_out the fallback direction for a vertical tip.
+void PlantGenerator::_bamboo_twig(const Transform3D &tb, const Vector3 &td, const Vector3 &side, float tl, float u, const Vector3 &out, const Vector3 &p_branch_y) {
+	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4) {
+		_bamboo_leaf_fan(p_tip, p_out, p_size, p_min, p_max);
+	};
+	const Transform3D tip = _add_stem(tb, tl, 0.0012f, 0.0006f, 0.3f, 2, 0.6f);
+	Vector3 fo = tip.basis.get_column(2);
+	fo.y *= 0.3f;
+	leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
+	// Ultimate branchlets along the twig, alternating sides every 2 to 3 cm, each with its own 2 to 4
+	// leaves. A culm's crown carries the leaf area moso crowns were measured to hold: LA = 6.0 H - 41 m2 (29
+	// crowns felled and scanned, Wu et al. 2019, Forests 10:686; 7 to 74 m2), some 20 to 35 m2 at 10 to 13 m.
+	const int ult = MAX(1, int(tl / _rand(0.02f, 0.03f)));
+	for (int q = 1; q <= ult; q++) {
+		const float qa = float(q) / (ult + 1);
+		// A pair at each node of the twig, one each side.
+		for (int sd = -1; sd <= 1; sd += 2) {
+			Vector3 qo = (td + side * (0.9f * sd) + Vector3(0, _rand(-0.6f, 0.1f), 0));
+			qo.y *= 0.3f;
+			leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 1.0f);
+		}
+	}
+	if (tl > 0.08f && rng.randf() < 0.75f) {
+		// A fork half way along with its own fan.
+		const Transform3D mid(tb.basis, tb.origin + td * tl * 0.5f);
+		const Vector3 fd = (td + p_branch_y * _rand(-0.8f, 0.8f) + Vector3(0, _rand(-0.3f, 0.2f), 0)).normalized();
+		const Transform3D ftip = _add_stem(Transform3D(bam_frame(fd, Vector3(0, 1, 0)), mid.origin), tl * 0.5f, 0.0008f, 0.0005f, 0.3f, 1, 0.7f);
+		Vector3 ffo = fd;
+		ffo.y *= 0.3f;
+		leaf_fan(ftip, ffo.length_squared() > 1e-6f ? ffo.normalized() : out, 0.9f);
+	}
 }
 
 void PlantGenerator::_build_bamboo() {
@@ -188,29 +249,10 @@ void PlantGenerator::_build_bamboo() {
 	_add_culm(rings, shape, sides, height);
 	const int branch_colors_from = builders[SURFACE_STEM].colors.size();
 
-	// The leaf: lanceolate with a short petiole-like base, held out and drooping (Flora of China, P. edulis: blades 4 to 11 by 0.5 to 1.2 cm).
-	Leaf lf;
-	lf.shape = LEAF_LANCEOLATE;
-	lf.petiole = 0.06f;
-	lf.fold = 0.25f;
-	lf.segments = 2;
 	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4) {
-		// "Leaves 2-4 per ultimate branch", blades "small, thin, 4-11 x 0.5-1.2 cm" (Flora of China, P. edulis), set
-		// two-ranked near its tip. Held near level: moso leaf angles are planophile (Wu et al. 2019, Forests 10:686,
-		// 312 inclinations a crown, the share falling as the blade steepens), so the crown reads as layered sprays.
-		const int n = int(_rand(float(p_min), float(p_max) + 0.99f));
-		const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
-		for (int k = 0; k < n; k++) {
-			const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
-			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.3f, 0.1f), 0)).normalized();
-			Leaf l = lf;
-			l.length = _rand(0.04f, 0.11f) * p_size;
-			l.width = CLAMP(l.length * _rand(0.1f, 0.14f), 0.005f, 0.012f);
-			l.bend = _rand(0.4f, 1.0f);
-			l.twist = _rand(-0.5f, 0.5f);
-			_add_leaf(SURFACE_LEAF, Transform3D(bam_frame(d, Vector3(0, 1, 0)), p_tip.origin), l, 0.85f);
-		}
+		_bamboo_leaf_fan(p_tip, p_out, p_size, p_min, p_max);
 	};
+	LocalVector<BambooTwig> twig_sites; // bamboo_parts: the twigs, placed from prototypes after the branches.
 	// Branches: two at each node from about the middle up, one dominant (GrassBase: complement two, one dominant),
 	// out at 35 to 55 degrees from the culm, drooping; each sends branchlets left and right at its own nodes, a fan of
 	// leaves at each branchlet's tip. The crown is widest in its upper middle, short at its foot and near the top (a
@@ -251,34 +293,41 @@ void PlantGenerator::_build_bamboo() {
 				const Vector3 td = (bz * 0.7f + side * 0.6f + Vector3(0, _rand(-0.2f, 0.25f), 0)).normalized();
 				const float tl = _rand(0.15f, 0.4f) * (1.0f - 0.6f * bu) * (k == twigs ? 0.6f : 1.0f);
 				const Transform3D tb(bam_frame(td, Vector3(0, 1, 0)), at.origin);
-				const Transform3D tip = _add_stem(tb, tl, 0.0012f, 0.0006f, 0.3f, 2, 0.6f);
-				Vector3 fo = tip.basis.get_column(2);
-				fo.y *= 0.3f;
-				leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
-				// Ultimate branchlets along the twig, alternating sides every 2 to 3 cm, each with its own 2 to 4
-				// leaves. A culm's crown carries the leaf area moso crowns were measured to hold: LA = 6.0 H - 41 m2 (29
-				// crowns felled and scanned, Wu et al. 2019, Forests 10:686; 7 to 74 m2), some 20 to 35 m2 at 10 to 13 m.
-				const int ult = MAX(1, int(tl / _rand(0.02f, 0.03f)));
-				for (int q = 1; q <= ult; q++) {
-					const float qa = float(q) / (ult + 1);
-					// A pair at each node of the twig, one each side.
-					for (int sd = -1; sd <= 1; sd += 2) {
-						Vector3 qo = (td + side * (0.9f * sd) + Vector3(0, _rand(-0.6f, 0.1f), 0));
-						qo.y *= 0.3f;
-						leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 1.0f);
-					}
+				if (!bamboo_parts) {
+					_bamboo_twig(tb, td, side, tl, u, out, at.basis.get_column(1));
+					continue;
 				}
-				if (tl > 0.08f && rng.randf() < 0.75f) {
-					// A fork half way along with its own fan.
-					const Transform3D mid(tb.basis, tb.origin + td * tl * 0.5f);
-					const Vector3 fd = (td + at.basis.get_column(1) * _rand(-0.8f, 0.8f) + Vector3(0, _rand(-0.3f, 0.2f), 0)).normalized();
-					const Transform3D ftip = _add_stem(Transform3D(bam_frame(fd, Vector3(0, 1, 0)), mid.origin), tl * 0.5f, 0.0008f, 0.0005f, 0.3f, 1, 0.7f);
-					Vector3 ffo = fd;
-					ffo.y *= 0.3f;
-					leaf_fan(ftip, ffo.length_squared() > 1e-6f ? ffo.normalized() : out, 0.9f);
+				// Instanced parts: the twig grown as it would be (the same draws, so the culm and every branch come
+				// out as grown), its leaf area measured and its geometry taken back out; a prototype stands in below.
+				uint32_t mark[SURFACE_MAX][2];
+				for (int sf = 0; sf < SURFACE_MAX; sf++) {
+					mark[sf][0] = builders[sf].verts.size();
+					mark[sf][1] = builders[sf].indices.size();
+				}
+				_bamboo_twig(tb, td, side, tl, u, out, at.basis.get_column(1));
+				BambooTwig tw;
+				tw.tb = tb;
+				tw.side = side;
+				tw.branch_y = at.basis.get_column(1);
+				tw.tl = tl;
+				tw.u = u;
+				tw.area = _builder_area(builders[SURFACE_LEAF], mark[SURFACE_LEAF][1]);
+				twig_sites.push_back(tw);
+				for (int sf = 0; sf < SURFACE_MAX; sf++) {
+					Builder &bd = builders[sf];
+					const int nv = mark[sf][0];
+					bd.verts.resize(nv);
+					bd.uvs.resize(MIN(bd.uvs.size(), nv));
+					bd.uv2s.resize(MIN(bd.uv2s.size(), nv));
+					bd.colors.resize(MIN(bd.colors.size(), nv));
+					bd.organs.resize(MIN(bd.organs.size(), nv));
+					bd.indices.resize(mark[sf][1]);
 				}
 			}
 		}
+	}
+	if (bamboo_parts) {
+		_bamboo_parts(twig_sites);
 	}
 	// The culm's own tip: a last spray of leaves.
 	const Transform3D &top = rings[rings.size() - 1];
@@ -291,6 +340,172 @@ void PlantGenerator::_build_bamboo() {
 	Color *w = bc.ptrw();
 	for (int k = branch_colors_from; k < bc.size(); k++) {
 		w[k] = Color(w[k].r * 0.6f, w[k].g * 0.7f, w[k].b * 0.42f, w[k].a);
+	}
+}
+
+float PlantGenerator::_builder_area(const Builder &p_b, int p_from_index) {
+	double area = 0.0;
+	const Vector3 *v = p_b.verts.ptr();
+	const int *ix = p_b.indices.ptr();
+	for (int t = p_from_index; t + 2 < p_b.indices.size(); t += 3) {
+		area += 0.5 * double((v[ix[t + 1]] - v[ix[t]]).cross(v[ix[t + 2]] - v[ix[t]]).length());
+	}
+	return float(area);
+}
+
+// Bamboo's leafy twigs as instanced parts (docs/ideas/instanced-parts-grass-bamboo.md; the trees' instanced shoots,
+// trees.md 9j; Unreal 5.7's Nanite Assemblies): a culm carries some thousands of twigs, nearly all its vertices. They
+// fall into bands of their elevation (equal counts), of the way their branchlet pairs leave (the side's roll about the
+// twig, folded over a half turn since the pairs go both ways) and of their length (equal counts within the first two);
+// a band's prototype is grown by the twig's own rules (_bamboo_twig) at the band's mean elevation, roll, length and
+// place in the crown, the best of a few growths by leaf area against the band's grown twigs. Each twig keeps its own
+// base, heading and elevation; its stem is drawn from its prototype's so the leaves sit on it, and twigs are dropped at
+// random only where the prototype carries more leaf than the band's mean (the band's leaf area kept).
+void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
+	part_protos.clear();
+	const int ns = int(p_twigs.size());
+	if (ns == 0) {
+		return;
+	}
+	constexpr int PITCHES = 3, ROLLS = 2, LENGTHS = 4, NP = PITCHES * ROLLS * LENGTHS;
+	LocalVector<float> pitch, roll;
+	LocalVector<Vector3> side_l, by_l;
+	pitch.resize(ns);
+	roll.resize(ns);
+	side_l.resize(ns);
+	by_l.resize(ns);
+	for (int k = 0; k < ns; k++) {
+		const BambooTwig &tw = p_twigs[k];
+		pitch[k] = Math::asin(CLAMP(tw.tb.basis.get_column(2).y, -1.0f, 1.0f));
+		Vector3 sl = tw.tb.basis.xform_inv(tw.side);
+		float r = Math::atan2(sl.y, sl.x);
+		if (r < 0.0f) {
+			r += float(Math::PI);
+			sl = -sl;
+		}
+		roll[k] = MIN(r, float(Math::PI) - 1e-4f);
+		side_l[k] = sl;
+		Vector3 by = tw.tb.basis.xform_inv(tw.branch_y);
+		by_l[k] = by.y < 0.0f ? -by : by; // The fork leans either way along it (_bamboo_twig).
+	}
+	// Outer bands: elevation (equal counts) x roll (halves of the half turn); inner: length (PlantParts, shared with
+	// the trees' shoots).
+	const LocalVector<float> pitch_edges = PlantParts::quantile_edges(pitch, PITCHES);
+	LocalVector<int> outer;
+	LocalVector<float> lens;
+	outer.resize(ns);
+	lens.resize(ns);
+	for (int k = 0; k < ns; k++) {
+		outer[k] = PlantParts::band_of(pitch[k], pitch_edges) * ROLLS + MIN(int(roll[k] / (float(Math::PI) / ROLLS)), ROLLS - 1);
+		lens[k] = p_twigs[k].tl;
+	}
+	const LocalVector<int> proto_of = PlantParts::nest_bands(outer, PITCHES * ROLLS, lens, LENGTHS);
+	struct Band {
+		double pitch = 0.0, tl = 0.0, u = 0.0, area = 0.0;
+		Vector3 side, by;
+		int count = 0;
+		float proto_pitch = 0.0f, keep = 1.0f;
+		Builder leaves, stem;
+	};
+	Band bands[NP];
+	for (int k = 0; k < ns; k++) {
+		Band &b = bands[proto_of[k]];
+		b.pitch += pitch[k];
+		b.tl += p_twigs[k].tl;
+		b.u += p_twigs[k].u;
+		b.area += p_twigs[k].area;
+		b.side += side_l[k];
+		b.by += by_l[k];
+		b.count++;
+	}
+	// The prototypes are grown on builders and draws of their own: the culm's tip, grown after, comes out as grown.
+	Builder saved[SURFACE_MAX];
+	for (int sf = 0; sf < SURFACE_MAX; sf++) {
+		saved[sf] = builders[sf];
+	}
+	const RandomPCG saved_rng = rng;
+	const uint32_t saved_serial = leaf_serial;
+	const float saved_height = plant_height;
+	for (int pi = 0; pi < NP; pi++) {
+		Band &b = bands[pi];
+		if (b.count == 0) {
+			continue;
+		}
+		const float p = float(b.pitch / b.count);
+		const float tl = float(b.tl / b.count);
+		const float u = float(b.u / b.count);
+		const float target = float(b.area / b.count);
+		b.proto_pitch = p;
+		const Vector3 dir(0.0f, Math::sin(p), Math::cos(p));
+		const Basis fb = bam_frame(dir, Vector3(0, 1, 0));
+		const Vector3 side = fb.xform(b.side.length_squared() > 1e-8f ? b.side.normalized() : Vector3(1, 0, 0));
+		const Vector3 by = fb.xform(b.by.length_squared() > 1e-8f ? b.by.normalized() : Vector3(0, 1, 0));
+		Vector3 out = dir;
+		out.y = 0.0f;
+		out = out.length_squared() > 1e-6f ? out.normalized() : Vector3(0, 0, 1);
+		// A prototype stands for some hundreds of twigs, so its own draw of leaf count and sizes would set the band's
+		// leaf area: of a few growths, the one nearest the band's mean, a little over preferred to under (an excess
+		// is thinned away below, a shortfall cannot be made up).
+		float area = 0.0f, best_area = 0.0f;
+		PlantParts::best_of(
+				32, 0.01f,
+				[&](int) {
+					for (Builder &bd : builders) {
+						bd = Builder();
+					}
+					_bamboo_twig(Transform3D(fb, Vector3()), dir, side, tl, u, out, by);
+					area = _builder_area(builders[SURFACE_LEAF]);
+					return area <= 0.0f ? -1.0f : Math::abs(area / MAX(target, 1e-9f) - 1.0f) * (area < target ? 3.0f : 1.0f);
+				},
+				[&]() {
+					best_area = area;
+					b.leaves = builders[SURFACE_LEAF];
+					b.stem = builders[SURFACE_STEM];
+				});
+		b.keep = best_area > 0.0f ? MIN(1.0f, target / best_area) : 0.0f;
+	}
+	for (int sf = 0; sf < SURFACE_MAX; sf++) {
+		builders[sf] = saved[sf];
+	}
+	rng = saved_rng;
+	leaf_serial = saved_serial;
+	plant_height = saved_height;
+	// Place them: each twig's stem from its prototype's into the plant's stems, its leaves as a record.
+	int slot[NP];
+	for (int pi = 0; pi < NP; pi++) {
+		slot[pi] = -1;
+		if (bands[pi].count > 0 && !bands[pi].leaves.indices.is_empty()) {
+			slot[pi] = int(part_protos.size());
+			part_protos.push_back(PartProto());
+			part_protos[slot[pi]].leaves = bands[pi].leaves;
+		}
+	}
+	Builder &stems = builders[SURFACE_STEM];
+	for (int k = 0; k < ns; k++) {
+		const int pi = proto_of[k];
+		const Band &b = bands[pi];
+		if (slot[pi] < 0) {
+			continue;
+		}
+		if (!PlantParts::kept(uint32_t(k), uint32_t(seed), 0x62616d62u, b.keep)) {
+			continue;
+		}
+		const Vector3 td = p_twigs[k].tb.basis.get_column(2);
+		const float yaw = Math::atan2(td.x, td.z);
+		const Basis rot = Basis(Vector3(0, 1, 0), yaw) * Basis(Vector3(1, 0, 0), -(pitch[k] - b.proto_pitch));
+		const Transform3D t(rot, p_twigs[k].tb.origin);
+		const int first = stems.verts.size();
+		for (int v = 0; v < b.stem.verts.size(); v++) {
+			stems.verts.push_back(t.xform(b.stem.verts[v]));
+		}
+		stems.uvs.append_array(b.stem.uvs);
+		stems.uv2s.append_array(b.stem.uv2s);
+		stems.colors.append_array(b.stem.colors);
+		stems.organs.append_array(b.stem.organs);
+		for (int q = 0; q < b.stem.indices.size(); q++) {
+			stems.indices.push_back(b.stem.indices[q] + first);
+		}
+		part_protos[slot[pi]].xforms.push_back(t);
 	}
 }
 

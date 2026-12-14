@@ -30,6 +30,8 @@
 #include "scene/resources/image_texture.h"
 #include "servers/rendering/scan_texture_limit.h"
 
+#include "modules/terrain_deform/scan_texture_bc7.h"
+
 struct RockScan {
 	Ref<Texture2D> albedo;
 	Ref<Texture2D> normal;
@@ -62,7 +64,8 @@ inline Ref<Texture2D> rock_scan_texture(const String &p_path, bool p_normal, Vec
 		*r_mean = r_mean->max(Vector3(0.001, 0.001, 0.001));
 	}
 	img->generate_mipmaps(p_normal);
-	return ImageTexture::create_from_image(img);
+	// BC7 as an import would (scan_texture_bc7.h); normal maps stay uncompressed (BC7 keeps 30-42 dB of them).
+	return p_normal ? ImageTexture::create_from_image(img) : scan_texture_create(img);
 }
 
 // One section of <dir>/scans.cfg (scan = folder and file prefix, tile = metres, normal = strength).

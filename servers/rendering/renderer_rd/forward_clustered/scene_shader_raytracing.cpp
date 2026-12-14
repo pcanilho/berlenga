@@ -715,7 +715,26 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	// New slot: preprocess here; heavy compile is on worker.
 	CustomShaderEntry entry;
 	entry.is_procedural = p_is_procedural;
-	if (!_preprocess_shader(p_material, p_is_procedural, entry)) {
+	const bool preprocessed = _preprocess_shader(p_material, p_is_procedural, entry);
+	if (preprocessed && reserved_index != UINT32_MAX && hit_group_slots[reserved_index].preloaded) {
+		HitGroupSlot &held = hit_group_slots[reserved_index];
+		if (held.state == HGState::Ready && _entry_to_dict(held.entry) == _entry_to_dict(entry)) {
+			// The hit group the pipelines were built with from the last launch's code is this material's: it takes
+			// the slot with its uniform defaults, and nothing is rebuilt.
+			held.entry = entry;
+			held.reserved = false;
+			held.preloaded = false;
+			slot_order_dirty = true;
+			ready_version++;
+			last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+			return reserved_index;
+		}
+		// The code differs (another engine build generates it differently): the material takes a new slot and the
+		// preloaded one stays unused (dropped from the slot order on the next save).
+		reserved_index = UINT32_MAX;
+		source_hash_to_slot.erase(hash);
+	}
+	if (!preprocessed) {
 		// Failed slot still occupies an index so hash lookups stay stable.
 		HitGroupSlot failed_slot;
 		failed_slot.source_hash = hash;
@@ -772,7 +791,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 
 bool SceneShaderRaytracing::_has_filled_slots() const {
 	for (uint32_t i = 1; i < hit_group_slots.size(); i++) {
-		if (!hit_group_slots[i].reserved) {
+		if (!hit_group_slots[i].reserved || hit_group_slots[i].preloaded) {
 			return true;
 		}
 	}
@@ -833,6 +852,177 @@ void SceneShaderRaytracing::_save_slot_order() {
 		return;
 	}
 	f->store_string(text);
+	f.unref();
+	Ref<DirAccess> da = DirAccess::create_for_path(path);
+	if (da.is_null() || da->rename(tmp_path, path) != OK) {
+		DirAccess::remove_absolute(tmp_path);
+	}
+	_save_hit_group_entries();
+}
+
+String SceneShaderRaytracing::_hit_group_entries_path() const {
+	const String &cache_dir = ShaderRD::get_shader_cache_user_dir();
+	return cache_dir.is_empty() ? String() : cache_dir.path_join("RaytracingSPIRV").path_join("hit_group_entries.bin");
+}
+
+// Everything of an entry the hit group's code is made from (_make_pipeline_build_task); not the uniform defaults,
+// which only the material's buffer reads.
+Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entry) {
+	Dictionary d;
+	d["vertex_code"] = p_entry.vertex_code;
+	d["fragment_code"] = p_entry.fragment_code;
+	d["fragment_globals"] = p_entry.fragment_globals;
+	d["intersection_code"] = p_entry.intersection_code;
+	d["intersection_globals"] = p_entry.intersection_globals;
+	d["uniform_members"] = p_entry.uniform_members;
+	d["uniform_total_size"] = p_entry.uniform_total_size;
+	PackedInt64Array offsets;
+	for (uint32_t o : p_entry.uniform_offsets) {
+		offsets.push_back(o);
+	}
+	d["uniform_offsets"] = offsets;
+	Array textures;
+	for (const TextureUniformInfo &t : p_entry.texture_uniforms) {
+		Array a;
+		a.push_back(String(t.name));
+		a.push_back((int)t.hint);
+		a.push_back(t.use_color);
+		a.push_back(t.is_global);
+		a.push_back(t.buffer_offset);
+		textures.push_back(a);
+	}
+	d["texture_uniforms"] = textures;
+	uint32_t bits = 0;
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural };
+	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+		bits |= flags[i] ? (1u << i) : 0u;
+	}
+	d["flags"] = bits;
+	d["render_mode_defines"] = p_entry.render_mode_defines;
+	d["alpha_texture_buffer_offset"] = p_entry.alpha_texture_buffer_offset;
+	return d;
+}
+
+bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomShaderEntry &r_entry) {
+	static const char *keys[] = { "vertex_code", "fragment_code", "fragment_globals", "intersection_code", "intersection_globals", "uniform_members", "uniform_total_size", "uniform_offsets", "texture_uniforms", "flags", "render_mode_defines", "alpha_texture_buffer_offset" };
+	for (const char *k : keys) {
+		if (!p_dict.has(k)) {
+			return false;
+		}
+	}
+	r_entry.vertex_code = p_dict["vertex_code"];
+	r_entry.fragment_code = p_dict["fragment_code"];
+	r_entry.fragment_globals = p_dict["fragment_globals"];
+	r_entry.intersection_code = p_dict["intersection_code"];
+	r_entry.intersection_globals = p_dict["intersection_globals"];
+	r_entry.uniform_members = p_dict["uniform_members"];
+	r_entry.uniform_total_size = (uint32_t)(int64_t)p_dict["uniform_total_size"];
+	const PackedInt64Array offsets = p_dict["uniform_offsets"];
+	r_entry.uniform_offsets.clear();
+	for (int64_t o : offsets) {
+		r_entry.uniform_offsets.push_back((uint32_t)o);
+	}
+	const Array textures = p_dict["texture_uniforms"];
+	r_entry.texture_uniforms.clear();
+	for (const Variant &v : textures) {
+		const Array a = v;
+		if (a.size() != 5) {
+			return false;
+		}
+		TextureUniformInfo t;
+		t.name = StringName(String(a[0]));
+		t.hint = (ShaderLanguage::ShaderNode::Uniform::Hint)(int)a[1];
+		t.use_color = a[2];
+		t.is_global = a[3];
+		t.buffer_offset = (uint32_t)(int64_t)a[4];
+		r_entry.texture_uniforms.push_back(t);
+	}
+	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural };
+	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+		*flags[i] = (bits & (1u << i)) != 0;
+	}
+	r_entry.render_mode_defines = p_dict["render_mode_defines"];
+	r_entry.alpha_texture_buffer_offset = (uint32_t)(int64_t)p_dict["alpha_texture_buffer_offset"];
+	return true;
+}
+
+// The held slots whose material's hit group code the last launch saved become Ready at start-up: the first rebuild
+// of each variant then links every material the scene used last time at once, instead of one link per material as
+// they register (1, 10, 11, 13 groups on the 4090, 5-25 s a link). Vulkan has no incremental add to a ray tracing
+// pipeline (D3D12's AddToStateObject), so gathering the known shaders and linking once is the established route, as
+// Unreal's PSO precaching builds what the content will use before it is drawn.
+void SceneShaderRaytracing::_load_hit_group_entries() {
+	if (!GLOBAL_GET("rendering/pathtracing/precompile/recorded_hit_groups")) {
+		return;
+	}
+	const String path = _hit_group_entries_path();
+	if (path.is_empty() || !FileAccess::exists(path)) {
+		return;
+	}
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 1") {
+		return;
+	}
+	const Variant v = f->get_var();
+	if (v.get_type() != Variant::ARRAY) {
+		return;
+	}
+	const Array entries = v;
+	uint32_t loaded = 0;
+	for (const Variant &ev : entries) {
+		const Dictionary d = ev;
+		if (!d.has("a") || !d.has("b")) {
+			continue;
+		}
+		SourceHash128 hash;
+		hash.a = (uint64_t)(int64_t)d["a"];
+		hash.b = (uint64_t)(int64_t)d["b"];
+		HashMap<SourceHash128, uint32_t, SourceHash128Hasher>::Iterator it = source_hash_to_slot.find(hash);
+		if (it == source_hash_to_slot.end()) {
+			continue;
+		}
+		HitGroupSlot &slot = hit_group_slots[it->value];
+		if (!slot.reserved || slot.preloaded) {
+			continue;
+		}
+		CustomShaderEntry entry;
+		if (!_entry_from_dict(d, entry)) {
+			continue;
+		}
+		slot.entry = entry;
+		slot.state = HGState::Ready;
+		slot.preloaded = true;
+		loaded++;
+	}
+	if (loaded > 0) {
+		print_line(vformat("PT_PIPELINE recorded hit groups: %d of the last launch's materials built at start-up", loaded));
+	}
+}
+
+void SceneShaderRaytracing::_save_hit_group_entries() {
+	const String path = _hit_group_entries_path();
+	if (path.is_empty()) {
+		return;
+	}
+	Array entries;
+	for (uint32_t i = 1; i < hit_group_slots.size(); i++) {
+		const HitGroupSlot &slot = hit_group_slots[i];
+		if (slot.reserved || slot.state != HGState::Ready) {
+			continue;
+		}
+		Dictionary d = _entry_to_dict(slot.entry);
+		d["a"] = (int64_t)slot.source_hash.a;
+		d["b"] = (int64_t)slot.source_hash.b;
+		entries.push_back(d);
+	}
+	const String tmp_path = path + ".tmp";
+	Ref<FileAccess> f = FileAccess::open(tmp_path, FileAccess::WRITE);
+	if (f.is_null()) {
+		return;
+	}
+	f->store_pascal_string("berlenga-rt-hit-group-entries 1");
+	f->store_var(entries);
 	f.unref();
 	Ref<DirAccess> da = DirAccess::create_for_path(path);
 	if (da.is_null() || da->rename(tmp_path, path) != OK) {
@@ -3312,6 +3502,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		hit_group_slots.push_back(default_slot);
 	}
 	_load_slot_order();
+	_load_hit_group_entries();
 	_load_recorded_variants();
 	_load_scene_features();
 

@@ -44,6 +44,10 @@
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "modules/modules_enabled.gen.h" // MODULE_TERRAIN_DEFORM_ENABLED
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+#include "modules/terrain_deform/world_cache.h"
+#endif
 #include "core/os/thread.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -8650,6 +8654,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 				_update_water_clips(get_process_delta_time());
 				// The first step settles the shader's features; shown by the fourth frame whatever happens.
 				if (features_settling > 0 && --features_settling == 0 && mesh_instance != nullptr) {
+					mesh_instance->set_material_override(water_material);
 					mesh_instance->set_visible(true);
 				}
 			} else if (water_material.is_valid()) {
@@ -8745,6 +8750,7 @@ void PhysXWaterSurface3D::_rebuild() {
 		add_child(mesh_instance, false, INTERNAL_MODE_BACK);
 	}
 	if (water_material.is_null()) {
+		_seed_shader_features();
 		Ref<Shader> shader = water_shared_shader(_water_src());
 		Ref<ShaderMaterial> m;
 		m.instantiate();
@@ -8752,7 +8758,9 @@ void PhysXWaterSurface3D::_rebuild() {
 		water_material = m;
 		shore_wave_activity_sent = -1.0f;
 	}
-	mesh_instance->set_material_override(water_material);
+	// While its features settle the surface is undrawn and carries no material, so the renderer compiles no pipelines
+	// for a variant a feature joining a frame later would drop (and wait for: see _seed_shader_features()).
+	mesh_instance->set_material_override(features_settling > 0 ? Ref<Material>() : Ref<Material>(water_material));
 
 	// Shape: a surface_mesh footprint fits the ripple grid to its bounds and
 	// masks everything outside it dry; without one, the plain square domain.
@@ -9334,6 +9342,7 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 	_after_step();
 	if (features_settling > 0 && mesh_instance != nullptr) {
 		features_settling = 0; // the first step's features are in: drawn from now on
+		mesh_instance->set_material_override(water_material);
 		mesh_instance->set_visible(true);
 	}
 }
@@ -10252,6 +10261,45 @@ static String _water_rt_debug_defines() {
 	return defines;
 }
 
+// The features this surface's last run of the same scene ended with, from the world cache: a feature that joins after
+// the first draw drops the variant whose pipelines are compiling, and the renderer waits for each of them before it
+// lets the variant go (PipelineHashMapRD::clear_pipelines()). On the 4090 that was 42 s of the valley's load (two
+// water pipelines of ~20 s), and the new variant then compiled again. Starting from the last run's set compiles the
+// final variant once. The picture is the same either way: a feature compiled in draws nothing until the node turns
+// its uniform on (see "Feature variants" in the shader), so a guess too wide costs only compile time, and one too
+// narrow is what happened before. Keyed on the code, the node's path, the main scene and the command line.
+static constexpr const char *FEATURES_STAGE = "water_shader_features_v1";
+
+void PhysXWaterSurface3D::_seed_shader_features() {
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (!features_cache_name.is_empty() || Engine::get_singleton()->is_editor_hint() || !is_inside_tree() || !WorldCache::is_enabled() || !GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/shader_feature_variants")) {
+		return;
+	}
+	WorldCacheKey key(FEATURES_STAGE);
+	const CharString path = String(get_path()).utf8();
+	key.array(path.get_data(), path.length());
+	const CharString scene = String(GLOBAL_GET("application/run/main_scene")).utf8();
+	key.array(scene.get_data(), scene.length());
+	// The run's arguments, less those naming where its results go or how long it runs (a bench's --out differs every
+	// shot): a miss only costs what this saves.
+	for (const String &a : OS::get_singleton()->get_cmdline_user_args()) {
+		const String name = a.get_slicec('=', 0);
+		if (name.contains("out") || name.contains("shot") || name.contains("frame") || name.contains("perf") || name.contains("still") || name.begins_with("--ab")) {
+			continue;
+		}
+		const CharString c = a.utf8();
+		key.array(c.get_data(), c.length());
+	}
+	features_cache_name = key.finish();
+	uint32_t f = 0;
+	if (WorldCache::load(FEATURES_STAGE, features_cache_name, reinterpret_cast<uint8_t *>(&f), sizeof(f))) {
+		const uint32_t known = SHADER_FEATURE_SHORE_WAVES | SHADER_FEATURE_DETAIL | SHADER_FEATURE_CONTACT_FOAM | SHADER_FEATURE_FLOW | SHADER_FEATURE_SHORE_GROUND;
+		shader_features |= f & known;
+		print_verbose(vformat("PhysXWaterSurface3D: %s starts with shader features %d from its last run.", String(get_path()), shader_features));
+	}
+#endif
+}
+
 String PhysXWaterSurface3D::_water_src() const {
 	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
 }
@@ -10265,6 +10313,12 @@ void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
 	const bool ours = water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src();
 	shader_features |= p_feature;
 	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (!features_cache_name.is_empty()) {
+		const uint32_t f = shader_features;
+		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
+	}
+#endif
 	if (!ours) {
 		return; // a shader of the user's own
 	}

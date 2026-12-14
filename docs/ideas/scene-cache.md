@@ -146,3 +146,13 @@ across launches: two warm launches (same data, same speed) differ in about 1 M p
 mist placement), so the bench's frame is not launch-repeatable with or without the cache (wall-clock budgeted bakes,
 for example `weather_ground_mist.cpp`). Next lever on the PC: the Vulkan pipeline cache passed its 1 GB
 `max_size_mb` and stopped saving, so each launch recompiles what did not fit (precompile thread).
+
+## Water shader features (14 Dec)
+
+Run 1 on the 4090 (14 Dec, valley): the Sea's first process tick took 42 s, all of it two waits on water raster
+pipelines (22 s and 20 s). A shader feature joined the surface's variant after the material was set, the old variant
+was dropped, and `PipelineHashMapRD::clear_pipelines()` waits for every in-flight pipeline of the variant it frees; the
+new variant then compiled again. Now the surface carries no material while its features settle (it is undrawn then
+anyway), and stage `water_shader_features_v1` keeps each surface's final feature bits (key: code, node path, main
+scene, the run's arguments less output paths and frame counts), so a later run starts from them. Exact either way:
+a compiled-in feature draws nothing until the node sets its uniform.

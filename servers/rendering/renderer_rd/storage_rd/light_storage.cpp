@@ -638,57 +638,78 @@ RID LightStorage::light_instance_create(RID p_light) {
 bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers, bool p_pair) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, false);
-	const int layers = p_cube ? 6 : CLAMP(p_layers, 1, 6);
 	const bool pair = p_pair && !p_cube;
-	const RID probe = pair ? li->shadow_cache_pair_tex[0][0] : li->shadow_cache;
-	if (probe.is_valid() && RD::get_singleton()->texture_is_valid(probe) && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair) {
+	// A pool's textures are made one at a time as they are first drawn into (_shadow_cache_pair_make), so only
+	// as many exist as the light's cached cascades (and the layers made ahead for it) use.
+	const int layers = pair ? LightInstance::SHADOW_CACHE_POOL : (p_cube ? 6 : CLAMP(p_layers, 1, 6));
+	const bool made_before = pair ? li->shadow_cache_pair : (li->shadow_cache.is_valid() && RD::get_singleton()->texture_is_valid(li->shadow_cache));
+	if (made_before && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers && li->shadow_cache_pair == pair) {
 		return false;
 	}
 	light_instance_free_shadow_cache(p_light_instance);
-	RD::TextureFormat tf;
-	tf.format = p_format;
-	tf.width = p_size.x;
-	tf.height = p_size.y;
-	if (pair) {
-		tf.texture_type = RD::TEXTURE_TYPE_2D;
-		tf.array_layers = 1;
-		tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
-		for (int which = 0; which < 3; which++) {
-			for (int i = 0; i < layers; i++) {
-				RID tex = RD::get_singleton()->texture_create(tf, RD::TextureView());
-				RD::get_singleton()->set_resource_name(tex, "Shadow Still Casters Cache (cascade)");
-				Vector<RID> fbtex;
-				fbtex.push_back(tex);
-				li->shadow_cache_pair_tex[which][i] = tex;
-				li->shadow_cache_pair_fb[which][i] = RD::get_singleton()->framebuffer_create(fbtex);
-			}
-		}
-	} else {
-		tf.texture_type = p_cube ? RD::TEXTURE_TYPE_CUBE : (layers > 1 ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D);
-		tf.array_layers = layers;
-		tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
-		li->shadow_cache = RD::get_singleton()->texture_create(tf, RD::TextureView());
-		RD::get_singleton()->set_resource_name(li->shadow_cache, "Shadow Still Casters Cache");
-		for (int i = 0; i < layers; i++) {
-			RID side = layers > 1 ? RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), li->shadow_cache, i, 0) : li->shadow_cache;
-			Vector<RID> fbtex;
-			fbtex.push_back(side);
-			li->shadow_cache_fb[i] = RD::get_singleton()->framebuffer_create(fbtex);
-		}
-	}
 	li->shadow_cache_size = p_size;
 	li->shadow_cache_format = p_format;
 	li->shadow_cache_cube = p_cube;
 	li->shadow_cache_layers = layers;
 	li->shadow_cache_pair = pair;
+	li->shadow_cache_fresh = 0;
+	if (pair) {
+		return true;
+	}
+	RD::TextureFormat tf;
+	tf.format = p_format;
+	tf.width = p_size.x;
+	tf.height = p_size.y;
+	tf.texture_type = p_cube ? RD::TEXTURE_TYPE_CUBE : (layers > 1 ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D);
+	tf.array_layers = layers;
+	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+	li->shadow_cache = RD::get_singleton()->texture_create(tf, RD::TextureView());
+	RD::get_singleton()->set_resource_name(li->shadow_cache, "Shadow Still Casters Cache");
+	for (int i = 0; i < layers; i++) {
+		RID side = layers > 1 ? RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), li->shadow_cache, i, 0) : li->shadow_cache;
+		Vector<RID> fbtex;
+		fbtex.push_back(side);
+		li->shadow_cache_fb[i] = RD::get_singleton()->framebuffer_create(fbtex);
+	}
 	li->shadow_cache_fresh = (1u << layers) - 1;
 	return true;
 }
 
-bool LightStorage::light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_layer) {
+RID LightStorage::_shadow_cache_pair_make(LightInstance *p_li, const char *p_name, bool p_framebuffer, RID *r_fb) {
+	RD::TextureFormat tf;
+	tf.format = p_li->shadow_cache_format;
+	tf.width = p_li->shadow_cache_size.x;
+	tf.height = p_li->shadow_cache_size.y;
+	tf.texture_type = RD::TEXTURE_TYPE_2D;
+	tf.array_layers = 1;
+	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	RID tex = RD::get_singleton()->texture_create(tf, RD::TextureView());
+	RD::get_singleton()->set_resource_name(tex, p_name);
+	if (p_framebuffer) {
+		Vector<RID> fbtex;
+		fbtex.push_back(tex);
+		*r_fb = RD::get_singleton()->framebuffer_create(fbtex);
+	}
+	return tex;
+}
+
+void LightStorage::_shadow_cache_pair_ensure_slot(LightInstance *p_li, int p_slot) {
+	RID &tex = p_li->shadow_cache_pair_tex[p_slot];
+	if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
+		return;
+	}
+	tex = _shadow_cache_pair_make(p_li, "Shadow Still Casters Cache (cascade)", true, &p_li->shadow_cache_pair_fb[p_slot]);
+	p_li->shadow_cache_fresh |= 1u << p_slot;
+}
+
+bool LightStorage::light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_slot) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, false);
-	const uint32_t bit = 1u << p_layer;
+	ERR_FAIL_INDEX_V(p_slot, li->shadow_cache_pair ? LightInstance::SHADOW_CACHE_POOL : 6, false);
+	if (li->shadow_cache_pair) {
+		_shadow_cache_pair_ensure_slot(li, p_slot);
+	}
+	const uint32_t bit = 1u << p_slot;
 	const bool fresh = (li->shadow_cache_fresh & bit) != 0;
 	li->shadow_cache_fresh &= ~bit;
 	return fresh;
@@ -706,20 +727,32 @@ RID LightStorage::light_instance_get_shadow_cache_fb(RID p_light_instance, int p
 	return li->shadow_cache_fb[p_face];
 }
 
-RID LightStorage::light_instance_get_shadow_cache_pair(RID p_light_instance, int p_which, int p_layer) const {
-	const LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
+RID LightStorage::light_instance_get_shadow_cache_pair(RID p_light_instance, int p_slot) {
+	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, RID());
-	ERR_FAIL_INDEX_V(p_which, 3, RID());
-	ERR_FAIL_INDEX_V(p_layer, 6, RID());
-	return li->shadow_cache_pair_tex[p_which][p_layer];
+	ERR_FAIL_COND_V(!li->shadow_cache_pair, RID());
+	ERR_FAIL_INDEX_V(p_slot, LightInstance::SHADOW_CACHE_POOL, RID());
+	_shadow_cache_pair_ensure_slot(li, p_slot);
+	return li->shadow_cache_pair_tex[p_slot];
 }
 
-RID LightStorage::light_instance_get_shadow_cache_pair_fb(RID p_light_instance, int p_which, int p_layer) const {
-	const LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
+RID LightStorage::light_instance_get_shadow_cache_pair_fb(RID p_light_instance, int p_slot) {
+	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, RID());
-	ERR_FAIL_INDEX_V(p_which, 3, RID());
-	ERR_FAIL_INDEX_V(p_layer, 6, RID());
-	return li->shadow_cache_pair_fb[p_which][p_layer];
+	ERR_FAIL_COND_V(!li->shadow_cache_pair, RID());
+	ERR_FAIL_INDEX_V(p_slot, LightInstance::SHADOW_CACHE_POOL, RID());
+	_shadow_cache_pair_ensure_slot(li, p_slot);
+	return li->shadow_cache_pair_fb[p_slot];
+}
+
+RID LightStorage::light_instance_get_shadow_cache_scratch(RID p_light_instance) {
+	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL_V(li, RID());
+	ERR_FAIL_COND_V(!li->shadow_cache_pair, RID());
+	if (!li->shadow_cache_scratch.is_valid() || !RD::get_singleton()->texture_is_valid(li->shadow_cache_scratch)) {
+		li->shadow_cache_scratch = _shadow_cache_pair_make(li, "Shadow Still Casters Cache (scroll scratch)", false, nullptr);
+	}
+	return li->shadow_cache_scratch;
 }
 
 void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
@@ -733,18 +766,21 @@ void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 	for (RID &fb : li->shadow_cache_fb) {
 		fb = RID();
 	}
-	for (int which = 0; which < 3; which++) {
-		for (int i = 0; i < 6; i++) {
-			RID &tex = li->shadow_cache_pair_tex[which][i];
-			if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
-				RD::get_singleton()->free_rid(tex);
-			}
-			tex = RID();
-			li->shadow_cache_pair_fb[which][i] = RID();
+	for (int i = 0; i < LightInstance::SHADOW_CACHE_POOL; i++) {
+		RID &tex = li->shadow_cache_pair_tex[i];
+		if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
+			RD::get_singleton()->free_rid(tex);
 		}
+		tex = RID();
+		li->shadow_cache_pair_fb[i] = RID();
 	}
+	if (li->shadow_cache_scratch.is_valid() && RD::get_singleton()->texture_is_valid(li->shadow_cache_scratch)) {
+		RD::get_singleton()->free_rid(li->shadow_cache_scratch);
+	}
+	li->shadow_cache_scratch = RID();
 	li->shadow_cache_size = Size2i();
 	li->shadow_cache_pair = false;
+	li->shadow_cache_fresh = 0;
 }
 
 void LightStorage::light_instance_free(RID p_light) {

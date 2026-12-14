@@ -416,6 +416,10 @@ public:
 		RID material_overlay;
 
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
+		// Internal instances drawing the base mesh's parts (mesh_set_parts), following this one's state.
+		LocalVector<RID> part_instances;
+		// Instance shader parameters set on it, handed to its parts (which declare their own).
+		HashMap<StringName, Variant> part_shader_parameters;
 
 		Transform3D transform;
 		bool teleported = false;
@@ -790,7 +794,7 @@ public:
 			int64_t depth_step = 0;
 			Size2i size;
 			bool reverse_cull = false;
-			// The window's lower corner in texels of the light's plane, and the layer of the two that holds it.
+			// The window's lower corner in texels of the light's plane, and the texture of the light's pool that holds it.
 			int64_t origin_x = 0;
 			int64_t origin_y = 0;
 			int layer = 0;
@@ -1246,6 +1250,15 @@ public:
 	virtual Variant instance_geometry_get_shader_parameter_default_value(RID p_instance, const StringName &p_parameter) const;
 
 	virtual void mesh_generate_pipelines(RID p_mesh, bool p_background_compilation);
+
+	/* MESH PARTS */
+
+	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
+	void _instance_update_parts(Instance *p_instance);
+	void _part_set_frame(RID p_part, const Transform3D &p_owner);
+	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
+	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
+	virtual void mesh_parts_free(RID p_mesh);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();
 
@@ -1340,6 +1353,7 @@ public:
 		real_t rt_min_size_ratio = 0.0;
 	} cull;
 
+	static int _cached_cascade_free_layer(const InstanceLightData *p_light, int p_cascade);
 	void _plan_cached_cascade(InstanceLightData *p_light, int p_cascade, const Cull::Shadow::Cascade &p_cascade_data, RID p_light_instance, RID p_light_base, const LocalVector<ShadowStillCaster> &p_still, RendererSceneRender::RenderShadowData &r_shadow_data);
 
 	struct VisibilityCullData {

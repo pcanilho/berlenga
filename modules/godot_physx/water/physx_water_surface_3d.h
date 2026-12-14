@@ -43,8 +43,8 @@
 #include "core/templates/local_vector.h"
 #include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
-#include "scene/resources/material.h" // get_water_material() returns a Ref<ShaderMaterial> inline
-#include "scene/resources/mesh.h" // get_surface_mesh() returns a Ref<Mesh> inline
+#include "scene/resources/material.h" // ShaderMaterial: get_water_material() returns it by Ref inline
+#include "scene/resources/mesh.h" // Mesh: get_surface_mesh() returns it by Ref inline
 #include "servers/rendering/rendering_server_types.h"
 
 #include "modules/world/world_contracts.h"
@@ -52,10 +52,8 @@
 #include <atomic>
 
 class Camera3D;
-class Mesh;
 class MeshInstance3D;
 class Material;
-class ShaderMaterial;
 class Texture2DRD;
 class Texture2D;
 class Image;
@@ -1053,6 +1051,8 @@ private:
 	};
 	uint32_t shader_features = 0;
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
+	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
+	void _seed_shader_features();
 	String _water_src() const;
 	void _set_shader_feature(uint32_t p_feature, bool p_on);
 	Vector2 current;

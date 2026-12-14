@@ -3294,6 +3294,12 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/max_shadowed_lights" type="int" setter="" getter="" default="0">
 			The shadow budget: at most this many positional lights ([OmniLight3D], [SpotLight3D], [AreaLight3D]) keep a shadow each frame, the most important first (light energy times the light's size on screen, as Unreal's shadow priority and HDRP's maximum shadows on screen). The others shade unshadowed and give their space in the shadow atlas back. At [code]0[/code], every light that fits keeps its shadow, still placed in the atlas most important first, so when the atlas is full it is the least important lights that go without. The path tracer is unaffected: it traces every light's shadow.
 		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage" type="float" setter="" getter="" default="0.3">
+			With [member rendering/lights_and_shadows/positional_shadow/moving_caster_update] at By Screen Size, a light at least this large on screen (its range's diameter over the viewport's width plus height, the size that picks its shadow atlas slot) redraws its moving casters every frame; each halving below it adds a frame, up to every 4th. [code]0.3[/code] is a 10 m lamp 30 m from a 75 degree camera.
+		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/moving_caster_update" type="int" setter="" getter="" default="2">
+			How often a positional light whose only changes are moving casters redraws its shadow. A change to the light or its still casters always redraws at once. Every Frame ([code]0[/code]): always. By Distance ([code]1[/code]): every frame within 30 m of the camera, then every 2nd to 4th frame. By Screen Size ([code]2[/code]): by the light's size on screen (see [member rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage]), as Unreal's virtual shadow maps and HDRP pick a local light's shadow detail, so a long lens keeps the light over its subject every frame. Each light's skipped frames fall on a phase of its own.
+		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_quadrant_0_subdiv" type="int" setter="" getter="" default="2">
 			The subdivision amount of the first quadrant on the shadow atlas. See the [url=$DOCS_URL/tutorials/3d/lights_and_shadows.html#shadow-atlas]documentation[/url] for more information.
 		</member>
@@ -3396,6 +3402,9 @@
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>
+		<member name="rendering/pathtracing/curved_mirror_motion" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the specular motion vectors DLSS Ray Reconstruction receives follow each reflector's curvature: a mirror of curvature [i]k[/i] shows a point at distance [i]d[/i] at virtual depth [i]d / (1 + 2kd)[/i], magnified by the same ratio (thin mirror equation), so reflections in car bodies, chrome and curved panels move at the right speed instead of smearing. Primary surface replacement (the reflected surface's guides standing in for a perfect mirror's) then only runs on mirrors that are flat over the reflection distance. If [code]false[/code], every reflector is treated as a plane. Takes effect on the next frame.
+		</member>
 		<member name="rendering/pathtracing/debug_heatmap_max_ticks" type="float" setter="" getter="" default="100000.0">
 			Elapsed device clock ticks mapped to purple in [constant Environment.RT_DEBUG_TIMING_HEATMAP]. Zero ticks map to green, with cyan halfway through the range. Larger durations saturate at purple. Adjust this to the scene and GPU; Vulkan does not define a portable clock period for shader clocks. Measures all samples per pixel together.
 		</member>
@@ -3491,6 +3500,9 @@
 		<member name="rendering/pathtracing/bounce_hit_groups" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each material's hit shaders are built a second time for the rays that leave a surface (bounces, shadow rays and the like), with [code]RAY_IS_PRIMARY[/code] fixed to [code]false[/code] and everything only the camera's hit does (guides, depth, light reuse) left out. The GPU then gives the bounce shader only the registers bounces need, so more rays run at once; a material can branch on [code]RAY_IS_PRIMARY[/code] to give bounces a cheaper look-up. The camera's hits keep the full shader. Takes effect for pipelines built after it changes; turning it off at run time sends every ray to the camera's hit shaders again. Doubles the hit shaders the driver compiles.
 		</member>
+		<member name="rendering/pathtracing/bounce_light_selection" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a point a path reaches after a diffuse bounce traces one light ray instead of two: its light sample (the sun or a lamp) and its sky sample are both drawn and weighed as before, then one of them is kept with a probability in proportion to the light it would bring if nothing were in the way, and only its shadow ray is traced. The image's expectation is the same; the light that bounces is a little noisier, for one ray fewer at every bounce. The camera's own hit and points seen in mirrors keep both rays. Needs [member rendering/pathtracing/shadow_single_site]. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/caustics" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer draws water caustics from the first [DirectionalLight3D]: the bright, moving lines a rippled surface gathers sunlight into on the floor below it. Photons are traced from the sun through every surface that bounds a medium (see [member rendering/pathtracing/refraction]), bent by its normal (normal maps and shader normals included), and the sunlight at each point below the surface is scaled by how much the surface focuses it there. Covers a square of [member rendering/pathtracing/caustics_area] around the point the camera looks at, with one frame of delay; positional lights cast no caustics, and the rasterizer draws none. Needs [member rendering/pathtracing/refraction]. Skipped, at no cost, while no material can bound a medium (a [BaseMaterial3D] with Transmission that is not thin-walled, or a shader writing [code]TRANSMISSION[/code] and [code]IOR[/code]). When disabled, the floor under water is lit evenly.
 		</member>
@@ -3536,6 +3548,9 @@
 		<member name="rendering/pathtracing/precompile/predict_scene_features" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the [BaseMaterial3D] features the last launch's scene used (see [member rendering/pathtracing/scene_feature_elision]) are recorded in the shader cache, and while the next launch loads, its path tracing variant keeps them compiled in even before their materials arrive. A scene that loads its materials over several seconds then builds the one variant it ends with, instead of a variant for each step of its loading. Once no material has arrived for a few seconds, the variant follows the scene's materials again. The image is the same.
 		</member>
+		<member name="rendering/pathtracing/precompile/recorded_hit_groups" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the code of each material's path tracing hit group is saved beside the shader cache, and the next launch builds the hit groups of every material the scene used last time at start-up, before those materials load. Each pipeline variant then links all of them in its first rebuild instead of relinking as each material arrives (a link takes seconds per variant on some GPUs). A material whose generated code changed since (another engine build) gets its own slot and a rebuild, as without this setting. The pipeline is the same.
+		</member>
 		<member name="rendering/pathtracing/precompile/recorded_variants" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracing pipeline variants a project traces (its sample count, bounces, denoiser and the material features in use) are recorded in the shader cache, and on the next launch on the same device path tracing is set up on the first rendered frame and those variants are built in the background, as Unreal's bundled PSO cache does. The first traced frame then finds its pipeline built instead of being drawn raster while it compiles. Needs [member rendering/pathtracing/async_shader_compilation]. While they build, [method RenderingServer.get_rendering_not_ready_reasons] reports [constant RenderingServer.RENDERING_NOT_READY_PIPELINE_PRECOMPILE].
 		</member>
@@ -3547,6 +3562,9 @@
 		</member>
 		<member name="rendering/pathtracing/ser_coherence_hints" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together. Reordering only regroups work, so the image is unchanged.
+		</member>
+		<member name="rendering/pathtracing/ser_termination_hint" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is on, the path tracer also tells the reordering which bounce hits will likely end their path in [member rendering/pathtracing/radiance_cache] (by the same tests the hit makes, short of the cell's own state), so that the threads that only read a cell and return run together, apart from those that run the material and trace on. The image is the same. Read every frame.
 		</member>
 		<member name="rendering/pathtracing/tet_cage_async_build" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], tetrahedral cages ([member rendering/pathtracing/tet_cages]) are built on worker threads, and each lands over a few frames (one frame per cage level, then one for its acceleration structures) once its build is done. The mesh traces without its cage meanwhile. If [code]false[/code], the frame that starts a build waits for it, one cage per frame, so the frame on which each cage lands is the same from run to run (for image comparisons), at the cost of a frame time spike per cage.
@@ -3733,6 +3751,9 @@
 			- [b]Disabled[/b] ([code]2[/code]): Never captures; surfaces are traced with their undeformed mesh.
 			Per shader, [code]rt_vertex_auto[/code] (default) follows this setting, [code]rt_vertex_dynamic[/code] always captures unless this setting is [b]Disabled[/b] and recaptures every frame (for [code]vertex()[/code] functions that read what changes without any uniform changing, such as a texture a compute shader rewrites), [code]rt_vertex_static[/code] never captures, and [code]rt_vertex_frozen[/code] captures like [code]rt_vertex_dynamic[/code] but keeps the first capture until the mesh, skeleton, blend shapes or MultiMesh and particle instances change, ignoring [code]TIME[/code], the camera, the node transform and uniforms. Changing this setting drops every kept capture.
 			A capture is kept until an input its [code]vertex()[/code] function reads changes: [code]TIME[/code] and global uniforms every frame, the camera (per viewport, each viewport keeps its own capture), the node transform, instance uniforms, material uniforms, or the skeleton and blend shapes. Recaptures share the [member rendering/pathtracing/dynamic_blas_max_operations] budget with other dynamic geometry.
+		</member>
+		<member name="rendering/pathtracing/vertex_capture_memory_budget_mb" type="int" setter="" getter="" default="0">
+			The video memory, in MB, that the path tracer's per-copy geometry of vertex-captured plants may take (each copy's positions, normals and BLAS), counted as the device really allocates it. Captures whose shaders never rest are counted first; the rest keep their captures nearest first, those within [member rendering/pathtracing/vertex_capture_rest_distance] included. Past it, the farther plants whose shaders allow resting ([code]rt_vertex_far_rest[/code]) follow tetrahedral cages instead (as [member rendering/pathtracing/tet_cages] does out of view, whether or not that setting is on), which keep their sway with one shared BLAS per piece, and their merged copies are freed. Until a cage is built, the shared rest mesh stands in. [code]0[/code] takes a sixteenth of the device's video memory budget, from 256 to 1024 MB; [code]-1[/code] sets no cap. The environment variable [code]RT_CAPTURE_BUDGET_MB[/code] overrides it.
 		</member>
 		<member name="rendering/pathtracing/vertex_capture_rest_distance" type="float" setter="" getter="" default="10.0">
 			Past this distance from the camera, surfaces whose shader has [code]render_mode rt_vertex_far_rest[/code] (a [code]vertex()[/code] that only sways a real mesh, such as wind on plants) are path traced from their rest mesh while they are outside the camera's view, instead of from a vertex capture. Every instance of a mesh then shares its BLAS, built once, where each captured instance needs its own, rebuilt whenever it moves. Everything in view keeps its captured motion; only the shadows and bounced light of the rested surfaces stop moving. In view and not yet captured, such a surface is traced from its rest mesh until its first capture, instead of being left out. Unreal Engine's ray tracing stops evaluating world position offset past a culling radius the same way. [code]0[/code] never rests.
@@ -4068,6 +4089,15 @@
 			If [code]true[/code], [code]FRONT_FACING[/code] follows the mesh winding on instances with a negative scale (or seen through a mirrored camera), in both the rasterizer and the path tracer. If [code]false[/code], it follows the on-screen winding, which flips the normals of double-sided and front-culled materials on mirrored instances.
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
 		</member>
+		<member name="rendering/streaming/geometry_pool_mb" type="int" setter="" getter="" default="0">
+			Size of the fixed video memory pool that streamed geometry pages are loaded into, in megabytes. [code]0[/code] picks it from the video memory budget: one forty-eighth, between 256 MB and 2 GB. The pool is created once at its full size and never grows; when the geometry a view needs does not fit, detail is lowered instead. Read when the pool is created. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
+		<member name="rendering/streaming/max_page_uploads" type="int" setter="" getter="" default="64">
+			Most geometry pages (128 KB each) the streaming pool loads in one frame. Pages wanted beyond this wait for later frames, highest priority first.
+		</member>
+		<member name="rendering/streaming/min_page_age_frames" type="int" setter="" getter="" default="16">
+			Frames a streamed geometry page must go unused before the pool may evict it for another page.
+		</member>
 		<member name="rendering/streamline/dlss_preset" type="String" setter="" getter="" default="&quot;?&quot;">
 			The NVIDIA DLSS Super Resolution preset (model) at startup: [code]"?"[/code] (default) lets NVIDIA pick per quality mode, which with the DLSS 310.5 runtime is [code]K[/code] for DLAA, Quality and Balanced, [code]M[/code] for Performance and [code]L[/code] for Ultra Performance. [code]K[/code] is the first transformer model, [code]J[/code] a variant of it with slightly less ghosting and more flicker, [code]M[/code] and [code]L[/code] the second-generation transformer (DLSS 4.5, tuned for Performance and Ultra Performance, but usable at any mode), [code]F[/code] the older convolutional model (deprecated by NVIDIA).
 			[code]M[/code] and [code]L[/code] need the DLSS 310.5 runtime or newer, and cost noticeably more on GeForce RTX 20 and 30 series GPUs, which lack FP8; [code]K[/code] is the cheaper choice there.
@@ -4139,6 +4169,12 @@
 		</member>
 		<member name="rendering/textures/lossless_compression/force_png" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the texture importer will import lossless textures using the PNG format. Otherwise, it will default to using WebP.
+		</member>
+		<member name="rendering/textures/scans/compress" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the colour, roughness and height maps of the scanned textures that systems load from files at run time ([method TerrainMaterial3D.load_scan_set], [method RockField3D.load_scan_set], [method CaveNetwork3D.load_scan_set]) are compressed to BC7 as the texture importer would: a quarter of the video memory of the uncompressed texture, and a quarter of its bandwidth when sampled. Normal maps and the bark scans' detail encodings stay uncompressed. The compressed copy is kept in the world cache, keyed on the scan's content, so only the first launch after a scan changes compresses it. Ignored on devices that cannot sample BC7, and in builds without a BC7 compressor when the cache has no copy.
+		</member>
+		<member name="rendering/textures/scans/cpu_device_max_size" type="int" setter="" getter="" default="1024">
+			The largest edge of a scanned texture that systems load from files at run time, on a CPU (software) rendering device only. Larger scans are halved until they fit. [code]0[/code] keeps every scan at full size. GPU devices always keep the full size.
 		</member>
 		<member name="rendering/textures/streaming/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], enables texture streaming. This system dynamically loads and unloads texture mipmaps based on visibility, reducing VRAM usage. Useful for projects with many large textures.
