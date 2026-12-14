@@ -78,23 +78,6 @@ struct ClipVertex {
 	D3 bary; // On the source triangle.
 };
 
-// Piece vertices are shared within a source triangle: two tets cutting the same edge make the same point.
-struct VertexKey {
-	uint32_t triangle = 0;
-	int64_t q[3] = { 0, 0, 0 };
-	bool operator==(const VertexKey &p_o) const { return triangle == p_o.triangle && q[0] == p_o.q[0] && q[1] == p_o.q[1] && q[2] == p_o.q[2]; }
-};
-
-struct VertexKeyHasher {
-	static uint32_t hash(const VertexKey &p_key) {
-		uint32_t h = hash_murmur3_one_32(p_key.triangle);
-		for (int i = 0; i < 3; i++) {
-			h = hash_murmur3_one_64(uint64_t(p_key.q[i]), h);
-		}
-		return hash_fmix32(h);
-	}
-};
-
 constexpr double BARY_QUANTUM = 1e-7;
 
 } // namespace
@@ -173,7 +156,88 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 	LocalVector<LocalVector<uint32_t>> tet_triangles; // Piece triangles (3 piece vertex indices each) per kept tet.
 	LocalVector<LocalVector<uint32_t>> tet_sources;
 	HashMap<uint64_t, uint32_t> cage_vertex_of;
-	HashMap<VertexKey, uint32_t, VertexKeyHasher> vertex_of;
+	// Piece vertices are keyed by their source triangle, so only the current triangle's can match: a short list,
+	// searched in order, gives the ids a map over the whole mesh did.
+	struct LocalVertex {
+		int64_t q[3];
+		uint32_t id;
+	};
+	LocalVector<LocalVertex> triangle_vertices;
+
+	// One clipped piece of triangle p_t in tet p_k of cell (p_cx, p_cy, p_cz): fanned, slivers of no area dropped.
+	const auto add_piece = [&](uint32_t p_t, uint32_t p_cx, uint32_t p_cy, uint32_t p_cz, int p_k, const D3 p_corners[4], const LocalVector<ClipVertex> &p_poly) {
+		const uint64_t tkey = (_cell_key(p_cx, p_cy, p_cz) << 3) | uint64_t(p_k);
+		uint32_t ids[16];
+		const uint32_t n = MIN(p_poly.size(), 16u);
+		bool any = false;
+		for (uint32_t f = 1; f + 1 < n; f++) {
+			const D3 e1 = p_poly[f].pos - p_poly[0].pos, e2 = p_poly[f + 1].pos - p_poly[0].pos;
+			const D3 nrm = e1.cross(e2);
+			if (nrm.dot(nrm) > 1e-24 * cell * cell * cell * cell) {
+				any = true;
+			}
+		}
+		if (!any) {
+			return;
+		}
+		uint32_t *tet_index = tet_of.getptr(tkey);
+		if (!tet_index) {
+			const uint32_t index = tet_triangles.size();
+			tet_of.insert(tkey, index);
+			tet_triangles.push_back(LocalVector<uint32_t>());
+			tet_sources.push_back(LocalVector<uint32_t>());
+			for (int c = 0; c < 4; c++) {
+				const uint8_t bits = KUHN[p_k][c];
+				const uint64_t ck = _cell_key(p_cx + ((bits & 1) ? 1 : 0), p_cy + ((bits & 2) ? 1 : 0), p_cz + ((bits & 4) ? 1 : 0));
+				uint32_t *cv = cage_vertex_of.getptr(ck);
+				if (!cv) {
+					cage_vertex_of.insert(ck, cage.cage_vertices.size());
+					cage.cage_vertices.push_back(p_corners[c].v());
+					cv = cage_vertex_of.getptr(ck);
+				}
+				cage.tets.push_back(*cv);
+			}
+			tet_index = tet_of.getptr(tkey);
+		}
+		for (uint32_t f = 0; f < n; f++) {
+			const int64_t q[3] = {
+				int64_t(Math::round(p_poly[f].bary.x / BARY_QUANTUM)),
+				int64_t(Math::round(p_poly[f].bary.y / BARY_QUANTUM)),
+				int64_t(Math::round(p_poly[f].bary.z / BARY_QUANTUM)),
+			};
+			uint32_t id = UINT32_MAX;
+			for (const LocalVertex &lv : triangle_vertices) {
+				if (lv.q[0] == q[0] && lv.q[1] == q[1] && lv.q[2] == q[2]) {
+					id = lv.id;
+					break;
+				}
+			}
+			if (id == UINT32_MAX) {
+				id = cage.positions.size();
+				triangle_vertices.push_back({ { q[0], q[1], q[2] }, id });
+				cage.positions.push_back(p_poly[f].pos.v());
+				cage.vertex_source_triangle.push_back(p_t);
+				cage.vertex_barycentric.push_back(p_poly[f].bary.v());
+			}
+			ids[f] = id;
+		}
+		LocalVector<uint32_t> &tris = tet_triangles[*tet_index];
+		for (uint32_t f = 1; f + 1 < n; f++) {
+			if (ids[0] == ids[f] || ids[f] == ids[f + 1] || ids[0] == ids[f + 1]) {
+				continue;
+			}
+			tris.push_back(ids[0]);
+			tris.push_back(ids[f]);
+			tris.push_back(ids[f + 1]);
+			tet_sources[*tet_index].push_back(p_t);
+		}
+	};
+	const auto tet_corners = [&](const D3 &p_base, int p_k, D3 r_corners[4]) {
+		for (int c = 0; c < 4; c++) {
+			const uint8_t bits = KUHN[p_k][c];
+			r_corners[c] = p_base + D3((bits & 1) ? cell : 0.0, (bits & 2) ? cell : 0.0, (bits & 4) ? cell : 0.0);
+		}
+	};
 
 	LocalVector<ClipVertex> poly, next;
 	for (uint32_t t = 0; t < triangle_count; t++) {
@@ -185,6 +249,7 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 		if ((v[1] - v[0]).cross(v[2] - v[0]).dot((v[1] - v[0]).cross(v[2] - v[0])) <= 0.0) {
 			continue; // No area.
 		}
+		triangle_vertices.clear();
 		uint32_t lo[3], hi[3];
 		for (int a = 0; a < 3; a++) {
 			const double o = a == 0 ? origin.x : (a == 1 ? origin.y : origin.z);
@@ -197,16 +262,50 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 			lo[a] = uint32_t(CLAMP(int64_t(Math::floor((mn - o) / cell)), int64_t(0), int64_t(cage.cells[a] - 1)));
 			hi[a] = uint32_t(CLAMP(int64_t(Math::floor((mx - o) / cell)), int64_t(0), int64_t(cage.cells[a] - 1)));
 		}
+
+		// Most triangles are far smaller than a cell and lie inside one tet. In Kuhn's split the tet holding a point is
+		// given by the order of its coordinates in the cell (the tet runs 0 -> its first axis -> ... -> 7, so the
+		// point's largest coordinate is along the first axis: Freudenthal's point location). When all three corners are
+		// in one cell and strictly inside that tet, every other tet of the cell clips the triangle away, and this one
+		// keeps it whole: the piece is the triangle itself, as the clip below would give it.
+		if (lo[0] == hi[0] && lo[1] == hi[1] && lo[2] == hi[2]) {
+			const D3 base = origin + D3(lo[0] * cell, lo[1] * cell, lo[2] * cell);
+			const D3 f = v[0] - base;
+			int k;
+			if (f.x >= f.y) {
+				k = f.y >= f.z ? 0 : (f.x >= f.z ? 1 : 4);
+			} else {
+				k = f.x >= f.z ? 2 : (f.y >= f.z ? 3 : 5);
+			}
+			D3 corners[4];
+			tet_corners(base, k, corners);
+			TetMap map;
+			map.set(corners);
+			// A margin so the neighbouring tets' clips, which find these corners just outside, leave nothing of area.
+			constexpr double INSIDE = 1e-7;
+			bool inside = true;
+			for (int c = 0; c < 3 && inside; c++) {
+				double l[4];
+				map.lambda(v[c], l);
+				inside = l[0] >= INSIDE && l[1] >= INSIDE && l[2] >= INSIDE && l[3] >= INSIDE;
+			}
+			if (inside) {
+				poly.clear();
+				poly.push_back({ v[0], D3(1, 0, 0) });
+				poly.push_back({ v[1], D3(0, 1, 0) });
+				poly.push_back({ v[2], D3(0, 0, 1) });
+				add_piece(t, lo[0], lo[1], lo[2], k, corners, poly);
+				continue;
+			}
+		}
+
 		for (uint32_t cz = lo[2]; cz <= hi[2]; cz++) {
 			for (uint32_t cy = lo[1]; cy <= hi[1]; cy++) {
 				for (uint32_t cx = lo[0]; cx <= hi[0]; cx++) {
 					const D3 base = origin + D3(cx * cell, cy * cell, cz * cell);
 					for (int k = 0; k < 6; k++) {
 						D3 corners[4];
-						for (int c = 0; c < 4; c++) {
-							const uint8_t bits = KUHN[k][c];
-							corners[c] = base + D3((bits & 1) ? cell : 0.0, (bits & 2) ? cell : 0.0, (bits & 4) ? cell : 0.0);
-						}
+						tet_corners(base, k, corners);
 						TetMap map;
 						map.set(corners);
 						// Sutherland-Hodgman against lambda_i >= 0, carrying the source barycentrics.
@@ -236,66 +335,7 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 						if (poly.size() < 3) {
 							continue;
 						}
-						// Fan the piece; drop slivers of no area.
-						const uint64_t tkey = (_cell_key(cx, cy, cz) << 3) | uint64_t(k);
-						uint32_t ids[16];
-						const uint32_t n = MIN(poly.size(), 16u);
-						bool any = false;
-						for (uint32_t f = 1; f + 1 < n; f++) {
-							const D3 e1 = poly[f].pos - poly[0].pos, e2 = poly[f + 1].pos - poly[0].pos;
-							const D3 nrm = e1.cross(e2);
-							if (nrm.dot(nrm) > 1e-24 * cell * cell * cell * cell) {
-								any = true;
-							}
-						}
-						if (!any) {
-							continue;
-						}
-						uint32_t *tet_index = tet_of.getptr(tkey);
-						if (!tet_index) {
-							const uint32_t index = tet_triangles.size();
-							tet_of.insert(tkey, index);
-							tet_triangles.push_back(LocalVector<uint32_t>());
-							tet_sources.push_back(LocalVector<uint32_t>());
-							for (int c = 0; c < 4; c++) {
-								const uint8_t bits = KUHN[k][c];
-								const uint64_t ck = _cell_key(cx + ((bits & 1) ? 1 : 0), cy + ((bits & 2) ? 1 : 0), cz + ((bits & 4) ? 1 : 0));
-								uint32_t *cv = cage_vertex_of.getptr(ck);
-								if (!cv) {
-									cage_vertex_of.insert(ck, cage.cage_vertices.size());
-									cage.cage_vertices.push_back(corners[c].v());
-									cv = cage_vertex_of.getptr(ck);
-								}
-								cage.tets.push_back(*cv);
-							}
-							tet_index = tet_of.getptr(tkey);
-						}
-						for (uint32_t f = 0; f < n; f++) {
-							VertexKey key;
-							key.triangle = t;
-							key.q[0] = int64_t(Math::round(poly[f].bary.x / BARY_QUANTUM));
-							key.q[1] = int64_t(Math::round(poly[f].bary.y / BARY_QUANTUM));
-							key.q[2] = int64_t(Math::round(poly[f].bary.z / BARY_QUANTUM));
-							uint32_t *id = vertex_of.getptr(key);
-							if (!id) {
-								vertex_of.insert(key, cage.positions.size());
-								cage.positions.push_back(poly[f].pos.v());
-								cage.vertex_source_triangle.push_back(t);
-								cage.vertex_barycentric.push_back(poly[f].bary.v());
-								id = vertex_of.getptr(key);
-							}
-							ids[f] = *id;
-						}
-						for (uint32_t f = 1; f + 1 < n; f++) {
-							if (ids[0] == ids[f] || ids[f] == ids[f + 1] || ids[0] == ids[f + 1]) {
-								continue;
-							}
-							LocalVector<uint32_t> &tris = tet_triangles[*tet_index];
-							tris.push_back(ids[0]);
-							tris.push_back(ids[f]);
-							tris.push_back(ids[f + 1]);
-							tet_sources[*tet_index].push_back(t);
-						}
+						add_piece(t, cx, cy, cz, k, corners, poly);
 					}
 				}
 			}

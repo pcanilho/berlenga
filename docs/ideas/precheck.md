@@ -59,6 +59,23 @@ more (mesh shading, other ray tracing stages, other feature variants), and Windo
 CI (`.github/workflows/precheck.yml`) runs all of it on pull requests, on pushes to main and to the PC integration
 branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it before a tree is frozen.
 
+## GPU lifetime check (14 Dec)
+
+PR 503's acceleration structure scratch trim queued the old scratch on the current frame's dispose list before
+`_begin_frame()` ran `_free_pending_resources(frame)`, so it was freed at once while the previous frame was still in
+flight. Every 4090 path traced launch of run 1 lost the device; lavapipe never showed it, because each submit completes
+before the next. A gate cannot catch this by drawing on lavapipe, so the engine checks the ordering itself:
+`swap_buffers()` records how many resources the next frame's dispose lists hold when the frame index advances, and
+`_begin_frame()` compares that count just before the frame's pending frees. A higher count means something queued a
+resource in that window and prints `RD lifetime: N resource(s) were queued ...` (at most 8 times). This is the same
+rule Vulkan's frames-in-flight model sets (a resource is destroyed only after the last submission that used it has
+signalled its fence), checked at the one place the ring makes it easy to break. It costs eleven list sizes per frame.
+
+`BERLENGA_RD_LIFETIME_SELFTEST=1` queues a 256-byte buffer in that window on frame 8, so the line must appear; the
+precheck fails on any launch log with the line, and `run_batch.ps1` stops a PC launch on it. It does not see a
+resource freed directly (`free_rid`, which already defers through the dispose lists) nor a host-side write into a
+buffer still in flight; those stay review items.
+
 ## Known gaps
 
 - Variant *text* that depends on device features the cloud lacks (SER, linear swept spheres, compute derivatives on
@@ -73,3 +90,31 @@ branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it befo
   process (cloth_pt on lavapipe, 9 Dec).
 - Benches that live on a feature branch (rt_gi, mesh_shading, shadow_rays) show as SKIP on trees without them;
   the integration tree has them all.
+- Lavapipe from Mesa 26.0 and 26.1 crashes the path tracer (SIGSEGV in JIT code, then the crash handler's
+  `propagate_notification()` thread error on /root): llvmpipe takes a divergent storage buffer descriptor from lane 0
+  when a branch runs with no invocation active, and lane 0's descriptor is null there. The light visibility memory's
+  list claim (`lights_vis_list_slot()`) hits it with any positional light, so the shadow_rays bench crashed on main
+  (13 Dec, Mesa 26.0.8 at /opt/lavapipe). Fixed upstream in Mesa 26.2 (gallivm 63b89856, "don't deref a NULL buffer
+  descriptor with an empty exec mask"). The precheck refuses those versions and takes the distribution's lavapipe
+  (Mesa 25.2 on Ubuntu 24.04) or `PRECHECK_ICD`.
+
+## Memory gate (14 Dec)
+
+Video memory overran the 4090 three times in a week, each found only on the PC: Mega Geometry copies (41 GB, 7 Dec),
+ray proxies on by default (9 Dec, ~16 GB to 23.7 GB peak), and captured merged MultiMesh BLASes on the cluster stack
+(14 Dec: 700 -> 1922 entries, 19 GB, 26.8 GB total). Lessons alone did not stop it, so it is a gate now.
+
+Practice elsewhere: Unreal's Low-Level Memory Tracker tags every allocation by system, and memreport and CSV captures
+of those tags are what budgets are checked against in automated runs; budgets per system, not one total.
+
+- tools/vram_gate.py reads RD_MEMORY_REPORT blocks (and the "RD memory categories" line when the build prints it):
+  FAIL when a category grows in 3 samples in a row by more than 64 MB after the scene settles (a cache with no bound),
+  FAIL when the projected total passes the budget (21 GB on the 4090: render buffers scaled by pixels, acceleration
+  structures by a driver factor), and the per-category meadow budget of docs/ideas/vram-budget.md as WARN until the
+  memory work reaches it (--category-budgets fail then).
+- precheck "memory" stage: one lavapipe launch of the grass bench path traced at 160x90 for 120 frames (~12 min). It
+  catches growth in the code paths that scene runs, not scene-scale totals: the meadow PT on lavapipe is too slow
+  (20 min without a first sample at 640x360) and Mesa's null-hardware layer is Intel-only (crashes on lavapipe).
+- Scene-scale totals are judged where the memory is: each scene's first launch of a new build on the PC is a short
+  memory smoke, judged live by the runner with the same rules, and every launch aborts on an OutOfVRAM line or a
+  total over budget (pc-jobs/BATCH-RULES.md).

@@ -487,9 +487,9 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return 0xFFu;
+		return ~rt_tiny_bit() & 0xFFu;
 	}
-	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
 }
 
 // ============================================================================
@@ -498,6 +498,51 @@ uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 
 #ifdef RT_DEBUG_ENABLED
 #define RT_VIS_DIRECTIONAL_SHADOW_BLOCKER 27
+
+// RT_VIS_TEXTURE_MIP (after NVIDIA's view of the same name, nvidia-pt-dlss-dev 964ff0ecba): the albedo texture's
+// mip at the hit, as sample_bindless_texture() reads it from the cone of material_uv_sample(). -1: none recorded
+// (no albedo texture, no mipmaps, or a custom shader's hit).
+float rt_debug_texture_mip = -1.0;
+
+// Max anisotropy the view assumes for anisotropic materials (the viewport's level is not passed to the shaders).
+#define RT_DEBUG_TEXTURE_MIP_MAX_ANISO 16.0
+
+// Level the bound samplers read texture p_tex_idx at through p_muv, after the mipmap bias; -1 without mipmaps.
+float rt_debug_texture_mip_level(uint p_tex_idx, MaterialUV p_muv, uint p_mat_flags) {
+	if (p_tex_idx == 0u) { // The default white texture: no albedo texture.
+		return -1.0;
+	}
+	int levels = textureQueryLevels(sampler2D(bindless_textures[nonuniformEXT(p_tex_idx)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT));
+	if (levels <= 1) {
+		return -1.0;
+	}
+	vec2 size = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(p_tex_idx)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
+	float lod;
+	if (p_muv.cone_grad && !p_muv.triplanar) {
+		// textureGrad: the major axis sets the level, divided by the anisotropy the sampler takes along it.
+		float major = max(length(p_muv.cone_dx * size), length(p_muv.cone_dy * size));
+		float minor = min(length(p_muv.cone_dx * size), length(p_muv.cone_dy * size));
+		float aniso = (p_mat_flags & RT_MAT_FLAG_ANISOTROPIC) != 0u ? min(major / max(minor, 1e-20), RT_DEBUG_TEXTURE_MIP_MAX_ANISO) : 1.0;
+		lod = log2(max(major / aniso, 1e-20));
+	} else {
+		// textureLod: the explicit level of sample_bindless_texture(), the base level without a cone.
+		lod = max(p_muv.cone_lod + 0.5 * log2(max(size.x * size.y, 1.0)), 0.0);
+	}
+	return clamp(lod + get_rt_param(RT_PARAM_TEXTURE_MIPMAP_BIAS), 0.0, float(levels - 1));
+}
+
+// Red (mip 0), orange, yellow, green, cyan, blue, purple, magenta (7+), blended between levels, over the albedo's
+// luminance. Gray: no mip recorded.
+vec3 debug_texture_mip_color(float p_mip, vec3 p_albedo) {
+	const vec3 palette[8] = vec3[](vec3(1.0, 0.0, 0.0), vec3(1.0, 0.5, 0.0), vec3(1.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0),
+			vec3(0.0, 1.0, 1.0), vec3(0.0, 0.25, 1.0), vec3(0.5, 0.0, 1.0), vec3(1.0, 0.0, 1.0));
+	float shade = mix(0.3, 1.0, clamp(luminance(p_albedo), 0.0, 1.0));
+	if (p_mip < 0.0) {
+		return vec3(0.5) * shade;
+	}
+	int level = min(int(p_mip), 7);
+	return mix(palette[level], palette[min(level + 1, 7)], p_mip - float(level)) * shade;
+}
 
 bool debug_is_camera_visible(uint p_geometry_idx, vec3 p_origin, vec3 p_direction, float p_t) {
 	rayQueryEXT rq;
@@ -672,6 +717,17 @@ void debug_visualize(int vis_mode, MaterialDebugInputs dbg, float alpha) {
 			}
 			ps.radiance = color;
 		}
+	} else if (vis_mode == RT_VIS_TEXTURE_MIP) {
+		// Metallic mirrors show what they reflect, whose cone carries on as in shading.
+		if (dbg.metallic >= 0.5 && dbg.roughness <= SINGULAR_ROUGHNESS_MAX && get_total_bounces(ps.packed_bounces_flags) < RT_GET_MAX_BOUNCES()) {
+			ps.packed_bounces_flags = inc_total_bounce(ps.packed_bounces_flags);
+			ps.hit_t = gl_HitTEXT;
+			ps.offset_normal = dbg.geometry_normal;
+			ps.next_ray_dir = reflect(gl_WorldRayDirectionEXT, dbg.normal);
+			path_pack(payload, ps);
+			return;
+		}
+		ps.radiance = debug_texture_mip_color(rt_debug_texture_mip, dbg.albedo);
 	} else if (vis_mode == RT_VIS_DIRECTIONAL_SHADOW_BLOCKER) {
 		ps.radiance = debug_directional_shadow_blocker(dbg.geometry_normal, rt_receiver_shadow_mask(RT_HIT_GEOMETRY_IDX));
 	} else if (vis_mode == RT_VIS_DYNAMIC_GEOMETRY) {
@@ -1145,11 +1201,14 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 
 // One next event estimation sample of the sky at a shaded point (raytracing_sky_nee_inc.glsl): a direction drawn
 // by the sky's brightness, the surface's whole response to it (as the lights: back light, coat, hair included),
-// one visibility ray, weighed against the bounce ray by the power heuristic over the same density the miss shader
-// weighs that ray with (surface_continuation_pdf()).
-vec3 rt_sky_light_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, inout uint rng_state) {
+// weighed against the bounce ray by the power heuristic over the same density the miss shader weighs that ray with
+// (surface_continuation_pdf()). Returns the light it brings if nothing is in the way, with the origin and direction
+// of its one visibility ray (rt_sky_visibility()); 0 when it brings none and needs no ray.
+vec3 rt_sky_light_candidate(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, inout uint rng_state, out vec3 r_origin, out vec3 r_dir) {
 	float pdf_l;
 	vec3 L = rt_sky_sample(rand2(rng_state), pdf_l);
+	r_origin = p_origin;
+	r_dir = L;
 	if (!(pdf_l > 0.0)) {
 		return vec3(0.0);
 	}
@@ -1162,14 +1221,13 @@ vec3 rt_sky_light_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties mater
 	if (all(lessThanEqual(f, vec3(0.0)))) {
 		return vec3(0.0);
 	}
-	vec3 origin = rt_shadow_origin(p_origin, L);
-	vec3 Le = rt_sky_bounce_radiance(origin, L);
+	r_origin = rt_shadow_origin(p_origin, L);
+	vec3 Le = rt_sky_bounce_radiance(r_origin, L);
 	if (all(lessThanEqual(Le, vec3(0.0)))) {
 		return vec3(0.0);
 	}
 	float w = rt_mis_power(pdf_l, rt_pt_continuation_pdf(N, V, L, material));
-	vec3 vis = rt_sky_visibility(origin, L, rng_state);
-	return f * Le * vis * (w / pdf_l);
+	return f * Le * (w / pdf_l);
 }
 
 // The multiple importance sampling weight of emission a bounce ray found on p_geometry_idx at
@@ -1267,6 +1325,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	rt_set_shadow_origins(hit_pos_offset, offset_ray_origin(h.hit_pos, -h.geometry_normal, gl_HitTEXT), h.geometry_normal);
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
+#ifdef RT_SHADOW_DEFER_NEE
+	uint light_req = 0xFFFFFFFFu; // the lights' queued shadow ray (the hit's first, 0), if they queued one (rt_shadow_select_sky())
+#endif
 	if (RT_GET_MAX_BOUNCES() == 0u) {
 		// Direct only: one ray per light group, plus the rasterizer's ambient.
 		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
@@ -1276,15 +1337,35 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 		// ReSTIR PT (raytracing_restir_pt_inc.glsl): the positional light's sample also goes to the reservoirs.
 		lit += rt_pt_x1_lights(hit_pos_offset, N, V, material, rng_state, light_count, layers, shadow_mask);
 	} else {
+#ifdef RT_SHADOW_DEFER_NEE
+		light_req = rt_shadow_req_count;
+#endif
 		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
+#ifdef RT_SHADOW_DEFER_NEE
+		light_req = rt_shadow_req_count > light_req ? light_req : 0xFFFFFFFFu;
+#endif
 	}
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
 	// Under bounces only: every vertex that bounces sampled the sky here, which the miss shader's weight relies on.
 	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active()) {
-		lit += rt_sky_light_sample(hit_pos_offset, N, V, material, rng_state);
+		vec3 sky_origin;
+		vec3 sky_dir;
+		vec3 sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, rng_state, sky_origin, sky_dir);
+		if (any(greaterThan(sky_light, vec3(0.0)))) {
+#ifdef RT_SHADOW_DEFER_NEE
+			// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights' and the
+			// sky's samples together (rt_shadow_select_sky()). The camera's hit and points seen in mirrors keep both.
+			if (p_is_indirect && light_req == 0u && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
+				sky_light *= rt_shadow_select_sky(sky_light, rng_state);
+			}
+#endif
+			if (any(greaterThan(sky_light, vec3(0.0)))) {
+				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
+			}
+		}
 	}
 #if defined(RT_SHADOW_DEFER_NEE) && !defined(RT_SHADOW_RESOLVE_AT_END)
 	lit += rt_shadow_resolve(rng_state);

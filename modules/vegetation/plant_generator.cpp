@@ -17,6 +17,8 @@
 /**************************************************************************/
 
 #include "plant_generator.h"
+#include "tree_generator.h"
+#include "vegetation_field_3d.h"
 #include "grass_field_3d.h"
 #include "vegetation_fire.h"
 #include "vegetation_light.h"
@@ -7913,11 +7915,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v4"; // v4: stored tree sources (v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v6"; // v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v3"; // v3: stored tree sources (v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v4"; // v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -7970,7 +7972,30 @@ bool set_load(const String &p_name, Variant &r_result, const char *p_stage = SET
 	return true;
 }
 
+// The field's numbers on each species' first mesh (VegetationField3D::prime_mesh_stats) before the set is stored, so a
+// launch that loads it reads none back from the GPU. Meshes PlantGenerator grew carry them already; trees and shrubs
+// from TreeGenerator are read back here once, in the launch that computes the set.
+void set_prime_mesh_stats(const Variant &p_value) {
+	switch (p_value.get_type()) {
+		case Variant::ARRAY: {
+			const Array a = p_value;
+			for (int i = 0; i < a.size(); i++) {
+				set_prime_mesh_stats(a[i]);
+			}
+		} break;
+		case Variant::OBJECT: {
+			const PlantSpecies *sp = Object::cast_to<PlantSpecies>(p_value.get_validated_object());
+			if (sp && !sp->get_meshes().is_empty()) {
+				VegetationField3D::prime_mesh_stats(sp->get_meshes()[0]);
+			}
+		} break;
+		default:
+			break;
+	}
+}
+
 void set_store(const String &p_name, const Variant &p_result, const char *p_stage = SET_STAGE) {
+	set_prime_mesh_stats(p_result);
 	// Species holding TreeGenerator near and variant sources are stored with them: a source stores its state (trees.md
 	// 8j), so the set loads back growing the same near meshes and variants as the launch that computed it.
 	Ref<Resource> holder;
@@ -8016,7 +8041,13 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 			r_seen.insert(o->get_instance_id());
 			if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(o)) {
 				const Ref<Shader> sh = sm->get_shader();
-				if (sh.is_valid()) {
+				const Ref<Shader> tree_live = p_replace ? TreeGenerator::shared_shader_for_loaded(sh) : Ref<Shader>();
+				if (tree_live.is_valid()) {
+					// A tree shader (TreeGenerator's shared ones): the live one for its code, fire code and all.
+					if (tree_live != sh) {
+						sm->set_shader(tree_live);
+					}
+				} else if (sh.is_valid()) {
 					const String code = sh->get_code();
 					const Ref<Shader> *live = r_by_code.getptr(code);
 					if (!live) {
@@ -10485,6 +10516,14 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		im = out;
 	}
 	Ref<ArrayMesh> mesh = im->get_mesh();
+	if (mesh.is_valid()) {
+		// What VegetationField3D reads from the mesh, from the arrays still here (no GPU read back when it sets up).
+		TypedArray<Array> surface_arrays;
+		for (int i = 0; i < im->get_surface_count(); i++) {
+			surface_arrays.push_back(im->get_surface_arrays(i));
+		}
+		VegetationField3D::prime_mesh_stats(mesh, surface_arrays);
+	}
 	if (lods && mesh.is_valid()) {
 		const Ref<ArrayMesh> shadow = _shadow_texel_mesh(im, mesh);
 		if (shadow.is_valid()) {
