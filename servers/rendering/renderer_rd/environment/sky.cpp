@@ -171,7 +171,13 @@ layout(set = 4, binding = 1, r32f) uniform restrict writeonly image2D sky_out_de
 #endif
 
 void main() {
-#ifdef USE_CUBEMAP_PASS
+#if defined(USE_PANORAMA_PASS)
+	// A band of columns of the far panorama: params.projection holds its size and the band's first and last column;
+	// the dispatch starts on an even column so the quads are whole.
+	vec2 size = params.projection.xy;
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy) + ivec2(int(params.projection.z) & ~1, 0);
+	bool store = pixel.x >= int(params.projection.z) && pixel.x < int(params.projection.w);
+#elif defined(USE_CUBEMAP_PASS)
 	// A band of rows of the radiance map (time slicing): params.projection holds the map's size and the band's first
 	// and last row; the dispatch starts on an even row so the quads match the raster pass's.
 	vec2 size = params.projection.xy;
@@ -277,6 +283,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	uses_position = false;
 	uses_light = false;
 	uses_radiance = false;
+	uses_panorama = false;
 	bool uses_segments = false;
 
 	actions.render_mode_flags["use_half_res_pass"] = &uses_half_res;
@@ -286,6 +293,8 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["TIME"] = &uses_time;
 	actions.usage_flag_pointers["RADIANCE"] = &uses_radiance;
 	actions.usage_flag_pointers["REPROJECTION_SEGMENT"] = &uses_segments;
+	actions.usage_flag_pointers["AT_PANORAMA_PASS"] = &uses_panorama;
+	actions.usage_flag_pointers["far_panorama"] = &uses_panorama;
 	actions.usage_flag_pointers["POSITION"] = &uses_position;
 	actions.usage_flag_pointers["LIGHT0_ENABLED"] = &uses_light;
 	actions.usage_flag_pointers["LIGHT0_ENERGY"] = &uses_light;
@@ -887,10 +896,30 @@ void SkyRD::Sky::free_octmap_quarter() {
 	octmap_quarter_size = Size2i();
 }
 
+void SkyRD::Sky::free_panorama() {
+	for (int i = 0; i < 2; i++) {
+		if (panorama_color[i].is_valid()) {
+			RD::get_singleton()->free_rid(panorama_color[i]);
+			panorama_color[i] = RID();
+		}
+		if (panorama_depth[i].is_valid()) {
+			RD::get_singleton()->free_rid(panorama_depth[i]);
+			panorama_depth[i] = RID();
+		}
+	}
+	panorama_size = Size2i();
+	panorama_read = -1;
+	panorama_build = 0;
+	panorama_column = 0;
+	panorama_finished = false;
+	panorama_material = nullptr;
+}
+
 void SkyRD::Sky::free() {
 	free_radiance();
 	free_octmap_half();
 	free_octmap_quarter();
+	free_panorama();
 	reflection.clear_reflection_data();
 
 	if (uniform_buffer.is_valid()) {
@@ -924,7 +953,9 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 		RD::Uniform u;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.binding = 1; // half res
-		if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
+		if (p_version == SKY_TEXTURE_SET_PANORAMA) {
+			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		} else if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
 			if (octmap_half.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_HALF_RES) {
 				u.append_id(octmap_half); // time-sliced: the half-resolution pass kept between frames
 			} else if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 2 && reflection.layers[0].mipmaps[1].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_HALF_RES) {
@@ -946,7 +977,9 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 		RD::Uniform u;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.binding = 2; // quarter res
-		if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
+		if (p_version == SKY_TEXTURE_SET_PANORAMA) {
+			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		} else if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
 			if (octmap_quarter.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_QUARTER_RES) {
 				u.append_id(octmap_quarter); // time-sliced: the quarter resolution pass in its own texture
 			} else if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 3 && reflection.layers[0].mipmaps[2].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_QUARTER_RES) {
@@ -963,6 +996,21 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 			}
 		}
 		uniforms.push_back(u);
+	}
+	{
+		// The far panorama the passes read (rendering/environment/sky/far_panorama); black in its own pass and when
+		// there is none (the scene data's far_panorama_origin.w then says so).
+		const bool read = panorama_read >= 0 && p_version != SKY_TEXTURE_SET_PANORAMA && panorama_color[panorama_read].is_valid();
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 3;
+		u.append_id(read ? panorama_color[panorama_read] : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+		RD::Uniform d;
+		d.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		d.binding = 4;
+		d.append_id(read ? panorama_depth[panorama_read] : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(d);
 	}
 
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(p_default_shader_rd, SKY_SET_TEXTURES, uniforms);
@@ -1153,6 +1201,7 @@ void SkyRD::init() {
 				compute_modes.push_back("\n#define USE_HALF_RES_PASS\n"); // SKY_COMPUTE_VERSION_HALF_RES
 				compute_modes.push_back("\n#define USE_QUARTER_RES_PASS\n"); // SKY_COMPUTE_VERSION_QUARTER_RES
 				compute_modes.push_back("\n#define USE_CUBEMAP_PASS\n#define USE_HALF_RES_PASS\n"); // SKY_COMPUTE_VERSION_OCTMAP_HALF_RES
+				compute_modes.push_back("\n#define USE_PANORAMA_PASS\n#define USE_HALF_RES_PASS\n"); // SKY_COMPUTE_VERSION_PANORAMA
 				sky_compute.shader.initialize(compute_modes, defines);
 				sky_compute.supported = true;
 				sky_compute.main_queue = env == "compute";
@@ -1243,6 +1292,11 @@ void SkyRD::init() {
 		actions.renames["REPROJECTION_SEGMENTS"] = "uint(SKY_SEGMENT_COUNT)";
 		actions.renames["segment_front_transmittance"] = "sky_segment_front_transmittance";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
+		// The far panorama (rendering/environment/sky/far_panorama, sky.glsl).
+		actions.renames["AT_PANORAMA_PASS"] = "AT_PANORAMA_PASS";
+		actions.renames["PANORAMA_ORIGIN"] = "sky_scene_data.far_panorama_origin";
+		actions.renames["far_panorama"] = "sky_far_panorama";
+		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
 		actions.custom_samplers["RADIANCE"] = "SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
@@ -1390,6 +1444,13 @@ void sky() {
 			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 			u.binding = 2;
 			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE));
+			uniforms.push_back(u);
+		}
+		for (int binding = 3; binding <= 4; binding++) { // no far panorama
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+			u.binding = binding;
+			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 			uniforms.push_back(u);
 		}
 
@@ -1627,14 +1688,11 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 			}
 		}
 
-		if (!light_data_dirty && sky_scene_state.directional_light_updates > 0) {
-			// The lights changed before the other buffer's last write: this one still holds the older lights.
-			sky_scene_state.directional_light_updates--;
-			RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.last_frame_directional_lights);
-		}
+		// Each setup writes its own buffer of the ring: a few hundred bytes. Written only when the lights changed (and
+		// once more for the other buffer), one buffer of the two could keep another viewport's lights (the boot splash's
+		// world draws none): once that viewport was gone, every other frame's sky drew no clouds.
+		RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.directional_lights);
 		if (light_data_dirty) {
-			RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.directional_lights);
-			sky_scene_state.directional_light_updates = 1;
 
 			SkyDirectionalLightData *temp = sky_scene_state.last_frame_directional_lights;
 			sky_scene_state.last_frame_directional_lights = sky_scene_state.directional_lights;
@@ -1737,6 +1795,8 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 	sky_scene_state.ubo.reprojection_period = reprojection_mode == 1 ? 64 : (reprojection_mode == 2 ? 256 : 16);
 	sky_scene_state.ubo.reproject_tile = 0; // set by _reproject_half_res for its own pass
 
+	_far_panorama_setup(sky, shader_data, material, p_render_data->scene_data->cam_transform.origin);
+
 	RD::get_singleton()->buffer_update(sky_scene_state.uniform_buffer, 0, sizeof(SkySceneState::UBO), &sky_scene_state.ubo);
 }
 
@@ -1769,6 +1829,8 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 	SkyShaderData *shader_data = material->shader_data;
 
 	ERR_FAIL_NULL(shader_data);
+
+	_far_panorama_draw(sky, shader_data, material, p_time, p_luminance_multiplier, p_brightness_multiplier);
 
 	RSE::SkyMode sky_mode = sky->internal_mode;
 	bool update_single_frame = sky_mode == RSE::SKY_MODE_REALTIME || sky_mode == RSE::SKY_MODE_QUALITY;
@@ -2088,7 +2150,15 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	push_constant.border_size[1] = p_size.y;
 	const bool octmap = p_version == SKY_COMPUTE_VERSION_OCTMAP_HALF_RES;
 	Size2i dispatch_size = p_size;
-	if (octmap) {
+	if (p_version == SKY_COMPUTE_VERSION_PANORAMA) {
+		// The far panorama's band of columns (p_band.x, its width): the size and the band, as the radiance map's rows.
+		push_constant.projection[0] = p_size.x;
+		push_constant.projection[1] = p_size.y;
+		push_constant.projection[2] = p_band.position.x;
+		push_constant.projection[3] = p_band.position.x + p_band.size.x;
+		const int first_column = p_band.position.x & ~1;
+		dispatch_size = Size2i(p_band.position.x + p_band.size.x - first_column, p_size.y);
+	} else if (octmap) {
 		// The radiance map pass has no projection: it carries the map's size and the band; border_size is the map's.
 		push_constant.projection[0] = p_size.x;
 		push_constant.projection[1] = p_size.y;
@@ -2109,7 +2179,7 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	const RID material_set = p_material->get_parameters_uniform_set_for_shader(shader, SKY_SET_MATERIAL, p_shader_data->texture_uniforms, p_shader_data->ubo_size, true);
 	const RID fog_set = cache->get_cache(shader, SKY_SET_FOG, RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 0, sky_scene_state.fog_texture));
 	RID output_set;
-	if (p_version == SKY_COMPUTE_VERSION_HALF_RES) { // The only variant with REPROJECTION_DEPTH's target.
+	if (p_version == SKY_COMPUTE_VERSION_HALF_RES || p_version == SKY_COMPUTE_VERSION_PANORAMA) { // The variants with REPROJECTION_DEPTH's target.
 		output_set = cache->get_cache(shader, SKY_COMPUTE_SET_OUTPUT, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 0, p_color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, p_depth));
 	} else {
 		output_set = cache->get_cache(shader, SKY_COMPUTE_SET_OUTPUT, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 0, p_color));
@@ -2128,6 +2198,125 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	// Whole 2 x 2 quads, as a fragment shader's (the extra invocations store nothing).
 	rd->compute_list_dispatch_threads(compute_list, (dispatch_size.x + 1) & ~1, (dispatch_size.y + 1) & ~1, 1);
 	rd->compute_list_end();
+}
+
+bool SkyRD::_far_panorama_enabled(const SkyShaderData *p_shader_data) const {
+	static const String env = OS::get_singleton()->get_environment("RD_SKY_PANORAMA");
+	const bool on = env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/environment/sky/far_panorama") : env.to_int() != 0;
+	// The panorama pass is the compute variant alone, one invocation a pixel (a segmented march composites its segments
+	// for a screen's pixels; the panorama keeps what the shader wrote as it is).
+	return on && p_shader_data && p_shader_data->uses_panorama && p_shader_data->uses_half_res && sky_compute.supported && sky_scene_state.view_count == 1 &&
+			_compute_segments() == 1 && p_shader_data->compute_segments <= 1 && p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_PANORAMA].is_valid() &&
+			p_shader_data->is_compute_ready(SKY_COMPUTE_VERSION_PANORAMA);
+}
+
+void SkyRD::_far_panorama_setup(Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, const Vector3 &p_position) {
+	// Far panorama (rendering/environment/sky/far_panorama): a band of directions round the horizon, drawn by the sky's
+	// own half resolution pass (AT_PANORAMA_PASS) from the camera, a band of columns a frame, as Unreal's real-time sky
+	// light capture is spread over frames and Nubis' (Schneider 2015, 2023) and Frostbite's (Hillaire 2016) skies keep
+	// their far clouds for many frames. The screen's and the radiance map's passes read what lies past a distance of
+	// the shader's choosing from it instead of marching it, so their longest rays (the grazing ones over the horizon)
+	// end there. Two take turns: the passes read the last finished one while the next is drawn.
+	SkySceneState::UBO &u = sky_scene_state.ubo;
+	u.far_panorama_origin[0] = u.far_panorama_origin[1] = u.far_panorama_origin[2] = u.far_panorama_origin[3] = 0.0f;
+	u.far_panorama_band[0] = u.far_panorama_band[1] = u.far_panorama_band[2] = u.far_panorama_band[3] = 0.0f;
+	if (!p_sky) {
+		return;
+	}
+	if (!_far_panorama_enabled(p_shader_data) || texture_format != RD::DATA_FORMAT_R16G16B16A16_SFLOAT) {
+		if (p_sky->panorama_size != Size2i()) {
+			p_sky->free_panorama();
+		}
+		return;
+	}
+	const Vector2i size_setting = GLOBAL_GET_CACHED(Vector2i, "rendering/environment/sky/far_panorama_size");
+	const Size2i size(CLAMP(size_setting.x, 64, 16384) & ~1, CLAMP(size_setting.y, 8, 4096));
+	Vector2 elevation = GLOBAL_GET_CACHED(Vector2, "rendering/environment/sky/far_panorama_elevation");
+	elevation.x = CLAMP(elevation.x, -90.0f, 89.0f);
+	elevation.y = CLAMP(elevation.y, elevation.x + 1.0f, 90.0f);
+	Vector3 sun;
+	if (sky_scene_state.ubo.directional_light_count > 0) {
+		sun = Vector3(sky_scene_state.directional_lights[0].direction[0], sky_scene_state.directional_lights[0].direction[1], sky_scene_state.directional_lights[0].direction[2]);
+	}
+	if (p_sky->panorama_size != size) {
+		p_sky->free_panorama();
+		RD::TextureFormat tf;
+		tf.width = size.x;
+		tf.height = size.y;
+		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		for (int i = 0; i < 2; i++) {
+			tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+			p_sky->panorama_color[i] = RD::get_singleton()->texture_create(tf, RD::TextureView());
+			RD::get_singleton()->set_resource_name(p_sky->panorama_color[i], vformat("Sky Far Panorama %d", i));
+			tf.format = RD::DATA_FORMAT_R32_SFLOAT;
+			p_sky->panorama_depth[i] = RD::get_singleton()->texture_create(tf, RD::TextureView());
+			RD::get_singleton()->set_resource_name(p_sky->panorama_depth[i], vformat("Sky Far Panorama Depth %d", i));
+		}
+		p_sky->panorama_size = size;
+	}
+	// What it sees jumps (another sky, the sun more than a degree from where the one being read was drawn with): the one
+	// being read goes, and the next is drawn from the start. The sun's slow travel is followed by the turns.
+	const float jump = Math::cos(Math::deg_to_rad(1.0f));
+	const bool sun_jump = p_sky->panorama_read >= 0 && (sun.is_zero_approx() != p_sky->panorama_sun[p_sky->panorama_read].is_zero_approx() ||
+																(!sun.is_zero_approx() && sun.normalized().dot(p_sky->panorama_sun[p_sky->panorama_read].normalized()) < jump));
+	if (p_sky->panorama_material != p_material || sun_jump) {
+		p_sky->panorama_material = p_material;
+		p_sky->panorama_read = -1;
+		p_sky->panorama_column = 0;
+		p_sky->panorama_finished = false;
+	}
+	if (p_sky->panorama_finished) {
+		p_sky->panorama_read = p_sky->panorama_build;
+		p_sky->panorama_build ^= 1;
+		p_sky->panorama_column = 0;
+		p_sky->panorama_finished = false;
+	}
+	if (p_sky->panorama_column == 0) {
+		p_sky->panorama_origin[p_sky->panorama_build] = p_position;
+		p_sky->panorama_sun[p_sky->panorama_build] = sun;
+	}
+	if (p_sky->panorama_read >= 0) {
+		const Vector3 &o = p_sky->panorama_origin[p_sky->panorama_read];
+		u.far_panorama_origin[0] = o.x;
+		u.far_panorama_origin[1] = o.y;
+		u.far_panorama_origin[2] = o.z;
+		u.far_panorama_origin[3] = 1.0f;
+	}
+	u.far_panorama_band[0] = Math::deg_to_rad(elevation.x);
+	u.far_panorama_band[1] = Math::deg_to_rad(elevation.y);
+	u.far_panorama_band[2] = size.y;
+	u.far_panorama_band[3] = size.x;
+}
+
+void SkyRD::_far_panorama_draw(Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, float p_time, float p_luminance_multiplier, float p_brightness_multiplier) {
+	if (!p_sky || p_sky->panorama_size == Size2i() || p_sky->panorama_finished || p_sky->panorama_material != p_material || !_far_panorama_enabled(p_shader_data)) {
+		return;
+	}
+	const Size2i size = p_sky->panorama_size;
+	const int frames = CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/far_panorama_frames"), 1, 1024);
+	// Whole pairs of columns a frame, so each band's quads are whole.
+	const int per = MIN(((size.x + frames - 1) / frames + 1) & ~1, size.x);
+	const int x0 = p_sky->panorama_column;
+	const int x1 = MIN(x0 + per, size.x);
+	const int b = p_sky->panorama_build;
+
+	RENDER_TIMESTAMP("Sky Far Panorama");
+	RD::get_singleton()->draw_command_begin_label("Sky Far Panorama");
+	// Nothing reads the panorama being drawn until it is finished, so its bands run beside the whole frame on the async
+	// compute queue, as the radiance map's band.
+	const bool async = !sky_compute.main_queue && RD::get_singleton()->has_async_compute_for_images();
+	if (async) {
+		RD::get_singleton()->set_async_compute_scope(true);
+	}
+	RID texture_set = p_sky->get_textures(SKY_TEXTURE_SET_PANORAMA, p_shader_data->compute_shaders[SKY_COMPUTE_VERSION_PANORAMA], Ref<RenderSceneBuffersRD>(), false);
+	_compute_sky(p_shader_data, p_material, SKY_COMPUTE_VERSION_PANORAMA, texture_set, p_sky->panorama_color[b], p_sky->panorama_depth[b], size, p_time, Projection(), Basis(), p_sky->panorama_origin[b], p_luminance_multiplier, p_brightness_multiplier, Rect2i(x0, 0, x1 - x0, size.y));
+	if (async) {
+		RD::get_singleton()->set_async_compute_scope(false);
+	}
+	RD::get_singleton()->draw_command_end_label();
+
+	p_sky->panorama_column = x1;
+	p_sky->panorama_finished = x1 >= size.x;
 }
 
 int SkyRD::_reprojection_mode() const {

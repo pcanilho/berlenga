@@ -306,3 +306,62 @@ specialization constants, so all 19 custom hit groups compiled again.
   locks inside vkCreate*Pipelines is internal synchronization of the VkPipelineCache object"), so a long compile on
   another thread could hold every device call. The size check and the save now run on the save task under a lock of
   their own, at most once per half second.
+
+## Pipelines across launches (14 Dec)
+
+The 14 Dec 4090 run (build bc9ff6ff) spent 80-165 s per path traced launch in PT_PIPELINE builds, and a second
+launch of the same build and scene (deer wood, O1 then O2) spent 80 s again: one 15-group rebuild read
+`shaders 10 ms pipeline 24276 ms`. Raster pipelines were cold too: the valley's first launch waited 260 s on
+PipelineCompilation tasks (terrain and Sea materials), the next launch 1.3 s.
+
+Causes found:
+- Library-only RT links skipped the pipeline cache (8 Dec, above), on the premise that such a link compiles nothing.
+  It does real work: Mesa RADV builds the traversal shader and lowers inlined any-hit/intersection stages at link
+  (radv_pipeline_rt.c, `traversal_needed = !library`), and keys the linked pipeline on its libraries' stage hashes
+  (content, not handles), so a cached link can hit in the next process. NVIDIA does not document its key; the PC
+  run measures it.
+- Each build deleted every other build's cache file. The PC runs builds A, B and a Streamline build in turn on one
+  project, so each launch of one wiped the others' caches.
+
+Practice elsewhere: Unreal's automated perf tests run one process per map and get PSOs from precaching plus a
+bundled PSO cache, so no test pays compile. VK_KHR_pipeline_binary (app-stored pipeline binaries, bounded and
+evictable) is the Khronos route for app-managed caches; its proposal says nothing on linked RT pipelines, so it
+waits until the cache route is measured.
+
+Changes:
+- rendering/pathtracing/precompile/cache_links (on): library-only links go through the pipeline cache.
+- RT_LINK lines split each RT pipeline build into library time (with libraries built) and link time.
+- rendering/rendering_device/pipeline_cache/kept_builds (3): the newest builds' files are kept, older deleted.
+- rendering/rendering_device/pipeline_cache/seed_from_previous_build (on): a build with no file starts from the
+  newest other build's file while it is under half of max_size_mb (unchanged shaders hit; the bound stops entries
+  piling up across builds).
+
+PC check (first launch after a build, then a second): RT_LINK link ms on the second launch, PipelineCompilation
+waits on the valley's first launch of a new build, and the "Updated PSO cache" size after a run.
+
+## Link once per scene load (14 Dec)
+
+Run 1 on the 4090 (b929137b) still linked each variant several times while a scene loaded: a variant rebuilt with 1,
+2, 10, 13 groups as the materials registered (8 Dec meadow: 1, 10, 11, 13), and each link of libraries costs 5-25 s
+per variant on NVIDIA (PT_PIPELINE `pipeline` ms) and 6-9 s on lavapipe (RT_LINK lines, 14 Dec CI). PR 514's cache
+makes a repeated link cheap only when exactly the same set is linked again; the intermediate sets differ launch to
+launch with arrival timing.
+
+Practice: D3D12 grows a state object incrementally (`AddToStateObject`), which NVIDIA's ray tracing best practices
+recommend for streaming in hit groups; Vulkan has no equivalent, every `vkCreateRayTracingPipelinesKHR` with
+libraries is a full link (Vulkan guide, ray tracing chapter; VK_EXT_pipeline_library_group_handles only keeps group
+handles stable across links). Unreal precaches the PSOs content will use and creates them once off the render thread
+(PSO precaching docs; Epic tech blog "Game engines and shader stuttering"). So: gather what is known, link once.
+
+Change (rendering/pathtracing/precompile/recorded_hit_groups, on): next to the hit group slot file the renderer now
+records each material's hit group source (RaytracingSPIRV/hit_group_entries.bin: the preprocessed vertex/fragment and
+intersection code, uniform layout, texture uniforms and the flags that pick the hit group variant). At start-up the
+slots the last launch held are filled from that record and marked ready, so the first rebuild of each variant links
+the whole recorded set at once. When the material arrives and its entry matches the record exactly, it takes its slot
+with no rebuild; an edited material gets a new slot (one rebuild, as before) and the stale slot stays unused until the
+next launch rewrites the record. A first launch (no record) behaves as before. Logged once as
+`PT_PIPELINE recorded hit groups: N of the last launch's materials built at start-up`. No timing heuristics: the
+link set comes from what the scene used, not from waiting for arrivals (a hold-and-wait variant was tried and dropped).
+
+Check: the PT_PIPELINE rebuilding count per variant on a second launch (cloud: grass bench twice; PC: run 3's meadow
+launches), image unchanged.

@@ -76,6 +76,73 @@ body {
 	margin: 0 auto;
 }
 
+/* Berlenga: the engine's boot splash, drawn by the page while the game downloads (see the script below). */
+#status-splash.berlenga, #status-progress.berlenga {
+	visibility: hidden;
+}
+
+#status-loader, #status-loader-glow, #status-loader-sheen {
+	position: absolute;
+	left: 0;
+	top: 0;
+	pointer-events: none;
+}
+
+#status-loader-glow, #status-loader-sheen {
+	opacity: 0;
+	overflow: hidden;
+	will-change: opacity, transform;
+}
+
+#status-loader-glow.on {
+	opacity: 1;
+}
+
+#status-loader-glow > div {
+	width: 100%;
+	height: 100%;
+	border-radius: 50%;
+	animation: status-loader-breathe 1.6s linear infinite;
+}
+
+#status-loader-sheen.on {
+	opacity: 1;
+}
+
+#status-loader-sheen > div {
+	height: 100%;
+	animation: status-loader-sheen 1.6s linear infinite;
+}
+
+/* Opacity and transform animations run on the compositor, so they keep moving while the engine starts and the
+   page's main thread is busy. */
+@keyframes status-loader-breathe {
+	0% { opacity: 0.75; }
+	25% { opacity: 1.0; }
+	50% { opacity: 0.75; }
+	75% { opacity: 0.5; }
+	100% { opacity: 0.75; }
+}
+
+@keyframes status-loader-sheen {
+	from { transform: translateX(var(--sheen-from)); }
+	to { transform: translateX(var(--sheen-to)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	#status-loader-glow > div, #status-loader-sheen > div {
+		animation: none;
+	}
+	#status-loader-sheen > div {
+		display: none;
+	}
+}
+
+#status.fade-out {
+	transition: opacity 0.35s;
+	opacity: 0;
+}
+
 #status-notice {
 	background-color: #5b3943;
 	border-radius: 0.5rem;
@@ -102,8 +169,20 @@ body {
 		</noscript>
 
 		<div id="status">
-			<img id="status-splash" class="$GODOT_SPLASH_CLASSES" src="$GODOT_SPLASH" alt="">
+			<img
+				id="status-splash"
+				class="$GODOT_SPLASH_CLASSES"
+				src="$GODOT_SPLASH"
+				alt=""
+			>
 			<progress id="status-progress"></progress>
+			<canvas id="status-loader"></canvas>
+			<div id="status-loader-sheen">
+				<div></div>
+			</div>
+			<div id="status-loader-glow">
+				<div></div>
+			</div>
 			<div id="status-notice"></div>
 		</div>
 
@@ -121,17 +200,330 @@ const engine = new Engine(GODOT_CONFIG);
 	let initializing = true;
 	let statusMode = '';
 
+	// Berlenga: the engine's boot splash, drawn by the page while the game downloads, in the engine's own pixels, so
+	// that when the engine starts it carries on in the same place (docs/ideas/boot-splash-progress.md, "Web").
+	// The default mark gets the progress ring with its breathing lamp head; a custom image gets the two-segment line.
+	// The download fills PAGE_SHARE of the loading segment and the engine continues from there.
+	const loader = (function () {
+		const PAGE_SHARE = 0.6;
+		const LINE_DELAY = 0.6; // Seconds before the line shows: shorter waits read as a flicker.
+		const EASE = 6.0;
+		const MARK_CENTER = [399.5, 254.5]; // The mark's centre and ring radius in the default 800 x 600 image.
+		const MARK_RADIUS = 74.5;
+		const LINE_FILL = 'rgb(224, 224, 230)'; // The silver of the mark.
+		// The step under way, as the engine names its own: the download, then the engine starting (wasm compile, setup).
+		const DOWNLOADING = 'DOWNLOADING';
+		const STARTING = 'STARTING ENGINE';
+		const FONT = '600 {size}px "Open Sans", "Segoe UI", "Noto Sans", Roboto, Helvetica, Arial, sans-serif';
+
+		const splash = document.getElementById('status-splash');
+		const canvas = document.getElementById('status-loader');
+		const glow = document.getElementById('status-loader-glow');
+		const sheen = document.getElementById('status-loader-sheen');
+		const classes = splash.classList;
+		if (!canvas.getContext || classes.contains('show-progress--false')) {
+			canvas.remove();
+			glow.remove();
+			sheen.remove();
+			return null;
+		}
+		const ctx = canvas.getContext('2d');
+		const defaultMark = classes.contains('default-mark--true');
+		const showImage = !classes.contains('show-image--false');
+		let stretchMode = 1;
+		classes.forEach(function (c) {
+			if (c.startsWith('stretch-mode--')) {
+				stretchMode = parseInt(c.substring(14), 10);
+			}
+		});
+		if (defaultMark) {
+			stretchMode = 0; // The engine draws its default mark unscaled.
+		}
+		splash.classList.add('berlenga');
+		statusProgress.classList.add('berlenga');
+
+		function parseColor(css) {
+			const m = css.match(/[\d.]+/g) || ['0', '0', '0'];
+			return [Number(m[0]), Number(m[1]), Number(m[2])];
+		}
+		function towardWhite(rgb, t, a) {
+			return `rgba(${rgb.map((v) => Math.round(v + (255 - v) * t)).join(', ')}, ${a})`;
+		}
+		const bg = parseColor(getComputedStyle(statusOverlay).backgroundColor);
+
+		// As RenderingServerTypes::get_splash_stretched_screen_rect().
+		function imageRect(iw, ih, ww, wh) {
+			switch (stretchMode) {
+			case 0:
+				return [Math.floor((ww - iw) / 2), Math.floor((wh - ih) / 2), iw, ih];
+			case 1:
+				if (ww > wh) {
+					return [(ww - iw * wh / ih) / 2, 0, iw * wh / ih, wh];
+				}
+				return [0, (wh - ih * ww / iw) / 2, ww, ih * ww / iw];
+			case 2:
+				return [0, (wh - ih * ww / iw) / 2, ww, ih * ww / iw];
+			case 3:
+				return [(ww - iw * wh / ih) / 2, 0, iw * wh / ih, wh];
+			case 4:
+				if (ww / wh > iw / ih) {
+					return [0, (wh - ih * ww / iw) / 2, ww, ih * ww / iw];
+				}
+				return [(ww - iw * wh / ih) / 2, 0, iw * wh / ih, wh];
+			default:
+				return [0, 0, ww, wh];
+			}
+		}
+
+		const start = performance.now();
+		let downloaded = 0; // Fraction of the download, from the engine's onProgress.
+		let shown = 0; // Loading segment drawn, eased toward its target, never moving back.
+		let last = start;
+		let running = true;
+		let lastHead = '';
+		let lastSheen = '';
+
+		function scale() {
+			return Math.max(1, Math.round(canvas.height / 1080 * 2) * 0.5);
+		}
+
+		const ascents = {};
+		function fontAscent(size) {
+			if (!(size in ascents)) {
+				ctx.font = FONT.replace('{size}', size);
+				const m = ctx.measureText('H');
+				ascents[size] = Math.round(m.fontBoundingBoxAscent || size * 1.07);
+			}
+			return ascents[size];
+		}
+
+		function drawCaption(label, percent, x, baseline, centered, right, size, tracking, color) {
+			ctx.font = FONT.replace('{size}', size);
+			ctx.fillStyle = color;
+			ctx.textBaseline = 'alphabetic';
+			const chars = Array.from(label);
+			let labelW = 0;
+			chars.forEach(function (ch, i) {
+				labelW += ctx.measureText(ch).width + (i + 1 < chars.length ? tracking : 0);
+			});
+			const percentW = ctx.measureText(percent).width;
+			const gap = percent ? Math.round(10 * scale()) : 0;
+			let cx = centered ? Math.round((canvas.width - labelW - gap - percentW) / 2) : x;
+			chars.forEach(function (ch) {
+				ctx.fillText(ch, cx, baseline);
+				cx += ctx.measureText(ch).width + tracking;
+			});
+			if (centered) {
+				ctx.fillText(percent, cx - tracking + gap, baseline);
+			} else {
+				ctx.fillText(percent, right - percentW, baseline);
+			}
+		}
+
+		function pill(x0, x1In, y, h, color) {
+			const x1 = Math.max(x1In, x0 + h);
+			const r = h * 0.5;
+			ctx.fillStyle = color;
+			ctx.beginPath();
+			ctx.moveTo(x0 + r, y);
+			ctx.lineTo(x1 - r, y);
+			ctx.arc(x1 - r, y + r, r, -Math.PI / 2, Math.PI / 2);
+			ctx.lineTo(x0 + r, y + h);
+			ctx.arc(x0 + r, y + r, r, Math.PI / 2, Math.PI * 1.5);
+			ctx.fill();
+		}
+
+		function draw(now) {
+			const dpr = window.devicePixelRatio || 1;
+			const ww = Math.max(1, Math.round(window.innerWidth * dpr));
+			const wh = Math.max(1, Math.round(window.innerHeight * dpr));
+			if (canvas.width !== ww || canvas.height !== wh) {
+				canvas.width = ww;
+				canvas.height = wh;
+				canvas.style.width = `${window.innerWidth}px`;
+				canvas.style.height = `${window.innerHeight}px`;
+			}
+			const dt = Math.min(0.25, (now - last) / 1000);
+			last = now;
+			const target = PAGE_SHARE * downloaded;
+			shown = Math.max(shown, shown + (target - shown) * Math.min(1, dt * EASE));
+			const elapsed = (now - start) / 1000;
+
+			ctx.clearRect(0, 0, ww, wh);
+			let rect = null;
+			if (showImage && splash.complete && splash.naturalWidth > 0) {
+				rect = imageRect(splash.naturalWidth, splash.naturalHeight, ww, wh);
+				ctx.imageSmoothingEnabled = !classes.contains('use-filter--false');
+				ctx.drawImage(splash, rect[0], rect[1], rect[2], rect[3]);
+			}
+
+			const s = scale();
+			const alpha = Math.min(1, Math.max(0, (elapsed - LINE_DELAY) / 0.3));
+			const fontSize = Math.round(11 * s);
+			const tracking = 0.14 * fontSize;
+			const text = towardWhite(bg, 0.6, alpha);
+			const track = towardWhite(bg, 0.16, alpha);
+			ctx.globalAlpha = 1;
+			if (alpha <= 0) {
+				glow.classList.remove('on');
+				sheen.classList.remove('on');
+				return;
+			}
+
+			if (defaultMark && rect) {
+				const k = rect[3] / splash.naturalHeight;
+				const cx = Math.round(rect[0] + MARK_CENTER[0] * k) + 0.5;
+				const cy = Math.round(rect[1] + MARK_CENTER[1] * k) + 0.5;
+				const radius = (MARK_RADIUS + 13.5) * k;
+				const width = Math.max(1.5, 2 * s);
+				const fraction = 0.5 * shown;
+				ctx.lineWidth = width;
+				ctx.strokeStyle = track;
+				ctx.beginPath();
+				ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+				ctx.stroke();
+				const end = -Math.PI / 2 + Math.PI * 2 * fraction;
+				if (fraction > 0.002) {
+					ctx.strokeStyle = LINE_FILL;
+					ctx.globalAlpha = alpha;
+					ctx.beginPath();
+					ctx.arc(cx, cy, radius, -Math.PI / 2, end);
+					ctx.stroke();
+					ctx.globalAlpha = 1;
+				}
+				// The lamp head: a bright core here, its breathing glow a composited element (stacked discs, as the engine).
+				const hx = cx + Math.cos(end) * radius;
+				const hy = cy + Math.sin(end) * radius;
+				ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+				ctx.beginPath();
+				ctx.arc(hx, hy, 2.2 * s, 0, Math.PI * 2);
+				ctx.fill();
+				const gr = 11 * s;
+				const key = `${hx.toFixed(1)},${hy.toFixed(1)},${gr},${dpr}`;
+				if (key !== lastHead) {
+					lastHead = key;
+					const stops = [];
+					// Four discs of radius 11, 8.5, 6 and 3.5 (x scale), each adding 9% white: alpha 1-(1-0.09)^n inside n discs.
+					[3.5, 6, 8.5, 11].forEach(function (r, i) {
+						const a = 1 - (1 - 0.09) ** (4 - i);
+						const pct = (r / 11) * 100;
+						stops.push(`rgba(255, 255, 255, ${a.toFixed(4)}) ${(pct - 0.01).toFixed(2)}%`);
+						if (i < 3) {
+							const b = 1 - (1 - 0.09) ** (3 - i);
+							stops.push(`rgba(255, 255, 255, ${b.toFixed(4)}) ${pct.toFixed(2)}%`);
+						}
+					});
+					stops.push('rgba(255, 255, 255, 0) 100%');
+					glow.style.width = `${(2 * gr) / dpr}px`;
+					glow.style.height = glow.style.width;
+					glow.style.transform = `translate(${(hx - gr) / dpr}px, ${(hy - gr) / dpr}px)`;
+					glow.firstElementChild.style.background = `radial-gradient(closest-side, ${stops.join(', ')})`;
+				}
+				glow.style.opacity = alpha;
+				glow.classList.add('on');
+
+				const label = downloaded >= 1 ? STARTING : DOWNLOADING;
+				const baseline = Math.round(rect[1] + rect[3] * 0.86) + fontAscent(fontSize);
+				drawCaption(label, downloaded >= 1 ? '' : `${Math.floor(fraction * 100)}%`, 0, baseline, true, 0, fontSize, tracking, text);
+				return;
+			}
+
+			// Two segments, loading then shaders: the page fills the first part of the first one.
+			const lineW = Math.round(Math.min(Math.max(ww * 0.16, 200 * s), 320 * s));
+			const lineH = Math.max(2, Math.round(3 * s));
+			const lineY = Math.round(wh * 0.88);
+			const lineX = Math.round((ww - lineW) / 2);
+			const gap = Math.round(4 * s);
+			const segW = Math.round((lineW - gap) / 2);
+			ctx.globalAlpha = alpha;
+			const fillX = Math.round(lineX + segW * Math.min(1, shown));
+			if (fillX - lineX >= 1) {
+				pill(lineX, fillX, lineY, lineH, LINE_FILL);
+			}
+			const restX = fillX - lineX >= 1 ? fillX + gap : lineX;
+			ctx.globalAlpha = 1;
+			if (lineX + segW - restX >= lineH) {
+				pill(restX, lineX + segW, lineY, lineH, track);
+			}
+			pill(lineX + lineW - segW, lineX + lineW, lineY, lineH, track);
+			// The sheen runs backwards over the filled part (Harrison et al., "Faster Progress Bars", CHI 2010).
+			const w = fillX - lineX;
+			const band = Math.min(w, lineH * 24);
+			const key = `${lineX},${lineY},${w},${lineH},${dpr}`;
+			if (key !== lastSheen && w >= 1) {
+				lastSheen = key;
+				const r = lineH * 0.5;
+				sheen.style.width = `${Math.max(0, w - lineH) / dpr}px`;
+				sheen.style.height = `${lineH / dpr}px`;
+				sheen.style.transform = `translate(${(lineX + r) / dpr}px, ${lineY / dpr}px)`;
+				const inner = sheen.firstElementChild;
+				inner.style.width = `${(2 * band) / dpr}px`;
+				inner.style.background = 'linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0))';
+				inner.style.setProperty('--sheen-from', `${(w - r) / dpr}px`);
+				inner.style.setProperty('--sheen-to', `${(-2 * band - r) / dpr}px`);
+			}
+			sheen.style.opacity = alpha;
+			sheen.classList.toggle('on', w >= 1);
+
+			const baseline = lineY + lineH + Math.round(10 * s) + fontAscent(fontSize);
+			drawCaption(downloaded >= 1 ? STARTING : DOWNLOADING, downloaded >= 1 ? '' : `${Math.floor(Math.min(1, shown) * 100)}%`, lineX, baseline, false, lineX + lineW, fontSize, tracking, text);
+		}
+
+		function frame(now) {
+			if (!running) {
+				return;
+			}
+			draw(now);
+			requestAnimationFrame(frame);
+		}
+		requestAnimationFrame(frame);
+		if (!splash.complete) {
+			splash.addEventListener('load', () => draw(performance.now()));
+		}
+
+		return {
+			// The share of the loading segment the page leaves for the engine to carry on from.
+			args: [`--boot-splash-from=${PAGE_SHARE}`],
+			progress: function (fraction) {
+				downloaded = Math.max(downloaded, Math.min(1, fraction));
+			},
+			finish: function (then) {
+				// The engine has drawn its own splash under this one in the same place: fade across and remove.
+				downloaded = 1;
+				shown = PAGE_SHARE;
+				draw(performance.now());
+				running = false;
+				statusOverlay.classList.add('fade-out');
+				setTimeout(then, 350);
+			},
+			stop: function () {
+				running = false;
+				canvas.remove();
+				glow.remove();
+				sheen.remove();
+				splash.classList.remove('berlenga');
+			},
+		};
+	}());
+
 	function setStatusMode(mode) {
 		if (statusMode === mode || !initializing) {
 			return;
 		}
 		if (mode === 'hidden') {
-			statusOverlay.remove();
 			initializing = false;
+			if (loader) {
+				loader.finish(() => statusOverlay.remove());
+			} else {
+				statusOverlay.remove();
+			}
 			return;
 		}
+		if (mode === 'notice' && loader) {
+			loader.stop();
+		}
 		statusOverlay.style.visibility = 'visible';
-		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusProgress.style.display = mode === 'progress' && !loader ? 'block' : 'none';
 		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
 		statusMode = mode;
 	}
@@ -197,17 +589,25 @@ const engine = new Engine(GODOT_CONFIG);
 		}
 	} else {
 		setStatusMode('progress');
-		engine.startGame({
+		const startConfig = {
 			'onProgress': function (current, total) {
 				if (current > 0 && total > 0) {
 					statusProgress.value = current;
 					statusProgress.max = total;
+					if (loader) {
+						loader.progress(current / total);
+					}
 				} else {
 					statusProgress.removeAttribute('value');
 					statusProgress.removeAttribute('max');
 				}
 			},
-		}).then(() => {
+		};
+		if (loader) {
+			// Engine arguments before any user arguments ("--") the export added.
+			startConfig['args'] = loader.args.concat(GODOT_CONFIG['args'] || []);
+		}
+		engine.startGame(startConfig).then(() => {
 			setStatusMode('hidden');
 		}, displayFailureNotice);
 	}

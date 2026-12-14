@@ -4726,3 +4726,105 @@ added leaves all fell to the limit). The 5.5 cap still holds.
 
 Beech, sycamore, ash stands were already over 5 and are unchanged; open-grown and old forms (the floodplain's old
 willows) are unchanged: no measured willow stand LAI found yet.
+
+### 9j. Tree mesh memory: instanced shoots or streamed clusters (14 Dec, research, waits for Paulo's pick)
+
+The meadow VRAM work (docs/ideas/vram-budget.md on its branch) found the deer wood's raster mesh at 5.4 GB on lavapipe
+against a 1.5 GB mesh budget. Measured on main d267fe47 (`make_stand(STAND_DEER_WOOD, 2)` set up as the grass bench's
+`--deer-wood` does, every surface's vertex, attribute, index and LOD index bytes from `RenderingServer.mesh_get_surface`):
+
+| Part | Memory | Triangles at LOD 0 |
+|---|---|---|
+| Leaves | 2,355 MB (70%) | 52.5 M |
+| Bark (twigs included) | 784 MB (23%) | 23.9 M |
+| Climber leaves, crown parts, moss, fungi, soil | 220 MB | 6.4 M |
+| Whole stand (2 variants a species, saplings, snags, logs) | 3,361 MB | 82.8 M |
+
+The open-grown glade oak's second variant alone is 860 MB: leaves 18.8 M triangles (691 MB), bark 4.3 M (141 MB).
+Lower LODs are a small share (LOD indices 37 MB of the 860); the cost is every leaf at LOD 0 as its own geometry,
+24 bytes a vertex, resident all the time.
+
+Latest-first sources:
+- NVIDIA GDC 2026 foliage demo (Tom's Hardware, May 2026): a 5 x 5 km forest of about 60 M plants, about 1 M
+  trees up to about 10 M polygons each, path traced, "the entire scene runs without streaming, with all assets
+  resident in memory": instancing, twig clusters with opacity micromaps at range.
+- NVIDIA RTX Mega Geometry 2.0 (Sep 2026, HWBusters): continuous cluster LOD pages streamed from disk; Zorah keeps
+  about 1.5 GB resident of 31 GB of mesh data (pools 2 GB geometry + 2 GB cluster AS). Ray tracing side only; no
+  statement on animated foliage.
+- AMD HPG 2026 (Gruen, tetrahedral cages): BVH of 500 M animated triangles 1.7 GB instead of up to 80 GB.
+- UE 5.7 Nanite Foliage (Nov 2025, experimental) and Botanica (Apr 2026): Nanite Assemblies build a tree from
+  instanced parts. Botanica's pine: 12 M triangles = an 87k-triangle trunk + one 4k-triangle needle branch placed
+  2,000 times, 130x smaller (5 MB on disk). Epic's own example 3.5 GB to about 29 MB on disk. No published GPU
+  resident figure; parts are instances, so the resident mesh is the parts plus a transform each.
+- Alan Wake 2 (GDC 2024): largest trees 96k to 110k vertices at LOD 0, 3 or 4 variants.
+
+PR 441's cluster LOD (step 5c of gpu-driven-plants.md) holds every level resident in one index buffer over the
+original vertices: it cuts what is drawn, not memory, and has no paging. It is also switched off for leaf-card meshes
+(314eca69): its edge-collapse simplification takes area out of foliage (Nanite answers that with Preserve Area).
+
+Options (card to Paulo):
+1. Instanced shoots (assemblies): a variant's crown made of a few dozen shoot prototypes per species (twig + its
+   real leaves, each grown as today) placed by transform, the trunk and limbs kept whole. Estimate from the table:
+   leaves 2.36 GB to tens of MB (prototypes + a 64-byte record per shoot), stand about 1 GB, inside the budget with the
+   edge stand. Same leaves, shapes and counts close up. Risks: shoots repeat inside one crown (many prototypes, per-shoot
+   scale, twist and hue), leaf colour and flutter move from vertex data to the instance, the path tracer needs either
+   shoots as TLAS instances (partitioned TLAS, static) or keeps one flattened BLAS per variant.
+2. Streamed cluster pages (Mega Geometry 2.0 / Nanite style): a disk page format, residency feedback and a raster
+   paging path that do not exist yet, for raster and path tracing. Saves only trees far from the camera; the clearing's
+   ring of near trees keeps full detail resident, and leaf cards cannot use the cluster simplification as it is.
+3. Both, shoots first, streaming later for bark and far trees if a scene still goes over.
+
+Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
+- `TreeGenerator.shoot_instancing` (on). A broadleaf near mesh (`request_near_mesh`) records each leafy side twig the
+  crown loop asks for (base, direction, length, radius, leaf count, its node's leaf keep) instead of growing it. After
+  the loop the twigs fall into 3 bands of elevation x 3 of leaf count (2 or fewer, 3-5, 6 and more: spur twigs on old
+  wood carry a dozen) x 2 of length (equal counts). Each band's prototype takes the band's mean elevation and length
+  and grows its leaves by the same rules (`twig_leaves`: size, angle, colour, season), with its own LODs, twins and
+  flat copies (`_leaf_lods`). Its leaf count is the band's mean rounded up, and each twig is kept the more rarely to
+  match (`keep_scale`), so the band's leaves in all are the grown ones'. Of 8 draws of its leaves the one whose mean
+  leaf area is nearest the size law's is kept: one prototype stands for thousands of twigs, and its few random sizes
+  had left a first build's crowns 8% short of leaf area.
+- Each twig keeps its own base, heading and elevation (the prototype turned by at most half a band), its 3-sided tube
+  drawn in the bark along the prototype's curve so the leaves sit on it; its node's leaf keep and the browse line keep
+  or drop it whole.
+- `ArrayMesh.parts` (RenderingServer.mesh_set_parts, plant-assemblies.md step 1; first a mesh meta): one MultiMesh per prototype, records in the tree's space (64 bytes: transform and
+  INSTANCE_CUSTOM.w = the crown's shade of the sky at the shoot). The shade is `_crown_occlusion` with each placed
+  leaf's triangle area at its centroid as an extra occluder, read at each of its leaves and averaged, as grown leaves
+  are counted (a formula leaf area at the shoot's centre read 2% deeper on the glade beech). The leaf shader's
+  `shoot_parts` uniform reads it, and takes the tree's foot (wind height, fire foot, crown tone and other tree hashes)
+  from the instance uniform `assembly_origin` that the parts get from their owner: rebuilt from each record's transform it
+  fell either side of the hashes' quarter-metre cells by float error, and a tree's shoots could take another tree's
+  crown tone (a stand beech's crown came out 3% darker). The far mesh carries the shoot material as meta
+  `tree_shoot_leaves`.
+- A MeshInstance3D draws the parts by itself. VegetationField3D near cells draw trees as MultiMesh records, which parts
+  can't hang under yet, so per tree one MultiMeshInstance3D per prototype shares the variant's MultiMesh (up to 18
+  draws a near tree), with the cell's range and crossfade and the tree's frame as `assembly_*`; plant-assemblies.md
+  step 4 replaces these nodes (parts under MultiMesh records on the GPU-driven plants pass). The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
+  added for this: over `multimesh_merged_blas_max_triangles` a MultiMesh was expanded into one top-level entry per
+  record, some 170,000 per glade beech for every near tree), shared by every tree of the variant as the grown leaves'
+  near mesh was; prototype meshes stay uncompressed for the bake.
+- Off for needles, palms, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
+  stones, beaver waist, fire bands), with `skip_lods`, and under 1,000 leafy shoots (`SHOOT_MIN_NODES`): deer wood
+  saplings have under 200 (0.2 MB a mesh) and stand trees over 5,000; on a sapling's few prototypes the leaves read
+  some 5% deeper in crown shade than its own (crown occlusion 0.67 vs 0.61), on stand trees within 1%.
+- The shoots' twigs are parts too (14 Dec): each prototype carries its twig's tube (band-mean radius: a tree's twigs are
+  one radius, a fork's second 0.8 of it) as a second surface, "bark", with the far mesh's bark as a part material
+  (meta `tree_shoot_bark`, `_lichen_material(m, true)`): the tree's foot from `assembly_origin`, and the tube's world
+  variation that `_tube` bakes (macro_tint's tone, twist's tile slide and the chestnut spiral) worked in the vertex
+  shader at the vertex's place in the tree with the same value noise (bark_hash, moss_noise ported bit for bit). The
+  tube drops at the first bark LOD level thicker than it, as `_bark_lods` drops it. Per-shoot tubes stay where the
+  bark's per-vertex work reaches twigs (bark lost, flood silt). Glade beech near bark 108 -> 34 MB; deer wood near
+  meshes 755 -> 445 MB; close-up twigs match raster and path traced (grey twig pixels within 0.3%). World cache
+  stage plant_sets_v7 (far meshes carry the part materials).
+- Clipped and grove shrubs (hedge_shrub: hawthorn, blackthorn, hazel, field maple, dog rose, camellia, loropetalum,
+  azalea, tea) take shoots too (14 Dec): their clump normals (5ad) ride in each record's INSTANCE_CUSTOM.rgb, the
+  bend direction at the shoot's leaves' mean in the shoot's own space, which the leaf shader leans the normal toward
+  by the baked leaves' 0.55; the crown box the bend reads holds the shoots' leaf centroids. Old/hedge forms, near
+  meshes 828 -> 326 MB for seven shrubs (tea 127 -> 81 MB); leaf area within 1.1% (tea 129.1 vs 130.5 m2, azalea
+  27.4 vs 27.3, hawthorn hedge 26.7 vs 26.5); raster crown green within 1.4%.
+- Checks (lavapipe, 14 Dec): stand beech near mesh leaf area 199 vs 200 m2, same profile by height and radius; crown
+  occlusion mean beech 0.565 vs 0.562, glade beech 0.670 vs 0.678, glade oak 0.640 vs 0.648; inside the beech
+  stand (`--stands --plot=0 --inside --raster`, every near cell loaded) mean brightness 72.6 vs 72.5.
+- Deer wood (`make_stand(STAND_DEER_WOOD, 2)`, every near mesh built): near meshes 3,246 MB to 755 MB. Glade oak
+  variant 1: 860 MB to 134 MB (bark 4.3 M triangles stays). Far meshes (1,445 MB, mostly LOD 0 bark relief and twin
+  leaves kept for the path tracer) are unchanged: next.

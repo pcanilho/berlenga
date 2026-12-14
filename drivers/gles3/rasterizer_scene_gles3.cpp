@@ -4615,6 +4615,7 @@ RasterizerSceneGLES3::RasterizerSceneGLES3() {
 			global_defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
 		}
 		material_storage->shaders.scene_shader.initialize(global_defines);
+		material_storage->shaders.scene_shader.deferrable = true; // Berlenga: see ShaderGLES3::_compile_deferred().
 		scene_globals.shader_default_version = material_storage->shaders.scene_shader.version_create();
 		material_storage->shaders.scene_shader.version_bind_shader(scene_globals.shader_default_version, SceneShaderGLES3::MODE_COLOR);
 	}
@@ -4674,6 +4675,7 @@ void fragment() {
 		global_defines += "#define MAX_GLOBAL_SHADER_UNIFORMS 256\n"; // TODO: this is arbitrary for now
 		global_defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(sky_globals.max_directional_lights) + "\n";
 		material_storage->shaders.sky_shader.initialize(global_defines);
+		material_storage->shaders.sky_shader.deferrable = true;
 		sky_globals.shader_default_version = material_storage->shaders.sky_shader.version_create();
 	}
 

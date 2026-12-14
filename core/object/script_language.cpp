@@ -43,6 +43,7 @@ ScriptLanguage *ScriptServer::_languages[MAX_LANGUAGES];
 int ScriptServer::_language_count = 0;
 bool ScriptServer::languages_ready = false;
 Mutex ScriptServer::languages_mutex;
+LocalVector<void (*)()> ScriptServer::languages_finishing_callbacks;
 thread_local bool ScriptServer::thread_entered = false;
 
 bool ScriptServer::scripting_enabled = true;
@@ -320,7 +321,28 @@ void ScriptServer::init_languages() {
 	}
 }
 
+void ScriptServer::add_languages_finishing_callback(void (*p_callback)()) {
+	MutexLock lock(languages_mutex);
+	if (!languages_finishing_callbacks.has(p_callback)) {
+		languages_finishing_callbacks.push_back(p_callback);
+	}
+}
+
+void ScriptServer::remove_languages_finishing_callback(void (*p_callback)()) {
+	MutexLock lock(languages_mutex);
+	languages_finishing_callbacks.erase(p_callback);
+}
+
 void ScriptServer::finish_languages() {
+	LocalVector<void (*)()> finishing;
+	{
+		MutexLock lock(languages_mutex);
+		finishing = languages_finishing_callbacks;
+	}
+	for (void (*callback)() : finishing) {
+		callback();
+	}
+
 	HashSet<ScriptLanguage *> langs_to_finish;
 
 	{

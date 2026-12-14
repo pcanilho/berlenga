@@ -955,6 +955,14 @@ public:
 	}
 
 	void set_time(double p_time, double p_step) override;
+	// Berlenga: material compiles deferred under the boot splash still to land (ShaderGLES3).
+	BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override {
+		BitField<RSE::RenderingNotReadyReason> reasons = 0;
+		if (ShaderGLES3::get_compiles_in_flight() > 0) {
+			reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
+		}
+		return reasons;
+	}
 	void set_debug_draw_mode(RSE::ViewportDebugDraw p_debug_draw) override;
 	_FORCE_INLINE_ RSE::ViewportDebugDraw get_debug_draw_mode() const {
 		return debug_draw;

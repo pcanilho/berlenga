@@ -143,7 +143,13 @@ void RTValidation::check_view(const RTValidationView &p_view, LocalVector<String
 			vertex_extent = MAX(vertex_extent, geometry.tangent_byte_offset + vertices * geometry.tangent_stride);
 		}
 		check_address(geometry.vertex_buffer_address, vertex_extent, sources.vertex, "geometries", i, "vertex_buffer_address");
-		check_address(geometry.attribute_buffer_address, vertices * geometry.attribute_stride, sources.attribute, "geometries", i, "attribute_buffer_address");
+		// A merge sharing its source's attributes reads only the source's V rows (rt_attribute_vertex()).
+		uint64_t attribute_rows = vertices;
+		if (geometry.flags & RT_GEOM_FLAG_SHARED_ATTRIBUTES) {
+			const uint64_t copies = MAX(uint64_t(geometry.primitive_count / MAX(geometry.instance_data_primitive_divisor, 1u)), uint64_t(1));
+			attribute_rows = vertices / copies;
+		}
+		check_address(geometry.attribute_buffer_address, attribute_rows * geometry.attribute_stride, sources.attribute, "geometries", i, "attribute_buffer_address");
 		if (geometry.index_format != RT_INDEX_FORMAT_NONE) {
 			const uint64_t index_size = geometry.index_format == RT_INDEX_FORMAT_UINT16 ? 2 : 4;
 			check_address(geometry.index_buffer_address, uint64_t(geometry.primitive_count) * 3 * index_size, sources.index, "geometries", i, "index_buffer_address");
