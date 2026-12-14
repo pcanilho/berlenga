@@ -60,6 +60,34 @@ public:
 		float error = 0.0f;
 	};
 
+	// A cluster LOD hierarchy as the geometry page format takes it (GeometryPageBuilder::Input, docs/ideas/
+	// geometry-streaming-pool.md); host only. Clusters in table order (the rows' first index and count, also below),
+	// indices into the mesh's vertices in its own index format. Groups in packing order: coarse to fine, then by
+	// position (Morton order of their centers); group g's parents (the coarser groups holding clusters simplified from
+	// it, which a pager keeps resident before g) are group_parents[group_parent_offsets[g] .. [g + 1]), none for a root.
+	// Foliage hierarchies dilate open cluster borders as they simplify (meshoptimizer clodConfig::
+	// simplify_dilate_borders, Nanite-style area preservation), so a cluster's positions may differ from the mesh's:
+	// cluster c's are override_positions[3 * (cluster_position_first[c] + i)] for its i-th local vertex, numbered in
+	// first use by its indices, unless cluster_position_first[c] is INVALID_POSITIONS (or the vector is empty), when it
+	// reads the mesh's positions.
+	struct ClusterPages {
+		static constexpr uint32_t INVALID_POSITIONS = 0xFFFFFFFFu;
+		Vector<uint8_t> table; // CLUSTER_ROW_SIZE bytes a cluster.
+		Vector<uint8_t> indices;
+		bool index_16 = false;
+		uint32_t cluster_count = 0;
+		LocalVector<uint32_t> cluster_first_index;
+		LocalVector<uint32_t> cluster_index_count;
+		LocalVector<ClusterGroup> groups;
+		LocalVector<uint32_t> group_parent_offsets; // groups.size() + 1 entries.
+		LocalVector<uint32_t> group_parents;
+		LocalVector<uint32_t> cluster_position_first;
+		LocalVector<float> override_positions;
+		uint32_t vertex_bytes = 0; // Bytes a page stores per cluster vertex (the surface's vertex streams), as groups were sized.
+		bool foliage = false; // Built for pages only (mesh_set_cluster_foliage()); the resident draw does not use it.
+	};
+
+
 	enum DefaultRDBuffer {
 		DEFAULT_RD_BUFFER_VERTEX,
 		DEFAULT_RD_BUFFER_NORMAL,
@@ -153,7 +181,6 @@ private:
 				uint32_t count = 0;
 				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
 				Vector<uint8_t> table_host;
-				LocalVector<ClusterGroup> groups; // Host copy, hierarchy only.
 				uint32_t index_count = 0;
 				bool index_16 = false;
 			};
@@ -161,6 +188,9 @@ private:
 			uint32_t cluster_level_count = 0;
 			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
 			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
+			// The hierarchy as pages take it: the resident one's (cluster_dag), or a foliage one built for pages only.
+			ClusterPages *cluster_pages = nullptr;
+			uint64_t cluster_pages_build = 0; // the pages-only build this surface waits for (0: none)
 
 			AABB aabb;
 
@@ -203,6 +233,8 @@ private:
 		AABB custom_aabb;
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
+		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
+		bool cluster_foliage = false;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -466,6 +498,7 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
+	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
@@ -532,10 +565,12 @@ public:
 	// 64-byte rows of 5a grew to carry 5c's LOD bounds: multimesh_cull.glsl's Cluster.
 	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
 	// Cluster LOD hierarchy groups, the unit a geometry pager moves (docs/ideas/cluster-blas-main.md, nvpro
-	// vk_lod_clusters): each fits one CLUSTER_PAGE_SIZE page, counted as CLUSTER_VERTEX_BYTES per cluster vertex (each
-	// cluster keeps its own vertices) and 4 bytes per index.
+	// vk_lod_clusters): each fits one CLUSTER_PAGE_SIZE page as GeometryPageBuilder lays it out: a header, per group
+	// and per cluster a 16-byte record, each cluster's own vertices (the surface's vertex streams) and 3 bytes per
+	// triangle (local indices, counted 4-aligned here).
 	static constexpr uint32_t CLUSTER_PAGE_SIZE = 128 * 1024;
-	static constexpr uint32_t CLUSTER_VERTEX_BYTES = 40;
+	static constexpr uint32_t CLUSTER_PAGE_HEADER_BYTES = 80;
+	static constexpr uint32_t CLUSTER_PAGE_RECORD_BYTES = 16;
 
 	// Step 5's clusters of a level (0 the full mesh, i + 1 LOD i), if it has them (index array of the reordered
 	// triangles, table, count).
@@ -572,15 +607,9 @@ public:
 		return l.count;
 	}
 
-	// The cluster LOD hierarchy's groups (level 0 when cluster_dag), in table order; nullptr and 0 when it has none.
-	_FORCE_INLINE_ const ClusterGroup *mesh_surface_get_cluster_groups(void *p_surface, uint32_t &r_count) const {
-		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
-		if (!s->cluster_dag || s->cluster_level_count == 0) {
-			r_count = 0;
-			return nullptr;
-		}
-		r_count = s->cluster_levels[0].groups.size();
-		return s->cluster_levels[0].groups.ptr();
+	// The cluster LOD hierarchy as the geometry pages take it (ClusterPages), or nullptr when the surface has none yet.
+	_FORCE_INLINE_ const ClusterPages *mesh_surface_get_cluster_pages(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_pages;
 	}
 
 	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
@@ -886,7 +915,6 @@ public:
 	struct ClusterBuildLevel {
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
-		LocalVector<ClusterGroup> groups;
 		uint32_t count = 0;
 	};
 	struct ClusterBuild {
@@ -897,11 +925,19 @@ public:
 		bool index_16 = false;
 		uint32_t min_triangles = 0;
 		bool lod = false;
+		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
+		uint32_t vertex_bytes = 0;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
 		// Results.
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
+		ClusterPages *pages = nullptr; // The hierarchy's, when dag; handed to the surface or freed with the build.
+		~ClusterBuild() {
+			if (pages) {
+				memdelete(pages);
+			}
+		}
 	};
 	// Builds wait here (main thread only) until a worker slot frees: at most _cluster_builds_running_max() run at
 	// once, so a scene that makes and frees meshes faster than the workers finish holds only the arrays of meshes
@@ -912,7 +948,9 @@ public:
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);
 	void _cluster_builds_submit();
-	void _surface_free_clusters(Mesh::Surface &r_surface);
+	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
+	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
+	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only);
 	// Attaches the builds the workers finished (from the renderer, once per frame).
 	void process_cluster_builds();
 
