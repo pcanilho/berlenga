@@ -679,6 +679,26 @@ void rt_medium_set(uint p_code, uint p_scatter_word, out bool r_in_medium, out v
 	}
 }
 
+#ifdef RT_MEDIUM_MAX_SCATTER
+// The similar medium (first-order similarity relation: van de Hulst 1980; Wyman, Patterson and Bigio 1989; Zhao,
+// Wu, Ramamoorthi and Bala, "High-Order Similarity Relations in Radiative Transfer", SIGGRAPH 2014): scattering
+// sigma_s (1 - g) with an isotropic phase function and the same absorption. Strongly forward scattering (water's
+// g ~ 0.9) only turns light a little at each event, so after many of them its light field is the one the similar
+// medium gives with about a tenth of the events. Past rendering/pathtracing/medium_max_scatter_events the walk goes
+// on in it: the first events keep the water's own phase function (the sun's shafts and the glow round it, which the
+// similarity relation does not hold for: Zhao et al. section 4.2), the rest carry its multiple scattering. Before,
+// past the cap the water stopped scattering (sigma_a + sigma_s (1 - g) as extinction alone), which lost that light:
+// about 9% darker open water at a cap of 1. docs/ideas/water.md, "Scattering past the cap".
+void rt_medium_similar(inout vec3 r_sigma_t, inout vec3 r_albedo, inout float r_g) {
+	vec3 sigma_s = r_albedo * r_sigma_t;
+	vec3 sigma_s_reduced = sigma_s * (1.0 - r_g);
+	r_sigma_t = max(r_sigma_t - sigma_s * r_g, vec3(0.0));
+	r_albedo = vec3(r_sigma_t.r > 0.0 ? sigma_s_reduced.r / r_sigma_t.r : 0.0, r_sigma_t.g > 0.0 ? sigma_s_reduced.g / r_sigma_t.g : 0.0,
+			r_sigma_t.b > 0.0 ? sigma_s_reduced.b / r_sigma_t.b : 0.0);
+	r_g = 0.0;
+}
+#endif
+
 // One caustic photon segment: the payload's report of the first surface along the ray. p_extra_flags:
 // MEDIUM_PROBE_FLAG where only the medium's surface is asked for.
 bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out PathState r_ps, uint p_extra_flags) {
@@ -1891,7 +1911,9 @@ void main() {
 				rt_medium_set(medium_code, medium_scatter_word, pre_in, pre_sigma_t, pre_albedo, pre_g);
 				bool pre_scatters = max(pre_albedo.r, max(pre_albedo.g, pre_albedo.b)) > 0.0;
 #ifdef RT_MEDIUM_MAX_SCATTER
-				pre_scatters = pre_scatters && medium_scatters < uint(RT_MEDIUM_MAX_SCATTER);
+				if (pre_scatters && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER)) {
+					rt_medium_similar(pre_sigma_t, pre_albedo, pre_g); // the same draw as the segment's below
+				}
 #endif
 				if (pre_scatters) {
 					pre_t_coll = 1e30;
@@ -2076,17 +2098,19 @@ void main() {
 			if (in_medium) {
 				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
 				bool scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
-				// Past rendering/pathtracing/medium_max_scatter_events the water no longer scatters: its strongly
-				// forward scattering (g ~ 0.9) is folded into the extinction by similarity (van de Hulst 1980; Wyman,
-				// Patterson and Bigio 1989): sigma_a + sigma_s (1 - g), the light that keeps going forward counted as
-				// unscattered, the rest lost. An approximation, behind a switch: compared against the full walk.
-				vec3 att_sigma = medium_sigma_t;
+				// The medium this segment walks: the water's own, or past rendering/pathtracing/medium_max_scatter_events
+				// its similar medium (rt_medium_similar()), whose rare isotropic events carry the multiple scattering.
+				vec3 seg_sigma_t = medium_sigma_t;
+				vec3 seg_albedo = medium_albedo;
+				float seg_g = medium_g;
 #ifdef RT_MEDIUM_MAX_SCATTER
-				if (scatters && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER)) {
-					scatters = false;
-					att_sigma = medium_sigma_t * (vec3(1.0) - medium_albedo * medium_g);
+				const bool seg_similar = scatters && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER);
+				if (seg_similar) {
+					rt_medium_similar(seg_sigma_t, seg_albedo, seg_g);
+					scatters = max(seg_albedo.r, max(seg_albedo.g, seg_albedo.b)) > 0.0;
 				}
 #endif
+				vec3 att_sigma = seg_sigma_t;
 				float t_coll = 1e30;
 #ifdef RT_MEDIUM_FREE_FLIGHT_FIRST
 				if (scatters && pre_t_coll >= 0.0) {
@@ -2095,23 +2119,29 @@ void main() {
 #endif
 				if (scatters) {
 					float u_channel = rand(ps.rng_state);
-					float sigma_c = u_channel < 1.0 / 3.0 ? medium_sigma_t.r : (u_channel < 2.0 / 3.0 ? medium_sigma_t.g : medium_sigma_t.b);
+					float sigma_c = u_channel < 1.0 / 3.0 ? seg_sigma_t.r : (u_channel < 2.0 / 3.0 ? seg_sigma_t.g : seg_sigma_t.b);
 					if (sigma_c > 0.0) {
 						t_coll = -log(max(1.0 - rand(ps.rng_state), 1e-30)) / sigma_c;
 					}
 				}
 				if (t_coll < seg_len) {
-					vec3 tr = exp(-medium_sigma_t * t_coll);
-					float pdf = dot(medium_sigma_t * tr, vec3(1.0 / 3.0));
+					vec3 tr = exp(-seg_sigma_t * t_coll);
+					float pdf = dot(seg_sigma_t * tr, vec3(1.0 / 3.0));
 					vec3 x = ray_origin + ray_dir * t_coll;
 #ifdef RT_MEDIUM_MAX_SCATTER
 					medium_scatters++;
+					// The similar medium's light reaches x through it too: shadow rays leaving the water take its
+					// extinction (raytracing_any_hit_body_inc.glsl, SHADOW_SIMILAR_MEDIUM_FLAG).
+					rt_shadow_input_flags = seg_similar ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
 #endif
 					ps.radiance = radiance_pre;
 					sky_weight = sky_weight_pre;
-					ps.throughput = throughput_entry * medium_albedo * medium_sigma_t * tr / max(pdf, 1e-30);
-					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, medium_g, false, true, ps.rng_state);
-					ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, medium_g, medium_sigma_t, ps.rng_state);
+					ps.throughput = throughput_entry * seg_albedo * seg_sigma_t * tr / max(pdf, 1e-30);
+					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, seg_g, false, true, ps.rng_state);
+					ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, seg_g, seg_sigma_t, ps.rng_state);
+#ifdef RT_MEDIUM_MAX_SCATTER
+					rt_shadow_input_flags = 0u;
+#endif
 					rt_sky_nee_open = true;
 					ps.packed_bounces_flags = inc_total_bounce(flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG | MEDIUM_CHANGE_FLAG)) |
 							NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
@@ -2122,7 +2152,7 @@ void main() {
 						break;
 					}
 					ray_origin = x;
-					ray_dir = rt_volume_sample_hg(ray_dir, medium_g, rand2(ps.rng_state));
+					ray_dir = rt_volume_sample_hg(ray_dir, seg_g, rand2(ps.rng_state));
 					continue;
 				}
 				// A miss in the water is absorbed over the whole far distance too (black in clear water).
@@ -6152,7 +6182,7 @@ void main() {
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = rt_shadow_call.throughput;
-	ps.packed_bounces_flags = set_shadow_ray(0u);
+	ps.packed_bounces_flags = set_shadow_ray((rt_shadow_call.flags & RT_SHADOW_CALL_SIMILAR_MEDIUM) != 0u ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u);
 	ps.rng_state = 0u;
 	ps.hit_t = 0.0;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);

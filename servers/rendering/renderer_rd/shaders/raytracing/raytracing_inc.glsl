@@ -32,6 +32,7 @@ struct RTShadowCallData {
 #endif
 };
 #define RT_SHADOW_CALL_FRONT_FACING 1u
+#define RT_SHADOW_CALL_SIMILAR_MEDIUM 2u // In: the ray's SHADOW_SIMILAR_MEDIUM_FLAG.
 #define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
 #define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
 
@@ -474,6 +475,12 @@ bool is_sample_zero(uint packed) {
 // surfaces block it (a bounce ray finds the sky past them from its own vertex there), only cut-out holes let it through.
 const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
+// Shadow ray input (on peel rays the bit is PEEL_HAS_CONTINUATION_FLAG): the ray starts at a scattering event of the
+// similar medium (scene_raytracing_raygen.glsl rt_medium_similar()), so a scattering medium it leaves dims it by
+// sigma_a + sigma_s (1 - g), the similar medium's extinction, not by the medium's own.
+const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
+// The input flags the shadow rays a shader traces start with (SHADOW_SIMILAR_MEDIUM_FLAG); set around a light sample.
+uint rt_shadow_input_flags = 0u;
 uint set_shadow_ray(uint packed) {
 	return packed | SHADOW_RAY_FLAG;
 }
