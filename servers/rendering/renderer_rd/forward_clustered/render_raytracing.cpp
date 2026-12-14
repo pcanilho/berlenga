@@ -2310,10 +2310,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		}
 		if (needs_new_blas) {
 			cache_misses++;
-			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows.
-// Refreshes the entry's private index copy; call only after its BLAS was freed.
-// p_source / p_index_count: another index buffer over the mesh's vertices to copy (a cluster LOD hierarchy's).
-static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, uint32_t p_lod, RID p_source = RID(), uint32_t p_index_count = 0) {
+			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows. A cluster
+			// LOD hierarchy's indices aren't a mesh buffer: the copy takes them.
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod, cluster_lod.dag_index_buffer, cluster_lod.dag_index_count);
 			entry.cached_lod = lod;
 			entry.cached_omm_serial = omm_serial; // The templates carry it, not this entry.
 			entry.cached_cluster_dag = cluster_lod.dag_index_buffer;
@@ -8916,7 +8915,7 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	if (captured && rt.omm_enabled && source.lod == 0 && !source.swept_spheres) {
 		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
 	}
-	if (captured && !source.dice_surface && cluster_lod_view.threshold > 0.0f) {
+	if (captured && cluster_lod_view.threshold > 0.0f) {
 		source.cluster_lod_view = &cluster_lod_view;
 		source.cluster_lod_transform = p_inst.transform;
 	}
