@@ -1232,6 +1232,9 @@ struct RTMergedMMEntry {
 	bool surface_valid = false; // Cleared by structure changes; `surface` is rebuilt by the next traced use.
 	RTMergeBillboardParams baked_billboard; // Billboard inputs of the last bake (camera-dependent entries only).
 	RTCaptureState capture; // Vertex capture held by this entry, for captured MultiMesh and particle surfaces.
+	// The capture budget's estimate of this entry's per-copy geometry (_update_capture_budget's formula: LOD 0, 20 B a
+	// vertex, 64 B a triangle, per copy), against which the measured bytes calibrate the budget.
+	uint64_t estimate_bytes = 0;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -1746,6 +1749,27 @@ class RenderRaytracing {
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
 	} rest_view;
+	// The capture memory budget's state for this frame (_update_capture_budget).
+	struct CaptureBudget {
+		uint32_t frame = UINT32_MAX;
+		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
+		uint64_t reserved_near = 0; // Far-rest surfaces within the rest distance: budgeted nearest first, not reserved (printed only).
+		uint64_t reserved_never = 0; // Of which surfaces whose shader never rests.
+		uint64_t budget = 0; // The budget in bytes this frame, 0 with no cap.
+		// Measured bytes of the resident captured merged entries (buffers and BLASes) over their estimates, from the
+		// previous frame (_measure_capture_memory): the budget compares estimate x ratio, so it holds on the device's
+		// real BLAS sizes (larger before compaction, and per driver) rather than on the 64 B a triangle guess.
+		float ratio = 1.0f;
+		bool ratio_seeded = false;
+		uint64_t cage_bytes = 0; // Measured BLAS bytes of the tetrahedral cages (_measure_capture_memory).
+		uint64_t measured = 0; // Bytes of those entries.
+		bool over = false;
+	} capture_budget;
+	void _update_capture_budget(const RenderDataRD *p_render_data);
+	void _measure_capture_memory(uint32_t p_frame);
+	bool cage_allowed(const void *p_surf) const;
 	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
 	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
 	// through the cage. Each tet is one TLAS instance.
