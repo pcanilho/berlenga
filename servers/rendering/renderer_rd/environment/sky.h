@@ -93,6 +93,7 @@ private:
 		SKY_TEXTURE_SET_OCTMAP,
 		SKY_TEXTURE_SET_OCTMAP_HALF_RES,
 		SKY_TEXTURE_SET_OCTMAP_QUARTER_RES,
+		SKY_TEXTURE_SET_PANORAMA, // The far panorama's own pass (it reads no panorama).
 		SKY_TEXTURE_SET_MAX
 	};
 
@@ -116,6 +117,7 @@ private:
 		SKY_COMPUTE_VERSION_HALF_RES,
 		SKY_COMPUTE_VERSION_QUARTER_RES,
 		SKY_COMPUTE_VERSION_OCTMAP_HALF_RES, // A time-sliced band of the radiance map's half resolution pass.
+		SKY_COMPUTE_VERSION_PANORAMA, // A band of columns of the far panorama (rendering/environment/sky/far_panorama).
 		SKY_COMPUTE_VERSION_MAX
 	};
 	static constexpr uint32_t SKY_COMPUTE_SET_OUTPUT = 4; // The compute variants' storage images (after SKY_SET_FOG).
@@ -171,6 +173,7 @@ private:
 		bool uses_quarter_res = false;
 		bool uses_light = false;
 		bool uses_radiance = false; // RADIANCE read: the lower resolution passes bind the radiance map only then.
+		bool uses_panorama = false; // far_panorama() or AT_PANORAMA_PASS read: the sky draws a far panorama.
 
 		virtual void set_code(const String &p_Code);
 		virtual bool is_animated() const;
@@ -216,6 +219,9 @@ public:
 
 			float reproject_to_prev[12]; // 48 - 416: this frame's view space to last frame's (columns)
 			float reproject_prev_projection[4]; // 16 - 432: last frame's projection (as sky.glsl's projection)
+
+			float far_panorama_origin[4]; // 16 - 448: where the far panorama the passes read was drawn from; w 1 if there is one
+			float far_panorama_band[4]; // 16 - 464: its lowest and highest elevation (radians), height and width (texels)
 		};
 
 		UBO ubo;
@@ -426,6 +432,20 @@ public:
 		Vector3 octmap_full_sun;
 		SkyMaterialData *octmap_full_material = nullptr;
 
+		// The far panorama (rendering/environment/sky/far_panorama): two take turns, the passes reading the last
+		// finished (panorama_read, -1 none) while the other is drawn a band of columns a frame from panorama_origin[].
+		RID panorama_color[2];
+		RID panorama_depth[2];
+		Size2i panorama_size;
+		int panorama_read = -1;
+		int panorama_build = 0;
+		int panorama_column = 0; // the next column of the one being drawn
+		Vector3 panorama_origin[2];
+		Vector3 panorama_sun[2];
+		SkyMaterialData *panorama_material = nullptr;
+		bool panorama_finished = false; // the last band of the one being drawn went out: it is read from the next frame
+		void free_panorama();
+
 		void free_octmap_half();
 		void free_octmap_quarter();
 
@@ -456,6 +476,12 @@ public:
 	// the resolve's "not drawn" marker, a negative alpha).
 	int _reprojection_mode() const;
 	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode);
+
+	// The far panorama: _far_panorama_setup() picks this frame's (in setup_sky, so the scene data carries its origin),
+	// _far_panorama_draw() draws the next band of the other (in update_radiance_buffers, before the passes that read it).
+	bool _far_panorama_enabled(const SkyShaderData *p_shader_data) const;
+	void _far_panorama_setup(Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, const Vector3 &p_position);
+	void _far_panorama_draw(Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, float p_time, float p_luminance_multiplier, float p_brightness_multiplier);
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;
