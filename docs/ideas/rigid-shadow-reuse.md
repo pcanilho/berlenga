@@ -22,21 +22,38 @@ lamp redrew all its casters each frame (or every 2nd-4th frame for the movers' p
 
 ## What this does
 
-- Every light and shadow caster that moves records where its move started this epoch (the moves between two
-  shadow updates). Before the positional shadows, `_resolve_rigid_shadow_motion` compares moves:
-  - a light whose casters all moved by the same world-space motion (1 mm, 1e-4 per basis term) keeps its
-    still casters' part: it is redrawn only for its new matrices, with the cached part reused;
-  - a caster that did not move with its light (the still train under a sliding lamp, a car driving past)
-    counts as moving relative to that light only, for SHADOW_MOVING_FRAMES, and is drawn as a moving caster;
-  - omni lights (cube faces and paraboloids keep world axes) reuse only under translation; spot lights under
-    any rigid motion. A light that turned, or a move from an epoch never resolved, redraws whole as before.
+- A positional shadow map is drawn in the light's own space (a spot light's frustum; an omni light's cube faces,
+  `light_transform * looking_at(face)`, turn with it). A still caster's part of it depends only on the caster's
+  transform relative to the light, so that is what is compared, not either one's world motion.
+- Each light keeps, per caster it pairs with, that relative transform (`InstanceLightData::rigid_relations`,
+  erased on unpair): as drawn into the still casters' part, or as at the caster's last move relative to the light
+  since. When the light's shadow is updated, each caster's relation this frame is compared with it:
+  - moved: some point of the caster is more than a quarter texel from where it was. Bound: the origin's move plus
+    the axes' change (Frobenius) times the furthest local AABB corner; the texel at the caster's nearest distance
+    from the light (`texel_uv * 2 tan(half angle) * d` for a spot, `texel_uv * 4 * d` for an omni's cube, drawn at
+    half the atlas slot). The relation is then taken as the new one and the caster counts as moving for this
+    light for SHADOW_MOVING_FRAMES;
+  - a caster first met (new pair) counts as moving unless neither it nor the light moved in the world lately;
+  - when the still part is redrawn, the relations of the casters drawn into it are set to this frame's, so a
+    still caster is always measured from where its shadow was drawn, and slow creep adds up to a move.
+- Nothing is kept per instance or per frame outside the lights: a light that is not drawn (no shadowed lamp in
+  view) does no work, and the comparison is made only for casters met by a shadow update.
+- A light's own move no longer dirties its still part (`make_shadow_dirty_moving`), only a change of its base
+  (range, angle, shadow settings) does. A caster whose mesh, materials or visibility changed (not only its
+  transform) is met again as new by its lights.
 - A caster entering or leaving a light's range (the still train under a sliding lamp, a passing car) no longer
-  redraws the light's still part: the still part is redrawn when the set of still casters itself changes (a
-  signature of them, kept per light), not when the set of moving ones does. On the metro ride the train and
-  traffic crossed lamp ranges every frame, so before this every lamp redrew whole every frame.
-- With it on, a cached positional shadow no longer culls its casters to the camera frustum (the tight caster
-  culling for dirty lights): its still part outlives the camera it was drawn for. Before, a static layer drawn
-  while tight-culled stayed incomplete when the camera then moved.
-- Directional lights are unchanged (their cascades follow the camera, see shadow-caching.md).
+  redraws the light's still part: it is redrawn when the set of still casters itself changes (a signature of
+  them, kept per light), not when the set of moving ones does.
+- A light that moved is not held back by moving_caster_update (its matrices changed).
+- Animated casters (particles, skinned or morphed, animated materials) are always moving, as before.
+- Directional lights are unchanged (their cascades follow the camera, see shadow-caching.md). Dual paraboloid
+  omni and area lights draw no cached shadow and are unchanged.
 
 Off: any light move redraws its whole shadow, as before.
+
+## Review (14 Dec)
+
+The first version compared each frame's world moves of a light and its casters (1 mm), kept a list of moved
+instances and per-instance fields, and stopped culling cached shadows to the camera. The shadow owner asked for
+the relative transform since the still part was drawn (no per-frame tolerance creep), no list that grows while no
+lamp is drawn (free() was O(n) in it), nothing added to Instance, and the camera culling left as it was.

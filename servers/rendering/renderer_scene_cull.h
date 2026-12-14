@@ -500,12 +500,6 @@ public:
 		float vertex_motion_bound = -1.0f;
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
-		// Rigid shadow reuse (positional_shadow/rigid_motion_reuse): the transform it had when it first moved this
-		// frame, that frame, and whether it waits in rigid_moved for _resolve_rigid_shadow_motion.
-		Transform3D rigid_from;
-		uint64_t rigid_frame = UINT64_MAX;
-		bool rigid_listed = false;
-		bool rigid_stale = false; // moved in an epoch never resolved (no positional shadows drawn then)
 
 		InstanceBaseData *base_data = nullptr;
 
@@ -733,9 +727,19 @@ public:
 		bool shadow_budget_kept = false; // held a shadow under the budget last frame (hysteresis)
 
 		HashSet<Instance *> geometries;
-		// Rigid shadow reuse: the frame each caster last moved relative to this light (casters that slid along with
-		// it are left out). A caster counts among this light's moving casters for SHADOW_MOVING_FRAMES after it.
-		HashMap<Instance *, uint64_t> rigid_relative_moved;
+		// Rigid shadow reuse (positional_shadow/rigid_motion_reuse): each caster's transform in this light's space,
+		// kept while the pair lasts. A caster moved relative to the light counts among its moving casters for
+		// SHADOW_MOVING_FRAMES after; one that slid along with it stays among the still ones.
+		struct RigidRelation {
+			// As drawn into the still casters' part, or as at its last move relative to the light since.
+			Transform3D relation;
+			// This frame's (a cube's faces and a second camera meet the caster again in the same frame).
+			Transform3D seen;
+			uint64_t moved_frame = UINT64_MAX; // never
+			uint64_t seen_frame = UINT64_MAX;
+			bool seen_moving = false;
+		};
+		HashMap<Instance *, RigidRelation> rigid_relations;
 		// Moved since its shadow was last drawn: its matrices are stale, so it is not held back by moving_caster_update.
 		bool moved_since_drawn = false;
 
@@ -1186,16 +1190,24 @@ public:
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
 	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size = 0.0);
-	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, InstanceLightData *p_light = nullptr, uint64_t *r_still_signature = nullptr);
-	static bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, uint64_t p_still_signature);
-	// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md): lights and casters moved this frame, resolved once a
-	// frame before the positional shadows into "moved relative to this light" or "slid along with it".
-	mutable LocalVector<Instance *> rigid_moved;
-	// Moves between two resolutions share an epoch (the render thread's own count, not frames drawn).
-	uint64_t rigid_epoch = 0;
+	// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md): one positional light's shadow update, telling its casters
+	// apart by their transform relative to it.
+	struct RigidShadowPass {
+		InstanceLightData *light = nullptr;
+		Transform3D to_light; // world to the light's space (the space its shadow map is drawn in)
+		Vector3 light_origin;
+		real_t texel_per_m = 0.0; // a shadow texel's size per metre from the light
+		real_t z_near = 0.0;
+		uint64_t frame = 0;
+		uint64_t light_moved_frame = 0;
+		uint64_t still_signature = 0;
+	};
 	static bool _rigid_reuse_enabled();
-	static bool _rigid_same_motion(const Instance *p_a, const Instance *p_b, uint64_t p_frame);
-	void _resolve_rigid_shadow_motion();
+	bool _rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near) const;
+	static bool _rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance);
+	static void _rigid_shadow_pass_end(RigidShadowPass &p_pass, bool p_static_redraw);
+	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, RigidShadowPass *p_rigid = nullptr);
+	static bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid);
 	uint32_t max_shadows_used = 0;
 
 	RendererSceneRender::RenderSDFGIData render_sdfgi_data[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
