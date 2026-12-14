@@ -568,7 +568,9 @@ private:
 	void _draw_blocks_recommit(); // Path tracing switched: every streamed tile's records back to cells, or into blocks.
 	Vector3 stream_eye; // The stream centre when tiles were last committed (skyline trees, trees.md 9c).
 	bool stream_eye_valid = false;
-	static bool _on_skyline(const TerrainDataMap3D *p_map, const Vector3 &p_eye, const Vector3 &p_top);
+	// p_edge_hides: past the map's edge nothing is known, so a line that leaves the map before the ground rises over it
+	// counts as hidden (the far band, whose trees reach the map's edge).
+	static bool _on_skyline(const TerrainDataMap3D *p_map, const Vector3 &p_eye, const Vector3 &p_top, bool p_edge_hides = false);
 	// The maps from the placed crowns and far colour: computed anywhere, applied on the main thread.
 	struct Maps {
 		Rect2 maps_rect; // Canopy, stand shade, forest floor.
@@ -740,6 +742,8 @@ private:
 		float range = 0.0f;
 		float reach = 0.0f;
 		bool dry_rooted = false; // Takes no standing water: kept off open water, as placement keeps it.
+		float top = 0.0f; // m: the crown's top over the ground at scale 1 (skyline trees)
+		bool skyline = true; // Species meta far_skyline (true): a crown on the skyline is not thinned.
 	};
 	LocalVector<FarTreeKind> far_tree_kinds; // Per canopy species; empty until built (_far_tree_kinds).
 	bool far_tree_kinds_built = false;
@@ -750,7 +754,10 @@ private:
 	struct FarTreeTile {
 		LocalVector<LocalVector<Transform3D>> xforms; // Per species and look (FAR_TREE_VARIANTS a species)
 		Vector2 built_at;
+		Vector3 built_eye; // The eye the skyline trees were found from
+		bool built_eye_valid = false;
 		int trees = 0;
+		int skyline_trees = 0; // Kept because their crowns break the skyline
 	};
 	HashMap<Vector3i, FarTreeTile> far_tree_tiles;
 	// One MultiMesh per species and look for the whole band (not one per tile and species: a few hundred tiles of
@@ -759,6 +766,7 @@ private:
 	LocalVector<MultiMeshInstance3D *> far_tree_mmi;
 	bool far_tree_dirty = false;
 	int far_tree_count = 0;
+	int far_tree_skyline_count = 0; // Of far_tree_count: kept for the skyline
 	Ref<Mesh> _far_tree_look(int p_species, int p_look);
 	void _far_trees_publish();
 	bool far_trees_traced = false;
@@ -1180,6 +1188,7 @@ public:
 	void set_far_trees_range(float p_range);
 	float get_far_trees_range() const { return far_trees_range; }
 	int get_far_tree_count() const { return far_tree_count; }
+	int get_far_tree_skyline_count() const { return far_tree_skyline_count; }
 	// At a point: closure (0..1), height (m, the canopy's top over the ground), conifer (0..1), leaves (0..1, the
 	// season's share of a full leaf crop on the crowns), color (linear, the crowns from above). Empty off the map.
 	Dictionary get_canopy_at(const Vector3 &p_position) const;
