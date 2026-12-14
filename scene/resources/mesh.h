@@ -42,6 +42,7 @@
 #include "scene/resources/3d/shape_3d.h"
 
 class ConcavePolygonShape3D;
+class MultiMesh;
 class ConvexPolygonShape3D;
 class Shape3D;
 #endif // PHYSICS_3D_DISABLED
@@ -308,6 +309,7 @@ class ArrayMesh : public Mesh {
 	Array _get_surfaces() const;
 	void _set_surfaces(const Array &p_data);
 	Ref<ArrayMesh> shadow_mesh;
+	Array parts; // MultiMeshes drawn as parts of the mesh (RenderingServer.mesh_set_parts).
 
 private:
 	struct Surface {
@@ -399,6 +401,9 @@ public:
 
 	void set_shadow_mesh(const Ref<ArrayMesh> &p_mesh);
 	Ref<ArrayMesh> get_shadow_mesh() const;
+
+	void set_parts(const TypedArray<MultiMesh> &p_parts);
+	TypedArray<MultiMesh> get_parts() const;
 
 	ArrayMesh();
 
