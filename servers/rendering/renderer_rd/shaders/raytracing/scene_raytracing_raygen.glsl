@@ -1913,6 +1913,12 @@ void main() {
 			const uint sbt_ray_type = rt_sbt_ray_type(ps.packed_bounces_flags);
 			for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
+				// DIAGNOSTIC (branch only, never merged): BERLENGA_PT_SER_MODE picks the main loop's SER form per launch.
+				// 0 as main, 1 no reorder, 2 reorder without a hint, 3 reorder on the first cut layer only, 4 no hit objects.
+				const uint ser_mode = uint(get_rt_param(RT_PARAM_DBG_SER_MODE) + 0.5);
+				if (ser_mode == 4u) {
+					traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				} else {
 				hitObjectEXT hitObject;
 				hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
@@ -1930,8 +1936,13 @@ void main() {
 					float hit_t = hitObjectGetRayTMaxEXT(hitObject);
 					ser_hint |= rt_ser_hit_ends_early(ps.packed_bounces_flags, ray_origin + ray_dir * hit_t, hit_t) ? 4u : 0u;
 				}
-				reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
+				if (ser_mode == 0u || (ser_mode == 3u && cut_layer == 0u)) {
+					reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
+				} else if (ser_mode == 2u) {
+					reorderThreadEXT(hitObject);
+				}
 				hitObjectExecuteShaderEXT(hitObject, 0);
+				}
 #else
 				traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif

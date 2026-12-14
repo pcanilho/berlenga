@@ -356,6 +356,7 @@ public:
 	// rendering/pathtracing/curved_mirror_motion: Ray Reconstruction's specular motion and primary surface replacement
 	// follow the mirror's curvature (raytracing_closest_hit_common_inc.glsl, rt_hit_curvature()).
 	static constexpr int RT_PARAM_DLSS_RR_CURVED_MIRRORS = 126;
+	static constexpr int RT_PARAM_DBG_SER_MODE = 127; // DIAGNOSTIC branch only.
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture

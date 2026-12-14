@@ -10198,6 +10198,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TEXTURE_MIPMAP_BIAS] = samplers.is_null() ? 0.0f : samplers.mipmap_bias;
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DLSS_RR_CURVED_MIRRORS] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/curved_mirror_motion") ? 1.0f : 0.0f;
+		{ // DIAGNOSTIC branch only.
+			static const int ser_mode = OS::get_singleton()->get_environment("BERLENGA_PT_SER_MODE").to_int();
+			static bool said = false;
+			if (!said) {
+				said = true;
+				print_line(vformat("PT_SER_MODE %d (0 as main, 1 no reorder, 2 reorder without hint, 3 first cut layer only, 4 no hit objects)", ser_mode));
+			}
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DBG_SER_MODE] = float(ser_mode);
+		}
 
 		// rt_params layout (see RaytracingParamIndex enum):
 		// [0] = VIS_MODE, [1] = SAMPLE_COUNT, [2] = MAX_BOUNCES,
