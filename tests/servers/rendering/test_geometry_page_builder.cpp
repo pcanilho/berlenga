@@ -160,6 +160,70 @@ TEST_CASE("[GeometryPageBuilder] A group larger than a page is refused") {
 	ERR_PRINT_ON;
 }
 
+TEST_CASE("[GeometryPageBuilder] Per-cluster positions (dilated borders) replace the shared ones, other streams stay shared") {
+	const uint32_t quads = 64;
+	const Mesh mesh = make_strip(quads);
+	B::Input input = make_input(mesh, quads, 4, 1, 4096);
+	// Every odd cluster carries its own positions: the shared ones pushed out by 0.125 on z.
+	LocalVector<float> own;
+	LocalVector<uint32_t> first;
+	for (uint32_t c = 0; c < quads; c++) {
+		if (c % 2 == 0) {
+			first.push_back(B::Input::INVALID_POSITIONS);
+			continue;
+		}
+		first.push_back(own.size() / 3);
+		LocalVector<uint32_t> seen_vertices;
+		for (uint32_t i = 0; i < 6; i++) {
+			const uint32_t v = mesh.indices[c * 6 + i];
+			if (seen_vertices.has(v)) {
+				continue;
+			}
+			seen_vertices.push_back(v);
+			own.push_back(mesh.positions[v * 3 + 0]);
+			own.push_back(mesh.positions[v * 3 + 1]);
+			own.push_back(mesh.positions[v * 3 + 2] + 0.125f);
+		}
+	}
+	input.cluster_position_first = first;
+	input.override_positions = own.ptr();
+	input.override_position_count = own.size() / 3;
+	B::Output output;
+	REQUIRE(B::build(input, output) == OK);
+
+	auto check_page = [&](const Vector<uint8_t> &p_page) {
+		B::PageHeader header;
+		memcpy(&header, p_page.ptr(), sizeof(header));
+		LocalVector<uint32_t> tri;
+		for (uint32_t c = 0; c < header.cluster_count; c++) {
+			B::PageCluster cluster;
+			memcpy(&cluster, p_page.ptr() + header.clusters_offset + c * sizeof(cluster), sizeof(cluster));
+			REQUIRE(B::read_cluster(p_page.ptr(), p_page.size(), c, tri));
+			for (uint32_t i = 0; i < tri.size(); i++) {
+				const uint32_t original = mesh.indices[cluster.source_cluster * 6 + i];
+				float p[3];
+				memcpy(p, p_page.ptr() + header.stream_offsets[0] + tri[i] * 12, 12);
+				const float dz = cluster.source_cluster % 2 ? 0.125f : 0.0f;
+				CHECK(p[0] == mesh.positions[original * 3 + 0]);
+				CHECK(p[2] == mesh.positions[original * 3 + 2] + dz);
+				CHECK(memcmp(p_page.ptr() + header.stream_offsets[1] + tri[i] * 4, &mesh.attributes[original], 4) == 0);
+			}
+		}
+	};
+	for (const Vector<uint8_t> &page : output.root_pages) {
+		check_page(page);
+	}
+	for (const Vector<uint8_t> &page : output.pages) {
+		check_page(page);
+	}
+
+	// Positions that run short are refused.
+	input.override_position_count -= 1;
+	ERR_PRINT_OFF;
+	CHECK(B::build(input, output) == ERR_INVALID_DATA);
+	ERR_PRINT_ON;
+}
+
 TEST_CASE("[GeometryPageFile] A page file gives back the tables, root pages and every page") {
 	const uint32_t quads = 512;
 	const Mesh mesh = make_strip(quads);

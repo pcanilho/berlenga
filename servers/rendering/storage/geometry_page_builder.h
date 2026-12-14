@@ -98,6 +98,17 @@ public:
 		// group_parent_offsets[g + 1]).
 		LocalVector<uint32_t> group_parent_offsets;
 		LocalVector<uint32_t> group_parents;
+		// Per-cluster positions (optional, empty = none): foliage hierarchies dilate open borders per cluster
+		// (meshoptimizer clodBuild simplify_dilate_borders), so a cluster's positions differ from the shared vertex
+		// buffer while every other attribute stays shared, as Nanite stores per-cluster vertices. When
+		// cluster_position_first[c] is not INVALID_POSITIONS, cluster c's positions are override_positions[3 *
+		// (cluster_position_first[c] + i) ...] for its i-th local vertex, local vertices numbered in first use by its
+		// indices; they replace stream position_stream, which must be float3 (stride 12).
+		static constexpr uint32_t INVALID_POSITIONS = 0xFFFFFFFFu;
+		uint32_t position_stream = 0;
+		LocalVector<uint32_t> cluster_position_first;
+		const float *override_positions = nullptr;
+		uint32_t override_position_count = 0; // float3s in override_positions.
 	};
 
 	struct Output {

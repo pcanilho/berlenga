@@ -127,9 +127,14 @@ Vector<uint8_t> write_page(const GeometryPageBuilder::Input &p_input, const Pend
 			pc.index_offset = index_at;
 			pc.vertex_count = uint16_t(local_vertices.size());
 			pc.triangle_count = uint16_t(local_indices.size() / 3);
+			const uint32_t position_first = p_input.cluster_position_first.is_empty() ? B::Input::INVALID_POSITIONS : p_input.cluster_position_first[cluster];
 			for (uint32_t s = 0; s < p_input.streams.size(); s++) {
 				const B::Stream &stream = p_input.streams[s];
 				uint8_t *dst = w + header.stream_offsets[s] + uint64_t(vertex_at) * stream.stride;
+				if (s == p_input.position_stream && position_first != B::Input::INVALID_POSITIONS) {
+					memcpy(dst, p_input.override_positions + uint64_t(position_first) * 3, local_vertices.size() * 12); // Checked by build().
+					continue;
+				}
 				for (uint32_t v = 0; v < local_vertices.size(); v++) {
 					memcpy(dst + v * stream.stride, stream.data + uint64_t(local_vertices[v]) * stream.stride, stream.stride);
 				}
@@ -167,6 +172,8 @@ Error GeometryPageBuilder::build(const Input &p_input, Output &r_output) {
 	ERR_FAIL_COND_V(p_input.group_parent_offsets.size() != group_count + 1, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_input.cluster_first_index.size() != p_input.cluster_index_count.size(), ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_input.page_size < 4096 || p_input.page_size % 16 != 0, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(!p_input.cluster_position_first.is_empty() && (p_input.cluster_position_first.size() != p_input.cluster_first_index.size() ||
+			p_input.position_stream >= p_input.streams.size() || p_input.streams[p_input.position_stream].stride != 12 || p_input.override_positions == nullptr), ERR_INVALID_PARAMETER);
 
 	r_output = Output();
 	r_output.group_page.resize(group_count);
@@ -194,6 +201,11 @@ Error GeometryPageBuilder::build(const Input &p_input, Output &r_output) {
 		for (uint32_t c = 0; c < p_input.group_cluster_count[g]; c++) {
 			ERR_FAIL_COND_V_MSG(!localize_cluster(p_input, p_input.group_first_cluster[g] + c, local_vertices, local_indices), ERR_INVALID_DATA,
 					vformat("Cluster %d breaks the page limits (%d vertices, %d triangles) or indexes past the vertices.", p_input.group_first_cluster[g] + c, MAX_CLUSTER_VERTICES, MAX_CLUSTER_TRIANGLES));
+			if (!p_input.cluster_position_first.is_empty()) {
+				const uint32_t first = p_input.cluster_position_first[p_input.group_first_cluster[g] + c];
+				ERR_FAIL_COND_V_MSG(first != Input::INVALID_POSITIONS && uint64_t(first) + local_vertices.size() > p_input.override_position_count, ERR_INVALID_DATA,
+						vformat("Cluster %d's own positions run past override_positions.", p_input.group_first_cluster[g] + c));
+			}
 			add.clusters++;
 			add.vertices += local_vertices.size();
 			add.index_bytes += local_indices.size();
