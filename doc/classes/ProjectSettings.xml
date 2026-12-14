@@ -4149,6 +4149,15 @@
 			If [code]true[/code], [code]FRONT_FACING[/code] follows the mesh winding on instances with a negative scale (or seen through a mirrored camera), in both the rasterizer and the path tracer. If [code]false[/code], it follows the on-screen winding, which flips the normals of double-sided and front-culled materials on mirrored instances.
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
 		</member>
+		<member name="rendering/streaming/geometry_pool_mb" type="int" setter="" getter="" default="0">
+			Size of the fixed video memory pool that streamed geometry pages are loaded into, in megabytes. [code]0[/code] picks it from the video memory budget: one forty-eighth, between 256 MB and 2 GB. The pool is created once at its full size and never grows; when the geometry a view needs does not fit, detail is lowered instead. Read when the pool is created. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
+		<member name="rendering/streaming/max_page_uploads" type="int" setter="" getter="" default="64">
+			Most geometry pages (128 KB each) the streaming pool loads in one frame. Pages wanted beyond this wait for later frames, highest priority first.
+		</member>
+		<member name="rendering/streaming/min_page_age_frames" type="int" setter="" getter="" default="16">
+			Frames a streamed geometry page must go unused before the pool may evict it for another page.
+		</member>
 		<member name="rendering/streamline/dlss_preset" type="String" setter="" getter="" default="&quot;?&quot;">
 			The NVIDIA DLSS Super Resolution preset (model) at startup: [code]"?"[/code] (default) lets NVIDIA pick per quality mode, which with the DLSS 310.5 runtime is [code]K[/code] for DLAA, Quality and Balanced, [code]M[/code] for Performance and [code]L[/code] for Ultra Performance. [code]K[/code] is the first transformer model, [code]J[/code] a variant of it with slightly less ghosting and more flicker, [code]M[/code] and [code]L[/code] the second-generation transformer (DLSS 4.5, tuned for Performance and Ultra Performance, but usable at any mode), [code]F[/code] the older convolutional model (deprecated by NVIDIA).
 			[code]M[/code] and [code]L[/code] need the DLSS 310.5 runtime or newer, and cost noticeably more on GeForce RTX 20 and 30 series GPUs, which lack FP8; [code]K[/code] is the cheaper choice there.

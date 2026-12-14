@@ -1,0 +1,194 @@
+# Geometry streaming into a fixed memory pool (14 Dec)
+
+Step 3 of the Nanite-class geometry path (Paulo picked "Start Nanite path in parallel now", 14 Dec; plan in the
+"What the meadow should need in GPU memory" doc). Goal: only the cluster groups a view needs are in video memory, in
+two pools of fixed size (geometry pages for raster and ray hit shading, cluster acceleration structures for rays), the
+rest waits in system memory and later on disk. A mesh's coarsest level stays resident, so nothing ever vanishes: when
+a pool is full, detail drops instead. Builds on step 2, cluster BLAS on main ([cluster-blas-main.md](cluster-blas-main.md)),
+which builds on PR 441's cluster LOD hierarchy.
+
+## Sources (newest first)
+
+- **Unreal 5.9 Nanite technical details** (Epic docs, read 13 Dec 2026). Ray tracing over streamed clusters is
+  `r.RayTracing.Nanite.Mode 2` (cluster acceleration structures). `CLASBufferSize` 512 MB default, 2048 max: a fixed
+  CLAS pool. `CLAS.DemandDriven` 1: CLAS are built only for streamed pages that ray tracing uses, not every resident
+  page. `CLAS.Reclaim` 1: CLAS of pages rays stop using are freed. `CLAS.QualityScaling` 1: above 85% pool use the
+  ray detail drops, below 70% it comes back, never under 0.3 of the requested detail. Geometry pool is
+  `r.Nanite.Streaming.StreamingPoolSize`; a pool too small never settles ("cache thrashing"). Per mesh "Minimum
+  Residency (Root Geometry)".
+- **nvpro vk_lod_clusters** (changelog to 28 Nov 2026; `docs/streaming.md`, `clas_allocation.md`,
+  `hitbased_streaming.md`). Unit = cluster group. Per geometry an array of 64-bit group addresses, top bit set =
+  missing, low bits = frame it was last requested (no duplicate requests). Coarsest group per geometry persistent,
+  outside the budget. Each frame: traversal appends missing groups to a request list and an age filter appends
+  unused ones to an unload list, read back a frame later; the host clamps loads to per-frame limits and the budget,
+  uploads, then a device update pass patches addresses and builds CLAS. Rays keep positions only inside the CLAS
+  (hit shaders read `gl_HitTriangleVertexPositionsEXT`); raster keeps them in the group. **Persistent CLAS
+  allocator**: CLAS built into scratch first (real size known only on the device), then moved once into a bit-array
+  allocator (128 B units, 32-unit minimum per group, free gaps binned by size); the host never schedules more loads
+  than the worst-case free space read back. Compaction alternative moves everything on every unload and breaks BLAS
+  caching. **Hit-based streaming** (11 Nov 2026): closest-hit writes `atomicMax` of (frame, inverted log2 ray cone
+  width) per group; hits propagate to coarser resident groups one level a frame; load only where recently hit, unload
+  fine to coarse after the age threshold (16 frames + 32); Zorah resident geometry 1049 -> 648 MiB, groups
+  32,641 -> 18,188. Sun shadow rays register up to a path depth; AO and sky rays register nothing.
+- **RTX Mega Geometry 2.0** (Sept 2026, RTX Kit 2026.3; Gears of War: E-Day first title). Clusters streamed from a
+  continuous LOD hierarchy, AS built over what is resident; detail drops before memory runs out. Defaults 2 GB
+  geometry + 2 GB CLAS. Zorah: 31 GB of mesh data, ~1.5 GB resident on a 5090 at 4K. Alan Wake 2's 0.9 beta patch
+  saved ~1 GB on a 4090.
+- **RTXMG 2.2.1 ClusterLOD** (6 Nov 2026): CLAS budget with adaptive error, 85% / 70%, 2% a frame (already on the
+  stack as `_adapt_lod_budget`).
+- **Nanite pipeline walkthrough** (June 2026, from UE source): root pages 32 KB (up to 64 clusters, no
+  dependencies, always resident), streaming pages 128 KB (up to 512 clusters); disk pages a further compressed
+  bitstream decoded on the GPU; transcode in two passes (independent, then parent-dependent vertices). 5.7 added RT
+  streaming and CLAS. Ray tracing in older modes used a separate stream-out cut, usually coarser than the raster.
+- Background: Karis et al., "Nanite: A Deep Dive", SIGGRAPH Advances 2021 (fixed pages, page dependencies, GPU
+  requests, LRU); Akenine-Möller et al., ray cones (Ray Tracing Gems 2019) for hit widths.
+
+## Design
+
+### Pages
+
+- **Unit of residency for callers: the group** (clodBuild group), as agreed with step 2: `is_group_resident(surface,
+  group)`, group CLAS address. **Unit of memory: a fixed 128 KB page** (Nanite's streaming page size), holding whole
+  groups of one surface, packed in level order and then by position, so pages fill with groups that load together.
+  A group never crosses a page; group size is capped by the clodBuild config so the largest group fits (32 clusters
+  of 128 triangles with 40-byte vertices is ~94 KB). Fixed pages make the pool a slot array: no fragmentation, no
+  defragmentation, no sparse binding (the fork's Vulkan driver keeps sparse features off on purpose).
+- **Page contents are self-contained**: per cluster a header (vertex offset, triangle count, sphere, error), local
+  vertices in the surface's attribute layout (position float3, then the surface's own normal/tangent, UV, colour
+  streams, unchanged formats), 8-bit local indices. No reference to the mesh's full vertex buffer, so a streamed
+  surface frees it.
+- **Root pages**: the coarsest level of every surface, outside the pool (like Nanite's root pages and nvpro's
+  persistent groups), always resident, counted in the memory report as `geometry_root`.
+- Positions stay float32 in this step (no quantization), so pages are bit-exact with today's meshes and stills compare
+  byte for byte. Quantized positions and the GPU-decoded disk bitstream are later steps.
+
+### Pools (fixed size, allocated once)
+
+- `geometry_pool`: page slots for raster and hit shading. Setting `rendering/streaming/geometry_pool_mb`.
+- `clas_pool`: cluster acceleration structures of resident groups that rays use, persistent allocator as nvpro's
+  (scratch build, then one move; bit array of 128 B units). Shared with step 2's step 5 (cached DAG-level BLASes),
+  which needs the same allocator. Setting `rendering/streaming/clas_pool_mb`.
+- Default **auto**: each pool = VRAM / 48, clamped 256 MB to 2 GB (4090: 512 MB each, Unreal's CLAS default; a 12 GB
+  card: 256 MB each). Within the content target of the VRAM doc (mesh and records 0.4 GB, AS and ray geometry 0.6 GB).
+- **Quality scaling** on both pools, Unreal 5.9's numbers: above 85% use the error threshold grows 2% a frame, below
+  70% it shrinks back, never past 1 / 0.3 of the requested detail. The views ask for detail; the pools decide what
+  fits. A view never waits: missing groups draw at their finest resident ancestor.
+
+### Requests and eviction
+
+- Every user of the hierarchy reports groups it wanted but found missing, with a priority (projected error over the
+  threshold, larger first): the path tracer's CPU cut now, the raster's GPU traversal through a request buffer read
+  back a frame later (nvpro and Nanite both do this). The 64-bit per-group word: resident address, or top bit plus
+  the frame last requested, so one group is requested once a frame.
+- The pager (render thread) sorts requests by priority, clamps to `streaming/max_page_uploads` (default 64 pages =
+  8 MB a frame) and to free slots plus evictable slots, uploads through the staging ring, then one compute pass
+  patches the residency table and queues CLAS builds for groups rays use.
+- **Eviction**: least recently used page whose groups have no resident finer group (fine to coarse, as nvpro unloads;
+  a parent can't leave while a child is in). "Used" = requested by raster traversal or hit by a ray: closest-hit
+  writes `atomicMax(frame)` on the group (nvpro hit-based streaming; sun shadow rays to depth 1, AO/sky rays never).
+- **CLAS demand-driven + reclaim** (Unreal 5.9): a resident group gets a CLAS only when a ray cut includes it; its CLAS
+  is freed after 16 + 32 frames without hits, while its page may stay for the raster.
+
+### Raster
+
+- Streamed surfaces draw only through the mesh-shader path (stack's raster mesh-shader clusters, step 6), which
+  already fetches attributes in the mesh stage by device address: it reads them from the page instead of the vertex
+  buffer. Materials are unchanged (vertex() runs in the mesh stage as today). Surfaces without a hierarchy, and
+  devices without mesh shaders, keep today's resident buffers.
+
+### Ray tracing
+
+- CLAS are built from the page's positions. Hit shading needs attributes: with streaming, a cluster's ID is its slot in
+  a per-frame cluster record table (page address, vertex offset, local index offset), and `RT_STREAMED_CLUSTERS`
+  hit code fetches from the page (positions from `gl_HitTriangleVertexPositionsEXT` where the device has it).
+
+### Open world (Mortal Plane, 44 km bowl)
+
+- Streaming is per surface and per view, independent of where the world is; WorldPartition3D loads and frees meshes
+  by cell and the pager only sees surfaces that exist. A surface freed by a cell drops its pages and root pages at
+  once. Root pages grow with the number of loaded meshes, not their detail: the far ring's HLOD stand-ins keep their
+  own small meshes.
+- Double precision builds: page positions are object-local float, unchanged.
+
+### Source of pages
+
+- **Stage A (RAM)**: pages are built on the mesh build worker after the hierarchy (PR 441's `_cluster_build_task`)
+  and kept in system memory; the surface's full vertex and index buffers are freed from video memory once pages
+  exist. RAM holds everything, as vk_lod_clusters does.
+- **Stage B (disk)**: the importer writes each mesh's pages to a page file next to the imported resource; the pager
+  reads them on a WorkerThreadPool task (low priority, like WorldPartition3D cells). RAM holds root pages and the
+  page table only. A 44 km world needs this: RAM, not VRAM, becomes the limit at that scale.
+
+## Memory estimate (cloud, before any build)
+
+| item | 4090 (24 GB) | 12 GB card |
+| --- | --- | --- |
+| geometry_pool | 512 MB | 256 MB |
+| clas_pool | 512 MB | 256 MB |
+| CLAS build scratch (one frame's loads: 64 pages, ~2,000 clusters) | ~16 MB | ~16 MB |
+| residency table + cluster records (1 M groups x 8 B, 2 M clusters x 16 B) | ~40 MB | ~40 MB |
+| root pages (coarsest level, ~1-2 clusters per surface; 20,000 surfaces) | ~60 MB | ~60 MB |
+| **total, fixed** | **~1.14 GB** | **~0.63 GB** |
+
+Today's resident mesh vertex/index buffers of streamed surfaces go away; the meadow's merged copies and captures are
+other steps (shared plant BLAS, capture budget PR 518). Numbers are estimates until the RD memory report prints
+`geometry_pool`, `clas_pool`, `geometry_root` from a lavapipe run.
+
+## Decision (Paulo, 14 Dec)
+
+"Do them all if applicable": fixed Nanite-style pages for the geometry pool, kept in RAM first (stage A) and then in
+page files on disk (stage B), and nvpro's per-group persistent allocator for the CLAS pool, where sizes are only known
+on the device. Per-group blocks for the geometry pool are the one part left out: that pool can't grow (no sparse
+binding), so variable blocks would fragment it.
+
+## Steps (each off by default until its 4090 line passes, each a PR green on the Precheck)
+
+1. **Pages**: build self-contained pages from the hierarchy on the worker; `mesh_surface_get_cluster_groups` (step 2
+   adds it) plus page index per group. Lavapipe check: rebuilding every cluster from pages equals the source triangles
+   exactly.
+2. **GeometryPagePool** (RD-side, generic): fixed slot buffer, staging uploads, residency table, LRU with the
+   fine-to-coarse rule, memory report categories. Headless test: random request streams never exceed the pool, never
+   evict a parent of a resident child, settle for a still view.
+3. **Requests and quality scaling**: CPU request API for the PT cut, GPU request buffer + readback, per-frame caps,
+   85/70 scaling. Implements `is_group_resident` / group CLAS address for step 2.
+4. **Raster** reads pages in the mesh stage (needs PR 441 and the mesh-shader path on main).
+5. **Rays**: CLAS pool with the persistent allocator, demand-driven builds, reclaim, hit-based ageing,
+   `RT_STREAMED_CLUSTERS` hit fetch.
+6. **Disk pages** (stage B), a full step of this plan (Paulo, 14 Dec: "do them all"): the 44 km world needs RAM
+   freed as much as video memory.
+
+Gate for each visual step: PT and raster stills streamed vs resident at 100% crop once settled, byte-identical (pool
+large enough) and no 256 px crop under 45 dB with the pool at a quarter of the need; settle time after a 1.5 km
+teleport; memory report lines.
+
+## State (14 Dec)
+
+Built and tested in the cloud, not yet wired to any surface (that needs PR 441's hierarchy and step 2 on main):
+
+- `servers/rendering/storage/geometry_page_builder.*`: pages from groups (step 1). Unit test: every cluster's
+  triangles read back byte for byte, parents before children, oversize groups refused.
+- `servers/rendering/storage/geometry_page_residency.*`: slots, coarse-to-fine loads, fine-to-coarse LRU eviction,
+  per-frame cap, quality scaling (step 2). Unit tests include 400 frames of random demand (rules hold every frame) and
+  a still view that settles to zero traffic.
+- `servers/rendering/storage/clas_pool_allocator.*`: host reference of the per-group CLAS allocator (128 B units,
+  32-unit minimum, best fit, worst-case gap count for the host guarantee). Unit test: 4,000 random loads and unloads,
+  exact books, no overlap, a refusal only when no largest-group gap is left.
+- `servers/rendering/renderer_rd/storage_rd/geometry_page_pool.*`, `geometry_streaming.*`: the fixed pool buffer
+  (device address + AS build input), root buffer per surface, 64-bit residency words mirrored to a buffer, requests by
+  group (steps 2-3). `BERLENGA_GEOMETRY_STREAMING_SELFTEST=1` on lavapipe: 23 pages through a 34-slot pool, every
+  page read back identical, words match, a second surface evicts 12 pages of the first and fully loads.
+- Stage B: `servers/rendering/storage/geometry_page_file.*` (one file per hierarchy: tables, root pages, 16-byte
+  aligned page blobs; bounds checked before sizing anything), `GeometryStreaming::add_surface_from_file`: streamed
+  pages read on low priority worker tasks, slots held and kept from eviction while a read is in flight, a group's
+  word turns resident only once its page and every page it depends on are on the device. Unit test: file round trip,
+  truncated file refused. Self-test stage B on lavapipe: settles in 3 frames, 0 order violations, pages identical.
+  Not yet written by an importer (the hierarchy is built at mesh_add_surface on PR 441; the importer step goes in
+  when that lands).
+- Settings `rendering/streaming/geometry_pool_mb` (0 auto), `max_page_uploads` 64, `min_page_age_frames` 16.
+  Memory report keys `geometry_pool`, `geometry_root` (tools/vram_gate.py counts them with mesh + multimesh).
+
+## Not doing (now)
+
+- No sparse buffers or pool growth: fixed pools, quality scaling instead.
+- No voxel far foliage (Unreal 5.9 Nanite Foliage): later step of the geometry path.
+- Skinned and captured surfaces keep today's per-frame cluster rebuilds; streaming covers static hierarchies first.
