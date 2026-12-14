@@ -2707,11 +2707,11 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		}
 
 		if (start_build) {
-			// The layer for the light's present axes, made a band a frame into the layer neither in use nor
-			// scrolled into (the plan draws the bands).
+			// The layer for the light's present axes, made a band a frame into a texture of the light's pool that no
+			// cascade holds or makes (the plan draws the bands).
 			InstanceLightData::CachedCascade &ccw = light->cached_cascades[i];
 			const CachedCascadeWindow w = _cached_cascade_window(spread_basis, center, radius, RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SIZE), pancake_size, texture_size, depth_slack);
-			ccw.build_layer = (ccw.layer + 2) % 3;
+			ccw.build_layer = _cached_cascade_free_layer(light, -1);
 			ccw.build_band = 0;
 			ccw.build_bands = spread_frames;
 			ccw.build_basis = spread_basis;
@@ -2813,6 +2813,28 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 	}
 }
 
+// The first texture of a light's pool (LightStorage SHADOW_CACHE_POOL) that no cascade holds (but p_cascade, which is
+// about to take one) and no layer being made ahead uses. One per cached cascade and one per layer being made, so the
+// pool holds as many textures as the light's cascades use, instead of a fixed set per cascade.
+int RendererSceneCull::_cached_cascade_free_layer(const InstanceLightData *p_light, int p_cascade) {
+	uint32_t used = 0;
+	for (int i = 0; i < 4; i++) {
+		const InstanceLightData::CachedCascade &cc = p_light->cached_cascades[i];
+		if (i != p_cascade && cc.valid) {
+			used |= 1u << cc.layer;
+		}
+		if (cc.build_layer >= 0) {
+			used |= 1u << cc.build_layer;
+		}
+	}
+	for (int l = 0; l < 8; l++) {
+		if (!(used & (1u << l))) {
+			return l;
+		}
+	}
+	return 0;
+}
+
 // A cached cascade's still layer this frame (docs/ideas/shadow-caching.md). The window moves by whole texels, so
 // the layer last drawn scrolls across with it (Insomniac's CSM scrolling, Acton 2012) and, as Unreal's virtual shadow
 // map pages, only the 128-texel pages newly uncovered or whose still casters changed are drawn again: each page keeps a
@@ -2822,6 +2844,10 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 void RendererSceneCull::_plan_cached_cascade(InstanceLightData *p_light, int p_cascade, const Cull::Shadow::Cascade &p_cascade_data, RID p_light_instance, RID p_light_base, const LocalVector<ShadowStillCaster> &p_still, RendererSceneRender::RenderShadowData &r_shadow_data) {
 	static constexpr int64_t PAGE = 128;
 	InstanceLightData::CachedCascade &cc = p_light->cached_cascades[p_cascade];
+	if (!cc.valid) {
+		// Drawn whole below: into a texture of the light's pool no other cascade holds or makes.
+		cc.layer = _cached_cascade_free_layer(p_light, p_cascade);
+	}
 	r_shadow_data.cached = true;
 	r_shadow_data.static_redraw = false;
 	r_shadow_data.scroll = false;
@@ -3001,8 +3027,9 @@ void RendererSceneCull::_plan_cached_cascade(InstanceLightData *p_light, int p_c
 		r_shadow_data.static_redraw = true;
 		r_shadow_data.cache_layer = cc.layer;
 	} else if (moved || rect_count > 0) {
-		// Scrolled: into the other layer, what both windows share copied across from the one last drawn.
-		r_shadow_data.cache_layer = moved ? (cc.build_layer >= 0 ? 3 - cc.layer - cc.build_layer : (cc.layer + 1) % 3) : cc.layer;
+		// Scrolled within its own layer: what both windows share moved by the window's move (the renderer goes through
+		// a scratch texture), so a cascade holds one texture, not two it flips between.
+		r_shadow_data.cache_layer = cc.layer;
 		if (moved) {
 			const int64_t ax = MAX(origin_x, cc.origin_x);
 			const int64_t ay = MAX(origin_y, cc.origin_y);
