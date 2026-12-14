@@ -62,6 +62,13 @@
 				How far the plant shader's wind can move [param mesh] from its rest shape, for sizing ray tracing cages: [code]angle[/code] the largest bend (radians) of any part, [code]offset[/code] the largest distance (m) any vertex moves, [code]reach[/code] the largest distance from a vertex to the base it bends about. The bound follows the shader's own terms (the main bend about each organ's base, the leaf cards' spray swing and flutter, the flutter along the normal) with the stiffness and sway of each surface's material. [param wind_speed] (m/s) gives the bound at that wind; 0 gives the hard caps, which pressing (trample, snow) also reaches.
 			</description>
 		</method>
+		<method name="get_displacement_bound" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				The most the plant shader can move any vertex of [param mesh] from its rest position (in the mesh's units), with every effect at its cap: a press laying a part down by 1.3 radians, the leaf cards' own turn, far cards grown as their neighbours drop out, and the far scale. Culling volumes grown by it hold the plant in every pose; [VegetationField3D] sets each plant mesh's custom AABB to its rest box grown by this.
+			</description>
+		</method>
 		<method name="get_last_sets_cached" qualifiers="static">
 			<return type="int" />
 			<description>
@@ -496,6 +503,9 @@
 		</member>
 		<member name="lods" type="bool" setter="set_lods" getter="get_lods" default="true">
 			If [code]true[/code], distance LODs are generated (meshoptimizer), so plants far from the camera draw a fraction of their triangles.
+		</member>
+		<member name="ray_proxies" type="bool" setter="set_ray_proxies" getter="get_ray_proxies" default="true">
+			If [code]true[/code], a plant with leaf cards gets a static stand-in for the path tracer's wide secondary rays (the mesh's [code]ray_proxy_mesh[/code], where the engine has it): a quarter of its leaves, grown to keep their covered area, and its stems at their coarsest LOD within a leaf's length. Camera rays always see the plant itself.
 		</member>
 		<member name="petal_color" type="Color" setter="set_petal_color" getter="get_petal_color" default="Color(1, 0.78, 0.05, 1)">
 			Colour of the petals and florets.

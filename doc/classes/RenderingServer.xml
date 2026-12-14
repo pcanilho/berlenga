@@ -2691,6 +2691,14 @@
 				Sets a mesh's blend shape mode.
 			</description>
 		</method>
+		<method name="mesh_set_cluster_lod">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it. Default: [code]true[/code].
+			</description>
+		</method>
 		<method name="mesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -3137,6 +3145,15 @@
 				Takes both an array of current data and an array of data for the previous physics tick.
 			</description>
 		</method>
+		<method name="multimesh_set_buffer_range">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="first_instance" type="int" />
+			<param index="2" name="buffer" type="PackedFloat32Array" />
+			<description>
+				Rewrites the records of the [MultiMesh] from [param first_instance] on, as many as [param buffer] holds, in the layout described in [method multimesh_set_buffer]. Only that range is uploaded. Meant for records that do not move: when motion vectors are in use, the previous frame's copy of the range is rewritten too, so an instance slot reused for another instance shows no motion. The instance AABB grows to the new records unless [method multimesh_set_custom_aabb] was used. Not for physics interpolated MultiMeshes.
+			</description>
+		</method>
 		<method name="multimesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3184,6 +3201,15 @@
 			<param index="1" name="min_degrees" type="float" />
 			<description>
 				For a multimesh with [method multimesh_set_rt_instanced]: the path tracer leaves out each instance outside the view (outside the camera's frustum widened by 15 degrees a side) that spans under [param min_degrees] as seen from the camera, unless it is within ten of its own sizes of the view, where its shadow could fall into it. The view itself always keeps every instance, so the camera's image is unchanged; small things beside and behind the camera stop costing top-level entries. The culled set is redone only when the camera has turned 7.5 degrees or moved 1 m since, so the path tracer's kept entries stay valid in between. [code]0[/code] (the default) keeps every instance.
+			</description>
+		</method>
+		<method name="multimesh_set_shadow_thinning">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="blade_width" type="float" />
+			<param index="2" name="keep_min" type="float" />
+			<description>
+				Coverage-preserving thinning of the [MultiMesh]'s records in directional shadow maps (GPU-driven culling, [member ProjectSettings.rendering/gpu_driven/shadow_thinning]): where a shadow texel is wider than [param blade_width] (world units), only a stable share [code]p = clamp(blade_width / texel, keep_min, 1)[/code] of the records casts, chosen by a hash of each record's position. The material widens what is kept by [code]1 / p[/code] in shadow passes (built-in [code]SHADOW_TEXEL[/code]), so the shadow's coverage stays. [param blade_width] [code]0[/code] turns it off.
 			</description>
 		</method>
 		<method name="multimesh_set_visible_instances">
