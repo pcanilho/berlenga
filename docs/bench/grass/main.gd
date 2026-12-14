@@ -2488,7 +2488,8 @@ func _stand_trees() -> Array:
 		tg.fire_variants = false
 		tg.lightning_variants = false
 		var which := TreeGenerator.STAND_DEER_WOOD if deer_wood > 0.0 else TreeGenerator.STAND_BEECH
-		var tb: Biome = tg.make_stand(which, 2)
+		# One variant a species: what the wood drew before, when growing its edge cut the stand's lists to one.
+		var tb: Biome = tg.make_stand(which, 1)
 		deer_trees = Array(tb.species)
 		# The clearing's edge (make_edge, by the canopy's edge distance): unbrowsed, a mantle of shrubs and low-limbed
 		# edge trees; under the deer, edge trees clipped to the browse line and no mantle.

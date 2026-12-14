@@ -43,6 +43,7 @@
 #include "core/version.h"
 #include "servers/rendering/renderer_rd/shader_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_shader_container.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -732,9 +733,11 @@ RID shader_from_spirv_cached(Context *c, const Vector<uint8_t> &p_spirv) {
 	const int size = p_spirv.size();
 	const uint64_t key = spirv_key(p_spirv);
 	const String &cache_root = ShaderRD::get_shader_cache_user_dir();
-	// Per engine version, not per build: RenderingDevice rejects a binary
-	// whose container format it doesn't know, and that falls back to compiling.
-	const String dir = cache_root.is_empty() ? String() : cache_root.path_join("physx_flow").path_join(vformat("%s_%s", c->rd->get_device_api_name().validate_filename().to_lower(), String(VERSION_NUMBER)));
+	// Per engine version and shader container format, not per build: builds
+	// with another container format (a branch that bumped it) keep their own
+	// folder, so alternating between them no longer rejects and rewrites each
+	// other's binaries on every launch.
+	const String dir = cache_root.is_empty() ? String() : cache_root.path_join("physx_flow").path_join(vformat("%s_%s_c%d", c->rd->get_device_api_name().validate_filename().to_lower(), String(VERSION_NUMBER), RenderingShaderContainer::CONTAINER_VERSION));
 	const String path = dir.is_empty() ? String() : dir.path_join(vformat("%016x.cache", key));
 	if (!path.is_empty() && FileAccess::exists(path)) {
 		const Vector<uint8_t> binary = FileAccess::get_file_as_bytes(path);
