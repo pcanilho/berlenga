@@ -365,14 +365,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// through the unified TLAS and the raster alpha overlay is skipped.
 	// A zero budget restores the legacy raster overlay.
 	const bool pt_transparency = rb_data.is_valid() && raytracing && raytracing->get_shader() &&
-			(int)GLOBAL_GET("rendering/pathtracing/max_transparency_layers") > 0;
+			GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") > 0;
 
 	// Screen-space overlays (a shader that writes POSITION: a full-screen quad that marches a medium to the scene's
 	// depth, as the weather's distant veils) are no world geometry to trace: they stay out of the TLAS
 	// (rt_base_pass) and are drawn over the traced frame against the traced depth, under path-traced transparency too.
 	bool pt_overlays = false;
 	if (pt_transparency) {
-		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true);
+		// Only instances with a screen overlay surface are walked (the rest are traced).
+		_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, false, false, false, false, true, GLOBAL_GET_CACHED(bool, "rendering/pathtracing/pt_only_culling"));
 		LocalVector<GeometryInstanceSurfaceDataCache *> &alpha = render_list[RENDER_LIST_ALPHA].elements;
 		uint32_t kept = 0;
 		for (uint32_t i = 0; i < alpha.size(); i++) {
@@ -1181,6 +1182,12 @@ BitField<RSE::RenderingNotReadyReason> RenderForwardClusteredPT::get_not_ready_r
 		reasons.set_flag(raytracing->get_not_ready_reasons());
 	}
 	return reasons;
+}
+
+// With traced transparency the culled raster list only carries the screen overlays (_render_scene), so the cull can
+// leave out the raster-only work (rendering/pathtracing/pt_only_culling, from NVIDIA's dev branch, 2 Nov 2026).
+bool RenderForwardClusteredPT::pathtracing_uses_raster_list() const {
+	return GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") <= 0 || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/pt_only_culling");
 }
 
 bool RenderForwardClusteredPT::pathtracing_is_used(RID p_env, RID p_viewport) const {
