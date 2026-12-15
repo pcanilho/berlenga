@@ -1218,6 +1218,15 @@ public:
 		uint64_t still_signature = 0;
 	};
 	uint64_t rigid_shadow_passes = 0;
+	// Small moving casters left out of a positional shadow (positional_shadow/moving_caster_min_screen_radius):
+	// the camera this update's shadows are for, set by _light_instance_update_shadow.
+	struct SmallCasterCull {
+		real_t min_radius = 0.0; // of the screen; 0: off
+		Vector3 eye;
+		real_t screen_multiple = 0.0;
+		bool orthogonal = false;
+	} small_caster_cull;
+	bool _small_moving_caster(const Instance *p_instance) const;
 	static bool _rigid_reuse_enabled();
 	bool _rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near);
 	static bool _rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance, bool &r_first_in_pass);
