@@ -206,6 +206,16 @@ void rt_resolve_streamed(inout GeometryData geom, uint p_primitive) {
 			geom.tangent_byte_offset = uint(nt_at - vertices) + (geom.tangent_byte_offset - mesh_nt);
 		}
 	}
+	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
+		// A compressed mesh: positions come from the float3 stream (stride 12 below), the tangent angles (the
+		// compressed positions' w) from the page's copy of the mesh's own position stream, the last one
+		// (MeshStorage::mesh_surface_get_page_raster_table()); it follows stream 0, so the offset is positive.
+		uint own = stream_count - 1u;
+		if (own < next || pw.v[12u + own] != 8u) {
+			return;
+		}
+		geom.tangent_byte_offset = uint(page + uint64_t(pw.v[8u + own] + first_vertex * 8u) - vertices);
+	}
 	if (attr != 0u) {
 		geom.attribute_address = page + uint64_t(pw.v[8u + attr] + first_vertex * geom.attribute_stride);
 	}
@@ -400,7 +410,11 @@ TBNResult fetch_tbn_compressed_vertex(in GeometryData geom, uint idx) {
 	vec2 axis_oct = vec2(float(n_packed & 0xFFFFu), float(n_packed >> 16)) / 65535.0 * 2.0 - 1.0;
 	vec3 axis = oct_to_vec3(axis_oct);
 
-	uint pos_word1 = vb.v[idx * 2u + 1u];
+	// The tangent angle is the compressed position's w: in the vertex stream, or for a streamed page's hit
+	// (rt_resolve_streamed) in the page's own compressed position stream, tangent_byte_offset from vertex_address
+	// (compressed meshes have no tangent stream of their own, so the field is free there).
+	uint angle_word = geom.tangent_byte_offset != OFFSET_NONE ? (geom.tangent_byte_offset >> 2u) + idx * 2u + 1u : idx * 2u + 1u;
+	uint pos_word1 = vb.v[angle_word];
 	float angle_raw = float(pos_word1 >> 16) / 65535.0;
 
 	result.bitangent_sign = angle_raw > 0.5 ? 1.0 : -1.0;
