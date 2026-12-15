@@ -80,6 +80,8 @@ public:
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
 	// The box of the mesh's parts (RenderingServer.mesh_set_parts) in mesh space, which mesh_get_aabb() includes.
 	virtual void mesh_set_parts_aabb(RID p_mesh, const AABB &p_aabb) {}
+	// The share of its parts' instances kept per level of detail (RenderingServer.mesh_set_parts_thinning).
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;

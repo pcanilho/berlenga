@@ -34,8 +34,13 @@ layout(push_constant, std430) uniform DrawCall {
 	uint multimesh_motion_vectors_previous_offset;
 	// Mesh parts (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md): bits 0-23 the part records drawn per
 	// MultiMesh record (0: not a part under MultiMesh records), 24-26 vec4s per part record, 27 part records with
-	// colour, 28 with custom data, 29 a part of a single instance's mesh (its transform is the assembly's).
+	// colour, 28 with custom data, 29 a part of a single instance's mesh (its transform is the assembly's), 30-31 the
+	// parts' thinning step.
 	uint assembly;
+	// A mesh part under records (RenderForwardClustered::assembly_thin_parts()): bits 30-31 of assembly the thinning
+	// step; the draw's first record slot (its LOD band's list start) and the part records each record draws.
+	uint assembly_band_base;
+	uint assembly_band_parts;
 #ifdef UBERSHADER
 	uint sc_packed_0;
 	uint sc_packed_1;

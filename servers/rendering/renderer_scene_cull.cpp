@@ -930,6 +930,17 @@ void RendererSceneCull::mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_mult
 	// The mesh's bounds hold its parts, so a MultiMesh of it culls (and its parts with it) by the whole plant. Taken
 	// now: parts set before their records leave it short.
 	RSG::mesh_storage->mesh_set_parts_aabb(p_mesh, box);
+	_mesh_parts_changed(p_mesh);
+}
+
+void RendererSceneCull::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
+	RSG::mesh_storage->mesh_set_parts_thinning(p_mesh, p_keep_per_level);
+	if (mesh_parts.has(p_mesh)) {
+		_mesh_parts_changed(p_mesh);
+	}
+}
+
+void RendererSceneCull::_mesh_parts_changed(RID p_mesh) {
 	// Instances already drawing the mesh take the new parts.
 	const LocalVector<RID> owned = instance_owner.get_owned_list();
 	for (const RID &rid : owned) {

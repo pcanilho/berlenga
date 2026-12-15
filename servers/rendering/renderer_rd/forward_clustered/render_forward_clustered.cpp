@@ -505,6 +505,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		push_constant.base_index = i + p_params->element_offset;
 		push_constant.assembly = surf->owner->assembly;
+		push_constant.assembly_band_base = 0;
+		push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index);
 
 		RID material_uniform_set;
 		void *mesh_surface;
@@ -802,8 +804,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				instance_count /= surf->owner->trail_steps;
 			}
 			if (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
-				// A mesh part under the records: each record draws every part record (draw_call.assembly).
-				instance_count = surf->owner->instance_count * (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK);
+				// A mesh part under the records: each record draws the part records its level of detail keeps
+				// (draw_call.assembly_band_parts).
+				instance_count = surf->owner->instance_count * push_constant.assembly_band_parts;
 			}
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
@@ -833,6 +836,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, element_info.cull_band_skip, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
+					}
+					if (element_info.cull_command != 0 && (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK)) {
+						// A mesh part: the band's records start at band x the job's count, each drawing the part records
+						// the band's level keeps (the job's levels, which its fill counted by: multimesh_cull.glsl).
+						const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS];
+						push_constant.assembly_band_base = b * job.count;
+						push_constant.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b));
+						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					// Phase 2 of the two-phase prepass draws the records appended after phase 1's (the commands' copies).
 					const uint32_t command = element_info.cull_command - 1 + b + (mm_cull.prepass_phase == 2 ? mm_cull.command_capacity : 0);
@@ -3356,7 +3367,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
 		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF; // step 5j, decided in _mm_cull_dispatch()
-		job.assembly[0] = parts;
+		job.assembly[0] = parts ? inst->assembly : 0;
+		job.assembly[1] = p_lod_index;
+		job.assembly[2] = bands > 1 ? band_skip : 0;
 		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
 		if (c.view_shadow && thin_test.size() == 3) {
 			job.shadow_thin[0] = thin_test[0];
@@ -3395,7 +3408,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.commands.push_back(0); // instance count, from the band's counter
 		c.commands.push_back(0);
 		c.commands.push_back(0);
-		c.commands.push_back(b * job.count * MAX(job.assembly[0], 1u)); // first instance: the band's list follows the one before
+		c.commands.push_back(b * job.count * MAX(job.assembly[0] & ASSEMBLY_PART_COUNT_MASK, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
@@ -7435,6 +7448,10 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 			// all its part records; a part that can't be drawn so (multimesh_get_assembly_word()) draws nothing.
 			const bool part = ginstance->assembly_part.is_valid();
 			ginstance->assembly = part ? mesh_storage->multimesh_get_assembly_word(ginstance->assembly_part) : (ginstance->assembly_single_owner ? ASSEMBLY_SINGLE_OWNER : 0);
+			if (ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) {
+				// The owner mesh's thinning of its parts per level of detail (mesh_set_parts_thinning()).
+				ginstance->assembly |= mesh_storage->mesh_get_parts_thin_step(mesh_storage->multimesh_get_mesh(ginstance->data->base)) << ASSEMBLY_THIN_SHIFT;
+			}
 			RID mesh = part ? ((ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) ? mesh_storage->multimesh_get_mesh(ginstance->assembly_part) : RID()) : mesh_storage->multimesh_get_mesh(ginstance->data->base);
 			if (mesh.is_valid() && part) {
 				const RID *materials = nullptr;

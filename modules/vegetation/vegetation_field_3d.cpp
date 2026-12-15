@@ -3977,6 +3977,17 @@ int64_t VegetationField3D::_mesh_triangles(const Ref<Mesh> &p_mesh) {
 		const int idx = p_mesh->surface_get_array_index_len(i);
 		n += (idx > 0 ? idx : p_mesh->surface_get_array_len(i)) / 3;
 	}
+	// Instanced parts (ArrayMesh.parts, a tree's shoots) draw their mesh at every record.
+	const Ref<ArrayMesh> am = p_mesh;
+	if (am.is_valid()) {
+		const TypedArray<MultiMesh> parts = am->get_parts();
+		for (int k = 0; k < parts.size(); k++) {
+			const Ref<MultiMesh> mm = parts[k];
+			if (mm.is_valid() && mm->get_mesh().is_valid() && mm->get_mesh() != p_mesh) {
+				n += _mesh_triangles(mm->get_mesh()) * int64_t(mm->get_instance_count());
+			}
+		}
+	}
 	return n;
 }
 
@@ -5419,7 +5430,21 @@ Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<
 	return albedo;
 }
 
+// A mesh with instanced parts (a tree's shoots, ArrayMesh.parts) and no arrays given is read laid out flat: each part's
+// first 4096 records (a fair sample, shoot records being stored in random order) grown to keep the leaf area.
+static Ref<Mesh> _parts_flat(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
+	const Ref<ArrayMesh> am = p_mesh;
+	if (p_arrays || am.is_null() || am->get_parts().is_empty()) {
+		return Ref<Mesh>();
+	}
+	return PlantGenerator::flatten_parts_sampled(p_mesh, 4096);
+}
+
 Color VegetationField3D::_mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
+	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays);
+	if (flat.is_valid() && flat != p_mesh) {
+		return _mesh_albedo_of(flat, nullptr);
+	}
 	double r = 0.0, g = 0.0, b = 0.0, area = 0.0;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
 		if (p_mesh->surface_get_primitive_type(si) != Mesh::PRIMITIVE_TRIANGLES) {
@@ -7825,6 +7850,12 @@ float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh, const TypedArray<A
 	static const StringName key = SNAME("_vegetation_crown_base");
 	if (p_mesh->has_meta(key)) {
 		return p_mesh->get_meta(key);
+	}
+	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays);
+	if (flat.is_valid() && flat != p_mesh) {
+		const float flat_base = _crown_base(flat, nullptr);
+		p_mesh->set_meta(key, flat_base);
+		return flat_base;
 	}
 	LocalVector<float> ys;
 	const ArrayMesh *am = Object::cast_to<ArrayMesh>(p_mesh.ptr());

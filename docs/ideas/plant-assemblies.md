@@ -68,7 +68,32 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    step 1's uniforms). Path tracer: one TLAS entry per (parent record, part) over the merged part BLAS, a PTLAS
    partition per cell, the entry's custom index pointing at the parent record. Replaces VegetationField3D's per-tree
    part nodes.
-5. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
+   Built 14 Dec (branch claude/plant-parts-multimesh-179728711910104, off PR 441): a MultiMesh instance whose mesh
+   has parts gets internal part instances (base the owner MultiMesh, `set_assembly_part` the part MultiMesh). A part
+   draws owner records x part records instances; set 2 binding 2 holds the part records, the push constant word
+   `assembly` their count, stride, colour/custom flags (bits 0-28; 29 single owner; 30-31 thinning). The GPU cull
+   tests the owner record against the part MultiMesh's box and multiplies its counts. Path tracer: the merged part
+   BLAS once per owner record (rest mesh, no wind capture yet; `ASSEMBLY_CUSTOM` is zero there). The field's per-tree
+   part nodes are gone. Stage bumps plant_sets_v8, plant_variants_v5.
+   **Scale finding**: the near glade beech is 18 parts and 163,343 part records. Drawing every shoot of every far
+   tree (thousands in view) cannot scale, so far trees thin (step 6) and later go to voxels (step 7).
+6. **Thinning bands** (Paulo's pick 14 Dec 23:05Z, "thinning bands now, voxels next"): stochastic simplification
+   (Cook, Halstead, Planck and Ryu 2007) by record. `mesh_set_parts_thinning(mesh, keep_per_level)` /
+   `ArrayMesh.parts_thinning` (0.75, 0.5 or 0.375 per level): from LOD 1 each owner record draws only the first
+   `assembly_thin_parts(P, level)` records of each part (integer, the same in the cull fill and the vertex shader),
+   grown by sqrt(P / kept) about the part's origin so the area stays. The level is the part mesh's own LOD band (one
+   draw per band already, step 3b of gpu-driven-plants.md), so the push constant carries the band's first record
+   slot and kept count. TreeGenerator: far meshes (near split off) build their shoots as parts too, each prototype's
+   origin at its leaves' centre, records shuffled (a prefix is a fair sample), every surface of a prototype given the
+   whole TREE_LODS ladder (all leaves: the records thin instead, 0.5 a level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15,
+   0.08, 0.04 does a grown far mesh), the twig tube dropped at its first level thicker than it. Field numbers (albedo,
+   crown base, triangles) and the crown hull read a far mesh's parts laid out flat from each part's first 4096 records
+   (`PlantGenerator.flatten_parts_sampled`); `ArrayMesh.get_aabb()` includes the parts. Stage bumps plant_sets_v9,
+   plant_variants_v6. The path tracer traces every shoot (the merged BLAS).
+7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
+   bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
+   stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.
+8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
 
 ## Shared steps (modules/vegetation/plant_parts.h)
 

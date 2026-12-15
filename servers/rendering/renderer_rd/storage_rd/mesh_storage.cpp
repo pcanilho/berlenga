@@ -1244,6 +1244,25 @@ void MeshStorage::mesh_set_parts_aabb(RID p_mesh, const AABB &p_aabb) {
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 }
 
+void MeshStorage::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	// The nearest of the steps the shaders take (RenderForwardClustered::assembly_thin_parts()).
+	static const float keep[4] = { 1.0f, 0.75f, 0.5f, 0.375f };
+	uint32_t step = 0;
+	for (uint32_t i = 1; i < 4; i++) {
+		if (Math::abs(p_keep_per_level - keep[i]) < Math::abs(p_keep_per_level - keep[step])) {
+			step = i;
+		}
+	}
+	mesh->parts_thin_step = step;
+}
+
+uint32_t MeshStorage::mesh_get_parts_thin_step(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh ? mesh->parts_thin_step : 0;
+}
+
 AABB MeshStorage::_mesh_get_own_aabb(RID p_mesh, RID p_skeleton) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, AABB());

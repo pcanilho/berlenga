@@ -78,6 +78,24 @@ protected:
 	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
 	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
 	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
+	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
+	// Stochastic simplification of the parts (Cook, Halstead, Planck and Ryu 2007): at level of detail p_level, the
+	// first part instances of the part MultiMesh kept (its records in random order, so a prefix is a random subset), the
+	// count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up, at least 1. Integer, so the cull fill
+	// (multimesh_cull.glsl) and the scene shaders (assembly_thin_parts()) agree. The kept part instances grow by
+	// sqrt(parts / kept) about their origin to keep the parts' area.
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_level) {
+		uint32_t parts = p_assembly & ASSEMBLY_PART_COUNT_MASK;
+		const uint32_t step = p_assembly >> ASSEMBLY_THIN_SHIFT;
+		if (step == 0 || parts == 0) {
+			return parts;
+		}
+		const uint32_t mul = step == 1 ? 192u : (step == 2 ? 128u : 96u);
+		for (uint32_t i = 0; i < p_level && parts > 1; i++) {
+			parts = (parts * mul + 255u) >> 8u;
+		}
+		return parts;
+	}
 
 	enum {
 		SCENE_UNIFORM_SET = 0,
@@ -422,6 +440,10 @@ protected:
 			uint32_t multimesh_motion_vectors_current_offset;
 			uint32_t multimesh_motion_vectors_previous_offset;
 			uint32_t assembly; // Mesh parts (scene shaders' draw_call.assembly; MeshStorage::multimesh_get_assembly_word()).
+			// A mesh part under records: the draw's first record slot (its LOD band's list start, band x the job's count)
+			// and the part records each record draws there (assembly_thin_parts()).
+			uint32_t assembly_band_base;
+			uint32_t assembly_band_parts;
 			PushConstantUbershader ubershader;
 		};
 
@@ -1133,7 +1155,9 @@ protected:
 			// view's texel in world metres (MultiMeshCull::view_shadow_texel, 0: not a shadow view), w 0. A record is kept
 			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 			float shadow_thin[4];
-			// [0]: a mesh part's job (RenderingServer.mesh_set_parts), the part records each kept record draws; 0: none.
+			// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
+			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()): band b's
+			// records each draw assembly_thin_parts([0], its level) part records.
 			uint32_t assembly[4];
 		};
 		static_assert(sizeof(Job) == 336); // multimesh_cull.glsl Job, std430

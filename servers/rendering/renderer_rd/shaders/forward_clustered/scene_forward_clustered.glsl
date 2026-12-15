@@ -29,8 +29,10 @@ cull_list_views;
 #endif
 int vertex_instance_index;
 uint vertex_record_fade;
-// A mesh part under MultiMesh records (draw_call.assembly): the part record this instance draws.
+// A mesh part under MultiMesh records (draw_call.assembly): the part record this instance draws, and the scale its
+// thinning gives it (sqrt(part records / kept), RenderForwardClustered::assembly_thin_parts()).
 uint vertex_assembly_part;
+float vertex_assembly_scale;
 
 // The part record's transform, as the rows of a MultiMesh record (identity: not a part under MultiMesh records).
 mat4 assembly_part_rows() {
@@ -38,7 +40,9 @@ mat4 assembly_part_rows() {
 		return mat4(1.0);
 	}
 	uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE;
-	return mat4(assembly_parts.data[o + 0u], assembly_parts.data[o + 1u], assembly_parts.data[o + 2u], vec4(0.0, 0.0, 0.0, 1.0));
+	// Rows (x, y, z axis components, origin): a thinned part grows about its own origin.
+	vec4 k = vec4(vec3(vertex_assembly_scale), 1.0);
+	return mat4(assembly_parts.data[o + 0u] * k, assembly_parts.data[o + 1u] * k, assembly_parts.data[o + 2u] * k, vec4(0.0, 0.0, 0.0, 1.0));
 }
 #undef INSTANCE_INDEX
 #define INSTANCE_INDEX vertex_instance_index
@@ -995,9 +999,14 @@ void main() {
 		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
 		// A mesh part under MultiMesh records draws records x part records instances: the record's slot, then the part.
 		uint raw_instance = uint(RAW_INSTANCE_INDEX);
+		// Its draw's records start at band x count (the band's first instance, band x count x part records); each draws
+		// the first assembly_band_parts part records (thinned per level of detail).
 		uint parts = ASSEMBLY_PART_COUNT;
-		uint record_slot = parts != 0u ? raw_instance / parts : raw_instance;
-		vertex_assembly_part = parts != 0u ? raw_instance - record_slot * parts : 0u;
+		uint kept = max(draw_call.assembly_band_parts, 1u);
+		uint rel = parts != 0u ? raw_instance - draw_call.assembly_band_base * parts : raw_instance;
+		uint record_slot = parts != 0u ? draw_call.assembly_band_base + rel / kept : raw_instance;
+		vertex_assembly_part = parts != 0u ? rel % kept : 0u;
+		vertex_assembly_scale = parts != 0u ? sqrt(float(parts) / float(kept)) : 1.0;
 		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
 		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : int(record_slot);
 		vertex_record_fade = cull_entry >> 24u;

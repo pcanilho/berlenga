@@ -1265,8 +1265,10 @@ public:
 	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
 	mutable LocalVector<RID> parts_refresh; // MultiMesh instances whose mesh changed: their parts are remade in update().
 	void _instance_update_parts(Instance *p_instance);
+	void _mesh_parts_changed(RID p_mesh);
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level);
 	virtual void mesh_parts_free(RID p_mesh);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();

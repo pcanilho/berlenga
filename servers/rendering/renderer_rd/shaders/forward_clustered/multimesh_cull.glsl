@@ -398,6 +398,20 @@ float thin_rank(vec3 p_origin) {
 	return float(h >> 8u) * (1.0 / 16777216.0);
 }
 
+// RenderForwardClustered::assembly_thin_parts(), bit for bit: the part records kept at a level of detail.
+uint assembly_thin_parts(uint word, uint level) {
+	uint parts = word & 0xFFFFFFu;
+	uint step = word >> 30u;
+	if (step == 0u || parts == 0u) {
+		return parts;
+	}
+	uint mul = step == 1u ? 192u : (step == 2u ? 128u : 96u);
+	for (uint i = 0u; i < level && parts > 1u; i++) {
+		parts = (parts * mul + 255u) >> 8u;
+	}
+	return parts;
+}
+
 void main() {
 #ifdef MODE_CULL
 #ifdef MM_CULL_BATCHED
@@ -694,8 +708,10 @@ void main() {
 		return;
 	}
 	uint k = command_counters.data[c];
-	// A mesh part's command draws each kept record's part records (Job.assembly).
-	uint per = max(jobs.data[k / 8u].assembly.x, 1u); // a job's counters: job x MM_CULL_MAX_BANDS (8) + band
+	// A mesh part's command draws each kept record's part records (Job.assembly), as many as its band's level keeps.
+	uvec4 assembly = jobs.data[k / 8u].assembly; // a job's counters: job x MM_CULL_MAX_BANDS (8) + band
+	uint band = k % 8u;
+	uint per = max(assembly_thin_parts(assembly.x, band == 0u ? assembly.y : assembly.y + assembly.z + band), 1u);
 	if (params.run == RUN_PHASE_2) {
 		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.
 		uint first = phase_one_counters.data[k];

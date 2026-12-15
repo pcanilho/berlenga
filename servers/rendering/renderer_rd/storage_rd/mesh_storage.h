@@ -182,6 +182,7 @@ private:
 		AABB aabb;
 		AABB custom_aabb;
 		AABB parts_aabb; // mesh_set_parts_aabb()
+		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
 		uint64_t skeleton_aabb_version = 0;
@@ -454,6 +455,9 @@ public:
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	// Its parts' box (RenderingServer.mesh_set_parts) in mesh space, merged into mesh_get_aabb().
 	virtual void mesh_set_parts_aabb(RID p_mesh, const AABB &p_aabb) override;
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
+	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
+	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
 	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
 	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
