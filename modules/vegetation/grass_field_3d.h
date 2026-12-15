@@ -680,6 +680,21 @@ private:
 	void _build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map);
 	void _build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map, const PlantSpecies *p_rules, const class VegetationField3D *p_canopy, const LocalVector<float> &p_light, const LocalVector<float> &p_sward, const LocalVector<float> &p_wear, int p_lg, float p_width);
 	void _free_tile(Tile &p_tile);
+	// Rest variants (docs/ideas/grass.md, "Rest variants"): per blade mesh, one hidden MultiMeshInstance3D (layers 0) of
+	// one copy per canonical variant, at identity, which the path tracer captures once with IN_RT_REST; every meadow tile
+	// is linked to the set of its mesh (RenderingServer.instance_set_rt_rest_variants, where the server has it).
+	struct RestVariants {
+		Ref<Mesh> mesh;
+		LocalVector<MultiMeshInstance3D *> mmis;
+		Array instances; // Their instance RIDs, variant i at i.
+		int users = 0;
+	};
+	LocalVector<RestVariants> rest_variants;
+	Node3D *rest_holder = nullptr; // So code walking the tiles (MultiMeshInstance3D children) never meets them.
+	void _link_rest_variants(MultiMeshInstance3D *p_tile);
+	void _unlink_rest_variants(MultiMeshInstance3D *p_tile);
+	void _free_rest_variant_set(RestVariants &r_set);
+	void _relink_rest_variants();
 	void _update_fade(const Vector2 &p_center);
 	void _update_tiles(const Vector3 &p_center);
 	void _bake_ground(TerrainDataMap3D *p_map);

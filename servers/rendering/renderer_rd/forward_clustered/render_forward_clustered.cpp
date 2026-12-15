@@ -75,6 +75,8 @@ static bool _pipeline_stall_log() {
 
 using namespace RendererSceneRenderImplementation;
 
+static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count);
+
 #define PRELOAD_PIPELINES_ON_SURFACE_CACHE_CONSTRUCTION 1
 
 #define FADE_ALPHA_PASS_THRESHOLD 0.999
@@ -715,11 +717,23 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
 				const uint64_t stall_t0 = _pipeline_stall_log() ? OS::get_singleton()->get_ticks_usec() : 0;
+				const bool stall_submitted = _pipeline_stall_log() && shader->pipeline_hash_map.was_compilation_submitted(pipeline_hash);
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader || _ubershaders_skipped(), pipeline_source);
 				if (_pipeline_stall_log() && pipeline_key.ubershader) {
 					const uint64_t stall_usec = OS::get_singleton()->get_ticks_usec() - stall_t0;
 					if (stall_usec > 100) {
-						print_line(vformat("PIPELINE_STALL %.1f ms version %d color_pass_flags %d framebuffer_format %d pass_mode %d screen_readers_only %d peel_front %d shader '%s'", stall_usec / 1000.0, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), shader->path));
+						// "precompiled 0": nothing had started this pipeline before the draw (a precompilation miss); 1: it was
+						// submitted earlier and was still compiling (or queued) when the draw needed it.
+						// For a colour pass, the framebuffer format surface precompilation used for these flags: a different id here
+						// means the draw targets buffers precompilation did not assume (sample count, storage, view count).
+						RD::FramebufferFormatID precompile_fb = 0;
+						int fb_samples = 0;
+						if (pipeline_key.version == SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS) {
+							const uint32_t f = pipeline_key.color_pass_flags;
+							precompile_fb = _get_color_framebuffer_format_for_pipeline(_render_buffers_get_preferred_color_format(), _render_buffers_can_be_storage(), RD::TextureSamples(global_pipeline_data_required.texture_samples), f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR, f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS, (f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW) ? 2 : 1);
+							fb_samples = int(RD::get_singleton()->framebuffer_format_get_texture_samples(pipeline_key.framebuffer_format_id, 0));
+						}
+						print_line(vformat("PIPELINE_STALL %.1f ms version %d color_pass_flags %d framebuffer_format %d (precompile %d, samples %d) pass_mode %d screen_readers_only %d peel_front %d precompiled %d shader '%s' (%d chars) '%s'", stall_usec / 1000.0, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int64_t(precompile_fb), fb_samples, int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), int(stall_submitted), shader->path.is_empty() ? String("<generated>") : shader->path, shader->code.length(), shader->code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
 					}
 				}
 
