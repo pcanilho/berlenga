@@ -1613,6 +1613,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 				s->lods[i].index_array = RD::get_singleton()->index_array_create(s->lods[i].index_buffer, 0, indices);
 				s->lods[i].edge_length = new_surface.lods[i].edge_length;
 				s->lods[i].index_count = indices;
+				s->lods[i].matches_base = new_surface.lods[i].index_data == new_surface.index_data;
 			}
 		}
 		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read

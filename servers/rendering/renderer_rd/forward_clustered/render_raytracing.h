@@ -844,7 +844,7 @@ struct RTAssemblyRecords {
 	uint32_t part_layout = 0; // rt_pack_instance_data_layout() of each.
 	uint32_t owner_layout = 0;
 	uint32_t parts = 0; // Part records per owner record in the copy index; 0: the owner record is record 0.
-	uint32_t pad = 0;
+	float part_scale = 1.0f; // Growth of each kept part record about its origin (RTMergeBakeInputs::record_scale).
 };
 static_assert(sizeof(RTAssemblyRecords) == 32, "Must match assembly_records() in raytracing_hit_inc.glsl.");
 
@@ -1232,6 +1232,13 @@ struct RTMergeBakeInputs {
 	// Mesh LOD level whose index buffer the merged BLAS replicates (rendering/pathtracing/mesh_lod): the level the
 	// rasterizer draws the MultiMesh at. Its vertices are the whole mesh's, so a capture serves every level.
 	uint32_t lod = 0;
+	// A mesh part's thinned level (RenderRaytracing::assembly_parts()): every kept part record grows by this about its
+	// origin, sqrt(part records / kept), as the vertex shader grows it. 1: none.
+	float record_scale = 1.0f;
+	// The source surface's opacity micromap, built (opacity-micromaps.md, merged MultiMeshes): a copy's triangles are the
+	// source's in order, so the merged BLAS carries it through its per-triangle index replicated per copy. Used at LOD 0
+	// or a level whose indices are the full mesh's (mesh_surface_lod_matches_base()). Null: none.
+	RTOmmEntry *omm = nullptr;
 };
 
 // Replicated indices of one source surface and LOD, held by the merged MultiMesh entries tracing it (refs). copies
@@ -1260,6 +1267,10 @@ struct RTMergedMMEntry {
 	// surface and LOD: this entry's BLAS reads its first N * I indices. Null if non-indexed.
 	RTSharedReplicatedIndices *shared_indices = nullptr;
 	uint32_t index_count = 0; // Source indices per copy (0 if non-indexed): this entry's BLAS reads last_mm_count of them.
+	// The micromap's per-triangle index replicated per copy (RTMergeBakeInputs::omm), shared like the indices; and the
+	// serial of the micromap the BLAS was built with (0: none).
+	RTSharedReplicatedIndices *omm_indices = nullptr;
+	uint64_t omm_serial = 0;
 
 	RID prev_pos_buffer; // Previous-frame float3 positions (N*V) for motion vectors.
 	uint64_t prev_pos_address = 0; // Device address of prev_pos_buffer, taken when it is allocated.
