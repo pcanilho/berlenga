@@ -1694,9 +1694,9 @@ void main() {
 #ifdef RT_TIMING_ENABLED
 	uvec2 start_clock = clockRealtime2x32EXT();
 #endif
-	// rendering/pathtracing/path_core 1 (RT_PASS_PATH_*), 0 for the whole path in one dispatch. The bounce variant only
-	// ever runs the bounce pass, known at compile time, so its camera segment's code folds out.
-	const uint rt_path_pass = RT_PATH_BOUNCE_VARIANT ? RT_PASS_PATH_BOUNCE : (rt_launch_band.pass >= RT_PASS_PATH_CAMERA ? rt_launch_band.pass : 0u);
+	// rendering/pathtracing/path_core 1 (RT_PASS_PATH_*), 0 for the whole path in one dispatch. Known at compile time
+	// outside the camera variant: the trace's own variant folds the path queue out, the bounce variant the camera's code.
+	const uint rt_path_pass = RT_PATH_BOUNCE_VARIANT ? RT_PASS_PATH_BOUNCE : (RT_PATH_CORE_VARIANT ? rt_launch_band.pass : 0u);
 	// The bounce and finish passes resume a parked path: what the camera's pass already did is not done again.
 	const bool rt_path_resume = rt_path_pass == RT_PASS_PATH_BOUNCE || rt_path_pass == RT_PASS_PATH_FINISH;
 	uvec2 pixel = RT_LAUNCH_ID.xy;

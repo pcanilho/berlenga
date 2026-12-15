@@ -1403,8 +1403,12 @@ uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
 	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
 }
 
+uint32_t SceneShaderRaytracing::path_camera_flags(uint32_t p_rt_flags) {
+	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_PATH_CORE;
+}
+
 uint32_t SceneShaderRaytracing::path_bounce_flags(uint32_t p_rt_flags) {
-	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | (uint32_t(RT_SAMPLE_MODE_1) << RT_SAMPLE_MODE_SHIFT) | RT_FLAG_PATH_BOUNCE;
+	return path_camera_flags(p_rt_flags) | (1u << RT_SAMPLE_MODE_SHIFT);
 }
 
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").

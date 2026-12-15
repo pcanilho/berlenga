@@ -229,15 +229,18 @@ A/B measures it instead of the model below.
 - **Setting.** `rendering/pathtracing/path_core`: 0 runs the megakernel (default), 1 runs Form A. Read every frame, so
   one launch takes both sides of an A/B (`--set=rendering/pathtracing/path_core:1`).
 - **Passes** (`RT_PASS_PATH_*` in the launch band, each its own raytracing list):
-  - camera: the trace's variant runs segment 0 and parks the path;
+  - camera: the path core's camera variant runs segment 0 and parks the path;
   - bounce x `max_bounces`: the bounce variant runs the parked path's next segment and parks it again;
-  - finish: the trace's variant runs any segments left (transmission and volume scatters past the bounce passes),
-    then the radiance cache training, the DLSS replacement and the pixel's output.
-- **Bounce variant.** RT_FLAG bit 25 `RT_FLAG_PATH_BOUNCE`, allocated by the coordinator; the spec-constant plan above
-  lost to the simpler bit. It is raygen-only (`RT_HIT_STAGE_FLAGS_MASK` clears it), so the variant shares every hit
-  group library and only its raygen compiles. In that raygen `camera_segment` is false at compile time, so the 21
-  camera-only branches of the loop fold out (guides, cut-out, heat shimmer, first-hit replacement), along with the code
-  after the loop.
+  - finish: the camera variant runs any segments left (transmission and volume scatters past the bounce passes), then
+    the radiance cache training, the DLSS replacement and the pixel's output.
+- **Variants.** RT_FLAG bit 25 `RT_FLAG_PATH_CORE`, allocated by the coordinator; the spec-constant plan above lost to
+  the simpler bit. In its variants one sample a pixel is implied, and the sample mode field picks the raygen: 0 for
+  camera and finish, 1 for bounce. Both bits are raygen-only (`RT_HIT_STAGE_FLAGS_MASK` clears them), so both variants
+  share every hit group library and only their raygens compile. The trace's own variant (bit clear) folds the queue
+  code out at compile time. A first cut that branched on the pass at run time in the trace variant ran the grass bench
+  about 50% slower on lavapipe with the setting off. In the bounce raygen `camera_segment` is false at compile time, so
+  the 21 camera-only branches of the loop fold out (guides, cut-out, heat shimmer, first-hit replacement), along with
+  the code after the loop.
 - **Path queue.** Set-0 binding 60 (a storage buffer, not BDA), field-major so loads and stores coalesce. A path
   holds 33 words plus 6 per radiance cache record (four records with `radiance_cache_every_bounce`, else one): 228 or
   156 B a pixel, 473 or 324 MB at 1920x1080. A 16-byte stand-in while off. Every field is stored as fp32 bits, so the

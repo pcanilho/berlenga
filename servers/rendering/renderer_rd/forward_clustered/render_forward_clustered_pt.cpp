@@ -251,9 +251,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				}
 			}
 		}
-		// rendering/pathtracing/path_core 1 (one dispatch per bounce): the bounce variant, built beside the trace's; only its
-		// raygen compiles (RT_FLAG_PATH_BOUNCE is raygen-only). Until it is ready the trace runs in one dispatch.
+		// rendering/pathtracing/path_core 1 (one dispatch per bounce): the path core's camera and bounce variants, built
+		// beside the trace's; only their raygens compile (RT_FLAG_PATH_CORE is raygen-only). Until both are ready the trace
+		// runs in one dispatch.
 		if (use_rt && RenderRaytracing::path_core_wanted(rt_flags)) {
+			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_camera_flags(rt_flags));
 			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_bounce_flags(rt_flags));
 		}
 		if (use_rt) {
@@ -791,12 +793,16 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// the parked paths one segment further per dispatch (max_bounces of them), and the trace's variant finishes them
 		// (segments past those, training, output). Each its own raytracing list, so each waits for the last. Same image as
 		// one dispatch. One sample a pixel, whole pixels (no runs of samples), no ORCA.
+		const uint32_t path_camera_flags = SceneShaderRaytracing::path_camera_flags(rt_flags);
 		const uint32_t path_bounce_flags = SceneShaderRaytracing::path_bounce_flags(rt_flags);
 		const bool path_core = RenderRaytracing::path_core_wanted(rt_flags) && !orca && spp == 1 && run_samples >= spp &&
-				rt_state->path_queue_paths == uint32_t(width * height) && raytracing->get_shader()->is_pipeline_bundle_ready(path_bounce_flags) &&
-				raytracing->get_shader()->get_raytracing_pipeline(path_bounce_flags).is_valid();
+				rt_state->path_queue_paths == uint32_t(width * height) &&
+				raytracing->get_shader()->is_pipeline_bundle_ready(path_camera_flags) && raytracing->get_shader()->is_pipeline_bundle_ready(path_bounce_flags) &&
+				raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags).is_valid() && raytracing->get_shader()->get_raytracing_pipeline(path_bounce_flags).is_valid();
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
 		if (path_core) {
+			const RID camera_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags);
+			const RID camera_hit_sbt = raytracing->get_shader()->get_hit_sbt(path_camera_flags);
 			const RID bounce_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_bounce_flags);
 			const RID bounce_hit_sbt = raytracing->get_shader()->get_hit_sbt(path_bounce_flags);
 			const uint32_t bounce_passes = (rt_flags >> SceneShaderRaytracing::RT_MAX_BOUNCES_SHIFT) & SceneShaderRaytracing::RT_MAX_BOUNCES_MASK;
@@ -804,14 +810,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			static constexpr uint32_t RT_PASS_PATH_BOUNCE = 6u;
 			static constexpr uint32_t RT_PASS_PATH_FINISH = 7u;
 			if (dispatch_log) {
-				print_line(vformat("PT_DISPATCH trace %d: path core, camera + %d bounce + finish passes, bounce flags 0x%x", (int64_t)traces, (int64_t)bounce_passes, (int64_t)path_bounce_flags));
+				print_line(vformat("PT_DISPATCH trace %d: path core, camera + %d bounce + finish passes, camera flags 0x%x, bounce flags 0x%x", (int64_t)traces, (int64_t)bounce_passes, (int64_t)path_camera_flags, (int64_t)path_bounce_flags));
 			}
 			for (uint32_t i = 0; i <= bounce_passes + 1; i++) {
 				const bool bounce = i > 0 && i <= bounce_passes;
 				const uint32_t pass = i == 0 ? RT_PASS_PATH_CAMERA : (bounce ? RT_PASS_PATH_BOUNCE : RT_PASS_PATH_FINISH);
 				RENDER_TIMESTAMP(i == 0 ? String("PT Path Camera") : (bounce ? vformat("PT Path Bounce %d", i) : String("PT Path Finish")));
 				RD::RaytracingListID path_list = RD::get_singleton()->raytracing_list_begin();
-				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(path_list, bounce ? bounce_pipeline : rt_pipeline);
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(path_list, bounce ? bounce_pipeline : camera_pipeline);
 				RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, rt_uniform_set, 0);
 				if (bindless_set.is_valid()) {
 					RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, bindless_set, 1);
@@ -819,7 +825,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				for (uint32_t y = 0; y < height; y += band_rows) {
 					const uint32_t band[8] = { y, (uint32_t)height, 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, i };
 					RD::get_singleton()->raytracing_list_set_push_constant(path_list, band, sizeof(band));
-					RD::get_singleton()->raytracing_list_trace_rays(path_list, 0, bounce ? bounce_hit_sbt : hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+					RD::get_singleton()->raytracing_list_trace_rays(path_list, 0, bounce ? bounce_hit_sbt : camera_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
 				}
 				RD::get_singleton()->raytracing_list_end();
 			}
