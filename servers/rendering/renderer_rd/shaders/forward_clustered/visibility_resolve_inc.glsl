@@ -148,6 +148,9 @@ struct VisibilityResolveDrawCall {
 	uint uv_offset;
 	uint multimesh_motion_vectors_current_offset;
 	uint multimesh_motion_vectors_previous_offset;
+	uint assembly; // resolved surfaces are never mesh parts: 0
+	uint assembly_band_base;
+	uint assembly_band_parts;
 };
 VisibilityResolveDrawCall visibility_resolve_draw_call;
 #define draw_call visibility_resolve_draw_call
@@ -171,6 +174,9 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 	visibility_resolve_draw_call.uv_offset = element.uv_offset;
 	visibility_resolve_draw_call.multimesh_motion_vectors_current_offset = 0u;
 	visibility_resolve_draw_call.multimesh_motion_vectors_previous_offset = 0u;
+	visibility_resolve_draw_call.assembly = 0u;
+	visibility_resolve_draw_call.assembly_band_base = 0u;
+	visibility_resolve_draw_call.assembly_band_parts = 0u;
 
 	vec4 clip[3];
 	vec3 c_vertex[3];
