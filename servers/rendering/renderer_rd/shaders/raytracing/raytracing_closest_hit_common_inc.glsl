@@ -178,12 +178,121 @@ void rt_streaming_report(uint p_geometry_idx) {
 }
 #endif
 
+#ifdef RT_GEOMETRY_HIT_STREAMING
+// Hit-based geometry streaming (NVIDIA vk_lod_clusters "Hit-based Streaming", 2026; docs/ideas/geometry-streaming-pool.md
+// "Step 5a"). A hit on a streamed cluster LOD hierarchy (FLAG_STREAMED_HIERARCHY) reports its page group and the ray
+// cone's width there, in object space: the streamer keeps the groups rays hit, and copies only bounces reach load the
+// detail those rays resolve (RTClusters::_flush_hits(), GeometryStreaming::hit_group()). Layout: RTClusters::HitHeader.
+layout(set = 0, binding = 61, std430) buffer restrict RTGeometryHits {
+	uint data[];
+}
+rt_geometry_hits;
+
+#ifndef RT_GEOMETRY_HIT_DEPTH
+#define RT_GEOMETRY_HIT_DEPTH 2u // Primary hits and two bounces; deeper cones are too wide to ask for detail.
+#endif
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RTGeometryHitTable {
+	uint v[]; // The clusters' first triangles, ascending, then their page groups.
+};
+
+uint rt_geometry_hit_hash(uint p_lo, uint p_hi) {
+	return ((p_lo >> 4u) * 0x9E3779B1u) ^ (p_hi * 0x85EBCA77u); // RTClusters' _rt_hit_hash().
+}
+
+void rt_geometry_hit_report(in GeometryData geom, uint p_primitive, float p_world_width) {
+	const uint header = 16u;
+	if (uint(rt_geometry_hits.data.length()) < header) {
+		return;
+	}
+	const uint mask = rt_geometry_hits.data[3];
+	if (mask == 0xFFFFFFFFu) {
+		return;
+	}
+	// The hierarchy's entry, by the index buffer the hit reads.
+	const uint key_lo = uint(geom.index_address);
+	const uint key_hi = uint(geom.index_address >> 32ul);
+	const uint hash_offset = rt_geometry_hits.data[7];
+	uint slot = rt_geometry_hit_hash(key_lo, key_hi) & mask;
+	uint e = 0xFFFFFFFFu;
+	for (uint probe = 0u; probe <= mask; probe++) {
+		const uint at = hash_offset + slot * 8u;
+		const uint lo = rt_geometry_hits.data[at];
+		const uint hi = rt_geometry_hits.data[at + 1u];
+		if (lo == key_lo && hi == key_hi) {
+			e = at;
+			break;
+		}
+		if (lo == 0u && hi == 0u) {
+			return;
+		}
+		slot = (slot + 1u) & mask;
+	}
+	if (e == 0xFFFFFFFFu) {
+		return;
+	}
+	const uint64_t table_address = uint64_t(rt_geometry_hits.data[e + 2u]) | (uint64_t(rt_geometry_hits.data[e + 3u]) << 32ul);
+	const uint count = rt_geometry_hits.data[e + 4u];
+	if (table_address == 0ul || count == 0u) {
+		return;
+	}
+	// The cluster holding the triangle: the last one starting at or before it.
+	RTGeometryHitTable table = RTGeometryHitTable(table_address);
+	uint lo = 0u;
+	uint hi = count;
+	while (lo < hi) {
+		const uint mid = (lo + hi) >> 1u;
+		if (table.v[mid] <= p_primitive) {
+			lo = mid + 1u;
+		} else {
+			hi = mid;
+		}
+	}
+	if (lo == 0u) {
+		return;
+	}
+	const uint word = rt_geometry_hits.data[e + 5u] + table.v[count + lo - 1u];
+	if (word >= rt_geometry_hits.data[8]) {
+		return;
+	}
+	// The width in the mesh's units (the cut compares it with the groups' errors there), as an inverted log2 so that
+	// atomicMax keeps the narrowest cone of the frame.
+	const mat4x3 o2w = gl_ObjectToWorldEXT;
+	const float scale = max(length(o2w[0]), max(length(o2w[1]), length(o2w[2])));
+	const float width = p_world_width / max(scale, 1e-20);
+	const uint q = uint(clamp((log2(max(width, 1e-30)) + 32.0) * 512.0, 0.0, 65535.0));
+	const uint frame16 = rt_geometry_hits.data[2] & 0xFFFFu;
+	const uint packed = (frame16 << 16u) | (65535u - q);
+	// One entry per group a frame: the first hit appends it, the others narrow its width.
+	const uint stamp_at = rt_geometry_hits.data[5] + word;
+	const uint slot_at = rt_geometry_hits.data[6] + word;
+	const uint entries = rt_geometry_hits.data[4];
+	const uint capacity = rt_geometry_hits.data[1];
+	uint entry = 0xFFFFFFFFu;
+	if (rt_geometry_hits.data[stamp_at] != frame16 + 1u && atomicExchange(rt_geometry_hits.data[stamp_at], frame16 + 1u) != frame16 + 1u) {
+		entry = atomicAdd(rt_geometry_hits.data[0], 1u);
+		if (entry >= capacity) {
+			return;
+		}
+		rt_geometry_hits.data[entries + entry * 2u] = word;
+		rt_geometry_hits.data[slot_at] = entry;
+	} else {
+		entry = rt_geometry_hits.data[slot_at];
+		if (entry >= capacity || rt_geometry_hits.data[entries + entry * 2u] != word) {
+			return; // Its first hit is still writing it.
+		}
+	}
+	atomicMax(rt_geometry_hits.data[entries + entry * 2u + 1u], packed);
+}
+#endif
+
 // Fetch vertex attributes and transform to world space.
 // Requires hitAttributeEXT HitAttribs and GeometryBuffer/MaterialBuffer bindings.
 HitData compute_hit_data() {
 	HitData h;
 	h.geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 
 	// Custom hit groups may reference vertex color in their fragment code, so
 	// pull all attributes; default HGs can skip color for perf.
@@ -246,6 +355,12 @@ HitData compute_hit_data() {
 		rt_texture_cone(geom, h.geometry_normal);
 #ifdef RT_TEXTURE_STREAMING
 		rt_streaming_report(h.geometry_idx);
+#endif
+#ifdef RT_GEOMETRY_HIT_STREAMING
+		if ((geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
+				(payload.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
+			rt_geometry_hit_report(geom, uint(RT_HIT_PRIMITIVE_ID), rt_cone_width);
+		}
 #endif
 	}
 
@@ -1291,6 +1406,7 @@ vec3 rt_terminator_shadow_point(HitData h) {
 	}
 #endif
 	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul) {
 		return h.hit_pos;
 	}
@@ -1448,6 +1564,7 @@ bool sample_subsurface_entry(HitData h, MaterialResult m, MaterialProperties mat
 void rt_sss_probe_hit() {
 	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
 	mat3 normal_matrix = mat3(normalize(model_rotation[0]), normalize(model_rotation[1]), normalize(model_rotation[2]));
 	vec3 n;
@@ -1690,6 +1807,7 @@ bool dlss_rr_curved_mirrors() {
 // (NVIDIA's 964ff0ecba) does. vec2(0) for flat or normal-less meshes and procedural hits. Closest hits only.
 vec2 rt_hit_curvature(HitData h) {
 	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul
 #ifdef ENABLE_INTERSECTION_SHADERS
 			|| (geom.flags & FLAG_PROCEDURAL) != 0u

@@ -1,6 +1,17 @@
 // Mesh stage of the Forward+ mesh shading variant: vertex fetch and main (see scene_forward_clustered_mesh_inc.glsl).
 // Included after the stage input declarations, which the mesh stage turns into the globals filled here.
 
+// Invariant as the vertex path's gl_Position: the depth prepass and the colour pass (depth test EQUAL) must agree
+// whichever path drew each. Declared after the vertex code's declarations: single-pass shadow cascades clip by
+// gl_ClipDistance, which ShaderRD turns into MESH_CLIP_DISTANCES there (_mesh_stage_from_vertex()).
+out gl_MeshPerVertexEXT {
+	invariant vec4 gl_Position;
+#ifdef MESH_CLIP_DISTANCES
+	float gl_ClipDistance[MESH_CLIP_DISTANCES];
+#endif
+}
+gl_MeshVerticesEXT[];
+
 struct MeshFetch {
 	uvec2 vertex_address;
 	uvec2 attribute_address;

@@ -993,6 +993,9 @@ public:
 		// (cluster_encode_move()). Streaming builds a group's CLAS into scratch, where their real size shows, then
 		// moves them into a persistent pool (nvpro vk_lod_clusters clas_allocation.md).
 		CLUSTER_OPERATION_MOVE_OBJECTS,
+		// Builds CLAS straight from triangles (cluster_encode_triangles()), no template: streamed geometry builds a
+		// group's clusters from its page when the page arrives (nvpro vk_lod_clusters streaming).
+		CLUSTER_OPERATION_BUILD_TRIANGLES,
 	};
 
 	// The bounds of one cluster operation: the size query's input, and the build's (which must not exceed what
@@ -1032,6 +1035,19 @@ public:
 		// cluster (an entry or a MicromapSpecialIndex). 0: none. Needs ClusterOperationLimits::allow_opacity_micromaps.
 		uint64_t opacity_micromap_address = 0;
 		uint64_t opacity_micromap_index_address = 0;
+	};
+
+	// CLUSTER_OPERATION_BUILD_TRIANGLES: one CLAS from its own triangles and float3 positions.
+	struct ClusterTriangleRecord {
+		uint32_t cluster_id = 0; // gl_ClusterIDNV of the hits.
+		uint32_t triangle_count = 0;
+		uint32_t vertex_count = 0; // The indices address vertices 0 .. vertex_count - 1 from vertex_address.
+		uint32_t index_size = 2; // Bytes per index: 1, 2 or 4.
+		uint64_t index_address = 0; // triangle_count * 3 indices.
+		uint64_t vertex_address = 0; // float3 positions.
+		uint32_t vertex_stride = 12;
+		uint32_t geometry_index = 0;
+		BitField<AccelerationStructureGeometryFlagBits> geometry_flags = {};
 	};
 
 	struct ClusterInstantiateRecord {
@@ -1079,6 +1095,7 @@ public:
 		uint32_t instantiate_record_size = 0;
 		uint32_t bottom_level_record_size = 0;
 		uint32_t move_record_size = 0;
+		uint32_t triangle_record_size = 0;
 	};
 
 	/**************/

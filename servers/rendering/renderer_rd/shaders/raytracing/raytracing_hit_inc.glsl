@@ -75,6 +75,18 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 		i0 = primitive_id * 3u;
 		i1 = primitive_id * 3u + 1u;
 		i2 = primitive_id * 3u + 2u;
+	} else if (geom.index_format == 3u) {
+		// 8-bit indices (a streamed cluster's page, rt_resolve_streamed()): index_address is biased so triangle
+		// primitive_id's bytes start at index_address + primitive_id * 3, which need not be word aligned.
+		uint64_t at = geom.index_address + uint64_t(primitive_id) * 3ul;
+		Uint32Buffer idx = Uint32Buffer(at & ~3ul);
+		uint shift = uint(at & 3ul) * 8u;
+		uint word0 = idx.v[0];
+		// The second word only when the three bytes cross into it (the cluster's last triangle may end the page).
+		uint bytes = shift <= 8u ? (word0 >> shift) : ((word0 >> shift) | (idx.v[1] << (32u - shift)));
+		i0 = bytes & 0xFFu;
+		i1 = (bytes >> 8) & 0xFFu;
+		i2 = (bytes >> 16) & 0xFFu;
 	} else if (geom.index_address != 0ul) {
 		Uint32Buffer idx = Uint32Buffer(geom.index_address);
 		if (geom.index_format == 0u) {
@@ -99,6 +111,83 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 		i0 = i1 = i2 = 0u;
 	}
 }
+
+// Streamed clusters (docs/ideas/geometry-streaming-pool.md "Step 5b"): a cached LOD level whose CLAS were built from
+// resident geometry pages reads the hit triangle's indices, positions and attributes from the cluster's page, so its
+// mesh buffers need not stay resident. Rewrites geom to address the page: 8-bit indices local to the cluster, the
+// page's streams at the cluster's first vertex. Leaves geom as it is when the table has no page for the triangle or
+// the page's streams don't match the mesh's layout (the mesh's own buffers then answer, as without streaming).
+#ifdef RT_STREAMED_CLUSTERS
+// Row 0: x = cluster count. Rows 1..count, ascending first triangle: x = first triangle, y = the PageCluster's byte
+// offset in the page, zw = page address (0: not built from a page).
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RTStreamedClusterRows {
+	uvec4 rows[];
+};
+
+void rt_resolve_streamed(inout GeometryData geom, uint p_primitive) {
+	if (geom.streamed_clusters_address == 0ul) {
+		return;
+	}
+	RTStreamedClusterRows table = RTStreamedClusterRows(geom.streamed_clusters_address);
+	uint count = table.rows[0].x;
+	if (count == 0u) {
+		return;
+	}
+	uint lo = 0u;
+	uint hi = count;
+	while (lo + 1u < hi) {
+		uint mid = (lo + hi) >> 1u;
+		if (table.rows[1u + mid].x <= p_primitive) {
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	uvec4 row = table.rows[1u + lo];
+	uint64_t page = packUint2x32(row.zw);
+	if (page == 0ul || row.x > p_primitive) {
+		return;
+	}
+	Uint32Buffer pw = Uint32Buffer(page);
+	// PageCluster (GeometryPageBuilder): source cluster, index offset, first vertex u16 | vertex count - 1 u8 |
+	// triangle count - 1 u8.
+	uint cw = row.y >> 2u;
+	uint index_offset = pw.v[cw + 1u];
+	uint packed = pw.v[cw + 2u];
+	uint first_vertex = packed & 0xFFFFu;
+	if (p_primitive - row.x > (packed >> 24u)) {
+		return;
+	}
+	// PageHeader words: 5 stream count, 8-11 stream offsets, 12-15 stream strides. Stream 0 is float3 positions,
+	// then the normal/tangent stream and the attribute stream when the mesh has them.
+	uint stream_count = pw.v[5];
+	uint next = 1u;
+	uint nt = geom.normal_byte_offset != OFFSET_NONE ? next++ : 0u;
+	uint attr = (geom.attribute_address != 0ul && geom.attribute_stride > 0u) ? next++ : 0u;
+	if (next > stream_count || pw.v[12] != 12u || (nt != 0u && pw.v[12u + nt] != geom.normal_stride) || (attr != 0u && pw.v[12u + attr] != geom.attribute_stride)) {
+		return;
+	}
+	uint64_t vertices = page + uint64_t(pw.v[8] + first_vertex * 12u);
+	if (nt != 0u) {
+		uint64_t nt_at = page + uint64_t(pw.v[8u + nt] + first_vertex * geom.normal_stride);
+		uint mesh_nt = geom.vertex_count * geom.position_stride; // The mesh's normal/tangent stream follows its positions.
+		geom.normal_byte_offset = uint(nt_at - vertices) + (geom.normal_byte_offset - mesh_nt);
+		if (geom.tangent_byte_offset != OFFSET_NONE) {
+			geom.tangent_byte_offset = uint(nt_at - vertices) + (geom.tangent_byte_offset - mesh_nt);
+		}
+	}
+	if (attr != 0u) {
+		geom.attribute_address = page + uint64_t(pw.v[8u + attr] + first_vertex * geom.attribute_stride);
+	}
+	geom.vertex_address = vertices;
+	geom.position_stride = 12u;
+	geom.vertex_count = ((packed >> 16u) & 0xFFu) + 1u;
+	geom.index_address = page + uint64_t(index_offset) - uint64_t(row.x) * 3ul;
+	geom.index_format = 3u;
+}
+#else
+#define rt_resolve_streamed(m_geom, m_primitive)
+#endif
 
 // Other stages that include this define RT_HIT_PRIMITIVE_ID themselves (the raygen's inline shadow rays: never called).
 #if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION) || defined(RT_STAGE_CALLABLE) || defined(RT_HIT_PRIMITIVE_ID)

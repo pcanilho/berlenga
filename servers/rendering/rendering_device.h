@@ -1705,6 +1705,7 @@ public:
 	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
 	void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size);
 	void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst);
 	void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst);
 	void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst);
 	// A move record: the CLAS at p_src_address moves to the build's destination address of the same index.

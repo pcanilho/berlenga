@@ -787,6 +787,10 @@ void RenderingDevice::cluster_encode_template(const ClusterTemplateRecord &p_rec
 	driver->cluster_encode_template(p_record, r_dst);
 }
 
+void RenderingDevice::cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_triangles(p_record, r_dst);
+}
+
 void RenderingDevice::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
 	driver->cluster_encode_instantiate(p_record, r_dst);
 }
@@ -812,6 +816,8 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 	uint32_t record_size = caps.instantiate_record_size;
 	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
 		record_size = caps.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		record_size = caps.triangle_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		record_size = caps.bottom_level_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {

@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "core/math/plane.h"
 #include "core/math/transform_3d.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -79,6 +80,12 @@ struct RTClusterLodView {
 	float threshold = 0.0f; // 0: no cut.
 	float z_near = 0.05f;
 	bool orthogonal = false;
+	// Hit-based streaming (rendering/streaming/hit_streaming, docs/ideas/geometry-streaming-pool.md "Step 5a"): copies
+	// whose bounds reach into the camera frustum swept towards the shadow-casting directional lights keep the camera
+	// metric's cut; the others open finer groups only as far as recent ray hits demand. Outward planes.
+	bool hit_streaming = false;
+	Plane floor_planes[6];
+	uint32_t floor_plane_count = 0;
 };
 
 struct RTClusterLod {
@@ -89,6 +96,13 @@ struct RTClusterLod {
 	RID dag_index_buffer;
 	uint32_t dag_index_count = 0;
 	uint32_t dag_full_triangles = 0;
+	// Out, with hit-based streaming: the hierarchy streams, so hit shaders report the groups rays hit. Pass to
+	// register_streamed_geometry() with the geometry entry's index buffer address, and flag the entry
+	// RT_GEOM_FLAG_STREAMED_HIERARCHY.
+	RTClusterTemplate *hit_template = nullptr;
+	uint32_t hit_streaming = 0xFFFFFFFFu;
+	uint64_t page_clusters_address = 0; // Out: use_static_level() of a surface built from pages (StaticSurface::page_clusters).
+	bool streamed = false; // Out: use_static_level() of a surface whose levels build from pages, built or not.
 };
 
 class RTClusters {
@@ -162,6 +176,7 @@ class RTClusters {
 		uint64_t clas_bytes = 0;
 		uint64_t blas_bytes = 0;
 		uint64_t template_bytes = 0;
+		uint64_t static_page_loads = 0; // Clusters built from pages (path traced pages), all time.
 	} stats;
 
 	// Cached cluster LOD levels of static copies (rendering/pathtracing/cluster_lod_static; vk_lod_clusters'
@@ -191,8 +206,17 @@ class RTClusters {
 		LocalVector<int32_t> group_slot; // Pool group slot, -1: not in the pool.
 		LocalVector<uint32_t> group_refs; // Built levels using the group.
 		LocalVector<uint8_t> group_resident;
-		StaticLevel levels[STATIC_MAX_LEVELS];
+		StaticLevel levels[STATIC_MAX_LEVELS + 1]; // The coarser levels, then the leaves (STATIC_LEAF_LEVEL).
 		uint64_t used_frame = 0;
+		// Path traced pages (rendering/streaming/path_traced_pages, docs/ideas/geometry-streaming-pool.md "Step 5b"):
+		// the surface streams, its groups' CLAS are built from their resident pages' triangles (with the template
+		// clusters' IDs, so hits read the same triangles), and the level's groups' pages are asked for and kept.
+		uint32_t streaming = 0xFFFFFFFFu;
+		LocalVector<uint64_t> group_page_address; // The page each loaded group's CLAS were built from.
+		// Hits resolve a streamed cluster's attributes from its page (RT_STREAMED_CLUSTERS, RT_GeometryData::
+		// streamed_clusters_address): a 16-byte header (cluster count) then per hierarchy cluster, in first triangle
+		// order, {first triangle, PageCluster byte offset in its page, page address (0: not built from a page)}.
+		RID page_clusters;
 	};
 	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
 	ClasPool static_pool;
@@ -200,7 +224,7 @@ class RTClusters {
 	LocalVector<uint32_t> static_free_slots;
 	LocalVector<uint32_t> static_unloads; // Slots freed since the last flush, for its pool update.
 	uint32_t static_slot_count = 0;
-	RID static_records; // Instantiate records of this update's loads.
+	RID static_records; // Instantiate records of this update's loads, then the page loads' triangle records.
 	uint64_t static_records_capacity = 0;
 	RID static_built_addresses; // Where the loads' CLAS were built (scratch), and their sizes.
 	uint64_t static_built_addresses_capacity = 0;
@@ -225,6 +249,63 @@ class RTClusters {
 	RTClusterTemplate *_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create);
 	bool _partition_dag(RTClusterTemplate *p_template, const uint8_t *p_indices);
 	void _cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, uint32_t p_streaming);
+	LocalVector<int8_t> demand_scratch; // _cut()'s per hierarchy group demand answers.
+
+	// Hit-based streaming (rendering/streaming/hit_streaming; raytracing_closest_hit_common_inc.glsl,
+	// rt_geometry_hit_report()). One buffer, set 0 binding 61, of 32-bit words:
+	//   header (HIT_HEADER_WORDS): see HitHeader;
+	//   entries: (residency word index, frame << 16 | inverted quantized log2 cone width), one per group hit this frame;
+	//   stamps: per residency word, the frame it was last appended in; slots: its entry then;
+	//   hash: per streamed geometry entry this frame, by its index buffer address: its template's hit table (cluster
+	//   first triangles, ascending, then their page groups), cluster count and residency words offset.
+	// Each flush reads the last frame's entries back (as hits on GeometryStreaming) and resets the count.
+	enum HitHeader {
+		HIT_COUNT,
+		HIT_CAPACITY,
+		HIT_FRAME, // Low 16 bits of the frame the entries are of.
+		HIT_HASH_MASK, // Hash slots - 1; 0xFFFFFFFF: no hash.
+		HIT_ENTRIES_OFFSET,
+		HIT_STAMPS_OFFSET,
+		HIT_SLOTS_OFFSET,
+		HIT_HASH_OFFSET,
+		HIT_WORDS_CAPACITY,
+		HIT_WORDS_SERIAL, // GeometryStreaming::get_words_serial() the indices are of (host only).
+		HIT_HEADER_WORDS = 16,
+	};
+	static constexpr uint32_t HIT_ENTRY_CAPACITY = 16384;
+	static constexpr uint32_t HIT_HASH_WORDS = 8;
+	struct HitRegistration {
+		uint64_t index_address = 0;
+		RTClusterTemplate *source = nullptr;
+		uint32_t streaming = 0xFFFFFFFFu;
+	};
+	struct HitFrame {
+		uint32_t frame16 = 0xFFFFFFFFu;
+		uint32_t serial = 0;
+		struct Range {
+			uint32_t offset;
+			uint32_t count;
+			uint32_t streaming;
+		};
+		LocalVector<Range> ranges; // By offset.
+	};
+	bool hit_streaming = false; // rendering/streaming/hit_streaming (restart) on a device with clusters.
+	RID hit_buffer;
+	uint32_t hit_buffer_words = 0;
+	uint32_t hit_words_capacity = 0;
+	uint64_t hit_frame = UINT64_MAX; // Frame of the last read-back and reset.
+	HashMap<uint64_t, HitRegistration> hit_registrations; // This frame's, by index buffer address.
+	bool hit_registrations_dirty = false;
+	HitFrame hit_frames[4]; // The last frames' word ranges, to read their entries back with.
+	LocalVector<PackedByteArray> hit_readbacks;
+	struct {
+		uint32_t entries = 0;
+		uint32_t dropped = 0;
+		uint32_t registrations = 0;
+	} hit_stats;
+	static void _on_hits_read(const PackedByteArray &p_data);
+	bool _ensure_hit_table(RTClusterTemplate *p_template);
+	void _flush_hits(uint64_t p_frame);
 	void _process_readbacks();
 	Error _build_templates();
 	bool _ensure_buffer(RID &r_buffer, uint64_t &r_capacity, uint64_t p_size, bool p_cluster_storage, const char *p_name);
@@ -265,7 +346,9 @@ public:
 	// path meanwhile); then valid until it goes unused for 120 frames. Ask every frame it is used.
 	// r_lod gets the hierarchy's index buffer and full-detail triangles (hit shading reads the hierarchy's triangles).
 	// r_pending: RID() for now, but it is on its way (else the surface can't use the pool: trace plain levels).
-	RID use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending);
+	// p_level STATIC_LEAF_LEVEL with p_threshold 0: the leaves (full detail), for surfaces built from pages only.
+	// p_build false: the level only if it is built already (a stand-in), nothing asked for or loaded.
+	RID use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending, bool p_build = true);
 	// Whether templates still reference the micromap of p_serial (it must outlive them).
 	bool is_micromap_used(uint64_t p_serial) const;
 	// The micromap of p_serial is going: its templates stop being handed out, and are freed once unused.
@@ -276,6 +359,17 @@ public:
 
 	// Builds the templates whose indices arrived and every cluster BLAS used this frame. Call with no list active.
 	Error flush();
+
+	// Hit-based streaming: whether hit shaders report the groups rays hit (RT_GEOMETRY_HIT_STREAMING), the buffer
+	// they report into (set 0 binding 61; RID() when off: bind a stand-in), and this frame's streamed geometry entries.
+	static bool hit_streaming_supported();
+	// Path traced pages (rendering/streaming/path_traced_pages): cached levels of streamed surfaces build their CLAS from
+	// pages, and hit shaders read those clusters from their pages (RT_STREAMED_CLUSTERS).
+	static bool path_traced_pages_supported();
+	static constexpr uint32_t STATIC_LEAF_LEVEL = 8; // use_static_level()'s slot for the leaves (STATIC_MAX_LEVELS).
+	static_assert(STATIC_LEAF_LEVEL == STATIC_MAX_LEVELS);
+	RID get_hit_buffer() const { return hit_buffer; }
+	void register_streamed_geometry(uint64_t p_index_address, const RTClusterLod &p_lod);
 
 	uint32_t get_instance_count() const { return stats.instances; }
 	uint32_t get_cluster_count() const { return stats.clusters; }

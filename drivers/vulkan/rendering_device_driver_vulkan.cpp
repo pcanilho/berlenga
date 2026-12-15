@@ -1512,6 +1512,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			cluster_capabilities.instantiate_record_size = sizeof(VkClusterAccelerationStructureInstantiateClusterInfoNV);
 			cluster_capabilities.bottom_level_record_size = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
 			cluster_capabilities.move_record_size = sizeof(VkClusterAccelerationStructureMoveObjectsInfoNV);
+			cluster_capabilities.triangle_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV);
 			// A cluster of zero means the device can't build any.
 			if (cluster_capabilities.max_triangles_per_cluster == 0 || cluster_capabilities.max_vertices_per_cluster < 3) {
 				cluster_capabilities.supported = false;
@@ -7832,7 +7833,13 @@ static void _cluster_vk_inputs(const RDD::ClusterOperationLimits &p_limits, Clus
 	r_inputs.triangles.maxTotalVertexCount = p_limits.max_total_vertices;
 	// Lossless positions: the traced triangles are exactly the mesh's.
 	r_inputs.triangles.minPositionTruncateBitCount = 0;
-	r_inputs.info.opType = p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TEMPLATES ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_TEMPLATE_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_INSTANTIATE_TRIANGLE_CLUSTER_NV;
+	if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_TEMPLATE_NV;
+	} else if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_NV;
+	} else {
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_INSTANTIATE_TRIANGLE_CLUSTER_NV;
+	}
 	r_inputs.info.opInput.pTriangleClusters = &r_inputs.triangles;
 }
 
@@ -7886,6 +7893,24 @@ void RenderingDeviceDriverVulkan::cluster_encode_template(const ClusterTemplateR
 		info.opacityMicromapIndexType = VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV;
 		info.opacityMicromapIndexBufferStride = sizeof(int32_t);
 	}
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureBuildTriangleClusterInfoNV info = {};
+	info.clusterID = p_record.cluster_id;
+	info.triangleCount = p_record.triangle_count;
+	info.vertexCount = p_record.vertex_count;
+	info.positionTruncateBitCount = 0; // Lossless, as the templates.
+	info.indexType = p_record.index_size == 1 ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_8BIT_NV : (p_record.index_size == 4 ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_16BIT_NV);
+	info.baseGeometryIndexAndGeometryFlags.geometryIndex = p_record.geometry_index;
+	info.baseGeometryIndexAndGeometryFlags.geometryFlags = _cluster_vk_geometry_flags(p_record.geometry_flags);
+	info.indexBufferStride = uint16_t(p_record.index_size);
+	info.vertexBufferStride = uint16_t(p_record.vertex_stride);
+	info.indexBuffer = p_record.index_address;
+	info.vertexBuffer = p_record.vertex_address;
 	memcpy(r_dst, &info, sizeof(info));
 #endif
 }
@@ -7956,6 +7981,8 @@ void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_b
 	uint32_t record_size = cluster_capabilities.instantiate_record_size;
 	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
 		record_size = cluster_capabilities.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TRIANGLES) {
+		record_size = cluster_capabilities.triangle_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		record_size = cluster_capabilities.bottom_level_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {

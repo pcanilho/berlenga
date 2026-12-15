@@ -271,3 +271,96 @@ Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Set
   meshlet path does; with no forced loads the raster's own requests bring every page in (0 -> 7 resident by frame 30);
   at 1 px error the cut looks the same as full detail at 100% crop. The resident side must run with mesh LOD threshold 0
   for that compare (PR 441's raster cluster LOD otherwise coarsens it).
+
+## Step 5a, hit-based streaming for the path tracer (15 Dec)
+
+Source: NVIDIA vk_lod_clusters "Hit-based Streaming" (docs/hitbased_streaming.md, Nov 2026). Their numbers: residency
+drops 14-44% with it, and **most of that comes from the LoD adjustment** (ray cone widths); hit ageing alone saves 1-4%
+and costs frame time. Their shadow rays run a minimal closest-hit to register (sun, to depth 1), AO and sky rays never.
+
+What this fork does (setting `rendering/streaming/hit_streaming`, restart, off; needs `geometry_streaming` and clusters):
+
+- **Report.** Closest hits on a streamed hierarchy copy (`RT_GEOM_FLAG_STREAMED_HIERARCHY` 8192) at path depth <= 2,
+  caustic photons excluded, call `rt_geometry_hit_report()` after `rt_texture_cone()` (the same place texture
+  streaming reports its footprint): the copy's template is found by its index buffer address in a per-frame hash,
+  the hit triangle's cluster by binary search over the template's cluster first triangles, and its page group's
+  residency word gets one entry a frame (stamp + slot per word, `atomicMax` of frame << 16 | inverted log2 width, so
+  the narrowest cone of the frame wins). One buffer, PT set 0 binding 61 (`RTClusters::HitHeader`), bound so the
+  read-back orders after the trace.
+- **Read back.** Each frame's first cluster flush reads last frame's entries (16384 at most) and resets the count;
+  entries become `GeometryStreaming::hit_group()`: a touch in the same LRU the raster traversal's touches feed, and
+  a demand width (narrowest hit, relaxed x2 per 16 frames, gone after 48 frames: nvpro's smoothing and age).
+  Word indices from before a words relayout are dropped (`get_words_serial()`).
+- **Cut.** Copies whose bounds reach into the camera frustum swept towards the shadow-casting directional lights
+  (frustum planes facing away from every sun) keep the camera metric's cut and touches: direct view and direct sun
+  shadows lose nothing, and shadow rays stay as they are (no closest-hit on them). Other copies, reached only by
+  bounces, trace a hierarchy group h finer than its simplification only while rays recently hit h, or the clusters
+  simplified from h, with a cone narrower than h's simplification error (nvpro's LoD adjustment and demand flood,
+  one level per round trip). The test depends on h alone, asked both by h's rows and by the rows simplified from
+  h, so the cut stays crack-free; terminal groups always pass. Their groups age by hits only.
+- Stats: `BERLENGA_GEOMETRY_STREAMING_STATS` prints `GEOMETRY_HIT_STATS` every 60 frames.
+- The cloud has no cluster extension: compile, spirv-val and the cut replay only; the 4090 line compares residency
+  and a 100% crop of a bounce-lit scene with it off and on.
+
+## Step 5b, path traced levels from resident pages (15 Dec)
+
+Static copies trace cached LOD levels (StaticSurface, one cluster BLAS per level over ClasPool slots). With
+`rendering/streaming/path_traced_pages` (restart, off) a streamed surface's levels build their CLAS from the triangles
+the resident pages hold instead of instantiating templates over the mesh's vertices, as vk_lod_clusters builds its
+streamed CLAS straight from loaded geometry:
+
+- RD: `CLUSTER_OPERATION_BUILD_TRIANGLES` + `ClusterTriangleRecord` (Vulkan BUILD_TRIANGLE_CLUSTER_NV): u8 local
+  indices at page + index_offset, float3 positions at page stream 0 + first_vertex * 12.
+- The record's cluster ID is the template cluster's first triangle, so a hit's `gl_PrimitiveID + gl_ClusterIDNV`
+  still indexes the hierarchy's triangles. Pages keep each cluster's triangle order (localize_cluster), and the load
+  checks `PageCluster.source_cluster` and the triangle count against the template.
+- `use_static_level()` asks GeometryStreaming for the level's missing groups and touches resident ones (once per
+  level per frame). A level builds once all its groups' pages are in; a group whose page leaves or moves unloads its
+  CLAS and frees the levels built on it (`group_page_address`), so a level never traces a slot whose page is gone.
+- Loads in one flush run as two cluster builds into the same built arrays: template instantiations first, page
+  triangles second (`ClasPool::Load.first_built` follows).
+- Hits read the hit cluster from its page (`RT_STREAMED_CLUSTERS`, compiled in when the setting is on): the level's
+  geometry entry carries `streamed_clusters_address` (RT_GeometryData grows 160 -> 168 bytes), a per-surface table
+  {first triangle, PageCluster offset, page address} per hierarchy cluster, rows written as each group's CLAS is built.
+  `rt_resolve_streamed()` binary searches the hit triangle's row and rewrites the GeometryData to the page: 8-bit
+  local indices (index_format 3, address biased by the cluster's first triangle), positions at stream 0, normal/tangent
+  and attribute streams at the cluster's first vertex. Any layout mismatch leaves the mesh's own buffers answering.
+  Called where hit shading loads a geometry: closest hit data, TBN-only paths, SSS probe, curvature, any-hit, custom
+  fragment, inline and query shadows (fog's ray query shadows too).
+- Emissive light sampling still picks full-detail triangles from the mesh buffers (primitive_count =
+  dag_full_triangles); step 5c must exclude streamed surfaces from the emissive list (or sample the level) before
+  their mesh buffers go.
+- Page data is a byte copy of the mesh's streams, so on vs off is the same image. Next: step 5c drops the mesh buffers
+  of streamed surfaces.
+- Foliage (dilated positions) and non-float3 page positions stay on templates.
+
+## Step 5c, streamed surfaces without resident mesh buffers (15 Dec plan)
+
+Goal, as Nanite and vk_lod_clusters: a streamed static surface's GPU mesh buffers go; only root pages stay resident,
+everything finer lives in the geometry pool. Every GPU consumer of those buffers must read pages first:
+
+| Consumer | Today | Needed |
+|---|---|---|
+| PT levels 1+ (static copies) | pages (5b) | done |
+| PT level 0 (near static copies) | mesh BLAS | 5c-1: leaves as a page-built level (done below) |
+| PT level still loading | full-detail mesh BLAS | 5c-1: nearest coarser built level (done below) |
+| PT hit attributes | pages for page-built levels (5b) | done |
+| PT emissive sampling | mesh buffers via dag_full_triangles | 5c-2: sample the traced level's resident clusters, or hit-only emission (MIS weight 1) for streamed surfaces |
+| PT captured/deformed copies (vertex() capture) | capture draw reads mesh buffers | out of scope: deforming surfaces keep their buffers (Nanite: WPO meshes stream too, but our capture is a raster draw; revisit with raster pages) |
+| Raster, mesh shading passes | pages when streaming/raster_pages (step 4) | 5c-3: every pass the surface draws in (prepass, shadows, colour, motion) on the page path; vertex-path fallbacks (wind, MultiMesh copies, resolve-keyed) keep buffers |
+| Fog ray queries | pages via rt_resolve_streamed (5b) | done |
+| OMM | LOD 0 templates only | streamed surfaces trace without OMM (any-hit still decides; same image, cost on the 4090 A/B) |
+
+5c-4 frees the GPU vertex/attribute/index buffers of surfaces whose every consumer above is page-capable (static, not
+captured, no skin/blend, raster pages + path traced pages on), keeping the host copy for re-upload (editor edits,
+a setting turned off). Order: 5c-1, 5c-2, 5c-3, then 5c-4 behind its own restart setting, A/B'd on the 4090.
+
+### 5c-1 as built
+
+- `RTDagLevels.streamed` (path traced pages on, the surface streams): `_surface_lod()` sends level 0 through
+  `process_surface_dag_level()` too, which asks `use_static_level()` for slot `STATIC_LEAF_LEVEL` (threshold 0: rows
+  with no refinement, the leaves).
+- A streamed level still loading is stood in by the nearest coarser level already built (`p_build` false: nothing
+  asked for or loaded), so the trace shows what is resident, as streamed LOD does. Only when none is built does the
+  mesh's own BLAS stand in (until 5c-4 that is still there).
+- `_flush_static()`: group membership tests binary search the sorted level group lists (leaf levels have many groups).

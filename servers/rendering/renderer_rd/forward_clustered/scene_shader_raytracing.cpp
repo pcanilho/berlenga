@@ -2754,7 +2754,8 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 // traces, so most of its GLSL is only compiled where a scene happens to need it. This adds the base stages of every
 // combination of the rt_flags bits that change the GLSL (found by asking _compile_context_key(), so a new bit is
 // covered without touching this: the raygen variants, debug view, timing, decals, the GI tier's gather, ...), the
-// same with the defines only some devices get (RT_LSS: linear swept spheres, on the 4090 but not on lavapipe), and
+// same with the defines only some devices get (RT_LSS: linear swept spheres, RT_CLUSTERS with hit streaming: on the
+// 4090 but not on lavapipe), and
 // every live hit group (material) against the plain and the all-on contexts, assembled by
 // _make_pipeline_build_task() exactly as a real build assembles them.
 namespace {
@@ -2828,6 +2829,10 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 	}
 	contexts.push_back({ 0, "#define RT_LSS\n", false });
 	contexts.push_back({ all, "#define RT_LSS\n", true });
+	// Cluster BLASes and hit-based geometry streaming (RTClusters::shader_defines()): devices with
+	// VK_NV_cluster_acceleration_structure only.
+	contexts.push_back({ 0, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", false });
+	contexts.push_back({ all, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", true });
 
 	for (const Context &c : contexts) {
 		const String context = vformat("PT context 0x%x%s", c.flags, c.defines.is_empty() ? String() : " +" + c.defines.strip_edges().replace("#define ", ""));

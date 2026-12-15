@@ -936,6 +936,7 @@ public:
 		r_scratch_size = 0;
 	}
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_triangles(const ClusterTriangleRecord &p_record, uint8_t *r_dst) {}
 	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {}
 	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {}
 	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) {}
