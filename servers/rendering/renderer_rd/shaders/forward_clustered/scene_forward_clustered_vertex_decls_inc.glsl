@@ -41,6 +41,19 @@ uint vertex_record_fade;
 #else
 #define SHADER_IN_PATH_TRACER false
 #endif
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the plain depth pre-pass), so a material can skip
+// its colour work there.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
