@@ -528,9 +528,23 @@ String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
 			locations.push_back(location);
 		}
 	}
+	// Clip distances (single-pass shadow cascades clip each cascade to its atlas rectangle): the vertex stage's
+	// "out float gl_ClipDistance[N];" becomes a global the vertex code writes and defines MESH_CLIP_DISTANCES, which
+	// gives the mesh stage's per-vertex block (scene_forward_clustered_mesh_fetch_inc.glsl) the member; mesh_store_varyings()
+	// copies it.
+	int clip_distances = 0;
+	for (int i = 0; i < lines.size(); i++) {
+		const String l = lines[i].strip_edges();
+		if (l.begins_with("out float gl_ClipDistance[") && l.ends_with("];")) {
+			clip_distances = l.get_slicec('[', 1).get_slicec(']', 0).to_int();
+			// Where the declaration survives the preprocessor, MESH_CLIP_DISTANCES sizes the block member too.
+			lines.write[i] = "float mesh_gl_clip_distance[" + itos(clip_distances) + "];\n#define MESH_CLIP_DISTANCES " + itos(clip_distances);
+		}
+	}
 	// Vertex built-ins the mesh stage lacks become globals (a #define cannot do it: it would also rename the
 	// gl_MeshVerticesEXT[v].gl_Position member the mesh stage writes).
 	static const char *builtins[][2] = {
+		{ "gl_ClipDistance", "mesh_gl_clip_distance" },
 		{ "gl_Position", "mesh_gl_position" },
 		{ "gl_PointSize", "mesh_gl_point_size" },
 		{ "gl_VertexIndex", "int(mesh_vertex_index)" },
@@ -563,6 +577,9 @@ String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
 	String store = "\nvoid mesh_store_varyings(uint v) {\n";
 	for (int location : locations) {
 		store += "#ifdef MESH_STORE_VARYING_" + itos(location) + "\n\tMESH_STORE_VARYING_" + itos(location) + "(v);\n#endif\n";
+	}
+	if (clip_distances > 0) {
+		store += "#ifdef MESH_CLIP_DISTANCES\n\tfor (int c = 0; c < MESH_CLIP_DISTANCES; c++) {\n\t\tgl_MeshVerticesEXT[v].gl_ClipDistance[c] = mesh_gl_clip_distance[c];\n\t}\n#endif\n";
 	}
 	store += "}\n";
 	return String("\n").join(lines) + store;
