@@ -13,7 +13,12 @@
 #define VS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
 #define VS_OUT(m_location, m_type, m_name) layout(location = m_location) out m_type m_name;
 #define VS_OUT_FLAT(m_location, m_type, m_name) layout(location = m_location) out flat m_type m_name;
+#ifdef MESH_SHADING_MESH
+// The mesh stage writes gl_MeshVerticesEXT[v].gl_Position from a global (ShaderRD::_mesh_stage_from_vertex()).
+#define VS_INVARIANT_POSITION
+#else
 #define VS_INVARIANT_POSITION invariant gl_Position;
+#endif
 #define VS_POSITION gl_Position
 #define VS_VERTEX_INDEX gl_VertexIndex
 #define VS_INSTANCE_INDEX gl_InstanceIndex
@@ -31,12 +36,33 @@ void main() {
 	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 #else
+
+#ifdef USE_MESH_SHADING
+// Mesh shading variant: the task stage (culls meshlets, launches the mesh stage) and the mesh stage's declarations.
+// ShaderRD turns the VS_IN/VS_OUT declarations into globals the mesh stage fills and per-vertex outputs.
+#include "scene_forward_clustered_mesh_inc.glsl"
+#endif
+
+#ifndef MESH_SHADING_TASK
 #include "scene_forward_clustered_vertex_decls_inc.glsl"
+#ifdef MESH_SHADING_MESH
+#include "scene_forward_clustered_mesh_fetch_inc.glsl"
+#endif
 #include "scene_forward_clustered_vertex_inc.glsl"
 
+#ifdef MESH_SHADING_MESH
+// The mesh stage draws only draws without a cull list, so vertex_stage_main() takes the record from the task
+// stage's instance offset (VS_INSTANCE_INDEX).
+void vertex_main() {
+	vertex_stage_main();
+}
+#else
 void main() {
 	vertex_stage_main();
 }
+#endif
+#endif // !MESH_SHADING_TASK
+
 #endif
 
 #[fragment]
