@@ -75,6 +75,94 @@ rocks, cliffs, cluster LOD) are the small-triangle case. The first phase measure
 - The colour pass then draws only the materials that do not qualify.
 - Later: compute shading bins per 2x2 quad (Nanite 2024) once the raster form shows the gain.
 
+## Phase 2 sizing and design (15 Dec 2026)
+
+### What the numbers say
+
+The 4090 run of 14 Dec (run 1, valley VA, unprofiled, rocks off, trees none, DLSS internal 853x480) printed
+`lane_ratio=2.82` to `2.84`, past the 1.5 gate. To learn what a resolve could serve, the stats now also print
+`VIS_CLASSES`: each class's share of the pixels and its own lane ratio. The classes are static (no discard, not moving),
+discard (alpha clip or discard) and moving (the motion pass's test: moved, skinned, particles, MultiMesh with motion,
+or a shader that writes motion vectors).
+
+| Shot (cloud, lavapipe, 853x480) | Lane ratio | Static | Discard | Moving |
+| --- | --- | --- | --- | --- |
+| Valley S1 view, rocks off, trees none, plain ground layers | 2.49 | 99.9% (one Landscape3D) | 0.1% | 0% |
+| Bamboo meadow (`--bamboo-shot --weather --wind=7,0`) | 2.5 | 2.2% | 0% | 97.8% |
+
+- The valley's cost is one material: the terrain. A resolve for static opaque materials takes all of it.
+- The meadow gets nothing: its pixels are wind-moved plants. A resolve would re-run the wind for three corners per
+  pixel. Unreal 5.9's Nanite Foliage notes say the same, so plants stay in the forward pass.
+- Why the terrain is this dense: Landscape3D picks its LOD against the output height (1440), not the render height
+  (480 at DLSS 0.333). NVIDIA's DLSS guide asks for exactly this ("the ability to negatively bias the LOD for textures
+  and geometry", DLSS Programming Guide 310.6, March 2026). So the triangles stay output-sized, and at the render
+  resolution they are sub-pixel. That is the case a visibility resolve exists for.
+- Seen on the way, for the terrain owner: in some frames the terrain counts as moved (`transform_status`). On those
+  frames it leaves the opaque pass for the motion pass.
+
+### Design
+
+1. Prepass: the visibility IDs as in phase 1 (instance data index and `gl_PrimitiveID`), on whenever the resolve
+   is on.
+2. Which surfaces the resolve takes: static class only. Opaque, not moving, no MultiMesh culling record and no
+   cluster draw (both lose the primitive ID), no screen or depth reads, single view, no MSAA. The colour pass
+   skips them.
+3. One draw per taken surface, over its projected screen rectangle, with a new shader version of the same material
+   (`MODE_VISIBILITY_RESOLVE`). The fragment reads the pixel's ID, fetches the triangle's three indices and vertex
+   attributes (storage views of the surface's buffers, decoded as the vertex input formats do), and runs the
+   material's `vertex()` for each corner. The shader compiler emits the vertex code into the fragment stage too,
+   with varyings as plain globals. The fragment then interpolates every varying with perspective-correct
+   barycentrics (Burns and Hunt 2013) and runs the normal Forward+ fragment: lights, GI, shadows and fog.
+4. Derivatives, exact where forward would differ. Custom shaders compute texture coordinates with arbitrary code, so
+   analytic derivatives (Nanite, Wicked) would need automatic differentiation in the compiler. Instead the 2x2 quad
+   decides:
+   - If all four pixels hold triangles of the same surface and their planes meet within a depth tolerance (a
+     continuous surface), each lane shades its own triangle once. The hardware derivatives are then finite
+     differences of one continuous surface, close to what forward gets.
+   - Otherwise (a silhouette, a seam or another surface), the quad loops over its distinct triangles. On each pass
+     all four lanes evaluate that one triangle, extended past its edges exactly as forward's helper lanes do, and
+     only the lanes that own it keep the result. These quads get forward's derivatives exactly.
+
+   The lane saving comes from the continuous quads, which are most of a terrain.
+5. A setting, `rendering/forward_clustered/visibility_resolve` (off), plus the same bench flags. Parity check: the
+   resolve against forward, whole frame and worst tile, at 100% crop on the valley view. Then a 4090 line with the
+   colour pass on/off in one launch.
+
+Stages, each pushed and checked on lavapipe: (a) the shader compiler emits the vertex code and varyings for a fragment
+resolve; (b) the resolve for a plain StandardMaterial3D mesh; (c) custom `vertex()` and CUSTOM attributes (the
+terrain); (d) the colour-pass skip, the rectangles and the setting; (e) the valley parity and the 4090 line.
+
+### As built (15 Dec 2026)
+
+Branch `claude/visibility-buffer-resolve-1797303600`, on PR 441. Setting `rendering/forward_clustered/visibility_resolve`
+(off). Differences from the plan above:
+
+- One full-screen triangle per material batch (material set, shader and the element bits that pick a
+  specialization), clipped by a scissor to the union of its elements' projected bounds on even pixels. Not one
+  rectangle per surface: a terrain is one batch either way, and a batch keeps the material bound once.
+- Derivatives: every quad loops over its distinct triangles of this material (all four lanes evaluate each), so
+  results match forward at seams and inside surfaces alike. The continuous-quad shortcut (each lane its own triangle)
+  is not built: it would trade exactness for lanes, and the 4090 line decides whether it is needed.
+- Lanes from other materials or the background discard at the end (Godot does not enable demote to helper).
+- Vertex fetch by buffer device address from a per-element table (set 1 binding 55, 192 bytes: index format and
+  address, ten attribute streams with offset, stride and format). Formats decoded as the vertex input does; a missing
+  stream reads the raster defaults. IDs at set 1 binding 54.
+- The material compiles a second time with `suppress_varying_io` and `emit_varying_resolve_macros`: vertex()
+  varyings become globals, each corner's copy is kept, then interpolated with the perspective barycentrics (flat and
+  integer ones take the first corner, as the provoking vertex). Set 3 is created again against that version because
+  its stage visibility differs.
+- Front facing from the sign of the triangle's framebuffer area: resolved surfaces are never mirrored, so their
+  pipelines are clockwise.
+- Colour passes with motion vectors resolve too (variants in shader group 1, enabled on first use): the previous
+  vertex is the same fetch, screen positions interpolate like the other varyings.
+- Taken: static, non-MultiMesh, unskinned, opaque surfaces without discard, lightmap, vertex lighting, point size,
+  stencil or DEPTH writes, single view, no MSAA. Everything else draws forward as before.
+- Debug: `BERLENGA_VIS_STATS=1` prints `VIS_RESOLVE elements=N/M batches=B`; `BERLENGA_VIS_RESOLVE_SKIP=1` leaves
+  the resolved pixels unshaded (coverage check).
+
+Lavapipe parity: grass bench 17 px off by 1/255 (terrain and water resolved); a test scene with custom varyings,
+FRONT_FACING, TAA, a moving camera and a spinning sphere, 94 px off by at most 2/255.
+
 ## Decision research (8 Dec, newest first)
 
 What shipped work in 2025-2026 says about the phase 2 call:
@@ -95,6 +183,10 @@ rock, cliff and terrain materials only, with compute shading bins and a rate con
 manner. If it does not, phase 2 is dropped and the note says so.
 
 ## Sources
+
+- NVIDIA, DLSS Super Resolution Programming Guide 310.6, March 2026 (geometry and texture LOD bias under
+  upscaling), github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf
+- Wicked Engine, "Wicked Engine's graphics in 2024" (visibility buffer, surface and lighting resolves), wickedengine.net.
 
 - Burns and Hunt, "The Visibility Buffer: A Cache-Friendly Approach to Deferred Shading", JCGT 2(2), 2013.
 - Schied and Dachsbacher, "Deferred Attribute Interpolation for Memory-Efficient Deferred Shading", HPG 2015.
