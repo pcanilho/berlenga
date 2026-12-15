@@ -53,7 +53,7 @@ class MeshStorage : public RendererMeshStorage {
 public:
 	// Bumped when the cluster hierarchy build changes its output (page file names include it).
 	// 2: compressed meshes' pages also hold the mesh's own position stream (raster page reads), groups sized for it.
-	static constexpr uint32_t CLUSTER_DAG_VERSION = 2;
+	static constexpr uint32_t CLUSTER_DAG_VERSION = 3;
 	// A run of a hierarchy's clusters (first_cluster .. + cluster_count, contiguous in the table and the index
 	// buffer) that clodBuild made as one group, or part of one split to fit a page. center/radius/error: the
 	// group's simplified bounds (the clusters' own error in the table rows); depth: the DAG level.
@@ -608,11 +608,14 @@ public:
 	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
 	// Cluster LOD hierarchy groups, the unit a geometry pager moves (docs/ideas/cluster-blas-main.md, nvpro
 	// vk_lod_clusters): each fits one CLUSTER_PAGE_SIZE page as GeometryPageBuilder lays it out: a header, per group
-	// and per cluster a 16-byte record, each cluster's own vertices (the surface's vertex streams) and 3 bytes per
-	// triangle (local indices, counted 4-aligned here).
+	// a 16-byte record and per cluster a 32-byte one (GeometryPageBuilder::PageGroup, PageCluster; asserted in
+	// mesh_storage.cpp), each cluster's own vertices (the surface's vertex streams) and 3 bytes per triangle (local
+	// indices, counted 4-aligned here), the records, every stream and the indices each starting 16-aligned.
 	static constexpr uint32_t CLUSTER_PAGE_SIZE = 128 * 1024;
 	static constexpr uint32_t CLUSTER_PAGE_HEADER_BYTES = 80;
-	static constexpr uint32_t CLUSTER_PAGE_RECORD_BYTES = 16;
+	static constexpr uint32_t CLUSTER_PAGE_GROUP_BYTES = 16;
+	static constexpr uint32_t CLUSTER_PAGE_CLUSTER_BYTES = 32;
+	static constexpr uint32_t CLUSTER_PAGE_ALIGN_SLACK = (4 + 2) * 15; // Up to 4 streams (MAX_STREAMS), records, indices.
 
 	// Step 5's clusters of a level (0 the full mesh, i + 1 LOD i), if it has them (index array of the reordered
 	// triangles, table, count).

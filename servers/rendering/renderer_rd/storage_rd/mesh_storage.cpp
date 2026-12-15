@@ -678,7 +678,11 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 	}
 
 	const uint32_t vertex_bytes = MAX(p_vertex_bytes, uint32_t(sizeof(float) * 3));
-	const uint32_t page_budget = MeshStorage::CLUSTER_PAGE_SIZE - MeshStorage::CLUSTER_PAGE_HEADER_BYTES;
+	static_assert(MeshStorage::CLUSTER_PAGE_HEADER_BYTES == sizeof(GeometryPageBuilder::PageHeader));
+	static_assert(MeshStorage::CLUSTER_PAGE_GROUP_BYTES == sizeof(GeometryPageBuilder::PageGroup));
+	static_assert(MeshStorage::CLUSTER_PAGE_CLUSTER_BYTES == sizeof(GeometryPageBuilder::PageCluster));
+	static_assert(GeometryPageBuilder::MAX_STREAMS == 4);
+	const uint32_t page_budget = MeshStorage::CLUSTER_PAGE_SIZE - MeshStorage::CLUSTER_PAGE_HEADER_BYTES - MeshStorage::CLUSTER_PAGE_ALIGN_SLACK;
 	struct Out {
 		LocalVector<clodBounds> groups; // simplified bounds per group, by the id the callback returns
 		LocalVector<uint32_t> cluster_group; // per cluster: its own group
@@ -720,7 +724,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		LocalVector<uint32_t> flipped;
 		for (size_t i = 0; i < p_cluster_count; i++) {
 			const clodCluster &cl = p_clusters[i];
-			const uint32_t cluster_bytes = uint32_t(cl.vertex_count) * vertex_bytes + ((uint32_t(cl.index_count) + 3) & ~3u) + MeshStorage::CLUSTER_PAGE_RECORD_BYTES;
+			const uint32_t cluster_bytes = uint32_t(cl.vertex_count) * vertex_bytes + ((uint32_t(cl.index_count) + 3) & ~3u) + MeshStorage::CLUSTER_PAGE_CLUSTER_BYTES;
 			if (run.cluster_count > 0 && run.bytes + cluster_bytes > page_budget) {
 				out.runs.push_back(run);
 				out.run_group.push_back(group_id);
@@ -731,7 +735,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 				run.bytes = 0;
 			}
 			if (run.cluster_count == 0) {
-				run.bytes = MeshStorage::CLUSTER_PAGE_RECORD_BYTES; // The run's group record.
+				run.bytes = MeshStorage::CLUSTER_PAGE_GROUP_BYTES; // The run's group record.
 			}
 			run.cluster_count++;
 			run.index_count += cl.index_count;
@@ -1172,7 +1176,7 @@ static void _print_cluster_pages(const MeshStorage::ClusterPages &p_pages) {
 		const MeshStorage::ClusterGroup &group = p_pages.groups[g];
 		max_bytes = MAX(max_bytes, group.bytes);
 		max_depth = MAX(max_depth, uint32_t(group.depth));
-		bad += group.bytes + MeshStorage::CLUSTER_PAGE_HEADER_BYTES > MeshStorage::CLUSTER_PAGE_SIZE ? 1 : 0;
+		bad += group.bytes + MeshStorage::CLUSTER_PAGE_HEADER_BYTES + MeshStorage::CLUSTER_PAGE_ALIGN_SLACK > MeshStorage::CLUSTER_PAGE_SIZE ? 1 : 0;
 		bad += (g > 0 && group.depth > p_pages.groups[g - 1].depth) ? 1 : 0;
 		const uint32_t first = p_pages.group_parent_offsets[g];
 		const uint32_t end = p_pages.group_parent_offsets[g + 1];
