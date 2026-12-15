@@ -1301,6 +1301,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
+		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
