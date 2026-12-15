@@ -2327,7 +2327,28 @@ void RenderingDeviceDriverVulkan::texture_set_sharing_queue_families(VectorView<
 	}
 }
 
+VmaPool RenderingDeviceDriverVulkan::_find_or_create_as_build_pool(uint32_t p_mem_type_index) {
+	if (as_build_pools.has(p_mem_type_index)) {
+		return as_build_pools[p_mem_type_index];
+	}
+	VmaPoolCreateInfo pci = {};
+	pci.memoryTypeIndex = p_mem_type_index;
+	pci.blockSize = 0; // VMA's default (256 MB on large heaps); empty blocks are released.
+	pci.minBlockCount = 0;
+	pci.maxBlockCount = SIZE_MAX;
+	pci.priority = 0.5f;
+	VmaPool pool = VK_NULL_HANDLE;
+	VkResult res = vmaCreatePool(allocator, &pci, &pool);
+	as_build_pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
+	ERR_FAIL_COND_V_MSG(res, pool, vformat("Couldn't create Vulkan memory allocator pool (VkResult error %d)", res));
+	return pool;
+}
+
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
+	return _buffer_create(p_size, p_usage, p_allocation_type, p_frames_drawn, false);
+}
+
+RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool) {
 	uint32_t alignment = 16u; // 16 bytes is reasonable.
 	if (p_usage.has_flag(BUFFER_USAGE_UNIFORM_BIT)) {
 		// Some GPUs (e.g. NVIDIA) have absurdly high alignments, like 256 bytes.
@@ -2398,6 +2419,10 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 				uint32_t mem_type_index = 0;
 				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
 				alloc_create_info.pool = _find_or_create_small_allocs_pool(mem_type_index);
+			} else if (p_as_build_pool) {
+				uint32_t mem_type_index = 0;
+				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
+				alloc_create_info.pool = _find_or_create_as_build_pool(mem_type_index);
 			}
 		} break;
 	}
@@ -7284,14 +7309,15 @@ void RenderingDeviceDriverVulkan::_acceleration_structure_create(VkAccelerationS
 	}
 	r_accel_info->scratch_size = required_scratch + r_accel_info->scratch_alignment;
 	r_accel_info->full_storage_size = p_size_info.accelerationStructureSize;
-	_acceleration_structure_create_storage(p_type, p_size_info.accelerationStructureSize, r_accel_info);
+	_acceleration_structure_create_storage(p_type, p_size_info.accelerationStructureSize, r_accel_info, (r_accel_info->build_info.flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR) != 0);
 #endif
 }
 
 // Creates the buffer and the structure in it, and points the build at them.
-bool RenderingDeviceDriverVulkan::_acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info) {
+// p_to_compact: the full-size storage of a structure built to be compacted, in the build pool (as_build_pools).
+bool RenderingDeviceDriverVulkan::_acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact) {
 #if VULKAN_RAYTRACING_ENABLED
-	RDD::BufferID buffer = buffer_create(p_size, RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX);
+	RDD::BufferID buffer = _buffer_create(p_size, RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX, p_to_compact);
 	ERR_FAIL_COND_V(!buffer, false);
 
 	VkAccelerationStructureCreateInfoKHR accel_create_info = {};
@@ -7397,7 +7423,8 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::_blas_move_storage(Acc
 	old->scratch_size = 0;
 	old->build_info = {};
 
-	if (!_acceleration_structure_create_storage(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, p_size, p_accel_info)) {
+	// Back to full size (blas_restore_full_storage) means another build and compaction: the build pool again.
+	if (!_acceleration_structure_create_storage(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, p_size, p_accel_info, p_size >= p_accel_info->full_storage_size)) {
 		// Keep the old storage: the BLAS stays as it was.
 		p_accel_info->vk_acceleration_structure = old->vk_acceleration_structure;
 		p_accel_info->buffer = old->buffer;
@@ -9374,6 +9401,22 @@ void RenderingDeviceDriverVulkan::get_allocator_memory_info(uint64_t &r_allocati
 	}
 }
 
+void RenderingDeviceDriverVulkan::get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
+	r_range_count = 0;
+	r_largest_range = 0;
+	const VkPhysicalDeviceMemoryProperties *memory_properties = nullptr;
+	vmaGetMemoryProperties(allocator, &memory_properties);
+	VmaTotalStatistics stats = {};
+	vmaCalculateStatistics(allocator, &stats);
+	for (uint32_t i = 0; i < memory_properties->memoryHeapCount; i++) {
+		if (!(memory_properties->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+			continue;
+		}
+		r_range_count += stats.memoryHeap[i].unusedRangeCount;
+		r_largest_range = MAX(r_largest_range, uint64_t(stats.memoryHeap[i].unusedRangeSizeMax));
+	}
+}
+
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
 	r_budget = 0;
 	r_usage = 0;
@@ -9643,6 +9686,11 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 	}
 #endif
 
+	while (as_build_pools.size()) {
+		HashMap<uint32_t, VmaPool>::Iterator E = as_build_pools.begin();
+		vmaDestroyPool(allocator, E->value);
+		as_build_pools.remove(E);
+	}
 	while (small_allocs_pools.size()) {
 		HashMap<uint32_t, VmaPool>::Iterator E = small_allocs_pools.begin();
 		vmaDestroyPool(allocator, E->value);

@@ -86,6 +86,10 @@ public:
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
 		bool far_rest = false;
+		// rt_vertex_rest_variants: past the rest distance each copy may be traced as an instance of one of a few shared
+		// rest shapes, captured with IN_RT_REST on from canonical instance data (the material's owner says which:
+		// GrassField3D.get_rest_variant_custom), scaled per copy (docs/ideas/grass.md, "Rest variants").
+		bool rest_variants = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};
