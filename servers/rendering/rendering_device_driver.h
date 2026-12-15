@@ -1140,6 +1140,13 @@ public:
 		r_block_bytes = 0;
 		r_block_count = 0;
 	}
+	// The free space inside the allocator's device-local blocks as separate ranges: how many, and the largest. Many small
+	// ranges and a largest range below the typical request size = fragmentation (freed space new allocations can't use).
+	// Walks every block: call at report frequency, never per frame. 0 when the driver can't tell.
+	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
+		r_range_count = 0;
+		r_largest_range = 0;
+	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);
 	virtual bool has_feature(Features p_feature) = 0;

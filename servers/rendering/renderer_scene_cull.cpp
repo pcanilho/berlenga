@@ -2986,9 +2986,11 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 	bool first_in_pass = true;
 	const bool moving = p_rigid ? _rigid_caster_moving(*p_rigid, p_instance, first_in_pass) : _shadow_caster_moving(p_instance, Engine::get_singleton()->get_frames_drawn());
 	if (moving) {
-		p_shadow_data.dynamic_instances.push_back(geom->geometry_instance);
 		// a sum, so the order the culling meets them in (it changes as they move) does not count
 		r_moving_signature += hash_murmur3_one_64((uint64_t)p_instance);
+		if (!_small_moving_caster(p_instance)) {
+			p_shadow_data.dynamic_instances.push_back(geom->geometry_instance);
+		}
 	} else {
 		p_shadow_data.instances.push_back(geom->geometry_instance);
 		// Once per update: which of a cube's faces a still caster falls in can flicker with rounding where its box
@@ -2997,6 +2999,20 @@ void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowDat
 			p_rigid->still_signature += hash_murmur3_one_64((uint64_t)p_instance);
 		}
 	}
+}
+
+// A moving caster too small on screen to matter in a lamp's shadow is left out of it, as Unreal culls shadow casters
+// under r.Shadow.RadiusThreshold (the bounding sphere's screen radius, its ComputeBoundsScreenRadiusSquared; 0.01 at
+// Epic scalability, 0.04-0.06 below). Only the moving casters, redrawn each update for this camera: the cached still
+// part outlives the camera it was drawn for, so it keeps every caster. Off (0) by default: it drops small shadows.
+bool RendererSceneCull::_small_moving_caster(const Instance *p_instance) const {
+	const SmallCasterCull &c = small_caster_cull;
+	if (c.min_radius <= 0.0 || c.screen_multiple <= 0.0) {
+		return false;
+	}
+	const real_t radius = p_instance->transformed_aabb.size.length() * 0.5;
+	const real_t screen = c.orthogonal ? c.screen_multiple * radius : c.screen_multiple * radius / MAX(c.eye.distance_to(p_instance->transformed_aabb.get_center()), (real_t)1.0);
+	return screen < c.min_radius;
 }
 
 // Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md). A positional shadow map is drawn in the light's own space (a
@@ -3489,6 +3505,12 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 	Transform3D light_transform = p_instance->transform;
 	light_transform.orthonormalize(); //scale does not count on lights
+
+	// (Unreal's screen multiple: half the larger projection scale, so a radius is a share of the screen)
+	small_caster_cull.min_radius = scene_render->supports_cached_shadows() ? GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius") : 0.0f;
+	small_caster_cull.eye = p_cam_transform.origin;
+	small_caster_cull.screen_multiple = 0.5 * MAX(Math::abs(p_cam_projection.columns[0][0]), Math::abs(p_cam_projection.columns[1][1]));
+	small_caster_cull.orthogonal = p_cam_orthogonal;
 
 	bool animated_material_found = false;
 
