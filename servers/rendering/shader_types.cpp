@@ -101,6 +101,11 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["CAMERA_CUTOUT_REACH"] = constt(ShaderLanguage::TYPE_BOOL);
 	// True in the path tracer's any-hit pass, which reads only the coverage and the light let through.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_ANY_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Stochastic texture filtering (docs/ideas/stochastic-texture-filtering.md): true where a weighted sum of texture
+	// reads may be estimated by one read chosen with probability equal to its weight, because something averages the
+	// result afterwards (TAA, FSR2 or DLSS in raster; the path tracer's own samples and denoiser). False in shadow
+	// passes, bakes, mobile and compatibility.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["STOCHASTIC_FILTERING"] = constt(ShaderLanguage::TYPE_BOOL);
 	// True only while the path tracer captures a material's rest variant shapes (render mode rt_vertex_rest_variants):
 	// vertex() builds the variant its instance data names, with no wind, contact or view-dependent shaping.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_REST"] = constt(ShaderLanguage::TYPE_BOOL);
@@ -169,6 +174,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["DIRECTIONAL_SHADOW_OFFSET"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["POSITIONAL_SHADOW_OFFSET"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["SUN_SHADOW"] = ShaderLanguage::TYPE_FLOAT;
+	// A uniform random number in [0, 1) for STOCHASTIC_FILTERING's choices, new each pixel and frame (raster) or hit
+	// (path tracer). Reuse it for several choices by rescaling (Pharr et al. 2024, eq. 6).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["STOCHASTIC_RANDOM"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRAGCOORD"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["FRONT_FACING"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NORMAL"] = ShaderLanguage::TYPE_VEC3;

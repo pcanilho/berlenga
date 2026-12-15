@@ -1123,6 +1123,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
+		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
