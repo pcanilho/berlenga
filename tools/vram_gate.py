@@ -26,7 +26,7 @@ CATEGORIES_LINE = re.compile(r"RD memory categories \(MB, frame (\d+)\): (.*)$")
 CATEGORY_BUDGETS = {
 	"as": 1536.0,  # blas + blas_captured + tlas
 	"rt_geometry": 1024.0,
-	"mesh_multimesh": 1536.0,  # mesh + multimesh
+	"mesh_multimesh": 1536.0,  # mesh + multimesh + geometry_pool + geometry_root (streamed pages replace mesh buffers)
 	"textures": 3072.0,
 	"render_targets": 512.0,
 	"pt_state": 307.0,
@@ -52,7 +52,7 @@ def read_category_lines(path):
 						except ValueError:
 							pass
 				vals["as"] = vals.get("blas", 0.0) + vals.get("blas_captured", 0.0) + vals.get("tlas", 0.0)
-				vals["mesh_multimesh"] = vals.get("mesh", 0.0) + vals.get("multimesh", 0.0)
+				vals["mesh_multimesh"] = vals.get("mesh", 0.0) + vals.get("multimesh", 0.0) + vals.get("geometry_pool", 0.0) + vals.get("geometry_root", 0.0)
 				out.append((int(m.group(1)), vals))
 	return out
 
