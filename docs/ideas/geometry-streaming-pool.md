@@ -434,6 +434,14 @@ non-Nanite path asks for it:
   Lavapipe (3 streamed bamboo meshes, PT 1 spp, raster pages on): traced frames keep the buffers (released=0 to
   frame 120); hidden they are released (frame ~180, 5.7 MB); shown again they are restored (2.6 ms) and the trace
   differs from the release-off run by as much after the release (322 of 129600 px) as before it (298), i.e. launch noise.
+- Page-only levels (15 Dec): a level built from pages whose streams match its row's layout (the CPU twin of
+  `rt_resolve_streamed()`'s check, `_rt_level_reads_pages_only()`; mixed page layouts in one surface never qualify)
+  writes its row without the mesh's vertex/attribute sources, so the row marks and holds nothing of the mesh; its
+  index source is the hierarchy's buffer (never released). Page-built `StaticSurface`s no longer hold or check the
+  vertex buffer (only template surfaces instantiate from it), and a streamed surface's later frames take the vertex
+  buffer RID from the level entry instead of the mesh's accessors, which would restore released buffers. Emissive
+  sampling resolves from pages since 5c-2. Not reachable on lavapipe (no cluster acceleration structures): judged
+  on the 4090 (pc-jobs/next-batch-mega-geometry.md, MESH_BUFFER_STATS released > 0 while far copies trace).
 - Lavapipe raster (rocks, raster pages on, `BERLENGA_GEOMETRY_STREAMING_STATS`): the rock's buffers released at frame
   ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
   them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never

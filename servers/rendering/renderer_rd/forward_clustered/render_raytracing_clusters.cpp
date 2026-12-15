@@ -1599,14 +1599,16 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	}
 	StaticSurface **found = static_surfaces.getptr(t->key);
 	StaticSurface *s = found ? *found : nullptr;
-	const uint64_t vertex_address = RD::get_singleton()->buffer_get_device_address(p_vertices) + p_vertex_offset;
-	if (s && (s->vertex_address != vertex_address || s->vertex_stride != p_vertex_stride)) {
+	// Page-built surfaces never read the mesh's vertices (with rendering/streaming/release_mesh_buffers the buffer may be
+	// gone, its RID freed): only template surfaces, which instantiate from them, look at the address.
+	if (s && s->streaming == 0xFFFFFFFFu && (s->vertex_address != RD::get_singleton()->buffer_get_device_address(p_vertices) + p_vertex_offset || s->vertex_stride != p_vertex_stride)) {
 		// The mesh's vertex buffer moved: its CLAS are stale.
 		_static_free_surface(s);
 		static_surfaces.erase(t->key);
 		s = nullptr;
 	}
 	if (!s) {
+		const uint64_t vertex_address = RD::get_singleton()->buffer_get_device_address(p_vertices) + p_vertex_offset;
 		const RendererRD::MeshStorage::ClusterPages *pages = mesh_storage->mesh_surface_get_cluster_pages(p_mesh_surface);
 		const uint32_t count = t->lod_rows.size();
 		if (!pages || pages->foliage || pages->cluster_count != count || pages->cluster_group.size() != count) {
@@ -1617,7 +1619,6 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 		t->refs++;
 		s->vertex_address = vertex_address;
 		s->vertex_source = p_vertices;
-		mesh_storage->mesh_buffer_hold(p_vertices); // Its levels' CLAS builds read it, frames later.
 		s->vertex_stride = p_vertex_stride;
 		const uint32_t groups = pages->groups.size();
 		s->group_first_cluster.resize(groups);
@@ -1661,6 +1662,10 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 					s->group_page_address[g] = 0;
 				}
 			}
+		}
+		if (s->streaming == 0xFFFFFFFFu) {
+			mesh_storage->mesh_buffer_hold(p_vertices); // Its levels' CLAS instantiations read it, frames later.
+			s->vertex_held = true;
 		}
 		static_surfaces.insert(t->key, s);
 		if (!fits) {
@@ -1728,6 +1733,12 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.dag_index_count = t->triangle_count * 3;
 	r_lod.dag_full_triangles = t->dag_full_triangles;
 	r_lod.page_clusters_address = s->page_clusters.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->page_clusters) : 0;
+	if (s->streaming != 0xFFFFFFFFu && !s->page_streams_mixed) {
+		r_lod.page_stream_count = s->page_stream_count;
+		for (uint32_t i = 0; i < GeometryPageBuilder::MAX_STREAMS; i++) {
+			r_lod.page_stream_strides[i] = s->page_stream_strides[i];
+		}
+	}
 	if (level.light_table.is_valid()) {
 		r_lod.level_triangles_address = RD::get_singleton()->buffer_get_device_address(level.light_table);
 		r_lod.level_triangles = level.light_triangles;
@@ -1805,7 +1816,7 @@ void RTClusters::_static_free_surface(StaticSurface *p_surface) {
 	if (p_surface->source) {
 		p_surface->source->refs--;
 	}
-	if (RendererRD::MeshStorage::get_singleton()) {
+	if (p_surface->vertex_held && RendererRD::MeshStorage::get_singleton()) {
 		RendererRD::MeshStorage::get_singleton()->mesh_buffer_drop_hold(p_surface->vertex_source);
 	}
 	if (p_surface->page_clusters.is_valid()) {
@@ -2002,6 +2013,14 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			const bool ok = streaming && streaming->get_group_clusters(p.surface->streaming, p.group, gc) && gc.cluster_count == n;
 			ERR_FAIL_COND_V(!ok, ERR_BUG); // Checked when the load was planned, this flush.
 			p.surface->group_page_address[p.group] = gc.page_address;
+			if (p.surface->page_stream_count == 0 && !p.surface->page_streams_mixed) {
+				p.surface->page_stream_count = MIN(gc.header->stream_count, uint32_t(GeometryPageBuilder::MAX_STREAMS));
+				for (uint32_t si = 0; si < GeometryPageBuilder::MAX_STREAMS; si++) {
+					p.surface->page_stream_strides[si] = gc.header->stream_strides[si];
+				}
+			} else if (p.surface->page_stream_count != gc.header->stream_count || memcmp(p.surface->page_stream_strides, gc.header->stream_strides, sizeof(p.surface->page_stream_strides)) != 0) {
+				p.surface->page_streams_mixed = true;
+			}
 			uint32_t table[4 * STATIC_GROUP_CLUSTERS];
 			const uint32_t record_size = caps.triangle_record_size;
 			op.records.resize(op.records.size() + uint64_t(n) * record_size);

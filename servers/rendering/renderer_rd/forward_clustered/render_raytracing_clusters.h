@@ -25,6 +25,7 @@
 #include "core/templates/rid.h"
 #include "core/variant/variant.h"
 #include "servers/rendering/renderer_rd/storage_rd/clas_pool.h"
+#include "servers/rendering/storage/geometry_page_builder.h"
 
 // Cluster acceleration structures (RTX Mega Geometry; docs/ideas/mega-geometry.md), with
 // rendering/pathtracing/cluster_acceleration_structures on a device that has VK_NV_cluster_acceleration_structure.
@@ -106,6 +107,10 @@ struct RTClusterLod {
 	// its triangle count.
 	uint64_t level_triangles_address = 0;
 	uint32_t level_triangles = 0;
+	// Out: use_static_level() of a page-built level: its pages' vertex streams (0: unknown or mixed), for the caller to
+	// tell whether hits resolve every attribute from the pages (rt_resolve_streamed()'s layout check).
+	uint32_t page_stream_count = 0;
+	uint32_t page_stream_strides[GeometryPageBuilder::MAX_STREAMS] = {};
 	bool streamed = false; // Out: use_static_level() of a surface whose levels build from pages, built or not.
 };
 
@@ -208,7 +213,8 @@ class RTClusters {
 	struct StaticSurface {
 		RTClusterTemplate *source = nullptr; // A ref held.
 		uint64_t vertex_address = 0;
-		RID vertex_source; // The buffer at vertex_address, held (MeshStorage::mesh_buffer_hold()).
+		RID vertex_source; // The buffer at vertex_address, held (MeshStorage::mesh_buffer_hold()) by template surfaces.
+		bool vertex_held = false; // Template surfaces instantiate from the mesh's vertices; page-built ones never read them.
 		uint32_t vertex_stride = 0;
 		LocalVector<uint32_t> group_first_cluster;
 		LocalVector<uint32_t> group_cluster_count;
@@ -227,6 +233,11 @@ class RTClusters {
 		// streamed_clusters_address): a 16-byte header (cluster count) then per hierarchy cluster, in first triangle
 		// order, {first triangle, PageCluster byte offset in its page, page address (0: not built from a page)}.
 		RID page_clusters;
+		// The vertex streams of its pages (GeometryPageBuilder::PageHeader), from the first group loaded; mixed when a
+		// later page's differ (then hits may fall back to the mesh's buffers, so its rows keep holding them).
+		uint32_t page_stream_count = 0;
+		uint32_t page_stream_strides[GeometryPageBuilder::MAX_STREAMS] = {};
+		bool page_streams_mixed = false;
 	};
 	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
 	ClasPool static_pool;

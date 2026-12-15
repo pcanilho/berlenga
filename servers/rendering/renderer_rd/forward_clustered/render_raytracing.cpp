@@ -2181,6 +2181,23 @@ void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
 	_free_rid_if_valid(r_entry.index_buffer);
 }
 
+// Whether hit shading of a page-built level reads all it needs from the pages: the same layout check as
+// rt_resolve_streamed(), which leaves the mesh's own buffers answering when a page's streams differ from the row's.
+static bool _rt_level_reads_pages_only(const RT_GeometryData &p_geometry, const RTClusterLod &p_lod) {
+	if (p_lod.page_clusters_address == 0 || p_lod.page_stream_count == 0 || p_lod.page_stream_strides[0] != 12) {
+		return false;
+	}
+	if ((p_geometry.flags & (RT_GEOM_FLAG_COMPRESSED | RT_GEOM_FLAG_REST | RT_GEOM_FLAG_DEFORMED)) != 0) {
+		return false;
+	}
+	uint32_t next = 1;
+	const uint32_t nt = p_geometry.normal_byte_offset != RT_OFFSET_NONE ? next++ : 0;
+	const uint32_t attr = (p_geometry.attribute_buffer_address != 0 && p_geometry.attribute_stride > 0) ? next++ : 0;
+	return next <= p_lod.page_stream_count && next <= GeometryPageBuilder::MAX_STREAMS &&
+			(nt == 0 || p_lod.page_stream_strides[nt] == p_geometry.normal_stride) &&
+			(attr == 0 || p_lod.page_stream_strides[attr] == p_geometry.attribute_stride);
+}
+
 RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		const void *p_surf,
 		uint32_t p_cache_key,
@@ -2224,7 +2241,17 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				entry->cluster_unsupported = true;
 			} else {
 				entry->cluster_dag_index_buffer = dag_ib;
+				entry->mesh_sources = entry->cluster_ptr->sources;
+				entry->vertex_buffer = as_geom.geometry.triangles.vertex_buffer;
+				entry->vertex_offset = as_geom.geometry.triangles.vertex_offset;
+				entry->vertex_stride = as_geom.geometry.triangles.vertex_stride;
 			}
+		} else if (levels->streamed) {
+			// Its levels build from pages: the vertex buffer is only the surface's identity to RTClusters, and the
+			// mesh's accessors are not asked (they would make released buffers resident again).
+			as_geom.geometry.triangles.vertex_buffer = entry->vertex_buffer;
+			as_geom.geometry.triangles.vertex_offset = entry->vertex_offset;
+			as_geom.geometry.triangles.vertex_stride = entry->vertex_stride;
 		} else {
 			// The vertex buffer again (as_geom is not kept).
 			RTSurfaceData probe;
@@ -2245,6 +2272,13 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				entry->cluster_ptr->geometry.primitive_count = lod.level_triangles_address != 0 ? lod.level_triangles : lod.dag_full_triangles;
 				entry->cluster_ptr->geometry.emissive_triangles_address = lod.level_triangles_address;
 				entry->cluster_ptr->geometry.streamed_clusters_address = lod.page_clusters_address;
+				// A level whose hits read every triangle and attribute from its pages holds none of the mesh's
+				// buffers (the hierarchy's index buffer stays: hit streaming keys on it and it is never released).
+				entry->cluster_ptr->sources = entry->mesh_sources;
+				if (_rt_level_reads_pages_only(entry->cluster_ptr->geometry, lod)) {
+					entry->cluster_ptr->sources.vertex = RID();
+					entry->cluster_ptr->sources.attribute = RID();
+				}
 				return entry->cluster_ptr;
 			}
 			entry->cluster_ptr->blas = RID();

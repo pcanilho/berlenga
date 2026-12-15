@@ -1694,6 +1694,13 @@ private:
 		// shading reading the hierarchy's own index buffer. cluster_unsupported: the mesh can't (compressed positions).
 		RTSurfaceData *cluster_ptr = nullptr;
 		RID cluster_dag_index_buffer;
+		// The mesh's buffers the cluster entry's addresses came from, and its vertex buffer as the level builds read it,
+		// kept from creation: a streamed surface's later frames take them from here instead of the mesh's accessors,
+		// which would make released buffers resident again (rendering/streaming/release_mesh_buffers).
+		RTGeometrySources mesh_sources;
+		RID vertex_buffer;
+		uint32_t vertex_offset = 0;
+		uint32_t vertex_stride = 0;
 		bool cluster_unsupported = false;
 	};
 	HashMap<uint32_t, RTDagLevels> dag_levels;
