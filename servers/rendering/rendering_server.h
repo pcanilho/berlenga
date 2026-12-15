@@ -237,12 +237,15 @@ public:
 	virtual int mesh_get_surface_count(RID p_mesh) const = 0;
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
+	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;
 
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) = 0;
+	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) = 0;
+	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;
@@ -287,6 +290,12 @@ public:
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual void multimesh_mark_buffer_rd_changed(RID p_multimesh) = 0;
+	// Rewrites p_buffer.size() / stride records from p_first_instance, in multimesh_set_buffer()'s layout. For records
+	// that do not move: both motion vector halves take them, so a record slot given to another instance shows no motion.
+	virtual void multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) = 0;
+	// Coverage-preserving shadow thinning for blade-like records (GPU-driven cull): in a shadow view whose texel is wider
+	// than p_blade_width, a stable share p = max(p_blade_width / texel, p_keep_min) of the records casts.
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
@@ -759,6 +768,19 @@ public:
 	virtual void scenario_set_fallback_environment(RID p_scenario, RID p_environment) = 0;
 	virtual void scenario_set_camera_attributes(RID p_scenario, RID p_camera_attributes) = 0;
 	virtual void scenario_set_compositor(RID p_scenario, RID p_compositor) = 0;
+	// Draws the bake pass (IN_BAKE_PASS, BAKE_OUTPUT0..3) of the scenario's visible geometry drawn with p_material
+	// (its material override) whose bounds meet p_aabb, seen from p_camera through p_projection, into p_region of
+	// p_framebuffer: a RenderingDevice framebuffer with four colour attachments, an R32F fifth (the view depth) and a
+	// depth attachment. Runs on the rendering thread in order with the other calls. Runtime virtual textures bake
+	// their pages with it (docs/ideas/terrain-virtual-texture.md).
+	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) = 0;
+	// The framebuffer scenario_bake_material() will draw into, given ahead: the renderer compiles the bake pass's
+	// pipelines for every material that writes BAKE_OUTPUT with the rest of its pipelines, not at the first bake.
+	virtual void scenario_bake_material_prepare(RID p_framebuffer) = 0;
+	// Whether scenario_bake_material() over this box would draw without waiting for a pipeline to compile. A caller
+	// that can wait (a virtual texture's pages keep their fallback meanwhile) bakes only once it is: the draw never
+	// stalls the frame on a cold driver cache (Unreal's PSO precaching skips a draw until its PSO is ready).
+	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) = 0;
 
 	/* INSTANCING API */
 

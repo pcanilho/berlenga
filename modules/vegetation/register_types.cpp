@@ -117,6 +117,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 		{ "vegetation_far_shade", "float" },
 		{ "vegetation_near_radius", "float" },
 	};
+	GLOBAL_DEF("rendering/vegetation/grass_cast_shadows", true); // Per frame (GrassField3D::_follow_blade_shadows()).
 	for (const auto &g : globals) {
 		Dictionary d;
 		d["type"] = g.type;

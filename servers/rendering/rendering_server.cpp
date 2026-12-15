@@ -2379,6 +2379,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_blend_shape_arrays", "mesh", "surface"), &RenderingServer::mesh_surface_get_blend_shape_arrays);
 	ClassDB::bind_method(D_METHOD("mesh_get_surface_count", "mesh"), &RenderingServer::mesh_get_surface_count);
 	ClassDB::bind_method(D_METHOD("mesh_set_custom_aabb", "mesh", "aabb"), &RenderingServer::mesh_set_custom_aabb);
+	ClassDB::bind_method(D_METHOD("mesh_set_cluster_lod", "mesh", "enable"), &RenderingServer::mesh_set_cluster_lod);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);
 	ClassDB::bind_method(D_METHOD("mesh_clear", "mesh"), &RenderingServer::mesh_clear);
@@ -2394,6 +2395,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_surface_get_index_buffer_rd_rid", "mesh", "surface"), &RenderingServer::mesh_surface_get_index_buffer_rd_rid);
 
 	ClassDB::bind_method(D_METHOD("mesh_set_shadow_mesh", "mesh", "shadow_mesh"), &RenderingServer::mesh_set_shadow_mesh);
+	ClassDB::bind_method(D_METHOD("mesh_set_parts", "mesh", "multimeshes"), &RenderingServer::mesh_set_parts);
+	ClassDB::bind_method(D_METHOD("mesh_get_parts", "mesh"), &RenderingServer::mesh_get_parts);
 
 	BIND_ENUM_CONSTANT(RSE::ARRAY_VERTEX);
 	BIND_ENUM_CONSTANT(RSE::ARRAY_NORMAL);
@@ -2498,6 +2501,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_get_command_buffer_rd_rid", "multimesh"), &RenderingServer::multimesh_get_command_buffer_rd_rid);
 	ClassDB::bind_method(D_METHOD("multimesh_get_buffer_rd_rid", "multimesh"), &RenderingServer::multimesh_get_buffer_rd_rid);
 	ClassDB::bind_method(D_METHOD("multimesh_mark_buffer_rd_changed", "multimesh"), &RenderingServer::multimesh_mark_buffer_rd_changed);
+	ClassDB::bind_method(D_METHOD("multimesh_set_buffer_range", "multimesh", "first_instance", "buffer"), &RenderingServer::multimesh_set_buffer_range);
+	ClassDB::bind_method(D_METHOD("multimesh_set_shadow_thinning", "multimesh", "blade_width", "keep_min"), &RenderingServer::multimesh_set_shadow_thinning);
 	ClassDB::bind_method(D_METHOD("multimesh_set_bones_per_instance", "multimesh", "bones"), &RenderingServer::multimesh_set_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_get_bones_per_instance", "multimesh"), &RenderingServer::multimesh_get_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_instanced", "multimesh", "instanced"), &RenderingServer::multimesh_set_rt_instanced);
@@ -3759,6 +3764,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/textures/webp_compression/lossless_compression_factor", PROPERTY_HINT_RANGE, "0,100,1"), 25);
 	// Scans systems load from files at run time, on a CPU (software) rendering device only (scan_texture_limit.h); 0: full size.
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/textures/scans/cpu_device_max_size", PROPERTY_HINT_RANGE, "0,16384,1"), 1024);
+	// Scans loaded at run time are BC7 compressed, cached in the world cache (modules/terrain_deform/scan_texture_bc7.h).
+	GLOBAL_DEF("rendering/textures/scans/compress", true);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/time/time_rollover_secs", PROPERTY_HINT_RANGE, "1,10000,1,or_greater,suffix:s"), 3600);
 
@@ -3788,6 +3795,11 @@ void RenderingServer::init() {
 	// The shadow budget: at most this many positional lights keep a shadow, the most important (energy times size on
 	// screen) first; 0 = as many as the atlas holds (still the most important first).
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/max_shadowed_lights", PROPERTY_HINT_RANGE, "0,256,1"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/moving_caster_update", PROPERTY_HINT_ENUM, "Every Frame,By Distance,By Screen Size"), 2);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage", PROPERTY_HINT_RANGE, "0.01,2.0,0.01"), 0.3);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius", PROPERTY_HINT_RANGE, "0.0,0.1,0.001"), 0.0);
+	// A light and casters that all moved together keep their cached shadow (docs/ideas/rigid-shadow-reuse.md).
+	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse", true);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/2d/shadow_atlas/size", PROPERTY_HINT_RANGE, "128,16384"), 2048);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/2d/batching/item_buffer_size", PROPERTY_HINT_RANGE, "128,1048576,1"), 16384);
@@ -3943,6 +3955,25 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/threaded_cull_minimum_instances", PROPERTY_HINT_RANGE, "32,65536,1"), 1000);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
+	GLOBAL_DEF("rendering/gpu_driven/cluster_culling", true);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/gpu_driven/cluster_culling_min_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 4096);
+	GLOBAL_DEF("rendering/gpu_driven/color_pass_occlusion", true);
+	GLOBAL_DEF("rendering/gpu_driven/cluster_lod", true);
+	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
+	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
+	GLOBAL_DEF("rendering/gpu_driven/instance_state_batched", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_cull_batched", true);
+	GLOBAL_DEF("rendering/gpu_driven/shadow_thinning", true);
+	GLOBAL_DEF("rendering/gpu_driven/motion_previous_vertex", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling", true);
+	GLOBAL_DEF("rendering/gpu_driven/prepass_motion_vectors", true);
+	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
+	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
+	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
+	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_lod", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_visibility_range", true);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_termination_hint", false);
@@ -3951,6 +3982,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
+	GLOBAL_DEF("rendering/pathtracing/curved_mirror_motion", true);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_enhanced", false);
 	GLOBAL_DEF("rendering/pathtracing/indirect_reuse_guiding", false);
@@ -3992,6 +4024,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_per_frame", false);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
+	GLOBAL_DEF("rendering/pathtracing/mesh_lod_per_record", true);
+	GLOBAL_DEF("rendering/pathtracing/gpu_tlas_records", true);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
@@ -4000,10 +4034,13 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_budget_mb", PROPERTY_HINT_RANGE, "0,8192,1,or_greater"), 512);
+	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
 	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/path_core", PROPERTY_HINT_ENUM, "Megakernel,One Dispatch Per Bounce"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tiny_far_cull_pixels", PROPERTY_HINT_RANGE, "0.25,32,0.25"), 4.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);
 	GLOBAL_DEF("rendering/pathtracing/transparency_at_output_size", true);
@@ -4021,6 +4058,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/precompile/cache_links", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/general_shader_library", true);
 	GLOBAL_DEF("rendering/pathtracing/precompile/predict_scene_features", true);
+	GLOBAL_DEF("rendering/pathtracing/precompile/recorded_hit_groups", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_max_ticks", PROPERTY_HINT_RANGE, "1,10000000,1,or_greater"), 100000.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_opacity", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.35);
 	// Transparency budgets are live UBO parameters.
@@ -4052,7 +4090,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);
 	// Soft budget of the merged MultiMesh capture pool: idle entries go, least recently traced first (multimesh-capture-residency.md).
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_capture_resident_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 1024);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_merged_blas_max_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 65536);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_merged_blas_max_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 256);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/max_samples_per_dispatch", PROPERTY_HINT_RANGE, "65536,268435456,1"), 4194304);
 	// The camera's sky drawn after the trace, which no longer waits for the sky's passes (pt-sky-after-trace.md).
 	GLOBAL_DEF("rendering/pathtracing/sky_after_trace", true);
@@ -4069,6 +4107,12 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/dynamic_max_stale_frames", PROPERTY_HINT_RANGE, "1,600,1"), 30);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/dynamic_offscreen_size_weight", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
 	GLOBAL_DEF("rendering/pathtracing/parallel_planning", true);
+	// Geometry streaming into a fixed memory pool (docs/ideas/geometry-streaming-pool.md): 0 = auto (video memory / 48,
+	// 256 MB to 2 GB). Read when the pool is created.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/geometry_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/max_page_uploads", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/min_page_age_frames", PROPERTY_HINT_RANGE, "1,240,1"), 16);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/clas_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);

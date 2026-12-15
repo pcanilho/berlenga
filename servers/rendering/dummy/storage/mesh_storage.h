@@ -49,9 +49,22 @@ private:
 
 	mutable RID_Owner<DummyMesh> mesh_owner;
 
+	// A multimesh's records, as the real servers lay them out (transform 12 floats, or 8 in 2D, then colour and custom
+	// data, 4 each), so per-instance setters and getters and the whole buffer agree with no renderer: headless tools
+	// and tests read back what they placed.
 	struct DummyMultiMesh {
 		PackedFloat32Array buffer;
+		int instances = 0;
+		int stride = 12;
+		int color_offset = -1;
+		int custom_offset = -1;
+		bool xform_2d = false;
+		int visible = -1;
+		RID mesh;
+		AABB custom_aabb;
 	};
+	float *_multimesh_record(RID p_multimesh, int p_index, int p_offset);
+	const float *_multimesh_record(RID p_multimesh, int p_index, int p_offset) const;
 
 	mutable RID_Owner<DummyMultiMesh> multimesh_owner;
 
@@ -176,29 +189,30 @@ public:
 	virtual void _multimesh_initialize(RID p_rid) override;
 	virtual void _multimesh_free(RID p_rid) override;
 
-	virtual void _multimesh_allocate_data(RID p_multimesh, int p_instances, RSE::MultimeshTransformFormat p_transform_format, bool p_use_colors = false, bool p_use_custom_data = false, bool p_use_indirect = false) override {}
-	virtual int _multimesh_get_instance_count(RID p_multimesh) const override { return 0; }
+	virtual void _multimesh_allocate_data(RID p_multimesh, int p_instances, RSE::MultimeshTransformFormat p_transform_format, bool p_use_colors = false, bool p_use_custom_data = false, bool p_use_indirect = false) override;
+	virtual int _multimesh_get_instance_count(RID p_multimesh) const override;
 
-	virtual void _multimesh_set_mesh(RID p_multimesh, RID p_mesh) override {}
-	virtual void _multimesh_instance_set_transform(RID p_multimesh, int p_index, const Transform3D &p_transform) override {}
-	virtual void _multimesh_instance_set_transform_2d(RID p_multimesh, int p_index, const Transform2D &p_transform) override {}
-	virtual void _multimesh_instance_set_color(RID p_multimesh, int p_index, const Color &p_color) override {}
-	virtual void _multimesh_instance_set_custom_data(RID p_multimesh, int p_index, const Color &p_color) override {}
+	virtual void _multimesh_set_mesh(RID p_multimesh, RID p_mesh) override;
+	virtual void _multimesh_instance_set_transform(RID p_multimesh, int p_index, const Transform3D &p_transform) override;
+	virtual void _multimesh_instance_set_transform_2d(RID p_multimesh, int p_index, const Transform2D &p_transform) override;
+	virtual void _multimesh_instance_set_color(RID p_multimesh, int p_index, const Color &p_color) override;
+	virtual void _multimesh_instance_set_custom_data(RID p_multimesh, int p_index, const Color &p_color) override;
 
-	virtual void _multimesh_set_custom_aabb(RID p_multimesh, const AABB &p_aabb) override {}
-	virtual AABB _multimesh_get_custom_aabb(RID p_multimesh) const override { return AABB(); }
+	virtual void _multimesh_set_custom_aabb(RID p_multimesh, const AABB &p_aabb) override;
+	virtual AABB _multimesh_get_custom_aabb(RID p_multimesh) const override;
 
-	virtual RID _multimesh_get_mesh(RID p_multimesh) const override { return RID(); }
+	virtual RID _multimesh_get_mesh(RID p_multimesh) const override;
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override { return AABB(); }
 
-	virtual Transform3D _multimesh_instance_get_transform(RID p_multimesh, int p_index) const override { return Transform3D(); }
-	virtual Transform2D _multimesh_instance_get_transform_2d(RID p_multimesh, int p_index) const override { return Transform2D(); }
-	virtual Color _multimesh_instance_get_color(RID p_multimesh, int p_index) const override { return Color(); }
-	virtual Color _multimesh_instance_get_custom_data(RID p_multimesh, int p_index) const override { return Color(); }
+	virtual Transform3D _multimesh_instance_get_transform(RID p_multimesh, int p_index) const override;
+	virtual Transform2D _multimesh_instance_get_transform_2d(RID p_multimesh, int p_index) const override;
+	virtual Color _multimesh_instance_get_color(RID p_multimesh, int p_index) const override;
+	virtual Color _multimesh_instance_get_custom_data(RID p_multimesh, int p_index) const override;
 	virtual void _multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_buffer) override;
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const override { return RID(); }
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override { return RID(); }
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) override {}
+	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override {}
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override {}
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override { return 1; }
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override {}
@@ -209,8 +223,8 @@ public:
 	virtual float _multimesh_get_rt_offscreen_cull(RID p_multimesh) const override { return 0.0f; }
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const override;
 
-	virtual void _multimesh_set_visible_instances(RID p_multimesh, int p_visible) override {}
-	virtual int _multimesh_get_visible_instances(RID p_multimesh) const override { return 0; }
+	virtual void _multimesh_set_visible_instances(RID p_multimesh, int p_visible) override;
+	virtual int _multimesh_get_visible_instances(RID p_multimesh) const override;
 
 	MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override { return nullptr; }
 

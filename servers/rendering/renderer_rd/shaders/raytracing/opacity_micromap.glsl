@@ -56,7 +56,7 @@ layout(push_constant, std430) uniform Params {
 	uint count; // Primitives, or descriptors in this dispatch.
 	uint base; // MODE_BAKE: the first descriptor of this dispatch.
 	uint word_stride; // MODE_BAKE: words between one thread's iterations.
-	uint pad;
+	uint opaque_unknown; // The shader can discard elsewhere (rt_opacity_albedo): opaque micro-triangles still run the any-hit.
 }
 params;
 
@@ -377,6 +377,9 @@ void main() {
 			vec2 b0, b1, b2;
 			micro_triangle(micro, level, b0, b1, b2);
 			uint state = classify(at_bary(uv0, uv1, uv2, b0), at_bary(uv0, uv1, uv2, b1), at_bary(uv0, uv1, uv2, b2));
+			if (state == STATE_OPAQUE && params.opaque_unknown != 0u) {
+				state = STATE_UNKNOWN_OPAQUE; // The shader may still cut here: only its holes are skipped.
+			}
 			word |= state << (2u * j);
 			if (state >= STATE_UNKNOWN_TRANSPARENT) {
 				unknown++;

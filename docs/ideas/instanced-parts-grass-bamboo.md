@@ -27,3 +27,31 @@ with voxels far away and skeletal wind), the newest engine source for it.
 3. Woody shrubs: owned by the trees thread (shoot instancing is off for clipped shrubs today).
 4. Shared code: the banding and prototype growth should be one helper both generators call, not a copy; agreed with
    the trees thread through the coordinator. The Nanite-class path Paulo started in parallel decides the far side.
+
+## Bamboo parts built (14 Dec, off by default)
+`PlantGenerator.bamboo_parts`: each twig is grown as before (same draws, so culm and branches are as grown), its leaf
+area measured and its geometry taken back out. Twigs are banded (PlantParts::nest_bands) by elevation (3, equal counts) x side roll (2, folded
+over a half turn) x length (4, equal counts); a band's prototype is the best of up to 32 growths by leaf area (over
+preferred, then thinned by hash to the band's mean). Stems are drawn per twig from the prototype's stem, so leaves sit
+on them. The mesh carries its parts as `ArrayMesh.parts` (main b3182f65; MultiMeshes, records in plant space, rt_merged,
+written as one buffer by the shared `PlantParts` helpers, main a7e8e4be, so a headless server keeps them); its custom AABB
+holds the parts; field stats and the far impostor (`flatten_parts`) count the parts' leaves.
+
+Part mode in the plant shader (`#define PLANT_PARTS`, a variant made only when used): the plant frame and custom come
+from `assembly_origin`, `assembly_basis_x/_y/_z`, `assembly_custom`; the vertex is shaped in plant space and put back.
+These become the `ASSEMBLY_MATRIX` / `ASSEMBLY_CUSTOM` built-ins when `mesh_set_parts` lands (trees thread, on PR 441:
+parts drawn once per parent MultiMesh record, one TLAS entry per record and part over a shared merged part BLAS).
+
+Cloud gate, 4 culms (seeds 9900-9903), grown vs parts:
+| | grown | parts |
+|---|---|---|
+| leaf area | 1 | 0.995 to 1.004 |
+| leaf radius from the culm p50 / p90 / p99 | | within 1% |
+| leaf height p10 / p50 / p90 | | within 0.02 m |
+| mean leaf \|n.y\| | 0.712 / 0.727 | 0.705 / 0.721 |
+| vertices a culm | 376k-650k | 21k-38k + 10k-11k shared by the variant's 24 prototypes |
+| generate() | 0.6-1.1 s | 0.13-0.19 s |
+
+Lavapipe raster, one culm (parts nodes with the assembly uniforms vs the same geometry flattened through the plain
+shader): 43.5 dB, so the part mode shapes leaves as the plain path does. Against the grown culm: covered pixels +3%,
+mean colour within 1% (blue 3% lower). Not drawn by VegetationField3D yet: it waits for `mesh_set_parts`.

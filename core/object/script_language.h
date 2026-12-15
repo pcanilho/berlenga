@@ -34,6 +34,7 @@
 #include "core/io/resource.h"
 #include "core/object/script_backtrace.h"
 #include "core/object/script_instance.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/pair.h"
 #include "core/variant/typed_array.h"
 
@@ -56,6 +57,7 @@ class ScriptServer {
 	static int _language_count;
 	static bool languages_ready;
 	static Mutex languages_mutex;
+	static LocalVector<void (*)()> languages_finishing_callbacks;
 	static thread_local bool thread_entered;
 
 	static bool scripting_enabled;
@@ -108,6 +110,11 @@ public:
 
 	static void init_languages();
 	static void finish_languages();
+	// Called at the start of finish_languages(), while scripts still run: engine singletons that keep script-backed
+	// objects (overrides, providers set from scripts) drop them here, as the custom loaders and script loggers are
+	// dropped before the languages finish.
+	static void add_languages_finishing_callback(void (*p_callback)());
+	static void remove_languages_finishing_callback(void (*p_callback)());
 	static bool are_languages_initialized();
 	static bool thread_is_entered();
 };

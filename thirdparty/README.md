@@ -750,13 +750,18 @@ Update instructions:
 ## meshoptimizer
 
 - Upstream: https://github.com/zeux/meshoptimizer
-- Version: 1.1.1 (b22872835dbabc56a6e4a366ea9917f62b7daf1a, 2026)
+- Version: 1.3 (9e1f07b159d3cb777f1c67ed31fc11fd117986f4, 2026)
 - License: MIT
 
 Files extracted from upstream repository:
 
 - All files in `src/`
 - `LICENSE.md`
+- `demo/clusterlod.h` (cluster LOD hierarchy builder, MIT, same author; Berlenga GPU-driven raster, at the same commit)
+
+Patches:
+
+- `0001-clusterlod-abort.patch` (Berlenga: an output callback returning `clodAbort` stops `clodBuild`, so a cancelled mesh cluster build stops early)
 
 
 ## mingw-std-threads
@@ -1002,6 +1007,10 @@ Patches:
 - `0002-unsupported-opcode-prescan.patch` (Berlenga, 8 Dec 2026): `Shader::parse` scans the module's opcodes
   before inlining and rejects one holding an unsupported instruction (mesh/task stages, ray queries) at once,
   reporting each opcode once per process instead of once per shader.
+- `0003-entry-point-without-variables.patch` (Berlenga, 15 Dec 2026): reserve the space for inlined functions'
+  variables after the first label of a function that isn't inlined, not at its first own `OpVariable`. An entry
+  point with no variables of its own that calls a function with local variables (`void main() { f(); }`) wrote
+  them through an unreserved index (crash while optimizing). Not in upstream re-spirv as of this date.
 
 
 ## rvo2
