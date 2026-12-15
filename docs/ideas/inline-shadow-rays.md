@@ -461,3 +461,13 @@ batch 2 62.3k, 62 KB, 960 B (the pipeline's largest stack stays the raygen's 992
 RADV's ray query is software traversal, so its scratch does not carry over to NVIDIA; the stack and the number of
 calls do. The 4090 decides (pc-jobs/next-batch-inline-batch.md): if inline at batch 2 or 4 beats traced on the
 meadow, automatic mode should stop counting backlit materials as a reason to trace.
+
+## Automatic mode with batched calls (14 Dec 2026)
+
+The piece the batch section left for after the 4090: `rendering/pathtracing/inline_shadow_rays_auto_batched`
+(per frame, default off). With it on, automatic mode also goes inline in frames where custom shaders need their own
+shadow any-hit (the meadow's backlit grass and bamboo), as long as the shadow callables are built
+(`inline_shadow_callables`) and the call batch is above 0. Procedural primitives and swept spheres still keep the rays
+traced, and the first frames (no traced frame counted yet) still wait. Nothing new is decided in the shaders: the
+inline query with batched calls is the path the batch section proved exact, so only the choice of path moves.
+Default off: the 4090 meadow decides (pc-jobs/next-batch-inline-batch.md, I4), with the same pass rule as I1-I3.
