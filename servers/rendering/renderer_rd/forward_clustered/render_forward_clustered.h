@@ -86,8 +86,10 @@ protected:
 
 	// The part records kept at level of detail p_level (RendererRD::MeshStorage::parts_thinned(), from the assembly
 	// word's part count and thinning step; multimesh_cull.glsl and the scene shaders copy it bit for bit).
-	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_level) {
-		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, p_level);
+	// p_lod is a level of the part mesh surface whose first p_shadow_only_levels levels are shadow-only
+	// (MeshStorage::mesh_surface_get_shadow_only_lod_count()): they don't thin, as camera views skip them.
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(p_lod, p_shadow_only_levels));
 	}
 
 	enum {
@@ -463,6 +465,11 @@ protected:
 			uint32_t uv_offset;
 			uint32_t multimesh_motion_vectors_current_offset;
 			uint32_t multimesh_motion_vectors_previous_offset;
+			// As PushConstant's (draw_call.assembly...); then std430 aligns the uvec2 meshlet_address to 8 bytes.
+			uint32_t assembly;
+			uint32_t assembly_band_base;
+			uint32_t assembly_band_parts;
+			uint32_t assembly_pad;
 			uint32_t meshlet_address[2];
 			uint32_t meshlet_first;
 			uint32_t meshlet_count;
@@ -471,6 +478,8 @@ protected:
 			uint32_t mesh_recheck_slot;
 			uint32_t mesh_instance_count; // Task lanes walk meshlet_count x mesh_instance_count, meshlet fastest.
 		};
+		// scene_forward_clustered_inc.glsl DrawCall with USE_MESH_SHADING (no UBERSHADER): 7 uints, the uvec2 at 32, 6 uints.
+		static_assert(sizeof(MeshPushConstant) == 64, "MeshPushConstant must match the mesh shading DrawCall push constant");
 
 		struct PushConstantUbershader {
 			SceneShaderForwardClustered::ShaderSpecialization specialization;
@@ -568,6 +577,13 @@ protected:
 
 		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_MOTION"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY"), MultiUmaBuffer<1u>("RENDER_LIST_OIT") };
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
+		// What _fill_instance_data() wrote to the secondary list (the only one filled in parts: the shadow passes, appended
+		// one after another) since its last fill from 0. When a later append has to map a new
+		// buffer (it grew, or the ring moved on), the elements before it are copied back from here rather than filled
+		// again: a fill depends on the view it ran for (its MultiMesh cull jobs and their draw commands), so a refill under
+		// a later view would cull an earlier view's elements with the wrong one and leave their element infos out of step
+		// with instance data the single-pass cascades kept.
+		LocalVector<InstanceData> secondary_mirror;
 
 		// True when this render can do the WBOIT MRT pass (no MSAA, single view, has buffers).
 		bool oit_pass_available = false;
@@ -815,6 +831,7 @@ protected:
 		RID assembly_part;
 		uint32_t assembly = 0;
 		bool assembly_single_owner = false; // set_assembly_single_owner()
+		uint32_t assembly_group = 0; // set_assembly_group()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
@@ -868,6 +885,7 @@ protected:
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
 		virtual void set_assembly_part(RID p_part_multimesh) override;
 		virtual void set_assembly_single_owner(bool p_enable) override;
+		virtual void set_assembly_group(uint32_t p_group) override { assembly_group = p_group; }
 
 		void age_out_motion(uint64_t p_frame);
 	};
@@ -1243,8 +1261,8 @@ protected:
 			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 			float shadow_thin[4];
 			// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
-			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()): band b's
-			// records each draw assembly_thin_parts([0], its level) part records.
+			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
+			// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
 			uint32_t assembly[4];
 		};
 		static_assert(sizeof(Job) == 336); // multimesh_cull.glsl Job, std430
@@ -1264,6 +1282,7 @@ protected:
 		// Single-pass cascades (_render_shadow_append_views()): the multi-view job a surface's element draws in place of
 		// its own, and whether the element just culled drew one (its instance then reads its cascade per record).
 		HashMap<const GeometryInstanceSurfaceDataCache *, uint32_t> forced_job;
+		uint32_t forced_commands = 0; // draw commands the forced jobs' elements still need (held back from the others)
 		bool element_multi_view = false;
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;

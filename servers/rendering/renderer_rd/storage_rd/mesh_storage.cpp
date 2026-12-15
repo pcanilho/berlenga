@@ -1339,10 +1339,11 @@ AABB MeshStorage::multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, i
 	}
 	uint32_t level = MAX(p_level, 0);
 	if (p_level < 0) {
-		// The deepest level its mesh's surfaces have (a part draws at its own surface's level of detail).
+		// The deepest level its mesh's surfaces have (a part draws at its own surface's level of detail), counted past
+		// their shadow-only levels, which thin nothing (parts_thin_level()).
 		const Mesh *part_mesh = mesh_owner.get_or_null(multimesh->mesh);
 		for (uint32_t i = 0; part_mesh && i < part_mesh->surface_count; i++) {
-			level = MAX(level, part_mesh->surfaces[i]->lod_count);
+			level = MAX(level, parts_thin_level(part_mesh->surfaces[i]->lod_count, mesh_surface_get_shadow_only_lod_count(part_mesh->surfaces[i])));
 		}
 	}
 	const uint32_t parts = multimesh->instances;

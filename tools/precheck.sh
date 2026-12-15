@@ -18,12 +18,19 @@
 #                       (BERLENGA_SHADER_CHECK), then runs spirv-val --target-env vulkan1.1spv1.4 on all of it
 #   smoke    (minutes)  one lavapipe launch of docs/bench/rt_gi: the RT GI tier and a path traced shot with ReSTIR
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
-#                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
+#                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it); then one
+#                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
+#                       on any uniform set or texture type error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
 #                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
 #                       --no-memory skips it
+#   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
+#                       queries, streaming, LOD and draw blocks need a renderer) and docs/bench/grass --test headless;
+#                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
+#                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
+#                       the first script parse/load error instead of idling to the timeout
 #   lifetime (seconds)  any launch above that printed "RD lifetime:" (a GPU resource freed while frames in flight use it)
 #   --projects "DIR|ARGS ..."  bench projects for the shader pass (ARGS after the project's "--", | for spaces)
 #   --quick  static + clang only (the pre-commit hook)
@@ -35,7 +42,7 @@
 # Exit status 1 when any check fails; the summary at the end names each one.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-QUICK=0; SMOKE=1; MEMORY=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
+QUICK=0; SMOKE=1; MEMORY=1; TESTS=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
 PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass docs/bench/cloth_pt"
 FRAMES=${PRECHECK_FRAMES:-3}
@@ -44,12 +51,13 @@ while [ $# -gt 0 ]; do
 		--quick) QUICK=1 ;;
 		--no-smoke) SMOKE=0 ;;
 		--no-memory) MEMORY=0 ;;
+		--no-tests) TESTS=0 ;;
 		--keep-spv) KEEP_SPV=1 ;;
 		--base) BASE=$2; shift ;;
 		--godot) GODOT=$2; shift ;;
 		--projects) PROJECTS=$2; shift ;;
 		--out) OUT=$2; shift ;;
-		-h|--help) sed -n "3,26p" "$0"; exit 0 ;;
+		-h|--help) sed -n "3,40p" "$0"; exit 0 ;;
 		*) echo "precheck: unknown option $1"; exit 2 ;;
 	esac
 	shift
@@ -214,6 +222,48 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ] && [ -f docs/bench/trees/project.godot ]; then
+	echo "== smoke: GPU-culled MultiMesh raster shadows, every shadow append on a new instance buffer (lavapipe)"
+	# 15 Dec crashes (JIT segfaults in the vertex stage, on lavapipe and the leaves thread's meadow): a shadow append that
+	# outgrew the instance buffer filled the earlier cascades' elements again under the current view (new cull jobs and
+	# commands) while single-pass cascades kept their first instance data, so draws read cull lists nobody wrote; and
+	# instance uniforms (tree parts) read the instance index with a culled record's fade in its top byte.
+	# BERLENGA_INSTANCE_APPEND_REMAP=1 maps a new buffer on every append, so the first case runs every frame.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:'
+	for shot in "grass|--bamboo-shot --weather --wind=0,0 --day=200 --frames=3 --raster" "trees|--stands --plot=0 --inside --raster"; do
+		p=docs/bench/${shot%%|*}; name=smoke_mmshadow_${shot%%|*}
+		bench_snapshot "$p"
+		VK_ICD_FILENAMES=$ICD BERLENGA_INSTANCE_APPEND_REMAP=1 timeout 1500 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+			--resolution 320x180 --fixed-fps 30 -- ${shot#*|} --out="$OUT/$name.png" >"$OUT/$name.log" 2>&1
+		rc=$?
+		bench_restore "$p"
+		hits=$(grep -E "$BAD" "$OUT/$name.log" | sort | uniq -c | sort -rn | head -8)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || [ ! -f "$OUT/$name.png" ]; then
+			echo "$hits"; result FAIL "smoke MultiMesh shadows ${shot%%|*} (rc=$rc; see $OUT/$name.log)"
+		else
+			result PASS "smoke MultiMesh shadows ${shot%%|*} (appends remapped)"
+		fi
+	done
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
+	echo "== smoke: XR stereo multiview frame (Native mobile interface, lavapipe)"
+	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated
+	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
+	BAD_XR='SCRIPT ERROR|XR_SMOKE FAIL|Error compiling|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|needs to have the same|never supplied|ERROR: .*(pipeline|shader|uniform|binding|texture)'
+	bench_snapshot docs/bench/xr_smoke
+	VK_ICD_FILENAMES=$ICD timeout 900 xvfb-run -a "$GODOT" --path docs/bench/xr_smoke --rendering-driver vulkan --resolution 320x180 -- \
+		--frames=6 --out="$OUT/smoke_xr" >"$OUT/smoke_xr.log" 2>&1
+	rc=$?
+	bench_restore docs/bench/xr_smoke
+	hits=$(grep -E "$BAD_XR" "$OUT/smoke_xr.log" | sort | uniq -c | sort -rn | head -12)
+	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$OUT/smoke_xr.log"; then
+		echo "$hits"; result FAIL "smoke XR multiview (rc=$rc; see $OUT/smoke_xr.log)"
+	else
+		result PASS "smoke XR multiview ($(ls "$OUT"/smoke_xr_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ]; then
 	echo "== memory: grass path traced with RD_MEMORY_REPORT (lavapipe), growth gate"
 	# Repeat failures on the 4090 (7 Dec Mega copies 41 GB, 9 Dec ray proxies, 14 Dec captured merges 700 -> 1922):
@@ -238,6 +288,58 @@ if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && 
 	else
 		result PASS "memory grass PT ($(grep -m1 -oE 'projected peak [0-9]+ MB' "$OUT/memory_grass.gate"), no category growing)"
 	fi
+fi
+
+# Bench test suites (15 Dec): the vegetation suite went red on main without anyone seeing it, so it runs here.
+# Each suite prints one "<NAME>_RESULT PASS|FAIL" line and exits non-zero on a failed check.
+if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
+	CRASH='Program crashed|Segmentation fault|Aborted|double free|SCRIPT ERROR'
+	# A script that fails to parse leaves the main scene without its script and Godot idles until the timeout, so
+	# the launch is watched and stopped at the first parse or load error.
+	SCRIPT_FAIL='Parse Error|Failed to load script|Failed parse script|Could not find type|Could not find base class'
+	run_watched() { # limit_s log cmd...  (timeout puts the command in its own process group and passes a TERM to all of it)
+		local limit=$1 log=$2; shift 2
+		timeout -k 10 "$limit" "$@" >"$log" 2>&1 & local pid=$!
+		while kill -0 $pid 2>/dev/null; do
+			if grep -qE "$SCRIPT_FAIL" "$log"; then kill -TERM $pid; wait $pid 2>/dev/null; return 125; fi
+			sleep 2
+		done
+		wait $pid
+	}
+	# The benches use PhysX nodes (PhysXRiver3D and friends): a binary built without physx_sdk cannot parse them.
+	probe="$OUT/.class_probe.gd"
+	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
+	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
+	run_suite() { # name tag project needs_renderer
+		local name=$1 tag=$2 proj=$3 gpu=$4 rc log="$OUT/test_$1.log"
+		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
+		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
+		if [ "$HAS_PHYSX" != true ]; then
+			result FAIL "tests $name ($GODOT has no PhysX module: build with physx_sdk=..., modules/godot_physx/misc/build_physx.py)"
+			return
+		fi
+		echo "== tests: $name"
+		bench_snapshot "$proj"
+		if [ "$gpu" = 1 ]; then
+			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --path "$proj" -- --test
+		else
+			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test
+		fi
+		rc=$?
+		bench_restore "$proj"
+		local line crash
+		line=$(grep -m1 "^${tag}_RESULT" "$log")
+		crash=$(grep -E "$CRASH|$SCRIPT_FAIL" "$log" | sort | uniq -c | sort -rn | head -6)
+		if [ $rc -ne 0 ] || [ -z "$line" ] || [ "${line#*_RESULT }" != PASS ] || [ -n "$crash" ]; then
+			grep -E 'FAIL' "$log" | head -20; echo "$crash"
+			local why="rc=$rc"; [ $rc = 125 ] && why="stopped at a script parse/load error"; [ $rc = 124 ] && why="timed out"
+			result FAIL "tests $name ($why, ${line:-no ${tag}_RESULT line}; see $log)"
+		else
+			result PASS "tests $name ($(grep -cE 'PASS' "$log") checks passed)"
+		fi
+	}
+	run_suite vegetation VEG docs/bench/vegetation 1
+	run_suite grass GRASS docs/bench/grass 0
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

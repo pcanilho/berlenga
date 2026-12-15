@@ -4,7 +4,7 @@ extends Node3D
 # gentle ground away from water, bushes between them, reeds in shallow water and on wet banks.
 #
 # godot --path docs/bench/vegetation --rendering-driver vulkan -- [options]
-#   --test           run the checks, print PASS/FAIL, quit
+#   --test           run the checks, print PASS/FAIL, quit (VEG_ONLY=_a_check,_b_check: only those methods)
 #   --out=path.png   render a view (path traced unless --raster)
 #   --raster         raster only
 #   --spp=N          path tracing samples (default 16)
@@ -537,6 +537,13 @@ func _physics_process(_d: float) -> void:
 		return
 	if test and only_blowing:
 		await _blowing_checks()
+		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
+		return
+	if test and OS.get_environment("VEG_ONLY") != "":
+		# VEG_ONLY=a,b: only those check methods (e.g. _base_lift_check,_stream_checks), to chase one failure.
+		for m in OS.get_environment("VEG_ONLY").split(","):
+			await call(m.strip_edges())
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
 		get_tree().quit(1 if fails > 0 else 0)
 		return
@@ -1243,6 +1250,11 @@ func _oasis_checks(ground: VegetationField3D, dset: Array[PlantSpecies], cam: Ca
 	if not keep:
 		cam.global_transform = start
 
+# A draw block's unused slot (VegetationField3D's GPU-driven blocks, _draw_block_hidden_records(): no extent, far
+# outside every view): not a plant.
+func _hidden_record(mm: MultiMesh, i: int) -> bool:
+	return mm.get_instance_transform(i).basis.determinant() == 0.0
+
 # Signed distance from a closed outline (negative inside); far for an empty one.
 func _outline_distance(o: PackedVector2Array, q: Vector2) -> float:
 	if o.size() < 3:
@@ -1290,6 +1302,8 @@ func _fire_variant_check() -> void:
 		if ch is MultiMeshInstance3D and ch.multimesh and on.has(ch.multimesh.mesh):
 			var mm: MultiMesh = ch.multimesh
 			for i in mm.instance_count:
+				if _hidden_record(mm, i):
+					continue
 				var p: Vector3 = ch.global_transform * mm.get_instance_transform(i).origin
 				var d := maxf(absf(p.x + 30.0), absf(p.z + 30.0))
 				if d < 8.0:
@@ -1326,6 +1340,8 @@ func _stand_count(f: VegetationField3D, sps: Array, inside: bool, c := Vector2.Z
 			if k < 0:
 				continue
 			for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+				if _hidden_record(mm, i):
+					continue
 				var p: Vector3 = (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 				var d := Vector2(p.x, p.z).distance_to(c)
 				if (d < 7.0) if inside else (d > 13.0 and d < 30.0):
@@ -1380,6 +1396,8 @@ func _avalanche_check() -> void:
 			if ch is MultiMeshInstance3D and ch.multimesh:
 				var mm: MultiMesh = ch.multimesh
 				for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+					if _hidden_record(mm, i):
+						continue
 					var q: Vector3 = (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 					var d := Vector2(q.x, q.z).distance_to(c)
 					if d < 7.0:
@@ -1497,6 +1515,8 @@ func _wrack_offsets(f: VegetationField3D, peak: float) -> Vector2:
 	for ch in f.get_children(true):
 		if ch is MultiMeshInstance3D and ch.multimesh and ch.visible:
 			for i in ch.multimesh.visible_instance_count if ch.multimesh.visible_instance_count >= 0 else ch.multimesh.instance_count:
+				if _hidden_record(ch.multimesh, i):
+					continue
 				var p: Vector3 = ch.global_transform * ch.multimesh.get_instance_transform(i).origin
 				var d: float = dm.get_height_at(p) - peak
 				all += 1
@@ -2044,6 +2064,8 @@ func _beaver_check() -> void:
 			if ch is MultiMeshInstance3D and ch.multimesh:
 				var mm: MultiMesh = ch.multimesh
 				for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+					if _hidden_record(mm, i):
+						continue
 					var q: Vector3 = (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 					var d := Vector2(q.x, q.z).distance_to(c)
 					if d < 7.0:
@@ -2934,6 +2956,8 @@ func _rooting_check() -> void:
 				if k < 0:
 					continue
 				for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+					if _hidden_record(mm, i):
+						continue
 					var q: Vector3 = (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 					var d := Vector2(q.x, q.z).distance_to(c)
 					if d < 6.0:
@@ -3011,6 +3035,8 @@ func _browse_check() -> void:
 			if k < 0:
 				continue
 			for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+				if _hidden_record(mm, i):
+					continue
 				var q: Vector3 = (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 				var d := Vector2(q.x, q.z).distance_to(c)
 				if d < 8.0:
@@ -3080,6 +3106,8 @@ func _edge_check() -> void:
 			continue
 		var mm: MultiMesh = ch.multimesh
 		for i in mm.instance_count:
+			if _hidden_record(mm, i):
+				continue
 			var t: Transform3D = (ch as Node3D).global_transform * mm.get_instance_transform(i)
 			var r := Vector2(t.origin.x, t.origin.z).distance_to(c)
 			if r > 36.0:
@@ -3119,6 +3147,8 @@ func _edge_check() -> void:
 		if ch is MultiMeshInstance3D and ch.multimesh:
 			var mm: MultiMesh = ch.multimesh
 			for i in mm.instance_count:
+				if _hidden_record(mm, i):
+					continue
 				var p: Vector3 = (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 				var rr := Vector2(p.x, p.z).distance_to(c)
 				if rr > 36.0:
@@ -3172,6 +3202,8 @@ func _base_lift_check() -> void:
 			if k < 0:
 				continue
 			for i in mini(mm.instance_count, 200):
+				if _hidden_record(mm, i):
+					continue
 				var p: Vector3 = (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 				dy[k].append(p.y - dm.get_height_at(p))
 	f.queue_free()
@@ -3311,6 +3343,8 @@ func _burn_live_count(f: VegetationField3D, ring := false) -> int:
 		if ch is MultiMeshInstance3D:
 			var mm: MultiMesh = ch.multimesh
 			for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+				if _hidden_record(mm, i):
+					continue
 				var p := (ch as Node3D).global_transform * mm.get_instance_transform(i).origin
 				var m := maxf(absf(p.x), absf(p.z))
 				if (m >= 10.0 and m < 16.0) if ring else (absf(p.x) < 6 and absf(p.z) < 6):
@@ -3774,6 +3808,8 @@ func _place_form_checks() -> void:
 	for ch in f.get_children(true):
 		if ch is MultiMeshInstance3D:
 			for i in ch.multimesh.instance_count:
+				if _hidden_record(ch.multimesh, i):
+					continue
 				var x: Vector3 = ch.multimesh.get_instance_transform(i).basis.x
 				n += 1
 				if Vector2(x.x, x.z).normalized().dot(wind) < cos(0.2):
@@ -3812,6 +3848,8 @@ func _place_form_checks() -> void:
 		var vm: Mesh = ch.multimesh.mesh
 		var vs: float = Vector2(vm.get_meta("tree_ground_slope", Vector2())).x
 		for i in ch.multimesh.instance_count:
+			if _hidden_record(ch.multimesh, i):
+				continue
 			var t: Transform3D = ch.multimesh.get_instance_transform(i)
 			var p := fb.global_transform * t.origin
 			var sl := dm.get_slope_at(p)
@@ -3853,6 +3891,8 @@ func _place_form_checks() -> void:
 	for ch in fs.get_children(true):
 		if ch is MultiMeshInstance3D and ch.multimesh.mesh == tm:
 			for i in ch.multimesh.instance_count:
+				if _hidden_record(ch.multimesh, i):
+					continue
 				stones.append(fs.global_transform * (ch.multimesh.get_instance_transform(i) * Vector3(0.6, 0.1, 0.2)))
 	var on_stone := 0
 	var near := 0
@@ -4105,6 +4145,8 @@ func _checks() -> void:
 	for ch in field.get_children(true):
 		if ch is MultiMeshInstance3D and ch.multimesh.mesh == bush_sp.meshes[0]:
 			for i in ch.multimesh.instance_count:
+				if _hidden_record(ch.multimesh, i):
+					continue
 				var y: float = ch.multimesh.get_instance_custom_data(i).g
 				var light := (y - floorf(y)) * 101.0 / 100.0 * 1.5
 				var shade := field.get_shade_at(ch.global_transform * ch.multimesh.get_instance_transform(i).origin)
@@ -4232,6 +4274,8 @@ func _checks() -> void:
 			if not is_equal_approx(ch.visibility_range_begin, 30.0):
 				bad_range += 1
 		for i in mm.instance_count:
+			if _hidden_record(mm, i):
+				continue
 			var key := str(mm.get_instance_transform(i).origin.snapped(Vector3.ONE * 0.01))
 			if is_near:
 				near_pos[key] = true
@@ -4477,6 +4521,8 @@ func _deadwood_checks() -> void:
 			continue
 		var pm: PackedFloat32Array = mm.mesh.get_meta("tree_root_pit")
 		for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+			if _hidden_record(mm, i):
+				continue
 			var xf: Transform3D = mmi.global_transform * mm.get_instance_transform(i)
 			pits.append(xf * Vector3(pm[0], pm[1], pm[2]))
 	var in_pit := 0
@@ -4524,6 +4570,8 @@ func _deadwood_checks() -> void:
 		var bb: AABB = ch.multimesh.mesh.get_aabb()
 		var spread := maxf(maxf(absf(bb.position.x), absf(bb.end.x)), maxf(absf(bb.position.z), absf(bb.end.z)))
 		for ii in ch.multimesh.instance_count:
+			if _hidden_record(ch.multimesh, ii):
+				continue
 			var t: Transform3D = ch.global_transform * ch.multimesh.get_instance_transform(ii)
 			var c := 1e9
 			for rk in rocks:
@@ -4946,7 +4994,9 @@ func _stream_checks() -> void:
 	var drawn := 0
 	for ch in sf.get_children(true):
 		if ch is MultiMeshInstance3D and ch.multimesh.mesh == field.biome.species[0].meshes[0]:
-			drawn += ch.multimesh.instance_count
+			for i in ch.multimesh.instance_count:
+				if not _hidden_record(ch.multimesh, i):
+					drawn += 1
 	_check("streaming: tiles around the centre match populate() exactly", ok and drawn == sf.get_placements(0).size(), [frames, sf.get_stream_tile_count(), counts, drawn])
 	# Sand shelter (GroundSurface3D.wind_shelters): the plants' frontal area index, the same from
 	# streamed tiles as from populate(), none where no plant stands.
@@ -5483,6 +5533,8 @@ func _frame_log_fungi(p_wood: Node, p_cam: Camera3D) -> void:
 		if fp.size() < 16:
 			continue
 		for i in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+			if _hidden_record(mm, i):
+				continue
 			var xf: Transform3D = mmi.global_transform * mm.get_instance_transform(i)
 			var d0 := Vector2(xf.origin.x, xf.origin.z).length()
 			if d0 >= best:
@@ -5642,6 +5694,8 @@ func _heavy_stream_check() -> void:
 				var lo := Vector2(INF, INF)
 				var hi := Vector2(-INF, -INF)
 				for i in mm.instance_count:
+					if _hidden_record(mm, i):
+						continue
 					var o: Vector3 = mm.get_instance_transform(i).origin
 					lo = lo.min(Vector2(o.x, o.z))
 					hi = hi.max(Vector2(o.x, o.z))
@@ -5779,6 +5833,8 @@ func _bamboo_check() -> void:
 			var lo := Vector2(INF, INF)
 			var hi := Vector2(-INF, -INF)
 			for i in mm.instance_count:
+				if _hidden_record(mm, i):
+					continue
 				var o: Vector3 = mm.get_instance_transform(i).origin
 				lo = lo.min(Vector2(o.x, o.z))
 				hi = hi.max(Vector2(o.x, o.z))
