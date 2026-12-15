@@ -100,7 +100,7 @@ public:
 	// Task and mesh stages instead of the vertex stage (docs/ideas/raster-mesh-shader-clusters.md); no ubershader.
 	// Depth, depth with normal and roughness (and voxel GI), then opaque colour by separate specular (bit 0) and motion
 	// vectors (bit 1).
-	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS = SHADER_VERSION_LAST; // After PR 441's visibility ID and motion versions.
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS = SHADER_VERSION_LAST + 1; // SHADER_VERSION_LAST is the last motion ubershader, not a count.
 	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS = SHADER_VERSION_MESH_DEPTH_PASS + 1;
 	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI = SHADER_VERSION_MESH_DEPTH_PASS + 2;
 	static constexpr uint16_t SHADER_VERSION_MESH_COLOR_PASS = SHADER_VERSION_MESH_DEPTH_PASS + 3;
