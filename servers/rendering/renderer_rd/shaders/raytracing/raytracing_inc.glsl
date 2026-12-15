@@ -596,6 +596,8 @@ const uint FLAG_INSTANCE_XFORM = 512u;
 const uint FLAG_CAGE_RECORD = 1024u;
 // A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
 const uint FLAG_SHARED_ATTRIBUTES = 2048u;
+// A mesh part under MultiMesh records: instance_data_address is its RTAssemblyRecords (assembly_records()).
+const uint FLAG_ASSEMBLY = 16384u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

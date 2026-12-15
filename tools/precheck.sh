@@ -24,6 +24,9 @@
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
 #                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
 #                       --no-memory skips it
+#   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
+#                       queries, streaming, LOD and draw blocks need a renderer) and docs/bench/grass --test headless;
+#                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it)
 #   lifetime (seconds)  any launch above that printed "RD lifetime:" (a GPU resource freed while frames in flight use it)
 #   --projects "DIR|ARGS ..."  bench projects for the shader pass (ARGS after the project's "--", | for spaces)
 #   --quick  static + clang only (the pre-commit hook)
@@ -35,7 +38,7 @@
 # Exit status 1 when any check fails; the summary at the end names each one.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-QUICK=0; SMOKE=1; MEMORY=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
+QUICK=0; SMOKE=1; MEMORY=1; TESTS=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
 PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass docs/bench/cloth_pt"
 FRAMES=${PRECHECK_FRAMES:-3}
@@ -44,12 +47,13 @@ while [ $# -gt 0 ]; do
 		--quick) QUICK=1 ;;
 		--no-smoke) SMOKE=0 ;;
 		--no-memory) MEMORY=0 ;;
+		--no-tests) TESTS=0 ;;
 		--keep-spv) KEEP_SPV=1 ;;
 		--base) BASE=$2; shift ;;
 		--godot) GODOT=$2; shift ;;
 		--projects) PROJECTS=$2; shift ;;
 		--out) OUT=$2; shift ;;
-		-h|--help) sed -n "3,26p" "$0"; exit 0 ;;
+		-h|--help) sed -n "3,38p" "$0"; exit 0 ;;
 		*) echo "precheck: unknown option $1"; exit 2 ;;
 	esac
 	shift
@@ -238,6 +242,37 @@ if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && 
 	else
 		result PASS "memory grass PT ($(grep -m1 -oE 'projected peak [0-9]+ MB' "$OUT/memory_grass.gate"), no category growing)"
 	fi
+fi
+
+# Bench test suites (15 Dec): the vegetation suite went red on main without anyone seeing it, so it runs here.
+# Each suite prints one "<NAME>_RESULT PASS|FAIL" line and exits non-zero on a failed check.
+if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
+	CRASH='Program crashed|Segmentation fault|Aborted|double free|SCRIPT ERROR'
+	run_suite() { # name tag project needs_renderer
+		local name=$1 tag=$2 proj=$3 gpu=$4 rc log="$OUT/test_$1.log"
+		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
+		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
+		echo "== tests: $name"
+		bench_snapshot "$proj"
+		if [ "$gpu" = 1 ]; then
+			VK_ICD_FILENAMES=$ICD timeout 2400 xvfb-run -a "$GODOT" --path "$proj" -- --test >"$log" 2>&1
+		else
+			timeout 1800 "$GODOT" --headless --path "$proj" -- --test >"$log" 2>&1
+		fi
+		rc=$?
+		bench_restore "$proj"
+		local line crash
+		line=$(grep -m1 "^${tag}_RESULT" "$log")
+		crash=$(grep -E "$CRASH" "$log" | sort | uniq -c | sort -rn | head -6)
+		if [ $rc -ne 0 ] || [ -z "$line" ] || [ "${line#*_RESULT }" != PASS ] || [ -n "$crash" ]; then
+			grep -E 'FAIL' "$log" | head -20; echo "$crash"
+			result FAIL "tests $name (rc=$rc, ${line:-no ${tag}_RESULT line}; see $log)"
+		else
+			result PASS "tests $name ($(grep -cE 'PASS' "$log") checks passed)"
+		fi
+	}
+	run_suite vegetation VEG docs/bench/vegetation 1
+	run_suite grass GRASS docs/bench/grass 0
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

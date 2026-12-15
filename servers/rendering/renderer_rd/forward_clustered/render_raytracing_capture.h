@@ -184,6 +184,9 @@ public:
 		bool has_normal = false;
 		bool has_tangent = false; // Only stored together with the normal.
 		bool has_rest = false;
+		// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws
+		// (thinned as raster thins them at the capture's level of detail); 0: not such a part.
+		uint32_t assembly_parts = 0;
 
 		constexpr uint64_t point_count() const { return uint64_t(vertex_count) * instance_count; }
 		constexpr uint64_t point_index(uint32_t p_instance, uint32_t p_vertex) const { return uint64_t(p_instance) * vertex_count + p_vertex; }

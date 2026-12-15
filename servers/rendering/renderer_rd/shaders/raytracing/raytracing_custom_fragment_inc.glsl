@@ -29,8 +29,21 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 	Uint32Buffer rt_cage_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
 }
+// ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.
+// A part's colour and INSTANCE_CUSTOM are its part record's.
+GeometryData rt_geom_owner = rt_geom;
+uint rt_owner_record = rt_instance_record;
+if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
+	GeometryData rt_geom_part;
+	uint rt_part_record;
+	assembly_records(rt_geom, rt_instance_record, rt_geom_part, rt_part_record, rt_geom_owner, rt_owner_record);
+	rt_geom.instance_data_address = rt_geom_part.instance_data_address;
+	rt_geom.instance_data_layout = rt_geom_part.instance_data_layout;
+	rt_instance_record = rt_part_record;
+}
 #ifdef RT_USES_INSTANCE_CUSTOM
 instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
+assembly_custom = fetch_instance_custom(rt_geom_owner, rt_owner_record);
 #endif
 read_model_matrix = mat4(RT_OBJECT_TO_WORLD);
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
@@ -44,6 +57,7 @@ inv_view_matrix = transpose(mat4(scene_data_block.data.inv_view_matrix[0],
 // The trace runs in world minus rt_origin; user code gets the absolute matrices it expects
 // (view_abs = view_rel * translate(-rt_origin)). Their product, MODELVIEW, is unchanged.
 read_model_matrix[3].xyz += rt_origin.xyz;
+assembly_matrix = read_model_matrix;
 inv_view_matrix[3].xyz += rt_origin.xyz;
 read_view_matrix[3].xyz -= mat3(read_view_matrix) * rt_origin.xyz;
 projection_matrix = scene_data_block.data.projection_matrix;
