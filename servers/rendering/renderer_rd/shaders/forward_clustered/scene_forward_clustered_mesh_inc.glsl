@@ -231,13 +231,6 @@ void main() {
 layout(local_size_x = MESH_TASK_GROUP) in;
 layout(triangles, max_vertices = MESH_MAX_VERTICES, max_primitives = MESH_MAX_TRIANGLES) out;
 
-// Invariant as the vertex path's gl_Position: the depth prepass and the colour pass (depth test EQUAL) must agree
-// whichever path drew each.
-out gl_MeshPerVertexEXT {
-	invariant vec4 gl_Position;
-}
-gl_MeshVerticesEXT[];
-
 // Vertex built-ins the vertex code writes or reads (ShaderRD renames them in this stage).
 vec4 mesh_gl_position;
 float mesh_gl_point_size;
