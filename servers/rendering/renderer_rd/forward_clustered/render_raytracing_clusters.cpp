@@ -1997,6 +1997,17 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		}
 		stats.static_page_loads += page_count;
 	}
+	if (OS::get_singleton()->has_environment("BERLENGA_GEOMETRY_STREAMING_STATS") && p_frame % 60 == 0) {
+		uint32_t streamed = 0;
+		uint32_t built = 0;
+		for (const KeyValue<uint64_t, StaticSurface *> &kv : static_surfaces) {
+			streamed += kv.value->streaming != 0xFFFFFFFFu ? 1 : 0;
+			for (const StaticLevel &level : kv.value->levels) {
+				built += (kv.value->streaming != 0xFFFFFFFFu && level.built) ? 1 : 0;
+			}
+		}
+		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d page_clusters=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_page_loads));
+	}
 	if (!loads.is_empty() || !unloads.is_empty()) {
 		static_pool.update(unloads, loads, loads.is_empty() ? RID() : static_built_sizes, loads.is_empty() ? RID() : static_built_addresses);
 	}
