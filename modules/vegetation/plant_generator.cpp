@@ -7101,6 +7101,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
 	set.albedo = ImageTexture::create_from_image(ai);
+	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
 	set.normal = ImageTexture::create_from_image(ni);
 	set.backlight = ImageTexture::create_from_image(bi);
 	return set;
@@ -7206,6 +7207,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
 	set.albedo = ImageTexture::create_from_image(ai);
+	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
 	set.normal = ImageTexture::create_from_image(ni);
 	set.backlight = ImageTexture::create_from_image(bi);
 	return set;
@@ -7917,7 +7919,7 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v6"; // v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v7"; // v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.

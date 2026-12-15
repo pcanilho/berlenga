@@ -469,7 +469,7 @@ private:
 	static constexpr int SHOOT_LENGTHS = 2;
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
-	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base);
+	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();
 	// Bracket fungi (trees.md 5g): fruiting bodies of wood-decay fungi on veteran trees, snags and

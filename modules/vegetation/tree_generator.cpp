@@ -4248,6 +4248,9 @@ static thread_local float tube_tile = 0.4f;
 static thread_local bool tube_no_tongue = false; // A beaver-felled log's butt: its cap stays flat under the gnawed cone (5au).
 // Off for tubes that are not bark or moss (resin runs), which keep their own flat colour.
 static thread_local bool tube_macro_tint = true;
+// Off for a tube built in a part's own space (an instanced shoot's twig, trees.md 9j): the world-space tint and tile
+// slide (macro_tint, twist) are the part shader's, at each record's place in the tree.
+static thread_local bool tube_world_variation = true;
 // Cork (docs, 18 Nov: thin limbs read busy): a limb thinner than the bark tile carries one tile
 // squeezed round it, so its fissures shrank both ways into a fine net. Young cork on thin limbs is
 // thin and split in long shallow grooves along the limb (Natividade 1950; Pereira 2007, Cork:
@@ -4451,6 +4454,9 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 	// colour alike.
 	const float spiral = tube_spiral;
 	auto twist = [&](const Vector3 &p_p) -> float {
+		if (!tube_world_variation) {
+			return 0.0f;
+		}
 		return 0.6f * (moss_noise(p_p * 0.45f + Vector3(2.7f, 0.0f, 6.1f), 0x74776973u) - 0.5f) + spiral * float(p_p.y);
 	};
 	auto relief_at = [&](float p_u, float p_v) -> float {
@@ -4651,7 +4657,7 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 				r_b.colors.push_back(p_color.lerp(Color(0.3f, 0.24f, 0.17f), 0.7f));
 			} else {
 				r_b.uvs.push_back(cring ? c_uv : Vector2(float(s) / p_sides * repeats + twist(p_points[r]), v));
-				r_b.colors.push_back(tube_macro_tint ? macro_tint(p_points[r] + dir * p_radii[r], p_color) : p_color);
+				r_b.colors.push_back(tube_macro_tint && tube_world_variation ? macro_tint(p_points[r] + dir * p_radii[r], p_color) : p_color);
 			}
 			if (r_b.use_tangents) {
 				// Along u; the binormal (normal x tangent) then runs along the stem, with v. On the
@@ -22506,7 +22512,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 		const LocalVector<int> site_proto = PlantParts::nest_bands(site_outer, SHOOT_PITCHES * SHOOT_COUNTS, site_len, SHOOT_LENGTHS);
 		struct Proto {
-			double pitch = 0.0, len = 0.0, leaves = 0.0;
+			double pitch = 0.0, len = 0.0, leaves = 0.0, r = 0.0;
 			int count = 0;
 			Vector3 mid, tip;
 			Vector3 centre; // Of its leaves, prototype space.
@@ -22522,9 +22528,22 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.pitch += site_pitch[k];
 			p.len += shoot_sites[k].len;
 			p.leaves += shoot_sites[k].leaves;
+			p.r += shoot_sites[k].r;
 			p.count++;
 		}
 		const Ref<ShaderMaterial> shoot_material = material_source->get_meta(SNAME("tree_shoot_leaves"));
+		// The shoots' twigs as parts too, their tubes in the prototypes (some 70% of a glade beech's near bark was the
+		// shoots' own tubes): the tube at the band's mean radius (a tree's twigs are one radius, a fork's second 0.8 of
+		// it), drawn by the bark's part material, which tints it and slides its tile by its place in the tree as the bark
+		// does (_tube's macro_tint and twist, in the shader). Kept per shoot where the bark's per-vertex work reaches
+		// twigs: bark lost (snags, _bare_amount) and flood silt under the waterline (_silt_at).
+		const Ref<Material> twig_material = material_source->has_meta(SNAME("tree_shoot_bark")) ? Ref<Material>(material_source->get_meta(SNAME("tree_shoot_bark"))) : Ref<Material>();
+		bool twig_parts = twig_material.is_valid() && _bare_amount() <= 0.0f;
+		if (twig_parts && flood_height > 0.0f && !nodes.is_empty()) {
+			for (int k = 0; k < ns && twig_parts; k++) {
+				twig_parts = shoot_sites[k].base.y - nodes[0].start.y > flood_height + 0.3f;
+			}
+		}
 		// The prototypes' leaves are grown into builders of their own, with their own twins and flat copies.
 		Builder saved_twins = leaf_twins, saved_flats = leaf_flats;
 		HashMap<int, Vector4i> saved_twin_of, saved_flat_of;
@@ -22639,6 +22658,58 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, 0);
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
+			if (twig_parts) {
+				const float tr = float(p.r / p.count);
+				Builder tb;
+				tb.use_tangents = bark.use_tangents;
+				pts.clear();
+				rad.clear();
+				pts.push_back(Vector3());
+				rad.push_back(tr);
+				pts.push_back(p.mid);
+				rad.push_back(tr * 0.8f);
+				pts.push_back(p.tip);
+				rad.push_back(tr * 0.5f);
+				Vector4i part;
+				tb.begin(part);
+				tube_world_variation = false;
+				_tube(tb, pts, rad, 3, 0.0f, twig_col);
+				tube_world_variation = true;
+				tb.end(part, tr);
+				// The bark's vertex alpha as _peel_bark leaves a twig: no lichen, no bark lost (0.5).
+				for (int v = 0; v < tb.colors.size(); v++) {
+					tb.colors.write[v].a = 0.5f;
+				}
+				// Godot's front faces wind clockwise, as the bark's are flipped at assembly.
+				int32_t *iw = tb.indices.ptrw();
+				for (int64_t i = 0; i + 2 < tb.indices.size(); i += 3) {
+					SWAP(iw[i + 1], iw[i + 2]);
+				}
+				Array ta;
+				ta.resize(Mesh::ARRAY_MAX);
+				ta[Mesh::ARRAY_VERTEX] = tb.verts;
+				ta[Mesh::ARRAY_NORMAL] = tb.normals;
+				ta[Mesh::ARRAY_TEX_UV] = tb.uvs;
+				ta[Mesh::ARRAY_COLOR] = tb.colors;
+				ta[Mesh::ARRAY_INDEX] = tb.indices;
+				if (tb.use_tangents && tb.tangents.size() == tb.verts.size() * 4) {
+					ta[Mesh::ARRAY_TANGENT] = tb.tangents;
+				}
+				// The bark's index LODs drop a tube at the first level thicker than it (_bark_lods): the part's twig
+				// goes there too (a degenerate triangle).
+				Dictionary tlods;
+				if (!skip_lods) {
+					for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+						if (tr < level.min_radius) {
+							tlods[level.error] = PackedInt32Array({ 0, 0, 0 });
+							break;
+						}
+					}
+				}
+				p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, ta, TypedArray<Array>(), tlods, 0);
+				p.mesh->surface_set_name(1, "bark");
+				p.mesh->surface_set_material(1, twig_material);
+			}
 		}
 		leaf_twins = saved_twins;
 		leaf_flats = saved_flats;
@@ -22667,15 +22738,15 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			const float yaw = Math::atan2(st.dir.x, st.dir.z);
 			const Basis rot = Basis(Vector3(0, 1, 0), yaw) * Basis(Vector3(1, 0, 0), -(site_pitch[k] - float(p.pitch)));
 			const Transform3D t(rot, st.base);
-			pts.clear();
-			rad.clear();
-			pts.push_back(st.base);
-			rad.push_back(st.r);
-			pts.push_back(t.xform(p.mid));
-			rad.push_back(st.r * 0.8f);
-			pts.push_back(t.xform(p.tip));
-			rad.push_back(st.r * 0.5f);
-			{
+			if (!twig_parts) {
+				pts.clear();
+				rad.clear();
+				pts.push_back(st.base);
+				rad.push_back(st.r);
+				pts.push_back(t.xform(p.mid));
+				rad.push_back(st.r * 0.8f);
+				pts.push_back(t.xform(p.tip));
+				rad.push_back(st.r * 0.5f);
 				Vector4i part;
 				bark.begin(part);
 				_tube(bark, pts, rad, 3, 0.0f, twig_col);
@@ -23541,6 +23612,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				m->set_texture(BaseMaterial3D::TEXTURE_NORMAL, bs.normal);
 			}
 			mesh->surface_set_name(mesh->get_surface_count() - 1, "bark");
+			if (far_leaves && !rigged && shoot_instancing) {
+				// The near mesh's instanced shoots' twigs (trees.md 9j) take the bark as a part material.
+				const Ref<Material> pm = _lichen_material(m, true);
+				if (Ref<ShaderMaterial>(pm).is_valid()) {
+					Ref<ShaderMaterial>(pm)->set_shader_parameter("bark_tube_spiral", tube_spiral);
+					mesh->set_meta(SNAME("tree_shoot_bark"), pm);
+				}
+			}
 			if (lichen_uv2 || bark_custom || bark_scan_strength[preset] > 0.0f) {
 				mesh->surface_set_material(mesh->get_surface_count() - 1, _lichen_material(m));
 				if (rigged) {
@@ -23952,7 +24031,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 // The bark material with the lichen layer (trees.md 2h): BaseMaterial3D's own shader with the
 // lichen laid over the bark's albedo and roughness, before wetness and snow, which then lie on
 // the lichen as on the bark. Raster and path tracer run the same lines.
-Ref<Material> TreeGenerator::_lichen_material(const Ref<StandardMaterial3D> &p_base) {
+Ref<Material> TreeGenerator::_lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts) {
 	if (p_base.is_null() || RenderingServer::get_singleton() == nullptr) {
 		return p_base;
 	}
@@ -24295,8 +24374,49 @@ uniform float wood_scan_strength = 0.0;
 )";
 	// The tree's foot for the fire's heights, from the vertex stage: in the fragment stage MODEL_MATRIX is the node's,
 	// without a MultiMesh instance's own transform (every tree of a field read the field's origin).
-	code = code.insert(vx + String("void vertex() {").length(), "\n	bark_tree_y = MODEL_MATRIX[3].y;\n	bark_scan_off = fract(MODEL_MATRIX[3].xz * vec2(0.1373, 0.0917));");
-	code = code.insert(vx, uniforms + "varying float bark_tree_y;\nvarying vec2 bark_scan_off;\n" + VegetationFire::SHADER_CODE + "\n");
+	if (p_parts) {
+		// A part's twig (instanced shoots, trees.md 9j; RenderingServer.mesh_set_parts): the tree's foot from its owner
+		// (MODEL_MATRIX is the owner's times the record's), and the bark's world variation that _tube bakes into a
+		// tube's colour and UVs (macro_tint, twist) worked here at the vertex's place in the tree, with the same noise.
+		code = code.insert(vx + String("void vertex() {").length(), R"(
+	bark_tree_y = assembly_origin.y;
+	bark_scan_off = fract(assembly_origin.xz * vec2(0.1373, 0.0917));
+	{
+		vec3 bark_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz - assembly_origin;
+		vec3 bark_p = inverse(mat3(assembly_basis_x, assembly_basis_y, assembly_basis_z)) * bark_w;
+		float bark_b = bark_moss_noise(bark_p * 1.3 + vec3(3.3, 0.0, 9.1), 0x6d616372u);
+		float bark_wt = bark_moss_noise(bark_p * 0.7 + vec3(5.9, 0.0, 1.7), 0x6d616373u) - 0.5;
+		float bark_k = mix(0.88, 1.12, bark_b);
+		COLOR.rgb *= vec3(bark_k * (1.0 + 0.08 * bark_wt), bark_k, bark_k * (1.0 - 0.08 * bark_wt));
+		UV.x += 0.6 * (bark_moss_noise(bark_p * 0.45 + vec3(2.7, 0.0, 6.1), 0x74776973u) - 0.5) + bark_tube_spiral * bark_p.y;
+	}
+)");
+		const String parts_code = R"(instance uniform vec3 assembly_origin;
+instance uniform vec3 assembly_basis_x;
+instance uniform vec3 assembly_basis_y;
+instance uniform vec3 assembly_basis_z;
+uniform float bark_tube_spiral = 0.0;
+// TreeGenerator's bark_hash and moss_noise (value noise on the integer lattice), bit for bit.
+float bark_hash_l(int p_x, int p_y, uint p_salt) {
+	uint h = uint(p_x) * 374761393u + uint(p_y) * 668265263u + p_salt * 2246822519u;
+	h = (h ^ (h >> 13u)) * 1274126177u;
+	return float((h ^ (h >> 16u)) & 0xffffffu) / 16777215.0;
+}
+float bark_moss_noise(vec3 p_p, uint p_salt) {
+	ivec3 i = ivec3(floor(p_p));
+	vec3 f = p_p - vec3(i);
+	vec3 sm = f * f * (3.0 - 2.0 * f);
+	uint s0 = p_salt + uint(i.z) * 2654435761u, s1 = p_salt + uint(i.z + 1) * 2654435761u;
+	float a = mix(mix(bark_hash_l(i.x, i.y, s0), bark_hash_l(i.x + 1, i.y, s0), sm.x), mix(bark_hash_l(i.x, i.y + 1, s0), bark_hash_l(i.x + 1, i.y + 1, s0), sm.x), sm.y);
+	float b = mix(mix(bark_hash_l(i.x, i.y, s1), bark_hash_l(i.x + 1, i.y, s1), sm.x), mix(bark_hash_l(i.x, i.y + 1, s1), bark_hash_l(i.x + 1, i.y + 1, s1), sm.x), sm.y);
+	return mix(a, b, sm.z);
+}
+)";
+		code = code.insert(vx, uniforms + parts_code + "varying float bark_tree_y;\nvarying vec2 bark_scan_off;\n" + VegetationFire::SHADER_CODE + "\n");
+	} else {
+		code = code.insert(vx + String("void vertex() {").length(), "\n	bark_tree_y = MODEL_MATRIX[3].y;\n	bark_scan_off = fract(MODEL_MATRIX[3].xz * vec2(0.1373, 0.0917));");
+		code = code.insert(vx, uniforms + "varying float bark_tree_y;\nvarying vec2 bark_scan_off;\n" + VegetationFire::SHADER_CODE + "\n");
+	}
 	const Ref<Shader> sh = _shared_shader(code);
 	Ref<ShaderMaterial> m;
 	m.instantiate();

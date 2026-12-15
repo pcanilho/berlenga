@@ -3300,6 +3300,9 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/moving_caster_update" type="int" setter="" getter="" default="2">
 			How often a positional light whose only changes are moving casters redraws its shadow. A change to the light or its still casters always redraws at once. Every Frame ([code]0[/code]): always. By Distance ([code]1[/code]): every frame within 30 m of the camera, then every 2nd to 4th frame. By Screen Size ([code]2[/code]): by the light's size on screen (see [member rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage]), as Unreal's virtual shadow maps and HDRP pick a local light's shadow detail, so a long lens keeps the light over its subject every frame. Each light's skipped frames fall on a phase of its own.
 		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a positional light whose casters moved together with it (a level slid under a still camera, a vehicle carrying its own lamps, an origin shift) keeps its cached shadow of the still casters: a shadow map is drawn in the light's own space, so nothing in it changed. Each caster is compared with the light by their relative transform since the still casters were last drawn; only those that moved relative to the light by more than a fraction of a shadow texel are drawn again, as moving casters. If [code]false[/code], any move of the light redraws its whole shadow, as in Unreal's and HDRP's shadow caches.
+		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_quadrant_0_subdiv" type="int" setter="" getter="" default="2">
 			The subdivision amount of the first quadrant on the shadow atlas. See the [url=$DOCS_URL/tutorials/3d/lights_and_shadows.html#shadow-atlas]documentation[/url] for more information.
 		</member>
@@ -4094,6 +4097,15 @@
 		<member name="rendering/shading/overrides/preserve_front_facing_when_mirrored" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], [code]FRONT_FACING[/code] follows the mesh winding on instances with a negative scale (or seen through a mirrored camera), in both the rasterizer and the path tracer. If [code]false[/code], it follows the on-screen winding, which flips the normals of double-sided and front-culled materials on mirrored instances.
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
+		</member>
+		<member name="rendering/streaming/geometry_pool_mb" type="int" setter="" getter="" default="0">
+			Size of the fixed video memory pool that streamed geometry pages are loaded into, in megabytes. [code]0[/code] picks it from the video memory budget: one forty-eighth, between 256 MB and 2 GB. The pool is created once at its full size and never grows; when the geometry a view needs does not fit, detail is lowered instead. Read when the pool is created. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
+		<member name="rendering/streaming/max_page_uploads" type="int" setter="" getter="" default="64">
+			Most geometry pages (128 KB each) the streaming pool loads in one frame. Pages wanted beyond this wait for later frames, highest priority first.
+		</member>
+		<member name="rendering/streaming/min_page_age_frames" type="int" setter="" getter="" default="16">
+			Frames a streamed geometry page must go unused before the pool may evict it for another page.
 		</member>
 		<member name="rendering/streamline/dlss_preset" type="String" setter="" getter="" default="&quot;?&quot;">
 			The NVIDIA DLSS Super Resolution preset (model) at startup: [code]"?"[/code] (default) lets NVIDIA pick per quality mode, which with the DLSS 310.5 runtime is [code]K[/code] for DLAA, Quality and Balanced, [code]M[/code] for Performance and [code]L[/code] for Ultra Performance. [code]K[/code] is the first transformer model, [code]J[/code] a variant of it with slightly less ghosting and more flicker, [code]M[/code] and [code]L[/code] the second-generation transformer (DLSS 4.5, tuned for Performance and Ultra Performance, but usable at any mode), [code]F[/code] the older convolutional model (deprecated by NVIDIA).

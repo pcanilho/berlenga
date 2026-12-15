@@ -574,6 +574,8 @@ private:
 	float _far_shell_start() const;
 	static Color _mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
 	static Color _mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays);
+	static Color _image_opaque_mean(const Ref<Image> &p_image);
+	static uint32_t _texture_look(const Ref<Texture2D> &p_texture);
 	void _free_far_shell();
 	Ref<StandardMaterial3D> _far_volume_mat() const;
 	// Small species (PlantSpecies.detail_size > 0) drawn out to where they are still detail_pixels tall
@@ -961,6 +963,10 @@ public:
 	// The numbers the field reads from a plant mesh (far albedo, crown base, foot radius), worked out from the caller's
 	// CPU copy of its surface arrays (none: read back once) and kept on the mesh as metadata, so the field never reads the mesh back.
 	static void prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_surface_arrays = TypedArray<Array>());
+	// A texture made from p_image (an albedo a plant may carry) keeps what the field reads from it: its content key and
+	// its mean colour where opaque, as metadata, so neither is read back from the GPU (and both travel with it through
+	// the world cache).
+	static void prime_texture_stats(const Ref<Texture2D> &p_texture, const Ref<Image> &p_image);
 	static String get_floor_shader_code();
 	// Scanned detail for the forest floor and its moss (docs/ideas/scan-textures.md): floor_scans.cfg beside the
 	// ground scans, sections [leaves], [needles], [moss] (scan folder, tile metres). Each albedo's luminance over its mean,

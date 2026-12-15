@@ -4807,6 +4807,15 @@ Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
   stones, beaver waist, fire bands), with `skip_lods`, and under 1,000 leafy shoots (`SHOOT_MIN_NODES`): deer wood
   saplings have under 200 (0.2 MB a mesh) and stand trees over 5,000; on a sapling's few prototypes the leaves read
   some 5% deeper in crown shade than its own (crown occlusion 0.67 vs 0.61), on stand trees within 1%.
+- The shoots' twigs are parts too (14 Dec): each prototype carries its twig's tube (band-mean radius: a tree's twigs are
+  one radius, a fork's second 0.8 of it) as a second surface, "bark", with the far mesh's bark as a part material
+  (meta `tree_shoot_bark`, `_lichen_material(m, true)`): the tree's foot from `assembly_origin`, and the tube's world
+  variation that `_tube` bakes (macro_tint's tone, twist's tile slide and the chestnut spiral) worked in the vertex
+  shader at the vertex's place in the tree with the same value noise (bark_hash, moss_noise ported bit for bit). The
+  tube drops at the first bark LOD level thicker than it, as `_bark_lods` drops it. Per-shoot tubes stay where the
+  bark's per-vertex work reaches twigs (bark lost, flood silt). Glade beech near bark 108 -> 34 MB; deer wood near
+  meshes 755 -> 445 MB; close-up twigs match raster and path traced (grey twig pixels within 0.3%). World cache
+  stage plant_sets_v7 (far meshes carry the part materials).
 - Clipped and grove shrubs (hedge_shrub: hawthorn, blackthorn, hazel, field maple, dog rose, camellia, loropetalum,
   azalea, tea) take shoots too (14 Dec): their clump normals (5ad) ride in each record's INSTANCE_CUSTOM.rgb, the
   bend direction at the shoot's leaves' mean in the shoot's own space, which the leaf shader leans the normal toward
