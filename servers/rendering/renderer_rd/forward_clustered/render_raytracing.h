@@ -1545,6 +1545,11 @@ struct RTViewportState {
 	// shadow-ray hits and tries, which light selection reads. Kept across frames.
 	RID light_visibility_buffer;
 	RID radiance_cache_buffer;
+	// The path queue (binding 60, rendering/pathtracing/path_core 1): sized for path_queue_paths paths, a 16-byte stand-in
+	// (path_queue_paths 0) while unused.
+	RID path_queue_buffer;
+	uint32_t path_queue_paths = 0;
+	uint64_t path_queue_bytes = 0;
 	// The buffer also holds ORCA's per-frame map after the cells (RenderRaytracing::orca_wanted()).
 	bool radiance_cache_has_orca = false;
 	// Water caustics map (binding 46): made when first enabled, kept.
@@ -2594,6 +2599,13 @@ public:
 	// docs/ideas/orca-radiance-cache.md): the trace runs as a sparse pass then a reconstruction pass, the map after the
 	// history cache's cells in its buffer. Not with indirect light reuse or a depth composite.
 	static bool orca_wanted(uint32_t p_rt_flags);
+	// rendering/pathtracing/path_core 1 (docs/ideas/pt-core-occupancy.md, Form A): one dispatch per bounce, paths parked in
+	// the path queue (binding 60) between them. Not with indirect light reuse (its state lives in the bounce loop), ORCA
+	// or the RT GI tier; one sample a pixel (render_forward_clustered_pt.cpp checks the rest per frame).
+	static bool path_core_wanted(uint32_t p_rt_flags);
+	// The path queue's words a path: the raygen's RT_PQ_BASE_WORDS and RT_PQ_RECORD_WORDS a radiance cache record.
+	static constexpr uint32_t RT_PATH_QUEUE_BASE_WORDS = 33;
+	static constexpr uint32_t RT_PATH_QUEUE_RECORD_WORDS = 6;
 	// The radiance map's time-sliced band (async-sky.md) runs beside the trace instead of ahead of it.
 	static bool sky_band_beside_trace_wanted();
 	RID rt_get_sky_mask_source(RenderSceneBuffersRD *p_render_buffers) const; // Weight view, alpha swizzled into red.
