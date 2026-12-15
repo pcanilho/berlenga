@@ -62,9 +62,10 @@ jobs:
         run: python site/tools/whatsnew.py || echo '[]' > site/data/whatsnew.json
       - name: Build
         run: hugo --source site --minify --baseURL "${{ steps.pages.outputs.base_url }}/" --destination "${{ github.workspace }}/public"
+      - uses: ./.github/actions/apt-update
       - name: GIF clips to video
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          sudo apt-get install -y -q ffmpeg
           for f in docs/media/*.gif; do
             ffmpeg -loglevel error -y -i "$f" -movflags +faststart -pix_fmt yuv420p \
               -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -crf 18 -preset slow \

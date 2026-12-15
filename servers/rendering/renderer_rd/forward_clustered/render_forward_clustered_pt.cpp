@@ -1425,6 +1425,12 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 
 	SceneState::PushConstant push_constant = {};
 	push_constant.base_index = p_element;
+	// Mesh parts (RenderingServer.mesh_set_parts) as the raster draw decodes them: a single instance's part reads its
+	// owner's frame (ASSEMBLY_MATRIX); a part under MultiMesh records draws records x kept part records (thinned at
+	// the capture's level of detail, RTVertexCapture::Layout::assembly_parts), first record slot 0 (no cull list).
+	push_constant.assembly = surf->owner->assembly;
+	push_constant.assembly_band_base = 0;
+	push_constant.assembly_band_parts = request.layout.assembly_parts;
 	if (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) {
 		RendererRD::ParticlesStorage::get_singleton()->particles_get_instance_buffer_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
 	} else if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {

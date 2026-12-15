@@ -819,10 +819,26 @@ enum {
 	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
 	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
 	// A grass rest variant entry shared by every rested copy of it (render_mode rt_vertex_rest_variants): the cage
-	// record table names the copy's tile slot and record, whose instance data and RT_REST_TRANSFORM the hit reads from
-	// the rest tile table (RaytracingParams::rt_rest_tiles).
+	// record table names the row's tile slot in the rest tile table (RaytracingParams::rt_rest_tiles), which gives the
+	// hit the copy (the tile's live list), its instance data and its RT_REST_TRANSFORM.
 	RT_GEOM_FLAG_REST_VARIANT = 4096u,
+	// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): instance_data_address is its
+	// RTAssemblyRecords, which gives the hit its part record (colour, INSTANCE_CUSTOM) and its owner record
+	// (ASSEMBLY_CUSTOM). The copy index (primitive / instance_data_primitive_divisor) is the part record, or with
+	// RTAssemblyRecords::parts the owner record x parts + the part record (a capture of every record's parts).
+	RT_GEOM_FLAG_ASSEMBLY = 16384u, // 4096 = REST_VARIANT (PR 536), 8192 = streamed hierarchy (geometry streaming).
 };
+
+// Must match the hit shaders' read of an RT_GEOM_FLAG_ASSEMBLY entry (raytracing_hit_inc.glsl, assembly_records()).
+struct RTAssemblyRecords {
+	uint64_t part_address = 0; // The part records' instance data (instance_data_address layout), 0: none.
+	uint64_t owner_address = 0; // The owner records' (record 0 is the entry's own owner record when parts is 0).
+	uint32_t part_layout = 0; // rt_pack_instance_data_layout() of each.
+	uint32_t owner_layout = 0;
+	uint32_t parts = 0; // Part records per owner record in the copy index; 0: the owner record is record 0.
+	uint32_t pad = 0;
+};
+static_assert(sizeof(RTAssemblyRecords) == 32, "Must match assembly_records() in raytracing_hit_inc.glsl.");
 
 // Facing state of the path traced triangles of one TLAS instance.
 struct RTTriangleFacing {
@@ -1127,6 +1143,14 @@ struct RTCaptureRequest {
 	bool rest_records = false; // The rest record pass of a grass tile (RenderRaytracing::RestTile): 64 bytes a copy.
 };
 
+// The path tracer's mesh LOD of a view (rendering/pathtracing/mesh_lod): threshold 0 = full detail.
+struct RTLodView {
+	float threshold = 0.0f;
+	float distance_multiplier = 1.0f;
+	bool orthogonal = false;
+	Vector3 camera;
+};
+
 // Inputs of the plan passes of one view, read once per frame. Plans read engine state only through these and
 // RenderRaytracing's read-only lookups, and write only their own arena records, so they can run on worker threads.
 struct RTPlanContext {
@@ -1140,6 +1164,7 @@ struct RTPlanContext {
 	uint32_t camera_visible_layers = 0xFFFFFFFFu; // Camera lane input of the instance masks.
 	RTVertexCapture::Mode capture_mode = RTVertexCapture::MODE_DISABLED;
 	const RTViewFrustum *frustum = nullptr; // Camera frustum of the view while its captures are prepared, else null.
+	RTLodView lod; // The path tracer's mesh LOD of the view (rendering/pathtracing/mesh_lod).
 	// Plans may update caches at their isolated points: material misses and first shader dependency analysis.
 	bool allow_mutation = false;
 };
@@ -1527,6 +1552,12 @@ struct RTViewportState {
 	LocalVector<RTMergeBillboardParams> merge_billboards; // This frame's entries, indexed by the merge push constant.
 	RID merge_billboard_buffer;
 	uint32_t merge_billboard_buffer_capacity = 0;
+
+	// This frame's RT_GEOM_FLAG_ASSEMBLY entries' records (mesh parts under MultiMesh records), read by address.
+	LocalVector<RTAssemblyRecords> assembly_records;
+	RID assembly_records_buffer;
+	uint32_t assembly_records_capacity = 0; // In entries.
+	uint64_t assembly_records_address = 0;
 
 	// Camera-dependent vertex captures, captured with this viewport's camera. Handles into deformed_pool for
 	// meshes, into merged_mm_pool for MultiMesh and particle surfaces.
@@ -2610,6 +2641,11 @@ public:
 	// True when p_surf (a RenderForwardClustered::GeometryInstanceSurfaceDataCache) of a mesh, 3D MultiMesh or 3D
 	// particle system is vertex-captured under p_mode.
 	static bool is_capture_surface(const void *p_surf, RTVertexCapture::Mode p_mode);
+	// The level of detail the path tracer draws surface p_surf of instance p_inst at (RTLodView).
+	static uint32_t surface_lod(const void *p_inst, const void *p_surf, const RTLodView &p_lod);
+	// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws in the
+	// path tracer, thinned at the part's level of detail by raster's own rule; 0 for any other surface.
+	static uint32_t assembly_parts(const void *p_inst, const void *p_surf, const RTLodView &p_lod);
 	// True when p_surf's shader has rt_vertex_far_rest and its instance lies past
 	// rendering/pathtracing/vertex_capture_rest_distance from the view set by set_rest_view(); with p_off_view, only
 	// when it is also outside that view's frustum. Such a surface may be traced from its rest mesh.

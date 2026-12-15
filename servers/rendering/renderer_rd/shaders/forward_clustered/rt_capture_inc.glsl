@@ -122,7 +122,9 @@ void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_of
 // The p_rest_* inputs are vertex()'s inputs taken to view space by the transform raster applies after vertex().
 void rt_capture_store(vec3 p_vertex, vec3 p_normal, vec3 p_tangent, vec3 p_binormal, vec3 p_rest_vertex, vec3 p_rest_normal, vec3 p_rest_tangent, vec3 p_rest_binormal, bool p_culled) {
 	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
-	uint idx = uint(INSTANCE_INDEX) * draw.vertex_count + uint(VERTEX_INDEX);
+	// The drawn instance, not its record (INSTANCE_INDEX): a mesh part under MultiMesh records draws records x part
+	// records instances, each its own copy in the capture.
+	uint idx = uint(RAW_INSTANCE_INDEX) * draw.vertex_count + uint(VERTEX_INDEX);
 
 	rt_capture_store_block(draw, idx, draw.position_offset, draw.tbn_offset, p_vertex, p_normal, p_tangent, p_binormal, p_culled);
 	if (bool(draw.flags & RT_CAPTURE_FLAG_REST)) {

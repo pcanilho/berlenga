@@ -584,6 +584,8 @@ const uint FLAG_SHARED_ATTRIBUTES = 2048u;
 // tile table, rt_rest_tiles), which gives the copy (its live list from the slot's first record), the copy's instance
 // data and its RT_REST_TRANSFORM.
 const uint FLAG_REST_VARIANT = 4096u;
+// A mesh part under MultiMesh records: instance_data_address is its RTAssemblyRecords (assembly_records()).
+const uint FLAG_ASSEMBLY = 16384u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

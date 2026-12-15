@@ -49,6 +49,9 @@ struct RTSchedulerItem {
 	RSE::RTBlasUpdate blas_update = RSE::RT_BLAS_UPDATE_AUTO;
 	AABB aabb;
 	uint32_t triangle_count = 0;
+	// Nonzero: items of one group are updated or held together, under their summed triangles (the surfaces of one
+	// assembly, whose parts must not lag the owner records they follow). The id only has to be unique per frame.
+	uint32_t group = 0;
 };
 
 constexpr RSE::RTBlasUpdate rt_resolve_blas_update(RSE::RTBlasUpdate p_instance, RSE::RTBlasUpdate p_shader) {

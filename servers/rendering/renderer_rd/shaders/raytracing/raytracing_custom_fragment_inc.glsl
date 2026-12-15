@@ -52,8 +52,21 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 	rt_geom.flags &= ~FLAG_INSTANCE_XFORM;
 	rt_in_rest = true;
 }
+// ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.
+// A part's colour and INSTANCE_CUSTOM are its part record's.
+GeometryData rt_geom_owner = rt_geom;
+uint rt_owner_record = rt_instance_record;
+if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
+	GeometryData rt_geom_part;
+	uint rt_part_record;
+	assembly_records(rt_geom, rt_instance_record, rt_geom_part, rt_part_record, rt_geom_owner, rt_owner_record);
+	rt_geom.instance_data_address = rt_geom_part.instance_data_address;
+	rt_geom.instance_data_layout = rt_geom_part.instance_data_layout;
+	rt_instance_record = rt_part_record;
+}
 #ifdef RT_USES_INSTANCE_CUSTOM
 instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
+assembly_custom = fetch_instance_custom(rt_geom_owner, rt_owner_record);
 #endif
 read_model_matrix = mat4(RT_OBJECT_TO_WORLD) * rt_rest_shape_inverse;
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
@@ -115,6 +128,12 @@ rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 // instance's transform folded into the model matrices.
 mat4 rt_ixf = mat4(1.0);
 mat3 rt_ixf_inv3 = mat3(1.0);
+// The traced frame in the node's space: a capture restores it as it is after vertex() (only an orthogonal instance
+// transform would bring it back exactly through the instance's space).
+mat3 rt_node_modelview_normal_matrix = rt_modelview_normal_matrix;
+vec3 rt_node_normal = normal;
+vec3 rt_node_tangent = tangent;
+vec3 rt_node_binormal = binormal;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
@@ -143,9 +162,6 @@ bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
 // captured from canonical instance data, not this copy's.
 bool rt_rest_frame = false;
 vec3 rt_captured_vertex = vertex;
-vec3 rt_captured_normal = normal;
-vec3 rt_captured_tangent = tangent;
-vec3 rt_captured_binormal = binormal;
 #ifdef RT_HIT_ATTRIBS_DECLARED
 // The hit point is already displaced: give vertex() the rest pose raster gives it, when the capture kept it
 // (shaders whose varyings, UV, UV2 or COLOR outlive vertex()). Otherwise vertex() sees the displaced point.
@@ -177,10 +193,10 @@ if (rt_captured) {
 if (rt_captured) {
 	vertex = rt_captured_vertex;
 	if (!rt_rest_frame) {
-		normal = rt_captured_normal;
-		tangent = rt_captured_tangent;
-		binormal = rt_captured_binormal;
-		rt_modelview_normal_matrix = mat3(rt_default_modelview_matrix);
+		normal = rt_node_normal;
+		tangent = rt_node_tangent;
+		binormal = rt_node_binormal;
+		rt_modelview_normal_matrix = rt_node_modelview_normal_matrix;
 	}
 	// The position stays the traced one, in the variant's space; the rest frame keeps vertex()'s normal matrix (node x
 	// record, as raster).
