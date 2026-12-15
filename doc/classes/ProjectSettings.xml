@@ -3357,6 +3357,9 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/moving_caster_update" type="int" setter="" getter="" default="2">
 			How often a positional light whose only changes are moving casters redraws its shadow. A change to the light or its still casters always redraws at once. Every Frame ([code]0[/code]): always. By Distance ([code]1[/code]): every frame within 30 m of the camera, then every 2nd to 4th frame. By Screen Size ([code]2[/code]): by the light's size on screen (see [member rendering/lights_and_shadows/positional_shadow/moving_caster_full_rate_coverage]), as Unreal's virtual shadow maps and HDRP pick a local light's shadow detail, so a long lens keeps the light over its subject every frame. Each light's skipped frames fall on a phase of its own.
 		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a positional light whose casters moved together with it (a level slid under a still camera, a vehicle carrying its own lamps, an origin shift) keeps its cached shadow of the still casters: a shadow map is drawn in the light's own space, so nothing in it changed. Each caster is compared with the light by their relative transform since the still casters were last drawn; only those that moved relative to the light by more than a fraction of a shadow texel are drawn again, as moving casters. If [code]false[/code], any move of the light redraws its whole shadow, as in Unreal's and HDRP's shadow caches.
+		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_quadrant_0_subdiv" type="int" setter="" getter="" default="2">
 			The subdivision amount of the first quadrant on the shadow atlas. See the [url=$DOCS_URL/tutorials/3d/lights_and_shadows.html#shadow-atlas]documentation[/url] for more information.
 		</member>
