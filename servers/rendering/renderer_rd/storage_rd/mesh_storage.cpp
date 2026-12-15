@@ -1282,22 +1282,49 @@ AABB MeshStorage::mesh_get_rest_aabb(RID p_mesh) const {
 }
 
 AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
-	const AABB own = _mesh_get_own_aabb(p_mesh, p_skeleton);
+	AABB box = _mesh_get_own_aabb(p_mesh, p_skeleton);
 	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
-	if (mesh == nullptr || mesh->parts_aabb == AABB()) {
-		return own;
+	if (mesh == nullptr) {
+		return box;
 	}
-	return own.merge(mesh->parts_aabb);
+	// Its parts' boxes, each grown by the scale the thinning gives its records at the deepest level they draw at.
+	for (const RID &part : mesh->parts) {
+		if (multimesh_owner.owns(part)) {
+			const AABB part_box = multimesh_get_thinned_aabb(part, mesh->parts_thin_step, -1);
+			box = box == AABB() ? part_box : box.merge(part_box);
+		}
+	}
+	return box;
 }
 
-void MeshStorage::mesh_set_parts_aabb(RID p_mesh, const AABB &p_aabb) {
+void MeshStorage::mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
-	if (mesh->parts_aabb == p_aabb) {
-		return;
+	mesh->parts.clear();
+	for (const RID &part : p_multimeshes) {
+		mesh->parts.push_back(part);
 	}
-	mesh->parts_aabb = p_aabb;
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+AABB MeshStorage::multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level) {
+	const AABB box = _multimesh_get_aabb(p_multimesh);
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || p_step == 0 || multimesh->instances == 0 || multimesh->reach <= 0.0f) {
+		return box;
+	}
+	uint32_t level = MAX(p_level, 0);
+	if (p_level < 0) {
+		// The deepest level its mesh's surfaces have (a part draws at its own surface's level of detail).
+		const Mesh *part_mesh = mesh_owner.get_or_null(multimesh->mesh);
+		for (uint32_t i = 0; part_mesh && i < part_mesh->surface_count; i++) {
+			level = MAX(level, part_mesh->surfaces[i]->lod_count);
+		}
+	}
+	const uint32_t parts = multimesh->instances;
+	const float scale = Math::sqrt(float(parts) / float(MAX(parts_thinned(parts, p_step, level), 1u)));
+	// A record scaled by s about its origin reaches (s - 1) x its reach further.
+	return box.grow((scale - 1.0f) * multimesh->reach);
 }
 
 void MeshStorage::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
@@ -1311,7 +1338,10 @@ void MeshStorage::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
 			step = i;
 		}
 	}
-	mesh->parts_thin_step = step;
+	if (mesh->parts_thin_step != step) {
+		mesh->parts_thin_step = step;
+		mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB); // Thinned parts grow (mesh_get_aabb()).
+	}
 }
 
 uint32_t MeshStorage::mesh_get_parts_thin_step(RID p_mesh) const {
@@ -2690,11 +2720,24 @@ void MeshStorage::_multimesh_mark_all_dirty(MultiMesh *multimesh, bool p_data, b
 
 void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p_data, int p_instances) {
 	ERR_FAIL_COND(multimesh->mesh.is_null());
+	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
+	// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
+	// multimesh_get_thinned_aabb()).
+	float reach = 0.0f;
+	if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
+		for (int i = 0; i < p_instances; i++) {
+			const float *data = p_data + multimesh->stride_cache * i;
+			const Basis b(data[0], data[1], data[2], data[4], data[5], data[6], data[8], data[9], data[10]);
+			for (int c = 0; c < 8; c++) {
+				reach = MAX(reach, float(b.xform(mesh_aabb.get_endpoint(c)).length()));
+			}
+		}
+	}
+	multimesh->reach = reach;
 	if (multimesh->custom_aabb != AABB()) {
 		return;
 	}
 	AABB aabb;
-	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
 	for (int i = 0; i < p_instances; i++) {
 		const float *data = p_data + multimesh->stride_cache * i;
 		Transform3D t;

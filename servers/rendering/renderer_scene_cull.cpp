@@ -922,15 +922,12 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 
 void RendererSceneCull::mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) {
 	Vector<RID> parts;
-	AABB box;
-	bool has_box = false;
+	Vector<RID> bounds;
 	for (int i = 0; i < p_multimeshes.size(); i++) {
 		const RID mm = p_multimeshes[i];
 		parts.push_back(mm);
 		if (RSG::utilities->get_base_type(mm) == RSE::INSTANCE_MULTIMESH) {
-			const AABB part_box = RSG::mesh_storage->multimesh_get_aabb(mm);
-			box = has_box ? box.merge(part_box) : part_box;
-			has_box = true;
+			bounds.push_back(mm);
 		}
 	}
 	if (parts.is_empty()) {
@@ -938,9 +935,8 @@ void RendererSceneCull::mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_mult
 	} else {
 		mesh_parts[p_mesh] = parts;
 	}
-	// The mesh's bounds hold its parts, so a MultiMesh of it culls (and its parts with it) by the whole plant. Taken
-	// now: parts set before their records leave it short.
-	RSG::mesh_storage->mesh_set_parts_aabb(p_mesh, box);
+	// The mesh's bounds hold its parts, so a MultiMesh of it culls (and its parts with it) by the whole plant.
+	RSG::mesh_storage->mesh_set_parts_bounds(p_mesh, bounds);
 	_mesh_parts_changed(p_mesh);
 }
 

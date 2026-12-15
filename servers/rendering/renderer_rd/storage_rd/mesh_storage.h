@@ -181,7 +181,7 @@ private:
 
 		AABB aabb;
 		AABB custom_aabb;
-		AABB parts_aabb; // mesh_set_parts_aabb()
+		LocalVector<RID> parts; // mesh_set_parts_bounds(): the part MultiMeshes, whose box mesh_get_aabb() adds
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
@@ -262,6 +262,8 @@ private:
 		bool uses_custom_data = false;
 		int visible_instances = -1;
 		AABB aabb;
+		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
+		float reach = 0.0f;
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -454,7 +456,25 @@ public:
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	// Its parts' box (RenderingServer.mesh_set_parts) in mesh space, merged into mesh_get_aabb().
-	virtual void mesh_set_parts_aabb(RID p_mesh, const AABB &p_aabb) override;
+	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) override;
+	// Stochastic simplification of mesh parts (Cook, Halstead, Planck and Ryu 2007): of p_parts part records, those
+	// kept at level of detail p_level, the count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up,
+	// at least 1. Integer, so the cull fill (multimesh_cull.glsl), the scene shaders and the bounds agree. The kept
+	// records grow by sqrt(parts / kept) about their origin to keep the parts' area.
+	static _FORCE_INLINE_ uint32_t parts_thinned(uint32_t p_parts, uint32_t p_step, uint32_t p_level) {
+		if (p_step == 0 || p_parts == 0) {
+			return p_parts;
+		}
+		const uint32_t mul = p_step == 1 ? 192u : (p_step == 2 ? 128u : 96u);
+		uint32_t parts = p_parts;
+		for (uint32_t i = 0; i < p_level && parts > 1; i++) {
+			parts = (parts * mul + 255u) >> 8u;
+		}
+		return parts;
+	}
+	// A part MultiMesh's box grown by what its records reach past it when thinning at p_level (or any level, -1) scales
+	// them about their origin (parts_thinned()).
+	AABB multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level);
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
 	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
 	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;

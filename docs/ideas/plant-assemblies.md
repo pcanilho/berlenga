@@ -72,7 +72,9 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    has parts gets internal part instances (base the owner MultiMesh, `set_assembly_part` the part MultiMesh). A part
    draws owner records x part records instances; set 2 binding 2 holds the part records, the push constant word
    `assembly` their count, stride, colour/custom flags (bits 0-28; 29 single owner; 30-31 thinning). The GPU cull
-   tests the owner record against the part MultiMesh's box and multiplies its counts. Path tracer: the merged part
+   tests the owner record against the part MultiMesh's box and multiplies its counts. There is no per-part cull yet
+   (the planned second level): a kept record draws all its kept part records; parts sit close to their record, so
+   per-part culling waits until a measurement shows it pays. Path tracer: the merged part
    BLAS once per owner record (rest mesh, no wind capture yet; `ASSEMBLY_CUSTOM` is zero there). The field's per-tree
    part nodes are gone. Stage bumps plant_sets_v8, plant_variants_v5.
    **Scale finding**: the near glade beech is 18 parts and 163,343 part records. Drawing every shoot of every far
@@ -90,6 +92,10 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    crown base, triangles) and the crown hull read a far mesh's parts laid out flat from each part's first 4096 records
    (`PlantGenerator.flatten_parts_sampled`); `ArrayMesh.get_aabb()` includes the parts. Stage bumps plant_sets_v9,
    plant_variants_v6. The path tracer traces every shoot (the merged BLAS).
+   Bounds (PR 537 review): a kept record grows past the un-thinned box, so the part box is grown by (s - 1) x the
+   records' reach (the farthest a record's mesh reaches from its origin, `MultiMesh.reach` in RD storage), with s the
+   scale at the job's deepest band (GPU cull) or the part mesh's deepest level (the owner mesh's AABB). A part draw's
+   band starts at band x count x views, as the cull fill writes multi-view jobs.
 7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
    bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
    stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.

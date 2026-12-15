@@ -44,6 +44,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
@@ -79,22 +80,13 @@ protected:
 	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
 	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
 	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
-	// Stochastic simplification of the parts (Cook, Halstead, Planck and Ryu 2007): at level of detail p_level, the
-	// first part instances of the part MultiMesh kept (its records in random order, so a prefix is a random subset), the
-	// count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up, at least 1. Integer, so the cull fill
-	// (multimesh_cull.glsl) and the scene shaders (assembly_thin_parts()) agree. The kept part instances grow by
-	// sqrt(parts / kept) about their origin to keep the parts' area.
+	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
+	static constexpr uint32_t MM_CULL_MAX_JOB_VIEWS = 4;
+
+	// The part records kept at level of detail p_level (RendererRD::MeshStorage::parts_thinned(), from the assembly
+	// word's part count and thinning step; multimesh_cull.glsl and the scene shaders copy it bit for bit).
 	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_level) {
-		uint32_t parts = p_assembly & ASSEMBLY_PART_COUNT_MASK;
-		const uint32_t step = p_assembly >> ASSEMBLY_THIN_SHIFT;
-		if (step == 0 || parts == 0) {
-			return parts;
-		}
-		const uint32_t mul = step == 1 ? 192u : (step == 2 ? 128u : 96u);
-		for (uint32_t i = 0; i < p_level && parts > 1; i++) {
-			parts = (parts * mul + 255u) >> 8u;
-		}
-		return parts;
+		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, p_level);
 	}
 
 	enum {
@@ -1388,6 +1380,12 @@ protected:
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	// Where band p_band's records start in a job's list, from its list offset: band x count x views, as the cull fill
+	// writes them (multimesh_cull.glsl). A mesh part's draws read from there (first instance, assembly_band_base).
+	static _FORCE_INLINE_ uint32_t _mm_job_band_start(const MultiMeshCull::Job &p_job, uint32_t p_band) {
+		const uint32_t views = p_job.views == 0 ? 1 : ((p_job.views >> 24) & 0xF);
+		return p_band * p_job.count * views;
+	}
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);

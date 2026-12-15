@@ -806,7 +806,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			if (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
 				// A mesh part under the records: each record draws the part records its level of detail keeps
 				// (draw_call.assembly_band_parts).
-				instance_count = surf->owner->instance_count * push_constant.assembly_band_parts;
+				// Instance indices are 32-bit: records past what fits are not drawn (the GPU cull refuses such a job, as
+				// _mm_cull_element() does).
+				const uint32_t per = MAX(push_constant.assembly_band_parts, 1u);
+				const uint32_t records = MIN(surf->owner->instance_count, UINT32_MAX / per);
+				if (records < surf->owner->instance_count) {
+					ERR_PRINT_ONCE(vformat("Mesh parts: %d records x %d part records pass 2^32 instances; drawing %d records.", surf->owner->instance_count, per, records));
+				}
+				instance_count = records * per;
 			}
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
@@ -841,7 +848,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						// A mesh part: the band's records start at band x the job's count, each drawing the part records
 						// the band's level keeps (the job's levels, which its fill counted by: multimesh_cull.glsl).
 						const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS];
-						push_constant.assembly_band_base = b * job.count;
+						push_constant.assembly_band_base = _mm_job_band_start(job, b);
 						push_constant.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b));
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
@@ -3306,7 +3313,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// A mesh part under the records: each kept record draws every part record, so instance indices run to
 		// bands x count x parts (multimesh_cull.glsl's fill, the scene shaders' draw_call.assembly).
 		const uint32_t parts = inst->assembly & ASSEMBLY_PART_COUNT_MASK;
-		if (parts && uint64_t(count) * MM_CULL_MAX_BANDS * parts >= (uint64_t(1) << 32)) {
+		if (parts && uint64_t(count) * MM_CULL_MAX_BANDS * MM_CULL_MAX_JOB_VIEWS * parts >= (uint64_t(1) << 32)) {
 			return 0;
 		}
 		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
@@ -3323,8 +3330,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
 		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
-		// A mesh part's: its part records' box in the record's space.
-		const AABB aabb = parts ? mesh_storage->multimesh_get_aabb(inst->assembly_part) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
+		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
+		const AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1)) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
 		const float margin = 0.33f * float(aabb.get_longest_axis_size());
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
@@ -3408,7 +3416,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.commands.push_back(0); // instance count, from the band's counter
 		c.commands.push_back(0);
 		c.commands.push_back(0);
-		c.commands.push_back(b * job.count * MAX(job.assembly[0] & ASSEMBLY_PART_COUNT_MASK, 1u)); // first instance: the band's list follows the one before
+		c.commands.push_back(_mm_job_band_start(job, b) * MAX(job.assembly[0] & ASSEMBLY_PART_COUNT_MASK, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
@@ -4242,7 +4250,7 @@ uint32_t RenderForwardClustered::_mm_cull_job_views_add(const MultiMeshCull::Job
 	// The views of one multi-view job, consecutive; the job's views field = the returned value. 0 when they do not fit
 	// this frame's buffer (grown for the next frame): the caller then makes a job per view.
 	MultiMeshCull &c = mm_cull;
-	ERR_FAIL_COND_V(p_count < 2 || p_count > 4, 0);
+	ERR_FAIL_COND_V(p_count < 2 || p_count > MM_CULL_MAX_JOB_VIEWS, 0);
 	const uint32_t first = c.job_views.size();
 	c.job_view_needed = uint32_t(MIN(MAX(uint64_t(c.job_view_needed), first + c.job_view_spill + p_count), uint64_t(UINT32_MAX)));
 	if (first + p_count > c.job_view_capacity || c.job_view_buffer.is_null()) {
