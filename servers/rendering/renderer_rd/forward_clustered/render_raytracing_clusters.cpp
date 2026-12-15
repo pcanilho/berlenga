@@ -282,7 +282,7 @@ void RTClusters::finalize() {
 	level_pool_size = 0;
 	level_pool_tried = false;
 	level_ranges.reset(0, 0);
-	for (RID *buffer : { &static_records, &static_built_addresses, &static_built_sizes, &static_staging, &static_level_addresses, &static_level_records, &static_level_blas_addresses }) {
+	for (RID *buffer : { &static_records, &static_built_addresses, &static_built_sizes, &static_staging, &static_level_addresses, &static_level_records, &static_level_blas_addresses, &static_positions }) {
 		if (buffer->is_valid()) {
 			RD::get_singleton()->free_rid(*buffer);
 			*buffer = RID();
@@ -1968,8 +1968,28 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				page_records.finalize();
 			}
 		}
-		const bool gpu_records = page_count > 0 && page_records.is_initialized();
+		// Quantized pages (docs/ideas/geometry-page-quantization.md): CLAS build from float3, so their clusters are
+		// decoded on the CPU into one positions buffer first, as vk_lod_clusters decodes groups before upload; the
+		// read is GeometryPageBuilder::read_quantized_positions(), the shaders' read. Their records stay on the CPU.
+		uint64_t quantized_vertices = 0;
+		for (uint32_t i = 0; i < pending.size(); i++) {
+			GeometryStreaming::GroupClusters gc;
+			if (pending[i].surface->streaming != 0xFFFFFFFFu && streaming && streaming->get_group_clusters(pending[i].surface->streaming, pending[i].group, gc) && gc.header->quantized == 1) {
+				for (uint32_t c = 0; c < gc.cluster_count; c++) {
+					quantized_vertices += gc.clusters[c].vertex_count();
+				}
+			}
+		}
+		uint64_t positions_address = 0;
+		LocalVector<float> page_positions;
+		if (quantized_vertices > 0) {
+			ERR_FAIL_COND_V(!_ensure_buffer(static_positions, static_positions_capacity, quantized_vertices * 12, false, "RT cluster static page positions"), ERR_OUT_OF_MEMORY);
+			positions_address = rd->buffer_get_device_address(static_positions);
+			page_positions.reserve(quantized_vertices * 3);
+		}
+		const bool gpu_records = page_count > 0 && page_records.is_initialized() && quantized_vertices == 0;
 		LocalVector<PageClasRecords::Job> page_jobs;
+		LocalVector<float> decoded;
 		for (uint32_t i = 0; i < pending.size(); i++) {
 			const Pending &p = pending[i];
 			const RTClusterTemplate *t = p.surface->source;
@@ -2034,8 +2054,17 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				record.vertex_count = pc.vertex_count();
 				record.index_size = 1;
 				record.index_address = gc.page_address + pc.index_offset;
-				ERR_FAIL_COND_V(gc.header->stream_strides[0] != 12, ERR_BUG); // Stream 0: float3 positions, compressed meshes too.
-				record.vertex_address = gc.page_address + gc.header->stream_offsets[0] + uint64_t(pc.first_vertex) * 12;
+				if (gc.header->quantized == 1) {
+					const uint32_t cluster_in_page = uint32_t((reinterpret_cast<const uint8_t *>(&pc) - reinterpret_cast<const uint8_t *>(gc.header) - gc.header->clusters_offset) / sizeof(GeometryPageBuilder::PageCluster));
+					ERR_FAIL_COND_V(!GeometryPageBuilder::read_quantized_positions(reinterpret_cast<const uint8_t *>(gc.header), gc.header->size, cluster_in_page, decoded), ERR_BUG);
+					record.vertex_address = positions_address + uint64_t(page_positions.size()) * 4;
+					for (float f : decoded) {
+						page_positions.push_back(f);
+					}
+				} else {
+					ERR_FAIL_COND_V(gc.header->stream_strides[0] != 12, ERR_BUG); // Stream 0: float3 positions, compressed meshes too.
+					record.vertex_address = gc.page_address + gc.header->stream_offsets[0] + uint64_t(pc.first_vertex) * 12;
+				}
 				record.vertex_stride = 12;
 				record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
 				if (!gpu_records) {
@@ -2059,6 +2088,10 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			if (consecutive && n > 0) {
 				rd->buffer_update(p.surface->page_clusters, 16 + uint64_t(gc.clusters[0].source_cluster) * 16, n * 16, table);
 			}
+		}
+		if (!page_positions.is_empty()) {
+			// Read by the builds below through their records' addresses: uploaded first, in the same frame.
+			rd->buffer_update(static_positions, 0, uint32_t(page_positions.size() * 4), page_positions.ptr());
 		}
 		uint64_t staging_total = 0;
 		uint64_t scratch_max = 0;

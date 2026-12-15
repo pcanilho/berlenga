@@ -232,6 +232,8 @@ class RTClusters {
 	LocalVector<uint32_t> static_unloads; // Slots freed since the last flush, for its pool update.
 	uint32_t static_slot_count = 0;
 	RID static_records; // Instantiate records of this update's loads, then the page loads' triangle records.
+	RID static_positions; // Quantized page loads' positions decoded to float3 for their builds.
+	uint64_t static_positions_capacity = 0;
 	uint64_t static_records_capacity = 0;
 	RID static_built_addresses; // Where the loads' CLAS were built (scratch), and their sizes.
 	uint64_t static_built_addresses_capacity = 0;

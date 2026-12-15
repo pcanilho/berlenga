@@ -50,6 +50,12 @@
 
 #include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 
+// rendering/streaming/quantized_positions (restart): streamed pages store positions on a grid of at most 2^-15.
+static bool _geometry_pages_quantized() {
+	static const bool quantized = bool(GLOBAL_GET("rendering/streaming/quantized_positions"));
+	return quantized;
+}
+
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 #include "thirdparty/meshoptimizer/meshoptimizer.h"
 
@@ -885,7 +891,7 @@ static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_su
 			ctx.update(reinterpret_cast<const uint8_t *>(p_data), p_size);
 		}
 	};
-	const uint32_t versions[7] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, MeshStorage::CLUSTER_DAG_VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32), p_foliage ? 1u : 0u };
+	const uint32_t versions[8] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, MeshStorage::CLUSTER_DAG_VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32), p_foliage ? 1u : 0u, _geometry_pages_quantized() ? 1u : 0u };
 	add(versions, sizeof(versions));
 	const uint32_t counts[3] = { p_surface.vertex_count, p_surface.index_count, uint32_t(p_surface.primitive) };
 	add(counts, sizeof(counts));
@@ -1010,6 +1016,8 @@ static GeometryPageBuilder::Output *_mesh_build_geometry_pages(const RenderingSe
 		input.override_positions = p_pages.override_positions.ptr();
 		input.override_position_count = p_pages.override_positions.size() / 3;
 	}
+	// docs/ideas/geometry-page-quantization.md (Paulo 15 Dec: at most 1/256 cm).
+	input.quantize_positions = _geometry_pages_quantized();
 	GeometryPageBuilder::Output *output = memnew(GeometryPageBuilder::Output);
 	if (GeometryPageBuilder::build(input, *output) != OK) {
 		memdelete(output);

@@ -67,3 +67,26 @@ resolve. Nanite's own auto rule would save about 1.5 bytes more a vertex and sho
    surface's page draws and vertex-path draws can differ by up to the error above; the streaming gate becomes a
    PSNR gate for that pair (byte-identical stays the gate between pool sizes).
 4. Setting off by default until the 4090 A/B: 100% crops of the closest rock at 0.25-1 m, page path vs vertex path.
+
+## As built (15 Dec, PR 546)
+
+Setting `rendering/streaming/quantized_positions` (off, restart). Godot works in metres, so the grid is a power of two
+of a metre: **P = max(7 - round(mean log2 leaf cluster extent in m), 15)**, a step of 2^-15 m (0.031 mm, a little
+finer than 1/256 cm), worst error 0.015 mm. P drops one at a time while the mesh's grid would pass 2^24 steps or a
+cluster would need more than 21 bits on an axis (single meshes past ~500 m; tested).
+
+- Page format 3 (`GeometryPageBuilder::VERSION`): header word 18 `quantized`, word 19 `position_precision` P. The
+  position stream keeps its slot with stride 0; its offset points at a table of one uint32 per cluster (block offset
+  from the page start). A block is int32 min[3], one word of widths (x | y << 5 | z << 10), then the offsets packed
+  LSB first, plus one spare word so a reader can always fetch two words. Decode is float(min + offset) * 2^-P
+  (`ldexp`), exact in float for these ranges: every reader gets the same bits. Cluster bounds are taken from the
+  decoded positions. The page file key holds the setting, so a cache made with it off is rebuilt.
+- Mesh stage (`MESH_PAGES`): a stride 0 position stream decodes the vertex from its cluster block; the attribute
+  streams read as before. Motion vectors decode the same way (static pages).
+- Hit resolve (`rt_resolve_streamed`): a quantized page sets `position_stride` to `RT_POSITIONS_QUANTIZED |
+  (P + 64) << 24 | block offset`; `fetch_object_position` decodes from it.
+- CLAS builds (`_flush_static`): CLAS input needs float3, so a load decodes its clusters on the host
+  (`GeometryPageBuilder::read_quantized_positions`) into `static_positions` and the records point there (as
+  vk_lod_clusters builds from transient positions). GPU-written records (5d) stay off for such loads for now.
+- Unit test "Quantized positions read back on one grid": every vertex within half a step, on the grid, attributes
+  untouched, P drops for a tall mesh.

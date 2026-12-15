@@ -4250,6 +4250,9 @@
 		<member name="rendering/streaming/path_traced_pages" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the path tracer's cached levels of detail of static streamed meshes build their cluster acceleration structures from the triangles of the resident geometry pages, and ask for the pages they need. A level is traced once all its pages are in; a page that leaves takes the levels built on it along. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
+		<member name="rendering/streaming/quantized_positions" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], streamed geometry pages store vertex positions as Nanite does: snapped to one grid per mesh, at least as fine as [code]2^-15[/code] units (0.03 mm for meshes in metres, a worst error of half that), and bit-packed per cluster. Pages take less memory and disk; the raster, the path tracer's hits and its cluster acceleration structures all read the same snapped positions. Takes effect after a restart. See [code]docs/ideas/geometry-page-quantization.md[/code].
+		</member>
 		<member name="rendering/streaming/raster_pages" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the camera and shadow views draw streamed geometry from its resident pages, as the path tracer cuts it: per view, the GPU picks the clusters whose simplification error stays under [member rendering/streaming/raster_pixel_error], drawing a coarser resident group where a finer one is still loading and asking for it. Needs [member rendering/streaming/geometry_streaming] and a device with mesh shaders; other surfaces and devices draw as before. Read every frame. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
