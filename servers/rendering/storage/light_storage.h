@@ -215,6 +215,8 @@ public:
 	virtual void shadow_atlas_release_light(RID p_atlas, RID p_light_instance) {}
 
 	virtual void shadow_atlas_update(RID p_atlas) = 0;
+	// The size of a texel of a positional light's slot in a shadow atlas, in the atlas' UV (0 without a slot).
+	virtual float shadow_atlas_get_light_texel_size(RID p_atlas, RID p_light_instance) { return 0.0f; }
 
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) = 0;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) = 0;
