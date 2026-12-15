@@ -78,7 +78,7 @@ void rt_capture_store_record(int p_variant, mat4 p_transform, bool p_culled) {
 				rt_capture_output.data[base + r * 4u + c] = floatBitsToUint(p_transform[c][r]);
 			}
 		}
-		rt_capture_output.data[base + 12u] = uint(p_culled ? -1 : p_variant);
+		rt_capture_output.data[base + 12u] = p_culled || p_variant < 0 ? 0xFFFFFFFFu : uint(p_variant);
 	}
 	gl_PointSize = 1.0;
 }

@@ -26,6 +26,31 @@ of first builds at 500k triangles a frame (~8 tiles a frame).
   those records re-run vertex() with IN_RT_REST on the blade's own record, so colour and UV stay per blade.
 - Nothing is reserved, captured or queued per far tile; 528's instancing traces them.
 
+## As built (15 Dec, PR 536)
+- Link: `RenderingServer.instance_set_rt_rest_variants(tile, Array[RID])`, N hidden one-copy MultiMeshInstance3Ds per
+  blade mesh (custom = get_rest_variant_custom(i), layers 0). Tiles sharing the same RIDs share one set (keyed by their
+  hash, ref-counted in the scene cull); freeing a tile unlinks it.
+- The cull lists every linked set's variant instances for the path tracer itself (they are hidden) and hands the
+  renderer the resolved sets (RTCullData::rest_variant_sets, null for a freed variant).
+- Variant capture: the normal captured-MultiMesh path with no dependencies (frozen) and the IN_REST draw flag
+  (IN_RT_REST reads a per-draw capture flag, so no shader version is added). Its merged BLAS and entry go to
+  RenderRaytracing::rest_variant_geometry instead of the TLAS.
+- Record pass: per tile, the capture pipeline drawn with the IN_REST and RECORDS flags; vertex 0 of each copy writes
+  RT_REST_TRANSFORM's rows and RT_REST_VARIANT (16 words) to the arena, copied into the tile's own buffer (64 B a copy).
+  Redone only when the node, records, material, globals or instance uniforms change (no TIME, no camera), nearest
+  first, up to 2M points a frame. Unlisted tiles free theirs after 120 frames.
+- Rest: a linked tile rests (distance and budget rules of rt_vertex_far_rest) only once its set's variants have BLASes
+  and its records are written; until then it keeps its capture. No cages.
+- TLAS: multimesh_tlas_records.glsl rest variant jobs (level_count 0): world = node x record x RT_REST_TRANSFORM over
+  the variant's BLAS from the variant table; a dropped blade (negative variant) gets mask 0. One entry per variant and
+  mirroring is shared by every tile of a set (RT_GEOM_FLAG_REST_VARIANT); the cage record table holds tile slot << 16 |
+  copy, so a tile holds at most 65536 copies.
+- Hit: FLAG_REST_VARIANT reads the rest tile table (RaytracingParams::rt_rest_tiles: instance data address, layout,
+  records address) for the copy's own record and RT_REST_TRANSFORM, sets IN_RT_REST true and runs vertex() on the
+  variant's captured rest inputs with MODEL_MATRIX = node x record (the traced transform times RT_REST_TRANSFORM's
+  inverse), as raster has it.
+- Memory per rested copy: 64 B of records + one TLAS instance (64 B), against a captured tile's points and BLAS.
+
 ## Checks
 - Cages bench `--mode=rigid --budget=1 --face-grove`: 0 cages, columns past the budget distance rigid.
 - Grass bench: budget_over, pending drain, PT still vs captured at 100% crop (only lean binning differs), bamboo sway

@@ -110,11 +110,11 @@ void main() {
 	if (rest_variant) {
 		RestRecords rest = RestRecords(job.blas[0]);
 		uint b = copy * 16u;
-		int picked = int(rest.v[b + 12u]);
-		// A negative variant: the blade is gone (no record, or culled), and the copy stays out.
-		culled = picked < 0 || uint(picked) >= job.entries[1];
+		uint picked = rest.v[b + 12u];
+		// A negative variant (0xFFFFFFFF): the blade is gone (no record, or culled), and the copy stays out.
+		culled = picked >= job.entries[1];
 		if (!culled) {
-			variant = uint(picked);
+			variant = picked;
 			mat4 shape = transpose(mat4(uintBitsToFloat(uvec4(rest.v[b], rest.v[b + 1u], rest.v[b + 2u], rest.v[b + 3u])),
 					uintBitsToFloat(uvec4(rest.v[b + 4u], rest.v[b + 5u], rest.v[b + 6u], rest.v[b + 7u])),
 					uintBitsToFloat(uvec4(rest.v[b + 8u], rest.v[b + 9u], rest.v[b + 10u], rest.v[b + 11u])), vec4(0.0, 0.0, 0.0, 1.0)));

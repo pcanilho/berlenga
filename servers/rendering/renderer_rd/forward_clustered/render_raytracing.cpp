@@ -2795,10 +2795,12 @@ bool RenderRaytracing::cage_allowed(const void *p_surf) const {
 
 // Whether p_surf may rest past the rest distance: rt_vertex_far_rest, or rt_vertex_rest_variants linked to a set.
 bool RenderRaytracing::_rests_far(const void *p_surf) const {
+	// RT_REST_VARIANTS=0: rest variants tiles never rest, as before them (the A/B against their captures).
+	static const bool rest_variants = OS::get_singleton()->get_environment("RT_REST_VARIANTS") != "0";
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	return surf->shader && surf->owner &&
-			(surf->shader->rt_capture.far_rest || (surf->shader->rt_capture.rest_variants && surf->owner->rt_rest_variant_set != 0));
+			(surf->shader->rt_capture.far_rest || (rest_variants && surf->shader->rt_capture.rest_variants && surf->owner->rt_rest_variant_set != 0));
 }
 
 // A rest variants surface rests only once its variants were captured and its own records written: its rest mesh is a
@@ -3632,7 +3634,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			continue; // The record table holds a copy in 16 bits.
 		}
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
-			if (!surf->shader || !surf->shader->rt_capture.rest_variants || !is_capture_surface(surf, p_ctx.capture_mode) ||
+			if (!surf->shader || !surf->shader->rt_capture.rest_variants || !_rests_far(surf) || !is_capture_surface(surf, p_ctx.capture_mode) ||
 					surf->shader->rt_capture.dependencies.mask == RTVertexCapture::DEP_UNKNOWN || !_rest_distance_test(surf, false)) {
 				continue;
 			}
