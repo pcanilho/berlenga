@@ -132,6 +132,37 @@ Stages, each pushed and checked on lavapipe: (a) the shader compiler emits the v
 resolve; (b) the resolve for a plain StandardMaterial3D mesh; (c) custom `vertex()` and CUSTOM attributes (the
 terrain); (d) the colour-pass skip, the rectangles and the setting; (e) the valley parity and the 4090 line.
 
+### As built (15 Dec 2026)
+
+Branch `claude/visibility-buffer-resolve-1797303600`, on PR 441. Setting `rendering/forward_clustered/visibility_resolve`
+(off). Differences from the plan above:
+
+- One full-screen triangle per material batch (material set, shader and the element bits that pick a
+  specialization), clipped by a scissor to the union of its elements' projected bounds on even pixels. Not one
+  rectangle per surface: a terrain is one batch either way, and a batch keeps the material bound once.
+- Derivatives: every quad loops over its distinct triangles of this material (all four lanes evaluate each), so
+  results match forward at seams and inside surfaces alike. The continuous-quad shortcut (each lane its own triangle)
+  is not built: it would trade exactness for lanes, and the 4090 line decides whether it is needed.
+- Lanes from other materials or the background discard at the end (Godot does not enable demote to helper).
+- Vertex fetch by buffer device address from a per-element table (set 1 binding 55, 192 bytes: index format and
+  address, ten attribute streams with offset, stride and format). Formats decoded as the vertex input does; a missing
+  stream reads the raster defaults. IDs at set 1 binding 54.
+- The material compiles a second time with `suppress_varying_io` and `emit_varying_resolve_macros`: vertex()
+  varyings become globals, each corner's copy is kept, then interpolated with the perspective barycentrics (flat and
+  integer ones take the first corner, as the provoking vertex). Set 3 is created again against that version because
+  its stage visibility differs.
+- Front facing from the sign of the triangle's framebuffer area: resolved surfaces are never mirrored, so their
+  pipelines are clockwise.
+- Colour passes with motion vectors resolve too (variants in shader group 1, enabled on first use): the previous
+  vertex is the same fetch, screen positions interpolate like the other varyings.
+- Taken: static, non-MultiMesh, unskinned, opaque surfaces without discard, lightmap, vertex lighting, point size,
+  stencil or DEPTH writes, single view, no MSAA. Everything else draws forward as before.
+- Debug: `BERLENGA_VIS_STATS=1` prints `VIS_RESOLVE elements=N/M batches=B`; `BERLENGA_VIS_RESOLVE_SKIP=1` leaves
+  the resolved pixels unshaded (coverage check).
+
+Lavapipe parity: grass bench 17 px off by 1/255 (terrain and water resolved); a test scene with custom varyings,
+FRONT_FACING, TAA, a moving camera and a spinning sphere, 94 px off by at most 2/255.
+
 ## Decision research (8 Dec, newest first)
 
 What shipped work in 2025-2026 says about the phase 2 call:

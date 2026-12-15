@@ -195,7 +195,7 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 	vec4 c_prev_screen[3];
 #endif
 	uint c_instance = 0u;
-	for (uint c = 0u; c < 3u; c++) {
+	SHADER_LOOP_DONT_UNROLL for (uint c = 0u; c < 3u; c++) { // one copy of vertex() in the code, not three
 		uint vertex = visibility_resolve_vertex_index(element, p_primitive, c);
 		vs_vertex_index = int(vertex);
 		vertex_angle_attrib = visibility_resolve_fetch(element, 0u, vertex);
@@ -328,7 +328,7 @@ void main() {
 #ifdef MOTION_VECTORS
 	vec4 own_motion = vec4(0.0);
 #endif
-	for (uint q = 0u; q < 4u; q++) {
+	SHADER_LOOP_DONT_UNROLL for (uint q = 0u; q < 4u; q++) { // one copy of fragment() in the code, not four
 		uvec2 k = quad_keys[q];
 		bool skip = k.x == 0xFFFFFFFFu;
 		for (uint p = 0u; p < q; p++) {
