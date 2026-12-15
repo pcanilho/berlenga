@@ -155,9 +155,13 @@ float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		bool rigid = false;
 		float rigid_weight = 0.6f;
+		bool card_reduction = true;
 		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
 		if (mat.is_valid()) {
 			rigid = bool(mat->get_shader_parameter(SNAME("rigid_sway")));
+			// Unset reads nil: the shader's default (on).
+			const Variant cr = mat->get_shader_parameter(SNAME("card_reduction"));
+			card_reduction = cr.get_type() != Variant::BOOL || bool(cr);
 			const Variant rw = mat->get_shader_parameter(SNAME("rigid_weight"));
 			if (rw.get_type() == Variant::FLOAT || rw.get_type() == Variant::INT) {
 				rigid_weight = rw;
@@ -175,7 +179,7 @@ float PlantGenerator::get_displacement_bound(const Ref<Mesh> &p_mesh) {
 			if (has_cards && custom0[i * 4 + 3] >= 1.0f) {
 				r_card = verts[i].distance_to(Vector3(custom0[i * 4], custom0[i * 4 + 1], custom0[i * 4 + 2]));
 			}
-			const float grown = CARD_GROWTH * r_card;
+			const float grown = card_reduction ? CARD_GROWTH * r_card : 0.0f;
 			float move = grown;
 			if (w > 0.0f) {
 				float r = 0.0f;

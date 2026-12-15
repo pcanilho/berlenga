@@ -1875,10 +1875,12 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	// view-space thickening), so the field stays full from every side. Always towards the main
 	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
 	// sward would cast about twice the shadow it has.
+	// At rest (IN_RT_REST) from the blade's base, so the widening is one shear of the blade (its rest record's x axis,
+	// RT_REST_TRANSFORM); past the rest distance the base and the vertex see the camera the same way.
 	vec3 cam_l = to_local * (cam_w - base_w);
-	vec2 to_cam = cam_l.xz - p.xz;
+	vec2 to_cam = cam_l.xz - (IN_RT_REST ? vec2(0.0) : p.xz);
 	float cam_d = length(to_cam);
-	if (cam_d > 1e-3 && !IN_RT_REST) {
+	if (cam_d > 1e-3) {
 		to_cam /= cam_d;
 		float edge = 1.0 - abs(to_cam.y);
 		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
@@ -2042,8 +2044,9 @@ void vertex() {
 				// The path tracer's rest record (docs/ideas/grass.md, "Rest variants"): the shared variant nearest this
 				// blade (its lean, arch and bite binned) and the map onto this blade in its own frame, which carries the
 				// rest exactly: the lean's way (z), the height (y) and the width along its face (x, square to the lean
-				// for an arched or face-up blade, else the blade's own x), the bands' scale and the lifts. A blade
-				// dropped (bitten off, burnt, out of its band) has no record.
+				// for an arched or face-up blade, else the blade's own x, plus the view-facing widening towards the main
+				// camera, seen from the blade's base as grass_blade_point() does at rest), the bands' scale and the lifts.
+				// A blade dropped (bitten off, burnt, out of its band) has no record.
 				float h_r = pose0.z;
 				float w_r = pose0.w;
 				float ang_r = min(length(pose0.xy), 1.45);
@@ -2056,7 +2059,14 @@ void vertex() {
 				if (v_hay >= 0.0) {
 					shift_r += to_local * (vec3(pose2.x, 0.0, pose2.y) + vec3(0.0, pose2.z, 0.0));
 				}
-				RT_REST_TRANSFORM = mat4(vec4(across * w_r * sc_r, 0.0), vec4(0.0, h_r * sc_r, 0.0, 0.0), vec4(vec3(dir_r.x, 0.0, dir_r.y) * h_r * sc_r, 0.0), vec4(shift_r, 1.0));
+				vec3 across_r = across;
+				vec2 cam_r = (to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w)).xz;
+				float cam_dr = length(cam_r);
+				if (cam_dr > 1e-3) {
+					cam_r /= cam_dr;
+					across_r += vec3(-cam_r.y, 0.0, cam_r.x) * sign(cam_r.x + 1e-6) * (1.0 - abs(cam_r.y)) * view_facing;
+				}
+				RT_REST_TRANSFORM = mat4(vec4(across_r * w_r * sc_r, 0.0), vec4(0.0, h_r * sc_r, 0.0, 0.0), vec4(vec3(dir_r.x, 0.0, dir_r.y) * h_r * sc_r, 0.0), vec4(shift_r, 1.0));
 #ifdef GRASS_REST_SELF_TEST
 				// The variant through its transform in place of the blade's own rest pose: shows the binning's error.
 				vec4 vc_r = grass_rest_variant_custom(max(RT_REST_VARIANT, 0), arched_r);
