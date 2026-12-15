@@ -13,6 +13,9 @@ extends Node3D
 #     --scene=forest --custom       the cards cut and back-lit by a ShaderMaterial (custom hit group), as plants are
 #     --scene=forest --albedo-opacity  the cards are BaseMaterial3D code with render_mode rt_opacity_albedo (inline:
 #                                   hit group 0's alpha test against its threshold, no callable)
+#     --scene=forest --custom --solid-blade  the cards as the meadow's grass blades: back light only, no cut-out
+#                                   (every card filters a shadow ray, as blades do)
+#     --roulette=X                  rendering/pathtracing/shadow_transmittance_roulette (0 = off)
 #     --haze                        aerosol haze medium: the raygen's own haze light samples trace shadow rays
 #     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
@@ -68,6 +71,8 @@ func _ready() -> void:
 	ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", mode == "auto")
 	ProjectSettings.set_setting("rendering/pathtracing/use_simple_shadows", false)
 	frames = int(args.get("frames", "8"))
+	if args.has("roulette"):
+		ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", float(args["roulette"]))
 	time_frames = int(args.get("time", "0"))
 	out = args.get("out", out)
 	_log("shadow rays %s" % mode)
@@ -316,6 +321,9 @@ func _forest() -> void:
 	elif args.has("custom"):
 		var sh := Shader.new()
 		sh.code = BLADE_SHADER
+		if args.has("solid-blade"):
+			# A grass blade as the meadow's: no cut-out (the blade's outline is its geometry), only BACKLIGHT.
+			sh.code = BLADE_SHADER.replace("\tALPHA = step(abs(UV.x - 0.5) * 2.0, 1.0 - UV.y * UV.y);\n\tALPHA_SCISSOR_THRESHOLD = 0.5;\n", "")
 		leaf = ShaderMaterial.new()
 		leaf.shader = sh
 	else:
