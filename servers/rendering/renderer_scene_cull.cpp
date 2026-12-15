@@ -496,13 +496,7 @@ void RendererSceneCull::scenario_set_compositor(RID p_scenario, RID p_compositor
 	scenario->compositor = p_compositor;
 }
 
-void RendererSceneCull::scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) {
-	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
-	ERR_FAIL_NULL(scenario);
-	ERR_FAIL_COND(p_framebuffer.is_null());
-
-	update_dirty_instances();
-
+void RendererSceneCull::_bake_material_cull(Scenario *p_scenario, RID p_material, const AABB &p_aabb, PagedArray<RenderGeometryInstance *> &r_instances) {
 	struct CullBake {
 		RID material;
 		PagedArray<RenderGeometryInstance *> *instances = nullptr;
@@ -522,15 +516,44 @@ void RendererSceneCull::scenario_bake_material(RID p_scenario, RID p_material, c
 		}
 	};
 
-	PagedArray<RenderGeometryInstance *> instances;
-	instances.set_page_pool(&geometry_instance_cull_page_pool);
 	CullBake cull;
 	cull.material = p_material;
-	cull.instances = &instances;
-	scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(p_aabb, cull);
+	cull.instances = &r_instances;
+	p_scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(p_aabb, cull);
+}
+
+void RendererSceneCull::scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) {
+	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
+	ERR_FAIL_NULL(scenario);
+	ERR_FAIL_COND(p_framebuffer.is_null());
+
+	update_dirty_instances();
+
+	PagedArray<RenderGeometryInstance *> instances;
+	instances.set_page_pool(&geometry_instance_cull_page_pool);
+	_bake_material_cull(scenario, p_material, p_aabb, instances);
 	// Drawn even with nothing in it: the pass clears the region.
 	scene_render->render_material(p_camera, p_projection, true, instances, p_framebuffer, p_region, true);
 	instances.reset();
+}
+
+bool RendererSceneCull::scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) {
+	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
+	ERR_FAIL_NULL_V(scenario, false);
+
+	update_dirty_instances();
+
+	PagedArray<RenderGeometryInstance *> instances;
+	instances.set_page_pool(&geometry_instance_cull_page_pool);
+	_bake_material_cull(scenario, p_material, p_aabb, instances);
+	const bool ready = scene_render->material_bake_is_ready(instances);
+	instances.reset();
+	return ready;
+}
+
+void RendererSceneCull::scenario_bake_material_prepare(RID p_framebuffer) {
+	ERR_FAIL_COND(p_framebuffer.is_null());
+	scene_render->material_bake_prepare(p_framebuffer);
 }
 
 void RendererSceneCull::scenario_set_fallback_environment(RID p_scenario, RID p_environment) {

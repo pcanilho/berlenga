@@ -767,6 +767,13 @@ public:
 	// depth attachment. Runs on the rendering thread in order with the other calls. Runtime virtual textures bake
 	// their pages with it (docs/ideas/terrain-virtual-texture.md).
 	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) = 0;
+	// The framebuffer scenario_bake_material() will draw into, given ahead: the renderer compiles the bake pass's
+	// pipelines for every material that writes BAKE_OUTPUT with the rest of its pipelines, not at the first bake.
+	virtual void scenario_bake_material_prepare(RID p_framebuffer) = 0;
+	// Whether scenario_bake_material() over this box would draw without waiting for a pipeline to compile. A caller
+	// that can wait (a virtual texture's pages keep their fallback meanwhile) bakes only once it is: the draw never
+	// stalls the frame on a cold driver cache (Unreal's PSO precaching skips a draw until its PSO is ready).
+	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) = 0;
 
 	/* INSTANCING API */
 

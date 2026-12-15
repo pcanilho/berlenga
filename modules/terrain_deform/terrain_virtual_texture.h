@@ -16,7 +16,6 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #pragma once
 
 #include "core/math/aabb.h"
@@ -149,6 +148,10 @@ private:
 	Vector4 published_params2;
 	bool published_ready = false;
 	bool ready = false; // every page of the coarsest level baked
+	// The bake pass's pipelines for this material are compiled (RenderingServer.scenario_bake_material_is_ready()).
+	bool bake_ready = false;
+	RID bake_ready_material;
+	uint64_t bake_wait_from = 0;
 
 	// Render thread (all RenderingDevice work happens there).
 	RID rd_atlas[ATLASES]; // compressed: one per table entry; uncompressed: 0..3 the bake's layers, 4..5 unused

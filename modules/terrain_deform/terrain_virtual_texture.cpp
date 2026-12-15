@@ -16,12 +16,11 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #include "terrain_virtual_texture.h"
 
+#include "core/io/image.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
-#include "core/io/image.h"
 #include "core/os/os.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
@@ -615,7 +614,28 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 
 	PackedInt32Array bakes;
 	PackedFloat64Array rects;
-	const int budget = ready ? bake_budget : MAX(bake_budget, int(missing.size()));
+	// Bakes wait for the bake pass's pipelines (none before the framebuffer exists, which hands its format to the
+	// renderer to compile them): a bake that found one still compiling stalled the frame until it was (78 s on a cold
+	// 4090 driver cache, 14 Dec 2026). Meanwhile every pixel keeps the blend per pixel, as a missing page does.
+	if (bake_ready_material != p_material) {
+		bake_ready_material = p_material;
+		bake_ready = false;
+	}
+	if (rd_created && !bake_ready) {
+		bake_ready = RS::get_singleton()->scenario_bake_material_is_ready(p_scenario, p_material, p_world);
+		if (bake_ready) {
+			const String msg = vformat("[TerrainVT] bake pipelines ready after %d frames", int(frame - bake_wait_from));
+			if (OS::get_singleton()->has_environment("TERRAIN_VT_STATS")) {
+				print_line(msg);
+			} else {
+				print_verbose(msg);
+			}
+		}
+	} else if (!rd_created) {
+		bake_wait_from = frame;
+	}
+	const int budget = !(rd_created && bake_ready) ? 0 : ready ? bake_budget
+															   : MAX(bake_budget, int(missing.size()));
 	int baked = 0;
 	bool full = false; // no slot for a missing page: none for any worth less either (the list is by worth)
 	for (uint32_t i = 0; i < missing.size() && baked < budget; i++) {
@@ -856,6 +876,8 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		fb.push_back(rd_scratch_depth);
 		fb.push_back(rd_depth);
 		rd_fb = rd->framebuffer_create(fb);
+		// Ahead of the first bake: the renderer compiles the bake pass's pipelines with the material's others.
+		rs->scenario_bake_material_prepare(rd_fb);
 
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
 		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
@@ -1349,6 +1371,7 @@ void TerrainVirtualTexture::clear() {
 	resident.clear();
 	world = AABB();
 	ready = false;
+	bake_ready = false;
 	side_dirty = true;
 	published_ready = false;
 	published_params2 = Vector4();
