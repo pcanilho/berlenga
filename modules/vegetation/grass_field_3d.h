@@ -296,7 +296,7 @@ private:
 	bool hedges = true;
 	float hedge_offset = 3.5f;
 	bool hedge_voxel_lods = true; // Voxel shells past 30 m (VegetationVoxelLod).
-	static inline HashMap<String, Ref<Mesh>> hedge_shell_cache;
+	static inline HashMap<String, Array> hedge_shell_cache; // each source's voxel shells, by level (0: none)
 	LocalVector<Node3D *> hedge_nodes;
 	LocalVector<CropFieldMask::Hedge> hedge_runs; // World xz, for the mask.
 	int hedge_day = -1000;

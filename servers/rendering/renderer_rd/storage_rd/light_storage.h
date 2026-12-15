@@ -1297,6 +1297,19 @@ public:
 	}
 
 	virtual void shadow_atlas_update(RID p_atlas) override;
+	virtual float shadow_atlas_get_light_texel_size(RID p_atlas, RID p_light_instance) override {
+		ShadowAtlas *shadow_atlas = shadow_atlas_owner.get_or_null(p_atlas);
+		if (!shadow_atlas) {
+			return 0.0f;
+		}
+		const uint32_t *key = shadow_atlas->shadow_owners.getptr(p_light_instance);
+		if (!key) {
+			return 0.0f;
+		}
+		const uint32_t quadrant = (*key >> QUADRANT_SHIFT) & 0x3;
+		const uint32_t shadow_size = (shadow_atlas->size >> 1) / shadow_atlas->quadrants[quadrant].subdivision;
+		return shadow_size ? 1.0f / shadow_size : 0.0f;
+	}
 	static RD::DataFormat get_shadow_atlas_depth_format(bool p_16_bits);
 	static uint32_t get_shadow_atlas_depth_usage_bits();
 
