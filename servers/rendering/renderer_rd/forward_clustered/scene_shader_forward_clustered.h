@@ -372,6 +372,10 @@ public:
 		// Also: fragments keep the raster depth and the normal depth test, stencil off: meshlets behind the depth
 		// prepass draw nothing in the colour pass, so its task stage may skip them.
 		bool mesh_hiz_safe = false;
+		// Moves vertices only in vertex(), in model space: a box its mesh declares for every pose (custom AABB) bounds
+		// them, so a page draw may cull clusters by spheres grown by that reach (no normal cones: the normals move too).
+		bool mesh_bound_cull_safe = false;
+		bool mesh_bound_hiz_safe = false; // mesh_bound_cull_safe, and the depth conditions of mesh_hiz_safe.
 		bool writes_depth = false;
 		bool uses_world_coordinates = false;
 		RenderingBillboard::Settings billboard;

@@ -457,6 +457,8 @@ protected:
 			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
 			uint32_t mesh_recheck_slot;
 			uint32_t mesh_instance_count; // Task lanes walk meshlet_count x mesh_instance_count, meshlet fastest.
+			float mesh_cull_margin; // Model-space reach of the vertex code past the rest pose: grows every meshlet sphere.
+			uint32_t mesh_pad[3];
 		};
 
 		struct PushConstantUbershader {
@@ -1456,6 +1458,9 @@ protected:
 	RendererRD::GeometryPageRaster *page_raster = nullptr;
 	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near);
 	// Whether the surface will draw from its pages in this view (MultiMesh copies too), before its MultiMesh cull job.
+	// The reach a mesh declares its vertex code moves vertices past the rest box (custom AABB beyond the rest AABB, in
+	// the mesh's units); -1 when it declares no box.
+	static float _mesh_declared_reach(RID p_mesh);
 	bool _pages_wanted(GeometryInstanceSurfaceDataCache *p_surface);
 	// p_cull_job: the MultiMesh cull job whose visible records a MultiMesh's page job walks (0xFFFFFFFF: none).
 	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_job = 0xFFFFFFFF);

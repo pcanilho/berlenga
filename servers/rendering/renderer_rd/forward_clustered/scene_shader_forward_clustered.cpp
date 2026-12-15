@@ -273,7 +273,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_blas_update = RSE::RTBlasUpdate(rt_blasi);
 	rt_capture.writes_vertex = uses_vertex;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
-	mesh_cull_safe = !uses_vertex && !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_bound_cull_safe = !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
 	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
@@ -301,7 +302,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	stencil_flags = stencil_readi | stencil_writei | stencil_write_depth_faili;
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
-	mesh_hiz_safe = mesh_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_bound_hiz_safe = mesh_bound_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_hiz_safe = mesh_cull_safe && mesh_bound_hiz_safe;
 
 #if 0
 	print_line("**compiling shader:");

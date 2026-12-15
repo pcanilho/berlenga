@@ -186,6 +186,10 @@ void main() {
 		const uint cone_word = m.w[r + 4];
 		const bool has_bounds = true;
 #endif
+		// A vertex() that moves vertices within a box its mesh declares (plants' sway, card growth) keeps every
+		// triangle inside the sphere grown by that reach, as Nanite grows cluster bounds by Max World Position Offset
+		// Displacement. The host sets no normal-cone flag then.
+		radius += draw_call.mesh_cull_margin;
 		mat3x4 t = instances.data[instance_index].transform;
 		mat4 model_matrix = transpose(mat4(t[0], t[1], t[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		if (sc_multimesh()) {

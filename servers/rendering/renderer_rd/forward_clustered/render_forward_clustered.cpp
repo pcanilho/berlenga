@@ -824,24 +824,34 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						mesh_push.meshlet_first = meshlet_first;
 						mesh_push.meshlet_count = meshlet_count;
 						mesh_push.mesh_instance_count = page_draw ? 1 : mesh_instances;
-						// Culling needs the vertices where the vertex code leaves them (a page draw of a material that
-						// moves vertices draws every listed cluster).
-						if (!page_draw || shader->mesh_cull_safe) {
+						// Culling needs the vertices where the vertex code leaves them. A page draw of a material that
+						// moves vertices culls by spheres grown by the reach its mesh declares for every pose (custom
+						// AABB past the rest box, as _mm_cluster_element() grows cluster spheres; Unreal's Max World
+						// Position Offset Displacement), without normal cones, as the normals move too; with no declared
+						// box it draws every listed cluster.
+						float cull_margin = shader->mesh_cull_safe ? 0.0f : -1.0f;
+						if (page_draw && !shader->mesh_cull_safe && shader->mesh_bound_cull_safe) {
+							const RID base = surf->owner->data->base;
+							cull_margin = _mesh_declared_reach((surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? mesh_storage->multimesh_get_mesh(base) : base);
+						}
+						if (!page_draw || cull_margin >= 0.0f) {
 							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
+							mesh_push.mesh_cull_margin = MAX(cull_margin, 0.0f);
 							// Normal cones skip meshlets that face only the culled way (shadow passes cull front faces).
 							// A counter-clockwise front face swaps which side the culled face is.
-							if (cull_mode == RD::POLYGON_CULL_BACK) {
+							if (shader->mesh_cull_safe && cull_mode == RD::POLYGON_CULL_BACK) {
 								mesh_push.mesh_flags |= flip_front_face ? 4 : 2; // MESH_FLAG_CULL_FRONT : MESH_FLAG_CULL_BACK
-							} else if (cull_mode == RD::POLYGON_CULL_FRONT) {
+							} else if (shader->mesh_cull_safe && cull_mode == RD::POLYGON_CULL_FRONT) {
 								mesh_push.mesh_flags |= flip_front_face ? 2 : 4;
 							}
+							const bool hiz_safe = shader->mesh_cull_safe ? shader->mesh_hiz_safe : shader->mesh_bound_hiz_safe;
 							if constexpr (p_pass_mode == PASS_MODE_COLOR) {
-								if (mesh_hiz.texture.is_valid() && shader->mesh_hiz_safe) {
+								if (mesh_hiz.texture.is_valid() && hiz_safe) {
 									mesh_push.mesh_flags |= 8; // MESH_FLAG_HIZ
 								}
 							}
 							if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
-								if (mesh_hiz.phase == 1 && shader->mesh_hiz_safe && i < mesh_hiz.element_slot.size()) {
+								if (mesh_hiz.phase == 1 && hiz_safe && i < mesh_hiz.element_slot.size()) {
 									const uint32_t entries = page_draw ? page_raster->get_job_capacity(element_info.page_job) : meshlet_count * mesh_instances;
 									mesh_hiz.list_wanted += entries;
 									mesh_hiz.slots_wanted++;
@@ -3711,6 +3721,18 @@ bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_s
 	return page_raster->prepare_table(p_surface->surface);
 }
 
+float RenderForwardClustered::_mesh_declared_reach(RID p_mesh) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (p_mesh.is_null() || mesh_storage->mesh_get_custom_aabb(p_mesh) == AABB()) {
+		return -1.0f;
+	}
+	const AABB rest = mesh_storage->mesh_get_rest_aabb(p_mesh);
+	const AABB bound = mesh_storage->mesh_get_custom_aabb(p_mesh);
+	const Vector3 below = rest.position - bound.position;
+	const Vector3 above = bound.get_end() - rest.get_end();
+	return MAX(0.0f, float(MAX(MAX(MAX(below.x, below.y), below.z), MAX(MAX(above.x, above.y), above.z))));
+}
+
 uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_job) {
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
@@ -4282,14 +4304,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// cluster's sphere grows by that, in the mesh's units (Unreal's Max World Position Offset Displacement grows Nanite's
 	// cluster bounds the same way). Without it a cluster whose leaves a press laid outside its rest sphere was culled
 	// while they still showed.
-	job.displacement = 0.0f;
-	if (moved_mesh.is_valid() && mesh_storage->mesh_get_custom_aabb(moved_mesh) != AABB()) {
-		const AABB rest = mesh_storage->mesh_get_rest_aabb(moved_mesh);
-		const AABB bound = mesh_storage->mesh_get_custom_aabb(moved_mesh);
-		const Vector3 below = rest.position - bound.position;
-		const Vector3 above = bound.get_end() - rest.get_end();
-		job.displacement = MAX(0.0f, float(MAX(MAX(MAX(below.x, below.y), below.z), MAX(MAX(above.x, above.y), above.z))));
-	}
+	job.displacement = MAX(0.0f, _mesh_declared_reach(moved_mesh));
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
 	job.record_count = record_count;
 	job.lod_threshold = c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f); // A bias over 1 asks for finer detail.
