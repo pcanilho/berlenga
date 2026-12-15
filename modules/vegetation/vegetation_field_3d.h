@@ -536,6 +536,9 @@ private:
 	// record on the GPU.
 	static constexpr uint32_t MM_RECORDS_PER_RECORD_FADE = 64;
 	HashMap<Vector4i, DrawBlock> draw_blocks;
+	// populate()'s blocks once placed: their nodes are in generated, their records on the GPU only, so queries
+	// (_draw_block_records()) read their members here. Cleared with the nodes (_clear_generated()).
+	HashMap<Vector4i, DrawBlock> placed_blocks;
 	LocalVector<Vector4i> draw_blocks_dirty;
 	LocalVector<Vector4i> draw_blocks_rebuild; // blocks with overflow cells, rebuilt as the budget allows
 	// Main-thread time a streamed frame's block rebuilds may take; a block past it keeps its members in cells (no hole).

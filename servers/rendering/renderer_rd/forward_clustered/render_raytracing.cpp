@@ -502,7 +502,10 @@ uint32_t RenderRaytracing::assembly_parts(const void *p_inst, const void *p_surf
 	if (parts == 0) {
 		return 0;
 	}
-	return RendererRD::MeshStorage::parts_thinned(parts, inst.assembly >> RenderForwardClustered::ASSEMBLY_THIN_SHIFT, surface_lod(p_inst, p_surf, p_lod));
+	// The level counts camera levels only: a part mesh's shadow-only levels thin nothing (MeshStorage::parts_thin_level()).
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache &surf = *static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	const uint32_t level = RendererRD::MeshStorage::parts_thin_level(surface_lod(p_inst, p_surf, p_lod), RendererRD::MeshStorage::get_singleton()->mesh_surface_get_shadow_only_lod_count(surf.surface));
+	return RendererRD::MeshStorage::parts_thinned(parts, inst.assembly >> RenderForwardClustered::ASSEMBLY_THIN_SHIFT, level);
 }
 
 static RTInstanceSource _rt_drawn_instances(const RTInstanceSource &p_source, bool p_uses_trails) {

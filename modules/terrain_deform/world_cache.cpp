@@ -27,6 +27,7 @@
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
 #include "core/object/object.h"
+#include "core/object/ref_counted.h"
 #include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
@@ -291,6 +292,9 @@ bool WorldCacheKey::object(const Object *p_object) {
 		value(uint8_t(0));
 		return true;
 	}
+	// A RefCounted nothing holds (on the stack, or not yet in a Ref) would be freed when this Variant lets go of it.
+	const RefCounted *rc = Object::cast_to<RefCounted>(p_object);
+	ERR_FAIL_COND_V_MSG(rc && rc->get_reference_count() == 0, false, "WorldCacheKey: a RefCounted object must be held by a Ref to be keyed.");
 	const Variant v(const_cast<Object *>(p_object));
 	int len = 0;
 	if (encode_variant(v, nullptr, len, true) != OK || len <= 0) {
