@@ -1356,6 +1356,27 @@ protected:
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	// The MultiMesh cull's visible records of one GPU-culled draw (element cull_command != 0), for a GPU pass that draws
+	// the same records another way (paged MultiMesh copies, docs/ideas/cluster-blas-main.md): the same frustum, range,
+	// thinning and LOD bands as its indirect draws. Band b (0 to bands - 1, at LOD _mm_band_lod(lod_index, band_skip, b))
+	// lists list_buffer[list_offset + b * count * view_count + i] for i < counter_buffer[counter_index + b] (uints): the
+	// record in bits 0-23, its range fade in 24-31. A multi-view job (view_count > 1, single-pass shadow cascades) mixes
+	// its views; each entry's view is list_view_buffer at the same index. The prepass's phase 2 appends after the counts
+	// counter_snapshot_buffer holds at the same index (phase 1's). Written by _mm_cull_begin()'s and the passes' cull
+	// dispatches (multimesh_cull.glsl), so a pass reading it goes after them; valid for this frame.
+	struct MultiMeshVisibleList {
+		RID list_buffer;
+		RID list_view_buffer;
+		RID counter_buffer;
+		RID counter_snapshot_buffer;
+		uint32_t list_offset = 0;
+		uint32_t count = 0; // the MultiMesh's records (the list's stride per band and view)
+		uint32_t view_count = 1;
+		uint32_t bands = 1;
+		uint32_t counter_index = 0;
+		uint32_t job = 0;
+	};
+	bool _mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const;
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
