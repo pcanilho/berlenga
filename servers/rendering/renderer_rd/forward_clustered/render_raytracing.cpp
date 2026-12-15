@@ -9323,11 +9323,14 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / p_pending.source.count;
 		geom.instance_data_layout = p_instance_data.layout;
 		sources.instance_data = p_instance_data.source;
-		// 3D records (the first field after the transform at 12, not 8) of plain instances, not particles,
-		// billboards or vertex captures: the hit shader can put each instance's own transform back.
+		// 3D records (the first field after the transform at 12, not 8) of plain instances, not particles or
+		// billboards: the hit shader can put each instance's own transform back. Captured copies too: their hit re-runs
+		// vertex() for its varyings on the rest inputs, which are in the node's space with the instance applied, and
+		// raster runs it with MODEL_MATRIX = node x instance (without, a captured grass blade read its tile's origin as
+		// its base and its height off the node: per-tile tint, softening and wetness, and a lighter base).
 		const RTInstanceSource &src = p_pending.source;
 		const uint32_t first_field = MIN(src.color_offset, src.custom_offset);
-		if (!src.particles && p_pending.bake.billboard_index == UINT32_MAX && (geom.flags & RT_GEOM_FLAG_CAPTURED) == 0 && first_field >= 12 && first_field != UINT32_MAX) {
+		if (!src.particles && p_pending.bake.billboard_index == UINT32_MAX && first_field >= 12 && first_field != UINT32_MAX) {
 			geom.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
 		}
 	}
@@ -9649,7 +9652,7 @@ void RTTlasBuilder::_update_rest_sets_ready() {
 
 // A rested tile of a rest variants surface: each copy an instance of its variant's BLAS through node x record x
 // RT_REST_TRANSFORM, written on the GPU from its rest records (multimesh_tlas_records.glsl's rest variant jobs). Every
-// tile of a set shares one entry per variant and mirroring; the record table gives the hit the tile's slot and copy.
+// tile of a set shares one entry per variant and mirroring; the record table gives the hit the tile's slot, and the slot its copy.
 bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data) {
 	using MMRecordJob = RenderRaytracing::MMRecordJob;
 	const RTInstanceSource &source = p_pending.source;
@@ -9666,9 +9669,6 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		return true; // Every blade of the tile is gone at rest.
 	}
 	const uint32_t tile_slot = rt.rest_tile_table.size() / 8;
-	if (tile_slot > 0xFFFFu) {
-		return false;
-	}
 	RD *rd = RD::get_singleton();
 	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
 	const uint32_t address_word = record_size / 4 - 2;
@@ -9736,12 +9736,14 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	job.blas[0] = uint32_t(tile->address);
 	job.blas[1] = uint32_t(tile->address >> 32);
 
-	// The tile's slot: where the hit finds the copy's instance data and RT_REST_TRANSFORM.
-	const uint32_t slot[8] = { uint32_t(p_instance_data.address), uint32_t(p_instance_data.address >> 32), p_instance_data.layout, uint32_t(tile->address), uint32_t(tile->address >> 32), 0, 0, 0 };
+	// The tile's slot: where the hit finds the copy's instance data and RT_REST_TRANSFORM, and the copy itself: the
+	// record table gives a rested row only its slot (a tile can hold more than 65536 copies, as a far ring's does), and
+	// the row's place in the tile's live list, from the job's first record, gives the copy.
+	const uint32_t record_first = rt.add_mm_record_job(job, source.gpu_buffer);
+	const uint32_t slot[8] = { uint32_t(p_instance_data.address), uint32_t(p_instance_data.address >> 32), p_instance_data.layout, uint32_t(tile->address), uint32_t(tile->address >> 32), record_first, job.entries[3], 0 };
 	for (uint32_t w : slot) {
 		rt.rest_tile_table.push_back(w);
 	}
-	rt.add_mm_record_job(job, source.gpu_buffer);
 	expanded_on_gpu = true;
 	if (collect_render_info) {
 		const DirtyMark mark = _dirty_mark();

@@ -182,5 +182,6 @@ void main() {
 		records.words[w + 14u] = address.x;
 		records.words[w + 15u] = address.y;
 	}
-	record_table.mm_records[r] = rest_variant ? (job.entries[2] << 16u) | copy : copy;
+	// A rested row: its tile's slot (the hit finds the copy from the slot's first record and live list).
+	record_table.mm_records[r] = rest_variant ? job.entries[2] : copy;
 }

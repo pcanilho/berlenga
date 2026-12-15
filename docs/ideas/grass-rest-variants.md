@@ -53,8 +53,10 @@ of first builds at 500k triangles a frame (~8 tiles a frame).
   the variant's BLAS from the variant table, one thread and one TLAS record per live copy: a dropped blade (negative
   variant) has no record at all. (Writing dropped blades as mask-0 instances crashed lavapipe's traversal, as inactive
   instances did for the cage LOD pick; they also cost TLAS rows.) One entry per variant and
-  mirroring is shared by every tile of a set (RT_GEOM_FLAG_REST_VARIANT); the cage record table holds tile slot << 16 |
-  copy, so a tile holds at most 65536 copies.
+  mirroring is shared by every tile of a set (RT_GEOM_FLAG_REST_VARIANT); the cage record table holds the row's tile
+  slot, and the slot the table index of the tile's first row and its live list, so the hit takes the copy from the
+  live list (row minus first row). (It used to hold slot << 16 | copy, which capped a tile at 65536 copies
+  without a check; a far ring tile's n x n cells can pass that at meadow densities.)
 - Hit: FLAG_REST_VARIANT reads the rest tile table (RaytracingParams::rt_rest_tiles: instance data address, layout,
   records address) for the copy's own record and RT_REST_TRANSFORM, sets IN_RT_REST true and runs vertex() on the
   variant's captured rest inputs with MODEL_MATRIX = node x record (the traced transform times RT_REST_TRANSFORM's

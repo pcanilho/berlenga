@@ -34,13 +34,17 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 // raster has it: the traced instance is node x record x RT_REST_TRANSFORM.
 mat4 rt_rest_shape_inverse = mat4(1.0);
 if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
-	Uint32Buffer rt_rest_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z) * 4ul);
-	uint rt_rest_word = rt_rest_table.v[0];
-	rt_instance_record = rt_rest_word & 0xFFFFu;
-	Uint32Buffer rt_rest_tile = Uint32Buffer((uint64_t(rt_rest_tiles.y) << 32ul | uint64_t(rt_rest_tiles.x)) + uint64_t(rt_rest_word >> 16u) * 32ul);
+	// The row's record names its tile's slot; its place among the tile's rows (from the slot's first record) indexes
+	// the tile's live list, which holds the copy.
+	uint rt_rest_row = uint(RT_INSTANCE_ID) - rt_cage_records.z;
+	Uint32Buffer rt_rest_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(rt_rest_row) * 4ul);
+	Uint32Buffer rt_rest_tile = Uint32Buffer((uint64_t(rt_rest_tiles.y) << 32ul | uint64_t(rt_rest_tiles.x)) + uint64_t(rt_rest_table.v[0]) * 32ul);
 	rt_geom.instance_data_address = uint64_t(rt_rest_tile.v[1]) << 32ul | uint64_t(rt_rest_tile.v[0]);
 	rt_geom.instance_data_layout = rt_rest_tile.v[2];
-	Uint32Buffer rt_rest_shape = Uint32Buffer((uint64_t(rt_rest_tile.v[4]) << 32ul | uint64_t(rt_rest_tile.v[3])) + uint64_t(rt_instance_record) * 64ul);
+	uint64_t rt_rest_records = uint64_t(rt_rest_tile.v[4]) << 32ul | uint64_t(rt_rest_tile.v[3]);
+	Uint32Buffer rt_rest_live = Uint32Buffer(rt_rest_records + (uint64_t(rt_rest_tile.v[6]) + uint64_t(rt_rest_row - rt_rest_tile.v[5])) * 4ul);
+	rt_instance_record = rt_rest_live.v[0];
+	Uint32Buffer rt_rest_shape = Uint32Buffer(rt_rest_records + uint64_t(rt_instance_record) * 64ul);
 	mat4 rt_shape = transpose(mat4(uintBitsToFloat(uvec4(rt_rest_shape.v[0], rt_rest_shape.v[1], rt_rest_shape.v[2], rt_rest_shape.v[3])),
 			uintBitsToFloat(uvec4(rt_rest_shape.v[4], rt_rest_shape.v[5], rt_rest_shape.v[6], rt_rest_shape.v[7])),
 			uintBitsToFloat(uvec4(rt_rest_shape.v[8], rt_rest_shape.v[9], rt_rest_shape.v[10], rt_rest_shape.v[11])), vec4(0.0, 0.0, 0.0, 1.0)));
@@ -109,9 +113,11 @@ rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 // A merged MultiMesh: the BLAS holds every instance baked into the node's space, while raster runs vertex() on the
 // mesh with MODEL_MATRIX = node x instance. Give vertex() the same: the hit in the instance's own space, and the
 // instance's transform folded into the model matrices.
+mat4 rt_ixf = mat4(1.0);
+mat3 rt_ixf_inv3 = mat3(1.0);
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
-	mat4 rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
-	mat3 rt_ixf_inv3 = inverse(mat3(rt_ixf));
+	rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.
 	normal = normalize(transpose(mat3(rt_ixf)) * normal);
@@ -131,6 +137,11 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 
 // Captured geometry already went through vertex(); re-running it must only produce the varyings.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
+// A rested grass copy whose variant kept its vertex() inputs: the shading frame is vertex()'s own, run on the copy's
+// record at rest, as raster's rest pose has it (with its distance softening of the normal). The variant's frame mapped
+// through RT_REST_TRANSFORM would not be: that map is not orthogonal (width, view-facing shear), and the variant was
+// captured from canonical instance data, not this copy's.
+bool rt_rest_frame = false;
 vec3 rt_captured_vertex = vertex;
 vec3 rt_captured_normal = normal;
 vec3 rt_captured_tangent = tangent;
@@ -146,6 +157,16 @@ if (rt_captured) {
 		normal = rt_rest_tbn.normal;
 		tangent = rt_rest_tbn.tangent;
 		binormal = rt_rest_tbn.binormal;
+		if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
+			// The rest block is in the capture's space, as the positions: a merged MultiMesh's node space, with the
+			// instance's transform applied. vertex() takes its inputs in the instance's own space (the transform is in
+			// MODEL_MATRIX above), as raster gives them: take it back out, as for the hit point.
+			vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
+			normal = normalize(transpose(mat3(rt_ixf)) * normal);
+			tangent = normalize(rt_ixf_inv3 * tangent);
+			binormal = normalize(rt_ixf_inv3 * binormal);
+		}
+		rt_rest_frame = (rt_geom.flags & FLAG_REST_VARIANT) != 0u;
 	}
 }
 #endif
@@ -155,11 +176,15 @@ if (rt_captured) {
 
 if (rt_captured) {
 	vertex = rt_captured_vertex;
-	normal = rt_captured_normal;
-	tangent = rt_captured_tangent;
-	binormal = rt_captured_binormal;
+	if (!rt_rest_frame) {
+		normal = rt_captured_normal;
+		tangent = rt_captured_tangent;
+		binormal = rt_captured_binormal;
+		rt_modelview_normal_matrix = mat3(rt_default_modelview_matrix);
+	}
+	// The position stays the traced one, in the variant's space; the rest frame keeps vertex()'s normal matrix (node x
+	// record, as raster).
 	rt_modelview_matrix = rt_default_modelview_matrix;
-	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 }
 
 // Post-vertex transform: object-space -> view-space (mirrors rasterizer post-vertex,
@@ -169,6 +194,13 @@ normal = normalize(rt_modelview_normal_matrix * normal);
 // Flipped on back faces, as in raster.
 if (!rt_front_face) {
 	normal = -normal;
+}
+// A rested copy's geometric normal for the path's own tests (sides, offsets, the diffuse and backlit halves, wetness),
+// as a capture gives it: vertex()'s normal at rest, with its distance softening towards the ground. The variant's
+// stored normal is the canonical blade's, unsoftened, mapped by RT_REST_TRANSFORM from canonical instance data.
+vec3 rt_rest_geometry_normal = vec3(0.0);
+if (rt_rest_frame) {
+	rt_rest_geometry_normal = rt_side_checked_normal(rt_geom, normalize(mat3(inv_view_matrix) * (rt_front_face ? normal : -normal)), rt_front_face);
 }
 tangent = normalize(rt_modelview_normal_matrix * tangent);
 binormal = normalize(rt_modelview_normal_matrix * binormal);
