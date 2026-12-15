@@ -35,7 +35,6 @@
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/rendering_server_types.h"
 
-class RenderGeometryInstance;
 
 #ifdef XR_DISABLED
 // RendererSceneCull::render_camera is empty when XR is disabled, but
@@ -119,8 +118,6 @@ public:
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers) = 0;
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) = 0;
 	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) = 0;
-	// The renderer's geometry instance of a geometry instance RID, or null (freed, not geometry, no base yet).
-	virtual RenderGeometryInstance *instance_get_geometry_instance(RID p_instance) const = 0;
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material) = 0;
 

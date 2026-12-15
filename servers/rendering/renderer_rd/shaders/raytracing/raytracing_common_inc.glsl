@@ -153,6 +153,9 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	// The cage record table's address (x low, y high) and the TLAS index of the cage block's first record (z): a cage
 	// tet entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) finds the hit's record there.
 	uvec4 rt_cage_records;
+	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
+	// layout, then its rest records' address (2). FLAG_REST_VARIANT entries read it.
+	uvec4 rt_rest_tiles;
 };
 
 float get_rt_param(uint idx) {

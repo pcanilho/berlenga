@@ -118,9 +118,9 @@ void RenderGeometryInstanceBase::set_rt_shadow_caster(bool p_casts) {
 	rt_shadow_caster = p_casts;
 }
 
-void RenderGeometryInstanceBase::set_rt_rest_variants(const Vector<RID> &p_variants) {
+void RenderGeometryInstanceBase::set_rt_rest_variant_set(uint64_t p_set) {
 	bump_rt_generation();
-	rt_rest_variants = p_variants;
+	rt_rest_variant_set = p_set;
 }
 
 void RenderGeometryInstanceBase::set_rt_rest_variant_source(bool p_source) {

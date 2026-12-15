@@ -29,10 +29,29 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 	Uint32Buffer rt_cage_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
 }
+// A rested grass copy: its variant's entry is shared by every tile, so the copy's own record and RT_REST_TRANSFORM come
+// from its tile's slot. vertex() then runs on that record at rest (IN_RT_REST), with MODEL_MATRIX = node x record as
+// raster has it: the traced instance is node x record x RT_REST_TRANSFORM.
+mat4 rt_rest_shape_inverse = mat4(1.0);
+if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
+	Uint32Buffer rt_rest_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z) * 4ul);
+	uint rt_rest_word = rt_rest_table.v[0];
+	rt_instance_record = rt_rest_word & 0xFFFFu;
+	Uint32Buffer rt_rest_tile = Uint32Buffer((uint64_t(rt_rest_tiles.y) << 32ul | uint64_t(rt_rest_tiles.x)) + uint64_t(rt_rest_word >> 16u) * 32ul);
+	rt_geom.instance_data_address = uint64_t(rt_rest_tile.v[1]) << 32ul | uint64_t(rt_rest_tile.v[0]);
+	rt_geom.instance_data_layout = rt_rest_tile.v[2];
+	Uint32Buffer rt_rest_shape = Uint32Buffer((uint64_t(rt_rest_tile.v[4]) << 32ul | uint64_t(rt_rest_tile.v[3])) + uint64_t(rt_instance_record) * 64ul);
+	mat4 rt_shape = transpose(mat4(uintBitsToFloat(uvec4(rt_rest_shape.v[0], rt_rest_shape.v[1], rt_rest_shape.v[2], rt_rest_shape.v[3])),
+			uintBitsToFloat(uvec4(rt_rest_shape.v[4], rt_rest_shape.v[5], rt_rest_shape.v[6], rt_rest_shape.v[7])),
+			uintBitsToFloat(uvec4(rt_rest_shape.v[8], rt_rest_shape.v[9], rt_rest_shape.v[10], rt_rest_shape.v[11])), vec4(0.0, 0.0, 0.0, 1.0)));
+	rt_rest_shape_inverse = inverse(rt_shape);
+	rt_geom.flags &= ~FLAG_INSTANCE_XFORM;
+	rt_in_rest = true;
+}
 #ifdef RT_USES_INSTANCE_CUSTOM
 instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
 #endif
-read_model_matrix = mat4(RT_OBJECT_TO_WORLD);
+read_model_matrix = mat4(RT_OBJECT_TO_WORLD) * rt_rest_shape_inverse;
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
 // select the inverse-transpose form are not available to hit shaders.
 model_normal_matrix = mat3(read_model_matrix);
@@ -101,6 +120,11 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	model_normal_matrix = mat3(read_model_matrix);
 	rt_default_modelview_matrix = rt_default_modelview_matrix * rt_ixf;
 	rt_modelview_matrix = rt_default_modelview_matrix;
+	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
+}
+
+if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
+	rt_modelview_matrix = rt_default_modelview_matrix * rt_rest_shape_inverse;
 	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 }
 

@@ -817,6 +817,10 @@ enum {
 	// A merged MultiMesh of N copies of a V-vertex source: the attribute buffer is the source's, read at vertex i % V
 	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
 	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
+	// A grass rest variant entry shared by every rested copy of it (render_mode rt_vertex_rest_variants): the cage
+	// record table names the copy's tile slot and record, whose instance data and RT_REST_TRANSFORM the hit reads from
+	// the rest tile table (RaytracingParams::rt_rest_tiles).
+	RT_GEOM_FLAG_REST_VARIANT = 4096u,
 };
 
 // Facing state of the path traced triangles of one TLAS instance.
@@ -1112,6 +1116,7 @@ struct RTCaptureRequest {
 	bool recorded = false; // Set by the renderer once the capture draw is recorded; unrecorded requests count as pending.
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
 	void *cage_corners = nullptr; // Mesh surface drawn in place of the surface's own: its tetrahedral cage's corners.
+	bool rest_records = false; // The rest record pass of a grass tile (RenderRaytracing::RestTile): 64 bytes a copy.
 };
 
 // Inputs of the plan passes of one view, read once per frame. Plans read engine state only through these and
@@ -1487,6 +1492,7 @@ struct RTViewportState {
 	// the table giving each of its records' MultiMesh record (RT_GEOM_FLAG_CAGE_RECORD entries read it).
 	uint32_t cage_record_first = 0;
 	uint64_t cage_record_table_address = 0;
+	uint64_t rest_tile_table_address = 0; // This frame's rest tile table (RenderRaytracing::rest_tile_table).
 	RID tlas_transparent;
 	uint32_t tlas_transparent_max_instances = 0;
 
@@ -1983,6 +1989,54 @@ class RenderRaytracing {
 		RID pipeline;
 	} mm_records_shader;
 	bool _write_mm_records(uint32_t p_key_base, uint32_t p_row_offset);
+	// Grass rest variants (render_mode rt_vertex_rest_variants, RenderingServer.instance_set_rt_rest_variants;
+	// docs/ideas/grass-rest-variants.md). Each variant (a one-copy MultiMesh the cull lists apart) is captured once with
+	// IN_RT_REST; a tile past the rest distance then traces each copy as an instance of its variant's BLAS, through
+	// node x record x RT_REST_TRANSFORM, instead of a capture of its own. The record pass writes each copy's variant and
+	// transform into the tile's rest records, kept until its inputs change.
+	struct RestTile {
+		RID records; // 64 bytes a copy: RT_REST_TRANSFORM's rows, then RT_REST_VARIANT.
+		uint64_t address = 0;
+		uint32_t copies = 0; // Copies the records hold.
+		uint32_t capacity = 0; // Copies the buffer holds.
+		RTVertexCapture::Stamps inputs; // Of the records held.
+		uint64_t multimesh = 0; // Its MultiMesh's id: a surface cache reused for another starts over.
+		uint32_t frame = 0; // Last frame it was listed.
+		bool ready = false; // Its records are written.
+	};
+	HashMap<const void *, RestTile> rest_tiles; // By surface cache.
+	// Per variant set (RenderGeometryInstanceBase::rt_rest_variant_set): every variant captured when the TLAS was last
+	// built. A tile rests on its variants only then (is_rest_surface()).
+	HashMap<uint64_t, bool> rest_sets_ready;
+	// This frame's record passes: request index, arena offset and bytes, per surface cache.
+	struct RestRecordCopy {
+		const void *surf = nullptr;
+		uint32_t request = 0;
+		uint32_t arena_offset = 0;
+		uint32_t copies = 0;
+		RTVertexCapture::Stamps inputs;
+	};
+	LocalVector<RestRecordCopy> rest_record_copies;
+	// Per variant's geometry instance this frame: its captured entry, the BLAS rested copies trace.
+	struct RestVariantGeometry {
+		RT_GeometryData geometry;
+		RTGeometrySources sources;
+		RID blas;
+	};
+	HashMap<const void *, RestVariantGeometry> rest_variant_geometry;
+	LocalVector<uint32_t> rest_variant_table; // Per variant of a job: entry, mirrored entry, BLAS address (2 words).
+	LocalVector<uint32_t> rest_tile_table; // Per tile slot: instance data address (2), layout, records address (2), 3 pad.
+	RID rest_variant_table_buffer;
+	uint32_t rest_variant_table_capacity = 0;
+	RID rest_tile_table_buffer;
+	uint32_t rest_tile_table_capacity = 0;
+	uint64_t rest_tile_table_address = 0;
+	bool _rests_far(const void *p_surf) const;
+	bool _rest_variants_ready(const void *p_surf) const;
+	bool _rest_distance_test(const void *p_surf, bool p_off_view) const;
+	void _collect_rest_records(const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
+	void _upload_rest_tables(RTViewportState *p_state);
+	void _free_rest_tiles();
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	bool _write_cage_transforms(RTViewportState *p_state);
@@ -2516,6 +2570,8 @@ public:
 	// Queues the GPU-written records of p_count instanced MultiMesh copies (multimesh_tlas_records.glsl); returns the
 	// first record's index in the cage block.
 	uint32_t add_mm_record_job(const MMRecordJob &p_job, RID p_mm_buffer);
+	// After the capture draws: copies this frame's rest records from the capture arena into their tiles' buffers.
+	void copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests);
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }

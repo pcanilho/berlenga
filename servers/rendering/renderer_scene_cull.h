@@ -435,7 +435,7 @@ public:
 		BitField<RSE::ShadowRenderer> shadow_renderers = RSE::SHADOW_RENDERER_ALL;
 		RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO;
 		bool rt_rest_variant_source = false; // Linked as another instance's rest variant.
-		Vector<RID> rt_rest_variants; // instance_set_rt_rest_variants(): one-copy instances, the rest variants in order.
+		uint64_t rt_rest_variant_set = 0; // instance_set_rt_rest_variants(): key of its set in rt_rest_variant_sets.
 
 		bool casts_shadow_in(RSE::ShadowRenderer p_renderer) const { return is_shadow_cast_by(cast_shadows, shadow_renderers, p_renderer); }
 
@@ -1283,7 +1283,15 @@ public:
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
 	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants);
-	virtual RenderGeometryInstance *instance_get_geometry_instance(RID p_instance) const;
+	// Rest variant sets by key (hash of their RIDs), shared by every instance linked to the same variants.
+	struct RTRestVariantSet {
+		Vector<RID> variants;
+		uint32_t refs = 0;
+	};
+	HashMap<uint64_t, RTRestVariantSet> rt_rest_variant_sets;
+	HashMap<uint64_t, LocalVector<RenderGeometryInstance *>> rt_rest_variant_frame_sets; // Resolved per rendered view.
+	void _rt_rest_variant_set_unref(uint64_t p_key);
+	void _rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
 

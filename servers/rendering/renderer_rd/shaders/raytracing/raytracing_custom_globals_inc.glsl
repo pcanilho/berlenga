@@ -51,6 +51,7 @@ vec2 alpha_texture_coordinate = vec2(0.0);
 vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
 float rt_point_size = 1.0;
+bool rt_in_rest = false; // IN_RT_REST: a rested grass copy's hit (FLAG_REST_VARIANT).
 int rt_rest_variant = -1; // RT_REST_VARIANT / RT_REST_TRANSFORM: read only by the rest record pass.
 mat4 rt_rest_transform = mat4(1.0);
 int rt_instance_id = 0;
