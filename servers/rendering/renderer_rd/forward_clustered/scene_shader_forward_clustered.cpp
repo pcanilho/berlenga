@@ -1534,6 +1534,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
+		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
