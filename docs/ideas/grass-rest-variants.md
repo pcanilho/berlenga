@@ -41,6 +41,10 @@ of first builds at 500k triangles a frame (~8 tiles a frame).
   run) lists the copies with one of the tile's variants and an invertible, finite transform (4 B a copy after the
   records); the count comes back by async read-back and the tile traces on its variants only from then on. A tile's
   variant set or its size changing (relink) starts it over.
+- Refresh: records are double-buffered. The rest pose reads the world's maps through global uniforms, which can change
+  every frame, so a tile keeps tracing its current records while one refresh at a time is recorded and counted, then
+  swaps. Tiles without records go first (nearest first), then refreshes oldest first, under the per-frame budget.
+- Far tiles whose records are on their way wait (pending) instead of taking a capture they would drop.
   Redone only when the node, records, material, globals or instance uniforms change (no TIME, no camera), nearest
   first, up to 2M copies a frame (the pass draws vertex 0 of each copy only). Unlisted tiles free theirs after 120 frames.
 - Rest: a linked tile rests (distance and budget rules of rt_vertex_far_rest) only once its set's variants have BLASes
