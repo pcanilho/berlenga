@@ -112,8 +112,17 @@ static String _raygen_variant_preamble(uint32_t p_variant_mask) {
 
 // Shadow rays as inline ray queries (rendering/pathtracing/inline_shadow_rays; use_simple_shadows is its older
 // name). Read every frame, so a project or a bench can switch it while running.
+// inline_shadow_rays_auto: also inline while no traced material needs its own any-hit for shadows (last frame's), no
+// procedural instance and no swept spheres exist. The query then decides every candidate itself, with no callable
+// and no pipeline fallback, which is where it beats the traced ray (no any-hit launch, no payload, no live state saved
+// around a nested trace: NVIDIA RTX best practices; RTXPT traces visibility inline). A custom cut-out other than the
+// albedo's (grass back lighting, fire) turns it back to traced rays the next frame. Either way the image is the same.
 bool SceneShaderRaytracing::use_inline_shadow_rays() {
-	return bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET("rendering/pathtracing/use_simple_shadows"));
+	if (bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows"))) {
+		return true;
+	}
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto") && shadow_callable_materials.get() == 0 &&
+			procedural_instance_count.get() == 0 && !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres");
 }
 
 // Inline shadow rays hand custom hit groups' candidates to their shadow callables instead of tracing the ray again
@@ -1644,7 +1653,7 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
 	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
 	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
-	const bool inline_shadows = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays") || GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows");
+	const bool inline_shadows = use_inline_shadow_rays();
 	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
@@ -2164,6 +2173,12 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
 	if (shadow_call_compact) {
 		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
+	}
+	// rendering/pathtracing/inline_shadow_call_batch: custom candidates gathered during the query, one callable call per
+	// hit group after it (raytracing_inc.glsl, RTShadowCallData).
+	static const int shadow_call_batch = CLAMP(int(GLOBAL_GET("rendering/pathtracing/inline_shadow_call_batch")), 0, 4);
+	if (shadow_call_batch > 0) {
+		inject_define(sources, vformat("#define RT_SHADOW_CALL_BATCH\n#define RT_SHADOW_CALL_BATCH_MAX %du\n", shadow_call_batch));
 	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));

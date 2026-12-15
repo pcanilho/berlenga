@@ -385,6 +385,9 @@ public:
 	static uint32_t compute_scene_elision_flags();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
 	static inline SafeNumeric<uint32_t> procedural_instance_count{ 0u };
+	// Custom materials traced last frame whose shadow runs their own any-hit (RenderRaytracing::_refresh_custom_shader_slots),
+	// for rendering/pathtracing/inline_shadow_rays_auto. Unknown until the first traced frame.
+	static inline SafeNumeric<uint32_t> shadow_callable_materials{ UINT32_MAX };
 
 	static bool is_debug_vis_mode(int p_debug_mode) { return p_debug_mode != 0 && p_debug_mode != RT_DEBUG_TIMING_HEATMAP; }
 	static RSE::PathtracingDenoiser get_effective_denoiser(RID p_environment);
