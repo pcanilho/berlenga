@@ -704,6 +704,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			}
 
 			varying_names.sort_custom<StringName::AlphCompare>(); //ensure order is deterministic so the same shader is always produced
+			String resolve_save;
+			String resolve_interpolate;
 
 			for (int k = 0; k < varying_names.size(); k++) {
 				const StringName &varying_name = varying_names[k];
@@ -733,6 +735,22 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						decl += " = " + _typestr(varying.type) + "(0);\n";
 					}
 					r_gen_code.stage_globals[STAGE_FRAGMENT] += decl;
+					if (p_default_actions.emit_varying_resolve_macros && varying.stage == SL::ShaderNode::Varying::STAGE_VERTEX) {
+						// One copy per triangle corner, filled after each corner's vertex stage.
+						const String keep = "_vr_" + name_str;
+						const String dims = varying.array_size > 0 ? "[" + itos(varying.array_size) + "]" : String();
+						r_gen_code.stage_globals[STAGE_FRAGMENT] += type_str + " " + keep + "[3]" + dims + ";";
+						r_gen_code.stage_globals[STAGE_FRAGMENT] += "\n";
+						resolve_save += " " + keep + "[VR_CORNER_] = " + name_str + ";";
+						const bool smooth = ShaderLanguage::is_float_type(varying.type) && varying.interpolation != SL::INTERPOLATION_FLAT;
+						if (!smooth) {
+							resolve_interpolate += " " + name_str + " = " + keep + "[0];";
+						} else if (varying.array_size > 0) {
+							resolve_interpolate += " for (int _vr_k = 0; _vr_k < " + itos(varying.array_size) + "; _vr_k++) { " + name_str + "[_vr_k] = VR_BARY_.x * " + keep + "[0][_vr_k] + VR_BARY_.y * " + keep + "[1][_vr_k] + VR_BARY_.z * " + keep + "[2][_vr_k]; }";
+						} else {
+							resolve_interpolate += " " + name_str + " = VR_BARY_.x * " + keep + "[0] + VR_BARY_.y * " + keep + "[1] + VR_BARY_.z * " + keep + "[2];";
+						}
+					}
 				} else {
 					String vcode;
 					String interp_mode = _interpstr(varying.interpolation);
@@ -756,6 +774,11 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				}
 
 				index += inc;
+			}
+
+			if (p_default_actions.emit_varying_resolve_macros && p_default_actions.suppress_varying_io && !resolve_save.is_empty()) {
+				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_SAVE(VR_CORNER_)" + resolve_save + "\n");
+				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(VR_BARY_)" + resolve_interpolate + "\n");
 			}
 
 			if (!p_default_actions.suppress_varying_io && var_frag_to_light.size() > 0) {

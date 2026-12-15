@@ -1150,6 +1150,16 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 				driver->command_render_draw_indexed_indirect_count(p_command_buffer, count_instruction->buffer, count_instruction->offset, count_instruction->count_buffer, count_instruction->count_offset, count_instruction->max_draw_count, count_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
 			} break;
+			case DrawListInstruction::TYPE_DRAW_MESH_TASKS: {
+				const DrawListDrawMeshTasksInstruction *mesh_instruction = reinterpret_cast<const DrawListDrawMeshTasksInstruction *>(instruction);
+				driver->command_render_draw_mesh_tasks(p_command_buffer, mesh_instruction->group_count[0], mesh_instruction->group_count[1], mesh_instruction->group_count[2]);
+				instruction_data_cursor += sizeof(DrawListDrawMeshTasksInstruction);
+			} break;
+			case DrawListInstruction::TYPE_DRAW_MESH_TASKS_INDIRECT: {
+				const DrawListDrawIndirectInstruction *mesh_indirect_instruction = reinterpret_cast<const DrawListDrawIndirectInstruction *>(instruction);
+				driver->command_render_draw_mesh_tasks_indirect(p_command_buffer, mesh_indirect_instruction->buffer, mesh_indirect_instruction->offset, mesh_indirect_instruction->draw_count, mesh_indirect_instruction->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndirectInstruction);
+			} break;
 			case DrawListInstruction::TYPE_EXECUTE_COMMANDS: {
 				const DrawListExecuteCommandsInstruction *execute_commands_instruction = reinterpret_cast<const DrawListExecuteCommandsInstruction *>(instruction);
 				driver->command_buffer_execute_secondary(p_command_buffer, execute_commands_instruction->command_buffer);
@@ -2730,6 +2740,16 @@ void RenderingDeviceGraph::_print_draw_list(const uint8_t *p_instruction_data, u
 				print_line("\tDRAW INDEXED INDIRECT COUNT BUFFER ID", itos(count_instruction->buffer.id), "OFFSET", count_instruction->offset, "COUNT BUFFER ID", itos(count_instruction->count_buffer.id), "COUNT OFFSET", count_instruction->count_offset, "MAX DRAW COUNT", count_instruction->max_draw_count);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
 			} break;
+			case DrawListInstruction::TYPE_DRAW_MESH_TASKS: {
+				const DrawListDrawMeshTasksInstruction *mesh_instruction = reinterpret_cast<const DrawListDrawMeshTasksInstruction *>(instruction);
+				print_line("\tDRAW MESH TASKS", mesh_instruction->group_count[0], mesh_instruction->group_count[1], mesh_instruction->group_count[2]);
+				instruction_data_cursor += sizeof(DrawListDrawMeshTasksInstruction);
+			} break;
+			case DrawListInstruction::TYPE_DRAW_MESH_TASKS_INDIRECT: {
+				const DrawListDrawIndirectInstruction *mesh_indirect_instruction = reinterpret_cast<const DrawListDrawIndirectInstruction *>(instruction);
+				print_line("\tDRAW MESH TASKS INDIRECT BUFFER ID", itos(mesh_indirect_instruction->buffer.id), "OFFSET", mesh_indirect_instruction->offset, "DRAW COUNT", mesh_indirect_instruction->draw_count, "STRIDE", mesh_indirect_instruction->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndirectInstruction);
+			} break;
 			case DrawListInstruction::TYPE_EXECUTE_COMMANDS: {
 				print_line("\tEXECUTE COMMANDS");
 				instruction_data_cursor += sizeof(DrawListExecuteCommandsInstruction);
@@ -3605,6 +3625,24 @@ void RenderingDeviceGraph::add_draw_list_draw_indirect(RDD::BufferID p_buffer, u
 	instruction->type = DrawListInstruction::TYPE_DRAW_INDIRECT;
 	census_list.indirect_calls++;
 	census_list.indirect_draws += p_draw_count;
+	instruction->buffer = p_buffer;
+	instruction->offset = p_offset;
+	instruction->draw_count = p_draw_count;
+	instruction->stride = p_stride;
+	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+}
+
+void RenderingDeviceGraph::add_draw_list_draw_mesh_tasks(uint32_t p_x, uint32_t p_y, uint32_t p_z) {
+	DrawListDrawMeshTasksInstruction *instruction = reinterpret_cast<DrawListDrawMeshTasksInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawMeshTasksInstruction)));
+	instruction->type = DrawListInstruction::TYPE_DRAW_MESH_TASKS;
+	instruction->group_count[0] = p_x;
+	instruction->group_count[1] = p_y;
+	instruction->group_count[2] = p_z;
+}
+
+void RenderingDeviceGraph::add_draw_list_draw_mesh_tasks_indirect(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	DrawListDrawIndirectInstruction *instruction = reinterpret_cast<DrawListDrawIndirectInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndirectInstruction)));
+	instruction->type = DrawListInstruction::TYPE_DRAW_MESH_TASKS_INDIRECT;
 	instruction->buffer = p_buffer;
 	instruction->offset = p_offset;
 	instruction->draw_count = p_draw_count;
