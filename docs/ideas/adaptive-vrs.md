@@ -1,0 +1,152 @@
+# Content-adaptive variable rate shading (raster)
+
+Goal: cut the raster colour pass's fragment cost (the ground shader is the top raster cost on the meadow, 82 ms on the
+reference PC) without any visible loss, by shading flat, low-contrast parts of the frame at 2x1, 1x2, 2x2 or coarser,
+and keeping every pixel that carries visible detail at full rate.
+
+## What shipped titles and talks do (newest first)
+
+- **COD Modern Warfare 4, "Variable Rate Ray Tracing" (Olejnik, SIGGRAPH 2026 Advances).** Rays per pixel from
+  disocclusion, temporal gradients and the previous frame's TAA "VRS mask". Raster VRS is still the input mask; the
+  talk moves the same idea to ray budgets. Takeaway for us: the raster rate image is a by-product the PT side can
+  reuse later (not in this change).
+- **DOOM: The Dark Ages, "Variable Rate Compute Shaders" (id Software + Xbox ATG, GDC 2026, Microsoft write-up Apr
+  2026).** Hardware VRS paid off on DOOM Eternal's forward passes; the visibility buffer moved shading to compute, so
+  they emulate VRS in compute (about 1 to 2 ms at 60 Hz, heavy deferred passes about 30% cheaper). Our raster path is
+  still forward clustered (the visibility buffer is phase 1 only, docs/ideas/visibility-buffer.md), so hardware VRS
+  on the colour pass is the matching tool now; VRCS is the follow-up if phase 2 ever lands.
+- **World of Warcraft: The War Within, VALAR (Intel + Blizzard, Dec 2024).** Rate mask from the previous frame's
+  final colour with the NVIDIA estimator below (environment luminance 0.05, quarter-rate factor 2.13), thresholds
+  0.25 to 0.33 "standard". **Alpha-tested draws (shaders with discard) are forced to 1x1 with the combiners**: under
+  coarse shading a discard drops the whole coarse pixel and the coarse derivatives pick blurrier mips, which gave
+  black edge pixels on foliage. 1.09x to 1.20x frame speedups.
+- **Unreal Engine 5 Contrast Adaptive Shading (r.VRS.ContrastAdaptiveShading, 5.1 to 5.5).** "Variable Rate Shading
+  based on the luminance from the previous frame's post process output"; edge threshold 0.2, conservative 0.1.
+- **Gears 5 / Gears Tactics tier 2 (Microsoft, 2020-2021).** Sobel on the luminance of the final colour at the end of
+  post-processing, used next frame; base pass, lighting, SSR, translucency; shadow passes excluded (the image is the
+  camera's). 8 to 14% at 4K on PC; "Quality" preset "no perceptible impact".
+- **Call of Duty: Modern Warfare (Drobot, SIGGRAPH 2020 Advances).** Software VRS in a forward+ renderer at "a
+  resolution matching image frequency"; background for why the estimator must follow image frequency, not geometry.
+- **NVIDIA Adaptive Shading (Yang et al., "Visually Lossless Content and Motion Adaptive Shading in Games", I3D/PACMCGIT
+  2019).** The principled estimator the others build on, validated by a user study as visually lossless:
+  - luma of the previous frame's final image in linear RGB, I = 0.299 R + 0.587 G + 0.114 B;
+  - error of half-rate shading along x (and y separately): E = sqrt(1/(N-1) sum ((I_i - I_(i-1)) / 2)^2) per tile;
+  - quarter rate error approximated by k E with k = 2.13 (1/f image spectrum fit);
+  - Weber-law just-noticeable difference tau = t (I_avg + l), t = 0.15 and l = 0.05 at 76 pixels per degree
+    (27" 4K at 25"), lower PPD needs a lower t;
+  - full rate if E >= tau, quarter if k E < tau, half otherwise, x and y independent, no 4x4 by default;
+  - previous image reprojected to the current frame (motion vectors, or depth + camera matrices for camera motion
+    only); disocclusions forced to full rate; neighbouring tiles at most one rate step apart;
+  - only opaque, non alpha-tested forward passes; 16x16 tiles; 0.2 to 0.3 ms at 4K on an RTX 2080; 5 to 20% of the
+    frame, 20 to 60% of the VRS passes.
+- **Riftbreaker (AMD FidelityFX VRS, 2022).** Luminance variance cutoff per resolution range (0.025 / 0.035 / 0.040);
+  bloom must not take VRS (square artefacts). Background only.
+
+No 2025-2026 source replaces the NVIDIA estimator for forward raster passes; the newest titles (WoW 2024, UE 5.x)
+still ship it or a cruder edge test.
+
+## What the fork does (built)
+
+Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), default for the main viewport through
+`rendering/vrs/mode` = Adaptive. Forward clustered only (the mobile renderer leaves the rate image at 1x1).
+
+1. **Analyse** (end of frame N, right after tonemapping, before 2D): a compute pass reads the tonemapped image at the
+   centre of every internal (render resolution) pixel, so with DLSS the error is measured as displayed at the
+   internal pixels' stride. Per VRS tile (the device's attachment texel, 16x16 on NVIDIA): E_x, E_y and I_avg of
+   linear luma (NVIDIA estimator above) into a small RGBA16F tile image.
+2. **Rate** (frame N+1, after the depth prepass, before the opaque pass): per tile, five depth samples (centre and
+   four inset corners) are reprojected into frame N with the camera matrices (the reprojection the motion vector
+   debug view uses); the worst ratio E / tau among them decides x and y, quarter only where k E < tau, never 4x4,
+   and one step at most coarser than the four neighbours. A sample off the previous screen, or no analysis in frame
+   N (first frame, resize, HDR output, MSAA 2D, XR), keeps the tile at 1x1.
+3. **Exclusions per draw** (WoW 2024, NVIDIA 2019): every pipeline whose shader can discard (alpha scissor, alpha
+   hash, alpha to coverage, any DISCARD), except a camera cut-out discard compiled out for that draw
+   (CAMERA_CUTOUT_REACH false), takes fragment size 1x1 with combiner KEEP, KEEP, so the attachment never coarsens
+   it. Shadow, depth, sky-bake and probe passes have no rate attachment.
+
+Settings (read every frame): `rendering/vrs/adaptive_sensitivity` t, default **0.04** (see "Cloud check" below:
+NVIDIA's user-study 0.15, for 76 PPD, and even 0.10 soften leaf litter at a 100% crop here). 0 turns adaptive shading
+off at run time (all tiles 1x1, the A/B switch). `rendering/vrs/adaptive_environment_luminance`
+l, default 0.05 (NVIDIA, WoW). Restart setting `rendering/vrs/mode` (0 = upstream, no rate attachment at all).
+
+Debug: BERLENGA_VRS_STATS=1 prints, every 120 frames, the share of tiles at each rate (CPU readback of the rate
+image, debug only).
+
+## Cloud check (8 Dec, lavapipe)
+
+Lavapipe (Mesa 25/26) does not expose VK_KHR_fragment_shading_rate, so the cloud cannot draw coarse pixels. The two
+compute passes were run as they are on real frames through RenderingDevice (/tmp test harness: analyse, then rate
+without reprojection): their rate image matches a NumPy port of the estimator on 99.9% of tiles. Coarse shading was
+then simulated by averaging each coarse pixel's full-rate pixels; this is pessimistic at geometry edges and thin
+blades (real VRS keeps per-pixel coverage there, so a thin stem keeps its colour), and fair for texture detail inside
+a surface, which is what VRS really loses. Plants bench, bracken patch on beech litter, 960x540:
+
+| t | tiles coarser than 1x1 | worst 256 px tile PSNR (simulated) |
+|---|---|---|
+| 0.10 | 53% | 35.2 dB (litter visibly softened at 100%) |
+| 0.06 | 42% | 40.0 dB |
+| 0.04 | 30% | 45.6 dB |
+| 0.025 | 24% | 50.7 dB |
+
+0.04 is the default: the first value that passes perf_gate's 45 dB worst-tile bar on the pessimistic simulation. The
+estimator's weakness shows here: E is an RMS over the 16x16 tile, so a few leaves on flat ground average down to a
+low error. The PC A/B times 0.04, 0.06 and 0.10 and compares crops, so the default can move up if the real coarse
+shading keeps the litter at 0.06 or 0.10.
+
+## Gate (no visual loss)
+
+Eye check also for thin geometry in coarse tiles (grass blades, stems): a coarse pixel's shading sample sits at the
+coarse pixel's centre, which can lie outside a thin triangle, so its attributes are extrapolated (Microsoft's VRS spec,
+"center" interpolation); a blade that changes colour or flickers there would be a loss.
+
+Raster frame with adaptive on and off in one launch (--fixed-fps 30, the grass shaders read TIME), 100% crops of
+ground, grass edges, plant silhouettes and sky; tools/perf_gate.py image PSNR per tile plus eye check. Off must stay
+byte-identical to the fork before this change when `rendering/vrs/mode` = 0.
+
+## Other passes: path traced frame, motion, shadows, fog (8 Dec)
+
+Checked where else coarse shading could cut cost:
+
+- Path traced frame. The trace replaces the opaque and motion vector passes (render_forward_clustered_pt.cpp), the
+  sun and lights use ray queries instead of shadow maps (`shadows_from_ray_queries`), and the volumetric fog is a
+  compute pass over froxels. What is left on the raster side is the sky setup and the transparent layer. In the
+  7 Dec 4090 canopy profile (pc-results/restir_7dec) all of it is about 0.2 ms of a 34 ms frame (trace 23.6 ms,
+  ReSTIR reuse 7.4 ms, DLSS 2.2 ms, fog 0.11 ms). Nothing for VRS to win there; PT frames stay at 1x1.
+- Motion pass (raster frames with upscaling). It draws into the colour pass framebuffer, which carries the VRS
+  attachment, so the adaptive rate already covers it. Coverage, depth and the choice of surface stay per pixel at a
+  coarse rate; only the interpolated motion vector inside one surface is taken at the coarse fragment centre, an
+  error well under a pixel on the calm tiles that get coarse rates. The PC crop gate (TAA/DLSS on) covers it. The
+  pass's cost is still to be split into vertex and fragment work (next-batch-motion-diag.md): if it is vertex
+  bound, no shading rate helps it.
+- Shadow passes. Depth only: no fragment shader runs except for discard materials, which are forced to 1x1 anyway.
+  The shading rate cannot reduce rasterisation or depth testing, so VRS gives nothing. The shadow cost levers are
+  caching and LOD (shadow caching thread, shadow-only blade LODs).
+- Volumetric fog and other full screen compute. Already decoupled from the pixel grid (froxels). Variable rate
+  compute (DOOM TDA) only pays for full screen compute shading, which this fork does not have until a visibility
+  buffer resolve exists.
+- The path traced counterpart is Variable Rate Ray Tracing (Olejnik, SIGGRAPH 2026 Advances, COD MW4):
+  undersampling stable tiles with temporal reconstruction, supersampling disocclusions, a ray budget load balancer
+  and temporal gradients (Schied A-SVGF) to detect change. It is built around the engine's own temporal denoiser.
+  Here DLSS RR is the denoiser and its guide documents no sparse or variable ray input, so skipped pixels would
+  reach RR as holes; the parts that fit are per pixel path continuation (PT bounce cost owner) and reservoir reuse
+  in stable areas (ReSTIR owner), not a raster change.
+
+## Not built (follow-ups)
+
+- Motion adaptation (NVIDIA eq. 17-22, display persistence blur): needs per-object velocity, not only the camera's;
+  wind-swayed plants would be judged blurrier than they are.
+- Per fine pixel coverage under coarse shading for alpha-tested materials (gl_SampleMask with VRS, D3D12 tier 2 /
+  Vulkan fragmentShadingRateWithShaderSampleMask): no shipped title documents it; the plants here have no alpha test.
+- Variable rate compute (DOOM TDA) for full-screen compute passes, if the visibility buffer phase 2 lands.
+
+## Sources
+
+- https://advances.realtimerendering.com/s2026/ (Olejnik, Variable Rate Ray Tracing in COD MW4)
+- https://developer.microsoft.com/games/articles/2026/04/variable-rate-compute-shaders-doom-the-dark-ages/
+- https://www.intel.com/content/www/us/en/developer/articles/technical/velocity-luminance-adaptive-rasterization.html
+- https://indxzero.github.io/ue544cvarwiki/articles/r.vrs.contrastadaptiveshading.edgethreshold
+- https://devblogs.microsoft.com/directx/gears-vrs-tier2/
+- https://research.activision.com/publications/2020-09/software-based-variable-rate-shading-in-call-of-duty--modern-war
+- http://leiy.cc/publications/nas/nas-pacmcgit.pdf
+- https://gpuopen.com/learn/integrating-vrs-in-the-riftbreaker/
+- https://learn.microsoft.com/en-us/windows/win32/direct3d12/vrs
