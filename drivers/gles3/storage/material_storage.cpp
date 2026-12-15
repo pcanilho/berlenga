@@ -1261,6 +1261,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["MODEL_MATRIX"] = "model_matrix";
 		actions.renames["MODEL_NORMAL_MATRIX"] = "model_normal_matrix";
 		actions.renames["VIEW_MATRIX"] = "scene_data_block.data.view_matrix";
+		// No mesh parts under MultiMesh records here: a part's assembly is its own instance.
+		actions.renames["ASSEMBLY_MATRIX"] = "model_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "instance_custom";
 		actions.renames["INV_VIEW_MATRIX"] = "scene_data_block.data.inv_view_matrix";
 		actions.renames["PROJECTION_MATRIX"] = "projection_matrix";
 		actions.renames["INV_PROJECTION_MATRIX"] = "inv_projection_matrix";
@@ -1280,6 +1283,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["INSTANCE_ID"] = "gl_InstanceID";
 		actions.renames["VERTEX_ID"] = "gl_VertexID";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
+		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
+		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1297,10 +1302,34 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["OUTPUT_IS_SRGB"] = "SHADER_IS_SRGB";
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "IN_SHADOW_PASS";
+		actions.renames["SHADOW_TEXEL"] = "0.0"; // No per-texel caster thinning in Compatibility.
 		actions.renames["PREVIOUS_FRAME"] = "false";
+		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_VALID"] = "false";
+		// No one-call motion vectors here (step 3g): PREVIOUS_VERTEX goes to a dummy.
+		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
+		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
+		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.data.main_cam_inv_view_matrix";
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "false";
+		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_RAY_TRACING"] = "false";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1413,9 +1442,12 @@ MaterialStorage::MaterialStorage() {
 		actions.usage_defines["BENT_NORMAL_MAP"] = "#define BENT_NORMAL_MAP_USED\n";
 		actions.usage_defines["COLOR"] = "#define COLOR_USED\n";
 		actions.usage_defines["INSTANCE_CUSTOM"] = "#define ENABLE_INSTANCE_CUSTOM\n";
+		actions.usage_defines["ASSEMBLY_CUSTOM"] = "#define ENABLE_INSTANCE_CUSTOM\n";
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
+		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -1598,6 +1630,11 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["REPROJECTION_SEGMENTS"] = "1u";
 		actions.renames["segment_front_transmittance"] = "sky_segment_front_transmittance";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
+		// No far panorama here (rendering/environment/sky/far_panorama): never drawn, nothing to read.
+		actions.renames["AT_PANORAMA_PASS"] = "false";
+		actions.renames["PANORAMA_ORIGIN"] = "vec4(0.0)";
+		actions.renames["far_panorama"] = "sky_far_panorama";
+		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
 		actions.render_mode_defines["disable_fog"] = "#define DISABLE_FOG\n";

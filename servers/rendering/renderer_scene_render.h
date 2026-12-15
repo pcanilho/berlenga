@@ -56,6 +56,8 @@ public:
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) = 0;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) = 0;
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
+	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
+	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
 
 	/* Lights matched up to Geometry Instances */
 	virtual uint32_t get_max_lights_total() = 0;
@@ -321,10 +323,17 @@ public:
 		PagedArray<RenderGeometryInstance *> dynamic_instances;
 		bool cached = false;
 		bool static_redraw = true;
-		// A directional cascade's still part kept in one of three layers per cascade (docs/ideas/shadow-caching.md):
-		// it is in `cache_layer` (0 to 2). With `static_redraw` the whole layer is drawn with `instances`;
-		// otherwise, with `scroll`, the layer last drawn (`copy_layer`) is first copied across by the window's
-		// move (`copy_from` in it to `copy_to` in this one, `copy_size` texels), and then each of the
+		// A directional cascade drawn for this frame's camera alone (cull_hidden_casters): its casters that move
+		// (`dynamic_instances` when cached, else `instances`) may be culled to what the camera sees, which samples it
+		// between these view depths; receivers grow by soft_expand (the soft shadows' widest blocker search).
+		bool receiver_masked = false;
+		float receiver_near = 0.0;
+		float receiver_far = 0.0;
+		float soft_expand = 0.0;
+		// A directional cascade's still part kept in a texture of the light's pool (docs/ideas/shadow-caching.md):
+		// it is in `cache_layer` (0 to 7). With `static_redraw` the whole layer is drawn with `instances`;
+		// otherwise, with `scroll`, the layer last drawn (`copy_layer`, the same one) is first copied across by the
+		// window's move (`copy_from` in it to `copy_to` in this one, `copy_size` texels), and then each of the
 		// `redraw_rect_count` rectangles (texels of the layer) drawn again with its own casters. No scroll and no
 		// rectangle: the layer holds as it is.
 		static constexpr int MAX_REDRAW_RECTS = 8;
@@ -391,7 +400,12 @@ public:
 
 	virtual void render_scene(const Ref<RenderSceneBuffers> &p_render_buffers, const CameraData *p_camera_data, const CameraData *p_prev_camera_data, const PagedArray<RenderGeometryInstance *> &p_instances, const PagedArray<RID> &p_lights, const PagedArray<RID> &p_reflection_probes, const PagedArray<RID> &p_voxel_gi_instances, const PagedArray<RID> &p_decals, const PagedArray<RID> &p_lightmaps, const PagedArray<RID> &p_fog_volumes, RID p_environment, RID p_camera_attributes, RID p_compositor, RID p_shadow_atlas, RID p_occluder_debug_tex, RID p_reflection_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, const RenderShadowData *p_render_shadows, int p_render_shadow_count, const RenderSDFGIData *p_render_sdfgi_regions, int p_render_sdfgi_region_count, float p_window_output_max_value, const RenderSDFGIUpdateData *p_sdfgi_update_data = nullptr, RenderingServerTypes::RenderInfo *r_render_info = nullptr, const RTCullData *p_rt_cull = nullptr, RID p_viewport = RID()) = 0;
 
-	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) = 0;
+	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, bool p_bake_pass = false) = 0;
+	// RenderingServer.scenario_bake_material_prepare(): the bake pass's framebuffer, ahead of the first bake.
+	virtual void material_bake_prepare(RID p_framebuffer) {}
+	// RenderingServer.scenario_bake_material_is_ready(): true when drawing these into the prepared framebuffer waits for
+	// no pipeline compilation (one still compiling is queued at high priority).
+	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) { return true; }
 	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
 
 	virtual void set_scene_pass(uint64_t p_pass) = 0;

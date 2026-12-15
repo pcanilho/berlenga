@@ -1148,6 +1148,10 @@ DisplayServerWeb::DisplayServerWeb(const String &p_rendering_driver, DisplayServ
 		if (!emscripten_webgl_enable_extension(webgl_ctx, "OVR_multiview2")) {
 			print_verbose("Failed to enable WebXR extension.");
 		}
+		// Berlenga: shader compiles that do not block the page while the boot splash is up (ShaderGLES3).
+		if (!emscripten_webgl_enable_extension(webgl_ctx, "KHR_parallel_shader_compile")) {
+			print_verbose("KHR_parallel_shader_compile not available: shaders compile a few per frame under the boot splash.");
+		}
 		RasterizerGLES3::make_current(false);
 
 	} else {

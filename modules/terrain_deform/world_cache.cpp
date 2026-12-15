@@ -27,6 +27,7 @@
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
 #include "core/object/object.h"
+#include "core/object/ref_counted.h"
 #include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
@@ -75,6 +76,9 @@ SafeNumeric<uint64_t> evicted_count;
 SafeNumeric<uint64_t> evicted_bytes;
 uint64_t budget = 0; // bytes, 0 = no cap
 const int64_t DEFAULT_BUDGET_MB = 4096;
+// The largest piece a load takes (decompressed in one buffer). A grown woodland stand is about 2.5 GB of meshes (the
+// deer wood's beech stand: 90M vertices, 200M indices), past the 2 GB this was.
+const uint64_t MAX_RAW = uint64_t(8) << 30;
 const uint32_t FILE_MAGIC = 0x31435742; // "BWC1"
 const uint64_t HEADER_SIZE = 20; // magic, raw size (u64), packed size, reserved
 
@@ -246,7 +250,7 @@ void keep_budget(const String &p_path, uint64_t p_size) {
 
 } // namespace
 
-WorldCacheKey::WorldCacheKey(const char *p_stage) {
+WorldCacheKey::WorldCacheKey(const char *p_stage, CodeKey p_code) {
 	resolve();
 	stage = p_stage;
 	CryptoCore::SHA256Context *c = memnew(CryptoCore::SHA256Context);
@@ -255,7 +259,9 @@ WorldCacheKey::WorldCacheKey(const char *p_stage) {
 	const char tag[] = "berlenga world cache 3"; // 2: large pieces by XXH64 digest; 3: code fingerprint, not the exe
 	bytes(tag, sizeof(tag));
 	bytes(p_stage, strlen(p_stage) + 1);
-	bytes(code_key, sizeof(code_key));
+	if (p_code == CODE_KEY_BUILD) {
+		bytes(code_key, sizeof(code_key));
+	}
 }
 
 WorldCacheKey::~WorldCacheKey() {
@@ -286,6 +292,9 @@ bool WorldCacheKey::object(const Object *p_object) {
 		value(uint8_t(0));
 		return true;
 	}
+	// A RefCounted nothing holds (on the stack, or not yet in a Ref) would be freed when this Variant lets go of it.
+	const RefCounted *rc = Object::cast_to<RefCounted>(p_object);
+	ERR_FAIL_COND_V_MSG(rc && rc->get_reference_count() == 0, false, "WorldCacheKey: a RefCounted object must be held by a Ref to be keyed.");
 	const Variant v(const_cast<Object *>(p_object));
 	int len = 0;
 	if (encode_variant(v, nullptr, len, true) != OK || len <= 0) {
@@ -396,7 +405,7 @@ bool WorldCache::load_any(const char *p_stage, const String &p_name, Vector<uint
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	uint64_t raw = 0;
 	Vector<uint8_t> src;
-	if (!read_piece(p_stage, p_name, raw, src) || raw > (uint64_t(1) << 31)) {
+	if (!read_piece(p_stage, p_name, raw, src) || raw > MAX_RAW) {
 		note_load(p_stage, p_name, t0, false);
 		return false;
 	}
@@ -415,11 +424,14 @@ void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t 
 	if (!is_enabled()) {
 		return;
 	}
+	if (uint64_t(p_size) > MAX_RAW) {
+		return; // A piece no load would take.
+	}
 	Vector<uint8_t> dst;
 	dst.resize(Compression::get_max_compressed_buffer_size(int64_t(p_size), Compression::MODE_ZSTD));
 	const int64_t packed = p_size > 0 ? Compression::compress(dst.ptrw(), p_data, int64_t(p_size), Compression::MODE_ZSTD) : 0;
-	if (packed < 0) {
-		return;
+	if (packed < 0 || packed > int64_t(UINT32_MAX)) {
+		return; // The header holds the packed size in 32 bits.
 	}
 	if (!make_shard(p_name)) {
 		return;

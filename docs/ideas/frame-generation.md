@@ -35,7 +35,7 @@ figure for benches. This note covers those four.
     the backbuffer, same size; **UI colour and alpha** (`kBufferTypeUIColorAndAlpha`), RGB premultiplied by alpha,
     alpha 0 where there is no UI. The composite rule is `final.rgb = ui.rgb + (1 - ui.a) * hudless.rgb`. Alpha
     needs enough precision (not R10G10B10A2). Newer SDKs add `kBufferTypeUIAlpha` (alpha only, preferred) and
-    `enableUserInterfaceRecomposition`; neither exists in the 2.10 headers this fork ships.
+    `enableUserInterfaceRecomposition`; neither existed in the 2.10 headers; the 2.14.16 headers bring both (docs/ideas/streamline-2-14.md).
   - Lifecycle: `eValidUntilPresent` for inputs valid at present; per-frame tags (`slSetTagForFrame`).
   - `DLSSGOptions::numFramesToGenerate` (1 = 2x, 3 = 4x), capped by `DLSSGState::numFramesToGenerateMax`
     ("if 1, multi-frame is unsupported"). `eDynamic` (Dynamic Multi Frame Generation) needs

@@ -247,6 +247,8 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 #endif
 }
 
+vec3 previous_vertex_unused; // PREVIOUS_VERTEX: no one-call motion vectors in this renderer.
+
 void vertex_shader(in vec3 vertex,
 #ifdef NORMAL_USED
 		in vec3 normal_highp,
@@ -437,6 +439,14 @@ void vertex_shader(in vec3 vertex,
 
 #ifdef Z_CLIP_SCALE_USED
 	float z_clip_scale = 1.0;
+#endif
+
+// The path tracer's rest variant outputs (RT_REST_VARIANT, RT_REST_TRANSFORM): only its record pass reads them.
+#ifdef RT_REST_VARIANT_USED
+	int rt_rest_variant = -1;
+#endif
+#ifdef RT_REST_TRANSFORM_USED
+	mat4 rt_rest_transform = mat4(1.0);
 #endif
 
 	float roughness_highp = 1.0;
@@ -838,6 +848,9 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true

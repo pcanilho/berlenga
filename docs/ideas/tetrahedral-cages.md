@@ -133,6 +133,38 @@ cluster-based acceleration structures.
   1.54 m, a about 0.24) needs 6 cells for 1 cm, the 20 m/s bend (4.65 m) about 11. Today's fixed minimum of 6 cells
   per axis holds the 7 m/s case; the builder will take n along the plant's height from these bounds.
 
+- Build cost (13 Dec). Steady frames spend about 0.5% of the cages bench's CPU in the engine (perf, lavapipe), so the
+  CPU cost of cages is their build: a 660k-triangle surface (a grove's size) took about 3 s of CPU on the cloud box
+  for its three levels, all on the render thread in one frame (the 4090 batch saw 133 ms of builds per 60 frames on
+  the meadow). Changes, each against the established method:
+  - Point location in Kuhn's split (Freudenthal's triangulation, as in piecewise linear continuation and simplex
+    noise): the tet holding a point is given by the order of its coordinates in the cell. A triangle whose three
+    corners lie strictly inside one tet (by 1e-7 in barycentrics, so the neighbours' clips leave nothing of area) is
+    its own piece, with no clipping against the cell's six tets. Most triangles are far smaller than a cell.
+  - Piece vertices are keyed by their source triangle, so they are deduplicated in a short per-triangle list instead
+    of a map over the whole mesh. The ids come out in the same order.
+  - Together: 3005 to 605 ms for the three levels of that surface, and every output array identical (hash of all of
+    them, four test meshes).
+  - The build runs on the worker pool, as engines build streamed assets off the render thread; the mesh traces
+    without its cage meanwhile and counts as pending, as it did while queued. Its piece meshes upload one level a
+    frame, then the BLASes and tables land in the next frame. Lavapipe, 640k-triangle column: the render thread
+    spends 196 ms over 4 frames (the largest level's upload about 106 ms) instead of about 3 s in one.
+  - `rendering/pathtracing/tet_cage_async_build` (on). Off, the frame that starts a build waits for it, so each cage
+    lands on the same frame in every launch: images are bit-identical to the synchronous build (cages bench, 0 px
+    at 640x360, and the 640k column). With it on, launches differ only by the frame a cage lands on (LOD history:
+    about 400 px at 47-52 dB on the cages bench). The cages bench builds synchronously unless `--async-builds`; the
+    grass bench takes `--cage-sync`. `RT_CAGE_BUILD_STATS=1` prints each build's worker and render thread time.
+  - Upload budget (15 Dec): one step a view made a meadow's 144 small grass cages take about 580 views to land (each
+    has three levels and a BLAS step), and every surface waiting on one counts as pending, so stills and the Precheck
+    memory stage waited about 25 minutes on lavapipe at 2.6 s a frame. Steps now run oldest first while the view's
+    bytes stay within `rendering/pathtracing/tet_cage_upload_budget_mb` (8 MB; a level's piece arrays, and the BLAS
+    step at all its levels' bytes); the view's first step always runs, so a grove's tens-of-MB level still lands one a
+    view. It matches the geometry pool's pace (`rendering/streaming/max_page_uploads`, 64 pages of 128 KB = 8 MB a frame,
+    geometry-streaming-pool.md). 0 restores one step a view.
+  - Next, if the 4090 shows the uploads matter: weld piece vertices that sit on a source vertex or source edge (now
+    one per piece corner per triangle, about 3 times the source's vertices), which cuts the upload and the cage
+    memory.
+
 ## Step 3 design (4 Dec)
 
 What the code has, and how cage animation fits it:

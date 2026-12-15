@@ -1,0 +1,138 @@
+# Plants from instanced parts (assemblies)
+
+Paulo picked "Start Nanite path in parallel now" (14 Dec 2026): the trees' instanced shoots (trees.md 9j) become an
+engine feature. A plant is a base mesh (trunk and limbs) plus parts (shoots, leaves, culms, fronds) placed by
+transforms inside it, drawn in raster and traced in the path tracer. Target: a deer wood tree variant from some
+620 MB of mesh to tens of MB.
+
+## Where we start (14 Dec, fork main e4da94d1)
+
+- Near tree meshes record their leafy twigs and draw them from 18 prototype shoots: deer wood near meshes 3,246 MB to
+  755 MB, glade oak variant 860 MB to 134 MB (trees.md 9j). Leaf area, crown shade and close-up colour within 2%.
+- The parts ride on mesh metadata (`tree_shoots`) and VegetationField3D adds a MultiMeshInstance3D per tree and
+  prototype (some 8,500 nodes in the beech stand's near cells). Nothing else (a plain MeshInstance3D, a bench, HLOD)
+  draws them.
+- Path tracer: `RenderingServer.multimesh_set_rt_merged` bakes a variant's shoot MultiMesh into one BLAS that every tree
+  shares (one TLAS entry per tree and prototype). BLAS memory is that of the grown leaves, unchanged.
+- Far meshes (1,445 MB in the deer wood) keep LOD 0 with relief bark and twin leaves for the path tracer: untouched.
+
+## How others do it (latest first)
+
+- **Unreal 5.7-5.9 Nanite Assemblies** (docs, UE 5.9; Witcher 4 demo, Unreal Fest Orlando 2025): an assembly is a
+  base mesh plus up to 65k part instances (position, rotation, scale), one level only (no assemblies of assemblies).
+  Part clusters go into the final mesh hierarchy at build time without duplicating part geometry; part transforms are
+  applied during cluster culling; part root clusters merge into the lowest levels, so a far assembly is one cluster
+  (an internal HLOD) and far parts lose their identity. Each assembly keeps its own copy of part data. Witcher 4's
+  largest tree: 3.5 GB to 29 MB on disk, streaming memory for one view 36 MB to 2.7 MB; 500k instances of dozens of
+  variants, 1-10 M polygons each. Example tree: 41 M triangles from 12 parts, 2,160 part instances, 850 bones. The
+  docs say nothing about ray tracing; press (JPR, 20 Oct 2026) says Nanite traces simplified fallback proxies.
+- **NVIDIA, Real-time Path Tracing of Massive Dynamic Foliage** (HPG 2026; JPR summary 20 Oct 2026): 60 M animated
+  plants over 25 km2 path traced at 60 fps on an RTX 4090 (1440p to 4K DLSS, 1 spp, 2 bounces). Plants are skeletons
+  of rigid part meshes; the first LOD steps merge bones and meshes (fewer instances, error bounded by expected sway in
+  strong wind); fine leaves become opacity micromaps on proxy triangles where cheaper; past an animation cutoff plants
+  are rigid instances; partitioned TLAS rebuilt per frame from a quadtree (partitions of up to 1,024 instances).
+  Screen-space error 1 px for edge contraction, 4 px for OMMs and instance merging.
+- **AMD, Ray Tracing Massive Amounts of Animated Geometry** (Gruen, HPG 2026): static BVHs inside deforming
+  tetrahedral cages, 25k animated plants, about 47x less BVH memory. The fork has cages already (cage-lod.md).
+- Two-level hardware RT (DXR, Vulkan) has no nested instancing: a part inside a plant inside a forest is either a
+  TLAS entry per part per plant, or the plant's parts baked into one BLAS per variant. The paper and Unreal's own HWRT
+  forest reports both keep instance counts bounded by merging parts by LOD and culling groups (instanced-forests.md).
+
+## Plan
+
+1. **Mesh parts in the RenderingServer** (done, b3182f65). `mesh_set_parts(mesh, multimeshes)` / `ArrayMesh.parts`:
+   MultiMeshes whose records sit in the mesh's space. Every instance of that mesh draws them with its own transform,
+   scenario, layers, visibility, shadows, visibility range and parent, LOD bias and instance shader parameters
+   (RendererSceneCull keeps internal part instances), so a MeshInstance3D, a bench or HLOD draws an assembly with no
+   extra nodes. Parts get the owner's frame as instance uniforms `assembly_origin`, `assembly_basis_x/y/z`. Path
+   tracer: one TLAS entry per instance and part, each part's MultiMesh one merged BLAS shared by every instance
+   (`multimesh_set_rt_merged`, e4da94d1). `ArrayMesh` saves its parts.
+2. **TreeGenerator on it** (done): shoots as mesh parts. Clipped and grove shrubs too (tea, camellia, azalea,
+   loropetalum, hawthorn, hazel, blackthorn): their clump-bent leaf normals (trees.md 5ad) ride in the record's
+   INSTANCE_CUSTOM.rgb (the bend direction in the shoot's space), which the leaf shader leans the normal toward.
+3. **Far LODs**: the far mesh's leaves as parts too (its LOD 0 twin leaves are most of the 1,445 MB), with parts
+   merging into the base at coarse LODs (as Nanite's root clusters): measure, then build.
+   Measured 14 Dec (deer wood, 2 variants a species): the glade beech far mesh is bark 116-120 MB (3.4 M triangles at
+   LOD 0, the twigs) and leaves 147-155 MB; glade oak 83-117 and 62-91 MB. Far meshes are drawn as MultiMesh records
+   (field cells), so their parts wait for step 4.
+   The near mesh after shoots: glade beech bark 108 MB of ~120 (2.86 M vertices), of which the shoots' own twig tubes
+   (one 3-sided tube a shoot, ~170 k shoots) are some 70%; leaves as parts 8 MB. Next lever: the twig tube in the
+   prototype as a bark surface of the part (band-mean radius; the bark shader reads the tree's foot from
+   assembly_origin as the leaf shader does; the tube's lichen, char and silt UV2 and LOD drop carried over).
+4. **Parts through a MultiMesh** (a near cell's trees, a bamboo grove's culms: one MultiMesh of parent records).
+   Agreed 14 Dec: built on PR 441 (GPU-driven plants) after it merges, its owner reviewing, no node-per-plant path.
+   A MultiMesh whose mesh has parts draws each part once per parent record (transform parent x part, custom from the
+   parent record): a second level in 441's MultiMesh cull-to-indirect pass writes the visible (parent, part) pairs
+   per view (no static expansion: a near cell of trees would hold ~218 MB of records). Shaders read built-ins
+   `ASSEMBLY_MATRIX` and `ASSEMBLY_CUSTOM` (parent frame and custom; for single-instance owners the same values as
+   step 1's uniforms). Path tracer: one TLAS entry per (parent record, part) over the merged part BLAS, a PTLAS
+   partition per cell, the entry's custom index pointing at the parent record. Replaces VegetationField3D's per-tree
+   part nodes.
+   Built 14 Dec (branch claude/plant-parts-multimesh-179728711910104, off PR 441): a MultiMesh instance whose mesh
+   has parts gets internal part instances (base the owner MultiMesh, `set_assembly_part` the part MultiMesh). A part
+   draws owner records x part records instances; set 2 binding 2 holds the part records, the push constant word
+   `assembly` their count, stride, colour/custom flags (bits 0-28; 29 single owner; 30-31 thinning). The GPU cull
+   tests the owner record against the part MultiMesh's box and multiplies its counts. There is no per-part cull yet
+   (the planned second level): a kept record draws all its kept part records; parts sit close to their record, so
+   per-part culling waits until a measurement shows it pays. Path tracer: the merged part
+   BLAS once per owner record (rest mesh, no wind capture yet; `ASSEMBLY_CUSTOM` is zero there). The field's per-tree
+   part nodes are gone. Stage bumps plant_sets_v8, plant_variants_v5.
+   **Scale finding**: the near glade beech is 18 parts and 163,343 part records. Drawing every shoot of every far
+   tree (thousands in view) cannot scale, so far trees thin (step 6) and later go to voxels (step 7).
+6. **Thinning bands** (Paulo's pick 14 Dec 23:05Z, "thinning bands now, voxels next"): stochastic simplification
+   (Cook, Halstead, Planck and Ryu 2007) by record. `mesh_set_parts_thinning(mesh, keep_per_level)` /
+   `ArrayMesh.parts_thinning` (0.75, 0.5 or 0.375 per level): from LOD 1 each owner record draws only the first
+   `assembly_thin_parts(P, level)` records of each part (integer, the same in the cull fill and the vertex shader),
+   grown by sqrt(P / kept) about the part's origin so the area stays. The level is the part mesh's own LOD band (one
+   draw per band already, step 3b of gpu-driven-plants.md), so the push constant carries the band's first record
+   slot and kept count. TreeGenerator: far meshes (near split off) build their shoots as parts too, each prototype's
+   origin at its leaves' centre, records shuffled (a prefix is a fair sample), every surface of a prototype given the
+   whole TREE_LODS ladder (all leaves: the records thin instead, 0.5 a level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15,
+   0.08, 0.04 does a grown far mesh), the twig tube dropped at its first level thicker than it. Field numbers (albedo,
+   crown base, triangles) and the crown hull read a far mesh's parts laid out flat from each part's first 4096 records
+   (`PlantGenerator.flatten_parts_sampled`); `ArrayMesh.get_aabb()` includes the parts. Stage bumps plant_sets_v9,
+   plant_variants_v6. The path tracer traces every shoot (the merged BLAS).
+   Bounds (PR 537 review): a kept record grows past the un-thinned box, so the part box is grown by (s - 1) x the
+   records' reach (the farthest a record's mesh reaches from its origin, `MultiMesh.reach` in RD storage), with s the
+   scale at the job's deepest band (GPU cull) or the part mesh's deepest level (the owner mesh's AABB). A part draw's
+   band starts at band x count x views, as the cull fill writes multi-view jobs.
+7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
+   bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
+   stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.
+   Research 15 Dec (latest first):
+   - van Antwerpen, Gautron, Biddulph, Kubisch, Schmid, Stich (NVIDIA), "Real-time Path Tracing of Massive Dynamic
+     Foliage", PACMCGIT 2026 (doi 10.1145/3820021): partitioned TLAS + automatic clustered LOD + opacity micromaps
+     that replace irreducible detail (twigs, needles, leaf clusters) with opacity masks, LOD and animation error
+     bounded in screen space, tens of millions of plants. Per the Jon Peddie write-up: 5 x 5 km, 60 M plants, RTX 4090,
+     60 fps at 1440p (DLSS to 4K), 1 spp, 2 bounces; 1 px error for edge collapse, 4 px for OMMs and instance merging;
+     the last level is three OMM planes per plant; rigid instances past an animation cutoff; small far plants stamped
+     into the terrain, large ones merged into one aggregate mesh per group; TLAS partitions of up to 1,024 instances.
+   - UE 5.7/5.9 Nanite Foliage voxels: raster only. Ray-traced shadows of voxelised Nanite Foliage come from the
+     fallback mesh (Epic forum, 31 Jan 2026: "the assemblies are too compute intensive to ray traverse"); VSM is the
+     suggested shadow path. No Epic number on voxel ray tracing.
+   - Gruen (AMD), "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026: tetrahedral cages, rays moved into the
+     static mesh's frame; 25,000 wind-animated plants, 80 GB / 300 ms of BVH work down to 1.7 GB / 3.3 ms (RX 9070 XT).
+     The fork already has tet cages (fork-cage-lod).
+   - Fabre et al. 2026 (arXiv 2604.13191): SGGX-per-voxel microgeometry LOD (6 bytes a lobe, 8^3 blocks), CPU volume
+     path tracer, fabrics and fibres; no hardware ray tracing.
+   - Wang et al. (NVIDIA), "Real-Time LOD Rendering with ReSTIR", SIGGRAPH 2026: reservoir reuse across LOD changes
+     through a shared UV space; needs consistent UVs across a plant's levels.
+   Reading: no shipped or published system path-traces voxel foliage on hardware RT; the one that path-traces forests
+   at this scale uses clustered triangle LOD, OMMs and aggregates. A voxel far LOD here would need its own traced form
+   (procedural AABB hit groups over bricks, or a triangle/OMM stand-in), or the path tracer and raster would disagree,
+   as UE's shadows do.
+8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
+
+## Shared steps (modules/vegetation/plant_parts.h)
+
+Every generator building a plant from parts uses `PlantParts`:
+- `quantile_edges(values, bands)` / `band_of(value, edges)`: bands of equal counts (a tree's shoot elevation).
+- `nest_bands(outer, outer_count, inner, inner_bands)`: each site's prototype, its outer band (elevation x leaf count
+  class for trees; elevation x roll for bamboo) then equal-count bands of an inner value (length) within it.
+- `best_of(attempts, good, grow, keep)`: a prototype is the best of up to N growths against the band's laws (trees:
+  leaf area, inclination and tint; bamboo: leaf area), so one draw doesn't set the band's totals.
+- `kept(site, seed, salt, keep)`: stable thinning, so a band keeps its leaf area when its prototype carries more.
+- `make_part(mesh, records, custom, r_buffer)`: the part's MultiMesh, written as one buffer (a headless server keeps
+  it; per-record setters are dropped there), traced merged.
+
+Every step: 100% crop raster and path traced against the grown plant, memory on the deer wood stand, tree tests.

@@ -50,8 +50,17 @@ struct RTSchedulerBudgets {
 	// Above 0 (with dynamic BLAS compaction): items under RT_BLAS_UPDATE_AUTO are refitted instead of rebuilt every
 	// rebuild_interval_frames, until their bounds' surface area exceeds this many times the area at their last
 	// rebuild. A rebuild needs full storage again, so periodic rebuilds would undo the compaction. Refitted bounds
-	// only grow looser with deformation; the surface area stands for the traversal cost (SAH).
+	// only grow looser with deformation; the surface area stands for the traversal cost (SAH). The bounds are the
+	// item's AABB and, once read back, the bounds measured on the captured points (see apply_measured_area).
 	float refit_area_ratio = 0.0f;
+};
+
+// Which update of which item a GPU bounds measurement belongs to (RTDynamicScheduler::get_measure_tag).
+struct RTSchedulerMeasureTag {
+	uint32_t slot = UINT32_MAX; // UINT32_MAX: not measured.
+	uint32_t build_serial = 0;
+	uint8_t gen = 0;
+	bool rebuilt = false; // Measured on the points the item was rebuilt on.
 };
 
 struct RTSchedulerStats {
@@ -62,6 +71,7 @@ struct RTSchedulerStats {
 	uint32_t held = 0;
 	uint32_t budget_limited = 0; // Subset of held.
 	uint32_t invisible = 0; // Subset of held.
+	uint32_t measured_rebuilds = 0; // Subset of builds: rebuilt as their measured bounds grew (their AABB didn't).
 
 	uint32_t get_updated() const { return builds + refits; }
 };
@@ -78,6 +88,10 @@ class RTDynamicScheduler {
 	LocalVector<uint16_t> slot_rebuild_countdown;
 	LocalVector<Vector3> slot_last_center;
 	LocalVector<float> slot_build_area; // Bounds' surface area at the last rebuild.
+	// Measured bounds (apply_measured_area): bumped on every rebuild, so late measurements of older builds are dropped.
+	LocalVector<uint32_t> slot_build_serial;
+	LocalVector<float> slot_measured_build_area; // Of the points of the last rebuild; negative until read back.
+	LocalVector<float> slot_measured_area; // Of the latest refit's points read back since; negative until then.
 
 	HashMap<uint32_t, uint32_t> viewport_cursor;
 
@@ -93,6 +107,7 @@ class RTDynamicScheduler {
 	bool _has_history(const RTSchedulerItem &p_item) const;
 	bool _try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget);
 	bool _try_refit(const RTSchedulerItem &p_item);
+	bool _bounds_grew(const RTSchedulerItem &p_item, bool &r_measured) const;
 	RTSchedulerAction _try_update(const RTSchedulerItem &p_item, uint32_t p_interval);
 	void _record(const RTSchedulerItem &p_item, uint16_t p_rebuild_countdown, bool p_rebuilt);
 
@@ -108,4 +123,11 @@ public:
 
 	// Returns UINT32_MAX without history for this generation.
 	uint32_t get_frames_since_update(uint32_t p_slot, uint8_t p_gen) const;
+
+	// For an item scheduled this frame with p_action: the tag its capture's measured bounds are reported under. Only
+	// RT_BLAS_UPDATE_AUTO items refitted by bounds (refit_area_ratio above 0) are measured; others get slot UINT32_MAX.
+	RTSchedulerMeasureTag get_measure_tag(const RTSchedulerItem &p_item, RTSchedulerAction p_action) const;
+	// Bounds' surface area of the points captured for p_tag's update. Dropped when the slot changed owner or was
+	// rebuilt since.
+	void apply_measured_area(const RTSchedulerMeasureTag &p_tag, float p_area);
 };
