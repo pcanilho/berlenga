@@ -1389,6 +1389,8 @@ protected:
 			SceneShaderForwardClustered::ShaderSpecialization specialization = {};
 			uint32_t first_element = 0; // its specialization is the batch's (the key holds every element bit that sets one)
 			uint32_t elements = 0;
+			bool full = false; // an element reaches behind the camera: the whole target
+			Rect2i rect; // union of the elements' projected bounds, in pixels, on even coordinates (whole quads)
 		};
 		bool active = false; // this frame's camera render resolves
 		LocalVector<uint32_t> keys; // per opaque element: its batch + 1, 0: drawn forward

@@ -2913,12 +2913,53 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 
 	for (VisibilityResolve::Batch &batch : vr.batches) {
 		batch.elements = 0;
+		batch.full = false;
+		batch.rect = Rect2i();
 	}
+	// Each batch's draw covers only its elements' projected bounds (the scissor), so a small material does not run over
+	// the whole target.
+	Size2i target_size = Size2i(1, 1);
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_valid()) {
+		target_size = rb->get_internal_size();
+	}
+	const Projection view_projection = p_render_data->scene_data->cam_projection * Projection(p_render_data->scene_data->cam_transform.affine_inverse());
 	for (uint32_t i = count; i-- > 0;) {
 		if (vr.keys[i] != 0) {
 			VisibilityResolve::Batch &batch = vr.batches[vr.keys[i] - 1];
 			batch.first_element = i;
 			batch.elements++;
+			if (batch.full) {
+				continue;
+			}
+			if (p_render_data->render_region != Rect2i()) {
+				batch.full = true; // the draw list's viewport is the region: keep it simple
+				continue;
+			}
+			const AABB &aabb = opaque.elements[i]->owner->transformed_aabb;
+			Vector2 lo = Vector2(1e20, 1e20);
+			Vector2 hi = Vector2(-1e20, -1e20);
+			for (int c = 0; c < 8; c++) {
+				const Vector3 corner = aabb.get_endpoint(c);
+				const Vector4 clip = view_projection.xform(Vector4(corner.x, corner.y, corner.z, 1.0));
+				if (clip.w <= 1e-4) {
+					batch.full = true;
+					break;
+				}
+				const Vector2 ndc = Vector2(clip.x, clip.y) / clip.w;
+				lo = lo.min(ndc);
+				hi = hi.max(ndc);
+			}
+			if (batch.full) {
+				continue;
+			}
+			// NDC to pixels (y down), padded by two pixels for the jitter, then out to even pixels.
+			const int x0 = MAX(0, (int(Math::floor((lo.x * 0.5 + 0.5) * target_size.width)) - 2) & ~1);
+			const int x1 = MIN(target_size.width, (int(Math::ceil((hi.x * 0.5 + 0.5) * target_size.width)) + 3) & ~1);
+			const int y0 = MAX(0, (int(Math::floor((0.5 - hi.y * 0.5) * target_size.height)) - 2) & ~1);
+			const int y1 = MIN(target_size.height, (int(Math::ceil((0.5 - lo.y * 0.5) * target_size.height)) + 3) & ~1);
+			const Rect2i r = Rect2i(x0, y0, MAX(0, x1 - x0), MAX(0, y1 - y0));
+			batch.rect = batch.rect.size == Size2i() ? r : batch.rect.merge(r);
 		}
 	}
 
@@ -2944,6 +2985,7 @@ void RenderForwardClustered::_visibility_resolve_draw(RD::DrawListID p_draw_list
 		return;
 	}
 	const bool separate_specular = p_params->color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR;
+	const bool motion_vectors = p_params->color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS;
 	rd->draw_list_bind_uniform_set(p_draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
 	rd->draw_list_bind_uniform_set(p_draw_list, p_params->visibility_resolve_uniform_set, RENDER_PASS_UNIFORM_SET);
 	rd->draw_list_bind_uniform_set(p_draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
@@ -2952,8 +2994,15 @@ void RenderForwardClustered::_visibility_resolve_draw(RD::DrawListID p_draw_list
 		if (batch.elements == 0) {
 			continue;
 		}
-		RID pipeline = batch.shader->get_visibility_resolve_pipeline(p_framebuffer_format, separate_specular, vr.element_specialization[batch.first_element]);
+		RID pipeline = batch.shader->get_visibility_resolve_pipeline(p_framebuffer_format, separate_specular, motion_vectors, vr.element_specialization[batch.first_element]);
 		ERR_CONTINUE_MSG(pipeline.is_null(), "Visibility resolve: no pipeline for a material whose resolve compiled; its surfaces are missing this frame.");
+		if (batch.full) {
+			rd->draw_list_disable_scissor(p_draw_list);
+		} else if (batch.rect.size.x <= 0 || batch.rect.size.y <= 0) {
+			continue; // all of it off screen
+		} else {
+			rd->draw_list_enable_scissor(p_draw_list, Rect2(batch.rect));
+		}
 		rd->draw_list_bind_render_pipeline(p_draw_list, pipeline);
 		if (batch.material_uniform_set.is_valid()) {
 			rd->draw_list_bind_uniform_set(p_draw_list, batch.material_uniform_set, MATERIAL_UNIFORM_SET);
@@ -2963,6 +3012,7 @@ void RenderForwardClustered::_visibility_resolve_draw(RD::DrawListID p_draw_list
 		rd->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader));
 		rd->draw_list_draw(p_draw_list, false, 1, 3);
 	}
+	rd->draw_list_disable_scissor(p_draw_list);
 }
 
 bool RenderForwardClustered::_visibility_stats_enabled() {
@@ -5159,7 +5209,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
 			// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): a colour pass without motion vectors or views.
-			if (visibility_resolve.active && depth_pre_pass && (opaque_color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR)) == 0 && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
+			if (visibility_resolve.active && depth_pre_pass && (opaque_color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS)) == 0 && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 				_visibility_resolve_prepare(p_render_data);
 				if (_visibility_stats_enabled()) {
 					print_line(vformat("VIS_RESOLVE elements=%d/%d batches=%d", visibility_resolve.resolved_elements, render_list[RENDER_LIST_OPAQUE].elements.size(), visibility_resolve.batches.size()));

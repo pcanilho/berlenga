@@ -190,6 +190,10 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 	vec3 c_tangent[3];
 	vec3 c_binormal[3];
 #endif
+#ifdef MOTION_VECTORS
+	vec4 c_screen[3];
+	vec4 c_prev_screen[3];
+#endif
 	uint c_instance = 0u;
 	for (uint c = 0u; c < 3u; c++) {
 		uint vertex = visibility_resolve_vertex_index(element, p_primitive, c);
@@ -197,6 +201,14 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 		vertex_angle_attrib = visibility_resolve_fetch(element, 0u, vertex);
 #if defined(NORMAL_USED) || defined(TANGENT_USED)
 		axis_tangent_attrib = visibility_resolve_fetch(element, 1u, vertex);
+#endif
+#ifdef MOTION_VECTORS
+		// Resolved surfaces are never skinned or blended: the previous vertex is the same one (as the raster vertex
+		// format binds it).
+		previous_vertex_attrib = vertex_angle_attrib;
+#if defined(NORMAL_USED) || defined(TANGENT_USED)
+		previous_normal_attrib = axis_tangent_attrib;
+#endif
 #endif
 #if defined(COLOR_USED)
 		color_attrib = visibility_resolve_fetch(element, 3u, vertex);
@@ -238,6 +250,10 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 		c_tangent[c] = tangent_interp;
 		c_binormal[c] = binormal_interp;
 #endif
+#ifdef MOTION_VECTORS
+		c_screen[c] = screen_position;
+		c_prev_screen[c] = prev_screen_position;
+#endif
 		if (c == 0u) {
 			c_instance = instance_index_interp; // flat: the provoking (first) vertex's
 		}
@@ -270,6 +286,10 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 #ifdef TANGENT_USED
 	tangent_interp = b.x * c_tangent[0] + b.y * c_tangent[1] + b.z * c_tangent[2];
 	binormal_interp = b.x * c_binormal[0] + b.y * c_binormal[1] + b.z * c_binormal[2];
+#endif
+#ifdef MOTION_VECTORS
+	screen_position = b.x * c_screen[0] + b.y * c_screen[1] + b.z * c_screen[2];
+	prev_screen_position = b.x * c_prev_screen[0] + b.y * c_prev_screen[1] + b.z * c_prev_screen[2];
 #endif
 	instance_index_interp = c_instance;
 #ifdef VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE
@@ -305,6 +325,9 @@ void main() {
 #else
 	vec4 own_color = vec4(0.0);
 #endif
+#ifdef MOTION_VECTORS
+	vec4 own_motion = vec4(0.0);
+#endif
 	for (uint q = 0u; q < 4u; q++) {
 		uvec2 k = quad_keys[q];
 		bool skip = k.x == 0xFFFFFFFFu;
@@ -323,6 +346,9 @@ void main() {
 #else
 			own_color = frag_color;
 #endif
+#ifdef MOTION_VECTORS
+			own_motion = motion_vector;
+#endif
 		}
 	}
 	if (!mine) {
@@ -333,5 +359,8 @@ void main() {
 	specular_buffer = own_specular;
 #else
 	frag_color = own_color;
+#endif
+#ifdef MOTION_VECTORS
+	motion_vector = own_motion;
 #endif
 }

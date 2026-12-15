@@ -409,7 +409,7 @@ public:
 		} visibility_resolve;
 		bool visibility_resolve_compile();
 		void _free_visibility_resolve();
-		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, const ShaderSpecialization &p_specialization);
+		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -571,6 +571,8 @@ public:
 	enum {
 		VISIBILITY_RESOLVE_VARIANT_COLOR,
 		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR,
+		VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS,
+		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS,
 		VISIBILITY_RESOLVE_VARIANT_MAX,
 	};
 	SceneForwardClusteredShaderRD visibility_resolve_shader;
