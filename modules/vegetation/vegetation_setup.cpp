@@ -123,12 +123,15 @@ void VegetationSetup::restore(Node *p_field, const Dictionary &p_previous) {
 }
 
 static Ref<PlantSpecies> _setup_species(PlantGenerator::Preset p_preset, int p_variants, bool p_textures, const Dictionary &p_season, float p_spacing, float p_footprint, float p_density, const Vector2 &p_scale, float p_visibility) {
-	PlantGenerator gen;
-	gen.set_preset(p_preset);
-	gen.set_textures(p_textures);
-	gen.apply_preset_colors();
-	gen.set_season(p_season);
-	const TypedArray<ArrayMesh> v = gen.generate_variants(p_variants);
+	// Reference counted, as generate_variants() keys the world cache on it through a Variant (WorldCacheKey::object()):
+	// on the stack its last reference freed stack memory.
+	Ref<PlantGenerator> gen;
+	gen.instantiate();
+	gen->set_preset(p_preset);
+	gen->set_textures(p_textures);
+	gen->apply_preset_colors();
+	gen->set_season(p_season);
+	const TypedArray<ArrayMesh> v = gen->generate_variants(p_variants);
 	TypedArray<Mesh> meshes;
 	for (int i = 0; i < v.size(); i++) {
 		Ref<ArrayMesh> m = v[i];

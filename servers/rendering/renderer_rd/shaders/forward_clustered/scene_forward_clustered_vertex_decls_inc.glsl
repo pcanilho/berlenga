@@ -23,6 +23,21 @@ cull_list_views;
 #endif
 int vertex_instance_index;
 uint vertex_record_fade;
+// A mesh part under MultiMesh records (draw_call.assembly): the part record this instance draws, and the scale its
+// thinning gives it (sqrt(part records / kept), RenderForwardClustered::assembly_thin_parts()).
+uint vertex_assembly_part;
+float vertex_assembly_scale;
+
+// The part record's transform, as the rows of a MultiMesh record (identity: not a part under MultiMesh records).
+mat4 assembly_part_rows() {
+	if (ASSEMBLY_PART_COUNT == 0u) {
+		return mat4(1.0);
+	}
+	uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE;
+	// Rows (x, y, z axis components, origin): a thinned part grows about its own origin.
+	vec4 k = vec4(vec3(vertex_assembly_scale), 1.0);
+	return mat4(assembly_parts.data[o + 0u] * k, assembly_parts.data[o + 1u] * k, assembly_parts.data[o + 2u] * k, vec4(0.0, 0.0, 0.0, 1.0));
+}
 #undef INSTANCE_INDEX
 #define INSTANCE_INDEX vertex_instance_index
 #ifdef VS_IN_FRAGMENT

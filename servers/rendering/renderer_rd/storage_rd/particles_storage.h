@@ -568,6 +568,14 @@ public:
 				u.append_id(MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
 				uniforms.push_back(u);
 			}
+			{
+				// No mesh parts (binding 2, MeshStorage::multimesh_get_3d_assembly_uniform_set()).
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+				u.binding = 2;
+				u.append_id(MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
+				uniforms.push_back(u);
+			}
 
 			particles->particles_transforms_buffer_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}

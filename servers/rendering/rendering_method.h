@@ -142,6 +142,7 @@ public:
 
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) = 0;
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) = 0;
 	virtual void mesh_parts_free(RID p_mesh) = 0;
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source) = 0;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() = 0;

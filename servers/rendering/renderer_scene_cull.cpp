@@ -829,6 +829,8 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
 				geom->geometry_instance->set_rt_rest_variant_set(instance->rt_rest_variant_set);
 				geom->geometry_instance->set_rt_rest_variant_source(instance->rt_rest_variant_source);
+				geom->geometry_instance->set_assembly_part(instance->assembly_part);
+				geom->geometry_instance->set_assembly_single_owner(instance->assembly_single_owner);
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -917,34 +919,47 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 /* MESH PARTS */
 
 // A mesh's parts (plant assemblies, docs/ideas/plant-assemblies.md): MultiMeshes in mesh space that every instance of the
-// mesh draws with its own state. Each part is an internal instance of its MultiMesh, so raster and the path tracer
-// treat it as any MultiMesh node (a part MultiMesh set rt_merged is one BLAS shared by every instance of the mesh). Its
-// instance uniform assembly_origin is the owner's origin: a part's MODEL_MATRIX includes its record's transform, so a
-// part shader can't read where the plant stands otherwise.
+// mesh draws with its own state. Each part is an internal instance: of the part MultiMesh for a single instance of the
+// mesh (a part MultiMesh set rt_merged is one BLAS shared by every instance of the mesh), or of the owner's MultiMesh
+// with the part set on it (RenderGeometryInstance::set_assembly_part()) for a MultiMesh of the mesh, where each record
+// draws every part record (one draw per part, GPU-culled by record). Shaders read the owner's frame and custom data as
+// ASSEMBLY_MATRIX and ASSEMBLY_CUSTOM: a part's MODEL_MATRIX includes its part record's transform.
 void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	for (const RID &part : p_instance->part_instances) {
 		free(part);
 	}
 	p_instance->part_instances.clear();
-	if (p_instance->base_type != RSE::INSTANCE_MESH) {
-		return;
+	p_instance->parts_mesh = RID();
+	if (p_instance->assembly_part.is_valid() || p_instance->assembly_single_owner) {
+		return; // A part has no parts of its own.
 	}
-	const Vector<RID> *parts = mesh_parts.getptr(p_instance->base);
+	RID mesh;
+	if (p_instance->base_type == RSE::INSTANCE_MESH) {
+		mesh = p_instance->base;
+	} else if (p_instance->base_type == RSE::INSTANCE_MULTIMESH && scene_render->geometry_instance_supports_assembly_parts()) {
+		mesh = RSG::mesh_storage->multimesh_get_mesh(p_instance->base);
+	}
+	p_instance->parts_mesh = mesh;
+	const Vector<RID> *parts = mesh.is_valid() ? mesh_parts.getptr(mesh) : nullptr;
 	if (!parts) {
 		return;
 	}
+	const bool under_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH;
 	for (const RID &mm : *parts) {
 		if (RSG::utilities->get_base_type(mm) != RSE::INSTANCE_MULTIMESH) {
 			continue;
 		}
 		const RID part = instance_allocate();
 		instance_initialize(part);
-		instance_set_base(part, mm);
+		Instance *part_instance = instance_owner.get_or_null(part);
+		// Before the base: the geometry instance takes them when created.
+		part_instance->assembly_part = under_records ? mm : RID();
+		part_instance->assembly_single_owner = !under_records;
+		instance_set_base(part, under_records ? p_instance->base : mm);
 		instance_set_layer_mask(part, p_instance->layer_mask);
 		instance_set_pivot_data(part, p_instance->sorting_offset, p_instance->use_aabb_center);
 		instance_geometry_set_transparency(part, p_instance->transparency);
 		instance_set_transform(part, p_instance->transform);
-		_part_set_frame(part, p_instance->transform);
 		for (const KeyValue<StringName, Variant> &kv : p_instance->part_shader_parameters) {
 			instance_geometry_set_shader_parameter(part, kv.key, kv.value);
 		}
@@ -968,30 +983,43 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	}
 }
 
-// The owner's frame for part shaders: assembly_origin and the basis columns assembly_basis_x/y/z (scale included, for a
-// plant tilted to the ground or scaled), as instance shader parameters.
-void RendererSceneCull::_part_set_frame(RID p_part, const Transform3D &p_owner) {
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_origin"), p_owner.origin);
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_basis_x"), p_owner.basis.get_column(0));
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_basis_y"), p_owner.basis.get_column(1));
-	instance_geometry_set_shader_parameter(p_part, SNAME("assembly_basis_z"), p_owner.basis.get_column(2));
-}
-
 void RendererSceneCull::mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) {
 	Vector<RID> parts;
+	Vector<RID> bounds;
 	for (int i = 0; i < p_multimeshes.size(); i++) {
-		parts.push_back(p_multimeshes[i]);
+		const RID mm = p_multimeshes[i];
+		parts.push_back(mm);
+		if (RSG::utilities->get_base_type(mm) == RSE::INSTANCE_MULTIMESH) {
+			bounds.push_back(mm);
+		}
 	}
 	if (parts.is_empty()) {
 		mesh_parts.erase(p_mesh);
 	} else {
 		mesh_parts[p_mesh] = parts;
 	}
+	// The mesh's bounds hold its parts, so a MultiMesh of it culls (and its parts with it) by the whole plant.
+	RSG::mesh_storage->mesh_set_parts_bounds(p_mesh, bounds);
+	_mesh_parts_changed(p_mesh);
+}
+
+void RendererSceneCull::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
+	RSG::mesh_storage->mesh_set_parts_thinning(p_mesh, p_keep_per_level);
+	if (mesh_parts.has(p_mesh)) {
+		_mesh_parts_changed(p_mesh);
+	}
+}
+
+void RendererSceneCull::_mesh_parts_changed(RID p_mesh) {
 	// Instances already drawing the mesh take the new parts.
 	const LocalVector<RID> owned = instance_owner.get_owned_list();
 	for (const RID &rid : owned) {
 		Instance *instance = instance_owner.get_or_null(rid);
-		if (instance && instance->base_type == RSE::INSTANCE_MESH && instance->base == p_mesh) {
+		if (instance && instance->parts_mesh == p_mesh) {
+			_instance_update_parts(instance);
+		} else if (instance && instance->base_type == RSE::INSTANCE_MESH && instance->base == p_mesh) {
+			_instance_update_parts(instance);
+		} else if (instance && instance->base_type == RSE::INSTANCE_MULTIMESH && !instance->assembly_part.is_valid() && !instance->assembly_single_owner && RSG::mesh_storage->multimesh_get_mesh(instance->base) == p_mesh) {
 			_instance_update_parts(instance);
 		}
 	}
@@ -1198,7 +1226,6 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 	ERR_FAIL_NULL(instance);
 	for (const RID &part : instance->part_instances) { // Mesh parts follow their instance (mesh_set_parts).
 		instance_set_transform(part, p_transform);
-		_part_set_frame(part, p_transform);
 	}
 
 	if (instance->transform == p_transform) {
@@ -5932,6 +5959,10 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	}
 
 	if (p_instance->update_dependencies) {
+		// A MultiMesh given another mesh draws that mesh's parts (mesh_set_parts), made in update().
+		if (p_instance->base_type == RSE::INSTANCE_MULTIMESH && !p_instance->assembly_part.is_valid() && !p_instance->assembly_single_owner && scene_render->geometry_instance_supports_assembly_parts() && RSG::mesh_storage->multimesh_get_mesh(p_instance->base) != p_instance->parts_mesh) {
+			parts_refresh.push_back(p_instance->self);
+		}
 		p_instance->dependency_tracker.update_begin();
 
 		if (p_instance->base.is_valid()) {
@@ -6155,6 +6186,21 @@ void RendererSceneCull::update() {
 	}
 	scene_render->update();
 	update_dirty_instances();
+	if (!parts_refresh.is_empty()) {
+		LocalVector<RID> refresh;
+		refresh.resize(parts_refresh.size());
+		for (uint32_t i = 0; i < parts_refresh.size(); i++) {
+			refresh[i] = parts_refresh[i];
+		}
+		parts_refresh.clear();
+		for (const RID &rid : refresh) {
+			Instance *instance = instance_owner.get_or_null(rid);
+			if (instance && instance->base_type == RSE::INSTANCE_MULTIMESH && RSG::mesh_storage->multimesh_get_mesh(instance->base) != instance->parts_mesh) {
+				_instance_update_parts(instance);
+			}
+		}
+		update_dirty_instances();
+	}
 	render_particle_colliders();
 }
 

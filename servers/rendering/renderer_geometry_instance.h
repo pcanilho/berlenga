@@ -86,6 +86,13 @@ public:
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
 	virtual void set_rt_rest_variant_set(uint64_t p_set) {}
 	virtual void set_rt_rest_variant_source(bool p_source) {}
+	// Draw this part MultiMesh's mesh under each record of the base MultiMesh (RenderingServer.mesh_set_parts), each
+	// record drawing every part record; RID(): draw the base. Only when the renderer supports it
+	// (RendererSceneRender::geometry_instance_supports_assembly_parts()).
+	virtual void set_assembly_part(RID p_part_multimesh) {}
+	// A part of a single instance's mesh (RenderingServer.mesh_set_parts): the instance's transform is the assembly's
+	// (the shaders' ASSEMBLY_MATRIX), not its records'.
+	virtual void set_assembly_single_owner(bool p_enable) {}
 };
 
 // Base implementation of RenderGeometryInstance shared by internal renderers.
