@@ -339,11 +339,17 @@ vec3 grass_patch_tint(vec2 xz, float blade, float value, float variation) {
 // The path tracer merges a MultiMesh into one BLAS only under a triangle cap; above it every blade becomes its own
 // TLAS record, far slower to build and trace (grass.md, stage 3). A full tile over the cap: the tiles shrink to fit
 // (the same blades, only cut into more tiles), to the half metre under the fit.
+// A tile is one MultiMesh. Where the path tracer captures it (blades bent by wind near the camera) it builds one BLAS
+// of the whole tile, so a tile stays under this many triangles. At rest the blades are instances of the one blade
+// BLAS whatever the tile size (rendering/pathtracing/multimesh_merged_blas_max_triangles), so that cap does not size
+// the tiles: tied to it, the 256-triangle default would cut every field into 1 m tiles.
+static constexpr int TILE_MAX_TRIANGLES = 65536;
+
 void GrassField3D::_fit_tile_size(int p_cap, int p_tris) {
 	const float fit = Math::sqrt(float(p_cap) / MAX(density * float(p_tris), 1e-3f));
 	const float fitted = MAX(Math::floor(fit * 2.0f) * 0.5f, 1.0f);
 	if (fitted < tile_size) {
-		print_verbose(vformat("GrassField3D \"%s\": a full %.1f m tile holds about %d triangles, over the path tracer's merged BLAS cap (%d); tiles of %.1f m instead.", get_name(), tile_size, int(density * tile_size * tile_size * p_tris), p_cap, fitted));
+		print_verbose(vformat("GrassField3D \"%s\": a full %.1f m tile holds about %d triangles, over the tile cap (%d); tiles of %.1f m instead.", get_name(), tile_size, int(density * tile_size * tile_size * p_tris), p_cap, fitted));
 		tile_size = fitted;
 		// Tiles cut at the old size would overlap the new ones: dropped, rebuilt nearest first.
 		for (KeyValue<Vector2i, Tile> &kv : tiles) {
@@ -463,10 +469,8 @@ void GrassField3D::_ensure_resources() {
 		blade_mesh = _make_crop_mesh(false);
 		crop_mesh_far = _make_crop_mesh(true);
 		const int tris = blade_mesh->surface_get_array_index_len(0) / 3;
-		const int cap = int(GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles"));
-		const float tile_tris = density * tile_size * tile_size * tris;
-		if (cap > 0 && tile_tris > cap) {
-			_fit_tile_size(cap, tris);
+		if (density * tile_size * tile_size * tris > TILE_MAX_TRIANGLES) {
+			_fit_tile_size(TILE_MAX_TRIANGLES, tris);
 		}
 	}
 	if (blade_mesh.is_null()) {
@@ -506,13 +510,9 @@ void GrassField3D::_ensure_resources() {
 		blade_mesh->set_custom_aabb(AABB(Vector3(-h, -0.05f, -h), Vector3(2.0f * h, h + 0.1f, 2.0f * h)));
 		blade_mesh_plain = true;
 		_update_blade_shadow_mesh();
-		// The path tracer merges a MultiMesh into one BLAS only under a triangle cap; above it every
-		// blade becomes its own TLAS record, far slower to build and trace (grass.md, stage 3).
 		const int tris = 2 * (blade_segments - 1) + 1;
-		const int cap = int(GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles"));
-		const float tile_tris = density * tile_size * tile_size * tris;
-		if (cap > 0 && tile_tris > cap) {
-			_fit_tile_size(cap, tris);
+		if (density * tile_size * tile_size * tris > TILE_MAX_TRIANGLES) {
+			_fit_tile_size(TILE_MAX_TRIANGLES, tris);
 		}
 	}
 	if (material.is_null()) {
