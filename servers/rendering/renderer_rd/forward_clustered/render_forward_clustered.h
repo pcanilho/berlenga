@@ -754,6 +754,7 @@ protected:
 
 		//used during setup
 		uint64_t prev_transform_change_frame = 0xFFFFFFFF;
+		bool transform_set = false; // set_transform() was called (a new instance starts as teleported, not moved)
 		uint64_t last_aged_frame = 0;
 		uint32_t motion_age_index = UINT32_MAX; // In RenderForwardClustered::motion_age_list while its motion may age out.
 		RID voxel_gi_instances[MAX_VOXEL_GI_INSTANCESS_PER_INSTANCE];

@@ -37,7 +37,7 @@
 class GeometryPageBuilder {
 public:
 	static constexpr uint32_t MAGIC = 0x50474542; // "BEGP"
-	static constexpr uint32_t VERSION = 1;
+	static constexpr uint32_t VERSION = 2; // 2: clusters carry their bounds (sphere and normal cone) for culling.
 	static constexpr uint32_t MAX_STREAMS = 4;
 	static constexpr uint32_t MAX_CLUSTER_VERTICES = 256;
 	static constexpr uint32_t MAX_CLUSTER_TRIANGLES = 256;
@@ -67,14 +67,24 @@ public:
 	};
 	static_assert(sizeof(PageGroup) == 16);
 
+	// The mesh stage's culling reads center/radius and the cone (meshopt_computeClusterBounds over the positions the
+	// page holds, dilated ones included; vk_lod_clusters and Nanite cull streamed clusters by the same bounds).
+	// cone_cutoff 127: no cone (never culled by facing); radius < 0: no bounds (never culled).
 	struct PageCluster {
 		uint32_t source_cluster = 0; // Index in the surface's hierarchy table.
-		uint32_t first_vertex = 0; // In the page.
 		uint32_t index_offset = 0; // Bytes from the page start.
-		uint16_t vertex_count = 0;
-		uint16_t triangle_count = 0;
+		uint16_t first_vertex = 0; // In the page.
+		uint8_t vertex_count_minus_one = 0;
+		uint8_t triangle_count_minus_one = 0;
+		int8_t cone_axis[3] = {};
+		int8_t cone_cutoff = 127;
+		float center[3] = {};
+		float radius = -1.0f;
+
+		uint32_t vertex_count() const { return uint32_t(vertex_count_minus_one) + 1; }
+		uint32_t triangle_count() const { return uint32_t(triangle_count_minus_one) + 1; }
 	};
-	static_assert(sizeof(PageCluster) == 16);
+	static_assert(sizeof(PageCluster) == 32);
 
 	struct Stream {
 		const uint8_t *data = nullptr;

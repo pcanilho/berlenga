@@ -161,6 +161,9 @@ static uint64_t _rt_buffer_address(RID p_buffer, uint64_t p_cached_address, RID 
 // The entry owns every buffer its BLAS reads, so the BLAS is freed here exactly once, before its inputs.
 static void _release_deformed_entry(RTDeformedCacheEntry &r_entry) {
 	if (r_entry.ptr) {
+		if (r_entry.ptr->blas.is_valid() && !RD::get_singleton()->acceleration_structure_is_valid(r_entry.ptr->blas)) {
+			r_entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
+		}
 		_free_rid_if_valid(r_entry.ptr->blas);
 		memdelete(r_entry.ptr);
 		r_entry.ptr = nullptr;
@@ -890,6 +893,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->radiance_cache_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->radiance_cache_buffer);
 	}
+	if (p_state->path_queue_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->path_queue_buffer);
+	}
 	if (p_state->caustics_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->caustics_buffer);
 	}
@@ -1083,6 +1089,11 @@ void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_rend
 bool RenderRaytracing::orca_wanted(uint32_t p_rt_flags) {
 	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED;
 	return (p_rt_flags & excluded) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_per_frame");
+}
+
+bool RenderRaytracing::path_core_wanted(uint32_t p_rt_flags) {
+	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_HYBRID_GI | SceneShaderRaytracing::RT_FLAG_IR_PASSES;
+	return (p_rt_flags & excluded) == 0 && !orca_wanted(p_rt_flags) && GLOBAL_GET_CACHED(int, "rendering/pathtracing/path_core") == 1;
 }
 
 bool RenderRaytracing::sky_after_trace_mask_wanted() {
@@ -2168,9 +2179,15 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			entry.cached_buffer_id != buffer_id;
 	// Swept spheres read their strips' own index layout, so they keep the full mesh.
 	const uint32_t lod = p_source.swept_spheres ? 0u : p_source.lod;
+	// A micromap is LOD 0's and the classic BLAS's alone.
+	RTOmmEntry *omm = (lod == 0 && !p_source.swept_spheres) ? p_source.omm : nullptr;
+	const uint64_t omm_serial = omm ? omm->serial : 0;
 	bool needs_new_blas = !entry.ptr || !entry.blas_built_once || layout_changed ||
 			entry.cached_key_version != p_source.cache_version ||
-			entry.cached_surface_counter != p_source.surface_counter || entry.cached_lod != lod;
+			entry.cached_surface_counter != p_source.surface_counter || entry.cached_lod != lod ||
+			entry.cached_omm_serial != omm_serial ||
+			// RD frees a BLAS with the micromap it carries, when the micromap goes unused.
+			(entry.cached_omm_serial != 0 && entry.ptr->blas.is_valid() && !rd->acceleration_structure_is_valid(entry.ptr->blas));
 
 	BitField<RD::BufferCreationBits> owned_full_flags = RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT |
 			RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
@@ -2233,6 +2250,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		if (!entry.ptr) {
 			entry.ptr = memnew(RTSurfaceData);
 		}
+		if (entry.ptr->blas.is_valid() && !rd->acceleration_structure_is_valid(entry.ptr->blas)) {
+			entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
+		}
 		_free_rid_if_valid(entry.ptr->blas);
 		_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
 		entry.cached_lod = lod;
@@ -2241,8 +2261,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			_free_rid_if_valid(entry.lss_points);
 			_free_rid_if_valid(entry.lss_segments);
 			_populate_surface_blas(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, true, true,
-					static_cast<uint32_t>(p_source.cache_key), entry.ptr, r_dirty_blas_list, lod);
+					static_cast<uint32_t>(p_source.cache_key), entry.ptr, r_dirty_blas_list, lod, omm);
 		}
+		entry.cached_omm_serial = omm_serial;
 		entry.blas_built_once = entry.ptr->blas.is_valid();
 	} else if (data_changed) {
 		cache_misses++;
@@ -5342,11 +5363,15 @@ void RenderRaytracing::_populate_surface_blas(
 		uint32_t p_cache_key,
 		RTSurfaceData *r_surf_data,
 		LocalVector<RID> &r_dirty_blas_list,
-		uint32_t p_lod) {
+		uint32_t p_lod,
+		RTOmmEntry *p_omm) {
 	blas_transform_pool.release(r_surf_data->blas_transform);
 	RD::AccelerationStructureGeometry as_geom;
 	if (!_fill_surface_blas_geometry(p_mesh_surface, p_vertex_buffer_override, p_index_buffer_override, p_force_uncompressed, r_surf_data, as_geom, p_lod)) {
 		return;
+	}
+	if (p_omm && p_omm->primitive_count == r_surf_data->geometry.primitive_count) {
+		_omm_attach(p_omm, as_geom);
 	}
 
 	const String name = String(p_vertex_buffer_override.is_valid() ? "RT BLAS deformed [" : "RT BLAS [") + itos(p_cache_key) + (p_lod ? " LOD " + itos(p_lod) : String()) + "]";
@@ -5354,6 +5379,8 @@ void RenderRaytracing::_populate_surface_blas(
 	r_surf_data->blas = _create_blas({ &as_geom, 1 }, p_prefer_fast_build, p_allow_update, name, r_dirty_blas_list);
 	if (!r_surf_data->blas.is_valid()) {
 		_free_blas_resources(blas_transform_pool, r_surf_data->blas, &r_surf_data->blas_transform, 1);
+	} else if (as_geom.geometry.triangles.micromap.is_valid()) {
+		p_omm->deformed_blases.push_back(r_surf_data->blas); // Kept while a persistent TLAS slot traces it.
 	}
 }
 
@@ -5970,6 +5997,15 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	// Albedo is a color texture - needs sRGB->linear conversion
 	RID albedo_rd = get_material_texture("texture_albedo", true);
 	mat_data->albedo_texture_rd = albedo_rd; // The opacity micromap bake reads its alpha.
+	// A custom shader's any-hit tests ALPHA against what it writes to ALPHA_SCISSOR_THRESHOLD; for BaseMaterial3D code
+	// (render_mode rt_opacity_albedo) that is this uniform. Hit group 0 tests against 0.5.
+	mat_data->alpha_scissor_threshold = 0.5f;
+	{
+		const Variant threshold_var = material_storage->material_get_param(p_material_rid, "alpha_scissor_threshold");
+		if (threshold_var.get_type() == Variant::FLOAT) {
+			mat_data->alpha_scissor_threshold = threshold_var;
+		}
+	}
 	if (albedo_rd.is_valid()) {
 		mat.albedo_texture.index = bindless_block->add_texture(albedo_rd);
 	}
@@ -8727,6 +8763,11 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	source.swept_spheres = captured && rt.lss_enabled && surf->shader && surf->shader->hair_strands;
 	source.surface_counter = p_surface.surface_counter;
 	source.lod = captured ? p_lod : 0u;
+	// A capture keeps the mesh's LOD 0 triangles in order: its classic BLAS carries the surface's micromap (wind moves
+	// leaves, not their UVs).
+	if (captured && rt.omm_enabled && source.lod == 0 && !source.swept_spheres) {
+		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
+	}
 	return source;
 }
 
@@ -11455,6 +11496,41 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 45;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(p_state->radiance_cache_buffer);
+		uniforms.push_back(u);
+	}
+
+	// Binding 60: the path queue (rendering/pathtracing/path_core 1, scene_raytracing_raygen.glsl RT_PQ_*): every pixel's
+	// path between the trace's dispatches, field-major. Its fields are written before they are read each frame, so it is
+	// made without data, sized for the internal size and the radiance cache records a path may keep (four with
+	// radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
+	{
+		uint32_t paths = 0;
+		uint64_t bytes = 16;
+		if (path_core_wanted(p_rt_flags)) {
+			const Size2i size = rb->get_internal_size();
+			const uint32_t records = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 4u : 1u;
+			paths = uint32_t(MAX(size.width, 1) * MAX(size.height, 1));
+			bytes = uint64_t(paths) * (RT_PATH_QUEUE_BASE_WORDS + records * RT_PATH_QUEUE_RECORD_WORDS) * sizeof(uint32_t);
+			if (bytes > uint64_t(UINT32_MAX)) {
+				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB at this internal size; tracing in one dispatch.");
+				paths = 0;
+				bytes = 16;
+			}
+		}
+		if (p_state->path_queue_buffer.is_valid() && p_state->path_queue_bytes != bytes) {
+			RD::get_singleton()->free_rid(p_state->path_queue_buffer);
+			p_state->path_queue_buffer = RID();
+		}
+		if (!p_state->path_queue_buffer.is_valid()) {
+			p_state->path_queue_buffer = RD::get_singleton()->storage_buffer_create(uint32_t(bytes));
+			RD::get_singleton()->set_resource_name(p_state->path_queue_buffer, "RT Path Queue");
+			p_state->path_queue_bytes = bytes;
+		}
+		p_state->path_queue_paths = paths;
+		RD::Uniform u;
+		u.binding = 60;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->path_queue_buffer);
 		uniforms.push_back(u);
 	}
 
