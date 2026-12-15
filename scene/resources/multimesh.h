@@ -55,6 +55,7 @@ private:
 	AABB custom_aabb;
 	bool use_colors = false;
 	bool use_custom_data = false;
+	bool rt_merged = false; // RenderingServer.multimesh_set_rt_merged, kept with the resource.
 	int instance_count = 0;
 	int visible_instance_count = -1;
 	int bones_per_instance = 1;
@@ -91,6 +92,8 @@ public:
 
 	void set_use_custom_data(bool p_enable);
 	bool is_using_custom_data() const;
+	void set_rt_merged(bool p_enable);
+	bool is_rt_merged() const { return rt_merged; }
 
 	void set_transform_format(TransformFormat p_transform_format);
 	TransformFormat get_transform_format() const;

@@ -115,7 +115,7 @@ Ref<MultiMesh> make_part(const Ref<Mesh> &p_mesh, const LocalVector<Transform3D>
 		}
 	}
 	RS::get_singleton()->multimesh_set_buffer(mm->get_rid(), buf);
-	RS::get_singleton()->multimesh_set_rt_merged(mm->get_rid(), true);
+	mm->set_rt_merged(true); // A property, so it survives the world cache.
 	if (r_buffer) {
 		*r_buffer = buf;
 	}
