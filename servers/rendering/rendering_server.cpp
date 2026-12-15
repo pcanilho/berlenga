@@ -4097,6 +4097,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/tet_cages", false);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_lod", true);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_async_build", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/tet_cage_upload_budget_mb", PROPERTY_HINT_RANGE, "0,1024,1,suffix:MB"), 8);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05,suffix:px"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_memory_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 0);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);
