@@ -571,7 +571,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		push_constant.base_index = i + p_params->element_offset;
 		push_constant.assembly = surf->owner->assembly;
 		push_constant.assembly_band_base = 0;
-		push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index);
+		if (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
+			// The level was picked on the shadow pass's own surface (_fill_render_list()), the camera's elsewhere.
+			void *lod_surface = shadow_pass ? (surf->surface_shadow_only ? surf->surface_shadow_only : (surf->surface_shadow ? surf->surface_shadow : surf->surface)) : surf->surface;
+			push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface));
+		} else {
+			push_constant.assembly_band_parts = 0;
+		}
 
 		RID material_uniform_set;
 		void *mesh_surface;
@@ -832,6 +838,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						SceneState::MeshPushConstant mesh_push = {};
 						mesh_push.base_index = push_constant.base_index;
 						mesh_push.uv_offset = push_constant.uv_offset;
+						mesh_push.assembly = push_constant.assembly;
+						mesh_push.assembly_band_base = push_constant.assembly_band_base;
+						mesh_push.assembly_band_parts = push_constant.assembly_band_parts;
 						if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
 							mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, mesh_push.multimesh_motion_vectors_current_offset, mesh_push.multimesh_motion_vectors_previous_offset);
 						}
@@ -1081,7 +1090,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						// the band's level keeps (the job's levels, which its fill counted by: multimesh_cull.glsl).
 						const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS];
 						push_constant.assembly_band_base = _mm_job_band_start(job, b);
-						push_constant.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b));
+						push_constant.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3]);
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					// Phase 2 of the two-phase prepass draws the records appended after phase 1's (the commands' copies).
@@ -3960,7 +3969,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
 		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
 		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
-		const AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1)) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		const AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(_mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface))) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
 		// A declared vertex_motion_bound is the most the material moves a vertex (as UE's
 		// MaxWorldPositionOffsetDisplacement grows the bounds its shadow and instance culling test): never less than it.
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
@@ -4008,6 +4017,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.assembly[0] = parts ? inst->assembly : 0;
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = bands > 1 ? band_skip : 0;
+		job.assembly[3] = parts ? mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface) : 0;
 		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
 		if (c.view_shadow && thin_test.size() == 3) {
 			job.shadow_thin[0] = thin_test[0];
