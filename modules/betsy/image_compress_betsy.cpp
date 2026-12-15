@@ -855,6 +855,14 @@ Error BetsyCompressor::_compress(BetsyFormat p_format, Image *r_img) {
 	return OK;
 }
 
+// Headless (an --import, an export, a server) has no RenderingDevice to compress with: Betsy's _init gives up, yet every
+// compress still went through its pump thread (push_and_ret) to find that out, and a pump thread waiting for commands
+// could run an import task on its own stack that then waited on that same pump (14 Dec: a headless --import stuck at
+// 34%, process alive, GPU idle). Without a device there is nothing to queue: the caller falls back to the CPU at once.
+static bool _betsy_unavailable() {
+	return DisplayServer::get_singleton() != nullptr && DisplayServer::get_singleton()->get_name() == "headless";
+}
+
 void ensure_betsy_exists() {
 	betsy_mutex.lock();
 	if (betsy == nullptr) {
@@ -865,6 +873,9 @@ void ensure_betsy_exists() {
 }
 
 Error _betsy_compress_bptc(Image *r_img, Image::UsedChannels p_channels, Image::BPTCFormat p_bptc_format) {
+	if (_betsy_unavailable()) {
+		return ERR_UNAVAILABLE;
+	}
 	ensure_betsy_exists();
 	Image::Format format = r_img->get_format();
 	Error result = ERR_UNAVAILABLE;
@@ -885,6 +896,9 @@ Error _betsy_compress_bptc(Image *r_img, Image::UsedChannels p_channels, Image::
 }
 
 Error _betsy_compress_s3tc(Image *r_img, Image::UsedChannels p_channels) {
+	if (_betsy_unavailable()) {
+		return ERR_UNAVAILABLE;
+	}
 	ensure_betsy_exists();
 	Error result = ERR_UNAVAILABLE;
 
@@ -919,8 +933,10 @@ Error _betsy_compress_s3tc(Image *r_img, Image::UsedChannels p_channels) {
 }
 
 void free_device() {
+	MutexLock lock(betsy_mutex);
 	if (betsy != nullptr) {
 		betsy->finish();
 		memdelete(betsy);
+		betsy = nullptr; // (left dangling, the next ensure_betsy_exists() used the freed compressor)
 	}
 }

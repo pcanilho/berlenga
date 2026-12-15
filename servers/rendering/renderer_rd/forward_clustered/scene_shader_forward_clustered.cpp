@@ -165,6 +165,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_values["rt_vertex_static"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_STATIC);
 	actions.render_mode_values["rt_vertex_frozen"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_FROZEN);
 	actions.render_mode_flags["rt_vertex_far_rest"] = &rt_capture.far_rest;
+	actions.render_mode_flags["rt_vertex_rest_variants"] = &rt_capture.rest_variants;
 	actions.render_mode_flags["rt_opacity_albedo"] = &rt_opacity_albedo;
 	actions.render_mode_values["rt_blas_auto"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_AUTO);
 	actions.render_mode_values["rt_blas_refit"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REFIT);
@@ -799,6 +800,23 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	const uint64_t pl_t0 = OS::get_singleton()->get_ticks_msec();
 	const int64_t pl_m0 = pipe_log ? rss_mb() : 0;
 	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_pipeline_key.framebuffer_format_id, p_pipeline_key.vertex_format_id, primitive_rd, raster_state, multisample_state, depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	// Environment BERLENGA_SLOW_PIPELINE_MS=N (or BERLENGA_SLOW_POOL_MS, whose "SLOW POOL TASK ... PipelineCompilation"
+	// lines it names): one line for each pipeline that took longer than N ms to create, with its pass, the material
+	// shader's path, length and head, so a cold launch's long compiles can be put down to a material and pass.
+	static const int64_t slow_pipe_ms = []() -> int64_t {
+		for (const char *name : { "BERLENGA_SLOW_PIPELINE_MS", "BERLENGA_SLOW_POOL_MS" }) {
+			if (OS::get_singleton()->has_environment(name)) {
+				return MAX(OS::get_singleton()->get_environment(name).to_int(), int64_t(0));
+			}
+		}
+		return -1;
+	}();
+	const int64_t pl_ms = int64_t(OS::get_singleton()->get_ticks_msec() - pl_t0);
+	if (slow_pipe_ms >= 0 && pl_ms > slow_pipe_ms) {
+		static const char *version_names[PIPELINE_VERSION_MAX] = { "depth", "depth_dp", "depth_normal_roughness", "depth_normal_roughness_voxel_gi", "depth_material", "depth_sdf", "depth_multiview", "depth_normal_roughness_multiview", "depth_normal_roughness_voxel_gi_multiview", "color", "rt_capture" };
+		const int v = int(p_pipeline_key.version);
+		print_line(vformat("SLOW PIPELINE %d ms: %s pass, color flags %d, ubershader %d, shader '%s' (%d chars) '%s'", pl_ms, v >= 0 && v < PIPELINE_VERSION_MAX && version_names[v] ? version_names[v] : "?", int(p_pipeline_key.color_pass_flags), int(p_pipeline_key.ubershader), path.is_empty() ? String("<generated>") : path, code.length(), code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
+	}
 	if (pipe_log) {
 		print_line(vformat("PIPE %d ms rss %d -> %d MB uber %d ver %d flags %d code %d path '%s' head '%s'", int64_t(OS::get_singleton()->get_ticks_msec() - pl_t0), pl_m0, rss_mb(), int(p_pipeline_key.ubershader), int(p_pipeline_key.version), int(p_pipeline_key.color_pass_flags), code.length(), path, code.substr(0, 160).replace("\n", " ").replace("\t", " ")));
 		// The rest of the key, to tell why an already compiled shader needs another pipeline.
@@ -1074,6 +1092,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["INSTANCE_ID"] = "INSTANCE_INDEX";
 		actions.renames["VERTEX_ID"] = "VERTEX_INDEX";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
+		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
+		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1098,6 +1118,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1212,6 +1233,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
+		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";

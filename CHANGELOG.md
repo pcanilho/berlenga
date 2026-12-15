@@ -6,6 +6,93 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-c15a8d62 (2026-12-14)
+
+### Added
+- Boot splash on every exporter: the progress ring (default mark) or two-segment line now also runs with the Compatibility renderer (desktop, Android, iOS, Web), and the Web export's page draws the same splash while the game downloads, handing over to the engine's in the same place (`--boot-splash-from`).
+- Boot splash: keeps drawing while the main scene loads on a thread, with a two-part progress line (loading, then shader and pipeline compiles with a percentage), a live light sweep over the default mark, and `SceneTree.release_boot_splash()` / `set_boot_splash_progress()` for a game's own loading screen; drawn in its own viewport so screenshots and stills never hold it (application/boot_splash/show_progress, on) (#456).
+- `RenderingServer` rendering info `RENDERING_INFO_PIPELINE_COMPILES_IN_FLIGHT` and `RENDERING_INFO_PIPELINE_COMPILES_FINISHED` for warm-up progress (#456).
+- Shadows: every directional shadow cascade keeps its still casters in a layer that scrolls with the camera by whole texels and redraws only the 128-texel pages whose casters changed; moving casters (including materials animated by TIME) are drawn over it each frame. New settings `rendering/lights_and_shadows/directional_shadow/near_cascades_cached` (on) and `cached_sun_turn_texels` (0.35) (#443).
+- Shadows: `GeometryInstance3D.vertex_motion_bound` (and `RenderingServer.instance_geometry_set_motion_bound`) declares how far a material moves its vertices; a wind-swayed caster counts as still in a cached cascade whose texel exceeds four times it (setting `cached_motion_bound`, on). `bump_motion_version` redraws the pages a caster covers after a change its properties do not show; instance shader parameters now redraw them too.
+- Export templates for Web (threads, no-threads and GDExtension variants), Android, macOS and iOS in the release's .tpz, next to Windows and Linux. PhysX is not available on these platforms; the Web runs the Compatibility renderer.
+- DLSS frame generation project setting, `rendering/streamline/frame_generation` (Off by default, 2x, 3x, 4x, Max), with the UI handed over separately so it is not warped in generated frames (`rendering/streamline/frame_generation_ui`) (#450).
+- `Streamline.get_latency_report()`: Reflex's latency report averaged over its last 64 frames (#450).
+- HLOD3D bakes compact heavy meshes (trees) into octahedral impostors drawn as one MultiMesh per cell and kind; the path tracer keeps the real meshes (`HLOD3D.impostors`, on by default) (#447).
+- Baked impostor atlases stream through texture streaming; originals fade out over their impostors instead of popping (`HLOD3D.impostor_fade`) (#447).
+- Visibility-range fades of opaque surfaces are drawn dithered in the opaque passes in Forward+ (`rendering/visibility_range/dithered_fade`, on by default) (#447).
+- RenderingDevice callable shaders: SHADER_STAGE_CALLABLE, #[callable] sections in RD shader files, and a callable shader binding table kept beside each hit shader binding table (RenderingDevice.HitGroup.callable_shader).
+- PhysXLiveWater3D can solve its virtual pipes on the GPU (project setting `physics/physx_3d/water/live_water_gpu`, off until timed on a GPU): the water stays on the GPU and the surface, queries and wetness read a copy brought back a few ticks behind. Stepped in lockstep it gives the same depths as the CPU solver. Streaming areas stay on the CPU.
+- Path tracing: rendering/pathtracing/radiance_cache_per_frame (off by default) adds a radiance cache rebuilt every frame (ORCA) to the history cache: one pixel in sixteen traces full paths and fills a hash map of voxels at six sizes keyed by position and the incoming direction, and the other pixels' first bounce after a diffuse scatter reads it and ends there, so the first bounce's light and moving objects are right in the frame they change.
+- Path tracing: every material has a second hit group for rays past the camera's hit, built with `RAY_IS_PRIMARY` false and the camera-only work (guides, depth, light reuse) left out, so bounces and shadow rays run a smaller shader; a material can branch on `RAY_IS_PRIMARY` to give bounces a cheaper look-up (rendering/pathtracing/bounce_hit_groups).
+- Ray-traced GI for raster frames: one diffuse ray per 2x2 block from the raster G-buffer, shaded by the path tracer's materials and radiance cache, denoised and upsampled into the GI ambient buffer (rendering/raytraced_gi/*, off by default).
+- Ray-traced GI: ray-traced reflections for surfaces smoother than rendering/raytraced_gi/reflection_roughness_cutoff, and specular occlusion from the gather for the rest (rendering/raytraced_gi/reflections, specular_occlusion).
+- Ray-traced GI: blocks whose history is full trace at a lower rate (rendering/raytraced_gi/converged_ray_rate, 0.5).
+- Path tracing samples the sky's light directly, by an importance map of its radiance (rendering/pathtracing/sky_light_sampling) (#439).
+- ReSTIR PT indirect light reuse in its own temporal and paired spatial passes, with one reservoir for direct and indirect light, hybrid shift, colour weights and dual motion vectors (rendering/pathtracing/indirect_reuse, off by default) (#439).
+- Path guiding of the first bounce from the directions the reuse keeps (ReSTIR PG; rendering/pathtracing/indirect_reuse_guiding, off by default) (#439).
+- Compatibility-guided neighbour selection for the reuse's spatial pass (rendering/pathtracing/indirect_reuse_neighbor_selection, off by default) (#439).
+- Temporal fallback for indirect light reuse at disocclusions (rendering/pathtracing/indirect_reuse_temporal_fallback, off by default) (#439).
+- Temporal visibility shortcut for indirect light reuse (rendering/pathtracing/indirect_reuse_temporal_visibility_shortcut, off by default) (#439).
+- A switch for the Enhanced rules' duplication cap (rendering/pathtracing/indirect_reuse_duplication_cap, on) (#439).
+- Fewer spatial reuse partners for pixels with a full history (rendering/pathtracing/indirect_reuse_adaptive_neighbors, off by default) (#439).
+- Variable rate ray tracing for the path tracer: a fixed sample budget, fewer bounces traced where the reuse's history is settled (rendering/pathtracing/indirect_reuse_variable_rate, off by default, and indirect_reuse_variable_rate_budget) (#439).
+- The shared acceleration structure build scratch buffer shrinks back to twice its recent peak (at least 32 MB) a minute after a build spike, instead of keeping its largest size for the session (from NVIDIA's path tracer branch).
+- The 3D view's frame info shows video memory: total, textures (streamed in brackets), buffers and acceleration structures.
+- Streamline logs which features (DLSS, frame generation, Ray Reconstruction, Reflex) it supports and why not, and warns once when Ray Reconstruction is asked for but cannot run.
+- Screen-space sun shadows for the first shadowed directional light, opt-in (`directional_shadow/screen_space_shadows`, off) (#497).
+- DLSS Frame Generation user interface recomposition when the HUD-less and UI buffers are tagged (Streamline 2.11+ libraries); `Streamline.get_frame_generation_state()` reports it, the loaded library versions, and Dynamic MFG / VSync support.
+
+### Fixed
+- Web export: the engine now carries on the page's boot splash (ring or line) instead of skipping its boot image on the Web, and reading `application/boot_splash/show_progress` no longer warns "Property not found" there.
+- Compatibility renderer: no "Texture streaming is not supported" warning at every start; it is a verbose line now.
+- HLOD3D.bake() builds one cell at a time and merges each mesh reduced to half the level's error, so dense meshes placed many times (forests merged without impostors) no longer exhaust memory (#447).
+- `STREAMING_UV` compiles with texture streaming off, in the Compatibility renderer and in path-traced materials (#447).
+- The path tracer traces TerrainMaterial3D and other shaders whose only discards are for baking or the camera cut-out as opaque: they ran their whole material as an any-hit on every ray (rendering/pathtracing/ignore_raster_only_discards).
+- The volumetric fog's ray-query shadows now tint premultiplied-alpha casters as the path tracer does.
+- Path tracing: the light visibility memory is only read during a trace; its outcomes are counted aside and merged in a pass before the next trace, so light selection, and with it a still frame, no longer changes with the GPU's thread order. The memory buffer grows from 4.25 to 8.25 MiB.
+- The precheck skips lavapipe from Mesa 26.0 and 26.1, whose llvmpipe crashes the path tracer, and names the fix.
+- Path tracing: a new pipeline (a variant swap, or custom hit groups compiled in the background coming in) drops the measured cost a sample like a jump in traced geometry does, so the next traces use small dispatches until the new pipeline is timed instead of dispatches sized for the cheaper one.
+- Path tracing: the radiance cache resolves in its own dispatch before the trace, so a path never reads a cell while it is being resolved and a still frame repeats exactly from launch to launch.
+- Indirect light reuse no longer lets reused light through translucent or backlit surfaces (foliage turned white with Ray Reconstruction), and drops last frame's samples whose point moved away (#439).
+- Indirect light reuse leaves out reused light that is not finite instead of adding it to the frame (#439).
+- The Enhanced duplication cap counts copies of a sample by its identity, as the paper does, instead of counting every
+- Motion vectors of still geometry no longer depend on the driver's world-to-object matrix (#439).
+- The path tracer's trace with indirect light reuse on uses about as many registers as with reuse off, and the reuse passes leave out the hybrid shift's replay unless Enhanced reuse is on (#439).
+- With indirect light reuse on and Enhanced off, the path tracer's hit shaders leave out the Enhanced rules and the hybrid shift (#439).
+- The grass bench takes --pt-scale=S for path traced stills through DLSS at a realtime scale (#439).
+- Indirect light reuse stores its per-pixel reservoirs and records word by word across the screen, so neighbouring pixels write neighbouring memory (#439).
+- Path tracing: merged MultiMesh geometry (streamed grass and plant cells) is a resident pool with a soft budget, `rendering/pathtracing/multimesh_capture_resident_budget_mb` (1024): over it, cells no ray has reached for 30 frames are freed, least recently traced first, instead of waiting out the one-minute cache TTL while they stay alive behind a moving camera.
+- Rendering: the pipeline cache's size checks and saves no longer run under the rendering device's lock, so a long pipeline compile on another thread no longer holds the render thread while the cache is read.
+
+### Changed
+- Inline shadow rays (rendering/pathtracing/inline_shadow_rays) are off by default: traced shadow rays are faster with alpha-tested foliage.
+- Path-traced shadow rays are inline ray queries by default (rendering/pathtracing/inline_shadow_rays), decided exactly as the traced any-hit; rays that meet a procedural primitive are still traced. use_simple_shadows is now its alias.
+- Inline shadow rays that meet a custom shader with its own any-hit (grass, leaves, cut-outs) run that shader's any-hit code as a callable shader and stay inline (rendering/pathtracing/inline_shadow_callables).
+- Path-traced shadow rays stop at opaque surfaces during traversal, with no any-hit code: only surfaces that let no light through are marked opaque, and opacity micromaps now also act on shadow rays (rendering/pathtracing/opaque_shadow_traversal).
+- Path-traced light samples that would add nothing even unshadowed (a lamp behind the surface) trace no shadow ray (rendering/pathtracing/shadow_ray_skip_unlit).
+- The path tracer's shadow rays for haze, water and gas in-scattering, the transparent light cache and subsurface exits can be inline too (rendering/pathtracing/raygen_inline_shadows, off by default).
+- The path tracer's closest hit shader traces its light samples' shadow rays from one place, about halving its size (rendering/pathtracing/shadow_single_site).
+- The path tracer's closest hit shader traces those shadow rays at its end, once the surface and its material are no longer needed, so far less is kept across them; the path state waits in the payload meanwhile (rendering/pathtracing/shadow_resolve_at_end).
+- The shader that runs a custom material's shadow test for an inline shadow ray now inverts the object's transform itself, so less is kept across the call (rendering/pathtracing/shadow_call_compact).
+- With no procedural or swept-sphere caster in the scene, the path tracer's hit shaders are built without the traced fallback for inline shadow rays (rendering/pathtracing/shadow_fallback_elision).
+- The path tracer's light visibility memory (rendering/pathtracing/light_visibility_memory) turns itself off while the scene has only directional lights, where it cannot change a light choice; the image is unchanged.
+- Path tracer: the closest hit evaluates hair, the specular lobe, the bounce densities and the vehicle mud's gradient through one call each, so its compiled code is up to a fifth smaller (more with vehicle mud) with fewer spilled registers and the same image.
+- Path tracer: sun and lamp samples share one light and material evaluation in the closest hit, so it compiles smaller with fewer spilled registers and the same image.
+- Path tracing: a rebuild for newly loaded materials compiles only those materials and links, instead of compiling the ray generation shader again each time (rendering/pathtracing/precompile/general_shader_library, on).
+- Path tracing: while a scene loads, its pipeline keeps compiled in the material features the last launch's scene used, so it builds the pipeline the scene ends with once instead of one per loading step (rendering/pathtracing/precompile/predict_scene_features, on).
+- Shaders: shaders that use buffer device addresses (GL_EXT_buffer_reference) are now specialized by re-spirv like the others, instead of failing to parse and printing "SPIR-V Parsing error" or "OpTypeForwardPointer is not supported yet" for each pipeline.
+- Rendering: the pipeline cache file is kept per engine build, and other builds' files are deleted, so pipelines of earlier builds no longer fill it to its size limit, after which nothing new was saved.
+- Shaders: mesh and task shader stages and ray queries, which re-spirv cannot specialize, are recognised before parsing and left to the driver with one notice per instruction instead of one per shader. Each pipeline no longer parses its shader's stages again.
+- The path tracer's ray generation shader keeps less state across its rays (radiance cache records keep the cell key, the reuse keeps its candidate in memory), about a third less scratch with the reuse on (#439).
+- The path tracing radiance cache also serves surfaces under environment fog (#439).
+- Indirect light reuse (rendering/pathtracing/indirect_reuse) also runs under environment fog (#439).
+- Indirect light reuse's passes run in a pipeline variant of their own, so the trace's shader carries none of their code (#439).
+- With indirect light reuse at one sample a pixel the trace's shader keeps about as many registers as without it: the reuse's candidates are made in its temporal pass, and its per-sample state waits in memory (#439).
+- Path tracing: changing the sample count keeps every hit group: only the ray generation shader compiles again, instead of every custom material's hit group (minutes on large scenes, on the render thread when async_shader_compilation is off).
+- Sky: the pipelines of a sky shader's compute passes are made on worker threads as soon as the shader compiles, and the passes stay raster until they are ready, so an uncached pipeline no longer stalls the first frames for minutes (rendering/environment/sky/async_compute_pipelines, on; same image).
+- Streamline headers 2.14.16 (from 2.10.0): Vulkan Reflex through `VK_NV_low_latency2` with 2.14 libraries, RR preset F, frame generation multipliers up to 6x on GPUs that allow it.
+- PhysXWaterSurface3D's plunging lips cost about a fifth less main-thread time, with the same geometry: the ocean's two displacement reads and the shore grids read at one point share their cell lookup, the lips' working arrays are kept between ticks, and nodes that can never break are left out of the per-tick walk.
+
 ## build-6e91a9bb (2026-12-09)
 
 ### Added

@@ -1280,6 +1280,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["INSTANCE_ID"] = "gl_InstanceID";
 		actions.renames["VERTEX_ID"] = "gl_VertexID";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
+		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
+		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1301,6 +1303,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1416,6 +1419,8 @@ MaterialStorage::MaterialStorage() {
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
+		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -1598,6 +1603,11 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["REPROJECTION_SEGMENTS"] = "1u";
 		actions.renames["segment_front_transmittance"] = "sky_segment_front_transmittance";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
+		// No far panorama here (rendering/environment/sky/far_panorama): never drawn, nothing to read.
+		actions.renames["AT_PANORAMA_PASS"] = "false";
+		actions.renames["PANORAMA_ORIGIN"] = "vec4(0.0)";
+		actions.renames["far_panorama"] = "sky_far_panorama";
+		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
 		actions.render_mode_defines["disable_fog"] = "#define DISABLE_FOG\n";

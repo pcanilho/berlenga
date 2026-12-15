@@ -274,6 +274,83 @@ static inline float _edge_height(float p_suit) {
 	return Math::round(Math::lerp(0.5f, 1.0f, Math::smoothstep(0.0f, 0.7f, p_suit)) * 16.0f) / 16.0f;
 }
 
+// Rest variants (docs/ideas/grass.md, "Rest variants"): the blade's band scaling, shared by every pass, and the
+// canonical blades the path tracer traces a resting blade as. Keep the bins in step with GrassField3D::REST_*.
+static const char *GRASS_REST_CODE = R"(
+#define GRASS_REST_LEAN_BINS 16
+#define GRASS_REST_ARC_BINS 9
+#define GRASS_REST_BITE_BINS 4
+#define GRASS_REST_LEAN_MAX 1.45
+#define GRASS_REST_ARCH_MAX 1.5
+// A blade in the near field's outer band or a far ring (GrassField3D::_build_ring_tile()): x the factor on its width
+// (a ring blade, w < 0, widens as its set thins with the square of the distance from the field's centre), y its
+// scale (0: dropped). p_w: INSTANCE_CUSTOM.y, p_order: INSTANCE_CUSTOM.w (rank or dither order in the integer part).
+vec2 grass_band_scale(float p_w, float p_order, vec2 p_base_xz, vec4 p_fade_band, vec4 p_ring_band) {
+	if (p_w < 0.0) {
+		float rd = max(length(p_base_xz - p_fade_band.xy), 1e-3);
+		float rk = min(p_ring_band.x * p_ring_band.x / (rd * rd), 1.0);
+		float near_keep = p_fade_band.w > 0.0 ? clamp((p_fade_band.z - rd) / p_fade_band.w, 0.0, 1.0) : 0.0;
+		float far_keep = p_ring_band.z > 0.0 ? clamp((p_ring_band.y - rd) / p_ring_band.z, 0.0, 1.0) : 1.0;
+		float rank = exp2(-floor(p_order) / 1024.0);
+		return vec2(min(inversesqrt(rk), p_ring_band.w), smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank));
+	}
+	if (p_fade_band.w > 0.0) {
+		float keep_b = clamp((p_fade_band.z - length(p_base_xz - p_fade_band.xy)) / p_fade_band.w, 0.0, 1.0);
+		float order = floor(p_order) / 256.0;
+		return vec2(1.0, smoothstep(order, order + 0.15, keep_b * 1.15));
+	}
+	return vec2(1.0, 1.0);
+}
+// The undisturbed blade the shaping in vertex() draws, at height 1 and width 1, leaning along +z, its width along +x:
+// p_lean the tip's turn (rad), p_arch the arched leaf's turn past it (rad, < 0: no arch, the Bezier), p_bite the
+// bitten share of its leaf (1: whole; the taper's run). A rest variant is this blade at binned values.
+vec3 grass_rest_blade(float p_t, float p_side, float p_lean, float p_arch, float p_bite, out vec3 r_normal, out vec3 r_tangent) {
+	float ang = min(p_lean, GRASS_REST_LEAN_MAX);
+	vec3 tip = vec3(0.0, cos(ang), sin(ang));
+	vec3 mid = vec3(0.0, 0.62 * cos(ang * 0.35), 0.18 * sin(ang));
+	vec3 p = 2.0 * p_t * (1.0 - p_t) * mid + p_t * p_t * tip;
+	vec3 tangent = normalize(2.0 * (1.0 - p_t) * mid + 2.0 * p_t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
+	if (p_arch >= 0.0) {
+		float b0 = ang * 0.3;
+		float b1 = min(ang + p_arch, 2.5);
+		float db = b1 - b0;
+		float bt = b0 + db * p_t;
+		vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * p_t;
+		p = vec3(0.0, arc.y, arc.x);
+		tangent = vec3(0.0, cos(bt), sin(bt));
+	}
+	vec3 across = vec3(1.0, 0.0, 0.0);
+	float tl = p_t * p_bite;
+	p += across * p_side * (1.0 - 0.9 * tl * tl);
+	r_normal = normalize(normalize(cross(across, tangent)) + across * p_side * 0.9);
+	r_tangent = tangent;
+	return p;
+}
+// A blade's rest variant (GrassField3D.get_rest_variant_custom() gives its instance data): the lean, the arch's share
+// (0.5 + a draw, by how tall the blade stands; < 0: the Bezier, a lying cut blade's) and the bitten share, binned.
+int grass_rest_variant(float p_lean, float p_arch_share, float p_bite, bool p_arched) {
+	int lean_bin = int(clamp(floor(min(p_lean, GRASS_REST_LEAN_MAX) / GRASS_REST_LEAN_MAX * float(GRASS_REST_LEAN_BINS - 1) + 0.5), 0.0, float(GRASS_REST_LEAN_BINS - 1)));
+	int arch_bin = 0;
+	if (p_arched && p_arch_share >= 0.0) {
+		arch_bin = 1 + int(clamp(floor(p_arch_share / GRASS_REST_ARCH_MAX * float(GRASS_REST_ARC_BINS - 1) + 0.5), 0.0, float(GRASS_REST_ARC_BINS - 1)));
+	}
+	// On the taper's square (1 - 0.9 (t bite)^2), an unbitten blade exact.
+	int bite_bin = int(clamp(floor((1.0 - p_bite * p_bite) * float(GRASS_REST_BITE_BINS - 1) + 0.5), 0.0, float(GRASS_REST_BITE_BINS - 1)));
+	return ((lean_bin * (p_arched ? GRASS_REST_ARC_BINS + 1 : 1)) + arch_bin) * GRASS_REST_BITE_BINS + bite_bin;
+}
+// A variant's canonical instance data (as GrassField3D.get_rest_variant_custom()): x -1, y the bitten share, z the
+// lean, w the arch's share (-1: none).
+vec4 grass_rest_variant_custom(int p_variant, bool p_arched) {
+	int arch_bins = p_arched ? GRASS_REST_ARC_BINS + 1 : 1;
+	int bite_bin = p_variant % GRASS_REST_BITE_BINS;
+	int arch_bin = (p_variant / GRASS_REST_BITE_BINS) % arch_bins;
+	int lean_bin = p_variant / (GRASS_REST_BITE_BINS * arch_bins);
+	float bite = sqrt(1.0 - float(bite_bin) / float(GRASS_REST_BITE_BINS - 1));
+	float share = arch_bin == 0 ? -1.0 : float(arch_bin - 1) / float(GRASS_REST_ARC_BINS - 1) * GRASS_REST_ARCH_MAX;
+	return vec4(-1.0, bite, float(lean_bin) / float(GRASS_REST_LEAN_BINS - 1) * GRASS_REST_LEAN_MAX, share);
+}
+)";
+
 static const char *GRASS_COLOR_CODE = R"(
 float grass_hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -315,11 +392,17 @@ vec3 grass_patch_tint(vec2 xz, float blade, float value, float variation) {
 // The path tracer merges a MultiMesh into one BLAS only under a triangle cap; above it every blade becomes its own
 // TLAS record, far slower to build and trace (grass.md, stage 3). A full tile over the cap: the tiles shrink to fit
 // (the same blades, only cut into more tiles), to the half metre under the fit.
+// A tile is one MultiMesh. Where the path tracer captures it (blades bent by wind near the camera) it builds one BLAS
+// of the whole tile, so a tile stays under this many triangles. At rest the blades are instances of the one blade
+// BLAS whatever the tile size (rendering/pathtracing/multimesh_merged_blas_max_triangles), so that cap does not size
+// the tiles: tied to it, the 256-triangle default would cut every field into 1 m tiles.
+static constexpr int TILE_MAX_TRIANGLES = 65536;
+
 void GrassField3D::_fit_tile_size(int p_cap, int p_tris) {
 	const float fit = Math::sqrt(float(p_cap) / MAX(density * float(p_tris), 1e-3f));
 	const float fitted = MAX(Math::floor(fit * 2.0f) * 0.5f, 1.0f);
 	if (fitted < tile_size) {
-		print_verbose(vformat("GrassField3D \"%s\": a full %.1f m tile holds about %d triangles, over the path tracer's merged BLAS cap (%d); tiles of %.1f m instead.", get_name(), tile_size, int(density * tile_size * tile_size * p_tris), p_cap, fitted));
+		print_verbose(vformat("GrassField3D \"%s\": a full %.1f m tile holds about %d triangles, over the tile cap (%d); tiles of %.1f m instead.", get_name(), tile_size, int(density * tile_size * tile_size * p_tris), p_cap, fitted));
 		tile_size = fitted;
 		// Tiles cut at the old size would overlap the new ones: dropped, rebuilt nearest first.
 		for (KeyValue<Vector2i, Tile> &kv : tiles) {
@@ -334,10 +417,8 @@ void GrassField3D::_ensure_resources() {
 		blade_mesh = _make_crop_mesh(false);
 		crop_mesh_far = _make_crop_mesh(true);
 		const int tris = blade_mesh->surface_get_array_index_len(0) / 3;
-		const int cap = int(GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles"));
-		const float tile_tris = density * tile_size * tile_size * tris;
-		if (cap > 0 && tile_tris > cap) {
-			_fit_tile_size(cap, tris);
+		if (density * tile_size * tile_size * tris > TILE_MAX_TRIANGLES) {
+			_fit_tile_size(TILE_MAX_TRIANGLES, tris);
 		}
 	}
 	if (blade_mesh.is_null()) {
@@ -375,13 +456,9 @@ void GrassField3D::_ensure_resources() {
 		// Bent and scaled in the shader: bounds for the tallest blade bent any way.
 		const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
 		blade_mesh->set_custom_aabb(AABB(Vector3(-h, -0.05f, -h), Vector3(2.0f * h, h + 0.1f, 2.0f * h)));
-		// The path tracer merges a MultiMesh into one BLAS only under a triangle cap; above it every
-		// blade becomes its own TLAS record, far slower to build and trace (grass.md, stage 3).
 		const int tris = 2 * (blade_segments - 1) + 1;
-		const int cap = int(GLOBAL_GET("rendering/pathtracing/multimesh_merged_blas_max_triangles"));
-		const float tile_tris = density * tile_size * tile_size * tris;
-		if (cap > 0 && tile_tris > cap) {
-			_fit_tile_size(cap, tris);
+		if (density * tile_size * tile_size * tris > TILE_MAX_TRIANGLES) {
+			_fit_tile_size(TILE_MAX_TRIANGLES, tris);
 		}
 	}
 	if (material.is_null()) {
@@ -527,7 +604,9 @@ float grass_mud_apply(vec4 p_mud, vec3 p_w, float p_up, inout vec3 r_albedo) {
 }
 
 void GrassField3D::_build_material() {
-	String code = "shader_type spatial;\nrender_mode cull_disabled;\n\n";
+	// Meadow blades: past the path tracer's rest distance each blade may be traced as one of a few shared rest shapes
+	// (get_rest_variant_custom()), not a capture of its own (docs/ideas/grass.md, "Rest variants").
+	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled;\n\n";
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
 	code += "uniform vec2 fallback_wind;\nuniform float wind_response;\nuniform float view_facing;\nuniform vec4 fade_band;\n";
@@ -1188,6 +1267,7 @@ uniform float color_variation;
 uniform float fibre_shading = 0.8;
 uniform float blade_arch = 0.0;
 )";
+		code += GRASS_REST_CODE;
 		code += GRASS_COLOR_CODE;
 		code += VegetationLight::SHADER_CODE;
 		code += VegetationFire::SHADER_CODE;
@@ -1195,532 +1275,559 @@ uniform float blade_arch = 0.0;
 		code += R"(
 
 void vertex() {
-	// The season's standing height (GrassField3D.season_height_for): short in winter, regrown by early summer.
-	float h = INSTANCE_CUSTOM.x * season_height;
-	float w = INSTANCE_CUSTOM.y;
-	float light_q = floor(INSTANCE_CUSTOM.z / 4.0);
-	float rest_lean = INSTANCE_CUSTOM.z - light_q * 4.0;
-	v_trod = smoothstep(1.1, 2.2, rest_lean);
-	v_light = light_q / 100.0 * 1.5;
-	float rnd = fract(INSTANCE_CUSTOM.w);
-	float t = VERTEX.y;
-	float side = VERTEX.x;
-	vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-	// Regrowth on burnt ground comes up short: a year after a grassland wildfire the sward stands about 40% lower
-	// (visual obstruction -39%, Parker et al. 2024) and is largely back by two and a half. burn_flush_map is
-	// 1 - smoothstep(0, 1.5 yr, age): resprouts a few centimetres high in the first months (a fifth of the height
-	// at five months), about half by a year.
-	if (burn_flush_rect.z > 0.0) {
-		vec2 fuv_h = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
-		if (all(greaterThanEqual(fuv_h, vec2(0.0))) && all(lessThanEqual(fuv_h, vec2(1.0)))) {
-			h *= 1.0 - 0.9 * sqrt(textureLod(burn_flush_map, fuv_h, 0.0).r);
-		}
-	}
-	mat3 to_local = inverse(mat3(MODEL_MATRIX));
-	// Deer lawns (Putman 1986; Kuijper et al. 2009): where deer graze hard the blades are bitten down to about
-	// graze_height, a few new leaves a little over it; the blade keeps its width, so the turf reads dense and even.
-	v_graze = 0.0;
-	float crop = 1.0;
-	if (graze_rect.z > 0.0) {
-		vec2 guv = (base_w.xz - graze_rect.xy) / graze_rect.zw;
-		if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
-			vec2 gr = textureLod(graze_map, guv, 0.0).rg;
-			v_graze = gr.r;
-			// Boar rooting (g: the share torn out): those blades are gone, the rest stand short and thin on the
-			// turned soil.
-			if (fract(rnd * 7.77) < gr.g) {
-				h = 0.0;
-				w = 0.0;
+	if (IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
+		// A rest variant's capture (GrassField3D.get_rest_variant_custom(), at identity): the canonical blade at its
+		// bins, which each resting copy's RT_REST_TRANSFORM maps onto that copy (docs/ideas/grass.md, "Rest variants").
+		vec3 n_c;
+		vec3 tangent_c;
+		float arch_c = INSTANCE_CUSTOM.w < 0.0 || blade_arch <= 0.0 ? -1.0 : blade_arch * INSTANCE_CUSTOM.w * 1.6;
+		v_t = VERTEX.y;
+		VERTEX = grass_rest_blade(VERTEX.y, VERTEX.x, INSTANCE_CUSTOM.z, arch_c, INSTANCE_CUSTOM.y, n_c, tangent_c);
+		NORMAL = n_c;
+		vec3 fib_c = vec3(1.0, 0.0, 0.0) - NORMAL.x * NORMAL;
+		TANGENT = dot(fib_c, fib_c) > 1e-8 ? normalize(fib_c) : normalize(cross(NORMAL, tangent_c));
+		BINORMAL = normalize(cross(NORMAL, TANGENT));
+		RT_REST_VARIANT = -1;
+	} else {
+		// The season's standing height (GrassField3D.season_height_for): short in winter, regrown by early summer.
+		float h = INSTANCE_CUSTOM.x * season_height;
+		float w = INSTANCE_CUSTOM.y;
+		float light_q = floor(INSTANCE_CUSTOM.z / 4.0);
+		float rest_lean = INSTANCE_CUSTOM.z - light_q * 4.0;
+		v_trod = smoothstep(1.1, 2.2, rest_lean);
+		v_light = light_q / 100.0 * 1.5;
+		float rnd = fract(INSTANCE_CUSTOM.w);
+		float t = VERTEX.y;
+		float side = VERTEX.x;
+		vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+		// Regrowth on burnt ground comes up short: a year after a grassland wildfire the sward stands about 40% lower
+		// (visual obstruction -39%, Parker et al. 2024) and is largely back by two and a half. burn_flush_map is
+		// 1 - smoothstep(0, 1.5 yr, age): resprouts a few centimetres high in the first months (a fifth of the height
+		// at five months), about half by a year.
+		if (burn_flush_rect.z > 0.0) {
+			vec2 fuv_h = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
+			if (all(greaterThanEqual(fuv_h, vec2(0.0))) && all(lessThanEqual(fuv_h, vec2(1.0)))) {
+				h *= 1.0 - 0.9 * sqrt(textureLod(burn_flush_map, fuv_h, 0.0).r);
 			}
-			h *= 1.0 - 0.5 * gr.g;
-			// Not one even height: grazers bite patchily (patch grazing; Adler, Raff and Lauenroth 2001), keeping some
-			// patches close-cropped and leaving others, by dung or unpalatable plants, as taller roughs, a mosaic at a
-			// metre and a few metres; within it each blade stands at its own bite, a few just regrown (skewed tall).
-			float mosaic = grass_noise(base_w.xz * 1.3 + 3.1) * 0.55 + grass_noise(base_w.xz * 0.31 + 17.0) * 0.45;
-			float patch_h = mix(0.65, 1.5, smoothstep(0.3, 0.75, mosaic)) * (1.0 + 1.2 * smoothstep(0.72, 0.86, mosaic));
-			float bite = fract(rnd * 5.31);
-			float crop_h = graze_height * patch_h * (0.5 + 0.8 * bite * bite + (fract(rnd * 3.17) < 0.12 ? 0.6 : 0.0));
-			float h_full = h;
-			h = mix(h, min(h, crop_h), v_graze);
-			crop = clamp(h / max(h_full, 1e-4), 0.0, 1.0);
-			// Regrowth after a bite is fine young leaf: narrower blades keep the short turf from reading as teeth. A
-			// grazed sward is mostly perennial ryegrass, leaves 2 to 6 mm wide (Lolium perenne, Flora of China 22): 0.35
-			// to 0.55 of the meadow blade. The turf ground under the sward (get_ground_shader_code()) closes it between
-			// them.
-			w *= 1.0 - v_graze * (0.45 + 0.2 * fract(rnd * 9.13));
 		}
-	}
-	// Drylands (climate_bare, WorldContracts::bare_patch): the sward grows in the clumps of cover, none on the bare soil
-	// between them, which the terrain material draws from the same pattern. The patch's edge is a few centimetres of
-	// the noise, so its blades thin out across it rather than stop on a line.
-	// A cold summer's share is bare too (WorldContracts::bare_share_for_july: tundra's open cover), and what grows
-	// there is low (stature_for_july, as VegetationField3D's cover plants).
-	if (climate_bare) {
-		float cb = wc_climate_bare(base_w);
-		if (cb > 0.0 && fract(rnd * 23.17) < wc_bare_patch(base_w, cb, 0.0)) {
-			h = 0.0;
-			w = 0.0;
-		}
-		h *= wc_climate_stature(base_w);
-		// Frost-sorted ground (RockField3D frost_sorting, terrain_frost_map: r the gate, g the stones' share): the
-		// fine centres are churned by frost heave every year and stay almost bare, the plants keep to the margins
-		// against the stone borders, and few of them (D'Amico et al. 2015, sorted circles in the Alps: "almost bare
-		// centers and better vegetated margins"). Kept at about a fiftieth on the centres and the stones, a fifth
-		// on the margins.
-		if (terrain_frost_rect.z > 0.0) {
-			vec2 fuv = (base_w.xz - terrain_frost_rect.xy) / terrain_frost_rect.zw;
-			if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
-				vec2 fr = textureLod(terrain_frost_map, fuv, 0.0).rg;
-				if (fr.x > 0.0 && fract(rnd * 31.71) >= mix(1.0, wc_sorted_keep(fr.y), fr.x)) {
+		mat3 to_local = inverse(mat3(MODEL_MATRIX));
+		// Deer lawns (Putman 1986; Kuijper et al. 2009): where deer graze hard the blades are bitten down to about
+		// graze_height, a few new leaves a little over it; the blade keeps its width, so the turf reads dense and even.
+		v_graze = 0.0;
+		float crop = 1.0;
+		if (graze_rect.z > 0.0) {
+			vec2 guv = (base_w.xz - graze_rect.xy) / graze_rect.zw;
+			if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
+				vec2 gr = textureLod(graze_map, guv, 0.0).rg;
+				v_graze = gr.r;
+				// Boar rooting (g: the share torn out): those blades are gone, the rest stand short and thin on the
+				// turned soil.
+				if (fract(rnd * 7.77) < gr.g) {
 					h = 0.0;
 					w = 0.0;
 				}
+				h *= 1.0 - 0.5 * gr.g;
+				// Not one even height: grazers bite patchily (patch grazing; Adler, Raff and Lauenroth 2001), keeping some
+				// patches close-cropped and leaving others, by dung or unpalatable plants, as taller roughs, a mosaic at a
+				// metre and a few metres; within it each blade stands at its own bite, a few just regrown (skewed tall).
+				float mosaic = grass_noise(base_w.xz * 1.3 + 3.1) * 0.55 + grass_noise(base_w.xz * 0.31 + 17.0) * 0.45;
+				float patch_h = mix(0.65, 1.5, smoothstep(0.3, 0.75, mosaic)) * (1.0 + 1.2 * smoothstep(0.72, 0.86, mosaic));
+				float bite = fract(rnd * 5.31);
+				float crop_h = graze_height * patch_h * (0.5 + 0.8 * bite * bite + (fract(rnd * 3.17) < 0.12 ? 0.6 : 0.0));
+				float h_full = h;
+				h = mix(h, min(h, crop_h), v_graze);
+				crop = clamp(h / max(h_full, 1e-4), 0.0, 1.0);
+				// Regrowth after a bite is fine young leaf: narrower blades keep the short turf from reading as teeth. A
+				// grazed sward is mostly perennial ryegrass, leaves 2 to 6 mm wide (Lolium perenne, Flora of China 22): 0.35
+				// to 0.55 of the meadow blade. The turf ground under the sward (get_ground_shader_code()) closes it between
+				// them.
+				w *= 1.0 - v_graze * (0.45 + 0.2 * fract(rnd * 9.13));
 			}
 		}
-	}
-	// Hay meadows (docs/ideas/vegetation.md, "Mowing and hay rows"): mown to a stubble of 7.5 to 10 cm (UNH Extension,
-	// "Haymaking": 3 to 4 inches for quick regrowth), which grows back over about six weeks (an estimate). Most blades
-	// are the cut grass: on the day, lying in the mower's swath (passes 3 m apart, the swath gathered to 1.6 m: FAO,
-	// Grassland Fodder Conservation); then tedded, spread flat over the stubble; on the third day raked into
-	// windrows (two swaths to a row, 6 m apart, an estimate) and baled (hay takes about three days of good weather to
-	// cure: UNH; rarely under three in the UK: FAO, Grassland Fodder Conservation); then carted. The gathering moves each
-	// blade across its row, so a windrow holds the grass of its whole strip.
-	v_hay = -1.0;
-	v_cut = vec3(1.0, 0.0, 0.0);
-	vec3 hay_shift = vec3(0.0);
-	float hay_lift = 0.0;
-	vec2 hay_lay = vec2(0.0);
-	if (mow_rect.z > 0.0) {
-		vec2 muv = (base_w.xz - mow_rect.xy) / mow_rect.zw;
-		if (all(greaterThanEqual(muv, vec2(0.0))) && all(lessThan(muv, vec2(1.0)))) {
-			int mi = int(textureLod(mow_map, muv, 0.0).r * 255.0 + 0.5);
-			if (mi > 0) {
-				vec4 ms = texelFetch(mow_state, ivec2(mi - 1, 0), 0);
-				float md = ms.r;
-				if (md >= 0.0) {
-					float stub = 0.075 + 0.025 * fract(rnd * 29.3);
-					float regrown = min(h, stub + max(h - stub, 0.0) * smoothstep(4.0, 42.0, md));
-					// The canopy over the ground is the stubble's now, not the sward's: the sky reaches down into it,
-					// so the ambient darkening (AO below) takes the leaf area left, about the height left (the
-					// regrowth's leaves fill out its height).
-					v_cut.x = clamp(regrown / max(h, 1e-3), 0.0, 1.0);
-					if (fract(rnd * 13.7) >= 0.6 || md >= 3.5) {
-						h = regrown;
-						// The cut stub keeps the pale of the stem bases and sheaths the cut lays open (turf cut low "turns
-						// yellow or brown", "the stem tissue is exposed": UC IPM, Scalping; K-State, Scalping Turf), under
-						// the green leaves growing back from the base; the stub itself greens a little in the light over
-						// a couple of weeks (an estimate).
-						v_cut.yz = vec2(clamp(stub / max(regrown, 1e-3), 0.0, 1.0), 1.0 - 0.6 * smoothstep(5.0, 21.0, md));
-					} else {
-						vec2 rd = vec2(cos(ms.g), sin(ms.g));
-						vec2 rn = vec2(-rd.y, rd.x);
-						float pitch = md < 1.0 ? 3.0 : (md < 2.5 ? 0.0 : 6.0);
-						float half_w = md < 1.0 ? 0.8 : 0.6;
-						float heap = md < 1.0 ? 0.1 : (md < 2.5 ? 0.035 : 0.3);
-						float across = 0.0;
-						float la = fract(rnd * 4.3) * 6.2832; // Tedded: every way.
-						if (pitch > 0.0) {
-							float u = dot(base_w.xz, rn);
-							float row = floor(u / pitch);
-							float uc = (row + 0.5) * pitch + 0.2 * sin(dot(base_w.xz, rd) * 0.06 + row * 1.7) + 0.08 * sin(dot(base_w.xz, rd) * 0.27 + row * 0.4);
-							float rel = clamp(u - uc, -0.5 * pitch, 0.5 * pitch);
-							float nrel = rel * half_w / (0.5 * pitch);
-							hay_shift = vec3(rn.x, 0.0, rn.y) * (nrel - rel);
-							across = nrel / half_w;
-							// Along the row either way, some crossways.
-							la = atan(rd.y, rd.x) + (fract(rnd * 4.3) < 0.5 ? 0.0 : 3.1416) + (fract(rnd * 7.9) - 0.5) * 1.3;
-						}
-						// Heaped to the row's middle, each blade at its own depth in the heap.
-						hay_lift = heap * (1.0 - across * across) * fract(rnd * 3.31);
-						vec2 lw = vec2(cos(la), sin(la));
-						vec2 ll = (to_local * vec3(lw.x, 0.0, lw.y)).xz;
-						hay_lay = length(ll) > 1e-4 ? normalize(ll) : vec2(0.0, 1.0);
-						w *= pitch > 0.0 ? 1.0 : 1.4;
-						v_hay = md;
-						// Rain on it while it lay (mow_state b, mm): v_cut.z carries the dulling (no stub on a lying blade).
-						v_cut.z = smoothstep(2.0, 25.0, ms.b);
+		// Drylands (climate_bare, WorldContracts::bare_patch): the sward grows in the clumps of cover, none on the bare soil
+		// between them, which the terrain material draws from the same pattern. The patch's edge is a few centimetres of
+		// the noise, so its blades thin out across it rather than stop on a line.
+		// A cold summer's share is bare too (WorldContracts::bare_share_for_july: tundra's open cover), and what grows
+		// there is low (stature_for_july, as VegetationField3D's cover plants).
+		if (climate_bare) {
+			float cb = wc_climate_bare(base_w);
+			if (cb > 0.0 && fract(rnd * 23.17) < wc_bare_patch(base_w, cb, 0.0)) {
+				h = 0.0;
+				w = 0.0;
+			}
+			h *= wc_climate_stature(base_w);
+			// Frost-sorted ground (RockField3D frost_sorting, terrain_frost_map: r the gate, g the stones' share): the
+			// fine centres are churned by frost heave every year and stay almost bare, the plants keep to the margins
+			// against the stone borders, and few of them (D'Amico et al. 2015, sorted circles in the Alps: "almost bare
+			// centers and better vegetated margins"). Kept at about a fiftieth on the centres and the stones, a fifth
+			// on the margins.
+			if (terrain_frost_rect.z > 0.0) {
+				vec2 fuv = (base_w.xz - terrain_frost_rect.xy) / terrain_frost_rect.zw;
+				if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
+					vec2 fr = textureLod(terrain_frost_map, fuv, 0.0).rg;
+					if (fr.x > 0.0 && fract(rnd * 31.71) >= mix(1.0, wc_sorted_keep(fr.y), fr.x)) {
+						h = 0.0;
+						w = 0.0;
 					}
 				}
 			}
 		}
-	}
-	// Meadow fairy rings (fairy_rings.h; Shantz and Piemeisel 1917): the dark, lush front stands taller; behind it the
-	// dead band, its blades browned, shorter and some gone to bare soil; then a weaker lush band inside.
-	v_fairy_dead = 0.0;
-	vec3 fairy = vec3(0.0);
-	if (fairy_rings > 0.0) {
-		fairy = fairy_ring_bands(base_w.xz);
-		h *= 1.0 + 0.4 * (fairy.x + fairy.z);
-		if (fairy.y > 0.0) {
-			if (fract(rnd * 27.3) < 0.3 * fairy.y) {
-				h = 0.0;
-				w = 0.0;
+		// Hay meadows (docs/ideas/vegetation.md, "Mowing and hay rows"): mown to a stubble of 7.5 to 10 cm (UNH Extension,
+		// "Haymaking": 3 to 4 inches for quick regrowth), which grows back over about six weeks (an estimate). Most blades
+		// are the cut grass: on the day, lying in the mower's swath (passes 3 m apart, the swath gathered to 1.6 m: FAO,
+		// Grassland Fodder Conservation); then tedded, spread flat over the stubble; on the third day raked into
+		// windrows (two swaths to a row, 6 m apart, an estimate) and baled (hay takes about three days of good weather to
+		// cure: UNH; rarely under three in the UK: FAO, Grassland Fodder Conservation); then carted. The gathering moves each
+		// blade across its row, so a windrow holds the grass of its whole strip.
+		v_hay = -1.0;
+		v_cut = vec3(1.0, 0.0, 0.0);
+		vec3 hay_shift = vec3(0.0);
+		float hay_lift = 0.0;
+		vec2 hay_lay = vec2(0.0);
+		if (mow_rect.z > 0.0) {
+			vec2 muv = (base_w.xz - mow_rect.xy) / mow_rect.zw;
+			if (all(greaterThanEqual(muv, vec2(0.0))) && all(lessThan(muv, vec2(1.0)))) {
+				int mi = int(textureLod(mow_map, muv, 0.0).r * 255.0 + 0.5);
+				if (mi > 0) {
+					vec4 ms = texelFetch(mow_state, ivec2(mi - 1, 0), 0);
+					float md = ms.r;
+					if (md >= 0.0) {
+						float stub = 0.075 + 0.025 * fract(rnd * 29.3);
+						float regrown = min(h, stub + max(h - stub, 0.0) * smoothstep(4.0, 42.0, md));
+						// The canopy over the ground is the stubble's now, not the sward's: the sky reaches down into it,
+						// so the ambient darkening (AO below) takes the leaf area left, about the height left (the
+						// regrowth's leaves fill out its height).
+						v_cut.x = clamp(regrown / max(h, 1e-3), 0.0, 1.0);
+						if (fract(rnd * 13.7) >= 0.6 || md >= 3.5) {
+							h = regrown;
+							// The cut stub keeps the pale of the stem bases and sheaths the cut lays open (turf cut low "turns
+							// yellow or brown", "the stem tissue is exposed": UC IPM, Scalping; K-State, Scalping Turf), under
+							// the green leaves growing back from the base; the stub itself greens a little in the light over
+							// a couple of weeks (an estimate).
+							v_cut.yz = vec2(clamp(stub / max(regrown, 1e-3), 0.0, 1.0), 1.0 - 0.6 * smoothstep(5.0, 21.0, md));
+						} else {
+							vec2 rd = vec2(cos(ms.g), sin(ms.g));
+							vec2 rn = vec2(-rd.y, rd.x);
+							float pitch = md < 1.0 ? 3.0 : (md < 2.5 ? 0.0 : 6.0);
+							float half_w = md < 1.0 ? 0.8 : 0.6;
+							float heap = md < 1.0 ? 0.1 : (md < 2.5 ? 0.035 : 0.3);
+							float across = 0.0;
+							float la = fract(rnd * 4.3) * 6.2832; // Tedded: every way.
+							if (pitch > 0.0) {
+								float u = dot(base_w.xz, rn);
+								float row = floor(u / pitch);
+								float uc = (row + 0.5) * pitch + 0.2 * sin(dot(base_w.xz, rd) * 0.06 + row * 1.7) + 0.08 * sin(dot(base_w.xz, rd) * 0.27 + row * 0.4);
+								float rel = clamp(u - uc, -0.5 * pitch, 0.5 * pitch);
+								float nrel = rel * half_w / (0.5 * pitch);
+								hay_shift = vec3(rn.x, 0.0, rn.y) * (nrel - rel);
+								across = nrel / half_w;
+								// Along the row either way, some crossways.
+								la = atan(rd.y, rd.x) + (fract(rnd * 4.3) < 0.5 ? 0.0 : 3.1416) + (fract(rnd * 7.9) - 0.5) * 1.3;
+							}
+							// Heaped to the row's middle, each blade at its own depth in the heap.
+							hay_lift = heap * (1.0 - across * across) * fract(rnd * 3.31);
+							vec2 lw = vec2(cos(la), sin(la));
+							vec2 ll = (to_local * vec3(lw.x, 0.0, lw.y)).xz;
+							hay_lay = length(ll) > 1e-4 ? normalize(ll) : vec2(0.0, 1.0);
+							w *= pitch > 0.0 ? 1.0 : 1.4;
+							v_hay = md;
+							// Rain on it while it lay (mow_state b, mm): v_cut.z carries the dulling (no stub on a lying blade).
+							v_cut.z = smoothstep(2.0, 25.0, ms.b);
+						}
+					}
+				}
 			}
-			h *= 1.0 - 0.35 * fairy.y;
-			v_fairy_dead = step(fract(rnd * 19.1), 0.9 * fairy.y);
 		}
-	}
-	// Terracettes (docs/ideas/vegetation.md, "Terracettes"): on steep grazed hillsides the stock walk the slope across,
-	// along the contours, and their paths settle into regularly spaced steps; they walk the flat treads and graze the
-	// risers between (Seleb, Chatterjee and Bhamla 2025: bands parallel to the contours from about 30 degrees, regular
-	// by 40, about 3.4 m apart in their model). The steps themselves are the ground's; here the sward: a worn, short,
-	// thinned band on each tread, combed along it, and the grass on the risers left a little taller. Bands follow the
-	// height with a wander of a few decimetres, so they keep to the contours and drift as real ones do.
-	if (terracettes > 0.0 && ground_data_rect.z > 0.0 && v_hay < 0.0) {
-		vec2 tts = vec2(textureSize(ground_data_map, 0));
-		vec2 tuv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
-		vec2 tdu = vec2(1.0 / tts.x, 0.0);
-		vec2 tdv = vec2(0.0, 1.0 / tts.y);
-		vec2 tcell = 2.0 * ground_data_rect.zw / tts;
-		vec2 grad = vec2(textureLod(ground_data_map, tuv + tdu, 0.0).r - textureLod(ground_data_map, tuv - tdu, 0.0).r, textureLod(ground_data_map, tuv + tdv, 0.0).r - textureLod(ground_data_map, tuv - tdv, 0.0).r) / tcell;
-		vec3 terr = wc_terracette(base_w, grad); // WorldContracts::terracette_at: the ground's steps read the same
-		float form = terr.z;
-		if (form > 0.0) {
-			float tread = terr.x;
-			if (tread > 0.0) {
-				// Trodden: most tillers gone, the rest short turf (an estimate, as on a worn path).
-				if (fract(rnd * 33.1) < 0.7 * tread) {
+		// Meadow fairy rings (fairy_rings.h; Shantz and Piemeisel 1917): the dark, lush front stands taller; behind it the
+		// dead band, its blades browned, shorter and some gone to bare soil; then a weaker lush band inside.
+		v_fairy_dead = 0.0;
+		vec3 fairy = vec3(0.0);
+		if (fairy_rings > 0.0) {
+			fairy = fairy_ring_bands(base_w.xz);
+			h *= 1.0 + 0.4 * (fairy.x + fairy.z);
+			if (fairy.y > 0.0) {
+				if (fract(rnd * 27.3) < 0.3 * fairy.y) {
 					h = 0.0;
 					w = 0.0;
 				}
-				h *= mix(1.0, 0.3, tread);
-			} else {
-				h *= 1.0 + 0.15 * form;
+				h *= 1.0 - 0.35 * fairy.y;
+				v_fairy_dead = step(fract(rnd * 19.1), 0.9 * fairy.y);
 			}
 		}
-	}
-	// A far ring blade (negative width; GrassField3D::_build_ring_tile()): one of a set thinned with the square of
-	// the distance from the field's centre, each blade dropping at its own rank (w's integer part: -log2 of it, in
-	// 1/1024ths) and the ones left widened, so coverage holds and no ring shows (Ghost of Tsushima, Wohllaib GDC
-	// 2021). They come in over the near blades' outer band, which they mirror, and go over the rings' own end
-	// band, where the voxel shell takes over. From the field's centre, not the camera: the shadow pass agrees.
-	bool ring_blade = w < 0.0;
-	float ring_s = 1.0;
-	if (ring_blade) {
-		w = -w;
-		float rd = max(length(base_w.xz - fade_band.xy), 1e-3);
-		float rk = min(ring_band.x * ring_band.x / (rd * rd), 1.0);
-		w *= min(inversesqrt(rk), ring_band.w);
-		float near_keep = fade_band.w > 0.0 ? clamp((fade_band.z - rd) / fade_band.w, 0.0, 1.0) : 0.0;
-		float far_keep = ring_band.z > 0.0 ? clamp((ring_band.y - rd) / ring_band.z, 0.0, 1.0) : 1.0;
-		float rank = exp2(-floor(INSTANCE_CUSTOM.w) / 1024.0);
-		ring_s = smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank);
-	}
-
-	vec2 snow_pk = snow_pack_at(base_w);
-	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the sward, which it lets through by the blade's colour
-	// and back light) needs the varyings, not the blade's shape: the hit is already where raster draws it. Only a
-	// blade under a snow surface needs its shape there (v_snow, by its height under the pack). The sea's minimal
-	// any-hit pass; NVIDIA's ray tracing best practices.
-	bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
-	vec2 off = vec2(0.0, rest_lean);
-	if (shape) {
-		// Wind at two thirds of the blade, in the blade's frame.
-		// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
-		// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
-		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-		vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
-		vec2 wl = wind_l.xz;
-		float ws = length(wl);
-		// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
-		// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
-		// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
-		// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
-		// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
-		// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
-		float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
-		off += (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
-		// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
-		if (trample_rect.z > 0.0) {
-			vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
-			if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
-				vec2 b = textureLod(trample_map, tuv, 0.0).rg;
-				float bl = length(b);
-				if (bl > 1e-3) {
-					vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
-					off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+		// Terracettes (docs/ideas/vegetation.md, "Terracettes"): on steep grazed hillsides the stock walk the slope across,
+		// along the contours, and their paths settle into regularly spaced steps; they walk the flat treads and graze the
+		// risers between (Seleb, Chatterjee and Bhamla 2025: bands parallel to the contours from about 30 degrees, regular
+		// by 40, about 3.4 m apart in their model). The steps themselves are the ground's; here the sward: a worn, short,
+		// thinned band on each tread, combed along it, and the grass on the risers left a little taller. Bands follow the
+		// height with a wander of a few decimetres, so they keep to the contours and drift as real ones do.
+		if (terracettes > 0.0 && ground_data_rect.z > 0.0 && v_hay < 0.0) {
+			vec2 tts = vec2(textureSize(ground_data_map, 0));
+			vec2 tuv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
+			vec2 tdu = vec2(1.0 / tts.x, 0.0);
+			vec2 tdv = vec2(0.0, 1.0 / tts.y);
+			vec2 tcell = 2.0 * ground_data_rect.zw / tts;
+			vec2 grad = vec2(textureLod(ground_data_map, tuv + tdu, 0.0).r - textureLod(ground_data_map, tuv - tdu, 0.0).r, textureLod(ground_data_map, tuv + tdv, 0.0).r - textureLod(ground_data_map, tuv - tdv, 0.0).r) / tcell;
+			vec3 terr = wc_terracette(base_w, grad); // WorldContracts::terracette_at: the ground's steps read the same
+			float form = terr.z;
+			if (form > 0.0) {
+				float tread = terr.x;
+				if (tread > 0.0) {
+					// Trodden: most tillers gone, the rest short turf (an estimate, as on a worn path).
+					if (fract(rnd * 33.1) < 0.7 * tread) {
+						h = 0.0;
+						w = 0.0;
+					}
+					h *= mix(1.0, 0.3, tread);
+				} else {
+					h *= 1.0 + 0.15 * form;
 				}
 			}
 		}
-	}
-	// Snow (docs/ideas/world-links.md): a settled pack's weight presses the sward flat, each blade its own way (the
-	// snow press, Koerner 2003); it stands again as the pack melts.
-	float snow_p = snow_press(snow_pk, 1.0);
-	if (snow_p > 0.0) {
-		float sa = fract(rnd * 61.7) * 6.2832;
-		off = mix(off, vec2(cos(sa), sin(sa)) * 1.45, snow_p);
-		// Laid flat under a pack deeper than it lies: buried, the snow surface shows over it.
-		h *= 1.0 - smoothstep(0.06, 0.12, snow_pk.x) * smoothstep(0.7, 1.0, snow_p);
-	}
-	// After the snow (docs/ideas/vegetation.md, "Snowmelt sward"): where snow lay for weeks the sward comes out matted
-	// flat in swirls, pale from the dark, and where it lay 45 to 60 days and more, with patches of grey snow mould
-	// (Typhula; UMass Extension, Penn State turf lab): grey lint-like mycelium at the melt, then straw to grey-brown,
-	// brittle, matted patches. It stands and greens again over about three weeks. Drifts and hollows lie longer.
-	v_melt = vec3(0.0);
-	if (snowmelt > 0.0) {
-		float fi = clamp((base_w.y - melt_band0.x) / melt_band0.y, 0.0, 14.999);
-		int bi = int(fi);
-		vec2 lb = mix(melt_bands[bi], melt_bands[bi + 1], fract(fi));
-		float drift = (grass_noise(base_w.xz * 0.09 + 41.0) - 0.5) * 16.0 + (grass_noise(base_w.xz * 0.6 + 5.0) - 0.5) * 6.0;
-		float lie = lb.x + drift;
-		float since = lb.y - max(drift, 0.0) * 0.5;
-		if (lb.y >= 0.0 && since >= 0.0 && lie > 20.0) {
-			float mat = smoothstep(20.0, 60.0, lie) * (1.0 - smoothstep(4.0, 24.0, since));
-			float swirl = grass_noise(base_w.xz * 0.45 + 13.0) * 12.566 + (fract(rnd * 37.1) - 0.5) * 0.9;
-			off = mix(off, vec2(cos(swirl), sin(swirl)) * 1.35, mat);
-			float spot = smoothstep(0.6, 0.68, grass_noise(base_w.xz * 2.2 + 9.1)) * smoothstep(0.3, 0.5, grass_noise(base_w.xz * 0.15 + 77.0));
-			float mould = spot * smoothstep(45.0, 75.0, lie) * (1.0 - smoothstep(12.0, 40.0, since));
-			v_melt = vec3(mat, mould, since);
-		}
-	}
-	// Ruts and puddles (mud round 5): pressed blades lie flat, each its own way; where the soil is opened they are gone.
-	vec3 go = grass_ground_opened(base_w.xz);
-	{
-		if (go.x + go.y > 0.0) {
-			float ga = fract(rnd * 41.3) * 6.2832;
-			off = mix(off, vec2(cos(ga), sin(ga)) * 1.45, go.x);
-			h *= 1.0 - go.y * step(fract(rnd * 23.9), 0.97 * go.y + 0.02);
-		}
-	}
+		// A far ring blade (negative width; GrassField3D::_build_ring_tile()): one of a set thinned with the square of
+		// the distance from the field's centre, each blade dropping at its own rank (w's integer part: -log2 of it, in
+		// 1/1024ths) and the ones left widened, so coverage holds and no ring shows (Ghost of Tsushima, Wohllaib GDC
+		// 2021). They come in over the near blades' outer band, which they mirror, and go over the rings' own end
+		// band, where the voxel shell takes over. From the field's centre, not the camera: the shadow pass agrees.
+		bool ring_blade = w < 0.0;
+		// x: the width's factor, y: the blade's scale in the bands (grass_band_scale(), shared with the rest records).
+		vec2 band_s = grass_band_scale(INSTANCE_CUSTOM.y, INSTANCE_CUSTOM.w, base_w.xz, fade_band, ring_band);
+		w = abs(w) * band_s.x;
 
-	// Blades dead to the crown in winter or a drought (dormant) lose their turgor and lodge: they lie
-	// over, each its own way, a little shorter, in the mat rather than standing up as straw spikes.
-	if (rnd > 1.0 - dormant * 0.85) {
-		float la = fract(rnd * 53.7) * 6.2832;
-		off = off * 0.4 + vec2(cos(la), sin(la)) * (0.9 + 0.4 * fract(rnd * 17.3));
-		h *= 0.8;
-	}
-	// Storm lodging (docs/ideas/vegetation.md, "Storm lodging"): where a storm's gusts on wet sward passed the stems'
-	// base strength, a share of the blades lie down along the storm's wind, kinked at the base (Baker et al. 1998), the
-	// rest lean after them; the swirls are in the map's direction. A grazed lawn is too short to lodge.
-	if (lodge_rect.z > 0.0) {
-		vec2 luv = (base_w.xz - lodge_rect.xy) / lodge_rect.zw;
-		if (all(greaterThan(luv, vec2(0.0))) && all(lessThan(luv, vec2(1.0)))) {
-			vec3 lg = textureLod(lodge_map, luv, 0.0).rgb;
-			float la = lg.b * (1.0 - v_graze);
-			float lr = fract(rnd * 61.7);
-			if (la > 0.004 && lr < la * 1.6) {
-				vec2 ld = lg.rg * 2.0 - 1.0;
-				float lj = (fract(rnd * 13.9) - 0.5) * 0.6;
-				ld = mat2(vec2(cos(lj), sin(lj)), vec2(-sin(lj), cos(lj))) * ld;
-				vec2 ldl = (to_local * vec3(ld.x, 0.0, ld.y)).xz;
-				ldl = length(ldl) > 1e-4 ? normalize(ldl) : vec2(0.0, 1.0);
-				// Down (the lodged share), else leaning on its neighbours at the patch's edge.
-				float down = lr < la * 1.05 ? 1.0 : 0.45;
-				off = mix(off, ldl * (1.15 + 0.3 * fract(rnd * 7.3)) * down, mix(0.7, 0.95, down));
-				h *= mix(1.0, 0.93, down);
+		vec2 snow_pk = snow_pack_at(base_w);
+		// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the sward, which it lets through by the blade's colour
+		// and back light) needs the varyings, not the blade's shape: the hit is already where raster draws it. Only a
+		// blade under a snow surface needs its shape there (v_snow, by its height under the pack). The sea's minimal
+		// any-hit pass; NVIDIA's ray tracing best practices.
+		bool shape = !IN_ANY_HIT || snow_pk.x > 0.01;
+		vec2 off = vec2(0.0, rest_lean);
+		// At rest (IN_RT_REST: the path tracer's rest pose past its animated radius) no wind and no trampling; every
+		// effect the world's maps hold on the blade below still lays it down.
+		if (shape && !IN_RT_REST) {
+			// Wind at two thirds of the blade, in the blade's frame.
+			// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
+			// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
+			float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
+			vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
+			vec2 wl = wind_l.xz;
+			float ws = length(wl);
+			// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
+			// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
+			// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
+			// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
+			// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
+			// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
+			float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
+			off += (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
+			// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
+			if (trample_rect.z > 0.0) {
+				vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
+				if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
+					vec2 b = textureLod(trample_map, tuv, 0.0).rg;
+					float bl = length(b);
+					if (bl > 1e-3) {
+						vec2 bd = (to_local * vec3(b.x, 0.0, b.y)).xz;
+						off = mix(off, normalize(bd) * 1.4, smoothstep(0.0, 1.0, min(bl, 1.0)));
+					}
+				}
 			}
 		}
-	}
-	// Deer beds (deer_beds.h): where a deer lay up, the tall grass lies flat in an oval, swirled the way it turned
-	// before lying and pressed out from the middle, standing up again over about ten days. Not in a mown meadow or a
-	// lawn too short to show it.
-	float bed_face_up = 0.0;
-	if (deer_beds > 0.0 && v_hay < 0.0 && h > 0.12) {
-		vec3 bed = deer_bed(base_w.xz, deer_bed_day);
-		if (bed.x > 0.0) {
-			float bj = (fract(rnd * 23.9) - 0.5) * 0.5;
-			vec2 bd = mat2(vec2(cos(bj), sin(bj)), vec2(-sin(bj), cos(bj))) * bed.yz;
-			vec2 bdl = (to_local * vec3(bd.x, 0.0, bd.y)).xz;
-			bdl = length(bdl) > 1e-4 ? normalize(bdl) : vec2(0.0, 1.0);
-			// Most blades flat under the body; the rest, and all of them as it recovers, half up.
-			float flat_k = fract(rnd * 41.3) < 0.8 ? bed.x : 0.5 * bed.x;
-			off = mix(off, bdl * (1.2 + 0.25 * fract(rnd * 3.7)), flat_k);
-			h *= mix(1.0, 0.85, bed.x);
-			// Each drawn blade stands for several tillers: standing, they hide the soil seen from the side; lying, only
-			// their own width covers it, so the pressed ones widen to the mat the tillers make together.
-			w *= mix(1.0, 2.8, flat_k);
-			// A body pressed them flat: they lie face up in a mat over the soil, not on edge.
-			bed_face_up = step(0.5, flat_k);
+		// Snow (docs/ideas/world-links.md): a settled pack's weight presses the sward flat, each blade its own way (the
+		// snow press, Koerner 2003); it stands again as the pack melts.
+		float snow_p = snow_press(snow_pk, 1.0);
+		if (snow_p > 0.0) {
+			float sa = fract(rnd * 61.7) * 6.2832;
+			off = mix(off, vec2(cos(sa), sin(sa)) * 1.45, snow_p);
+			// Laid flat under a pack deeper than it lies: buried, the snow surface shows over it.
+			h *= 1.0 - smoothstep(0.06, 0.12, snow_pk.x) * smoothstep(0.7, 1.0, snow_p);
 		}
-	}
-	// Under the last flood's mark (WorldWater.high_water_at): the current combed the blades flat downstream and left
-	// them grey with silt, with a sharp line at the crest (USGS, Koenig et al. 2016: folded-grass wash lines); they
-	// stand again over weeks, the silt washes off over months.
-	v_wash = vec2(0.0);
-	if (flood_rect.z > 0.0) {
-		vec2 fuv = (base_w.xz - flood_rect.xy) / flood_rect.zw;
-		if (all(greaterThan(fuv, vec2(0.0))) && all(lessThan(fuv, vec2(1.0)))) {
-			vec4 fl = textureLod(flood_map, fuv, 0.0);
-			float line = fl.r + (grass_noise(base_w.xz * 1.7 + 3.0) - 0.5) * 0.06;
-			float under = fl.a > 0.5 && fl.g >= 0.0 ? 1.0 - smoothstep(line - 0.04, line, base_w.y) : 0.0;
-			if (under > 0.0) {
-				float comb = under * (1.0 - smoothstep(7.0, 35.0, fl.g));
-				vec2 fd = fl.b < 50.0 ? vec2(cos(fl.b), sin(fl.b)) : vec2(cos(rnd * 6.2832), sin(rnd * 6.2832));
-				float fj = (fract(rnd * 19.7) - 0.5) * 0.5;
-				fd = mat2(vec2(cos(fj), sin(fj)), vec2(-sin(fj), cos(fj))) * fd;
-				vec2 fdl = (to_local * vec3(fd.x, 0.0, fd.y)).xz;
-				fdl = length(fdl) > 1e-4 ? normalize(fdl) : vec2(0.0, 1.0);
-				off = mix(off, fdl * (1.3 + 0.2 * fract(rnd * 5.3)), comb * 0.95);
-				// Pressed lowest in the strand line's band just under the crest, where the wrack lies on them.
-				float strand = smoothstep(line - 0.12, line - 0.07, base_w.y);
-				h *= mix(1.0, mix(0.9, 0.4, strand), comb);
-				v_wash = vec2(comb, under * (1.0 - smoothstep(20.0, 120.0, fl.g)));
+		// After the snow (docs/ideas/vegetation.md, "Snowmelt sward"): where snow lay for weeks the sward comes out matted
+		// flat in swirls, pale from the dark, and where it lay 45 to 60 days and more, with patches of grey snow mould
+		// (Typhula; UMass Extension, Penn State turf lab): grey lint-like mycelium at the melt, then straw to grey-brown,
+		// brittle, matted patches. It stands and greens again over about three weeks. Drifts and hollows lie longer.
+		v_melt = vec3(0.0);
+		if (snowmelt > 0.0) {
+			float fi = clamp((base_w.y - melt_band0.x) / melt_band0.y, 0.0, 14.999);
+			int bi = int(fi);
+			vec2 lb = mix(melt_bands[bi], melt_bands[bi + 1], fract(fi));
+			float drift = (grass_noise(base_w.xz * 0.09 + 41.0) - 0.5) * 16.0 + (grass_noise(base_w.xz * 0.6 + 5.0) - 0.5) * 6.0;
+			float lie = lb.x + drift;
+			float since = lb.y - max(drift, 0.0) * 0.5;
+			if (lb.y >= 0.0 && since >= 0.0 && lie > 20.0) {
+				float mat = smoothstep(20.0, 60.0, lie) * (1.0 - smoothstep(4.0, 24.0, since));
+				float swirl = grass_noise(base_w.xz * 0.45 + 13.0) * 12.566 + (fract(rnd * 37.1) - 0.5) * 0.9;
+				off = mix(off, vec2(cos(swirl), sin(swirl)) * 1.35, mat);
+				float spot = smoothstep(0.6, 0.68, grass_noise(base_w.xz * 2.2 + 9.1)) * smoothstep(0.3, 0.5, grass_noise(base_w.xz * 0.15 + 77.0));
+				float mould = spot * smoothstep(45.0, 75.0, lie) * (1.0 - smoothstep(12.0, 40.0, since));
+				v_melt = vec3(mat, mould, since);
 			}
 		}
-	}
-	// Fire (vegetation_fire.h): the front burns a blade from the top down as its fuel goes, to
-	// stubble 3-6 cm tall, thinner and upright (a grass fire's burnt ground).
-	vec4 fire_s = fire_state_at(base_w.xz);
-	if (fire_s.x > 0.0) {
-		float gone = smoothstep(0.0, 0.85, fire_s.x);
-		float stub = clamp((0.03 + 0.03 * fract(rnd * 29.3)) / max(h, 0.01), 0.0, 1.0);
-		h *= mix(1.0, stub, gone);
-		w *= mix(1.0, 0.6, gone);
-		off *= 1.0 - 0.8 * gone;
-	}
-	if (v_hay >= 0.0) {
-		off = hay_lay * (1.42 + 0.06 * fract(rnd * 9.7)); // Cut: lying, not standing.
-	}
-	vec3 p = vec3(0.0);
-	vec3 across = vec3(1.0, 0.0, 0.0);
-	vec3 tangent = vec3(0.0, 1.0, 0.0);
-	if (shape) {
-		// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
-		float ang = min(length(off), 1.45);
-		vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
-		vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
-		vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
-		p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
-		tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
-		// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
-		// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
-		// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
-		// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
-		// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
-		// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
-		if (blade_arch > 0.0 && v_hay < 0.0) {
-			float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
-			float b0 = ang * 0.3;
-			float b1 = min(ang + arch, 2.5);
-			float db = b1 - b0;
-			float bt = b0 + db * t;
-			vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
-			p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
-			tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+		// Ruts and puddles (mud round 5): pressed blades lie flat, each its own way; where the soil is opened they are gone.
+		vec3 go = grass_ground_opened(base_w.xz);
+		{
+			if (go.x + go.y > 0.0) {
+				float ga = fract(rnd * 41.3) * 6.2832;
+				off = mix(off, vec2(cos(ga), sin(ga)) * 1.45, go.x);
+				h *= 1.0 - go.y * step(fract(rnd * 23.9), 0.97 * go.y + 0.02);
+			}
 		}
-		across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
-		if (blade_arch > 0.0 && v_hay < 0.0) {
-			across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
+
+		// Blades dead to the crown in winter or a drought (dormant) lose their turgor and lodge: they lie
+		// over, each its own way, a little shorter, in the mat rather than standing up as straw spikes.
+		if (rnd > 1.0 - dormant * 0.85) {
+			float la = fract(rnd * 53.7) * 6.2832;
+			off = off * 0.4 + vec2(cos(la), sin(la)) * (0.9 + 0.4 * fract(rnd * 17.3));
+			h *= 0.8;
 		}
-		// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
-		// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
-		float tl = t * crop;
-		float taper = 1.0 - 0.9 * tl * tl;
-		p += across * side * w * taper;
-		// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
-		// view-space thickening), so the field stays full from every side. Always towards the main
-		// camera: in a shadow pass the light's camera would widen every blade across the sun and the
-		// sward would cast about twice the shadow it has.
-		vec3 cam_l = to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w);
-		vec2 to_cam = cam_l.xz - p.xz;
-		float cam_d = length(to_cam);
-		if (cam_d > 1e-3) {
-			to_cam /= cam_d;
-			float edge = 1.0 - abs(to_cam.y);
-			p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+		// Storm lodging (docs/ideas/vegetation.md, "Storm lodging"): where a storm's gusts on wet sward passed the stems'
+		// base strength, a share of the blades lie down along the storm's wind, kinked at the base (Baker et al. 1998), the
+		// rest lean after them; the swirls are in the map's direction. A grazed lawn is too short to lodge.
+		if (lodge_rect.z > 0.0) {
+			vec2 luv = (base_w.xz - lodge_rect.xy) / lodge_rect.zw;
+			if (all(greaterThan(luv, vec2(0.0))) && all(lessThan(luv, vec2(1.0)))) {
+				vec3 lg = textureLod(lodge_map, luv, 0.0).rgb;
+				float la = lg.b * (1.0 - v_graze);
+				float lr = fract(rnd * 61.7);
+				if (la > 0.004 && lr < la * 1.6) {
+					vec2 ld = lg.rg * 2.0 - 1.0;
+					float lj = (fract(rnd * 13.9) - 0.5) * 0.6;
+					ld = mat2(vec2(cos(lj), sin(lj)), vec2(-sin(lj), cos(lj))) * ld;
+					vec2 ldl = (to_local * vec3(ld.x, 0.0, ld.y)).xz;
+					ldl = length(ldl) > 1e-4 ? normalize(ldl) : vec2(0.0, 1.0);
+					// Down (the lodged share), else leaning on its neighbours at the patch's edge.
+					float down = lr < la * 1.05 ? 1.0 : 0.45;
+					off = mix(off, ldl * (1.15 + 0.3 * fract(rnd * 7.3)) * down, mix(0.7, 0.95, down));
+					h *= mix(1.0, 0.93, down);
+				}
+			}
 		}
-		// Rounded across its width, as a real blade.
-		vec3 n = normalize(cross(across, tangent));
-		// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
-		// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
-		// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
-		// where the last blade is gone, the width of the band.
-		if (ring_blade) {
-			p *= ring_s;
-		} else if (fade_band.w > 0.0) {
-			float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
-			float order = floor(INSTANCE_CUSTOM.w) / 256.0;
-			p *= smoothstep(order, order + 0.15, keep_b * 1.15);
+		// Deer beds (deer_beds.h): where a deer lay up, the tall grass lies flat in an oval, swirled the way it turned
+		// before lying and pressed out from the middle, standing up again over about ten days. Not in a mown meadow or a
+		// lawn too short to show it.
+		float bed_face_up = 0.0;
+		if (deer_beds > 0.0 && v_hay < 0.0 && h > 0.12) {
+			vec3 bed = deer_bed(base_w.xz, deer_bed_day);
+			if (bed.x > 0.0) {
+				float bj = (fract(rnd * 23.9) - 0.5) * 0.5;
+				vec2 bd = mat2(vec2(cos(bj), sin(bj)), vec2(-sin(bj), cos(bj))) * bed.yz;
+				vec2 bdl = (to_local * vec3(bd.x, 0.0, bd.y)).xz;
+				bdl = length(bdl) > 1e-4 ? normalize(bdl) : vec2(0.0, 1.0);
+				// Most blades flat under the body; the rest, and all of them as it recovers, half up.
+				float flat_k = fract(rnd * 41.3) < 0.8 ? bed.x : 0.5 * bed.x;
+				off = mix(off, bdl * (1.2 + 0.25 * fract(rnd * 3.7)), flat_k);
+				h *= mix(1.0, 0.85, bed.x);
+				// Each drawn blade stands for several tillers: standing, they hide the soil seen from the side; lying, only
+				// their own width covers it, so the pressed ones widen to the mat the tillers make together.
+				w *= mix(1.0, 2.8, flat_k);
+				// A body pressed them flat: they lie face up in a mat over the soil, not on edge.
+				bed_face_up = step(0.5, flat_k);
+			}
 		}
-		p -= to_local * vec3(0.0, go.z, 0.0);
+		// Under the last flood's mark (WorldWater.high_water_at): the current combed the blades flat downstream and left
+		// them grey with silt, with a sharp line at the crest (USGS, Koenig et al. 2016: folded-grass wash lines); they
+		// stand again over weeks, the silt washes off over months.
+		v_wash = vec2(0.0);
+		if (flood_rect.z > 0.0) {
+			vec2 fuv = (base_w.xz - flood_rect.xy) / flood_rect.zw;
+			if (all(greaterThan(fuv, vec2(0.0))) && all(lessThan(fuv, vec2(1.0)))) {
+				vec4 fl = textureLod(flood_map, fuv, 0.0);
+				float line = fl.r + (grass_noise(base_w.xz * 1.7 + 3.0) - 0.5) * 0.06;
+				float under = fl.a > 0.5 && fl.g >= 0.0 ? 1.0 - smoothstep(line - 0.04, line, base_w.y) : 0.0;
+				if (under > 0.0) {
+					float comb = under * (1.0 - smoothstep(7.0, 35.0, fl.g));
+					vec2 fd = fl.b < 50.0 ? vec2(cos(fl.b), sin(fl.b)) : vec2(cos(rnd * 6.2832), sin(rnd * 6.2832));
+					float fj = (fract(rnd * 19.7) - 0.5) * 0.5;
+					fd = mat2(vec2(cos(fj), sin(fj)), vec2(-sin(fj), cos(fj))) * fd;
+					vec2 fdl = (to_local * vec3(fd.x, 0.0, fd.y)).xz;
+					fdl = length(fdl) > 1e-4 ? normalize(fdl) : vec2(0.0, 1.0);
+					off = mix(off, fdl * (1.3 + 0.2 * fract(rnd * 5.3)), comb * 0.95);
+					// Pressed lowest in the strand line's band just under the crest, where the wrack lies on them.
+					float strand = smoothstep(line - 0.12, line - 0.07, base_w.y);
+					h *= mix(1.0, mix(0.9, 0.4, strand), comb);
+					v_wash = vec2(comb, under * (1.0 - smoothstep(20.0, 120.0, fl.g)));
+				}
+			}
+		}
+		// Fire (vegetation_fire.h): the front burns a blade from the top down as its fuel goes, to
+		// stubble 3-6 cm tall, thinner and upright (a grass fire's burnt ground).
+		vec4 fire_s = fire_state_at(base_w.xz);
+		if (fire_s.x > 0.0) {
+			float gone = smoothstep(0.0, 0.85, fire_s.x);
+			float stub = clamp((0.03 + 0.03 * fract(rnd * 29.3)) / max(h, 0.01), 0.0, 1.0);
+			h *= mix(1.0, stub, gone);
+			w *= mix(1.0, 0.6, gone);
+			off *= 1.0 - 0.8 * gone;
+		}
 		if (v_hay >= 0.0) {
-			p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
+			off = hay_lay * (1.42 + 0.06 * fract(rnd * 9.7)); // Cut: lying, not standing.
 		}
-		// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
-		p += to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
-		VERTEX = p;
-		NORMAL = normalize(n + across * side * 0.9);
-	}
+		vec3 p = vec3(0.0);
+		vec3 across = vec3(1.0, 0.0, 0.0);
+		vec3 tangent = vec3(0.0, 1.0, 0.0);
+		if (shape) {
+			// Length-preserving bend (Jahrmann and Wimmer 2017): the tip turns by the bend angle.
+			float ang = min(length(off), 1.45);
+			vec2 dir = length(off) > 1e-4 ? normalize(off) : vec2(0.0, 1.0);
+			vec3 tip = vec3(dir.x * sin(ang), cos(ang), dir.y * sin(ang)) * h;
+			vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
+			p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
+			tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
+			// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
+			// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
+			// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
+			// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
+			// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
+			// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
+			if (blade_arch > 0.0 && v_hay < 0.0) {
+				float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
+				float b0 = ang * 0.3;
+				float b1 = min(ang + arch, 2.5);
+				float db = b1 - b0;
+				float bt = b0 + db * t;
+				vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
+				p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
+				tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+			}
+			across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
+			if (blade_arch > 0.0 && v_hay < 0.0) {
+				across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
+			}
+			// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
+			// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
+			float tl = t * crop;
+			float taper = 1.0 - 0.9 * tl * tl;
+			p += across * side * w * taper;
+			// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
+			// view-space thickening), so the field stays full from every side. Always towards the main
+			// camera: in a shadow pass the light's camera would widen every blade across the sun and the
+			// sward would cast about twice the shadow it has.
+			vec3 cam_l = to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w);
+			vec2 to_cam = cam_l.xz - p.xz;
+			float cam_d = length(to_cam);
+			if (cam_d > 1e-3 && !IN_RT_REST) {
+				to_cam /= cam_d;
+				float edge = 1.0 - abs(to_cam.y);
+				p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+			}
+			// Rounded across its width, as a real blade.
+			vec3 n = normalize(cross(across, tangent));
+			// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
+			// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
+			// them takes the blades' colour (get_ground_shader_code()). fade_band: centre xz, the distance
+			// where the last blade is gone, the width of the band.
+			p *= band_s.y;
+			p -= to_local * vec3(0.0, go.z, 0.0);
+			if (v_hay >= 0.0) {
+				p += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
+			}
+			// On the ground's terracette steps (WorldContracts::terracette_step), which the placed heights leave out.
+			p += to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
+			VERTEX = p;
+			NORMAL = normalize(n + across * side * 0.9);
+			if (IN_RT_REST) {
+				// The path tracer's rest record (docs/ideas/grass.md, "Rest variants"): the shared variant nearest this
+				// blade (its lean, arch and bite binned) and the map onto this blade in its own frame, which carries the
+				// rest exactly: the lean's way (z), the height (y) and the width along its face (x, square to the lean
+				// for an arched or face-up blade, else the blade's own x), the bands' scale and the lifts. A blade
+				// dropped (bitten off, burnt, out of its band) has no record.
+				bool arched_r = blade_arch > 0.0;
+				float share_r = arched_r && v_hay < 0.0 ? (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) : -1.0;
+				float sc_r = band_s.y;
+				RT_REST_VARIANT = h * sc_r > 1e-5 && w * sc_r > 1e-6 ? grass_rest_variant(ang, share_r, crop, arched_r) : -1;
+				vec3 shift_r = -(to_local * vec3(0.0, go.z, 0.0)) + to_local * vec3(0.0, grass_terracette_lift(base_w), 0.0);
+				if (v_hay >= 0.0) {
+					shift_r += to_local * (hay_shift + vec3(0.0, hay_lift, 0.0));
+				}
+				RT_REST_TRANSFORM = mat4(vec4(across * w * sc_r, 0.0), vec4(0.0, h * sc_r, 0.0, 0.0), vec4(vec3(dir.x, 0.0, dir.y) * h * sc_r, 0.0), vec4(shift_r, 1.0));
+#ifdef GRASS_REST_SELF_TEST
+				// The variant through its transform in place of the blade's own rest pose: shows the binning's error.
+				vec4 vc_r = grass_rest_variant_custom(max(RT_REST_VARIANT, 0), arched_r);
+				vec3 n_r;
+				vec3 tg_r;
+				vec3 q_r = grass_rest_blade(t, side, vc_r.z, vc_r.w < 0.0 ? -1.0 : blade_arch * vc_r.w * 1.6, vc_r.y, n_r, tg_r);
+				VERTEX = RT_REST_VARIANT < 0 ? vec3(0.0) : (RT_REST_TRANSFORM * vec4(q_r, 1.0)).xyz;
+#endif
+			}
+		}
 
-	v_t = t;
-	v_dry = rnd;
-	v_wet = 0.0;
-	v_frost = 0.0;
-	v_salt = grass_salt_burn(base_w.xz);
-	v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
-	v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
-	v_soft = 0.0;
-	// Softness with distance (docs/ideas/grass.md, "Colour without blotches"; Ghost of Tsushima, GDC 2021: normals
-	// blended towards a common normal with distance): past a few metres each blade's own facing and value flicker
-	// into speckle, so they ease towards the sward's: the normal towards the ground's up, the tint towards the large-
-	// scale drift. The meadow then reads as a mass of fine fibres (Planet Tech v5), not grit. Measured from the
-	// fade band's centre, so the shadow pass and the path tracer agree.
-	if (fade_band.w > 0.0) {
-		float soft_d = length(base_w.xz - fade_band.xy);
-		float soft = smoothstep(6.0, 35.0, soft_d);
-		v_soft = soft;
-		// Towards the ground's own normal, not straight up (Ghost of Tsushima; Pesce 2024, "Making a greener grass"),
-		// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
-		// over the far rings, where a blade is a pixel or less and its own facing only flickers.
-		vec3 ground_n = vec3(0.0, 1.0, 0.0);
-		if (shape && ground_data_rect.z > 0.0) {
-			vec2 ts = vec2(textureSize(ground_data_map, 0));
-			vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
-			vec2 du = vec2(1.0 / ts.x, 0.0);
-			vec2 dv = vec2(0.0, 1.0 / ts.y);
-			float hx = textureLod(ground_data_map, uv + du, 0.0).r - textureLod(ground_data_map, uv - du, 0.0).r;
-			float hz = textureLod(ground_data_map, uv + dv, 0.0).r - textureLod(ground_data_map, uv - dv, 0.0).r;
-			vec2 cell = 2.0 * ground_data_rect.zw / ts;
-			ground_n = normalize(vec3(-hx / cell.x, 1.0, -hz / cell.y));
+		v_t = t;
+		v_dry = rnd;
+		v_wet = 0.0;
+		v_frost = 0.0;
+		v_salt = grass_salt_burn(base_w.xz);
+		v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
+		v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
+		v_soft = 0.0;
+		// Softness with distance (docs/ideas/grass.md, "Colour without blotches"; Ghost of Tsushima, GDC 2021: normals
+		// blended towards a common normal with distance): past a few metres each blade's own facing and value flicker
+		// into speckle, so they ease towards the sward's: the normal towards the ground's up, the tint towards the large-
+		// scale drift. The meadow then reads as a mass of fine fibres (Planet Tech v5), not grit. Measured from the
+		// fade band's centre, so the shadow pass and the path tracer agree.
+		if (fade_band.w > 0.0) {
+			float soft_d = length(base_w.xz - fade_band.xy);
+			float soft = smoothstep(6.0, 35.0, soft_d);
+			v_soft = soft;
+			// Towards the ground's own normal, not straight up (Ghost of Tsushima; Pesce 2024, "Making a greener grass"),
+			// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
+			// over the far rings, where a blade is a pixel or less and its own facing only flickers.
+			vec3 ground_n = vec3(0.0, 1.0, 0.0);
+			if (shape && ground_data_rect.z > 0.0) {
+				vec2 ts = vec2(textureSize(ground_data_map, 0));
+				vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
+				vec2 du = vec2(1.0 / ts.x, 0.0);
+				vec2 dv = vec2(0.0, 1.0 / ts.y);
+				float hx = textureLod(ground_data_map, uv + du, 0.0).r - textureLod(ground_data_map, uv - du, 0.0).r;
+				float hz = textureLod(ground_data_map, uv + dv, 0.0).r - textureLod(ground_data_map, uv - dv, 0.0).r;
+				vec2 cell = 2.0 * ground_data_rect.zw / ts;
+				ground_n = normalize(vec3(-hx / cell.x, 1.0, -hz / cell.y));
+			}
+			float soft_mix = 0.55 * soft;
+			if (ring_blade) {
+				soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
+			}
+			NORMAL = normalize(mix(NORMAL, normalize(to_local * ground_n), soft_mix));
+			v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
 		}
-		float soft_mix = 0.55 * soft;
-		if (ring_blade) {
-			soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
+		// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
+		// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
+		// across the blades, as on hair. Tangent across the blade, square to the normal, so raster and the path
+		// tracer (which squares it) agree.
+		if (shape) {
+			vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
+			TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
+			BINORMAL = normalize(cross(NORMAL, TANGENT));
 		}
-		NORMAL = normalize(mix(NORMAL, normalize(to_local * ground_n), soft_mix));
-		v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
-	}
-	// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
-	// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
-	// across the blades, as on hair. Tangent across the blade, square to the normal, so raster and the path
-	// tracer (which squares it) agree.
-	if (shape) {
-		vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
-		TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
-		BINORMAL = normalize(cross(NORMAL, TANGENT));
-	}
-	// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
-	// post-fire green flush), fading over a year and a half; the plants' shader does the same.
-	v_flush = 0.0;
-	if (burn_flush_rect.z > 0.0) {
-		vec2 fuv = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
-		if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
-			v_flush = textureLod(burn_flush_map, fuv, 0.0).r;
-			v_tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), v_flush);
+		// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
+		// post-fire green flush), fading over a year and a half; the plants' shader does the same.
+		v_flush = 0.0;
+		if (burn_flush_rect.z > 0.0) {
+			vec2 fuv = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
+			if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
+				v_flush = textureLod(burn_flush_map, fuv, 0.0).r;
+				v_tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), v_flush);
+			}
 		}
-	}
-	// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
-	v_tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), v_graze);
-	// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
-	v_tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
-	if (weather_map_rect.z > 0.0) {
-		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
-		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-		v_wet = textureLod(weather_state_map, uv, 0.0).g;
-		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-		v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
-	}
-	if (weather_contact_rect.z > 0.0) {
-		// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
-		vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
-		vec2 ce = min(cuv, 1.0 - cuv);
-		float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
-		if (edge > 0.0) {
-			v_wet = max(v_wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
+		// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
+		v_tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), v_graze);
+		// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
+		v_tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
+		if (weather_map_rect.z > 0.0) {
+			vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
+			vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
+			v_wet = textureLod(weather_state_map, uv, 0.0).g;
+			// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
+			v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
 		}
+		if (weather_contact_rect.z > 0.0) {
+			// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
+			vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
+			vec2 ce = min(cuv, 1.0 - cuv);
+			float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
+			if (edge > 0.0) {
+				v_wet = max(v_wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
+			}
+		}
+		v_graze += 2.0 * round(crop * 255.0);
 	}
-	v_graze += 2.0 * round(crop * 255.0);
 }
 
 uniform float dryness;
@@ -2464,6 +2571,16 @@ void GrassField3D::_free_hedges() {
 
 void GrassField3D::_build_hedges() {
 	hedges_queued = false;
+	// Each shrub stands on the data map's ground: a map not baked yet has no heights (its queries give NaN, which put
+	// every hedge at NaN, drawn nowhere and counted inside every field), so the hedges wait for its bake.
+	TerrainDataMap3D *wait_map = is_inside_tree() ? Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map)) : nullptr;
+	if (hedges && crop != CROP_NONE && !plots.is_empty() && wait_map && !wait_map->is_baked()) {
+		const Callable again = callable_mp(this, &GrassField3D::_queue_hedges);
+		if (!wait_map->is_connected(SNAME("baked"), again)) {
+			wait_map->connect(SNAME("baked"), again, CONNECT_ONE_SHOT);
+		}
+		return;
+	}
 	_free_hedges();
 	const bool had_runs = !hedge_runs.is_empty();
 	hedge_runs.clear();
@@ -2647,20 +2764,62 @@ void GrassField3D::_build_hedges() {
 	// bricks"), each level a MultiMesh per 8 m cell: a visibility range is measured to the
 	// instance's AABB centre, so one MultiMesh for a whole field would switch all its hedges
 	// together.
-	auto add_levels = [&](const Ref<Mesh> &p_full, const LocalVector<Transform3D> &p_xf, const String &p_key, const float *p_voxels, const float *p_ranges, const String &p_name, int p_levels) {
-		for (int lod = 0; lod < p_levels; lod++) {
-			Ref<Mesh> lm = p_full;
-			if (lod > 0) {
-				const String key = vformat("%s_%d_%d", p_key, lod, hedge_day);
-				if (!hedge_shell_cache.has(key)) {
-					hedge_shell_cache[key] = VegetationVoxelLod::make_shell(p_full, p_voxels[lod], 7 + lod * 13 + uint32_t(p_key.hash() & 0xFF));
+	// A shrub or tree as its generator's call grows it: the method, the preset, the form (or the variant count), the
+	// variants and the season.
+	auto make_source = [&](const char *p_method, int p_preset, int p_form) {
+		Array src;
+		src.push_back(String(p_method));
+		src.push_back(p_preset);
+		src.push_back(p_form);
+		src.push_back(VARIANTS);
+		src.push_back(season);
+		return src;
+	};
+	// p_source: what p_full is grown from (the generator's call), the key of its shells in the world cache.
+	auto add_levels = [&](const Ref<Mesh> &p_full, const Array &p_source, const LocalVector<Transform3D> &p_xf, const String &p_key, const float *p_voxels, const float *p_ranges, const String &p_name, int p_levels) {
+		// The voxel shells, every level made from one read of the source's surfaces and kept in the world cache under
+		// what the source is grown from: a launch that loads them reads nothing back from the GPU (a read-back flushes
+		// and waits for every frame in flight: 0.5 to 0.8 s in the valley's warm launch, 14 Dec), as engines keep
+		// their baked far levels with the asset rather than rebuilding them from the GPU copy.
+		Array shells;
+		if (hedge_voxel_lods && p_levels > 1) {
+			const String key = vformat("%s_%d", p_key, hedge_day);
+			if (hedge_shell_cache.has(key)) {
+				shells = hedge_shell_cache[key];
+			} else {
+				struct ShellJob {
+					Ref<Mesh> full;
+					Vector<float> voxels;
+					Vector<uint32_t> seeds;
+					static Variant make(void *p_job) {
+						const ShellJob &job = *static_cast<ShellJob *>(p_job);
+						return VegetationVoxelLod::make_shells(job.full, job.voxels, job.seeds);
+					}
+				} job;
+				job.full = p_full;
+				PackedFloat32Array voxels;
+				PackedInt32Array seeds;
+				for (int lod = 0; lod < p_levels; lod++) {
+					job.voxels.push_back(lod > 0 ? p_voxels[lod] : 0.0f);
+					job.seeds.push_back(7 + lod * 13 + uint32_t(p_key.hash() & 0xFF));
+					voxels.push_back(job.voxels[lod]);
+					seeds.push_back(int32_t(job.seeds[lod]));
 				}
-				lm = hedge_shell_cache[key];
+				Array args;
+				args.push_back(p_key);
+				args.push_back(p_source);
+				args.push_back(voxels);
+				args.push_back(seeds);
+				shells = PlantGenerator::_set_cached("grass_hedge_shells", args, &ShellJob::make, &job);
+				hedge_shell_cache[key] = shells;
 			}
-			if (lm.is_null() || lm->get_surface_count() == 0) {
+		}
+		for (int lod = 0; lod < p_levels; lod++) {
+			if (!hedge_voxel_lods && lod > 0) {
 				continue;
 			}
-			if (!hedge_voxel_lods && lod > 0) {
+			const Ref<Mesh> lm = lod == 0 ? p_full : (lod < shells.size() ? Ref<Mesh>(shells[lod]) : Ref<Mesh>());
+			if (lm.is_null() || lm->get_surface_count() == 0) {
 				continue;
 			}
 			HashMap<Vector2i, LocalVector<Transform3D>> cells;
@@ -2716,11 +2875,12 @@ void GrassField3D::_build_hedges() {
 			continue;
 		}
 		const TypedArray<Mesh> meshes = TreeGenerator::get_living_meshes(species[k]);
+		const Array source = make_source("make_shrub_species", int(mix[k].preset), int(TreeGenerator::SHRUB_HEDGE));
 		for (int v = 0; v < VARIANTS; v++) {
 			if (xf[k][v].is_empty() || meshes.is_empty()) {
 				continue;
 			}
-			add_levels(meshes[v % meshes.size()], xf[k][v], vformat("hedge_%d_%d", int(mix[k].preset), v), seg_voxels, seg_ranges, vformat("Hedge%d_%d", k, v), 5);
+			add_levels(meshes[v % meshes.size()], source, xf[k][v], vformat("hedge_%d_%d", int(mix[k].preset), v), seg_voxels, seg_ranges, vformat("Hedge%d_%d", k, v), 5);
 		}
 	}
 	// Standards: crowns of 5 to 10 m, coarser voxels and further ranges.
@@ -2751,11 +2911,12 @@ void GrassField3D::_build_hedges() {
 			continue;
 		}
 		const TypedArray<Mesh> meshes = TreeGenerator::get_living_meshes(sp);
+		const Array source = std_presets[k] == TreeGenerator::PRESET_OAK ? make_source("make_species", int(std_presets[k]), 2) : make_source("make_shrub_species", int(std_presets[k]), int(TreeGenerator::SHRUB_MATURE));
 		for (int v = 0; v < VARIANTS; v++) {
 			if (std_xf[k][v].is_empty() || meshes.is_empty()) {
 				continue;
 			}
-			add_levels(meshes[v % meshes.size()], std_xf[k][v], vformat("standard_%d_%d", int(std_presets[k]), v), std_voxels, std_ranges, vformat("Standard%d_%d", k, v), 4);
+			add_levels(meshes[v % meshes.size()], source, std_xf[k][v], vformat("standard_%d_%d", int(std_presets[k]), v), std_voxels, std_ranges, vformat("Standard%d_%d", k, v), 4);
 		}
 	}
 }
@@ -8698,6 +8859,27 @@ void GrassField3D::set_gpu_fill(bool p_enabled) {
 	generation++;
 }
 
+// Rest variants (docs/ideas/grass.md, "Rest variants"): the shared blades the path tracer traces a resting blade as,
+// each mapped onto its copy by the RT_REST_TRANSFORM the blade shader writes. Bins as GRASS_REST_CODE's: the lean in
+// 1.45/15 rad steps (off by at most 0.05 rad), the bitten share on the taper's square in thirds (a whole blade exact),
+// and with arching leaves the Bezier (a lying cut blade) and nine steps of the arch's share.
+int GrassField3D::get_rest_variant_count(bool p_arched) {
+	return REST_LEAN_BINS * (p_arched ? REST_ARC_BINS + 1 : 1) * REST_BITE_BINS;
+}
+
+Color GrassField3D::get_rest_variant_custom(int p_variant, bool p_arched) {
+	ERR_FAIL_INDEX_V(p_variant, get_rest_variant_count(p_arched), Color());
+	const int arch_bins = p_arched ? REST_ARC_BINS + 1 : 1;
+	const int bite_bin = p_variant % REST_BITE_BINS;
+	const int arch_bin = (p_variant / REST_BITE_BINS) % arch_bins;
+	const int lean_bin = p_variant / (REST_BITE_BINS * arch_bins);
+	// The blade shader's canonical branch (IN_RT_REST with x < 0): y the bitten share, z the lean (rad), w the arch's
+	// share (-1: none).
+	const float bite = Math::sqrt(1.0f - float(bite_bin) / float(REST_BITE_BINS - 1));
+	const float share = arch_bin == 0 ? -1.0f : float(arch_bin - 1) / float(REST_ARC_BINS - 1) * REST_ARCH_MAX;
+	return Color(-1.0f, bite, float(lean_bin) / float(REST_LEAN_BINS - 1) * REST_LEAN_MAX, share);
+}
+
 void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_gpu_fill", "enabled"), &GrassField3D::set_gpu_fill);
 	ClassDB::bind_method(D_METHOD("is_gpu_fill"), &GrassField3D::is_gpu_fill);
@@ -8752,6 +8934,8 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_hedge_voxel_lods", "enabled"), &GrassField3D::set_hedge_voxel_lods);
 	ClassDB::bind_method(D_METHOD("get_hedge_voxel_lods"), &GrassField3D::get_hedge_voxel_lods);
 	ClassDB::bind_static_method("GrassField3D", D_METHOD("make_voxel_shell", "mesh", "voxel"), &GrassField3D::make_voxel_shell);
+	ClassDB::bind_static_method("GrassField3D", D_METHOD("get_rest_variant_count", "arched"), &GrassField3D::get_rest_variant_count);
+	ClassDB::bind_static_method("GrassField3D", D_METHOD("get_rest_variant_custom", "variant", "arched"), &GrassField3D::get_rest_variant_custom);
 	ClassDB::bind_method(D_METHOD("get_hedge_segment_count"), &GrassField3D::get_hedge_segment_count);
 	GRASS_BIND(set_lean, get_lean, "lean")
 	GRASS_BIND(set_base_color, get_base_color, "color")

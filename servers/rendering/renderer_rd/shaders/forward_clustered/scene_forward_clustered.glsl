@@ -424,6 +424,14 @@ void vertex_shader(vec3 vertex_input,
 	float z_clip_scale = 1.0;
 #endif
 
+// The path tracer's rest variant outputs (RT_REST_VARIANT, RT_REST_TRANSFORM): only its record pass reads them.
+#ifdef RT_REST_VARIANT_USED
+	int rt_rest_variant = -1;
+#endif
+#ifdef RT_REST_TRANSFORM_USED
+	mat4 rt_rest_transform = mat4(1.0);
+#endif
+
 	float roughness_highp = 1.0;
 
 	mat4 read_view_matrix = transpose(mat4(scene_data.view_matrix[0],
@@ -3156,6 +3164,9 @@ void fragment_shader(in SceneData scene_data) {
 
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
+#ifndef USE_MULTIVIEW
+					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(gl_FragCoord.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
+#endif
 				}
 				if (i < 4) {
 					shadow0 |= uint(clamp(shadow * 255.0, 0.0, 255.0)) << (i * 8);

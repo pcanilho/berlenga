@@ -222,6 +222,7 @@ private:
 	void _mesh_instance_clear(MeshInstance *mi);
 	void _mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint32_t p_surface);
 	void _mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh, MeshInstance::Surface *s, uint32_t p_surface, uint32_t p_buffer_index);
+	void _mesh_name_buffers(Mesh *p_mesh, uint32_t p_surface);
 	void _mesh_instance_remove_surface(MeshInstance *mi, int p_surface);
 
 	mutable RID_Owner<MeshInstance> mesh_instance_owner;
@@ -249,6 +250,7 @@ private:
 		uint64_t motion_vectors_last_change = -1;
 		uint32_t bones_per_instance = 1; // Records per drawn instance for particle_trails materials (instance bones).
 		bool rt_instanced = false; // Path tracing: one TLAS entry per record even under the merged BLAS triangle cap.
+		bool rt_merged = false; // Path tracing: one merged BLAS of all records even over the cap (multimesh_set_rt_merged).
 		float rt_offscreen_cull = 0.0f; // Path tracing, rt_instanced: records outside the view under this angle (degrees) are left out; 0 off.
 		uint64_t records_version = 0; // Bumped with every DEPENDENCY_CHANGED_MULTIMESH_DATA, motion vectors or not.
 		// multimesh_mark_buffer_rd_changed(): one GPU->CPU copy of the records in flight at a time.
@@ -475,6 +477,25 @@ public:
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
+	}
+
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->lod_count;
+	}
+
+	// The error (edge length) a LOD level was made at, as mesh_surface_get_lod() tests it; 0 for the full mesh.
+	_FORCE_INLINE_ float mesh_surface_get_lod_edge_length(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (p_lod == 0 || p_lod > s->lod_count) {
+			return 0.0f;
+		}
+		return s->lods[p_lod - 1].edge_length;
+	}
+
+	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_index_count(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count ? s->index_count : s->lods[p_lod - 1].index_count;
 	}
 
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertices_drawn_count(void *p_surface) const {
@@ -788,6 +809,8 @@ public:
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
 	virtual bool _multimesh_is_rt_instanced(RID p_multimesh) const override;
+	virtual void _multimesh_set_rt_merged(RID p_multimesh, bool p_merged) override;
+	virtual bool _multimesh_is_rt_merged(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) override;
 	virtual float _multimesh_get_rt_offscreen_cull(RID p_multimesh) const override;
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const override;
@@ -868,6 +891,11 @@ public:
 	_FORCE_INLINE_ bool multimesh_rt_instanced(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm && mm->rt_instanced;
+	}
+
+	_FORCE_INLINE_ bool multimesh_rt_merged(RID p_multimesh) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->rt_merged;
 	}
 
 	_FORCE_INLINE_ uint32_t multimesh_get_stride(RID p_multimesh) const {

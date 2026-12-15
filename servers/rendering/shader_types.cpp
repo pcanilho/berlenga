@@ -101,6 +101,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["CAMERA_CUTOUT_REACH"] = constt(ShaderLanguage::TYPE_BOOL);
 	// True in the path tracer's any-hit pass, which reads only the coverage and the light let through.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_ANY_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True only while the path tracer captures a material's rest variant shapes (render mode rt_vertex_rest_variants):
+	// vertex() builds the variant its instance data names, with no wind, contact or view-dependent shaping.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_REST"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["PI"] = constvt(ShaderLanguage::TYPE_FLOAT, { pi_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["TAU"] = constvt(ShaderLanguage::TYPE_FLOAT, { tau_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["E"] = constvt(ShaderLanguage::TYPE_FLOAT, { e_scalar });
@@ -118,6 +121,10 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["COLOR"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["POINT_SIZE"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["Z_CLIP_SCALE"] = ShaderLanguage::TYPE_FLOAT;
+	// Written under IN_RT_REST (render mode rt_vertex_rest_variants): the shared rest variant this copy is traced as
+	// (negative: none) and the transform, in the copy's own frame, from that variant's blade onto this copy's rest pose.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_VARIANT"] = ShaderLanguage::TYPE_INT;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_TRANSFORM"] = ShaderLanguage::TYPE_MAT4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["VERTEX_ID"] = constt(ShaderLanguage::TYPE_INT);
@@ -396,6 +403,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("fixed_size") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex"), { "auto", "dynamic", "static", "frozen" } });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rest") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_rest_variants") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("read") });
@@ -612,6 +620,21 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_PERIOD"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENT"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENTS"] = constt(ShaderLanguage::TYPE_UINT);
+	// The far panorama (rendering/environment/sky/far_panorama): true in the pass that draws it (a half resolution
+	// pass, AT_HALF_RES_PASS also true, toward directions round the horizon from where the camera was); where the one
+	// the passes read was drawn from (w 1 if there is one).
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["AT_PANORAMA_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["PANORAMA_ORIGIN"] = constt(ShaderLanguage::TYPE_VEC4);
+	{
+		// far_panorama(dir): its premultiplied colour and transmittance toward dir as drawn from PANORAMA_ORIGIN (alpha
+		// -1 where it holds nothing); far_panorama_depth(dir): the distance it drew there from PANORAMA_ORIGIN (-1 none).
+		ShaderLanguage::StageFunctionInfo func;
+		func.arguments.push_back(ShaderLanguage::StageFunctionInfo::Argument("direction", ShaderLanguage::TYPE_VEC3));
+		func.return_type = ShaderLanguage::TYPE_VEC4;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["far_panorama"] = func;
+		func.return_type = ShaderLanguage::TYPE_FLOAT;
+		shader_modes[RSE::SHADER_SKY].functions["sky"].stage_functions["far_panorama_depth"] = func;
+	}
 	{
 		// Early ray termination across the segments of a segmented march (docs/ideas/async-sky.md): publishes this
 		// segment's own running transmittance and returns the product of the running transmittances of the segments

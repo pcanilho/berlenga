@@ -27,4 +27,7 @@
 // distribution. Real geometry, so shadows and the path tracer see the same shape.
 namespace VegetationVoxelLod {
 Ref<ArrayMesh> make_shell(const Ref<Mesh> &p_mesh, float p_voxel, uint32_t p_seed = 1);
+// Several levels of one source (p_voxels[i] with p_seeds[i]; a voxel of 0 gives a null level): its surfaces are read
+// once for all of them.
+TypedArray<ArrayMesh> make_shells(const Ref<Mesh> &p_mesh, const Vector<float> &p_voxels, const Vector<uint32_t> &p_seeds);
 }

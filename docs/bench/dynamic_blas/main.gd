@@ -3,17 +3,25 @@
 # Env RD_BLAS_DYNAMIC_COMPACTION=0 is the before frame; RD_BLAS_COMPACTION_MOVE_ALL=1 forces the copies on drivers
 # that report no saving (lavapipe). Prints the acceleration structure memory ("DYN acceleration structures").
 # The radiance cache is off (not bit-repeatable), so the frames must match byte for byte.
+# --collapsed: the stems are built with every point at their origin, then grow to full size once the path tracer is
+# ready (hair whose first build ran before its solver wrote positions). Their AABB never changes, so only the bounds
+# measured on the captured points can ask for the rebuild: BERLENGA_PT_REFIT_LOG=1 prints "PT_REFIT frame N: 80 BLASes
+# rebuilt" once.
 extends Node3D
 var out := ""
 var frames := 60
+var collapsed := false
+var mat: ShaderMaterial
 func _ready() -> void:
 	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
+		elif a == "--collapsed": collapsed = true
 	var sh := Shader.new()
-	sh.code = "shader_type spatial;\nvoid vertex() { float h = max(VERTEX.y + 1.0, 0.0); VERTEX.x += sin(TIME * 2.0 + NODE_POSITION_WORLD.x) * 0.08 * h * h; }\nvoid fragment() { ALBEDO = vec3(0.3, 0.6, 0.2); ROUGHNESS = 0.6; }\n"
-	var mat := ShaderMaterial.new(); mat.shader = sh
+	sh.code = "shader_type spatial;\nuniform float grow = 1.0;\nvoid vertex() { float h = max(VERTEX.y + 1.0, 0.0); VERTEX.x += sin(TIME * 2.0 + NODE_POSITION_WORLD.x) * 0.08 * h * h; VERTEX *= grow; }\nvoid fragment() { ALBEDO = vec3(0.3, 0.6, 0.2); ROUGHNESS = 0.6; }\n"
+	mat = ShaderMaterial.new(); mat.shader = sh
+	mat.set_shader_parameter("grow", 0.0 if collapsed else 1.0)
 	seed(7)
 	for i in 80:
 		var m := CylinderMesh.new(); m.top_radius = 0.02; m.bottom_radius = 0.06; m.height = 2.0 + randf(); m.rings = 24; m.radial_segments = 8
@@ -34,6 +42,10 @@ func _run() -> void:
 		await RenderingServer.frame_post_draw
 		if get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) == 0:
 			break
+	if collapsed:
+		for i in 2:
+			await RenderingServer.frame_post_draw
+		mat.set_shader_parameter("grow", 1.0)
 	for i in frames:
 		await RenderingServer.frame_post_draw
 	print("DYN acceleration structures %.2f MB" % _as_mb())

@@ -45,6 +45,7 @@
 #include "servers/rendering/rendering_device_driver.h"
 #include "servers/rendering/rendering_device_enums.h"
 #include "servers/rendering/rendering_device_graph.h"
+#include "servers/rendering/rendering_device_rt_scratch_sizer.h"
 
 class RDTextureFormat;
 class RDTextureView;
@@ -892,6 +893,9 @@ public:
 		// The buffer holds an opacity micromap's states or triangle array, read by micromap_build(). Its base
 		// address is a multiple of 256, as the build's input addresses must be.
 		BUFFER_CREATION_MICROMAP_BUILD_INPUT_READ_ONLY_BIT = (1 << 4),
+		// The buffer holds cluster acceleration structures (templates, CLAS, cluster BLASes) that cluster_build()
+		// writes at explicit addresses in it. Needs get_cluster_acceleration_structure_capabilities().supported.
+		BUFFER_CREATION_CLUSTER_STORAGE_BIT = (1 << 5),
 	};
 
 	enum StorageBufferUsage {
@@ -1444,6 +1448,7 @@ private:
 		uint64_t used = 0;
 		uint64_t batch_peak = 0;
 		uint32_t batch_rollovers = 0;
+		RenderingDeviceRTScratchSizer sizer; // Shrinks the buffer back after build spikes.
 	};
 
 	struct AccelerationStructureBatch {
@@ -1546,6 +1551,8 @@ private:
 	bool _any_list_active() const;
 	Error _acceleration_structure_scratch_buffer_create(AccelerationStructure *p_acceleration_structure);
 	Error _acceleration_structure_scratch_grow(uint64_t p_size);
+	Error _acceleration_structure_scratch_reallocate(uint64_t p_size);
+	void _acceleration_structure_scratch_trim();
 	Error _acceleration_structure_batch_push(RDG::RecordedAccelerationStructureBuild &r_build);
 	Error _blas_batch_add(RID p_blas, bool p_refit);
 	void _blas_remove_tlas_dependencies(AccelerationStructure *p_blas, RID p_blas_id);
@@ -1649,6 +1656,60 @@ public:
 	RID micromap_create(Span<MicromapUsage> p_usages);
 	Error micromap_build(RID p_micromap, RID p_data_buffer, uint64_t p_data_offset, RID p_triangle_buffer, uint64_t p_triangle_offset);
 	uint64_t micromap_get_size(RID p_micromap);
+	// The micromap's device address, for cluster templates (0 without cluster acceleration structures). Reads through
+	// it are not tracked: use a micromap built in an earlier frame.
+	uint64_t micromap_get_device_address(RID p_micromap);
+
+	// ----- CLUSTER ACCELERATION STRUCTURES -----
+	//
+	// RTX Mega Geometry's clusters (RDD::ClusterAccelerationStructureCapabilities), available when
+	// get_cluster_acceleration_structure_capabilities().supported (the driver enables the extension wherever the
+	// device has it). One cluster_build() runs one operation over `count` records (cluster_encode_*(), the
+	// capabilities' record size apart) and writes each structure at the address the matching uint64 of
+	// `dst_addresses` holds, in storage created with BUFFER_CREATION_CLUSTER_STORAGE_BIT. Records and addresses are
+	// read from buffers created with BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and
+	// BUFFER_CREATION_DEVICE_ADDRESS_BIT, and
+	// every address a record holds must come from such buffers too (or cluster storage). Those buffers must be
+	// filled with buffer_update() or by GPU commands, not by data given at creation: the build tracks none of them, it
+	// waits for every command recorded before it and every later command waits for it. Not bound to scripts.
+	struct ClusterBuildInfo {
+		ClusterOperationLimits limits; // As given to cluster_get_build_sizes() for the scratch.
+		uint32_t count = 0;
+		RID records;
+		uint64_t records_offset = 0;
+		RID dst_addresses;
+		uint64_t dst_addresses_offset = 0;
+		RID scratch; // A storage buffer of at least the scratch size, with BUFFER_CREATION_DEVICE_ADDRESS_BIT.
+		// limits.implicit_destinations: cluster storage of at least the size query's size plus the capabilities'
+		// cluster_alignment past implicit_offset; the build aligns the block up and writes each structure's address
+		// to dst_addresses (which then needs only BUFFER_CREATION_DEVICE_ADDRESS_BIT).
+		RID implicit_storage;
+		uint64_t implicit_offset = 0;
+		// Optional: a uint32 at count_offset in this buffer (BUFFER_CREATION_DEVICE_ADDRESS_BIT, filled by GPU
+		// commands or buffer_update()) is the number of records to build, at most `count` (which then is the limit the
+		// buffers are sized for). Lets compute passes decide the work without a readback.
+		RID count_buffer;
+		uint64_t count_offset = 0;
+		// Optional: the build writes each structure's size in bytes (a uint32 each, `count` of them) at
+		// dst_sizes_offset in this buffer (BUFFER_CREATION_DEVICE_ADDRESS_BIT). With implicit destinations that is
+		// the real size of each CLAS, which a persistent pool allocates by.
+		RID dst_sizes;
+		uint64_t dst_sizes_offset = 0;
+	};
+
+	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;
+	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
+	void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size);
+	void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst);
+	// A move record: the CLAS at p_src_address moves to the build's destination address of the same index.
+	void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst);
+	Error cluster_build(const ClusterBuildInfo &p_build);
+	// A BLAS for TLAS instances that is the cluster BLAS at p_offset in p_storage. It is never built; it is valid
+	// as long as the caller keeps that cluster BLAS built (cluster_build() before each TLAS build that changes
+	// it), and must be freed before p_storage.
+	RID blas_create_from_cluster(RID p_storage, uint64_t p_offset);
 
 	typedef int64_t HitShaderBindingTableRange;
 
@@ -1692,6 +1753,8 @@ public:
 	// The size of one instance record in the driver's layout, and p_instance written in it (for records written on
 	// the GPU, TLASBuild::appended_records). Vulkan and D3D12 only.
 	uint32_t acceleration_structure_get_instance_size() const;
+	// Bytes the structure's memory takes (its compacted size once compacted); 0 for an unknown RID.
+	uint64_t acceleration_structure_get_memory_size(RID p_acceleration_structure);
 	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
@@ -2243,6 +2306,17 @@ public:
 
 private:
 	void _free_pending_resources(int p_frame);
+	// GPU lifetime check (14 Dec, PR 503's scratch trim): a resource queued on the current frame's dispose lists after
+	// the frame index advanced and before that frame's pending frees is freed at once, while the frames still in flight
+	// may use it. Counts taken at the advance; _begin_frame compares them before freeing.
+	uint32_t _dispose_count(int p_frame) const;
+	int64_t dispose_count_at_advance = -1;
+	// The frame whose dispose lists take a resource freed now. Between the advance and that frame's pending frees
+	// (_begin_frame: _stall_for_frame runs the async download callbacks there, and those may free RIDs), the current
+	// frame's lists are freed right after its old fence, before the frame just submitted has finished. Those frees
+	// go on the frame just submitted instead, so they are freed once it has finished.
+	uint32_t _dispose_frame() const { return dispose_count_at_advance >= 0 ? (frame + frames.size() - 1) % frames.size() : frame; }
+	uint32_t lifetime_violations = 0;
 
 	SafeNumeric<uint64_t> texture_memory;
 	SafeNumeric<uint64_t> buffer_memory;

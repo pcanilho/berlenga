@@ -296,7 +296,7 @@ private:
 	bool hedges = true;
 	float hedge_offset = 3.5f;
 	bool hedge_voxel_lods = true; // Voxel shells past 30 m (VegetationVoxelLod).
-	static inline HashMap<String, Ref<Mesh>> hedge_shell_cache;
+	static inline HashMap<String, Array> hedge_shell_cache; // each source's voxel shells, by level (0: none)
 	LocalVector<Node3D *> hedge_nodes;
 	LocalVector<CropFieldMask::Hedge> hedge_runs; // World xz, for the mask.
 	int hedge_day = -1000;
@@ -801,6 +801,15 @@ public:
 	void set_hedge_voxel_lods(bool p_enabled);
 	bool get_hedge_voxel_lods() const { return hedge_voxel_lods; }
 	int get_hedge_segment_count() const;
+	// Rest variants for the path tracer (docs/ideas/grass.md, "Rest variants").
+	// Rest variants (docs/ideas/grass.md, "Rest variants"); in step with GRASS_REST_CODE's bins.
+	static constexpr int REST_LEAN_BINS = 16;
+	static constexpr int REST_ARC_BINS = 9;
+	static constexpr int REST_BITE_BINS = 4;
+	static constexpr float REST_LEAN_MAX = 1.45f;
+	static constexpr float REST_ARCH_MAX = 1.5f;
+	static int get_rest_variant_count(bool p_arched);
+	static Color get_rest_variant_custom(int p_variant, bool p_arched);
 	static Ref<ArrayMesh> make_voxel_shell(const Ref<Mesh> &p_mesh, float p_voxel);
 	Array get_fields() const { return fields; }
 	float get_field_stage(int p_index) const;
