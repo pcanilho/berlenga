@@ -1604,12 +1604,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			// LOD. A shadow pass draws its own surface (_render_list_template()): the shadow-only levels of a shadow mesh in the
 			// surface's own format (surface_shadow_only, plants' shadow texel levels), else the shadow mesh (surface_shadow),
 			// with that surface's own LODs: a shadow-only LOD chain (GrassField3D's blades, docs/ideas/gpu-driven-plants.md,
-			// step 5h) then falls with the cascade's texel.
+			// step 5h) then falls with the cascade's texel. Shadow passes also take a surface's shadow-only levels (negative
+			// edge lengths, rendering/mesh_lod/lod_change/shadow_only_meshes).
+			static const bool shadow_levels = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
 			const bool shadow_lods = p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP;
 			void *lod_surface = shadow_lods ? (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow) : surf->surface;
 			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, shadow_levels && shadow_lods);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque

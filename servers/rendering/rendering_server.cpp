@@ -1337,10 +1337,21 @@ Error RenderingServer::mesh_create_surface_data_from_arrays(RenderingServerTypes
 	Vector<RenderingServerTypes::SurfaceData::LOD> lods;
 	if (index_array_len) {
 		LocalVector<Variant> keys = p_lods.get_key_list();
-		keys.sort(); // otherwise lod levels may get skipped
+		// A negative key is a shadow-only level (drawn by shadow passes only, never by the camera) at the key's
+		// absolute error: shadow casters at their own texel's detail, sharing the surface's vertices. Sorted by error;
+		// shadow-only levels must be finer than every camera level, so they come first.
+		struct AbsLess {
+			bool operator()(const Variant &p_a, const Variant &p_b) const { return Math::abs(float(p_a)) < Math::abs(float(p_b)); }
+		};
+		keys.sort_custom<AbsLess>(); // otherwise lod levels may get skipped
+		bool camera_level_seen = false;
 		for (const Variant &E : keys) {
 			float distance = E;
-			ERR_CONTINUE(distance <= 0.0);
+			ERR_CONTINUE(distance == 0.0);
+			if (distance > 0.0) {
+				camera_level_seen = true;
+			}
+			ERR_CONTINUE_MSG(distance < 0.0 && camera_level_seen, "A shadow-only LOD (negative key) must be finer than every camera LOD.");
 			Vector<int> indices = p_lods[E];
 			ERR_CONTINUE(indices.is_empty());
 			uint32_t index_count = indices.size();

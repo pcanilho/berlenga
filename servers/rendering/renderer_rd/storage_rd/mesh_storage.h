@@ -658,13 +658,18 @@ public:
 		}
 	}
 
-	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count) const {
+	// A level with a negative edge length is shadow-only (RenderingServer::mesh_create_surface_data_from_arrays()):
+	// shadow passes (p_shadow) take it at its absolute error, every other pass skips it.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
 		int32_t current_lod = -1;
 		r_index_count = s->index_count;
 		for (uint32_t i = 0; i < s->lod_count; i++) {
-			float screen_size = s->lods[i].edge_length * p_model_scale / p_distance_threshold;
+			if (s->lods[i].edge_length < 0.0f && !p_shadow) {
+				continue;
+			}
+			float screen_size = Math::abs(s->lods[i].edge_length) * p_model_scale / p_distance_threshold;
 			if (screen_size > p_mesh_lod_threshold) {
 				break;
 			}
