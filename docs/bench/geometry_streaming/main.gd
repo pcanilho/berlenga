@@ -10,6 +10,8 @@
 #   --fat=0|1        72-byte vertices (tangents, colours, UV2, two custom streams) so groups outgrow 128 KB pages and
 #                    split into page-filling runs: a page layout estimate that runs short shows as an overflow (default 1)
 #   --omni=dp|cube   an omni light with shadows among field A's near rocks, in that shadow mode (default none)
+#   --near=D         camera about D metres from the nearest rock's surface, looking at it (precision crops; default
+#                    off: the standing view)
 #   --xr=1           stereo multiview through the Native mobile XR interface (no headset needed)
 #   --out=PREFIX     stills PREFIX_a.png and PREFIX_b.png (default user://gate)
 # Prints GS_TELEPORT when the camera moves (run_gate.sh counts the GEOMETRY_STREAMING lines after it), GS_STILL lines.
@@ -19,6 +21,7 @@ var _args := {}
 var _cam: Camera3D
 var _omni: OmniLight3D
 var _mover: Node3D # The camera, or the XR origin carrying the eyes.
+var _near_rock: MeshInstance3D # Field A's first rock of row 1 (--near).
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -84,6 +87,8 @@ func _field(origin: Vector3, meshes: Array, mat: Material, seed: int) -> void:
 			mi.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, 0)
 			mi.scale = Vector3.ONE * (0.6 + 0.03 * d)
 			add_child(mi)
+			if origin == Vector3.ZERO and row == 1 and i == 0:
+				_near_rock = mi
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(300, 300)
@@ -128,6 +133,12 @@ func _ready() -> void:
 	_cam.position = Vector3(0, 1.6, 1.0)
 	_cam.rotation_degrees = Vector3(-4, 0, 0)
 	_cam.far = 400.0
+	if _arg("near", "") != "":
+		# The rock's surface lies within its displaced sphere: radius 0.5 scaled, noise adds up to 35%.
+		var r := 0.5 * _near_rock.scale.x
+		_cam.near = 0.01
+		_cam.position = _near_rock.position + Vector3(0.0, 0.05, r * 1.35 + float(_arg("near", "1")))
+		_cam.transform = _cam.transform.looking_at(_near_rock.position)
 	add_child(_cam)
 	_mover = _cam
 	var env := Environment.new()
