@@ -1496,6 +1496,21 @@ Error RTClusters::_flush() {
 
 /* Cached levels of static copies (StaticSurface) */
 
+// Whether p_sorted (ascending, as StaticLevel::groups) holds p_value.
+static bool _rt_sorted_has(const LocalVector<uint32_t> &p_sorted, uint32_t p_value) {
+	uint32_t lo = 0;
+	uint32_t hi = p_sorted.size();
+	while (lo < hi) {
+		const uint32_t mid = (lo + hi) / 2;
+		if (p_sorted[mid] < p_value) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo < p_sorted.size() && p_sorted[lo] == p_value;
+}
+
 static constexpr uint64_t RT_STATIC_LEVEL_TTL = 120;
 static constexpr uint32_t RT_STATIC_GROUP_SLOTS = 16384;
 static constexpr uint32_t RT_STATIC_MAX_LOADS = 64;
@@ -1539,13 +1554,15 @@ bool RTClusters::_static_pool_ready() {
 	return true;
 }
 
-RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending) {
+RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending, bool p_build) {
 	r_pending = false;
 	r_lod.dag_index_buffer = RID();
 	r_lod.dag_index_count = 0;
 	r_lod.dag_full_triangles = 0;
 	r_lod.page_clusters_address = 0;
-	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level >= STATIC_MAX_LEVELS || !(p_threshold > 0.0f) || p_vertex_stride < 12) {
+	r_lod.streamed = false;
+	const bool leaves = p_level == STATIC_LEAF_LEVEL;
+	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level > STATIC_LEAF_LEVEL || (leaves ? p_threshold != 0.0f : !(p_threshold > 0.0f)) || p_vertex_stride < 12) {
 		return RID();
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -1636,11 +1653,18 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 			s->group_first_cluster.clear(); // Marks the surface as unable to use the pool.
 		}
 	}
-	s->used_frame = frame;
-	if (s->group_first_cluster.is_empty()) {
+	if (p_build) {
+		s->used_frame = frame;
+	}
+	if (s->group_first_cluster.is_empty() || (leaves && s->streaming == 0xFFFFFFFFu)) {
+		return RID(); // The leaves as a level only where pages hold them; elsewhere they are the mesh's own BLAS.
+	}
+	r_lod.streamed = s->streaming != 0xFFFFFFFFu;
+	StaticLevel &level = s->levels[p_level];
+	if (!p_build && (!level.built || level.threshold != p_threshold)) {
 		return RID();
 	}
-	StaticLevel &level = s->levels[p_level];
+	s->used_frame = frame;
 	if (level.threshold != p_threshold) {
 		_static_free_level(*s, level);
 		level.threshold = p_threshold;
@@ -1648,7 +1672,7 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 		level.groups.clear();
 		for (uint32_t k = 0; k < t->lod_rows.size(); k++) {
 			const RTClusterTemplate::LodRow &row = t->lod_rows[k];
-			if (row.self_error > p_threshold && (row.refined_error < 0.0f || row.refined_error <= p_threshold)) {
+			if (leaves ? row.refined_error < 0.0f : (row.self_error > p_threshold && (row.refined_error < 0.0f || row.refined_error <= p_threshold))) {
 				level.clusters.push_back(k);
 				const uint32_t g = s->cluster_group[k];
 				if (level.groups.is_empty() || level.groups[level.groups.size() - 1] != g) {
@@ -1768,16 +1792,19 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 					continue;
 				}
 				for (StaticLevel &level : s->levels) {
-					if (level.built && level.groups.find(g) >= 0) {
+					if (level.built && _rt_sorted_has(level.groups, g)) {
 						_static_free_level(*s, level);
 					}
 				}
 			}
 		}
 		for (uint32_t g = 0; g < s->group_slot.size(); g++) {
+			if (s->group_slot[g] < 0) {
+				continue;
+			}
 			bool wanted = false;
 			for (const StaticLevel &level : s->levels) {
-				wanted = wanted || (!level.built && p_frame - level.used_frame <= 1 && level.groups.find(g) >= 0);
+				wanted = wanted || (!level.built && p_frame - level.used_frame <= 1 && _rt_sorted_has(level.groups, g));
 			}
 			bool moved = false;
 			if (s->streaming != 0xFFFFFFFFu && s->group_slot[g] >= 0) {

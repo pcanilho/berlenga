@@ -1679,6 +1679,7 @@ public:
 		uint32_t level_count = 0; // Coarser levels; level 0 is the mesh itself.
 		float threshold[DAG_MAX_LEVELS] = {};
 		uint32_t triangles[DAG_MAX_LEVELS] = {};
+		bool streamed = false; // Path traced pages: level 0 (the leaves) is a cached level built from pages too.
 	};
 
 private:
@@ -2507,7 +2508,8 @@ private:
 			uint32_t p_mesh_rid_version,
 			uint32_t p_surface_invalidation_counter,
 			uint32_t p_level,
-			LocalVector<RID> &r_dirty_blas_list);
+			LocalVector<RID> &r_dirty_blas_list,
+			bool p_fallback = false); // p_fallback: only a level already built, nothing asked for.
 	void _evict_surface_lods(uint32_t p_frame);
 	void _evict_surfaces(uint32_t p_frame);
 	RTCacheEntry *_find_surface_cache_entry(uint32_t p_index) const;

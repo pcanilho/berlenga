@@ -2106,6 +2106,10 @@ const RenderRaytracing::RTDagLevels *RenderRaytracing::get_dag_levels(void *p_me
 	}
 	*levels = RTDagLevels();
 	levels->dag_index_buffer = dag_ib;
+	// Path traced pages (docs/ideas/geometry-streaming-pool.md "Step 5c"): a streamed surface's copies trace its
+	// hierarchy's leaves from pages too, instead of the mesh's own BLAS, and a level still loading falls back to the
+	// nearest coarser one that is built, as streamed LOD does.
+	levels->streamed = RTClusters::path_traced_pages_supported() && mesh_storage->mesh_surface_get_streaming(p_mesh_surface) != GeometryStreaming::INVALID;
 	struct Row {
 		float self_error;
 		float refined_error;
@@ -2182,10 +2186,11 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		uint32_t p_mesh_rid_version,
 		uint32_t p_surface_invalidation_counter,
 		uint32_t p_level,
-		LocalVector<RID> &r_dirty_blas_list) {
+		LocalVector<RID> &r_dirty_blas_list,
+		bool p_fallback) {
 	void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
 	const RTDagLevels *levels = get_dag_levels(mesh_surface, p_cache_key);
-	if (!levels || p_level == 0 || p_level > levels->level_count) {
+	if (!levels || (p_level == 0 && !levels->streamed) || p_level > levels->level_count) {
 		return nullptr;
 	}
 	const uint64_t key = (uint64_t(p_cache_key) << 8) | (p_level & 0xFF);
@@ -2227,8 +2232,11 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		if (entry->cluster_ptr) {
 			RTClusterLod lod;
 			bool pending = false;
+			// Level 0 of a streamed surface: its leaves (threshold 0), in the slot after the coarser levels'.
+			const uint32_t slot = p_level == 0 ? RTClusters::STATIC_LEAF_LEVEL : p_level - 1;
+			const float threshold = p_level == 0 ? 0.0f : levels->threshold[p_level - 1];
 			const RID blas = clusters.use_static_level(mesh_surface, as_geom.geometry.triangles.vertex_buffer, as_geom.geometry.triangles.vertex_offset, as_geom.geometry.triangles.vertex_stride,
-					p_level - 1, levels->threshold[p_level - 1], lod, pending);
+					slot, threshold, lod, pending, !p_fallback);
 			if (blas.is_valid() && lod.dag_index_buffer == entry->cluster_dag_index_buffer) {
 				entry->cluster_ptr->blas = blas;
 				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
@@ -2237,12 +2245,28 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				return entry->cluster_ptr;
 			}
 			entry->cluster_ptr->blas = RID();
+			if (p_fallback) {
+				return nullptr; // Only built levels stand in.
+			}
 			if (pending) {
+				if (lod.streamed) {
+					// A streamed level still loading: the nearest coarser level that is built stands in (its pages
+					// are in), as Nanite and vk_lod_clusters draw what is resident.
+					for (uint32_t coarser = p_level + 1; coarser <= levels->level_count; coarser++) {
+						RTSurfaceData *built = process_surface_dag_level(p_surf, p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, coarser, r_dirty_blas_list, true);
+						if (built) {
+							return built;
+						}
+					}
+				}
 				return nullptr; // Full detail for the few frames until the pool has it.
 			}
 			_free_dag_level(*entry);
 			entry->cluster_unsupported = true;
 		}
+	}
+	if (p_fallback || p_level == 0) {
+		return nullptr; // A plain BLAS of the leaves is the mesh's own (process_surface_cached()).
 	}
 	if (entry->cache.ptr && entry->cache.ptr->blas.is_valid() && entry->cache.cached_rid_version == p_mesh_rid_version && entry->cache.cached_counter == p_surface_invalidation_counter) {
 		entry->cache.last_used_frame = current_frame;
@@ -9151,7 +9175,7 @@ uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface
 			while (level < levels->level_count && levels->threshold[level] * scale <= allowed) {
 				level++;
 			}
-			return level > 0 ? (RenderRaytracing::DAG_LOD_FLAG | level) : 0;
+			return (level > 0 || levels->streamed) ? (RenderRaytracing::DAG_LOD_FLAG | level) : 0;
 		}
 	}
 	// Captures take the level too (its indices over the captured vertices); skinned and blend-shape output does not.

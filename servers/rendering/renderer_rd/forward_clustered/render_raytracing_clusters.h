@@ -102,6 +102,7 @@ struct RTClusterLod {
 	RTClusterTemplate *hit_template = nullptr;
 	uint32_t hit_streaming = 0xFFFFFFFFu;
 	uint64_t page_clusters_address = 0; // Out: use_static_level() of a surface built from pages (StaticSurface::page_clusters).
+	bool streamed = false; // Out: use_static_level() of a surface whose levels build from pages, built or not.
 };
 
 class RTClusters {
@@ -205,7 +206,7 @@ class RTClusters {
 		LocalVector<int32_t> group_slot; // Pool group slot, -1: not in the pool.
 		LocalVector<uint32_t> group_refs; // Built levels using the group.
 		LocalVector<uint8_t> group_resident;
-		StaticLevel levels[STATIC_MAX_LEVELS];
+		StaticLevel levels[STATIC_MAX_LEVELS + 1]; // The coarser levels, then the leaves (STATIC_LEAF_LEVEL).
 		uint64_t used_frame = 0;
 		// Path traced pages (rendering/streaming/path_traced_pages, docs/ideas/geometry-streaming-pool.md "Step 5b"):
 		// the surface streams, its groups' CLAS are built from their resident pages' triangles (with the template
@@ -345,7 +346,9 @@ public:
 	// path meanwhile); then valid until it goes unused for 120 frames. Ask every frame it is used.
 	// r_lod gets the hierarchy's index buffer and full-detail triangles (hit shading reads the hierarchy's triangles).
 	// r_pending: RID() for now, but it is on its way (else the surface can't use the pool: trace plain levels).
-	RID use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending);
+	// p_level STATIC_LEAF_LEVEL with p_threshold 0: the leaves (full detail), for surfaces built from pages only.
+	// p_build false: the level only if it is built already (a stand-in), nothing asked for or loaded.
+	RID use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending, bool p_build = true);
 	// Whether templates still reference the micromap of p_serial (it must outlive them).
 	bool is_micromap_used(uint64_t p_serial) const;
 	// The micromap of p_serial is going: its templates stop being handed out, and are freed once unused.
@@ -363,6 +366,8 @@ public:
 	// Path traced pages (rendering/streaming/path_traced_pages): cached levels of streamed surfaces build their CLAS from
 	// pages, and hit shaders read those clusters from their pages (RT_STREAMED_CLUSTERS).
 	static bool path_traced_pages_supported();
+	static constexpr uint32_t STATIC_LEAF_LEVEL = 8; // use_static_level()'s slot for the leaves (STATIC_MAX_LEVELS).
+	static_assert(STATIC_LEAF_LEVEL == STATIC_MAX_LEVELS);
 	RID get_hit_buffer() const { return hit_buffer; }
 	void register_streamed_geometry(uint64_t p_index_address, const RTClusterLod &p_lod);
 

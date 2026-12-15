@@ -333,3 +333,34 @@ streamed CLAS straight from loaded geometry:
 - Page data is a byte copy of the mesh's streams, so on vs off is the same image. Next: step 5c drops the mesh buffers
   of streamed surfaces.
 - Foliage (dilated positions) and non-float3 page positions stay on templates.
+
+## Step 5c, streamed surfaces without resident mesh buffers (15 Dec plan)
+
+Goal, as Nanite and vk_lod_clusters: a streamed static surface's GPU mesh buffers go; only root pages stay resident,
+everything finer lives in the geometry pool. Every GPU consumer of those buffers must read pages first:
+
+| Consumer | Today | Needed |
+|---|---|---|
+| PT levels 1+ (static copies) | pages (5b) | done |
+| PT level 0 (near static copies) | mesh BLAS | 5c-1: leaves as a page-built level (done below) |
+| PT level still loading | full-detail mesh BLAS | 5c-1: nearest coarser built level (done below) |
+| PT hit attributes | pages for page-built levels (5b) | done |
+| PT emissive sampling | mesh buffers via dag_full_triangles | 5c-2: sample the traced level's resident clusters, or hit-only emission (MIS weight 1) for streamed surfaces |
+| PT captured/deformed copies (vertex() capture) | capture draw reads mesh buffers | out of scope: deforming surfaces keep their buffers (Nanite: WPO meshes stream too, but our capture is a raster draw; revisit with raster pages) |
+| Raster, mesh shading passes | pages when streaming/raster_pages (step 4) | 5c-3: every pass the surface draws in (prepass, shadows, colour, motion) on the page path; vertex-path fallbacks (wind, MultiMesh copies, resolve-keyed) keep buffers |
+| Fog ray queries | pages via rt_resolve_streamed (5b) | done |
+| OMM | LOD 0 templates only | streamed surfaces trace without OMM (any-hit still decides; same image, cost on the 4090 A/B) |
+
+5c-4 frees the GPU vertex/attribute/index buffers of surfaces whose every consumer above is page-capable (static, not
+captured, no skin/blend, raster pages + path traced pages on), keeping the host copy for re-upload (editor edits,
+a setting turned off). Order: 5c-1, 5c-2, 5c-3, then 5c-4 behind its own restart setting, A/B'd on the 4090.
+
+### 5c-1 as built
+
+- `RTDagLevels.streamed` (path traced pages on, the surface streams): `_surface_lod()` sends level 0 through
+  `process_surface_dag_level()` too, which asks `use_static_level()` for slot `STATIC_LEAF_LEVEL` (threshold 0: rows
+  with no refinement, the leaves).
+- A streamed level still loading is stood in by the nearest coarser level already built (`p_build` false: nothing
+  asked for or loaded), so the trace shows what is resident, as streamed LOD does. Only when none is built does the
+  mesh's own BLAS stand in (until 5c-4 that is still there).
+- `_flush_static()`: group membership tests binary search the sorted level group lists (leaf levels have many groups).
