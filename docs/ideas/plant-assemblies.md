@@ -157,12 +157,27 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
      - Bake: `PlantGenerator.add_ray_planes(mesh, size)`: the parts alone (not the trunk), flattened, rastered
        orthographically onto planes X, Y, Z through their box centre, 4 x 4 samples a texel. Alpha is the coverage
        dithered to two states (4 x 4 Bayer), so the runtime opacity micromap bake makes a two-state micromap whose
-       mean opacity is the parts'; albedo, back light and tangent-space normal of the nearest leaf on the front side.
-       Error = the parts' area-weighted mean distance to their nearest plane (a geometric error, as the LOD edge
-       lengths are). Shader keeps the leaf shader's per-tree crown tone (ASSEMBLY_MATRIX hash). Not baked: crown
-       occlusion (the path tracer has no AO input; the planes shadow one another) and fire/wear state.
-     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v12 /
-       plant_variants_v9.
+       mean opacity is the parts'; albedo, back light and tangent-space normal of the nearest leaf on each side (two
+       atlas rows, the shader picks by FRONT_FACING). Error = the parts' area-weighted mean distance to their nearest
+       plane (a geometric error, as the LOD edge lengths are). Shader keeps the leaf shader's per-tree crown tone
+       (ASSEMBLY_MATRIX hash). Not baked: fire/wear state.
+     - Crown energy (16 Dec, after the first planes came out about a quarter brighter than the shoots on lavapipe,
+       sun and sky alike). Two causes. (1) The bake read the leaf shader's `crown_tint_variation` as 0, since
+       `get_shader_parameter()` is nil for a uniform left at its default: every far tree took the untinted tone
+       (HLOD impostors too). Uniforms now fall back to the shader's default; planes' albedo matches the shoots within
+       1%. (2) The shoots shade each other through the whole crown; three planes only where a ray crosses another
+       plane. As prefiltered occlusion (Lacewell, Burley, Boulos and Shirley 2008), each texel's face scales by the
+       ratio of its leaves' visibility among the shoots (13 sky directions, exact, from 1024 x 1024 depth maps of
+       the parts along each; 512 lit 3-10% more leaves) to the planes' own visibility at the texel (the other two
+       planes' coverage), per side: reflection by the lights on the face's side, back light by those beyond.
+       That ratio alone came out about 15% too dark under the sky: what the shoots intercept they partly scatter on
+       (the path tracer's bounces), so it is taken to the power sqrt(1 - sigma), sigma the leaves' reflectance plus
+       transmittance per channel (Goudriaan 1977's extinction for scattering leaves). Lavapipe, 7 deer-wood beech
+       at 250 m, crown mean sRGB, planes vs shoots: 110/140/90 vs 110/142/84 (shoots launch to launch 1-2 levels);
+       before: 134/155/113 vs 112/141/90. Sun-only checks on lavapipe were unusable (linear output with no sky came
+       out red), so the 4090 A/B judges the sun-lit side.
+     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v13 /
+       plant_variants_v10.
    Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
    stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
