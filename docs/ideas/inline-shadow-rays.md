@@ -410,3 +410,54 @@ done). Inline is kept for scenes whose non-opaque casters are hit group 0 or rt_
 
 1. If the PC A/B shows callables or the inline loop raising closest-hit register pressure: a pipeline with
    recursion depth 1 and an explicit stack size where no procedural or swept-sphere caster is in the scene.
+
+## Automatic mode (13 Dec 2026, PT gap lever 5)
+
+The 4090 lines say the inline loss is the callable per custom cut-out candidate (grass BACKLIGHT from fragment() state),
+and that inline without any callable is faster than traced (fd7d944c bamboo inline_only 45.6 vs traced 54.4 ms PT trace,
+an upper bound). RTXPT traces all visibility inline; NVIDIA's RTX best practices put inline queries first where no
+any-hit is needed. So rendering/pathtracing/inline_shadow_rays_auto (default on, per frame) goes inline only in the frames
+where no custom material traced in the last 30 frames needs its own shadow any-hit, and no procedural or swept-sphere
+geometry exists; otherwise the rays stay traced. The window stops the choice flipping (each flip is a pipeline
+variant). render_mode rt_opacity_albedo materials (TreeGenerator leaf cards) now set shadow_opacity.albedo, so they are
+decided by hit group 0's alpha test in the query and do not count. The meadow (grass BACKLIGHT) stays traced; scenes
+with only standard materials and albedo-cut leaves go inline. The log prints "Path tracing: shadow rays inline|traced".
+
+Lavapipe 480x270 4 spp, shadow_rays bench: forest --albedo-opacity auto picks inline, traced vs auto 58.7 dB (7 pixels in
+130k differ by more than 10/255, on cut edges), auto vs inline 94 dB; forest --custom auto stays traced (identical);
+casters auto picks inline, 88 dB vs traced. Bench --shadow-rays=auto. The 4090 decides on the deer wood (TreeGenerator
+leaves) and the plain casters/forest timings.
+
+## Backlit grass inline: gathered candidates, one call per hit group (13 Dec 2026)
+
+The meadow keeps automatic mode on traced rays because the grass's shadow is its BACKLIGHT and ALBEDO from
+fragment() state (fire, mud, salt, frost, snow, wetness): only the shader can decide a candidate, so each one went to
+its callable from inside the ray query loop. On the 4090 that cost two hand-offs per candidate with the query's state
+and the hit shader's state kept across each call (9 Dec section above).
+
+What others do, newest first:
+- Wald 2026, "Ordered Front-to-back Any-Hit Traversal in RTX" (arXiv 2605.16697): gathering several hits per
+  traversal and processing them afterwards behaves as prefetching and wins once rays meet many candidates.
+- NVIDIA path tracing best practices (2026): RayQuery suits shadow rays; keep live state across calls small; keep
+  any-hit work light. Nothing on callables inside a query loop.
+- Assassin's Creed Shadows (SIGGRAPH 2025 Advances): alpha-tested vegetation was the costliest part; they replaced it
+  with opaque triangles scaled by average opacity (half the cost, slightly biased) and keep vertex-animated grass out
+  of the BVH. Not taken: Paulo's rule is no visual loss, and our grass is traced.
+- NVIDIA patent US 12,333,642 (2025): shadow-map lookups stand in for alpha-tested casters. Not taken (an
+  approximation, and a raster dependency in the path tracer).
+
+Built (setting `rendering/pathtracing/inline_shadow_call_batch`, restart, int, default 2; 0 = the old per-candidate
+calls): the query gathers up to N custom hit group candidates while it traverses (transform, t, primitive, barycentrics,
+facing, SBT record) and calls nothing inside the loop. After the walk, a ray that an opaque caster blocked calls
+nothing at all; otherwise each hit group's callable is called once for all of its gathered candidates (a bit mask in
+the callable data), and the callable runs the same any-hit body on each in turn. Transmittance multiplies, so the
+order does not change the shadow. A batch that fills up is decided at once in the loop and gathering starts again, so
+the result stays exact and needs no pipeline fallback (shadow_fallback_elision may have compiled it out).
+
+Cloud (lavapipe 480x270): traced vs inline at batch 0, 2 and 4 identical (max diff 0) on the shadow_rays casters
+`--custom` (back-lit blade, own any-hit), forest `--custom`, and the grass bench with grass (GrassField3D, BACKLIGHT).
+RADV navi31 stats, casters `--custom`, base closest hit: batch 0 52.7k instructions, scratch 32 KB, stack 848 B;
+batch 2 62.3k, 62 KB, 960 B (the pipeline's largest stack stays the raygen's 992 B); batch 4 63.3k, 62 KB, 1120 B.
+RADV's ray query is software traversal, so its scratch does not carry over to NVIDIA; the stack and the number of
+calls do. The 4090 decides (pc-jobs/next-batch-inline-batch.md): if inline at batch 2 or 4 beats traced on the
+meadow, automatic mode should stop counting backlit materials as a reason to trace.
