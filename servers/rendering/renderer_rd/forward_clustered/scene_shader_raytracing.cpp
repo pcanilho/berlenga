@@ -1403,6 +1403,14 @@ uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
 	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
 }
 
+uint32_t SceneShaderRaytracing::path_camera_flags(uint32_t p_rt_flags) {
+	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_PATH_CORE;
+}
+
+uint32_t SceneShaderRaytracing::path_bounce_flags(uint32_t p_rt_flags) {
+	return path_camera_flags(p_rt_flags) | (1u << RT_SAMPLE_MODE_SHIFT);
+}
+
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
 
 static void _pt_pipeline_log(const char *p_what, uint32_t p_rt_flags, const String &p_rest);
@@ -3481,6 +3489,11 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (medium_max_scatter >= 0) {
 		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
 	}
+	// Indirect rays read opacity micromaps two-state (RT_INDIRECT_RAY_FLAGS in raytracing_common_inc.glsl).
+	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && GLOBAL_GET("rendering/pathtracing/opacity_micromap_2state_indirect") &&
+			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
+		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
@@ -3632,6 +3645,14 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		}
 		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "true";
+		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_RAY_TRACING"] = "true";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
 		actions.renames["IN_RT_REST"] = "false"; // Hits run vertex() on the copy's own instance data.

@@ -1258,7 +1258,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 					cluster_features.clusterAccelerationStructure;
 		}
 		if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && !opacity_micromap_capabilities.supported) {
-			WARN_PRINT("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
+			// On by default, so a device without them is ordinary: verbose only.
+			print_verbose("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
 		}
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
 		shader_capabilities.compute_derivative_quads_is_supported = compute_derivatives_features.computeDerivativeGroupQuads;
@@ -1484,6 +1485,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			cluster_capabilities.template_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV);
 			cluster_capabilities.instantiate_record_size = sizeof(VkClusterAccelerationStructureInstantiateClusterInfoNV);
 			cluster_capabilities.bottom_level_record_size = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
+			cluster_capabilities.move_record_size = sizeof(VkClusterAccelerationStructureMoveObjectsInfoNV);
 			// A cluster of zero means the device can't build any.
 			if (cluster_capabilities.max_triangles_per_cluster == 0 || cluster_capabilities.max_vertices_per_cluster < 3) {
 				cluster_capabilities.supported = false;
@@ -7699,6 +7701,7 @@ const RDD::ClusterAccelerationStructureCapabilities &RenderingDeviceDriverVulkan
 struct ClusterVkInputs {
 	VkClusterAccelerationStructureTriangleClusterInputNV triangles = {};
 	VkClusterAccelerationStructureClustersBottomLevelInputNV bottom_level = {};
+	VkClusterAccelerationStructureMoveObjectsInputNV move = {};
 	VkClusterAccelerationStructureInputInfoNV info = {};
 };
 
@@ -7710,6 +7713,16 @@ static void _cluster_vk_inputs(const RDD::ClusterOperationLimits &p_limits, Clus
 		r_inputs.info.flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_CLUSTER_OPACITY_MICROMAPS_BIT_NV;
 	}
 	r_inputs.info.opMode = p_limits.implicit_destinations ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_IMPLICIT_DESTINATIONS_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_EXPLICIT_DESTINATIONS_NV;
+	if (p_limits.operation == RDD::CLUSTER_OPERATION_MOVE_OBJECTS) {
+		r_inputs.move.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_MOVE_OBJECTS_INPUT_NV;
+		r_inputs.move.type = VK_CLUSTER_ACCELERATION_STRUCTURE_TYPE_TRIANGLE_CLUSTER_NV;
+		r_inputs.move.noMoveOverlap = VK_TRUE; // Scratch to pool: never overlapping.
+		r_inputs.move.maxMovedBytes = p_limits.max_moved_bytes;
+		r_inputs.info.flags = 0;
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_MOVE_OBJECTS_NV;
+		r_inputs.info.opInput.pMoveObjects = &r_inputs.move;
+		return;
+	}
 	if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		r_inputs.bottom_level.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_CLUSTERS_BOTTOM_LEVEL_INPUT_NV;
 		r_inputs.bottom_level.maxTotalClusterCount = p_limits.max_total_clusters;
@@ -7808,6 +7821,14 @@ void RenderingDeviceDriverVulkan::cluster_encode_bottom_level(const ClusterBotto
 #endif
 }
 
+void RenderingDeviceDriverVulkan::cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureMoveObjectsInfoNV info = {};
+	info.srcAccelerationStructure = p_src_address;
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
 RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create_from_cluster(uint64_t p_address) {
 #if VULKAN_RAYTRACING_ENABLED
 	ERR_FAIL_COND_V_MSG(!cluster_capabilities.supported, AccelerationStructureID(), "Vulkan cluster acceleration structures are not supported by this device.");
@@ -7846,6 +7867,8 @@ void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_b
 		record_size = cluster_capabilities.template_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		record_size = cluster_capabilities.bottom_level_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
+		record_size = cluster_capabilities.move_record_size;
 	}
 
 	VkClusterAccelerationStructureCommandsInfoNV command_info = {};
@@ -7862,6 +7885,11 @@ void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_b
 	command_info.srcInfosArray.deviceAddress = p_build.src_records;
 	command_info.srcInfosArray.stride = record_size;
 	command_info.srcInfosArray.size = uint64_t(p_build.count) * record_size;
+	if (p_build.dst_sizes != 0) {
+		command_info.dstSizesArray.deviceAddress = p_build.dst_sizes;
+		command_info.dstSizesArray.stride = sizeof(uint32_t);
+		command_info.dstSizesArray.size = uint64_t(p_build.count) * sizeof(uint32_t);
+	}
 	// srcInfosCount is an address the count is read from (clamped to maxAccelerationStructureCount); 0 takes
 	// maxAccelerationStructureCount.
 	command_info.srcInfosCount = p_build.src_count;

@@ -1072,6 +1072,9 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #define FLAGS_NON_UNIFORM_SCALE (1 << 4)
 
