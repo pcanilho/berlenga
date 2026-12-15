@@ -4232,20 +4232,23 @@
 		<member name="rendering/streaming/hit_streaming" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], path traced rays steer which streamed geometry stays resident, as NVIDIA's hit-based streaming does: closest hits report the groups they hit and their ray cone's width, those groups stay resident, and copies outside the camera frustum (swept towards the shadow-casting directional lights) load finer groups only as far as the rays that reach them need. Copies inside it keep the camera's level of detail. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
-		<member name="rendering/streaming/path_traced_pages" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], the path tracer's cached levels of detail of static streamed meshes build their cluster acceleration structures from the triangles of the resident geometry pages, and ask for the pages they need. A level is traced once all its pages are in; a page that leaves takes the levels built on it along. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
-		</member>
 		<member name="rendering/streaming/max_page_uploads" type="int" setter="" getter="" default="64">
 			Most geometry pages (128 KB each) the streaming pool loads in one frame. Pages wanted beyond this wait for later frames, highest priority first.
 		</member>
 		<member name="rendering/streaming/min_page_age_frames" type="int" setter="" getter="" default="16">
 			Frames a streamed geometry page must go unused before the pool may evict it for another page.
 		</member>
+		<member name="rendering/streaming/path_traced_pages" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the path tracer's cached levels of detail of static streamed meshes build their cluster acceleration structures from the triangles of the resident geometry pages, and ask for the pages they need. A level is traced once all its pages are in; a page that leaves takes the levels built on it along. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
 		<member name="rendering/streaming/raster_pages" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the camera and shadow views draw streamed geometry from its resident pages, as the path tracer cuts it: per view, the GPU picks the clusters whose simplification error stays under [member rendering/streaming/raster_pixel_error], drawing a coarser resident group where a finer one is still loading and asking for it. Needs [member rendering/streaming/geometry_streaming] and a device with mesh shaders; other surfaces and devices draw as before. Read every frame. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
 		<member name="rendering/streaming/raster_pixel_error" type="float" setter="" getter="" default="1.0">
 			With [member rendering/streaming/raster_pages], how many pixels of the view's height a group's simplification error may span before a finer group draws instead. [code]0[/code] draws full detail wherever it is resident. Read every frame.
+		</member>
+		<member name="rendering/streaming/release_mesh_buffers" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], streamed static meshes keep a copy of their vertex and index data in system memory and free their GPU buffers while nothing asks for them (every pass draws them from their resident geometry pages, see [member rendering/streaming/raster_pages], and the path tracer does not hold them). A pass that needs them again gets them back a frame later. Needs [member rendering/streaming/geometry_streaming]. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
 		<member name="rendering/streamline/dlss_preset" type="String" setter="" getter="" default="&quot;?&quot;">
 			The NVIDIA DLSS Super Resolution preset (model) at startup: [code]"?"[/code] (default) lets NVIDIA pick per quality mode, which with the DLSS 310.5 runtime is [code]K[/code] for DLAA, Quality and Balanced, [code]M[/code] for Performance and [code]L[/code] for Ultra Performance. [code]K[/code] is the first transformer model, [code]J[/code] a variant of it with slightly less ghosting and more flicker, [code]M[/code] and [code]L[/code] the second-generation transformer (DLSS 4.5, tuned for Performance and Ultra Performance, but usable at any mode), [code]F[/code] the older convolutional model (deprecated by NVIDIA).

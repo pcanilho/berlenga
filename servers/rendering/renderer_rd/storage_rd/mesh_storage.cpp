@@ -108,6 +108,7 @@ MeshStorage::MeshStorage() {
 	// Not on a CPU device unless asked: nothing there draws them (render_forward_clustered.cpp, _mesh_shadows_supported).
 	const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 	meshlets_enabled = bool(GLOBAL_GET("rendering/mesh_shading/meshlets")) && RD::get_singleton()->is_mesh_shading_supported() && (!cpu_device || bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices")));
+	release_mesh_buffers = bool(GLOBAL_GET("rendering/streaming/geometry_streaming")) && bool(GLOBAL_GET("rendering/streaming/release_mesh_buffers"));
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 	{
@@ -1593,6 +1594,10 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	_mesh_name_buffers(mesh, mesh->surface_count - 1);
 
 	_meshlets_request(s, new_surface);
+	// Only surfaces on their way to geometry pages (a hierarchy build started): the rest never release, so keep no copy.
+	if (release_mesh_buffers && (s->cluster_build || s->cluster_pages_build || s->streaming_surface != 0xFFFFFFFFu) && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && !use_as_storage && mesh->blend_shape_count == 0 && !(new_surface.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) && s->vertex_buffer.is_valid() && s->index_buffer.is_valid()) {
+		_buffers_keep_host(s, new_surface.vertex_data, new_surface.attribute_data, new_surface.index_data, new_surface, as_storage_flag, requested_storage_flag);
+	}
 
 	for (MeshInstance *mi : mesh->instances) {
 		_mesh_instance_add_surface(mi, mesh, mesh->surface_count - 1);
@@ -1611,6 +1616,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
+	_buffers_free_host(&s);
 
 	if (s.vertex_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.vertex_buffer); // Clears arrays as dependency automatically, including all versions.
@@ -1671,6 +1677,8 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	_buffers_use(mesh->surfaces[p_surface]);
+	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->vertex_buffer.is_null());
 
 	uint64_t data_size = p_data.size();
@@ -1691,6 +1699,8 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	_buffers_use(mesh->surfaces[p_surface]);
+	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->attribute_buffer.is_null());
 
 	uint64_t data_size = p_data.size();
@@ -1707,6 +1717,8 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	_buffers_use(mesh->surfaces[p_surface]);
+	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->skin_buffer.is_null());
 
 	uint64_t data_size = p_data.size();
@@ -1723,6 +1735,8 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	_buffers_use(mesh->surfaces[p_surface]);
+	_buffers_free_host(mesh->surfaces[p_surface]); // Edited in place: the host bytes no longer match, so it keeps its buffers.
 	ERR_FAIL_COND(mesh->surfaces[p_surface]->index_buffer.is_null());
 
 	uint64_t data_size = p_data.size();
@@ -1739,6 +1753,8 @@ RID MeshStorage::mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
+	const_cast<MeshStorage *>(this)->_buffers_use(mesh->surfaces[p_surface]);
+	const_cast<MeshStorage *>(this)->_buffers_free_host(mesh->surfaces[p_surface]); // A script keeps the RID: never released.
 	return mesh->surfaces[p_surface]->vertex_buffer;
 }
 
@@ -1746,6 +1762,8 @@ RID MeshStorage::mesh_surface_get_attribute_buffer_rd_rid(RID p_mesh, int p_surf
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
+	const_cast<MeshStorage *>(this)->_buffers_use(mesh->surfaces[p_surface]);
+	const_cast<MeshStorage *>(this)->_buffers_free_host(mesh->surfaces[p_surface]); // A script keeps the RID: never released.
 	return mesh->surfaces[p_surface]->attribute_buffer;
 }
 
@@ -1760,6 +1778,8 @@ RID MeshStorage::mesh_surface_get_index_buffer_rd_rid(RID p_mesh, int p_surface)
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, RID());
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RID());
+	const_cast<MeshStorage *>(this)->_buffers_use(mesh->surfaces[p_surface]);
+	const_cast<MeshStorage *>(this)->_buffers_free_host(mesh->surfaces[p_surface]); // A script keeps the RID: never released.
 	return mesh->surfaces[p_surface]->index_buffer;
 }
 
@@ -1790,6 +1810,9 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 
 	RenderingServerTypes::SurfaceData sd;
 	sd.format = s.format;
+	if (s.buffers_released) {
+		const_cast<MeshStorage *>(this)->_buffers_restore(&s); // Read back what the host copy makes again (rare: editor, tools).
+	}
 	if (s.vertex_buffer.is_valid()) {
 		sd.vertex_data = RD::get_singleton()->buffer_get_data(s.vertex_buffer);
 		// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
@@ -2669,6 +2692,7 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 // lacks gets an invalid buffer: the default buffer's value (mesh_default_rd_buffers).
 void MeshStorage::mesh_surface_get_vertex_fetch(void *p_surface, VertexFetch r_fetch[RSE::ARRAY_CUSTOM3 + 1]) {
 	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	_buffers_use(s); // A residency-making accessor (the visibility resolve's element table, step 5c).
 	uint32_t position_stride = 0;
 	const Vector<RD::VertexAttribute> attributes = _mesh_surface_vertex_attributes(s->format, (1ULL << (RSE::ARRAY_CUSTOM3 + 1)) - 1, false, false, false, position_stride);
 	for (int i = 0; i <= RSE::ARRAY_CUSTOM3; i++) {
@@ -4327,3 +4351,155 @@ void MeshStorage::_geometry_streaming_update() {
 		}
 	}
 }
+
+/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
+
+// Frames a surface's buffers stay after the last ask: past the frame ring (RD frees deferred by it too) and the
+// readback delays of the page traversal's requests, so nothing still reading them meets a freed buffer.
+static constexpr uint64_t BUFFER_RELEASE_FRAMES = 60;
+
+void MeshStorage::_buffers_keep_host(Mesh::Surface *p_surface, const Vector<uint8_t> &p_vertex, const Vector<uint8_t> &p_attribute, const Vector<uint8_t> &p_index, const RenderingServerTypes::SurfaceData &p_data, BitField<RD::BufferCreationBits> p_vertex_flags, BitField<RD::BufferCreationBits> p_other_flags) {
+	BufferHost *host = memnew(BufferHost);
+	host->vertex = p_vertex;
+	if (!(p_data.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (p_data.format & RSE::ARRAY_FORMAT_NORMAL) && !(p_data.format & RSE::ARRAY_FORMAT_TANGENT)) {
+		host->vertex.resize_initialized(p_vertex.size() + sizeof(uint16_t) * 2); // The padding mesh_add_surface() uploads.
+	}
+	host->attribute = p_attribute;
+	host->index = p_index;
+	for (int i = 0; i < p_data.lods.size(); i++) {
+		host->lods.push_back(p_data.lods[i].index_data);
+		host->bytes += p_data.lods[i].index_data.size();
+	}
+	host->vertex_flags = p_vertex_flags;
+	host->other_flags = p_other_flags;
+	host->index_16 = p_data.vertex_count <= 65536 && p_data.vertex_count > 0;
+	host->bytes += host->vertex.size() + host->attribute.size() + host->index.size();
+	p_surface->buffer_host = host;
+	p_surface->buffer_asked_frame = buffer_frame;
+	buffer_surfaces.push_back(p_surface);
+}
+
+void MeshStorage::_buffers_free_host(Mesh::Surface *p_surface) {
+	if (!p_surface->buffer_host) {
+		return;
+	}
+	if (p_surface->buffers_released) {
+		_buffers_restore(p_surface);
+	}
+	memdelete(p_surface->buffer_host);
+	p_surface->buffer_host = nullptr;
+	buffer_surfaces.erase(p_surface);
+}
+
+void MeshStorage::_buffers_release(Mesh::Surface *p_surface) {
+	RD *rd = RD::get_singleton();
+	// Freeing a buffer frees what depends on it (vertex arrays, index arrays, uniform sets made with it); RD defers
+	// the frees past the frames in flight.
+	p_surface->version_lock.lock();
+	if (p_surface->versions) {
+		memfree(p_surface->versions);
+		p_surface->versions = nullptr;
+	}
+	p_surface->version_count = 0;
+	p_surface->version_lock.unlock();
+	rd->free_rid(p_surface->vertex_buffer);
+	p_surface->vertex_buffer = RID();
+	if (p_surface->attribute_buffer.is_valid()) {
+		rd->free_rid(p_surface->attribute_buffer);
+		p_surface->attribute_buffer = RID();
+	}
+	rd->free_rid(p_surface->index_buffer);
+	p_surface->index_buffer = RID();
+	p_surface->index_array = RID();
+	for (uint32_t i = 0; i < p_surface->lod_count; i++) {
+		if (p_surface->lods[i].index_buffer.is_valid()) {
+			rd->free_rid(p_surface->lods[i].index_buffer);
+		}
+		p_surface->lods[i].index_buffer = RID();
+		p_surface->lods[i].index_array = RID();
+	}
+	p_surface->buffers_released = true;
+	buffer_stats.released++;
+	buffer_stats.released_bytes += p_surface->buffer_host->bytes;
+}
+
+void MeshStorage::_buffers_restore(Mesh::Surface *p_surface) {
+	BufferHost *host = p_surface->buffer_host;
+	ERR_FAIL_NULL(host);
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	RD *rd = RD::get_singleton();
+	// New RIDs (never the old ones): uniform sets and arrays made with the old buffers went with them, so every cache
+	// that holds one finds it invalid by itself.
+	p_surface->vertex_buffer = rd->vertex_buffer_create(host->vertex.size(), host->vertex, host->vertex_flags);
+	if (host->attribute.size()) {
+		p_surface->attribute_buffer = rd->vertex_buffer_create(host->attribute.size(), host->attribute, host->other_flags);
+	}
+	const RD::IndexBufferFormat format = host->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32;
+	p_surface->index_buffer = rd->index_buffer_create(p_surface->index_count, format, host->index, false, host->other_flags);
+	p_surface->index_array = rd->index_array_create(p_surface->index_buffer, 0, p_surface->index_count);
+	for (uint32_t i = 0; i < p_surface->lod_count && i < host->lods.size(); i++) {
+		p_surface->lods[i].index_buffer = rd->index_buffer_create(p_surface->lods[i].index_count, format, host->lods[i], false, host->other_flags);
+		p_surface->lods[i].index_array = rd->index_array_create(p_surface->lods[i].index_buffer, 0, p_surface->lods[i].index_count);
+	}
+	// The meshlets' header holds the buffers' addresses (mesh_storage_meshlets.cpp).
+	if (p_surface->meshlet_buffer.is_valid() && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+		const uint64_t vertex_address = rd->buffer_get_device_address(p_surface->vertex_buffer);
+		const uint64_t attribute_address = p_surface->attribute_buffer.is_valid() ? rd->buffer_get_device_address(p_surface->attribute_buffer) : 0;
+		const uint32_t words[4] = { uint32_t(vertex_address), uint32_t(vertex_address >> 32), uint32_t(attribute_address), uint32_t(attribute_address >> 32) };
+		rd->buffer_update(p_surface->meshlet_buffer, 0, sizeof(words), words);
+	}
+	p_surface->buffers_released = false;
+	p_surface->buffer_generation++;
+	// Path tracer caches keyed on the counter rebuild with the new addresses.
+	p_surface->rt_invalidation_counter = _next_rt_invalidation_counter();
+	buffer_stats.released--;
+	buffer_stats.released_bytes -= host->bytes;
+	buffer_stats.restores++;
+	buffer_stats.restore_usec += OS::get_singleton()->get_ticks_usec() - start;
+}
+
+void MeshStorage::mesh_surface_request_buffers(void *p_surface) {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	s->buffer_asked_frame = buffer_frame + 1; // update_buffer_residency() restores it before the next frame's lists.
+}
+
+void MeshStorage::mesh_surface_hold_buffers(void *p_surface) {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	_buffers_use(s);
+	s->buffer_holds++;
+}
+
+void MeshStorage::mesh_surface_drop_buffers_hold(void *p_surface) {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	ERR_FAIL_COND(s->buffer_holds == 0);
+	s->buffer_holds--;
+	s->buffer_asked_frame = buffer_frame; // The frames after the last holder count from now.
+}
+
+void MeshStorage::update_buffer_residency(uint64_t p_frame) {
+	if (p_frame == buffer_frame || buffer_surfaces.is_empty()) {
+		buffer_frame = p_frame;
+		return;
+	}
+	buffer_frame = p_frame;
+	for (Mesh::Surface *s : buffer_surfaces) {
+		if (s->buffers_released) {
+			if (s->buffer_asked_frame >= p_frame) {
+				_buffers_restore(s); // A draw asked last frame: back before this frame's lists.
+			}
+			continue;
+		}
+		// Only surfaces whose pages draw and trace them: streamed, no build still reading the surface, no holder.
+		if (s->buffer_holds > 0 || s->streaming_surface == 0xFFFFFFFFu || s->meshlet_job || s->cluster_build || s->cluster_pages_build || p_frame - s->buffer_asked_frame <= BUFFER_RELEASE_FRAMES) {
+			continue;
+		}
+		_buffers_release(s);
+	}
+	static const bool print_stats = OS::get_singleton()->has_environment("BERLENGA_GEOMETRY_STREAMING_STATS");
+	if (print_stats && p_frame % 60 == 0) {
+		print_line(vformat("MESH_BUFFER_STATS frame=%d kept_host=%d released=%d released_mb=%.1f restores=%d restore_ms=%.2f", p_frame, buffer_surfaces.size(), buffer_stats.released, double(buffer_stats.released_bytes) / (1024.0 * 1024.0), buffer_stats.restores, double(buffer_stats.restore_usec) / 1000.0));
+		buffer_stats.restores = 0;
+		buffer_stats.restore_usec = 0;
+	}
+}
+

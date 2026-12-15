@@ -4136,6 +4136,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/streaming/hit_streaming", false);
 	// Path traced cached LOD levels build their CLAS from resident pages (step 5b). Off until a 4090 A/B.
 	GLOBAL_DEF_RST("rendering/streaming/path_traced_pages", false);
+	// Streamed static surfaces drop their GPU mesh buffers while everything draws and traces them from pages (step 5c).
+	GLOBAL_DEF_RST("rendering/streaming/release_mesh_buffers", false);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);
