@@ -1238,6 +1238,13 @@ void MeshStorage::process_cluster_builds() {
 			}
 		} else if (s && s->cluster_build == build->id && build->levels.size()) {
 			s->cluster_levels = memnew_arr(Mesh::Surface::ClusterLevel, build->levels.size());
+			s->cluster_index_16 = build->index_16;
+			// The visibility resolve and the software rasterizer read the clusters' indices by address (where the
+			// surface's own buffers have addresses: ray tracing).
+			BitField<RD::BufferCreationBits> cluster_index_flags = 0;
+			if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+				cluster_index_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			}
 			s->cluster_level_count = build->levels.size();
 			for (uint32_t l = 0; l < build->levels.size(); l++) {
 				const ClusterBuildLevel &level = build->levels[l];
@@ -1245,7 +1252,7 @@ void MeshStorage::process_cluster_builds() {
 				Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
 				// A hierarchy's index buffer is read by ray tracing too (cached levels' hit shading, BLAS builds), as
 				// the mesh's own index buffers are.
-				BitField<RD::BufferCreationBits> index_bits = 0;
+				BitField<RD::BufferCreationBits> index_bits = cluster_index_flags;
 				if (build->dag && l == 0 && (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY))) {
 					index_bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 					index_bits.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);

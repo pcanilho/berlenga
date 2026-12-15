@@ -1208,6 +1208,49 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD:
 	return pipeline;
 }
 
+RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization) {
+	if (!visibility_resolve_compile()) {
+		return RID();
+	}
+	// Apart from the colour keys: bit 62 (the colour key's motion bit is 63, separate specular bit 0).
+	const uint64_t key = ((uint64_t(p_framebuffer_format) * 2654435761u) ^ (uint64_t(p_specialization.packed_0) << 1) ^ (uint64_t(p_specialization.packed_1) << 33)) | 0x4000000000000000ull;
+	if (RID *pipeline = visibility_resolve.pipelines.getptr(key)) {
+		return *pipeline;
+	}
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	const int variant = VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS;
+	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
+		ss->visibility_resolve_shader.enable_group(variant);
+	}
+	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, variant);
+	if (shader_rid.is_null()) {
+		visibility_resolve.pipelines[key] = RID();
+		return RID();
+	}
+	Vector<RD::PipelineSpecializationConstant> specialization_constants;
+	RD::PipelineSpecializationConstant sc;
+	sc.constant_id = 0;
+	sc.int_value = p_specialization.packed_0;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+	specialization_constants.push_back(sc);
+	sc.constant_id = 1;
+	sc.int_value = p_specialization.packed_1;
+	specialization_constants.push_back(sc);
+	sc = {};
+	sc.constant_id = 2;
+	sc.bool_value = false;
+	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+	specialization_constants.push_back(sc);
+
+	RD::PipelineRasterizationState raster_state;
+	raster_state.cull_mode = RD::POLYGON_CULL_DISABLED;
+	RD::PipelineDepthStencilState depth_stencil_state; // no test, no write
+	RD::PipelineColorBlendState blend_state = RD::PipelineColorBlendState::create_disabled(1);
+	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_stencil_state, blend_state, 0, 0, specialization_constants);
+	visibility_resolve.pipelines[key] = pipeline;
+	return pipeline;
+}
+
 bool SceneShaderForwardClustered::visibility_resolve_supported() const {
 	RD *rd = RD::get_singleton();
 	return rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) &&
@@ -1231,6 +1274,7 @@ bool SceneShaderForwardClustered::visibility_resolve_initialize() {
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n", false));
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MOTION_VECTORS\n", false));
 	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n#define MOTION_VECTORS\n", false));
+	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_NORMAL_ROUGHNESS\n", false));
 	Vector<uint64_t> dynamic_buffers;
 	dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 	visibility_resolve_shader.initialize(versions, visibility_resolve_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);

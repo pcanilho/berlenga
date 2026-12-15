@@ -1226,6 +1226,9 @@ public:
 		SUPPORTS_COMPUTE_SHADER_DERIVATIVES,
 		// Indirect draws whose count the GPU writes (Vulkan 1.2 drawIndirectCount).
 		SUPPORTS_DRAW_INDIRECT_COUNT,
+		// 64-bit integer atomics on storage buffers (Vulkan 1.2 shaderBufferInt64Atomics): the software rasterizer's
+		// depth and ID test (docs/ideas/software-raster.md).
+		SUPPORTS_BUFFER_INT64_ATOMICS,
 	};
 
 	enum SubgroupOperations {

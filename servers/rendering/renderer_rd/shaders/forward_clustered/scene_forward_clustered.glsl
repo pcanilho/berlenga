@@ -556,7 +556,7 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 // Triangle IDs (a shader version of their own, docs/ideas/visibility-buffer.md: only the framebuffer with the IDs'
 // attachment may take a pipeline whose fragment stage writes location 1): x = 1 + instance data index (24 bits) with the
 // primitive's low byte on top, y = a GPU-culled record's key with bit 31 set (the visible-record filter, step 5j), else
-// the primitive. Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
+// the primitive (bits 0-29; bit 30 marks a pixel the software rasterizer drew, docs/ideas/software-raster.md). Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
 // triangles in a quad.
 layout(location = 1) out uvec2 visibility_id_output;
 #endif
@@ -2983,7 +2983,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_IDS
 	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
 	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
-	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((uint(gl_PrimitiveID) & 0xFFu) << 24u), visibility_record_interp != 0u ? visibility_record_interp : (uint(gl_PrimitiveID) & 0x7FFFFFFFu));
+	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
+	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
 #endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
