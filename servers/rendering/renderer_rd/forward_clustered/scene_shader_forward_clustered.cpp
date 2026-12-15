@@ -1094,10 +1094,11 @@ RID SceneShaderForwardClustered::ShaderData::get_visibility_resolve_pipeline(RD:
 		return *pipeline;
 	}
 	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
-	if (p_motion_vectors && !ss->visibility_resolve_shader.is_group_enabled(1)) {
-		ss->visibility_resolve_shader.enable_group(1);
+	const int variant = (p_separate_specular ? VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR : VISIBILITY_RESOLVE_VARIANT_COLOR) + (p_motion_vectors ? VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS : 0);
+	if (!ss->visibility_resolve_shader.is_group_enabled(variant)) {
+		ss->visibility_resolve_shader.enable_group(variant); // group = variant
 	}
-	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, (p_separate_specular ? VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR : VISIBILITY_RESOLVE_VARIANT_COLOR) + (p_motion_vectors ? VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS : 0));
+	RID shader_rid = ss->visibility_resolve_shader.version_get_shader(visibility_resolve.version, variant);
 	if (shader_rid.is_null()) {
 		visibility_resolve.pipelines[key] = RID();
 		return RID();
@@ -1142,11 +1143,13 @@ bool SceneShaderForwardClustered::visibility_resolve_initialize() {
 		print_line("Visibility resolve: needs buffer device addresses and quad subgroup operations in fragment shaders; drawn forward.");
 		return false;
 	}
+	// One shader group per variant, each compiled on first use (the COLOR group always: it gives the pass set's
+	// layout), so a material's resolve version compiles only what the views actually draw.
 	Vector<ShaderRD::VariantDefine> versions;
-	versions.push_back(ShaderRD::VariantDefine(0, "\n#define MODE_VISIBILITY_RESOLVE\n", true)); // VISIBILITY_RESOLVE_VARIANT_COLOR
-	versions.push_back(ShaderRD::VariantDefine(0, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n", true)); // _SEPARATE_SPECULAR
-	versions.push_back(ShaderRD::VariantDefine(1, "\n#define MODE_VISIBILITY_RESOLVE\n#define MOTION_VECTORS\n", false)); // group 1, enabled on the first colour pass with motion vectors: _MOTION_VECTORS
-	versions.push_back(ShaderRD::VariantDefine(1, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n#define MOTION_VECTORS\n", false)); // group 1, enabled on the first colour pass with motion vectors: _SEPARATE_SPECULAR_MOTION_VECTORS
+	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_COLOR, "\n#define MODE_VISIBILITY_RESOLVE\n", true));
+	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n", false));
+	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MOTION_VECTORS\n", false));
+	versions.push_back(ShaderRD::VariantDefine(VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS, "\n#define MODE_VISIBILITY_RESOLVE\n#define MODE_SEPARATE_SPECULAR\n#define MOTION_VECTORS\n", false));
 	Vector<uint64_t> dynamic_buffers;
 	dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 	visibility_resolve_shader.initialize(versions, visibility_resolve_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
