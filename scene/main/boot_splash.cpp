@@ -298,6 +298,11 @@ void BootSplash::_step(double p_delta) {
 			const real_t along = Math::lerp(-1.7, 1.7, u * u * (3.0 - 2.0 * u));
 			intro_light->set_position(Vector3(0.574 * along, 0.819 * along, 1.2));
 			intro_light->set_param(Light3D::PARAM_ENERGY, 4.0 * Math::sin(Math::PI * u));
+			if (u >= 1.0 && intro_viewport->get_update_mode() == SubViewport::UPDATE_ALWAYS) {
+				// The sweep is over and nothing in the view moves (the sky reads no TIME): draw it once more with the
+				// light out, then keep that frame for the crossfade instead of rendering a 3D frame every frame.
+				intro_viewport->set_update_mode(SubViewport::UPDATE_ONCE);
+			}
 		}
 #endif
 		if (intro_time >= INTRO_LENGTH) {
