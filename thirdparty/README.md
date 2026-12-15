@@ -1003,6 +1003,10 @@ Patches:
 - `0002-unsupported-opcode-prescan.patch` (Berlenga, 8 Dec 2026): `Shader::parse` scans the module's opcodes
   before inlining and rejects one holding an unsupported instruction (mesh/task stages, ray queries) at once,
   reporting each opcode once per process instead of once per shader.
+- `0003-entry-point-without-variables.patch` (Berlenga, 15 Dec 2026): reserve the space for inlined functions'
+  variables after the first label of a function that isn't inlined, not at its first own `OpVariable`. An entry
+  point with no variables of its own that calls a function with local variables (`void main() { f(); }`) wrote
+  them through an unreserved index (crash while optimizing). Not in upstream re-spirv as of this date.
 
 
 ## rvo2
