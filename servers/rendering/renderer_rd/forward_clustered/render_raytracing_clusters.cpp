@@ -2039,8 +2039,9 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			}
 		}
 		// Quantized pages (docs/ideas/geometry-page-quantization.md): CLAS build from float3, so their clusters are
-		// decoded on the CPU into one positions buffer first, as vk_lod_clusters decodes groups before upload; the
-		// read is GeometryPageBuilder::read_quantized_positions(), the shaders' read. Their records stay on the CPU.
+		// decoded into one positions buffer first, as vk_lod_clusters decodes groups before upload: by the record
+		// pass when records are written on the GPU, else on the CPU (GeometryPageBuilder::read_quantized_positions(),
+		// the same read).
 		uint64_t quantized_vertices = 0;
 		for (uint32_t i = 0; i < pending.size(); i++) {
 			GeometryStreaming::GroupClusters gc;
@@ -2055,9 +2056,12 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		if (quantized_vertices > 0) {
 			ERR_FAIL_COND_V(!_ensure_buffer(static_positions, static_positions_capacity, quantized_vertices * 12, false, "RT cluster static page positions"), ERR_OUT_OF_MEMORY);
 			positions_address = rd->buffer_get_device_address(static_positions);
+		}
+		const bool gpu_records = page_count > 0 && page_records.is_initialized();
+		if (quantized_vertices > 0 && !gpu_records) {
 			page_positions.reserve(quantized_vertices * 3);
 		}
-		const bool gpu_records = page_count > 0 && page_records.is_initialized() && quantized_vertices == 0;
+		uint64_t gpu_position_vertices = 0;
 		LocalVector<PageClasRecords::Job> page_jobs;
 		LocalVector<float> decoded;
 		for (uint32_t i = 0; i < pending.size(); i++) {
@@ -2109,6 +2113,15 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				job.table_address = rd->buffer_get_device_address(p.surface->page_clusters);
 				job.first_cluster_offset = uint32_t(reinterpret_cast<const uint8_t *>(gc.clusters) - reinterpret_cast<const uint8_t *>(gc.header)); // The directory mirrors the page.
 				job.positions_offset = gc.header->stream_offsets[0];
+				if (gc.header->quantized == 1) {
+					ERR_FAIL_COND_V(gc.header->stream_strides[0] != 0, ERR_BUG); // Stream 0: the block table.
+					job.positions_address = positions_address;
+					job.first_position_vertex = uint32_t(gpu_position_vertices);
+					job.quantized = 1;
+					for (uint32_t c = 0; c < n; c++) {
+						gpu_position_vertices += gc.clusters[c].vertex_count();
+					}
+				}
 				page_jobs.push_back(job);
 			} else {
 				op.records.resize(op.records.size() + uint64_t(n) * record_size);
@@ -2133,14 +2146,14 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				record.vertex_count = pc.vertex_count();
 				record.index_size = 1;
 				record.index_address = gc.page_address + pc.index_offset;
-				if (gc.header->quantized == 1) {
+				if (gc.header->quantized == 1 && !gpu_records) {
 					const uint32_t cluster_in_page = uint32_t((reinterpret_cast<const uint8_t *>(&pc) - reinterpret_cast<const uint8_t *>(gc.header) - gc.header->clusters_offset) / sizeof(GeometryPageBuilder::PageCluster));
 					ERR_FAIL_COND_V(!GeometryPageBuilder::read_quantized_positions(reinterpret_cast<const uint8_t *>(gc.header), gc.header->size, cluster_in_page, decoded), ERR_BUG);
 					record.vertex_address = positions_address + uint64_t(page_positions.size()) * 4;
 					for (float f : decoded) {
 						page_positions.push_back(f);
 					}
-				} else {
+				} else if (gc.header->quantized != 1) {
 					ERR_FAIL_COND_V(gc.header->stream_strides[0] != 12, ERR_BUG); // Stream 0: float3 positions, compressed meshes too.
 					record.vertex_address = gc.page_address + gc.header->stream_offsets[0] + uint64_t(pc.first_vertex) * 12;
 				}
@@ -2197,7 +2210,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				continue;
 			}
 			if (&op == &ops[1] && gpu_records) {
-				page_records.write(page_jobs, static_records, records_at);
+				page_records.write(page_jobs, static_records, records_at, quantized_vertices > 0 ? static_positions : RID());
 			} else {
 				rd->buffer_update(static_records, records_at, uint32_t(op.records.size()), op.records.ptr());
 			}

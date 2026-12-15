@@ -29,6 +29,29 @@ vec4 fetch_instance_custom(GeometryData geom, uint p_record) {
 	return fetch_instance_field(geom, p_record, 16u, vec4(0.0));
 }
 
+// A mesh part under MultiMesh records (FLAG_ASSEMBLY, RenderingServer.mesh_set_parts): instance_data_address is its
+// RTAssemblyRecords (render_raytracing.h). Points r_part at the part records (colour, INSTANCE_CUSTOM) and r_owner at
+// the owner records (ASSEMBLY_CUSTOM), and splits the copy index p_record into each one's record.
+void assembly_records(GeometryData geom, uint p_record, out GeometryData r_part, out uint r_part_record, out GeometryData r_owner, out uint r_owner_record) {
+	r_part = geom;
+	r_owner = geom;
+	r_part.instance_data_address = 0ul;
+	r_owner.instance_data_address = 0ul;
+	r_part_record = 0u;
+	r_owner_record = 0u;
+	if (geom.instance_data_address == 0ul) {
+		return;
+	}
+	Uint32Buffer h = Uint32Buffer(geom.instance_data_address);
+	uint parts = h.v[6];
+	r_part.instance_data_address = uint64_t(h.v[1]) << 32ul | uint64_t(h.v[0]);
+	r_part.instance_data_layout = h.v[4];
+	r_owner.instance_data_address = uint64_t(h.v[3]) << 32ul | uint64_t(h.v[2]);
+	r_owner.instance_data_layout = h.v[5];
+	r_part_record = parts == 0u ? p_record : p_record % parts;
+	r_owner_record = parts == 0u ? 0u : p_record / parts;
+}
+
 // The hit instance's own transform in a merged MultiMesh (FLAG_INSTANCE_XFORM): the record's leading 3x4 rows.
 mat4 fetch_instance_transform(GeometryData geom, uint primitive_id) {
 	uint divisor = geom.instance_data_primitive_divisor;
@@ -205,6 +228,16 @@ void rt_resolve_streamed(inout GeometryData geom, uint p_primitive) {
 		if (geom.tangent_byte_offset != OFFSET_NONE) {
 			geom.tangent_byte_offset = uint(nt_at - vertices) + (geom.tangent_byte_offset - mesh_nt);
 		}
+	}
+	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
+		// A compressed mesh: positions come from the float3 stream (stride 12 below), the tangent angles (the
+		// compressed positions' w) from the page's copy of the mesh's own position stream, the last one
+		// (MeshStorage::mesh_surface_get_page_raster_table()); it follows stream 0, so the offset is positive.
+		uint own = stream_count - 1u;
+		if (own < next || pw.v[12u + own] != 8u) {
+			return;
+		}
+		geom.tangent_byte_offset = uint(page + uint64_t(pw.v[8u + own] + first_vertex * 8u) - vertices);
 	}
 	if (attr != 0u) {
 		geom.attribute_address = page + uint64_t(pw.v[8u + attr] + first_vertex * geom.attribute_stride);
@@ -400,7 +433,11 @@ TBNResult fetch_tbn_compressed_vertex(in GeometryData geom, uint idx) {
 	vec2 axis_oct = vec2(float(n_packed & 0xFFFFu), float(n_packed >> 16)) / 65535.0 * 2.0 - 1.0;
 	vec3 axis = oct_to_vec3(axis_oct);
 
-	uint pos_word1 = vb.v[idx * 2u + 1u];
+	// The tangent angle is the compressed position's w: in the vertex stream, or for a streamed page's hit
+	// (rt_resolve_streamed) in the page's own compressed position stream, tangent_byte_offset from vertex_address
+	// (compressed meshes have no tangent stream of their own, so the field is free there).
+	uint angle_word = geom.tangent_byte_offset != OFFSET_NONE ? (geom.tangent_byte_offset >> 2u) + idx * 2u + 1u : idx * 2u + 1u;
+	uint pos_word1 = vb.v[angle_word];
 	float angle_raw = float(pos_word1 >> 16) / 65535.0;
 
 	result.bitangent_sign = angle_raw > 0.5 ? 1.0 : -1.0;

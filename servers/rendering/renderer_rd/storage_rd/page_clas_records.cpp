@@ -19,6 +19,7 @@
 #include "page_clas_records.h"
 
 #include "core/os/os.h"
+#include "servers/rendering/storage/geometry_page_builder.h"
 
 #include <cstring>
 
@@ -41,6 +42,8 @@ bool PageClasRecords::initialize(RenderingDevice *p_rd) {
 	rd->cluster_encode_triangles(record, bytes);
 	prototype = rd->storage_buffer_create(64, Span<uint8_t>(bytes, 64));
 	rd->set_resource_name(prototype, "Page CLAS record prototype");
+	no_positions = rd->storage_buffer_create(16);
+	rd->set_resource_name(no_positions, "Page CLAS record positions (none)");
 
 	Vector<String> modes;
 	modes.push_back("");
@@ -58,7 +61,7 @@ void PageClasRecords::finalize() {
 	if (uniform_set.is_valid() && rd->uniform_set_is_valid(uniform_set)) {
 		rd->free_rid(uniform_set);
 	}
-	for (RID *rid : { &jobs_buffer, &prototype }) {
+	for (RID *rid : { &jobs_buffer, &prototype, &no_positions }) {
 		if (rid->is_valid()) {
 			rd->free_rid(*rid);
 		}
@@ -69,6 +72,7 @@ void PageClasRecords::finalize() {
 	}
 	uniform_set = RID();
 	uniform_set_records = RID();
+	uniform_set_positions = RID();
 	shader_version = RID();
 	shader_rid = RID();
 	pipeline = RID();
@@ -76,7 +80,7 @@ void PageClasRecords::finalize() {
 	rd = nullptr;
 }
 
-void PageClasRecords::write(const LocalVector<Job> &p_jobs, RID p_records, uint64_t p_records_offset) {
+void PageClasRecords::write(const LocalVector<Job> &p_jobs, RID p_records, uint64_t p_records_offset, RID p_positions) {
 	ERR_FAIL_NULL(rd);
 	ERR_FAIL_COND(p_records_offset % 4 != 0 || p_records_offset / 4 > UINT32_MAX);
 	if (p_jobs.is_empty()) {
@@ -91,18 +95,19 @@ void PageClasRecords::write(const LocalVector<Job> &p_jobs, RID p_records, uint6
 		if (jobs_buffer.is_valid()) {
 			rd->free_rid(jobs_buffer);
 		}
-		jobs_capacity = MAX(bytes + bytes / 2, uint64_t(32 * 64));
+		jobs_capacity = MAX(bytes + bytes / 2, uint64_t(sizeof(Job) * 64));
 		jobs_buffer = rd->storage_buffer_create(uint32_t(jobs_capacity));
 		rd->set_resource_name(jobs_buffer, "Page CLAS record jobs");
 	}
 	rd->buffer_update(jobs_buffer, 0, uint32_t(bytes), p_jobs.ptr());
-	if (uniform_set.is_null() || !rd->uniform_set_is_valid(uniform_set) || uniform_set_records != p_records) {
+	const RID positions = p_positions.is_valid() ? p_positions : no_positions;
+	if (uniform_set.is_null() || !rd->uniform_set_is_valid(uniform_set) || uniform_set_records != p_records || uniform_set_positions != positions) {
 		if (uniform_set.is_valid() && rd->uniform_set_is_valid(uniform_set)) {
 			rd->free_rid(uniform_set);
 		}
 		LocalVector<RD::Uniform> uniforms;
-		const RID buffers[] = { jobs_buffer, p_records, prototype };
-		for (uint32_t i = 0; i < 3; i++) {
+		const RID buffers[] = { jobs_buffer, p_records, prototype, positions };
+		for (uint32_t i = 0; i < 4; i++) {
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 			u.binding = i;
@@ -111,6 +116,7 @@ void PageClasRecords::write(const LocalVector<Job> &p_jobs, RID p_records, uint6
 		}
 		uniform_set = rd->uniform_set_create(uniforms, shader_rid, 0);
 		uniform_set_records = p_records;
+		uniform_set_positions = positions;
 	}
 	PushConstant push = {};
 	push.job_count = p_jobs.size();
@@ -209,9 +215,97 @@ bool PageClasRecords::self_test(RenderingDevice *p_rd) {
 			errors++;
 		}
 	}
+
+	// A quantized page (format 3): 6 clusters, blocks with mixed widths (0 and 21 bits included), decoded on the GPU
+	// into a positions buffer; compared with GeometryPageBuilder::read_quantized_positions() and the records'
+	// vertex addresses with each cluster's place there.
+	const uint32_t q_clusters = 6;
+	LocalVector<uint32_t> qpage;
+	qpage.resize(page_bytes / 4);
+	memset(qpage.ptr(), 0, page_bytes);
+	GeometryPageBuilder::PageHeader header;
+	header.cluster_count = q_clusters;
+	header.stream_count = 1;
+	header.clusters_offset = clusters_offset;
+	header.stream_offsets[0] = positions_offset;
+	header.stream_strides[0] = 0;
+	header.size = page_bytes;
+	header.quantized = 1;
+	header.position_precision = 15;
+	memcpy(qpage.ptr(), &header, sizeof(header));
+	const uint32_t widths[q_clusters][3] = { { 5, 7, 9 }, { 0, 3, 0 }, { 21, 21, 21 }, { 1, 1, 1 }, { 12, 0, 17 }, { 8, 8, 8 } };
+	uint32_t block_at = 8192;
+	uint32_t seed = 12345;
+	for (uint32_t c = 0; c < q_clusters; c++) {
+		uint32_t *pc = qpage.ptr() + (clusters_offset + c * 32) / 4;
+		const uint32_t vertices = 1 + (c * 91 + 17) % 256;
+		pc[0] = c; // Source cluster.
+		pc[1] = 64 * 1024 + c * 384;
+		pc[2] = ((vertices - 1) << 16) | ((c % 4) << 24);
+		qpage[positions_offset / 4 + c] = block_at;
+		uint32_t *block = qpage.ptr() + block_at / 4;
+		block[0] = uint32_t(-int32_t(1000 + c * 77));
+		block[1] = 5000 + c;
+		block[2] = uint32_t(-int32_t(1 << 20));
+		block[3] = widths[c][0] | (widths[c][1] << 5) | (widths[c][2] << 10);
+		const uint32_t words = (vertices * (widths[c][0] + widths[c][1] + widths[c][2]) + 31) / 32 + 1;
+		for (uint32_t w = 0; w < words; w++) {
+			seed = seed * 1664525u + 1013904223u;
+			block[4 + w] = seed;
+		}
+		block_at += (4 + words) * 4;
+	}
+	const RID qpage_buffer = make(qpage.ptr(), page_bytes);
+	const uint64_t qpage_address = p_rd->buffer_get_device_address(qpage_buffer);
+	const uint32_t first_vertex = 3; // The job's place in the positions buffer.
+	const uint32_t positions_bytes = (first_vertex + q_clusters * 256) * 12;
+	const RID positions = p_rd->storage_buffer_create(positions_bytes, Span<uint8_t>(), 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	const uint64_t positions_address = p_rd->buffer_get_device_address(positions);
+	const RID qrecords = p_rd->storage_buffer_create(q_clusters * record_size);
+	LocalVector<Job> qjobs;
+	Job qj;
+	qj.page_address = qpage_address;
+	qj.cluster_count = q_clusters;
+	qj.table_address = table_address;
+	qj.first_cluster_offset = clusters_offset;
+	qj.positions_offset = positions_offset;
+	qj.positions_address = positions_address;
+	qj.first_position_vertex = first_vertex;
+	qj.quantized = 1;
+	qjobs.push_back(qj);
+	writer.write(qjobs, qrecords, 0, positions);
+	const Vector<uint8_t> qgot = p_rd->buffer_get_data(qrecords);
+	const Vector<uint8_t> qpos = p_rd->buffer_get_data(positions);
+	uint32_t q_errors = 0;
+	uint32_t base = first_vertex;
+	LocalVector<float> want_xyz;
+	for (uint32_t c = 0; c < q_clusters; c++) {
+		const uint32_t *pc = qpage.ptr() + (clusters_offset + c * 32) / 4;
+		if (!GeometryPageBuilder::read_quantized_positions(reinterpret_cast<const uint8_t *>(qpage.ptr()), page_bytes, c, want_xyz) || memcmp(want_xyz.ptr(), qpos.ptr() + uint64_t(base) * 12, want_xyz.size() * 4) != 0) {
+			q_errors++;
+		}
+		RD::ClusterTriangleRecord record;
+		record.cluster_id = table[4 + pc[0] * 4];
+		record.triangle_count = (pc[2] >> 24) + 1;
+		record.vertex_count = ((pc[2] >> 16) & 0xFF) + 1;
+		record.index_size = 1;
+		record.index_address = qpage_address + pc[1];
+		record.vertex_address = positions_address + uint64_t(base) * 12;
+		record.vertex_stride = 12;
+		record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
+		uint8_t want[64] = {};
+		p_rd->cluster_encode_triangles(record, want);
+		if (memcmp(want, qgot.ptr() + c * record_size, record_size) != 0) {
+			q_errors++;
+		}
+		base += record.vertex_count;
+	}
+	p_rd->free_rid(qrecords);
+	p_rd->free_rid(positions);
+	p_rd->free_rid(qpage_buffer);
 	p_rd->free_rid(records);
 	p_rd->free_rid(table_buffer);
 	p_rd->free_rid(page_buffer);
-	print_line(vformat("PAGE_CLAS_RECORDS_SELFTEST records=%d record_size=%d errors=%d", int(cluster_count), int(record_size), int(errors)));
-	return errors == 0;
+	print_line(vformat("PAGE_CLAS_RECORDS_SELFTEST records=%d record_size=%d errors=%d quantized_clusters=%d quantized_vertices=%d quantized_errors=%d", int(cluster_count), int(record_size), int(errors), int(q_clusters), int(base - first_vertex), int(q_errors)));
+	return errors == 0 && q_errors == 0;
 }

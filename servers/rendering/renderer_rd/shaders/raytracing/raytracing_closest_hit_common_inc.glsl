@@ -39,7 +39,8 @@ vec3 fetch_object_position(in GeometryData geom, uint idx) {
 	}
 	Uint32Buffer vb = Uint32Buffer(geom.vertex_address);
 	uint stride_words = max(geom.position_stride >> 2, 1u);
-	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
+	// Compressed positions are unorm16 x4 (stride 8); a streamed page's hit reads its float3 stream (stride 12, rt_resolve_streamed).
+	if ((geom.flags & FLAG_COMPRESSED) != 0u && geom.position_stride == 8u) {
 		uint w0 = vb.v[idx * stride_words];
 		uint w1 = vb.v[idx * stride_words + 1u];
 		vec3 f = vec3(float(w0 & 0xFFFFu), float(w0 >> 16), float(w1 & 0xFFFFu)) / 65535.0;

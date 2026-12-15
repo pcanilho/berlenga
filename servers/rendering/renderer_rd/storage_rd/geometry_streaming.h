@@ -35,7 +35,7 @@
 // cluster BLAS step (docs/ideas/cluster-blas-main.md). Each group has a 64-bit residency word, as in nvpro
 // vk_lod_clusters:
 //   resident: the page's base (device address, or byte offset when the device has no buffer device addresses) with
-//             the group's index in the page in the low bits (pages are PAGE_SIZE aligned), WORD_ROOT when the page is
+//             the group's index in the page in the low bits (pages are PAGE_BYTES aligned), WORD_ROOT when the page is
 //             a root page (a root page's base is its offset in the surface's root buffer, 16-byte aligned, so root
 //             words keep the local index beside the base instead: see get_group_location())
 //   missing:  WORD_MISSING | the frame it was last requested, so a group is requested once a frame.

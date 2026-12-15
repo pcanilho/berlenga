@@ -39,7 +39,7 @@
 #define MODE_SEGMENTS 4
 #define MODE_TRAVERSE_MM 5
 
-#define PAGE_SIZE 131072u
+#define PAGE_BYTES 131072u
 #define ROW_WORDS 16u
 #define HEADER_WORDS 16u
 #define RECORD_ENTRIES 8u // Words before a record's first entry.
@@ -226,8 +226,8 @@ uvec3 locate(uvec2 p_word, uint p_local_cluster) {
 		const uint groups_offset = page.w[6];
 		first_cluster = page.w[(groups_offset >> 2u) + local * 4u + 1u];
 	} else {
-		base = uvec2(p_word.x & ~(PAGE_SIZE - 1u), p_word.y);
-		local = p_word.x & (PAGE_SIZE - 1u);
+		base = uvec2(p_word.x & ~(PAGE_BYTES - 1u), p_word.y);
+		local = p_word.x & (PAGE_BYTES - 1u);
 		// The pool's binding, so the graph sees this read: the page's offset in the pool (< 4 GB).
 		const uint page_word = (base.x - params.pool_lo) >> 2u;
 		const uint groups_offset = pool.data[page_word + 6u];
