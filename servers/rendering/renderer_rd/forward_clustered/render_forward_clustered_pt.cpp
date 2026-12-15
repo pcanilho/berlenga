@@ -127,6 +127,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		pf->begin_scene(RD::get_singleton()->get_frames_drawn());
 	}
 
+	// Before the path tracer's captures run vertex() (docs/ideas/gpu-driven-plants.md).
+	_update_instance_states(p_render_data);
+
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 	Ref<RenderBufferDataForwardClustered> rb_data;

@@ -1187,6 +1187,44 @@ void MaterialStorage::MaterialData::free_parameters_uniform_set(RID p_uniform_se
 	}
 }
 
+RID MaterialStorage::MaterialData::create_sibling_uniform_set(const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, uint32_t p_ubo_size, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color) {
+	uint32_t tex_uniform_count = 0U;
+	for (int i = 0; i < p_texture_uniforms.size(); i++) {
+		tex_uniform_count += uint32_t(p_texture_uniforms[i].array_size > 0 ? p_texture_uniforms[i].array_size : 1);
+	}
+	if (p_ubo_size == 0 && tex_uniform_count == 0) {
+		return RID();
+	}
+	// Only once update_parameters_uniform_set() has filled them for this layout.
+	if ((p_ubo_size && (uint32_t)ubo_data[p_use_linear_color].size() != p_ubo_size) || !(p_ubo_size == 0 || uniform_buffer[p_use_linear_color].is_valid()) || (uint32_t)texture_cache.size() != tex_uniform_count) {
+		return RID();
+	}
+	Vector<RD::Uniform> uniforms;
+	if (p_ubo_size) {
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		u.binding = 0;
+		u.append_id(uniform_buffer[p_use_linear_color]);
+		uniforms.push_back(u);
+	}
+	const RID *textures = texture_cache.ptr();
+	for (int i = 0, k = 0; i < p_texture_uniforms.size(); i++) {
+		const int array_size = p_texture_uniforms[i].array_size;
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 1 + k;
+		if (array_size > 0) {
+			for (int j = 0; j < array_size; j++) {
+				u.append_id(textures[k++]);
+			}
+		} else {
+			u.append_id(textures[k++]);
+		}
+		uniforms.push_back(u);
+	}
+	return RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_shader_uniform_set);
+}
+
 bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, const HashMap<StringName, HashMap<int, RID>> &p_default_texture_params, uint32_t p_ubo_size, RID &uniform_set, RID p_shader, uint32_t p_shader_uniform_set, bool p_use_linear_color, bool p_3d_material) {
 	if ((uint32_t)ubo_data[p_use_linear_color].size() != p_ubo_size) {
 		p_uniform_dirty = true;

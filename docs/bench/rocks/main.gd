@@ -68,6 +68,12 @@ extends Node3D
 #   --rt-instanced        RockField3D.rt_instanced_cells on: cell stones path traced as instances (memory A/B)
 #   --break-density=kg  RockField3D.break_density: one density for every stone instead of each rock's (A/B)
 #   --no-lod-clusters     RockField3D.lod_clusters off: one MultiMesh per shape per cell, one LOD for it (a before frame)
+#   --no-clusters         rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
+#   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
+#   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
+#   --no-visible-record-filter  rendering/gpu_driven/visible_record_filter off: colour and motion passes draw every culled record the prepass drew, seen or not (A/B)
+#   --no-shadow-receiver-mask  rendering/gpu_driven/shadow_receiver_mask off: shadow cascades draw every GPU-culled record their frustum holds (A/B)
+#   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --mem-report          video memory at the saved frame (with the engine flag --extra-gpu-memory-tracking: by Vulkan object type)
 #   --no-close-up         the near stones keep their base shape (RockField3D.close_up_enabled off; an A/B)
 #   --prim-report         with --out: the rock MultiMeshes ranked by the triangles they draw at their LODs (perf hunts)
@@ -82,6 +88,7 @@ extends Node3D
 #   --sea-set=prop:value[,...]  with --water: set properties of the sea (e.g. wave_tile_breakup:false)
 #   --water [--sea-res=N] with --world: the generator's water bodies; --sea-res sets the sea's simulated grid (cells)
 #   --settle=N            N more frames before the capture (near plant cells are built lazily)
+#   --time-frames=N       the printed "frame ms" is the mean of the last N frames (4)
 #   --out=path.png        render and quit (path traced unless --raster); --spp=N (16); --size=WxH
 #   --eye=h [--beyond=m --turn=deg]  with --world: standing --dist m off the spot, h m up, looking along the
 #                         ground's contour past it (turned by --turn)
@@ -221,6 +228,18 @@ func _ready() -> void:
 		if a.begins_with("--"):
 			var kv := a.substr(2).split("=", true, 1)
 			args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("no-clusters"):
+		ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
+	if args.has("no-color-occlusion"):
+		ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
+	if args.has("no-prepass-occlusion"):
+		ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
+	if args.has("no-visible-record-filter"):
+		ProjectSettings.set_setting("rendering/gpu_driven/visible_record_filter", false)
+	if args.has("no-shadow-receiver-mask"):
+		ProjectSettings.set_setting("rendering/gpu_driven/shadow_receiver_mask", false)
+	if args.has("no-cluster-lod"):
+		ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 	raster = args.has("raster")
 	if raster and args.has("out") and not args.has("test") and not args.has("no-taa"):
 		# Raster stills take TAA by default, as play does: in one unjittered frame a stone's sub-pixel crystals,
@@ -3862,16 +3881,18 @@ func _render_later() -> void:
 			print("rt held cleared after %d more frames" % held_wait)
 	if args.has("fov"):
 		get_viewport().get_camera_3d().fov = float(args["fov"]) # --fov=deg: vertical field of view (27: a 50 mm lens)
-	var frames := (8 if raster else 12) + int(args.get("settle", "0")) # --settle=N: N more frames (lazily built near plants)
+	# --time-frames=N: the printed frame time is the mean of the last N frames (4; more for A/B timing on the GPU).
+	var window := maxi(int(args.get("time-frames", "4")), 1)
+	var frames := (8 if raster else 12) + int(args.get("settle", "0")) + maxi(window - 4, 0) # --settle=N: N more frames (lazily built near plants)
 	var t0 := 0
 	var tf := Time.get_ticks_msec()
 	for i in frames:
-		if i == frames - 4:
+		if i == frames - window:
 			t0 = Time.get_ticks_usec()
 		await RenderingServer.frame_post_draw
 		if OS.is_stdout_verbose() or args.has("frame-log"):
 			print("frame %d at %d ms" % [i, Time.get_ticks_msec() - tf])
-	print("frame %.1f ms" % ((Time.get_ticks_usec() - t0) / 4000.0))
+	print("frame %.1f ms" % ((Time.get_ticks_usec() - t0) / (1000.0 * window)))
 	if rocks:
 		var fs: Dictionary = rocks.get_ground_detail_tile_stats()
 		print("far thinning: %d groups thinned, %d widened (mean %.2fx)" % [fs.get("far_thinned_groups", 0), fs.get("far_widened_groups", 0), fs.get("far_widen_mean", 1.0)])
