@@ -247,6 +247,8 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 #endif
 }
 
+vec3 previous_vertex_unused; // PREVIOUS_VERTEX: no one-call motion vectors in this renderer.
+
 void vertex_shader(in vec3 vertex,
 #ifdef NORMAL_USED
 		in vec3 normal_highp,

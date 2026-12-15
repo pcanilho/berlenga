@@ -450,6 +450,7 @@ public:
 	FUNC1RC(int, mesh_get_surface_count, RID)
 
 	FUNC2(mesh_set_custom_aabb, RID, const AABB &)
+	FUNC2(mesh_set_cluster_lod, RID, bool)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
 
 	FUNC2(mesh_set_path, RID, const String &)
@@ -495,6 +496,8 @@ public:
 	FUNC1RC(RID, multimesh_get_command_buffer_rd_rid, RID)
 	FUNC1RC(RID, multimesh_get_buffer_rd_rid, RID)
 	FUNC1(multimesh_mark_buffer_rd_changed, RID)
+	FUNC3(multimesh_set_buffer_range, RID, int, const Vector<float> &)
+	FUNC3(multimesh_set_shadow_thinning, RID, float, float)
 	FUNC2(multimesh_set_bones_per_instance, RID, int)
 	FUNC1RC(int, multimesh_get_bones_per_instance, RID)
 	FUNC2(multimesh_set_rt_instanced, RID, bool)

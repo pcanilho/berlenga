@@ -20,6 +20,7 @@
 #define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
 // Bit 15 is taken by the terrain virtual texture's bake pass (claude/project-thread-0w9aor).
 #define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
+#define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 17) // rendering/gpu_driven/motion_previous_vertex
 
 struct SceneData {
 	mat4 projection_matrix;
@@ -94,4 +95,10 @@ struct SceneData {
 	uint frame_number; // Monotonic, unlike taa_frame_count which wraps with the jitter cycle.
 	float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
 	float fog_height_start; // m along the ray.
+
+	// SHADOW_TEXEL: a directional shadow pass's texel size in world units (m); 0 in every other pass.
+	float shadow_texel;
+	float shadow_texel_pad0;
+	float shadow_texel_pad1;
+	float shadow_texel_pad2;
 };
