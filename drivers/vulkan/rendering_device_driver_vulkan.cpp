@@ -1271,6 +1271,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		if (enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
 			mesh_shader_capabilities.supported = mesh_shader_features.meshShader;
 			mesh_shader_capabilities.task_supported = mesh_shader_features.meshShader && mesh_shader_features.taskShader;
+			mesh_shader_capabilities.multiview_supported = mesh_shader_features.meshShader && mesh_shader_features.multiviewMeshShader && multiview_capabilities.is_supported;
 		}
 		if (enabled_device_extension_names.has(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
 			cluster_capabilities.supported = acceleration_structure_features.accelerationStructure && raytracing_capabilities.raytracing_pipeline_support &&
@@ -1535,7 +1536,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			}
 			mesh.preferred_mesh_work_group_invocations = mesh_shader_properties.maxPreferredMeshWorkGroupInvocations;
 			mesh.preferred_task_work_group_invocations = mesh_shader_properties.maxPreferredTaskWorkGroupInvocations;
-			print_verbose(vformat("- Vulkan mesh shading supported: up to %d vertices and %d primitives a mesh workgroup, task stage %s.", mesh.max_output_vertices, mesh.max_output_primitives, mesh.task_supported ? "yes" : "no"));
+			print_verbose(vformat("- Vulkan mesh shading supported: up to %d vertices and %d primitives a mesh workgroup, task stage %s, multiview %s.", mesh.max_output_vertices, mesh.max_output_primitives, mesh.task_supported ? "yes" : "no", mesh.multiview_supported ? "yes" : "no"));
 		}
 
 	}
@@ -1766,6 +1767,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		mesh_shader_features.pNext = create_info_next;
 		mesh_shader_features.meshShader = VK_TRUE;
 		mesh_shader_features.taskShader = mesh_shader_capabilities.task_supported;
+		mesh_shader_features.multiviewMeshShader = mesh_shader_capabilities.multiview_supported;
 		create_info_next = &mesh_shader_features;
 	}
 

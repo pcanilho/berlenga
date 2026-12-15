@@ -264,8 +264,8 @@ Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Set
   two-phase prepass lists as the meshlet path. The mesh stage reads the page's streams with the surface's own formats;
   compressed meshes' pages carry the mesh's own position stream too (unorm16 with the tangent angle; `CLUSTER_DAG_VERSION`
   2 sizes groups for it). Materials that move vertices draw paged too, unculled (paged leaves with wind).
-- **Shadows.** Shadow views (not dual paraboloid) cut in the light's projection: error against a shadow texel.
-- **Not on this path:** MultiMesh copies, skinned/blend shape, particles, multiview. `VERTEX_ID` is the page's vertex.
+- **Shadows.** Shadow views cut in the light's projection: error against a shadow texel (dual paraboloid: see "Page path gaps closed").
+- **Not on this path:** MultiMesh copies, skinned/blend shape, particles (multiview: see "Page path gaps closed"). `VERTEX_ID` is the page's vertex.
 - **Lavapipe gate** (rocks bench, `/tmp` copy of docs/bench/cluster_lod with `--tangents`/`--compress` options): at
   full detail, pages vs resident stills differ by 4-6 pixels at 1/255 (plain, tangents, compressed formats), as the
   meshlet path does; with no forced loads the raster's own requests bring every page in (0 -> 7 resident by frame 30);
@@ -449,3 +449,24 @@ What it caught:
 - With 72-byte vertices the old page layout estimate (16-byte cluster records) overflows a page ("Group 90 needs
   131088 bytes"); the leaves thread's fix (32-byte records + alignment slack, CLUSTER_DAG_VERSION 3) makes it 0.
   At 40 or 56 bytes the rocks' groups stay under a page (max 120 KB), which is why the leaves bench found it first.
+
+## Page path gaps closed (15 Dec): omni dual paraboloid, multiview
+
+- **Dual paraboloid** omni shadow halves draw from pages. Page-only shader version
+  `SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP` (MESH_PAGES + MODE_DUAL_PARABOLOID; the vertex code's paraboloid mapping
+  and `dp_clip` run in the mesh stage as they do in the vertex stage). The task stage keeps a cluster when its sphere
+  reaches the half's side (view z x `dual_paraboloid_side` <= radius, as the fragment's `dp_clip` test) and the light's
+  range; normal cones and occlusion are off there (no projection matrix places a paraboloid). The cut: x = v.xy /
+  (1 + |v.z|) maps a radian to between a quarter (centre) and half (rim) of the half's size, so the view's threshold
+  is that of a 90-degree perspective (y scale 1), the rim's, finest anywhere on the half. The mesh path block of the
+  draw loop now covers PASS_MODE_SHADOW_DP too (it also skips released mesh buffers there).
+  Lavapipe (gate scene `--omni=dp`, the omni turned a hair a frame so the atlas redraws as pages stream): at full
+  detail (pixel error 0, mesh LOD threshold 0) byte-identical to the vertex path; at 1 px error worst crop 50.4 dB.
+- **Multiview** (XR): the seven page versions again with USE_MULTIVIEW (group SHADER_GROUP_MESH_PAGES_MULTIVIEW, on
+  first use), used when the device has `multiviewMeshShader` (RD `MeshShaderCapabilities::multiview_supported`,
+  enabled at device creation; NVIDIA has it, lavapipe does not). One cut for every eye from the centre camera,
+  threshold from the eye projection that magnifies most; the frustum test uses the combined projection (holds every
+  eye), cones and occlusion are off (one draw for both eyes). Without the feature, multiview keeps the vertex path.
+  Cloud: every variant compiles and passes spirv-val; a draw needs the 4090 (`--xr=1` on the gate scene through the
+  Native mobile interface). Seen on the way: the fork's XR path logs uniform-set/texture-type errors on lavapipe
+  with streaming OFF too (not this branch), so the 4090 line waits on that being fixed.

@@ -1068,6 +1068,7 @@ public:
 	struct MeshShaderCapabilities {
 		bool supported = false; // Mesh stage.
 		bool task_supported = false;
+		bool multiview_supported = false; // Mesh and task stages in multiview render passes (multiviewMeshShader).
 		uint32_t max_output_vertices = 0;
 		uint32_t max_output_primitives = 0;
 		uint32_t max_mesh_work_group_invocations = 0;

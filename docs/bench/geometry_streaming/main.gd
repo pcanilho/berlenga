@@ -9,12 +9,16 @@
 #   --after=N        frames in field B before its still (default 120)
 #   --fat=0|1        72-byte vertices (tangents, colours, UV2, two custom streams) so groups outgrow 128 KB pages and
 #                    split into page-filling runs: a page layout estimate that runs short shows as an overflow (default 1)
+#   --omni=dp|cube   an omni light with shadows among field A's near rocks, in that shadow mode (default none)
+#   --xr=1           stereo multiview through the Native mobile XR interface (no headset needed)
 #   --out=PREFIX     stills PREFIX_a.png and PREFIX_b.png (default user://gate)
 # Prints GS_TELEPORT when the camera moves (run_gate.sh counts the GEOMETRY_STREAMING lines after it), GS_STILL lines.
 extends Node3D
 
 var _args := {}
 var _cam: Camera3D
+var _omni: OmniLight3D
+var _mover: Node3D # The camera, or the XR origin carrying the eyes.
 
 func _arg(name: String, fallback: String) -> String:
 	return _args.get(name, fallback)
@@ -109,18 +113,52 @@ func _ready() -> void:
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 80.0
 	add_child(sun)
+	var omni_mode := _arg("omni", "")
+	if omni_mode != "":
+		var omni := OmniLight3D.new()
+		omni.position = Vector3(0.5, 2.5, -7.0)
+		omni.omni_range = 30.0
+		omni.light_energy = 4.0
+		omni.shadow_enabled = true
+		omni.omni_shadow_mode = OmniLight3D.SHADOW_DUAL_PARABOLOID if omni_mode == "dp" else OmniLight3D.SHADOW_CUBE
+		add_child(omni)
+		_omni = omni
+		sun.light_energy = 0.2
 	_cam = Camera3D.new()
 	_cam.position = Vector3(0, 1.6, 1.0)
 	_cam.rotation_degrees = Vector3(-4, 0, 0)
 	_cam.far = 400.0
 	add_child(_cam)
+	_mover = _cam
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.45, 0.55, 0.75)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
+	if _arg("xr", "0") != "0":
+		var xr := XRServer.find_interface("Native mobile")
+		if xr and xr.initialize():
+			var origin := XROrigin3D.new()
+			origin.transform = _cam.transform
+			var eye := XRCamera3D.new()
+			eye.far = _cam.far
+			origin.add_child(eye)
+			add_child(origin)
+			_cam.current = false
+			eye.current = true
+			_mover = origin
+			get_viewport().use_xr = true
+			print("GS_XR on")
+		else:
+			print("GS_XR unavailable")
 	_run.call_deferred()
+
+func _process(_delta: float) -> void:
+	# Turned a hair every frame: the atlas redraws a positional light's shadow only when it changes, so the shadow
+	# keeps up with the pages streaming in (the same frames in every run).
+	if _omni:
+		_omni.rotation.y += 0.0005
 
 func _still(name: String) -> void:
 	var path := _arg("out", "user://gate") + "_" + name + ".png"
@@ -132,7 +170,7 @@ func _run() -> void:
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	_still("a")
-	_cam.position += Vector3(1500, 0, 0)
+	_mover.position += Vector3(1500, 0, 0)
 	print("GS_TELEPORT")
 	for f in int(_arg("after", "120")):
 		await get_tree().process_frame

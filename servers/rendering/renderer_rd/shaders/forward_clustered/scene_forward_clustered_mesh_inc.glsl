@@ -69,6 +69,15 @@ layout(local_size_x = MESH_TASK_GROUP) in;
 shared uint mesh_task_count;
 shared uint mesh_task_lanes[MESH_TASK_GROUP / 4];
 
+// The normal cone and occlusion tests assume one camera point and one projection: not a dual paraboloid half (the
+// vertex code maps it, no matrix does) nor multiview (one draw for every eye; the frustum test uses the combined
+// projection, which holds every eye's).
+#if defined(MODE_DUAL_PARABOLOID) || defined(USE_MULTIVIEW)
+#define MESH_SINGLE_VIEW_TESTS false
+#else
+#define MESH_SINGLE_VIEW_TESTS true
+#endif
+
 // Sphere against the six clip planes of projection * view * model (Gribb and Hartmann), in model space.
 bool mesh_sphere_in_frustum(mat4 p_clip_from_model, vec3 p_center, float p_radius) {
 	mat4 m = transpose(p_clip_from_model);
@@ -187,11 +196,23 @@ void main() {
 		mat3x4 vt = scene_data_block.data.view_matrix;
 		mat4 view_matrix = transpose(mat4(vt[0], vt[1], vt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		mat4 clip_from_model = scene_data_block.data.projection_matrix * view_matrix * model_matrix;
+#ifdef MODE_DUAL_PARABOLOID
+		// A paraboloid half of an omni shadow: no projection matrix places it (the vertex code maps the light's view
+		// space itself), so the test is the half-space it keeps (view z times the side <= 0, the fragment's dp_clip)
+		// and the light's range.
+		if (has_bounds) {
+			const float view_scale = sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz))));
+			const float view_radius = radius * view_scale * 1.01 + 1e-4;
+			const vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
+			visible = view_center.z * scene_data_block.data.dual_paraboloid_side <= view_radius && length(view_center) <= scene_data_block.data.z_far + view_radius;
+		}
+#else
 		visible = !has_bounds || mesh_sphere_in_frustum(clip_from_model, center, radius);
+#endif
 
 		// Normal cone (meshoptimizer: dot(center - camera, axis) >= cutoff * |center - camera| + radius rejects), only
 		// when back faces are culled and the scale keeps handedness.
-		if (visible && has_bounds && bool(draw_call.mesh_flags & (MESH_FLAG_CULL_BACK | MESH_FLAG_CULL_FRONT))) {
+		if (visible && has_bounds && MESH_SINGLE_VIEW_TESTS && bool(draw_call.mesh_flags & (MESH_FLAG_CULL_BACK | MESH_FLAG_CULL_FRONT))) {
 			vec4 cone = unpackSnorm4x8(cone_word);
 			// meshoptimizer's test rejects meshlets whose every triangle faces away from the camera. Which way the
 			// raster culls depends on the pass's culled face and on whether the transform mirrors the winding
@@ -218,11 +239,11 @@ void main() {
 
 		// Occlusion. The view keeps lengths: the sphere scales by the model's largest axis scale (1% slack for rounding).
 		float scaled_radius = radius * sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz)))) * 1.01 + 1e-4;
-		if (visible && has_bounds && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
+		if (visible && has_bounds && MESH_SINGLE_VIEW_TESTS && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
 			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
 			visible = !mesh_sphere_occluded(view_center, scaled_radius, scene_data_block.data.projection_matrix, scene_data_block.data.viewport_size);
 		}
-		if (visible && has_bounds && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
+		if (visible && has_bounds && MESH_SINGLE_VIEW_TESTS && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
 			// Phase 1 of the prepass: last frame's pyramid, seen from last frame's camera. A meshlet it hides is listed
 			// for phase 2, which re-tests it against this frame's first depth.
 			mat3x4 pvt = scene_data_block.prev_data.view_matrix;
