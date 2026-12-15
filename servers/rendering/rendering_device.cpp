@@ -791,6 +791,10 @@ void RenderingDevice::cluster_encode_bottom_level(const ClusterBottomLevelRecord
 	driver->cluster_encode_bottom_level(p_record, r_dst);
 }
 
+void RenderingDevice::cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) {
+	driver->cluster_encode_move(p_src_address, r_dst);
+}
+
 Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 	ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, ERR_UNAVAILABLE, "The current rendering device has no cluster acceleration structures.");
@@ -806,6 +810,10 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 		record_size = caps.template_record_size;
 	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		record_size = caps.bottom_level_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_MOVE_OBJECTS) {
+		record_size = caps.move_record_size;
+		ERR_FAIL_COND_V_MSG(p_build.limits.implicit_destinations, ERR_INVALID_PARAMETER, "Cluster moves take explicit destinations.");
+		ERR_FAIL_COND_V_MSG(p_build.limits.max_moved_bytes == 0, ERR_INVALID_PARAMETER, "Cluster moves need limits.max_moved_bytes.");
 	}
 
 	Buffer *records = _get_buffer_from_owner(p_build.records);
@@ -856,6 +864,14 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 		ERR_FAIL_COND_V(p_build.count_offset % sizeof(uint32_t) != 0 || p_build.count_offset + sizeof(uint32_t) > count_buffer->size, ERR_INVALID_PARAMETER);
 		_check_transfer_worker_buffer(count_buffer);
 		build.src_count = driver->buffer_get_device_address(count_buffer->driver_id) + p_build.count_offset;
+	}
+	if (p_build.dst_sizes.is_valid()) {
+		Buffer *dst_sizes = _get_buffer_from_owner(p_build.dst_sizes);
+		ERR_FAIL_NULL_V_MSG(dst_sizes, ERR_INVALID_PARAMETER, "The cluster destination sizes are not a valid buffer.");
+		ERR_FAIL_COND_V_MSG(!dst_sizes->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER, "The cluster destination sizes buffer must be created with BUFFER_CREATION_DEVICE_ADDRESS_BIT.");
+		ERR_FAIL_COND_V(p_build.dst_sizes_offset % sizeof(uint32_t) != 0 || p_build.dst_sizes_offset + uint64_t(p_build.count) * sizeof(uint32_t) > dst_sizes->size, ERR_INVALID_PARAMETER);
+		_check_transfer_worker_buffer(dst_sizes);
+		build.dst_sizes = driver->buffer_get_device_address(dst_sizes->driver_id) + p_build.dst_sizes_offset;
 	}
 	draw_graph.add_cluster_build(build);
 	return OK;
@@ -9870,6 +9886,7 @@ void RenderingDevice::_log_memory_report() {
 	uint64_t cat_pt_state = 0;
 	uint64_t cat_geometry_pool = 0; // docs/ideas/geometry-streaming-pool.md
 	uint64_t cat_geometry_root = 0;
+	uint64_t cat_clas_pool = 0; // Persistent CLAS of streamed groups: acceleration structures kept in a buffer.
 	uint64_t cat_unattributed = 0;
 	uint64_t cat_other_buffers = 0;
 	for (const Entry &e : entries) {
@@ -9879,6 +9896,8 @@ void RenderingDevice::_log_memory_report() {
 			cat_geometry_pool += e.size;
 		} else if (name.begins_with("Geometry root")) {
 			cat_geometry_root += e.size;
+		} else if (name.begins_with("CLAS pool")) {
+			cat_clas_pool += e.size;
 		} else if (name.begins_with("Mesh ") || name.begins_with("Skeleton")) {
 			cat_mesh += e.size;
 		} else if (name.begins_with("MultiMesh")) {
@@ -9922,10 +9941,10 @@ void RenderingDevice::_log_memory_report() {
 		uint32_t block_count = 0;
 		driver->get_allocator_memory_info(allocation_bytes, allocation_count, block_bytes, block_count);
 		const int64_t scratch_staging = int64_t(buffer_memory.get()) - int64_t(owned_bytes);
-		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f",
+		print_line(vformat("RD memory categories (MB, frame %d): process=%.1f outside_allocator=%.1f allocator_free=%.1f render_targets=%.1f textures=%.1f blas=%.1f blas_captured=%.1f tlas=%.1f rt_geometry=%.1f mesh=%.1f multimesh=%.1f pt_state=%.1f scratch_staging=%.1f other_buffers=%.1f unattributed=%.1f geometry_pool=%.1f geometry_root=%.1f clas_pool=%.1f",
 				int64_t(frames_drawn), video_usage * mb, (int64_t(video_usage) - int64_t(block_bytes)) * mb, (int64_t(block_bytes) - int64_t(allocation_bytes)) * mb,
 				render_buffer_bytes * mb, other_bytes * mb, cat_blas * mb, cat_blas_captured * mb, cat_tlas * mb, cat_rt_geometry * mb, cat_mesh * mb, cat_multimesh * mb,
-				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb));
+				cat_pt_state * mb, scratch_staging * mb, cat_other_buffers * mb, cat_unattributed * mb, cat_geometry_pool * mb, cat_geometry_root * mb, cat_clas_pool * mb));
 	}
 
 	// Acceleration structures grouped the same way, with how many of each group live in compacted storage.

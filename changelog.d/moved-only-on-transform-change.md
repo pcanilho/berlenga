@@ -1,0 +1,2 @@
+### Fixed
+- Rendering: an instance counts as moved (motion pass, motion vectors) only when its transform changes, and a new instance (a mesh LOD swapped in) starts where it is instead of moving from the origin; setting a global shader texture to the texture it already holds no longer rebuilds every material that reads it. A terrain whose maps were republished each update drew every chunk in the motion pass.

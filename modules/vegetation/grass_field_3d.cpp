@@ -3684,6 +3684,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 		tile.mmi->set_multimesh(mm);
 		tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 		add_child(tile.mmi, false, INTERNAL_MODE_BACK);
+		_link_rest_variants(tile.mmi);
 		blade_count += xforms.size();
 	}
 	tiles.insert(p_tile, tile);
@@ -3888,6 +3889,7 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	tile.mmi->set_multimesh(mm);
 	tile.mmi->set_name(vformat("Grass_%d_%d", p_tile.x, p_tile.y));
 	add_child(tile.mmi, false, INTERNAL_MODE_BACK);
+	_link_rest_variants(tile.mmi);
 	blade_count += count;
 	tiles.insert(p_tile, tile);
 }
@@ -3898,6 +3900,7 @@ void GrassField3D::_free_tile(Tile &p_tile) {
 		if (mm.is_valid()) {
 			blade_count -= mm->get_instance_count();
 		}
+		_unlink_rest_variants(p_tile.mmi);
 		remove_child(p_tile.mmi);
 		memdelete(p_tile.mmi);
 		p_tile.mmi = nullptr;
@@ -3969,12 +3972,120 @@ Ref<ArrayMesh> GrassField3D::_make_ring_mesh(int p_segments) const {
 	return m;
 }
 
+// Rest variants (docs/ideas/grass.md, "Rest variants"). Only the meadow's material has rt_vertex_rest_variants; a
+// server without the path tracer's link has no method and the tiles trace as before.
+static bool _grass_rs_has_rest_link() {
+	static const bool has = RenderingServer::get_singleton()->has_method("instance_set_rt_rest_variants");
+	return has;
+}
+
+void GrassField3D::_link_rest_variants(MultiMeshInstance3D *p_tile) {
+	if (crop != CROP_NONE || !_grass_rs_has_rest_link() || p_tile->get_multimesh().is_null()) {
+		return;
+	}
+	const Ref<Mesh> mesh = p_tile->get_multimesh()->get_mesh();
+	if (mesh.is_null()) {
+		return;
+	}
+	RestVariants *rv = nullptr;
+	for (RestVariants &r : rest_variants) {
+		if (r.mesh == mesh) {
+			rv = &r;
+			break;
+		}
+	}
+	if (!rv) {
+		// The variants of this mesh, one instance of one copy each (the path tracer builds a BLAS per captured
+		// instance): never drawn (layers 0, no shadow), only captured.
+		if (!rest_holder) {
+			rest_holder = memnew(Node3D);
+			rest_holder->set_name("RestVariants");
+			add_child(rest_holder, false, INTERNAL_MODE_BACK);
+		}
+		rest_variants.push_back(RestVariants());
+		rv = &rest_variants[rest_variants.size() - 1];
+		rv->mesh = mesh;
+		const bool arched = blade_arch > 0.0f;
+		const int n = get_rest_variant_count(arched);
+		for (int v = 0; v < n; v++) {
+			Ref<MultiMesh> mm;
+			mm.instantiate();
+			mm->set_transform_format(MultiMesh::TRANSFORM_3D);
+			mm->set_use_custom_data(true);
+			mm->set_mesh(mesh);
+			mm->set_instance_count(1);
+			mm->set_instance_transform(0, Transform3D());
+			mm->set_instance_custom_data(0, get_rest_variant_custom(v, arched));
+			MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
+			mmi->set_multimesh(mm);
+			mmi->set_layer_mask(0);
+			mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+			mmi->set_name(vformat("Variant_%d_%d", rest_variants.size() - 1, v));
+			rest_holder->add_child(mmi);
+			rv->mmis.push_back(mmi);
+			rv->instances.push_back(mmi->get_instance());
+		}
+	}
+	rv->users++;
+	RenderingServer::get_singleton()->call("instance_set_rt_rest_variants", p_tile->get_instance(), rv->instances);
+}
+
+void GrassField3D::_free_rest_variant_set(RestVariants &r_set) {
+	for (MultiMeshInstance3D *mmi : r_set.mmis) {
+		rest_holder->remove_child(mmi);
+		memdelete(mmi);
+	}
+	r_set.mmis.clear();
+	r_set.instances.clear();
+}
+
+void GrassField3D::_unlink_rest_variants(MultiMeshInstance3D *p_tile) {
+	if (rest_variants.is_empty() || p_tile->get_multimesh().is_null()) {
+		return;
+	}
+	const Ref<Mesh> mesh = p_tile->get_multimesh()->get_mesh();
+	for (uint32_t i = 0; i < rest_variants.size(); i++) {
+		RestVariants &r = rest_variants[i];
+		if (r.mesh != mesh) {
+			continue;
+		}
+		RenderingServer::get_singleton()->call("instance_set_rt_rest_variants", p_tile->get_instance(), Array());
+		if (--r.users <= 0) {
+			_free_rest_variant_set(r);
+			rest_variants.remove_at_unordered(i);
+		}
+		return;
+	}
+}
+
+// The variant count changed (arching leaves on or off): new sets, every tile linked again.
+void GrassField3D::_relink_rest_variants() {
+	if (rest_variants.is_empty()) {
+		return;
+	}
+	for (RestVariants &r : rest_variants) {
+		_free_rest_variant_set(r);
+	}
+	rest_variants.clear();
+	for (KeyValue<Vector2i, Tile> &kv : tiles) {
+		if (kv.value.mmi) {
+			_link_rest_variants(kv.value.mmi);
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		if (kv.value.mmi) {
+			_link_rest_variants(kv.value.mmi);
+		}
+	}
+}
+
 void GrassField3D::_free_ring_tile(RingTile &p_tile) {
 	if (p_tile.mmi) {
 		Ref<MultiMesh> mm = p_tile.mmi->get_multimesh();
 		if (mm.is_valid()) {
 			ring_blade_count -= mm->get_instance_count();
 		}
+		_unlink_rest_variants(p_tile.mmi);
 		remove_child(p_tile.mmi);
 		memdelete(p_tile.mmi);
 		p_tile.mmi = nullptr;
@@ -4332,6 +4443,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
+	_link_rest_variants(r_tile.mmi);
 	ring_blade_count += xforms.size();
 }
 
@@ -4450,6 +4562,7 @@ void GrassField3D::_fill_ring_tile_gpu(const Vector3i &p_key, const Rect2 &p_rec
 	r_tile.mmi->set_cast_shadows_setting(level <= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	r_tile.mmi->set_name(vformat("GrassRing_%d_%d_%d", p_key.x, p_key.y, level));
 	add_child(r_tile.mmi, false, INTERNAL_MODE_BACK);
+	_link_rest_variants(r_tile.mmi);
 	ring_blade_count += count;
 }
 
@@ -7849,7 +7962,11 @@ void GrassField3D::set_fibre_shading(float p_amount) {
 }
 
 void GrassField3D::set_blade_arch(float p_arch) {
+	const bool was_arched = blade_arch > 0.0f;
 	blade_arch = CLAMP(p_arch, 0.0f, 1.0f);
+	if (was_arched != (blade_arch > 0.0f)) {
+		_relink_rest_variants(); // Arched leaves have their own set of rest variants.
+	}
 	if (material.is_valid()) {
 		material->set_shader_parameter("blade_arch", blade_arch);
 	}

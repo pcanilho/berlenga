@@ -835,6 +835,7 @@ public:
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) override final;
+	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) override final;
 	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) override final;
 
 private:
