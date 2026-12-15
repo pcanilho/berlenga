@@ -86,6 +86,11 @@ public:
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
 		bool far_rest = false;
+		// rt_vertex_far_rigid: rt_vertex_far_rest, and where the capture budget rests it in view it traces the rest mesh
+		// as rigid instances, with no tetrahedral cage (NVIDIA's massive dynamic foliage, HPG 2026: rigid past the
+		// animation cutoff). For fields of many small copies, such as grass blades, whose cages would cost more than
+		// their sway shows.
+		bool far_rigid = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};

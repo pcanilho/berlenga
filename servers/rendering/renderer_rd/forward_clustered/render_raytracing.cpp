@@ -2765,6 +2765,11 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 // Cages for every rested surface with rendering/pathtracing/tet_cages; without it, only for those in view that the
 // capture budget rests (Paulo's pick, 7 Dec: past the budget, plants keep their sway through cages).
 bool RenderRaytracing::cage_allowed(const void *p_surf) const {
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *rigid_surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (rigid_surf->shader && rigid_surf->shader->rt_capture.far_rigid) {
+		return false; // rt_vertex_far_rigid: rests as rigid instances of its rest mesh.
+	}
 	if (tet_cages) {
 		return true;
 	}
