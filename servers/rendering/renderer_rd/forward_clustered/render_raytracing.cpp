@@ -3750,7 +3750,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			}
 			const AABB &aabb = inst->transformed_aabb;
 			const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
-			candidates.push_back({ surf, layout, inputs, inst->transform, nearest.distance_squared_to(rest_view.camera), tile.set, variant_count, tile.ready, tile.recorded_frame });
+			candidates.push_back({ surf, layout, inputs, inst->transform, float(nearest.distance_squared_to(rest_view.camera)), tile.set, variant_count, tile.ready, tile.recorded_frame });
 		}
 	}
 	candidates.sort();
