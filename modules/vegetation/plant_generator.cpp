@@ -8323,6 +8323,9 @@ uniform float sway_damping = 0.15; // Its damping ratio.
 // the bend its parts take at rigid_weight, with no leaf card swing or flutter. Its motion is then one rotation, which
 // a path tracer carries in the instance (or a one-tet cage) instead of capturing every vertex. Off by default.
 uniform bool rigid_sway = false;
+// Card reduction (plant_pose()): off where the mesh is thinned by other means, and always off when the cluster page
+// fetch draws it (IN_CLUSTER_PAGES), whose coverage-bound cut already drops and grows clusters to keep the area.
+uniform bool card_reduction = true;
 uniform float rigid_weight = 0.6;
 #ifdef PLANT_PARTS
 // Instanced parts: the plant's frame (its scale included) and custom are its owner's, the ASSEMBLY_MATRIX and
@@ -8501,7 +8504,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		float rank = fract(custom0.w);
 		float d = max(length((model * vec4(pivot, 1.0)).xyz - cam_w), 0.01);
 		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
-		float sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
+		float sc = (card_reduction && !IN_CLUSTER_PAGES) ? smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep) : 1.0;
 		v = pivot + (v - pivot) * sc;
 		// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
 		// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with

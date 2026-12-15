@@ -2943,22 +2943,35 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 	// whole there, one a view, as before 13 Dec, so launches repeat frame for frame (pixel gates).
 	const bool async = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cage_async_build");
 
-	// One step a view for the oldest done build: upload one level's piece mesh, or, once all are up, make the BLASes and
-	// tables (a grove's level is tens of MB of vertices). A build whose surface went, or changed, is dropped.
-	for (uint32_t i = 0; i < cage_builds.size(); i++) {
+	// Steps of done builds, oldest first, under a per-view upload budget: upload one level's piece mesh, or, once all
+	// are up, make the BLASes and tables (counted at the bytes of all its levels, which those builds read). A grove's
+	// level is tens of MB of vertices, so the view's first step always runs; a grass blade's cage is a few hundred KB,
+	// so a meadow's 144 cages land together instead of one step a view each (580 views, 15 Dec). Budget 0: one step a
+	// view, as before. The geometry pool is paced the same way (streaming/max_page_uploads: 64 pages of 128 KB, 8 MB). A build
+	// whose surface went, or changed, is dropped.
+	const uint64_t step_budget = uint64_t(MAX(GLOBAL_GET_CACHED(int, "rendering/pathtracing/tet_cage_upload_budget_mb"), 0)) * 1024 * 1024;
+	uint64_t step_spent = 0;
+	uint32_t steps = 0;
+	for (uint32_t i = 0; i < cage_builds.size();) {
 		CageBuild *build = cage_builds[i];
 		if (!build->waited) {
 			if (!pool->is_task_completed(build->task)) {
+				i++;
 				continue;
 			}
 			pool->wait_for_task_completion(build->task);
 			build->waited = true;
 		}
+		const uint64_t bytes = _cage_step_bytes(*build);
+		if (steps > 0 && step_spent + bytes > step_budget) {
+			break;
+		}
+		steps++;
+		step_spent += bytes;
 		if (_step_cage_build(build, r_dirty_blas_list, false)) {
 			cage_builds.remove_at(i);
 			_free_cage_build(build);
 		}
-		break;
 	}
 
 	// Start queued builds while fewer than two run: each holds its source mesh and its cages until finished.
@@ -2984,6 +2997,24 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 	}
 }
 
+// The bytes a level's piece mesh uploads: its vertex, attribute, skin and index arrays.
+uint64_t RenderRaytracing::_cage_level_bytes(const CageBuildLevel &p_level) {
+	if (!p_level.ok) {
+		return 0;
+	}
+	const RenderingServerTypes::SurfaceData &pieces = p_level.pieces;
+	return uint64_t(pieces.vertex_data.size()) + pieces.attribute_data.size() + pieces.skin_data.size() + pieces.index_data.size();
+}
+
+// What the next step of a done build costs against the per-view budget: the next level's upload, or for the last step
+// (BLASes and tables of every level) the bytes all its levels uploaded.
+uint64_t RenderRaytracing::_cage_step_bytes(const CageBuild &p_build) {
+	if (p_build.meshes.size() < p_build.levels.size()) {
+		return _cage_level_bytes(p_build.levels[p_build.meshes.size()]);
+	}
+	return p_build.uploaded_bytes;
+}
+
 // One render-thread step of a done build (every step with p_all). True once the build is finished or dropped.
 bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_dirty_blas_list, bool p_all) {
 	static const bool stats = !OS::get_singleton()->get_environment("RT_CAGE_BUILD_STATS").is_empty();
@@ -3001,6 +3032,7 @@ bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_
 			mesh_storage->mesh_initialize(mesh);
 			mesh_storage->mesh_add_surface(mesh, level.pieces);
 		}
+		p_build->uploaded_bytes += _cage_level_bytes(level);
 		level.pieces = RenderingServerTypes::SurfaceData(); // Uploaded: the CPU copy goes.
 		p_build->meshes.push_back(mesh);
 		if (!p_all) {
@@ -3013,7 +3045,7 @@ bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_
 	cage_version++;
 	p_build->render_usec += OS::get_singleton()->get_ticks_usec() - start;
 	if (stats) {
-		print_line(vformat("RT_CAGE_BUILD surface %d: worker %.1f ms, render thread %.1f ms over %d views, built %s", p_build->request.cache_key, p_build->usec / 1000.0, p_build->render_usec / 1000.0, p_all ? 1u : p_build->levels.size() + 1, (*cage)->built ? "yes" : "no"));
+		print_line(vformat("RT_CAGE_BUILD surface %d: worker %.1f ms, render thread %.1f ms in %d steps, %.2f MB, built %s", p_build->request.cache_key, p_build->usec / 1000.0, p_build->render_usec / 1000.0, p_all ? 1u : p_build->levels.size() + 1, p_build->uploaded_bytes / (1024.0 * 1024.0), (*cage)->built ? "yes" : "no"));
 	}
 	return true;
 }

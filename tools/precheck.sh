@@ -218,15 +218,20 @@ if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && 
 	echo "== memory: grass path traced with RD_MEMORY_REPORT (lavapipe), growth gate"
 	# Repeat failures on the 4090 (7 Dec Mega copies 41 GB, 9 Dec ray proxies, 14 Dec captured merges 700 -> 1922):
 	# any category still growing after the scene settles is a cache with no bound.
+	# The shot waits for every pending surface (first captures, tet cages: about 80 frames since 15 Dec, 580 before the
+	# cage upload budget), then runs to --frames: 240 frames sampled every 10 give ~20 samples of the settled scene.
+	# A lavapipe frame takes ~2.8 s, start-up ~250 s: ~15 min. A timeout (rc 124) means the scene never settled.
 	bench_snapshot docs/bench/grass
-	VK_ICD_FILENAMES=$ICD RD_MEMORY_REPORT=20 timeout 1800 xvfb-run -a "$GODOT" --path docs/bench/grass --rendering-driver vulkan \
-		--fixed-fps 30 --resolution 160x90 -- --wind=7,0 --spp=1 --frames=120 --out="$OUT/memory_grass.png" >"$OUT/memory_grass.log" 2>&1
+	VK_ICD_FILENAMES=$ICD RD_MEMORY_REPORT=10 RT_MEM_STATS=20 timeout 1800 xvfb-run -a "$GODOT" --path docs/bench/grass --rendering-driver vulkan \
+		--fixed-fps 30 --resolution 160x90 -- --wind=7,0 --spp=1 --frames=240 --out="$OUT/memory_grass.png" >"$OUT/memory_grass.log" 2>&1
 	rc=$?
 	bench_restore docs/bench/grass
 	python3 tools/vram_gate.py "$OUT/memory_grass.log" --settle-samples 2 > "$OUT/memory_grass.gate" 2>&1
 	grc=$?
 	cat "$OUT/memory_grass.gate"
-	if [ $rc -ne 0 ]; then
+	if [ $rc -eq 124 ]; then
+		result FAIL "memory grass PT (timed out at 1800 s, $(grep -oE 'pending_surfaces=[0-9]+' "$OUT/memory_grass.log" | tail -1 || echo 'no RT_MEM_STATS'); see $OUT/memory_grass.log)"
+	elif [ $rc -ne 0 ]; then
 		result FAIL "memory grass PT (rc=$rc; see $OUT/memory_grass.log)"
 	elif [ $grc -ne 0 ]; then
 		result FAIL "memory grass PT ($(grep -m1 -E 'FAIL|NO SAMPLES' "$OUT/memory_grass.gate"))"

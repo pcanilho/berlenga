@@ -154,6 +154,13 @@ cluster-based acceleration structures.
     at 640x360, and the 640k column). With it on, launches differ only by the frame a cage lands on (LOD history:
     about 400 px at 47-52 dB on the cages bench). The cages bench builds synchronously unless `--async-builds`; the
     grass bench takes `--cage-sync`. `RT_CAGE_BUILD_STATS=1` prints each build's worker and render thread time.
+  - Upload budget (15 Dec): one step a view made a meadow's 144 small grass cages take about 580 views to land (each
+    has three levels and a BLAS step), and every surface waiting on one counts as pending, so stills and the Precheck
+    memory stage waited about 25 minutes on lavapipe at 2.6 s a frame. Steps now run oldest first while the view's
+    bytes stay within `rendering/pathtracing/tet_cage_upload_budget_mb` (8 MB; a level's piece arrays, and the BLAS
+    step at all its levels' bytes); the view's first step always runs, so a grove's tens-of-MB level still lands one a
+    view. It matches the geometry pool's pace (`rendering/streaming/max_page_uploads`, 64 pages of 128 KB = 8 MB a frame,
+    geometry-streaming-pool.md). 0 restores one step a view.
   - Next, if the 4090 shows the uploads matter: weld piece vertices that sit on a source vertex or source edge (now
     one per piece corner per triangle, about 3 times the source's vertices), which cuts the upload and the cage
     memory.

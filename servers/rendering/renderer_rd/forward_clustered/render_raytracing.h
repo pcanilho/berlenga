@@ -1885,6 +1885,7 @@ class RenderRaytracing {
 		bool waited = false;
 		// Render thread: each level's piece mesh, uploaded one a view, then taken by the surface.
 		LocalVector<RID> meshes;
+		uint64_t uploaded_bytes = 0; // Of the levels uploaded so far (the last step's cost, _cage_step_bytes).
 		uint64_t render_usec = 0;
 	};
 	LocalVector<CageBuild *> cage_builds; // Running or done, not yet finished on the render thread.
@@ -2050,6 +2051,8 @@ class RenderRaytracing {
 	void _wait_cage_builds();
 	void _free_cage_build(CageBuild *p_build);
 	bool _step_cage_build(CageBuild *p_build, LocalVector<RID> &r_dirty_blas_list, bool p_all);
+	static uint64_t _cage_level_bytes(const CageBuildLevel &p_level);
+	static uint64_t _cage_step_bytes(const CageBuild &p_build);
 	void _build_requested_cages(LocalVector<RID> &r_dirty_blas_list);
 	void _free_cage_surface(RTCageSurface &r_cage);
 	void _evict_cage_surfaces(uint32_t p_frame);

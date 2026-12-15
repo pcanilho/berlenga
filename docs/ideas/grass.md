@@ -811,8 +811,13 @@ Interface (render mode `rt_vertex_rest_variants` on the meadow material, the pat
   the canonical variant that `GrassField3D.get_rest_variant_custom()` names (captured once, at identity). On a real
   record, vertex() draws that blade's own rest pose: every effect the world's maps hold (snow press, ruts, dormancy,
   storm lodging, deer beds, flood combing, fire, hay, snowmelt mats, grazing, fairy rings, terracettes, climate, burn
-  regrowth), without wind, trampling or view facing. Flattening is in the rest pose by construction, with no map list
-  for the engine to keep in step.
+  regrowth), without wind or trampling. Flattening is in the rest pose by construction, with no map list for the
+  engine to keep in step.
+- View facing stays (15 Dec): without it the far sward lost its cover. Blades seen edge-on are lines, the darker
+  ground shows, and the far hillside came out 8 to 17% darker in raster and 6 to 27% in the path tracer (PR 536
+  check, lavapipe). At rest the widening is taken from the blade's base, so it is one shear along the record's x
+  axis. The records depend on the main camera, so the record pass refreshes them as it moves; far away the angle
+  changes slowly.
 - vertex() writes `RT_REST_VARIANT` (int, negative: no record, the blade is gone) and `RT_REST_TRANSFORM` (mat4, the
   record's own frame), so the traced copy is tile transform x record x RT_REST_TRANSFORM over that variant's BLAS. In
   other passes both are throwaway locals.
