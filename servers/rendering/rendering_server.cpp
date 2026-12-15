@@ -4141,6 +4141,12 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/streaming/hit_streaming", false);
 	// Path traced cached LOD levels build their CLAS from resident pages (step 5b). Off until a 4090 A/B.
 	GLOBAL_DEF_RST("rendering/streaming/path_traced_pages", false);
+	// Those levels' page triangle records are written on the GPU from the pages (step 5d). Off until a 4090 A/B.
+	GLOBAL_DEF_RST("rendering/streaming/gpu_page_clas_records", false);
+	// Streamed pages store positions bit-packed on a grid of at most 2^-15 (docs/ideas/geometry-page-quantization.md). Off until a 4090 A/B.
+	GLOBAL_DEF_RST("rendering/streaming/quantized_positions", false);
+	// Cached cluster LOD level BLASes live in one fixed pool of this size (0: each level its own buffer, as before).
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/streaming/level_blas_pool_mb", PROPERTY_HINT_RANGE, "0,4096,1"), 0);
 	// Streamed static surfaces drop their GPU mesh buffers while everything draws and traces them from pages (step 5c).
 	GLOBAL_DEF_RST("rendering/streaming/release_mesh_buffers", false);
 

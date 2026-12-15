@@ -442,6 +442,7 @@ void VegetationField3D::_clear_generated() {
 		memdelete(mmi);
 	}
 	generated.clear();
+	placed_blocks.clear();
 	for (KeyValue<ObjectID, LazyNear> &kv : lazy_near) {
 		kv.value.far = nullptr;
 		_lazy_near_free(kv.value);
@@ -4314,7 +4315,11 @@ bool VegetationField3D::_draw_block_records(const MultiMeshInstance3D *p_node, L
 	}
 	r_xforms.clear();
 	r_customs.clear();
-	const DrawBlock *blk = draw_blocks.getptr(Vector4i(p_node->get_meta(SNAME("draw_block"))));
+	const Vector4i key = p_node->get_meta(SNAME("draw_block"));
+	const DrawBlock *blk = draw_blocks.getptr(key);
+	if (!blk) {
+		blk = placed_blocks.getptr(key); // populate()'s
+	}
 	if (!blk) {
 		return true;
 	}
@@ -7857,6 +7862,15 @@ Error VegetationField3D::populate() {
 	for (KeyValue<Vector4i, DrawBlock> &kv : draw_blocks) {
 		for (MultiMeshInstance3D *mmi : kv.value.nodes) {
 			generated.push_back(mmi);
+		}
+		// The members stay readable for queries (get_instances_near(), the trunks, the setups' checks): the slotted
+		// nodes keep no CPU copy of their records. Only what the queries read: no nodes, no packed records.
+		DrawBlock &kept = placed_blocks.insert(kv.key, DrawBlock())->value;
+		kept.draw_mesh = kv.value.draw_mesh;
+		kept.members = kv.value.members;
+		for (KeyValue<uint32_t, DrawBlock::Member> &m : kept.members) {
+			m.value.packed = Vector<float>();
+			m.value.overflow = nullptr;
 		}
 	}
 	draw_blocks.clear();

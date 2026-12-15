@@ -25,6 +25,8 @@
 #include "core/templates/rid.h"
 #include "core/variant/variant.h"
 #include "servers/rendering/renderer_rd/storage_rd/clas_pool.h"
+#include "servers/rendering/renderer_rd/storage_rd/page_clas_records.h"
+#include "servers/rendering/storage/deferred_range_allocator.h"
 #include "servers/rendering/storage/geometry_page_builder.h"
 
 // Cluster acceleration structures (RTX Mega Geometry; docs/ideas/mega-geometry.md), with
@@ -111,6 +113,7 @@ struct RTClusterLod {
 	// tell whether hits resolve every attribute from the pages (rt_resolve_streamed()'s layout check).
 	uint32_t page_stream_count = 0;
 	uint32_t page_stream_strides[GeometryPageBuilder::MAX_STREAMS] = {};
+	bool page_positions_quantized = false; // Out: stream 0 quantized (rt_resolve_streamed() decodes it).
 	bool streamed = false; // Out: use_static_level() of a surface whose levels build from pages, built or not.
 };
 
@@ -199,7 +202,8 @@ class RTClusters {
 		float threshold = -1.0f;
 		LocalVector<uint32_t> clusters; // Hierarchy clusters of the cut, in table order.
 		LocalVector<uint32_t> groups; // Page groups they are in.
-		RID storage;
+		RID storage; // Its own buffer when the level BLAS pool is off.
+		uint64_t pool_offset = UINT64_MAX; // Its range in the level BLAS pool when on.
 		uint64_t bytes = 0;
 		RID blas;
 		// Emissive light sampling of the level (lights_emissive_sample()): the triangles its BLAS holds, so a light
@@ -237,15 +241,22 @@ class RTClusters {
 		// later page's differ (then hits may fall back to the mesh's buffers, so its rows keep holding them).
 		uint32_t page_stream_count = 0;
 		uint32_t page_stream_strides[GeometryPageBuilder::MAX_STREAMS] = {};
+		bool page_positions_quantized = false; // Stream 0 is quantized (stride 0, PageHeader::quantized).
 		bool page_streams_mixed = false;
 	};
 	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
 	ClasPool static_pool;
 	bool static_pool_failed = false;
+	// rendering/streaming/gpu_page_clas_records (docs/ideas/geometry-streaming-pool.md "Step 5d"): page loads' triangle
+	// records written on the GPU from the resident pages (one job per group) instead of encoded and uploaded per cluster.
+	PageClasRecords page_records;
+	bool page_records_tried = false;
 	LocalVector<uint32_t> static_free_slots;
 	LocalVector<uint32_t> static_unloads; // Slots freed since the last flush, for its pool update.
 	uint32_t static_slot_count = 0;
 	RID static_records; // Instantiate records of this update's loads, then the page loads' triangle records.
+	RID static_positions; // Quantized page loads' positions decoded to float3 for their builds.
+	uint64_t static_positions_capacity = 0;
 	uint64_t static_records_capacity = 0;
 	RID static_built_addresses; // Where the loads' CLAS were built (scratch), and their sizes.
 	uint64_t static_built_addresses_capacity = 0;
@@ -260,6 +271,17 @@ class RTClusters {
 	RID static_level_blas_addresses;
 	uint64_t static_level_blas_addresses_capacity = 0;
 	uint64_t static_bytes = 0;
+	// Level BLAS pool (rendering/streaming/level_blas_pool_mb, docs/ideas/geometry-streaming-pool.md "Level BLAS pool"):
+	// one fixed buffer the host suballocates for the levels' cluster BLASes, as vk_lod_clusters' BLAS caching does
+	// (sizes from the cluster BLAS prebuild, which only depends on the cluster count). Ranges coalesce when freed and
+	// go back only once every frame that could still trace them has finished.
+	RID level_pool;
+	uint64_t level_pool_size = 0;
+	bool level_pool_tried = false;
+	DeferredRangeAllocator level_ranges;
+	uint64_t level_pool_fallbacks = 0; // Levels left unbuilt for lack of room (their copies trace a coarser level).
+	uint64_t level_pool_evictions = 0;
+	bool _level_pool_init();
 	bool _static_pool_ready();
 	void _static_free_level(StaticSurface &r_surface, StaticLevel &r_level);
 	void _static_level_light_table(const StaticSurface &p_surface, StaticLevel &r_level);
@@ -397,5 +419,5 @@ public:
 	uint32_t get_cluster_count() const { return stats.clusters; }
 	uint32_t get_lod_cut_clusters() const { return stats.lod_clusters; } // Clusters the cuts picked in the last flush.
 	float get_lod_error_scale() const { return lod_error_scale; }
-	uint64_t get_memory_bytes() const { return stats.clas_bytes + stats.blas_bytes + stats.template_bytes + static_bytes; }
+	uint64_t get_memory_bytes() const { return stats.clas_bytes + stats.blas_bytes + stats.template_bytes + static_bytes + level_pool_size; }
 };

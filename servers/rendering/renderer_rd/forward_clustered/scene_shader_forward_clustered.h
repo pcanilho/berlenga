@@ -59,6 +59,7 @@ public:
 		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
 		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
 		SHADER_GROUP_MESH_PAGES, // Mesh shading from streamed geometry pages (geometry-streaming-pool.md step 4); on first use.
+		SHADER_GROUP_MESH_PAGES_MULTIVIEW, // The page versions in multiview passes (XR); on first use.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -108,7 +109,11 @@ public:
 	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
 	// The same seven versions drawing streamed pages (MESH_PAGES), in the same order.
 	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS = SHADER_VERSION_MESH_MAX;
-	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MAX = SHADER_VERSION_MESH_PAGES_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_SEVEN_MAX = SHADER_VERSION_MESH_PAGES_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
+	// Page only: an omni light's dual paraboloid shadow half (MODE_DUAL_PARABOLOID), then the seven in multiview.
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP = SHADER_VERSION_MESH_PAGES_SEVEN_MAX;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS = SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP + 1;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MAX = SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
 	// The color pass flags a mesh shading colour variant exists for.
 	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
 

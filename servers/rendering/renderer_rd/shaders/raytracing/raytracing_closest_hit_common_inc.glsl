@@ -34,6 +34,9 @@ struct HitData {
 // A vertex's object-space position (as gl_ObjectToWorldEXT takes it): compressed surfaces
 // store unorm16 fractions of their AABB (the BLAS geometry transform decodes them), others floats.
 vec3 fetch_object_position(in GeometryData geom, uint idx) {
+	if ((geom.position_stride & RT_POSITIONS_QUANTIZED) != 0u) {
+		return rt_quantized_position(geom.vertex_address, geom.position_stride, idx); // A quantized page (rt_resolve_streamed).
+	}
 	Uint32Buffer vb = Uint32Buffer(geom.vertex_address);
 	uint stride_words = max(geom.position_stride >> 2, 1u);
 	if ((geom.flags & FLAG_COMPRESSED) != 0u) {

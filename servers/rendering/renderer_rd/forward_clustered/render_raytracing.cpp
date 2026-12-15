@@ -2184,7 +2184,8 @@ void RenderRaytracing::_free_dag_level(RTDagLevelEntry &r_entry) {
 // Whether hit shading of a page-built level reads all it needs from the pages: the same layout check as
 // rt_resolve_streamed(), which leaves the mesh's own buffers answering when a page's streams differ from the row's.
 static bool _rt_level_reads_pages_only(const RT_GeometryData &p_geometry, const RTClusterLod &p_lod) {
-	if (p_lod.page_clusters_address == 0 || p_lod.page_stream_count == 0 || p_lod.page_stream_strides[0] != 12) {
+	// Stream 0: float3 positions, or quantized ones (stride 0; rt_resolve_streamed() and fetch_object_position() decode them).
+	if (p_lod.page_clusters_address == 0 || p_lod.page_stream_count == 0 || (p_lod.page_stream_strides[0] != 12 && !(p_lod.page_positions_quantized && p_lod.page_stream_strides[0] == 0))) {
 		return false;
 	}
 	if ((p_geometry.flags & (RT_GEOM_FLAG_COMPRESSED | RT_GEOM_FLAG_REST | RT_GEOM_FLAG_DEFORMED)) != 0) {

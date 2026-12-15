@@ -610,7 +610,11 @@ public:
 	// Stochastic simplification of mesh parts (Cook, Halstead, Planck and Ryu 2007): of p_parts part records, those
 	// kept at level of detail p_level, the count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up,
 	// at least 1. Integer, so the cull fill (multimesh_cull.glsl), the scene shaders and the bounds agree. The kept
-	// records grow by sqrt(parts / kept) about their origin to keep the parts' area.
+	// records grow by sqrt(parts / kept) about their origin to keep the parts' area. p_level counts camera levels only
+	// (parts_thin_level()): a part mesh's shadow-only levels thin nothing.
+	static _FORCE_INLINE_ uint32_t parts_thin_level(uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return p_lod > p_shadow_only_levels ? p_lod - p_shadow_only_levels : 0u;
+	}
 	static _FORCE_INLINE_ uint32_t parts_thinned(uint32_t p_parts, uint32_t p_step, uint32_t p_level) {
 		if (p_step == 0 || p_parts == 0) {
 			return p_parts;
@@ -754,6 +758,16 @@ public:
 			return 0.0f;
 		}
 		return s->lods[p_lod - 1].edge_length;
+	}
+	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
+	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		uint32_t count = 0;
+		while (count < s->lod_count && s->lods[count].edge_length < 0.0f) {
+			count++;
+		}
+		return count;
 	}
 
 	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).

@@ -4235,8 +4235,14 @@
 		<member name="rendering/streaming/geometry_streaming" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], meshes with a cluster LOD hierarchy also build geometry pages and register them with the streaming pool ([member rendering/streaming/geometry_pool_mb]). Experimental: nothing draws from the pages yet. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
+		<member name="rendering/streaming/gpu_page_clas_records" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the build records of cluster acceleration structures made from resident geometry pages (see [member rendering/streaming/path_traced_pages]) are written on the GPU from the pages themselves, one small job per loaded group, instead of encoded and uploaded per cluster by the CPU. The same structures are built either way. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
 		<member name="rendering/streaming/hit_streaming" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], path traced rays steer which streamed geometry stays resident, as NVIDIA's hit-based streaming does: closest hits report the groups they hit and their ray cone's width, those groups stay resident, and copies outside the camera frustum (swept towards the shadow-casting directional lights) load finer groups only as far as the rays that reach them need. Copies inside it keep the camera's level of detail. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
+		<member name="rendering/streaming/level_blas_pool_mb" type="int" setter="" getter="" default="0">
+			Size in megabytes of one fixed buffer that holds the path tracer's cached cluster LOD level acceleration structures. When it is full, the levels unused longest are dropped (never one traced this frame), and a level that still does not fit is traced at the nearest coarser level already built until room frees up. [code]0[/code] gives every level a buffer of its own. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
 		<member name="rendering/streaming/max_page_uploads" type="int" setter="" getter="" default="64">
 			Most geometry pages (128 KB each) the streaming pool loads in one frame. Pages wanted beyond this wait for later frames, highest priority first.
@@ -4246,6 +4252,9 @@
 		</member>
 		<member name="rendering/streaming/path_traced_pages" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the path tracer's cached levels of detail of static streamed meshes build their cluster acceleration structures from the triangles of the resident geometry pages, and ask for the pages they need. A level is traced once all its pages are in; a page that leaves takes the levels built on it along. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
+		<member name="rendering/streaming/quantized_positions" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], streamed geometry pages store vertex positions as Nanite does: snapped to one grid per mesh, at least as fine as [code]2^-15[/code] units (0.03 mm for meshes in metres, a worst error of half that), and bit-packed per cluster. Pages take less memory and disk; the raster, the path tracer's hits and its cluster acceleration structures all read the same snapped positions. Takes effect after a restart. See [code]docs/ideas/geometry-page-quantization.md[/code].
 		</member>
 		<member name="rendering/streaming/raster_pages" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the camera and shadow views draw streamed geometry from its resident pages, as the path tracer cuts it: per view, the GPU picks the clusters whose simplification error stays under [member rendering/streaming/raster_pixel_error], drawing a coarser resident group where a finer one is still loading and asking for it. Needs [member rendering/streaming/geometry_streaming] and a device with mesh shaders; other surfaces and devices draw as before. Read every frame. See [code]docs/ideas/geometry-streaming-pool.md[/code].

@@ -117,6 +117,34 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 // mesh buffers need not stay resident. Rewrites geom to address the page: 8-bit indices local to the cluster, the
 // page's streams at the cluster's first vertex. Leaves geom as it is when the table has no page for the triangle or
 // the page's streams don't match the mesh's layout (the mesh's own buffers then answer, as without streaming).
+#define RT_POSITIONS_QUANTIZED 0x80000000u
+
+// A quantized page cluster's vertex (GeometryPageBuilder, docs/ideas/geometry-page-quantization.md): its block holds
+// int32 min[3], the bit widths (x | y << 5 | z << 10), then the offsets packed LSB first; float(min + offset) * 2^-P,
+// exact, the read the raster's mesh stage and the CLAS builds use.
+uint rt_quantized_bits(Uint32Buffer p_block, uint p_at, uint p_bits) {
+	uint word = 4u + (p_at >> 5u);
+	uint shift = p_at & 31u;
+	uint value = p_block.v[word] >> shift;
+	if (shift != 0u) {
+		value |= p_block.v[word + 1u] << (32u - shift);
+	}
+	return p_bits == 0u ? 0u : value & ((1u << p_bits) - 1u);
+}
+
+vec3 rt_quantized_position(uint64_t p_vertex_address, uint p_stride, uint p_index) {
+	Uint32Buffer b = Uint32Buffer(p_vertex_address + uint64_t(p_stride & 0xFFFFFFu));
+	float step = ldexp(1.0, 64 - int((p_stride >> 24u) & 0x7Fu));
+	uint widths = b.v[3];
+	uint bx = widths & 31u;
+	uint by = (widths >> 5u) & 31u;
+	uint bz = (widths >> 10u) & 31u;
+	uint at = p_index * (bx + by + bz);
+	ivec3 lo = ivec3(int(b.v[0]), int(b.v[1]), int(b.v[2]));
+	ivec3 offset = ivec3(int(rt_quantized_bits(b, at, bx)), int(rt_quantized_bits(b, at + bx, by)), int(rt_quantized_bits(b, at + bx + by, bz)));
+	return vec3(lo + offset) * step;
+}
+
 #ifdef RT_STREAMED_CLUSTERS
 // Row 0: x = cluster count. Rows 1..count, ascending first triangle: x = first triangle, y = the PageCluster's byte
 // offset in the page, zw = page address (0: not built from a page).
@@ -164,10 +192,12 @@ void rt_resolve_streamed(inout GeometryData geom, uint p_primitive) {
 	uint next = 1u;
 	uint nt = geom.normal_byte_offset != OFFSET_NONE ? next++ : 0u;
 	uint attr = (geom.attribute_address != 0ul && geom.attribute_stride > 0u) ? next++ : 0u;
-	if (next > stream_count || pw.v[12] != 12u || (nt != 0u && pw.v[12u + nt] != geom.normal_stride) || (attr != 0u && pw.v[12u + attr] != geom.attribute_stride)) {
+	// Stream 0: float3 positions, or quantized (stride 0, PageHeader word 18 = 1; docs/ideas/geometry-page-quantization.md).
+	bool quantized = pw.v[12] == 0u && pw.v[18] == 1u;
+	if (next > stream_count || (pw.v[12] != 12u && !quantized) || (nt != 0u && pw.v[12u + nt] != geom.normal_stride) || (attr != 0u && pw.v[12u + attr] != geom.attribute_stride)) {
 		return;
 	}
-	uint64_t vertices = page + uint64_t(pw.v[8] + first_vertex * 12u);
+	uint64_t vertices = page + uint64_t(pw.v[8] + (quantized ? 0u : first_vertex * 12u));
 	if (nt != 0u) {
 		uint64_t nt_at = page + uint64_t(pw.v[8u + nt] + first_vertex * geom.normal_stride);
 		uint mesh_nt = geom.vertex_count * geom.position_stride; // The mesh's normal/tangent stream follows its positions.
@@ -181,6 +211,13 @@ void rt_resolve_streamed(inout GeometryData geom, uint p_primitive) {
 	}
 	geom.vertex_address = vertices;
 	geom.position_stride = 12u;
+	if (quantized) {
+		// RT_POSITIONS_QUANTIZED: the cluster's block, from the stream's table (cluster index from the PageCluster's
+		// offset), and P, packed where the stride goes: 1 | P + 64 (7 bits) | block offset from vertex_address.
+		uint cluster_in_page = (row.y - pw.v[7]) >> 5u;
+		uint block = pw.v[(pw.v[8] >> 2u) + cluster_in_page];
+		geom.position_stride = RT_POSITIONS_QUANTIZED | (uint(int(pw.v[19]) + 64) << 24u) | (block - pw.v[8]);
+	}
 	geom.vertex_count = ((packed >> 16u) & 0xFFu) + 1u;
 	geom.index_address = page + uint64_t(index_offset) - uint64_t(row.x) * 3ul;
 	geom.index_format = 3u;

@@ -274,7 +274,16 @@ void RTClusters::finalize() {
 	static_unloads.clear();
 	static_free_slots.clear();
 	static_pool.finalize();
-	for (RID *buffer : { &static_records, &static_built_addresses, &static_built_sizes, &static_staging, &static_level_addresses, &static_level_records, &static_level_blas_addresses }) {
+	page_records.finalize();
+	page_records_tried = false;
+	if (level_pool.is_valid()) {
+		RD::get_singleton()->free_rid(level_pool); // The levels' views went with their surfaces above.
+	}
+	level_pool = RID();
+	level_pool_size = 0;
+	level_pool_tried = false;
+	level_ranges.reset(0, 0);
+	for (RID *buffer : { &static_records, &static_built_addresses, &static_built_sizes, &static_staging, &static_level_addresses, &static_level_records, &static_level_blas_addresses, &static_positions }) {
 		if (buffer->is_valid()) {
 			RD::get_singleton()->free_rid(*buffer);
 			*buffer = RID();
@@ -1416,6 +1425,14 @@ Error RTClusters::_flush() {
 		}
 		static_surfaces.clear();
 		static_pool.finalize();
+		page_records.finalize();
+		page_records_tried = false;
+		if (level_pool.is_valid()) {
+			RD::get_singleton()->free_rid(level_pool);
+		}
+		level_pool = RID();
+		level_pool_size = 0;
+		level_ranges.reset(0, 0);
 		static_pool_failed = true;
 	}
 	_evict_templates(frame);
@@ -1735,6 +1752,7 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.page_clusters_address = s->page_clusters.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->page_clusters) : 0;
 	if (s->streaming != 0xFFFFFFFFu && !s->page_streams_mixed) {
 		r_lod.page_stream_count = s->page_stream_count;
+		r_lod.page_positions_quantized = s->page_positions_quantized;
 		for (uint32_t i = 0; i < GeometryPageBuilder::MAX_STREAMS; i++) {
 			r_lod.page_stream_strides[i] = s->page_stream_strides[i];
 		}
@@ -1764,6 +1782,10 @@ void RTClusters::_static_free_level(StaticSurface &r_surface, StaticLevel &r_lev
 		static_bytes -= r_level.bytes;
 	}
 	r_level.storage = RID();
+	if (r_level.pool_offset != UINT64_MAX) {
+		level_ranges.free(r_level.pool_offset, r_level.bytes, RSG::rasterizer->get_frame_number()); // Back once no frame in flight can trace it.
+		r_level.pool_offset = UINT64_MAX;
+	}
 	r_level.bytes = 0;
 	if (r_level.light_table.is_valid()) {
 		rd->free_rid(r_level.light_table);
@@ -1802,6 +1824,29 @@ void RTClusters::_static_level_light_table(const StaticSurface &p_surface, Stati
 		RD::get_singleton()->set_resource_name(r_level.light_table, "RT cluster level light triangles");
 		r_level.light_triangles = triangles;
 	}
+}
+
+bool RTClusters::_level_pool_init() {
+	if (level_pool_tried) {
+		return level_pool.is_valid();
+	}
+	level_pool_tried = true;
+	const int64_t mb = int64_t(GLOBAL_GET("rendering/streaming/level_blas_pool_mb"));
+	if (mb <= 0) {
+		return false;
+	}
+	RD *rd = RD::get_singleton();
+	const uint64_t size = MIN(uint64_t(mb) << 20, uint64_t(UINT32_MAX) & ~uint64_t(0xFFFF));
+	// One alignment more, so ranges can start at the first aligned address whatever offset the allocator gives the
+	// buffer (the geometry pool's lesson: suballocated buffers start at any 256 bytes).
+	const uint64_t align = MAX(uint64_t(rd->get_cluster_acceleration_structure_capabilities().cluster_alignment), uint64_t(256));
+	level_pool = rd->storage_buffer_create(uint32_t(size + align), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT);
+	ERR_FAIL_COND_V_MSG(level_pool.is_null(), false, "Cached cluster LOD levels: the level BLAS pool could not be created; levels keep their own buffers.");
+	rd->set_resource_name(level_pool, "Level BLAS pool");
+	level_pool_size = size;
+	const uint64_t base = rd->buffer_get_device_address(level_pool);
+	level_ranges.reset(_rt_align_up(base, align) - base, size);
+	return true;
 }
 
 void RTClusters::_static_free_surface(StaticSurface *p_surface) {
@@ -1977,6 +2022,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		struct Op {
 			RD::ClusterOperationLimits limits;
 			LocalVector<uint8_t> records;
+			uint64_t record_bytes = 0;
 			uint32_t count = 0;
 			uint64_t staging = 0;
 			uint64_t scratch = 0;
@@ -1984,6 +2030,36 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		Op ops[2]; // Instantiations, page triangles.
 		ops[0].limits.operation = RD::CLUSTER_OPERATION_INSTANTIATE;
 		ops[1].limits.operation = RD::CLUSTER_OPERATION_BUILD_TRIANGLES;
+		// Step 5d: the page loads' records written on the GPU from the pages themselves (vk_lod_clusters'
+		// stream_update_scene), one 32-byte job per group; the host still checks each page cluster against its template.
+		if (page_count > 0 && !page_records_tried) {
+			page_records_tried = true;
+			if (bool(GLOBAL_GET("rendering/streaming/gpu_page_clas_records")) && page_records.initialize(rd) && page_records.get_record_size() != caps.triangle_record_size) {
+				page_records.finalize();
+			}
+		}
+		// Quantized pages (docs/ideas/geometry-page-quantization.md): CLAS build from float3, so their clusters are
+		// decoded on the CPU into one positions buffer first, as vk_lod_clusters decodes groups before upload; the
+		// read is GeometryPageBuilder::read_quantized_positions(), the shaders' read. Their records stay on the CPU.
+		uint64_t quantized_vertices = 0;
+		for (uint32_t i = 0; i < pending.size(); i++) {
+			GeometryStreaming::GroupClusters gc;
+			if (pending[i].surface->streaming != 0xFFFFFFFFu && streaming && streaming->get_group_clusters(pending[i].surface->streaming, pending[i].group, gc) && gc.header->quantized == 1) {
+				for (uint32_t c = 0; c < gc.cluster_count; c++) {
+					quantized_vertices += gc.clusters[c].vertex_count();
+				}
+			}
+		}
+		uint64_t positions_address = 0;
+		LocalVector<float> page_positions;
+		if (quantized_vertices > 0) {
+			ERR_FAIL_COND_V(!_ensure_buffer(static_positions, static_positions_capacity, quantized_vertices * 12, false, "RT cluster static page positions"), ERR_OUT_OF_MEMORY);
+			positions_address = rd->buffer_get_device_address(static_positions);
+			page_positions.reserve(quantized_vertices * 3);
+		}
+		const bool gpu_records = page_count > 0 && page_records.is_initialized() && quantized_vertices == 0;
+		LocalVector<PageClasRecords::Job> page_jobs;
+		LocalVector<float> decoded;
 		for (uint32_t i = 0; i < pending.size(); i++) {
 			const Pending &p = pending[i];
 			const RTClusterTemplate *t = p.surface->source;
@@ -2001,6 +2077,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 					const RTClusterPartition::Cluster &cluster = t->partition.clusters[k];
 					record.template_address = t->base_address + uint64_t(k) * t->stride;
 					rd->cluster_encode_instantiate(record, op.records.ptr() + uint64_t(op.count) * record_size);
+					op.record_bytes += record_size;
 					op.count++;
 					op.limits.max_cluster_triangles = MAX(op.limits.max_cluster_triangles, cluster.triangle_count);
 					op.limits.max_cluster_vertices = MAX(op.limits.max_cluster_vertices, cluster.vertex_count);
@@ -2018,12 +2095,30 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				for (uint32_t si = 0; si < GeometryPageBuilder::MAX_STREAMS; si++) {
 					p.surface->page_stream_strides[si] = gc.header->stream_strides[si];
 				}
-			} else if (p.surface->page_stream_count != gc.header->stream_count || memcmp(p.surface->page_stream_strides, gc.header->stream_strides, sizeof(p.surface->page_stream_strides)) != 0) {
+				p.surface->page_positions_quantized = gc.header->quantized == 1;
+			} else if (p.surface->page_stream_count != gc.header->stream_count || p.surface->page_positions_quantized != (gc.header->quantized == 1) || memcmp(p.surface->page_stream_strides, gc.header->stream_strides, sizeof(p.surface->page_stream_strides)) != 0) {
 				p.surface->page_streams_mixed = true;
 			}
 			uint32_t table[4 * STATIC_GROUP_CLUSTERS];
 			const uint32_t record_size = caps.triangle_record_size;
-			op.records.resize(op.records.size() + uint64_t(n) * record_size);
+			if (gpu_records) {
+				PageClasRecords::Job job;
+				job.page_address = gc.page_address;
+				job.cluster_count = n;
+				job.first_record = op.count;
+				job.table_address = rd->buffer_get_device_address(p.surface->page_clusters);
+				job.first_cluster_offset = uint32_t(reinterpret_cast<const uint8_t *>(gc.clusters) - reinterpret_cast<const uint8_t *>(gc.header)); // The directory mirrors the page.
+				job.positions_offset = gc.header->stream_offsets[0];
+				page_jobs.push_back(job);
+			} else {
+				op.records.resize(op.records.size() + uint64_t(n) * record_size);
+			}
+			// The group's table rows: one update when its clusters are consecutive hierarchy clusters (the builder
+			// keeps them so), else one a row.
+			bool consecutive = true;
+			for (uint32_t c = 1; c < n; c++) {
+				consecutive = consecutive && gc.clusters[c].source_cluster == gc.clusters[0].source_cluster + c;
+			}
 			for (uint32_t c = 0; c < n; c++) {
 				const GeometryPageBuilder::PageCluster &pc = gc.clusters[c];
 				// The page's cluster and the template's must be the same triangles in the same order (pages keep the
@@ -2038,23 +2133,44 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				record.vertex_count = pc.vertex_count();
 				record.index_size = 1;
 				record.index_address = gc.page_address + pc.index_offset;
-				ERR_FAIL_COND_V(gc.header->stream_strides[0] != 12, ERR_BUG); // Stream 0: float3 positions, compressed meshes too.
-				record.vertex_address = gc.page_address + gc.header->stream_offsets[0] + uint64_t(pc.first_vertex) * 12;
+				if (gc.header->quantized == 1) {
+					const uint32_t cluster_in_page = uint32_t((reinterpret_cast<const uint8_t *>(&pc) - reinterpret_cast<const uint8_t *>(gc.header) - gc.header->clusters_offset) / sizeof(GeometryPageBuilder::PageCluster));
+					ERR_FAIL_COND_V(!GeometryPageBuilder::read_quantized_positions(reinterpret_cast<const uint8_t *>(gc.header), gc.header->size, cluster_in_page, decoded), ERR_BUG);
+					record.vertex_address = positions_address + uint64_t(page_positions.size()) * 4;
+					for (float f : decoded) {
+						page_positions.push_back(f);
+					}
+				} else {
+					ERR_FAIL_COND_V(gc.header->stream_strides[0] != 12, ERR_BUG); // Stream 0: float3 positions, compressed meshes too.
+					record.vertex_address = gc.page_address + gc.header->stream_offsets[0] + uint64_t(pc.first_vertex) * 12;
+				}
 				record.vertex_stride = 12;
 				record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
-				rd->cluster_encode_triangles(record, op.records.ptr() + uint64_t(op.count) * record_size);
+				if (!gpu_records) {
+					rd->cluster_encode_triangles(record, op.records.ptr() + uint64_t(op.count) * record_size);
+				}
+				op.record_bytes += record_size;
 				table[c * 4 + 0] = cluster.first_triangle;
 				table[c * 4 + 1] = uint32_t(reinterpret_cast<const uint8_t *>(&pc) - reinterpret_cast<const uint8_t *>(gc.header)); // The directory mirrors the page.
 				table[c * 4 + 2] = uint32_t(gc.page_address);
 				table[c * 4 + 3] = uint32_t(gc.page_address >> 32);
 				// Hits only read rows of built levels, built after this (the table update orders before the trace).
-				rd->buffer_update(p.surface->page_clusters, 16 + uint64_t(pc.source_cluster) * 16, 16, table + c * 4);
+				if (!consecutive) {
+					rd->buffer_update(p.surface->page_clusters, 16 + uint64_t(pc.source_cluster) * 16, 16, table + c * 4);
+				}
 				op.count++;
 				op.limits.max_cluster_triangles = MAX(op.limits.max_cluster_triangles, record.triangle_count);
 				op.limits.max_cluster_vertices = MAX(op.limits.max_cluster_vertices, record.vertex_count);
 				op.limits.max_total_triangles += record.triangle_count;
 				op.limits.max_total_vertices += record.vertex_count;
 			}
+			if (consecutive && n > 0) {
+				rd->buffer_update(p.surface->page_clusters, 16 + uint64_t(gc.clusters[0].source_cluster) * 16, n * 16, table);
+			}
+		}
+		if (!page_positions.is_empty()) {
+			// Read by the builds below through their records' addresses: uploaded first, in the same frame.
+			rd->buffer_update(static_positions, 0, uint32_t(page_positions.size() * 4), page_positions.ptr());
 		}
 		uint64_t staging_total = 0;
 		uint64_t scratch_max = 0;
@@ -2068,7 +2184,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			rd->cluster_get_build_sizes(op.limits, op.staging, op.scratch);
 			staging_total += _rt_align_up(op.staging + caps.cluster_alignment, 256);
 			scratch_max = MAX(scratch_max, op.scratch);
-			records_total += _rt_align_up(op.records.size(), 256);
+			records_total += _rt_align_up(op.record_bytes, 256);
 		}
 		ERR_FAIL_COND_V(!_ensure_buffer(static_records, static_records_capacity, records_total, false, "RT cluster static records"), ERR_OUT_OF_MEMORY);
 		ERR_FAIL_COND_V(!_ensure_buffer(static_staging, static_staging_capacity, staging_total, true, "RT cluster static staging"), ERR_OUT_OF_MEMORY);
@@ -2080,7 +2196,11 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			if (op.count == 0) {
 				continue;
 			}
-			rd->buffer_update(static_records, records_at, uint32_t(op.records.size()), op.records.ptr());
+			if (&op == &ops[1] && gpu_records) {
+				page_records.write(page_jobs, static_records, records_at);
+			} else {
+				rd->buffer_update(static_records, records_at, uint32_t(op.records.size()), op.records.ptr());
+			}
 			RD::ClusterBuildInfo build;
 			build.limits = op.limits;
 			build.count = op.count;
@@ -2095,7 +2215,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			build.implicit_offset = staging_at;
 			const Error err = rd->cluster_build(build);
 			ERR_FAIL_COND_V(err != OK, err);
-			records_at += _rt_align_up(op.records.size(), 256);
+			records_at += _rt_align_up(op.record_bytes, 256);
 			staging_at += _rt_align_up(op.staging + caps.cluster_alignment, 256);
 			built_at += op.count;
 		}
@@ -2110,7 +2230,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				built += (kv.value->streaming != 0xFFFFFFFFu && level.built) ? 1 : 0;
 			}
 		}
-		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d page_clusters=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_page_loads));
+		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d page_clusters=%d level_pool_mb=%.1f level_pool_used_mb=%.1f level_pool_fallbacks=%d level_pool_evictions=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_page_loads, level_pool_size / 1048576.0, level_ranges.get_used() / 1048576.0, int64_t(level_pool_fallbacks), int64_t(level_pool_evictions)));
 	}
 	if (!loads.is_empty() || !unloads.is_empty()) {
 		static_pool.update(unloads, loads, loads.is_empty() ? RID() : static_built_sizes, loads.is_empty() ? RID() : static_built_addresses);
@@ -2126,6 +2246,20 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		uint32_t first_address;
 	};
 	LocalVector<Building> building;
+	// _level_pool_init() tries once a run: a failed pool (no memory) stays off, levels keep buffers of their own.
+	const bool use_pool = _level_pool_init();
+	struct Victim {
+		StaticSurface *surface;
+		StaticLevel *level;
+	};
+	struct VictimOrder {
+		bool operator()(const Victim &a, const Victim &b) const { return a.level->used_frame > b.level->used_frame; }
+	};
+	LocalVector<Victim> victims;
+	bool victims_listed = false;
+	if (use_pool) {
+		level_ranges.release(p_frame, uint64_t(rd->get_frame_delay()) + 1); // Lesson 28: past the frame ring.
+	}
 	uint32_t total_clusters = 0;
 	uint32_t max_clusters = 0;
 	for (KeyValue<uint64_t, StaticSurface *> &kv : static_surfaces) {
@@ -2147,6 +2281,44 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			uint64_t unused = 0;
 			rd->cluster_get_build_sizes(one, blas_size, unused);
 			level.bytes = blas_size + caps.cluster_alignment;
+			if (ready && blas_size > 0 && level.bytes <= UINT32_MAX && use_pool) {
+				// The pool: the same size as a buffer of its own, rounded to the alignment so every range stays aligned.
+				const uint64_t align = MAX(uint64_t(caps.cluster_alignment), uint64_t(256));
+				level.bytes = _rt_align_up(blas_size, align);
+				uint64_t offset = 0;
+				const bool placed = level_ranges.alloc(level.bytes, offset);
+				if (!placed) {
+					// Evict the levels unused longest (never one traced this frame, only through _static_free_level())
+					// until what is free plus what is waiting for its frames to finish would hold this one. Evicted
+					// ranges come back frames later, so this level builds then; meanwhile it falls back.
+					if (!victims_listed) {
+						// Once a flush: the pool's built levels not traced this frame, unused longest last.
+						victims_listed = true;
+						for (KeyValue<uint64_t, StaticSurface *> &other : static_surfaces) {
+							for (StaticLevel &l : other.value->levels) {
+								if (l.built && l.pool_offset != UINT64_MAX && l.used_frame != p_frame) {
+									victims.push_back({ other.value, &l });
+								}
+							}
+						}
+						victims.sort_custom<VictimOrder>();
+					}
+					// Contiguous room, waiting ranges included: a sum of scattered ranges would evict forever.
+					while (level_ranges.get_largest_run_with_waiting() < level.bytes && !victims.is_empty()) {
+						const Victim v = victims[victims.size() - 1];
+						victims.resize(victims.size() - 1);
+						if (v.level->built && v.level->pool_offset != UINT64_MAX) {
+							_static_free_level(*v.surface, *v.level);
+							level_pool_evictions++;
+						}
+					}
+				}
+				if (!placed) {
+					level_pool_fallbacks++; // Its copies keep the nearest coarser built level (use_static_level()).
+					continue;
+				}
+				level.pool_offset = offset;
+			}
 			if (ready && blas_size > 0 && level.bytes <= UINT32_MAX) {
 				building.push_back({ s, &level, total_clusters });
 				total_clusters += level.clusters.size();
@@ -2184,16 +2356,24 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			at += n;
 			i += n;
 		}
-		const uint64_t bytes = level.bytes;
-		level.storage = rd->storage_buffer_create(uint32_t(bytes), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT);
-		ERR_FAIL_COND_V(!level.storage.is_valid(), ERR_OUT_OF_MEMORY);
-		rd->set_resource_name(level.storage, "RT cluster LOD level BLAS");
-		level.bytes = bytes;
-		static_bytes += bytes;
-		const uint64_t base = rd->buffer_get_device_address(level.storage);
-		const uint64_t offset = _rt_align_up(base, caps.cluster_alignment) - base;
-		blas_destinations[b] = base + offset;
-		level.blas = rd->blas_create_from_cluster(level.storage, offset);
+		if (level.pool_offset != UINT64_MAX) {
+			// A new view RID each build, so persistent TLAS slots see the change and re-push their rows.
+			const uint64_t base = rd->buffer_get_device_address(level_pool);
+			ERR_FAIL_COND_V((base + level.pool_offset) % MAX(caps.cluster_alignment, 1u) != 0, ERR_BUG);
+			blas_destinations[b] = base + level.pool_offset;
+			level.blas = rd->blas_create_from_cluster(level_pool, level.pool_offset);
+		} else {
+			const uint64_t bytes = level.bytes;
+			level.storage = rd->storage_buffer_create(uint32_t(bytes), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT);
+			ERR_FAIL_COND_V(!level.storage.is_valid(), ERR_OUT_OF_MEMORY);
+			rd->set_resource_name(level.storage, "RT cluster LOD level BLAS");
+			level.bytes = bytes;
+			static_bytes += bytes;
+			const uint64_t base = rd->buffer_get_device_address(level.storage);
+			const uint64_t offset = _rt_align_up(base, caps.cluster_alignment) - base;
+			blas_destinations[b] = base + offset;
+			level.blas = rd->blas_create_from_cluster(level.storage, offset);
+		}
 		_static_level_light_table(*s, level);
 		RD::ClusterBottomLevelRecord record;
 		record.cluster_count = level.clusters.size();

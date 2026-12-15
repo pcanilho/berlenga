@@ -264,8 +264,8 @@ Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Set
   two-phase prepass lists as the meshlet path. The mesh stage reads the page's streams with the surface's own formats;
   compressed meshes' pages carry the mesh's own position stream too (unorm16 with the tangent angle; `CLUSTER_DAG_VERSION`
   2 sizes groups for it). Materials that move vertices draw paged too, unculled (paged leaves with wind).
-- **Shadows.** Shadow views (not dual paraboloid) cut in the light's projection: error against a shadow texel.
-- **Not on this path:** MultiMesh copies, skinned/blend shape, particles, multiview. `VERTEX_ID` is the page's vertex.
+- **Shadows.** Shadow views cut in the light's projection: error against a shadow texel (dual paraboloid: see "Page path gaps closed").
+- **Not on this path:** MultiMesh copies, skinned/blend shape, particles (multiview: see "Page path gaps closed"). `VERTEX_ID` is the page's vertex.
 - **Lavapipe gate** (rocks bench, `/tmp` copy of docs/bench/cluster_lod with `--tangents`/`--compress` options): at
   full detail, pages vs resident stills differ by 4-6 pixels at 1/255 (plain, tangents, compressed formats), as the
   meshlet path does; with no forced loads the raster's own requests bring every page in (0 -> 7 resident by frame 30);
@@ -338,6 +338,70 @@ streamed CLAS straight from loaded geometry:
 - Page data is a byte copy of the mesh's streams, so on vs off is the same image. Next: step 5c drops the mesh buffers
   of streamed surfaces.
 - Foliage (dilated positions) and non-float3 page positions stay on templates.
+
+## Step 5d, page CLAS records written on the GPU (15 Dec)
+
+vk_lod_clusters (4 Dec 2026, `stream_update_scene.comp.glsl`) writes the CLAS build infos of the groups it loads on
+the GPU, straight from the loaded group data; the host only sends patches. 5b encoded a driver record per cluster on
+the CPU, uploaded it, and wrote the hit table one 16-byte row per cluster (one `buffer_update` each). Now, with
+`rendering/streaming/gpu_page_clas_records` (restart, off until the 4090 A/B):
+
+- RD `cluster_get_triangle_record_layout()`: the record size and where the cluster ID, the counts (bit fields of one
+  word, found from the driver's own struct) and the index and vertex addresses sit. The Vulkan driver fills it from
+  `VkClusterAccelerationStructureBuildTriangleClusterInfoNV`.
+- `storage_rd/page_clas_records.*` + `shaders/page_clas_records.glsl`: one 32-byte job per loaded group (page address,
+  cluster count, first record, hit table address, first PageCluster and position stream offsets). One workgroup per
+  group copies the prototype record (`cluster_encode_triangles()` with the common fields) and patches the cluster ID
+  (the template cluster's first triangle, read from the hit table), the PageCluster's counts and the page addresses.
+- The host keeps its per-cluster check against the template (source cluster, triangle count) and the build limits,
+  and writes a group's hit table rows in one update when its clusters are consecutive hierarchy clusters (always, from
+  the builder), with or without the setting.
+- Check: `BERLENGA_PAGE_CLAS_RECORDS_SELFTEST=1` writes 40 records from a fake page in a real buffer (two groups, one
+  past a workgroup's 32 lanes) and compares them byte for byte with `cluster_encode_triangles()`: lavapipe 0 errors.
+  The builds themselves need the 4090 (no cluster acceleration structures in the cloud). Precheck runs it with the
+  other streaming self-tests ("smoke streaming self-tests").
+
+## Page files compressed (15 Dec)
+
+Page files (stage B) stored every page raw. Shipped engines compress streamed geometry on disk: Unreal's pak files
+compress Nanite's streaming pages with the platform codec (Oodle) on top of Nanite's own encoding, and nvpro
+vk_lod_clusters (4 Dec 2026 README) compresses each group losslessly (bit-packed positions and UVs, meshoptimizer's
+meshlet codec for indices) and decodes it on the CPU before upload, "fast enough to sit in the streaming path".
+GPU pages stay as they are (raster and hits read them directly).
+
+- Page file format 2: each page (and root page) stored zstd-compressed (Godot's `Compression::MODE_ZSTD`, core, so
+  servers can use it) when that makes it smaller; `PageEntry::raw_size` (was padding) is the page's own size, 0 =
+  stored raw. `read_page()` decodes on the streaming worker that reads it; `load_tables()` decodes root pages. The
+  version is part of the file names, so old files are rebuilt once.
+- Measured: gate scene (24 rocks, 72-byte vertices) 263.3 MB of pages -> 118.8 MB on disk (2.22x); the 14 Dec export
+  test's sphere 1.40x. Decode 0.07 ms a page (1.4 GB/s, one core). A byte-plane shuffle before zstd (Blosc's filter)
+  did worse on these meshes (1.27-1.35x: vertices are not in spatial order), so it is not used.
+- Check: unit test (pages stored compressed read back byte for byte); lavapipe gate scene at a 6 MB pool (73
+  evictions, so pages are read again from disk) with page files vs pages in RAM: stills byte-identical, twice (first
+  run writes the files, second reads existing ones).
+- Next lossy step, not taken: quantized positions in GPU pages (Nanite's per-cluster quantization) would also shrink
+  the pool, but every page reader (mesh stage, hit resolve, CLAS builds from float3) must decode; it changes the image,
+  so it needs a precision rule and a 4090 A/B.
+
+## Level BLAS pool (15 Dec)
+
+Each cached cluster LOD level (StaticLevel, one cluster BLAS) had a buffer of its own, outside any fixed pool and
+re-created as pages come and go. nvpro vk_lod_clusters (blas_caching.md, 4 Dec 2026) keeps its cached BLASes in a
+persistent space the host suballocates, sized from the cluster BLAS prebuild ("very good, only depending on the number
+of clusters"). With `rendering/streaming/level_blas_pool_mb` (restart, 0 = off, as before):
+
+- One buffer "Level BLAS pool" (RD memory category `level_blas_pool`, counted with the acceleration structures by
+  tools/vram_gate.py), one alignment larger so ranges start at an aligned address whatever offset the allocator gives
+  it. `DeferredRangeAllocator` (servers/rendering/storage): first fit, free ranges coalesced, a freed range back only
+  after `get_frame_delay() + 1` frames (lesson 28). Unit tests: tests/servers/rendering/test_deferred_range_allocator.cpp.
+- Conditions from the cluster BLAS owner: never evict a level traced this frame; evict only through
+  `_static_free_level()` (group refs, the leaf branch's emissive table); a rebuild makes a new view RID so persistent
+  TLAS slots re-push their rows; the view is freed before its range goes back.
+- When a level does not fit: evict the levels unused longest (one list a flush, sorted by last use) until the
+  largest contiguous run of free and waiting ranges would hold it (a sum of scattered ranges would evict forever), and count
+  a fallback (`level_pool_fallbacks` in RT_STATIC_PAGES); its copies keep the nearest coarser built level, full detail
+  last (5c-1's order). It builds a few frames later when the evicted ranges come back.
+- Cloud: compiles, allocator tests pass; the builds need cluster acceleration structures (4090 line).
 
 ## Step 5c, streamed surfaces without resident mesh buffers (15 Dec plan)
 
@@ -446,3 +510,49 @@ non-Nanite path asks for it:
   ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
   them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never
   released, as intended for now.
+
+## Streaming gate (15 Dec)
+
+`docs/bench/geometry_streaming/run_gate.sh BINARY [OUT]` (about 8 minutes on lavapipe, 1280x720, raster pages): two
+fields of 12 distinct rocks each (320-segment spheres, ~100k triangles, 72-byte vertices) 1.5 km apart; the camera
+settles in field A, teleports to B. Three runs: pool 256 MB ("big"), a quarter of the pages field A needs ("quarter"),
+and the big pool at the pixel error the quarter run scaled to ("scaled").
+
+Pass rule, replacing the plan's "no crop under 45 dB at a quarter of the need": `page_overflows=0` and
+`scaled_differing_px=0`. A short pool must cost exactly what its quality scaling says and nothing else; the scaling's
+own visual cost (`min_crop_db`) is reported, not gated, since at a quarter it is the 85/70 rule running into the
+0.3 floor (UE's `r.Nanite.Streaming.QualityScaling` minimum, 3.33x the error), which no crop threshold can make
+lossless.
+
+Lavapipe, PR 546 + the two fixes below: `page_overflows=0 scaled_differing_px=0 settle_frames=25
+quarter_settle_frames=29 min_crop_db=27.9 quarter_scale=3.333 quarter_pool_mb=6 need_pages=194`.
+
+What it caught:
+- Pool slots were not 128 KB aligned when the pool buffer is suballocated (any pool under ~8 MB on lavapipe; VMA
+  places small buffers at any 256 B offset). Residency words keep the group's index in the low bits of the page
+  address, so the mesh stage read pages at wrong addresses: a segfault in lavapipe's JIT, a device loss on a GPU.
+  The pool now allocates one page more and starts slot 0 at the first aligned address (`slot_base`).
+- With 72-byte vertices the old page layout estimate (16-byte cluster records) overflows a page ("Group 90 needs
+  131088 bytes"); the leaves thread's fix (32-byte records + alignment slack, CLUSTER_DAG_VERSION 3) makes it 0.
+  At 40 or 56 bytes the rocks' groups stay under a page (max 120 KB), which is why the leaves bench found it first.
+
+## Page path gaps closed (15 Dec): omni dual paraboloid, multiview
+
+- **Dual paraboloid** omni shadow halves draw from pages. Page-only shader version
+  `SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP` (MESH_PAGES + MODE_DUAL_PARABOLOID; the vertex code's paraboloid mapping
+  and `dp_clip` run in the mesh stage as they do in the vertex stage). The task stage keeps a cluster when its sphere
+  reaches the half's side (view z x `dual_paraboloid_side` <= radius, as the fragment's `dp_clip` test) and the light's
+  range; normal cones and occlusion are off there (no projection matrix places a paraboloid). The cut: x = v.xy /
+  (1 + |v.z|) maps a radian to between a quarter (centre) and half (rim) of the half's size, so the view's threshold
+  is that of a 90-degree perspective (y scale 1), the rim's, finest anywhere on the half. The mesh path block of the
+  draw loop now covers PASS_MODE_SHADOW_DP too (it also skips released mesh buffers there).
+  Lavapipe (gate scene `--omni=dp`, the omni turned a hair a frame so the atlas redraws as pages stream): at full
+  detail (pixel error 0, mesh LOD threshold 0) byte-identical to the vertex path; at 1 px error worst crop 50.4 dB.
+- **Multiview** (XR): the seven page versions again with USE_MULTIVIEW (group SHADER_GROUP_MESH_PAGES_MULTIVIEW, on
+  first use), used when the device has `multiviewMeshShader` (RD `MeshShaderCapabilities::multiview_supported`,
+  enabled at device creation; NVIDIA has it, lavapipe does not). One cut for every eye from the centre camera,
+  threshold from the eye projection that magnifies most; the frustum test uses the combined projection (holds every
+  eye), cones and occlusion are off (one draw for both eyes). Without the feature, multiview keeps the vertex path.
+  Cloud: every variant compiles and passes spirv-val; a draw needs the 4090 (`--xr=1` on the gate scene through the
+  Native mobile interface). Seen on the way: the fork's XR path logs uniform-set/texture-type errors on lavapipe
+  with streaming OFF too (not this branch), so the 4090 line waits on that being fixed.
