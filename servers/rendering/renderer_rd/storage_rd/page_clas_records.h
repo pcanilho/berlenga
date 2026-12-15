@@ -35,17 +35,23 @@ public:
 		uint32_t first_record = 0; // In this write's records.
 		uint64_t table_address = 0; // The surface's hit table: row 1 + source cluster, x = its first triangle.
 		uint32_t first_cluster_offset = 0; // Bytes from the page start to the group's first PageCluster.
-		uint32_t positions_offset = 0; // Bytes from the page start to its float3 position stream.
+		uint32_t positions_offset = 0; // Bytes from the page start to its position stream (float3, or the block table).
+		// Quantized pages: the positions buffer's device address and the job's first vertex there; the clusters'
+		// positions are decoded into it (vertex counts summed in cluster order) and the records point there.
+		uint64_t positions_address = 0;
+		uint32_t first_position_vertex = 0;
+		uint32_t quantized = 0;
 	};
-	static_assert(sizeof(Job) == 32);
+	static_assert(sizeof(Job) == 48);
 
 	bool initialize(RenderingDevice *p_rd);
 	void finalize();
 	bool is_initialized() const { return rd != nullptr; }
 	uint32_t get_record_size() const { return layout.size; }
-	// Writes the jobs' records at p_records + p_records_offset (a multiple of 4), job.first_record records in. The
-	// RenderingDevice graph orders it before builds that read p_records.
-	void write(const LocalVector<Job> &p_jobs, RID p_records, uint64_t p_records_offset);
+	// Writes the jobs' records at p_records + p_records_offset (a multiple of 4), job.first_record records in, and the
+	// decoded positions of quantized jobs into p_positions (whose address the jobs hold; may be null without them).
+	// The RenderingDevice graph orders it before builds that read p_records.
+	void write(const LocalVector<Job> &p_jobs, RID p_records, uint64_t p_records_offset, RID p_positions = RID());
 
 	// BERLENGA_PAGE_CLAS_RECORDS_SELFTEST=1: fake pages in a real buffer, records from the GPU compared byte for byte
 	// with cluster_encode_triangles() on the host. Runs without cluster acceleration structures (lavapipe).
@@ -79,4 +85,6 @@ private:
 	uint64_t jobs_capacity = 0;
 	RID uniform_set;
 	RID uniform_set_records;
+	RID uniform_set_positions;
+	RID no_positions; // Bound when a write has no quantized jobs.
 };

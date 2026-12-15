@@ -85,8 +85,11 @@ cluster would need more than 21 bits on an axis (single meshes past ~500 m; test
   streams read as before. Motion vectors decode the same way (static pages).
 - Hit resolve (`rt_resolve_streamed`): a quantized page sets `position_stride` to `RT_POSITIONS_QUANTIZED |
   (P + 64) << 24 | block offset`; `fetch_object_position` decodes from it.
-- CLAS builds (`_flush_static`): CLAS input needs float3, so a load decodes its clusters on the host
-  (`GeometryPageBuilder::read_quantized_positions`) into `static_positions` and the records point there (as
-  vk_lod_clusters builds from transient positions). GPU-written records (5d) stay off for such loads for now.
+- CLAS builds (`_flush_static`): CLAS input needs float3, so a load decodes its clusters into `static_positions`
+  and the records point there (as vk_lod_clusters builds from transient positions). With GPU-written records (5d,
+  `gpu_page_clas_records`) the record pass decodes them (job: positions address, first vertex, quantized flag; a
+  cluster's place = the job's first vertex + the vertex counts of the clusters before it); otherwise the host does
+  (`GeometryPageBuilder::read_quantized_positions`). Self-test `BERLENGA_PAGE_CLAS_RECORDS_SELFTEST`: 6 quantized
+  clusters (widths 0 to 21 bits, 705 vertices) decoded on the GPU byte-identical to the host read, records too.
 - Unit test "Quantized positions read back on one grid": every vertex within half a step, on the grid, attributes
   untouched, P drops for a tall mesh.

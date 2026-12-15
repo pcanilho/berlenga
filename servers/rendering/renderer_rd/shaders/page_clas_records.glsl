@@ -17,12 +17,16 @@
 //                    hit's gl_PrimitiveID + gl_ClusterIDNV indexes the hierarchy's triangles as instantiated CLAS do.
 //   counts         = the PageCluster's triangle and vertex counts.
 //   index address  = page + PageCluster.index_offset (8-bit indices local to the cluster).
-//   vertex address = page + stream 0 offset + first vertex * 12 (float3 positions).
+//   vertex address = page + stream 0 offset + first vertex * 12 (float3 positions); for a quantized page
+//                    (docs/ideas/geometry-page-quantization.md) the cluster's positions are decoded here into the
+//                    positions buffer, as GeometryPageBuilder::read_quantized_positions() does on the host, and the
+//                    record points there (CLAS builds take float3).
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
-// Per job (group), two uvec4: (page address lo, hi, cluster count, first record), (table address lo, hi, byte offset
-// of the group's first PageCluster in the page, byte offset of the page's position stream).
+// Per job (group), three uvec4: (page address lo, hi, cluster count, first record), (table address lo, hi, byte offset
+// of the group's first PageCluster in the page, byte offset of the page's position stream), (positions buffer address
+// lo, hi, the job's first vertex there, 1 when the page is quantized).
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
 	uvec4 data[];
 }
@@ -38,6 +42,12 @@ layout(set = 0, binding = 2, std430) restrict readonly buffer Prototype {
 	uint data[];
 }
 prototype;
+
+// Decoded float3 positions of quantized pages (bits of floats), read by the builds through the records' addresses.
+layout(set = 0, binding = 3, std430) restrict writeonly buffer Positions {
+	uint data[];
+}
+positions;
 
 layout(push_constant, std430) uniform Params {
 	uint job_count;
@@ -69,13 +79,30 @@ uvec2 add_address(uvec2 p_address, uint p_bytes) {
 	return uvec2(lo, p_address.y + carry);
 }
 
+// GeometryPageBuilder's quantized block: int32 min[3], widths (x | y << 5 | z << 10), offsets packed LSB first.
+uint block_bits(PageWords p_block, uint p_at, uint p_bits) {
+	const uint word = 4u + (p_at >> 5u);
+	const uint shift = p_at & 31u;
+	uint value = p_block.v[word] >> shift;
+	if (shift != 0u) {
+		value |= p_block.v[word + 1u] << (32u - shift);
+	}
+	return p_bits == 0u ? 0u : value & ((1u << p_bits) - 1u);
+}
+
+uint cluster_vertex_count(uvec2 p_page, uint p_cluster_offset) {
+	return ((PageWords(add_address(p_page, p_cluster_offset)).v[2] >> 16u) & 0xFFu) + 1u;
+}
+
 void main() {
 	uint job = gl_WorkGroupID.x;
 	if (job >= params.job_count) {
 		return;
 	}
-	uvec4 a = jobs.data[job * 2u];
-	uvec4 b = jobs.data[job * 2u + 1u];
+	uvec4 a = jobs.data[job * 3u];
+	uvec4 b = jobs.data[job * 3u + 1u];
+	uvec4 q = jobs.data[job * 3u + 2u];
+	const bool quantized = q.w == 1u;
 	uvec2 page = a.xy;
 	uint cluster_count = a.z;
 	uint first_record = a.w;
@@ -104,7 +131,35 @@ void main() {
 		uvec2 index_address = add_address(page, index_offset);
 		records.data[at + params.index_address_word] = index_address.x;
 		records.data[at + params.index_address_word + 1u] = index_address.y;
-		uvec2 vertex_address = add_address(page, positions_offset + first_vertex * 12u);
+		uvec2 vertex_address;
+		if (quantized) {
+			// This cluster's vertices follow those of the job's clusters before it (groups are small: a sum, no scan).
+			uint base = q.z;
+			for (uint k = 0u; k < c; k++) {
+				base += cluster_vertex_count(page, first_cluster_offset + k * 32u);
+			}
+			PageWords header = PageWords(page);
+			const uint cluster_in_page = (cluster_offset - header.v[7]) / 32u; // PageHeader.clusters_offset.
+			const float step = ldexp(1.0, -int(header.v[19])); // PageHeader.position_precision.
+			PageWords block = PageWords(add_address(page, PageWords(add_address(page, positions_offset)).v[cluster_in_page]));
+			const uint widths = block.v[3];
+			const uint bx = widths & 31u;
+			const uint by = (widths >> 5u) & 31u;
+			const uint bz = (widths >> 10u) & 31u;
+			const ivec3 lo = ivec3(int(block.v[0]), int(block.v[1]), int(block.v[2]));
+			for (uint v = 0u; v < vertex_count; v++) {
+				const uint at = v * (bx + by + bz);
+				const ivec3 offset = ivec3(int(block_bits(block, at, bx)), int(block_bits(block, at + bx, by)), int(block_bits(block, at + bx + by, bz)));
+				const vec3 position = vec3(lo + offset) * step;
+				const uint w = (base + v) * 3u;
+				positions.data[w + 0u] = floatBitsToUint(position.x);
+				positions.data[w + 1u] = floatBitsToUint(position.y);
+				positions.data[w + 2u] = floatBitsToUint(position.z);
+			}
+			vertex_address = add_address(q.xy, base * 12u);
+		} else {
+			vertex_address = add_address(page, positions_offset + first_vertex * 12u);
+		}
 		records.data[at + params.vertex_address_word] = vertex_address.x;
 		records.data[at + params.vertex_address_word + 1u] = vertex_address.y;
 	}
