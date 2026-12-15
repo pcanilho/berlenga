@@ -4009,10 +4009,13 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_budget_mb", PROPERTY_HINT_RANGE, "0,8192,1,or_greater"), 512);
+	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
 	GLOBAL_DEF("rendering/pathtracing/tiny_far_cull", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/path_core", PROPERTY_HINT_ENUM, "Megakernel,One Dispatch Per Bounce"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tiny_far_cull_pixels", PROPERTY_HINT_RANGE, "0.25,32,0.25"), 4.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/relative_origin_grid", PROPERTY_HINT_RANGE, "0,65536,1,suffix:m"), 64.0);
 	GLOBAL_DEF("rendering/pathtracing/transparency_at_output_size", true);
@@ -4084,6 +4087,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/geometry_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/max_page_uploads", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/min_page_age_frames", PROPERTY_HINT_RANGE, "1,240,1"), 16);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/clas_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);

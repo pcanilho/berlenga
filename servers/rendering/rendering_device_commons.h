@@ -985,6 +985,10 @@ public:
 		CLUSTER_OPERATION_BUILD_TEMPLATES,
 		CLUSTER_OPERATION_INSTANTIATE,
 		CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL,
+		// Moves CLAS to new addresses (explicit destinations): records are the source CLAS addresses
+		// (cluster_encode_move()). Streaming builds a group's CLAS into scratch, where their real size shows, then
+		// moves them into a persistent pool (nvpro vk_lod_clusters clas_allocation.md).
+		CLUSTER_OPERATION_MOVE_OBJECTS,
 	};
 
 	// The bounds of one cluster operation: the size query's input, and the build's (which must not exceed what
@@ -1005,6 +1009,9 @@ public:
 		// Templates and clusters may carry opacity micromaps (ClusterTemplateRecord::opacity_micromap_address). Must
 		// match between the templates and their instantiations.
 		bool allow_opacity_micromaps = false;
+		// CLUSTER_OPERATION_MOVE_OBJECTS: the most bytes the operation moves in all (sizes its scratch). The sources
+		// and destinations never overlap.
+		uint64_t max_moved_bytes = 0;
 	};
 
 	// Records the operations read from GPU memory, written in the driver's layout by cluster_encode_*().
@@ -1049,6 +1056,7 @@ public:
 		uint32_t template_record_size = 0;
 		uint32_t instantiate_record_size = 0;
 		uint32_t bottom_level_record_size = 0;
+		uint32_t move_record_size = 0;
 	};
 
 	/**************/

@@ -998,6 +998,9 @@ public:
 	FUNC2(scenario_set_camera_attributes, RID, RID)
 	FUNC2(scenario_set_fallback_environment, RID, RID)
 	FUNC2(scenario_set_compositor, RID, RID)
+	FUNC7(scenario_bake_material, RID, RID, const AABB &, const Transform3D &, const Projection &, RID, const Rect2i &)
+	FUNC1(scenario_bake_material_prepare, RID)
+	FUNC3R(bool, scenario_bake_material_is_ready, RID, RID, const AABB &)
 
 	/* INSTANCING API */
 	FUNCRIDSPLIT(instance)

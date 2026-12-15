@@ -112,6 +112,21 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_climate_map", "sampler2D" },
 		{ "terrain_climate_rect", "vec4" },
 		{ "weather_climate", "vec4" },
+		// The ground's virtual texture (Landscape3D's TerrainVirtualTexture publishes it): seven page atlases, the
+		// clipmap's indirection and its levels' windows, the side pages' hash table; params w 0 = none (the blend per
+		// pixel).
+		{ "terrain_vt_atlas0", "sampler2D" },
+		{ "terrain_vt_atlas1", "sampler2D" },
+		{ "terrain_vt_atlas2", "sampler2D" },
+		{ "terrain_vt_atlas3", "sampler2D" },
+		{ "terrain_vt_atlas4", "sampler2D" },
+		{ "terrain_vt_atlas5", "sampler2D" },
+		{ "terrain_vt_atlas6", "sampler2D" },
+		{ "terrain_vt_side_hash", "sampler2D" },
+		{ "terrain_vt_indirection", "sampler2D" },
+		{ "terrain_vt_levels", "sampler2D" },
+		{ "terrain_vt_params", "vec4" },
+		{ "terrain_vt_params2", "vec4" },
 	};
 	for (const auto &g : globals) {
 		if (ProjectSettings::get_singleton()->has_setting(String("shader_globals/") + g.name)) {

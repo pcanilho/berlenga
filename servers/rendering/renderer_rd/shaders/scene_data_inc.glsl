@@ -18,7 +18,7 @@
 #define SCENE_DATA_FLAGS_PEEL_BEHIND (1 << 12)
 #define SCENE_DATA_FLAGS_PEEL_ACTIVE (1 << 13)
 #define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
-// Bit 15 is taken by the terrain virtual texture's bake pass (claude/project-thread-0w9aor).
+#define SCENE_DATA_FLAGS_BAKE_PASS (1 << 15)
 #define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
 
 struct SceneData {
