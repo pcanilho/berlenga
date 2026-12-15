@@ -3726,6 +3726,27 @@ uint32_t RenderForwardClustered::_mm_band_lod(uint32_t p_lod_index, uint32_t p_s
 	return p_band == 0 ? p_lod_index : p_lod_index + p_skip + p_band;
 }
 
+bool RenderForwardClustered::_mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const {
+	const MultiMeshCull &c = mm_cull;
+	if (p_info.cull_command == 0 || p_info.cull_command > c.command_counters.size()) {
+		return false;
+	}
+	const uint32_t job = c.command_counters[p_info.cull_command - 1] / MM_CULL_MAX_BANDS;
+	ERR_FAIL_UNSIGNED_INDEX_V(job, c.jobs.size(), false);
+	const MultiMeshCull::Job &j = c.jobs[job];
+	r_list.list_buffer = c.list_buffer;
+	r_list.list_view_buffer = _mm_cull_list_view_buffer();
+	r_list.counter_buffer = c.counter_buffer;
+	r_list.counter_snapshot_buffer = c.counter_snapshot_buffer;
+	r_list.list_offset = j.list_offset;
+	r_list.count = j.count;
+	r_list.view_count = j.views == 0 ? 1 : ((j.views >> 24) & 0xF); // multimesh_cull.glsl's view_count
+	r_list.bands = MAX(p_info.cull_bands, 1u);
+	r_list.counter_index = j.counter;
+	r_list.job = job;
+	return true;
+}
+
 bool RenderForwardClustered::_mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const {
 	return mm_cull.record_ranges && (p_instance->fade_near || p_instance->fade_far) && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && p_instance->mesh_instance.is_null() && p_instance->instance_count >= MM_CULL_MIN_INSTANCES;
 }
