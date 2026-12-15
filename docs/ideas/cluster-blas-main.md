@@ -138,3 +138,27 @@ parent sphere and error), as in `vk_lod_clusters`.
   Requests: (surface, group, priority = projected error / threshold), a CPU list for now.
 - Persistent CLAS allocator (scratch build, then a move, 128 B units): the streaming thread writes it as a generic RD
   class (their step 5). Cached DAG levels (step 5 here) wait for it; nothing earlier needs it.
+
+## Paged MultiMesh copies (15 Dec, plan)
+
+Step 4 (PR 546) draws single-instance static surfaces from pages; plants are MultiMesh copies, so paged leaves need
+copies. Sources: nvpro `vk_lod_clusters` (instances seeded into a GPU traversal, frustum/HiZ culled per instance;
+distant instances that use one resident level skip the hierarchy walk), Nanite (instance cull, then a persistent
+node/cluster cull), Haar and Aaltonen 2015 / Wihlidal 2016 (compacted visible lists, indirect dispatch).
+
+- Records come from PR 441's MultiMesh cull (multimesh_cull.glsl): its per-view visible index list already applies
+  the frustum, visibility range and thinning bands, so paged copies draw exactly the plants the vertex path would.
+- Per record, the traversal only needs the rows whose own group can still be coarse enough to draw: a row draws only
+  if its group error, scaled, over the record's nearest distance exceeds the threshold. Rows are emitted sorted by own
+  group error, descending, so each record walks a prefix (binary search on the error); a far plant walks only its root
+  rows (the per-instance LOD range of vk_lod_clusters, without a second structure).
+- Passes per view: RECORDS (one thread per visible record: prefix length, allocate that many work items in a
+  compacted list, bump an indirect dispatch), TRAVERSE_MM (indirect, one thread per (record, row) work item: the same
+  resident cut as single instances, the record's transform from the MultiMesh buffer), FINISH. Entries carry the record
+  index in their spare word; the mesh path's MultiMesh branch places the copy by it (the record buffer, as its non-paged
+  MultiMesh draws do). Work items and entries are budgeted per frame; a job that overflows draws by the vertex path
+  that frame (as step 4's spill).
+- Cull spheres of copies grow by the mesh's declared displacement bound (custom AABB vs rest AABB, PR 441's
+  ClusterJob.displacement), since wind moves leaves past their rest clusters.
+- Gate: lavapipe meadow and bamboo shots, paged vs vertex path within step 4's 4-6 px at 1/255 with card reduction
+  forced on both sides; then with IN_CLUSTER_PAGES (card reduction off on the paged side) against full detail.
