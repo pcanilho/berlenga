@@ -796,6 +796,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						SceneState::MeshPushConstant mesh_push = {};
 						mesh_push.base_index = push_constant.base_index;
 						mesh_push.uv_offset = push_constant.uv_offset;
+						mesh_push.assembly = push_constant.assembly;
+						mesh_push.assembly_band_base = push_constant.assembly_band_base;
+						mesh_push.assembly_band_parts = push_constant.assembly_band_parts;
 						if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
 							mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, mesh_push.multimesh_motion_vectors_current_offset, mesh_push.multimesh_motion_vectors_previous_offset);
 						}

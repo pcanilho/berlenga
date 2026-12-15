@@ -463,6 +463,11 @@ protected:
 			uint32_t uv_offset;
 			uint32_t multimesh_motion_vectors_current_offset;
 			uint32_t multimesh_motion_vectors_previous_offset;
+			// As PushConstant's (draw_call.assembly...); then std430 aligns the uvec2 meshlet_address to 8 bytes.
+			uint32_t assembly;
+			uint32_t assembly_band_base;
+			uint32_t assembly_band_parts;
+			uint32_t assembly_pad;
 			uint32_t meshlet_address[2];
 			uint32_t meshlet_first;
 			uint32_t meshlet_count;
@@ -471,6 +476,8 @@ protected:
 			uint32_t mesh_recheck_slot;
 			uint32_t mesh_instance_count; // Task lanes walk meshlet_count x mesh_instance_count, meshlet fastest.
 		};
+		// scene_forward_clustered_inc.glsl DrawCall with USE_MESH_SHADING (no UBERSHADER): 7 uints, the uvec2 at 32, 6 uints.
+		static_assert(sizeof(MeshPushConstant) == 64, "MeshPushConstant must match the mesh shading DrawCall push constant");
 
 		struct PushConstantUbershader {
 			SceneShaderForwardClustered::ShaderSpecialization specialization;
