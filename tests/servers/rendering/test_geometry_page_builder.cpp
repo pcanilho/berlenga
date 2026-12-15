@@ -271,13 +271,18 @@ TEST_CASE("[GeometryPageFile] A page file gives back the tables, root pages and 
 		CHECK(loaded.root_pages[i] == output.root_pages[i]);
 	}
 	REQUIRE(entries.size() == output.pages.size());
+	uint32_t packed = 0;
 	for (uint32_t i = 0; i < output.pages.size(); i++) {
 		CHECK(loaded.pages[i].is_empty()); // Streamed pages stay on disk.
 		CHECK(entries[i].offset % 16 == 0);
+		// Stored compressed only when smaller; either way the page reads back as built.
+		CHECK((entries[i].raw_size == 0 ? int64_t(entries[i].size) == output.pages[i].size() : (int64_t(entries[i].raw_size) == output.pages[i].size() && entries[i].size < entries[i].raw_size)));
+		packed += entries[i].raw_size != 0 ? 1 : 0;
 		Vector<uint8_t> page;
 		REQUIRE(GeometryPageFile::read_page(path, entries[i], page) == OK);
 		CHECK(page == output.pages[i]);
 	}
+	CHECK(packed > 0); // A strip's pages have runs of zeros: zstd shrinks them.
 
 	// A cut-short file is refused, not read past its end.
 	{

@@ -356,6 +356,28 @@ the CPU, uploaded it, and wrote the hit table one 16-byte row per cluster (one `
   The builds themselves need the 4090 (no cluster acceleration structures in the cloud). Precheck runs it with the
   other streaming self-tests ("smoke streaming self-tests").
 
+## Page files compressed (15 Dec)
+
+Page files (stage B) stored every page raw. Shipped engines compress streamed geometry on disk: Unreal's pak files
+compress Nanite's streaming pages with the platform codec (Oodle) on top of Nanite's own encoding, and nvpro
+vk_lod_clusters (4 Dec 2026 README) compresses each group losslessly (bit-packed positions and UVs, meshoptimizer's
+meshlet codec for indices) and decodes it on the CPU before upload, "fast enough to sit in the streaming path".
+GPU pages stay as they are (raster and hits read them directly).
+
+- Page file format 2: each page (and root page) stored zstd-compressed (Godot's `Compression::MODE_ZSTD`, core, so
+  servers can use it) when that makes it smaller; `PageEntry::raw_size` (was padding) is the page's own size, 0 =
+  stored raw. `read_page()` decodes on the streaming worker that reads it; `load_tables()` decodes root pages. The
+  version is part of the file names, so old files are rebuilt once.
+- Measured: gate scene (24 rocks, 72-byte vertices) 263.3 MB of pages -> 118.8 MB on disk (2.22x); the 14 Dec export
+  test's sphere 1.40x. Decode 0.07 ms a page (1.4 GB/s, one core). A byte-plane shuffle before zstd (Blosc's filter)
+  did worse on these meshes (1.27-1.35x: vertices are not in spatial order), so it is not used.
+- Check: unit test (pages stored compressed read back byte for byte); lavapipe gate scene at a 6 MB pool (73
+  evictions, so pages are read again from disk) with page files vs pages in RAM: stills byte-identical, twice (first
+  run writes the files, second reads existing ones).
+- Next lossy step, not taken: quantized positions in GPU pages (Nanite's per-cluster quantization) would also shrink
+  the pool, but every page reader (mesh stage, hit resolve, CLAS builds from float3) must decode; it changes the image,
+  so it needs a precision rule and a 4090 A/B.
+
 ## Step 5c, streamed surfaces without resident mesh buffers (15 Dec plan)
 
 Goal, as Nanite and vk_lod_clusters: a streamed static surface's GPU mesh buffers go; only root pages stay resident,
