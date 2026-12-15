@@ -47,11 +47,11 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 
 #ifdef METAL_ENABLED
 #include "servers/rendering/renderer_rd/effects/metal_fx.h"
@@ -229,7 +229,7 @@ protected:
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
-	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false);
+	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, bool p_visibility_resolve = false);
 
 	struct RenderListParameters;
 	struct GeometryInstanceSurfaceDataCache;
@@ -314,6 +314,10 @@ protected:
 		bool use_directional_soft_shadow = false;
 		SceneShaderForwardClustered::ShaderSpecialization base_specialization = {};
 		bool use_material_feedback = false;
+		// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): per element, its resolve key (0: drawn here). Keyed
+		// elements are left out of the colour pass and resolved after it, in the same draw list.
+		const uint32_t *visibility_resolve_keys = nullptr;
+		RID visibility_resolve_uniform_set; // the render pass set with the IDs and the element table
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -1382,12 +1386,42 @@ protected:
 
 	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
 	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
+	// Visibility resolve, phase 2 (docs/ideas/visibility-buffer.md, rendering/forward_clustered/visibility_resolve): the
+	// colour pass of static opaque meshes from the prepass's triangle IDs, one full-screen triangle per material.
+	struct VisibilityResolve {
+		struct Batch {
+			SceneShaderForwardClustered::ShaderData *shader = nullptr;
+			RID material_uniform_set;
+			SceneShaderForwardClustered::ShaderSpecialization specialization = {};
+			uint32_t first_element = 0; // its specialization is the batch's (the key holds every element bit that sets one)
+			uint32_t elements = 0;
+			bool full = false; // an element reaches behind the camera: the whole target
+			Rect2i rect; // union of the elements' projected bounds, in pixels, on even coordinates (whole quads)
+		};
+		bool active = false; // this frame's camera render resolves
+		LocalVector<uint32_t> keys; // per opaque element: its batch + 1, 0: drawn forward
+		LocalVector<SceneShaderForwardClustered::ShaderSpecialization> element_specialization; // set by the colour pass
+		LocalVector<Batch> batches;
+		LocalVector<uint32_t> table; // VisibilityResolveElement per opaque element (visibility_resolve_inc.glsl)
+		RID table_buffer;
+		uint32_t table_capacity = 0;
+		uint32_t resolved_elements = 0;
+	} visibility_resolve;
+	static constexpr uint32_t VISIBILITY_RESOLVE_ELEMENT_UINTS = 48; // 192 bytes
+	bool _visibility_resolve_wanted(const RenderDataRD *p_render_data, bool p_reflection_probe, bool p_voxelgi, Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _visibility_resolve_prepare(const RenderDataRD *p_render_data);
+	void _visibility_resolve_draw(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params);
+
 	struct VisibilityStats {
 		VisibilityStatsShaderRD shader;
 		RID shader_version;
 		RID pipeline;
-		RID buffer; // 8 uints (visibility_stats.glsl)
+		RID buffer; // STATS_UINTS uints (visibility_stats.glsl)
+		RID classes; // one uint per opaque element: its class (visibility_stats.glsl, CLASS_*)
+		uint32_t classes_capacity = 0;
+		LocalVector<uint32_t> class_data;
 		bool pending = false;
+		static constexpr uint32_t STATS_UINTS = 14;
 		Size2i size;
 	} visibility_stats;
 	static bool _visibility_stats_enabled();
