@@ -580,7 +580,7 @@ void GeometryStreaming::self_test(RenderingDevice *p_rd) {
 	}
 	// Room for one surface and half of another, so the second one must evict the first.
 	GeometryStreaming streaming;
-	if (!streaming.initialize(p_rd, uint64_t(built.pages.size() * 3 / 2) * GeometryPagePool::PAGE_SIZE)) {
+	if (!streaming.initialize(p_rd, uint64_t(built.pages.size() * 3 / 2) * GeometryPagePool::PAGE_BYTES)) {
 		print_line("GEOMETRY_STREAMING_SELFTEST FAIL: no pool");
 		return;
 	}
