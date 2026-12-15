@@ -52,6 +52,7 @@ static SafeNumeric<uint64_t> mesh_stat_pairs;
 static SafeNumeric<uint64_t> mesh_stat_uncullable;
 static SafeNumeric<uint64_t> mesh_stat_groups_per_copy; // What one workgroup row per copy (before 8 Dec) launched.
 static SafeNumeric<uint64_t> mesh_stat_page_draws; // Draws from streamed pages (step 4).
+static SafeNumeric<uint64_t> mesh_stat_released_skips; // Draws skipped: buffers released, no page draw (step 5c).
 static uint64_t mesh_stat_take(SafeNumeric<uint64_t> &r_counter) {
 	const uint64_t value = r_counter.get();
 	r_counter.sub(value);
@@ -783,6 +784,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				meshlet_address = page_raster->get_job_record_address(element_info.page_job);
 				meshlet_first = 0;
 				meshlet_count = 1;
+			} else if (surf->owner->mesh_instance.is_null() && !mesh_storage->mesh_surface_buffers_resident(mesh_surface)) {
+				// Its buffers were released (step 5c) and the page draw can't run (its pipeline still compiling, say):
+				// nothing to draw it from in this list, so it asks for them for the next frame. No buffer is made in a
+				// draw list.
+				mesh_storage->mesh_surface_request_buffers(mesh_surface);
+				mesh_stat_released_skips.increment();
+				i += element_info.repeat - 1;
+				continue;
 			}
 			if (page_draw || (_mesh_shadows_supported() && mesh_pass_on && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1]))) {
 				const SceneShaderForwardClustered::ShaderGroup mesh_group = page_draw ? SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES : SceneShaderForwardClustered::SHADER_GROUP_MESH;
@@ -1485,6 +1494,11 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
 		uint32_t cluster_bands = 0;
 		const uint32_t page_job = !paged ? 0 : (cull_command ? ((instance_data.flags & INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL) ? 0 : _pages_element(surface, cull_job)) : ((inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? 0 : _pages_element(surface)));
+		if (!page_job) {
+			// Mesh buffer residency (geometry-streaming-pool.md "Step 5c"): a surface off the page path draws from its
+			// buffers, made again here (before any draw list) if they were released.
+			RendererRD::MeshStorage::get_singleton()->mesh_surface_use_buffers(surface->surface);
+		}
 		const uint32_t cluster_job = !page_job && (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cull_command ? cull_band_skip : 0, cluster_bands) : 0;
 		const uint32_t cull_list = cull_command ? cull_list_offset + 1 : 0;
 		_mm_visible_note(surface, cull_command, cull_job, cluster_job);
@@ -3711,6 +3725,15 @@ bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_s
 	if (!page_raster || !page_raster->has_view()) {
 		return false;
 	}
+	// BERLENGA_MESH_BUFFER_FLIP=A,B: frames [A, B) draw off the page path, so released mesh buffers come back (step 5c
+	// restore check: the still after them must match one that never released).
+	static const Vector<String> flip = OS::get_singleton()->get_environment("BERLENGA_MESH_BUFFER_FLIP").split(",", false);
+	if (flip.size() == 2) {
+		const uint64_t frame = RSG::rasterizer->get_frame_number();
+		if (frame >= uint64_t(flip[0].to_int()) && frame < uint64_t(flip[1].to_int())) {
+			return false;
+		}
+	}
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
 	// Static triangle surfaces, of one instance or of a MultiMesh's copies (skinned and particle surfaces, indirect
 	// MultiMeshes and point sizes keep the vertex path).
@@ -5170,7 +5193,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			print_line(vformat("MESH_STATS draws=%d task_groups=%d meshlet_pairs=%d lane_use=%.3f per_copy_groups=%d per_copy_lane_use=%.3f vertex_path_uncullable=%d", mesh_stat_take(mesh_stat_draws), groups, pairs, groups ? double(pairs) / double(groups * 32) : 0.0, groups_per_copy, groups_per_copy ? double(pairs) / double(groups_per_copy * 32) : 0.0, mesh_stat_take(mesh_stat_uncullable)));
 			if (page_raster) {
 				const RendererRD::GeometryPageRaster::Stats &ps = page_raster->get_last_stats();
-				print_line(vformat("PAGE_RASTER_STATS page_draws=%d jobs=%d rows=%d spilled=%d requests=%d touches=%d multimesh_jobs=%d copies=%d overflows=%d", mesh_stat_take(mesh_stat_page_draws), ps.jobs, ps.rows, ps.spilled, ps.requests, ps.touches, ps.multimesh_jobs, ps.copies, ps.overflows));
+				print_line(vformat("PAGE_RASTER_STATS page_draws=%d jobs=%d rows=%d spilled=%d requests=%d touches=%d multimesh_jobs=%d copies=%d overflows=%d released_skips=%d", mesh_stat_take(mesh_stat_page_draws), ps.jobs, ps.rows, ps.spilled, ps.requests, ps.touches, ps.multimesh_jobs, ps.copies, ps.overflows, mesh_stat_take(mesh_stat_released_skips)));
 			}
 		}
 	}

@@ -4098,6 +4098,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/tet_cages", false);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_lod", true);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_async_build", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/tet_cage_upload_budget_mb", PROPERTY_HINT_RANGE, "0,1024,1,suffix:MB"), 8);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05,suffix:px"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_memory_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 0);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);
@@ -4137,6 +4138,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/streaming/hit_streaming", false);
 	// Path traced cached LOD levels build their CLAS from resident pages (step 5b). Off until a 4090 A/B.
 	GLOBAL_DEF_RST("rendering/streaming/path_traced_pages", false);
+	// Streamed static surfaces drop their GPU mesh buffers while everything draws and traces them from pages (step 5c).
+	GLOBAL_DEF_RST("rendering/streaming/release_mesh_buffers", false);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);

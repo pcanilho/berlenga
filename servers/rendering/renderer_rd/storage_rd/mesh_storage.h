@@ -137,6 +137,18 @@ private:
 
 	struct MeshInstance;
 
+	// The bytes a released surface's buffers are made again from (mesh buffer residency, step 5c), as uploaded.
+	struct BufferHost {
+		Vector<uint8_t> vertex; // With the uncompressed normal padding, as the vertex buffer holds it.
+		Vector<uint8_t> attribute;
+		Vector<uint8_t> index;
+		LocalVector<Vector<uint8_t>> lods;
+		BitField<RD::BufferCreationBits> vertex_flags = {};
+		BitField<RD::BufferCreationBits> other_flags = {};
+		bool index_16 = false;
+		uint64_t bytes = 0;
+	};
+
 	struct Mesh {
 		struct Surface {
 			RSE::PrimitiveType primitive = RSE::PRIMITIVE_POINTS;
@@ -209,6 +221,15 @@ private:
 			// The hierarchy as pages take it: the resident one's (cluster_dag), or a foliage one built for pages only.
 			ClusterPages *cluster_pages = nullptr;
 			uint32_t streaming_surface = 0xFFFFFFFFu; // GeometryStreaming id of its pages (docs/ideas/geometry-streaming-pool.md).
+			// Mesh buffer residency (docs/ideas/geometry-streaming-pool.md "Step 5c"): with
+			// rendering/streaming/release_mesh_buffers, a streamed static surface keeps its buffers' bytes on the host
+			// and drops the GPU buffers while nothing asks for them (everything drew and traced from pages); the
+			// accessors below bring them back (new RIDs, buffer_generation + 1). Holds keep them (the path tracer's).
+			BufferHost *buffer_host = nullptr;
+			uint32_t buffer_holds = 0;
+			uint32_t buffer_generation = 0;
+			uint64_t buffer_asked_frame = 0;
+			bool buffers_released = false;
 			uint64_t cluster_pages_build = 0; // the pages-only build this surface waits for (0: none)
 
 			AABB aabb;
@@ -285,6 +306,37 @@ private:
 
 	uint64_t rt_invalidation_version = 0;
 
+	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
+
+	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
+	uint64_t buffer_frame = 0; // update_buffer_residency()'s frame.
+	LocalVector<Mesh::Surface *> buffer_surfaces; // Surfaces with a host copy.
+	struct BufferStats {
+		uint32_t released = 0; // Surfaces whose buffers are gone now.
+		uint64_t released_bytes = 0;
+		uint32_t restores = 0; // Since the last stats line.
+		uint64_t restore_usec = 0;
+	} buffer_stats;
+	void _buffers_keep_host(Mesh::Surface *p_surface, const Vector<uint8_t> &p_vertex, const Vector<uint8_t> &p_attribute, const Vector<uint8_t> &p_index, const RenderingServerTypes::SurfaceData &p_data, BitField<RD::BufferCreationBits> p_vertex_flags, BitField<RD::BufferCreationBits> p_other_flags);
+	void _buffers_free_host(Mesh::Surface *p_surface);
+	void _buffers_release(Mesh::Surface *p_surface);
+	void _buffers_restore(Mesh::Surface *p_surface);
+	_FORCE_INLINE_ void _buffers_use(Mesh::Surface *p_surface) {
+		p_surface->buffer_asked_frame = buffer_frame;
+		if (unlikely(p_surface->buffers_released)) {
+			_buffers_restore(p_surface);
+		}
+	}
+	// The path tracer keeps device addresses of the buffers in rows and caches it doesn't revisit through accessors:
+	// it holds them for good until its caches take and drop holds themselves (agreed with its owner, 15 Dec).
+	_FORCE_INLINE_ void _buffers_hold_for_raytracing(Mesh::Surface *p_surface) {
+		_buffers_use(p_surface);
+		if (p_surface->buffer_host && p_surface->buffer_holds == 0) {
+			p_surface->buffer_holds = 1;
+		}
+	}
+
+	/* MESHLETS */
 	/* MESHLETS */
 
 	bool meshlets_enabled = false;
@@ -693,6 +745,20 @@ public:
 		RD::DataFormat format = RD::DATA_FORMAT_MAX;
 	};
 	void mesh_surface_get_vertex_fetch(void *p_surface, VertexFetch r_fetch[RSE::ARRAY_CUSTOM3 + 1]);
+	// Mesh buffer residency (step 5c): once a frame before any list is filled, releases the buffers of surfaces nothing
+	// asked for lately and restores those draws asked for (mesh_surface_request_buffers()).
+	void update_buffer_residency(uint64_t p_frame);
+	// Whether the surface's GPU buffers are there now. A draw that finds them gone falls back (skips the vertex path)
+	// and asks for them with mesh_surface_request_buffers(): no buffer is made inside a draw list.
+	_FORCE_INLINE_ bool mesh_surface_buffers_resident(void *p_surface) const { return !reinterpret_cast<const Mesh::Surface *>(p_surface)->buffers_released; }
+	void mesh_surface_request_buffers(void *p_surface);
+	// Restores the buffers now when they are gone (fill/prepare time) and marks them asked for this frame.
+	_FORCE_INLINE_ void mesh_surface_use_buffers(void *p_surface) { _buffers_use(reinterpret_cast<Mesh::Surface *>(p_surface)); }
+	// Holds: caches that keep the buffers' RIDs or addresses without asking through the accessors every frame.
+	void mesh_surface_hold_buffers(void *p_surface);
+	void mesh_surface_drop_buffers_hold(void *p_surface);
+	_FORCE_INLINE_ uint32_t mesh_surface_get_buffer_generation(void *p_surface) const { return reinterpret_cast<const Mesh::Surface *>(p_surface)->buffer_generation; }
+	const BufferStats &get_buffer_stats() const { return buffer_stats; }
 
 	_FORCE_INLINE_ uint64_t mesh_surface_get_format(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
@@ -707,6 +773,7 @@ public:
 	// Get the vertex buffer RID for raytracing device address access.
 	_FORCE_INLINE_ RID mesh_surface_get_vertex_buffer(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_hold_for_raytracing(s);
 		return s->vertex_buffer;
 	}
 
@@ -757,12 +824,14 @@ public:
 	// Get the attribute buffer RID for raytracing device address access.
 	_FORCE_INLINE_ RID mesh_surface_get_attribute_buffer(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_hold_for_raytracing(s);
 		return s->attribute_buffer;
 	}
 
 	// Index buffer for raytracing device address access. p_lod is 0 for the base mesh, else LOD index + 1.
 	_FORCE_INLINE_ RID mesh_surface_get_index_buffer(void *p_surface, uint32_t p_lod = 0) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_use(s);
 		if (p_lod == 0) {
 			return s->index_buffer;
 		} else {
@@ -809,6 +878,7 @@ public:
 
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		const_cast<MeshStorage *>(this)->_buffers_use(s);
 
 		if (p_lod == 0) {
 			return s->index_array;
@@ -827,6 +897,7 @@ public:
 
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_use(s);
 
 		s->version_lock.lock();
 
@@ -1069,6 +1140,7 @@ public:
 	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
 	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		const_cast<MeshStorage *>(this)->_buffers_use(const_cast<Mesh::Surface *>(s)); // The meshlets' header holds the buffers' addresses.
 		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
 			return false;
 		}

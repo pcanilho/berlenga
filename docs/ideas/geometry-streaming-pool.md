@@ -364,3 +364,63 @@ a setting turned off). Order: 5c-1, 5c-2, 5c-3, then 5c-4 behind its own restart
   asked for or loaded), so the trace shows what is resident, as streamed LOD does. Only when none is built does the
   mesh's own BLAS stand in (until 5c-4 that is still there).
 - `_flush_static()`: group membership tests binary search the sorted level group lists (leaf levels have many groups).
+
+### 5c-4 design (needs the owners of the buffer users)
+
+Freeing a surface's GPU buffers outright breaks 41 direct uses outside MeshStorage (vertex arrays, LOD index buffers,
+RT geometry rows, meshlet fetch headers, VB resolve tables) and every cached device address. The design that keeps them
+all correct is on-demand residency of the mesh buffers themselves, as Nanite keeps a fallback mesh only where a
+non-Nanite path asks for it:
+
+- MeshStorage keeps the surface's buffer bytes on the host (RAM, not VRAM) once it streams; `mesh_get_surface()` reads
+  that copy instead of reading the GPU back.
+- Each surface gets a `buffer_generation`. Every accessor of its GPU buffers (`mesh_surface_get_vertex_buffer`,
+  `_attribute_buffer`, `_index_buffer`, `_index_array`, `_vertex_arrays_and_format`, the cluster DAG and page raster
+  tables) first makes them resident (re-upload from the host copy, generation + 1) and stamps the frame.
+- Caches holding device addresses or RIDs of those buffers key on the generation (RT geometry rows, static level
+  vertex_address already does, meshlet fetch headers, VB resolve element table, cluster templates).
+- Surfaces whose buffers went unasked for `N` frames (every draw and trace came from pages) drop them, behind a restart
+  setting (`rendering/streaming/release_mesh_buffers`, off). Eligible: streamed, static (no skin, blend shapes or
+  captures), not emissive (emissive light sampling reads full-detail triangles), not foliage.
+- Raster: surfaces only qualify while every pass they draw in takes the page path (mesh shading device,
+  `raster_pages` on, no vertex-path fallback such as MultiMesh copies or resolve-keyed elements).
+
+#### Owners' conditions (15 Dec, via the coordinator)
+
+- 441: no 441 cache keys on the generation (it reads through accessors per frame). The cluster DAG levels
+  (`cluster_levels`, no host copy since 819b7de3) are never released (indices only, small). Re-residency creates NEW
+  RIDs so RD's dependency tracking drops stale uniform sets (render_forward_clustered.cpp ~4525/4544). Release waits
+  for the frame ring (lesson 28). 4090 smoke before the A/B; time the upload hitch on the first frame after a re-ask.
+- PT clusters: usage by HOLDS, not accessor calls: every cache entry storing an address or RID of the buffers (RT
+  geometry rows, 544 cluster hit rows, OMM templates, resolve tables) holds the surface and drops it on rebuild or
+  free; release only at holds == 0 and N frames unasked, by a deferred free after rows are rewritten. No re-upload
+  inside a draw list: residency requests in fill/prepare, draw-time accessors assert and fall back; re-uploads
+  budgeted like page loads. Not on a 544 cluster-BLAS level unless its hits read pages; the 5c-1 mesh-BLAS stand-in
+  holds.
+- VB resolve: element table rebuilt every frame (no key), but `mesh_surface_get_vertex_fetch()` (541) and the LOD
+  index buffers are residency-making accessors. Resolve-keyed prepasses stay on the vertex path (not eligible). A
+  re-upload lands before the depth prepass (frame graph transfer), so requests go in fill/prepare.
+
+#### 5c-4 as built (15 Dec)
+
+- Setting `rendering/streaming/release_mesh_buffers` (restart, off). Surfaces on their way to pages (a hierarchy
+  build started), static triangles without skin or blend shapes, keep `BufferHost`: the bytes as uploaded (vertex
+  with the normal padding, attribute, index, LOD indices) and the creation flags. Cluster DAG levels, meshlets and
+  page tables are never released.
+- `update_buffer_residency()` runs once a frame in `RendererCompositorRD::begin_frame()`, before any list: releases a
+  surface whose buffers went unasked for 60 frames (past the frame ring; RD frees deferred too) with no holder and no
+  build pending, and restores those a draw asked for last frame. Release frees the buffers (their vertex arrays,
+  index arrays and uniform sets go with them) and drops the surface's vertex array versions.
+- Asking: the accessors (`get_vertex_arrays_and_format`, `get_index_array`, `get_index_buffer`, `get_vertex_fetch`,
+  `get_meshlets`) restore and stamp. `_fill_instance_data()` asks for every element off the page path (before any
+  draw list). A draw that finds the buffers gone with no page draw possible skips the element and asks for next frame
+  (`released_skips` in PAGE_RASTER_STATS); no buffer is made inside a draw list.
+- Restore makes NEW RIDs, bumps `buffer_generation` and `rt_invalidation_counter`, and rewrites the meshlet header's
+  buffer addresses.
+- Holds: `mesh_surface_hold_buffers()` / `_drop_buffers_hold()`. The path tracer's accessors
+  (`get_vertex_buffer`, `get_attribute_buffer`) hold for good until its caches take and drop holds themselves (agreed
+  with the PT owner); scripts asking for the RD RIDs, and in-place region updates, drop the host copy (never released).
+- Lavapipe raster (rocks, raster pages on, `BERLENGA_GEOMETRY_STREAMING_STATS`): the rock's buffers released at frame
+  ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
+  them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never
+  released, as intended for now.
