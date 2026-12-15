@@ -196,6 +196,7 @@ bool vs_global_previous_frame = false;
 float global_time;
 float global_prev_time;
 bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
+float global_shadow_texel = 0.0; // SHADOW_TEXEL: the drawn view's (vertex_shader() sets it from its scene data)
 #endif
 
 // INSTANCE_STATE_VALID: the half this call reads (previous frame in the motion pass's first call) was written for the
@@ -244,6 +245,11 @@ VS_OUT(9, float, dp_clip)
 #endif
 
 VS_OUT_FLAT(10, uint, instance_index_interp)
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+// Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
+VS_OUT_FLAT(13, uint, shadow_view_interp) // 13 is vertex lighting's, never in depth; 15 on are varyings
+out float gl_ClipDistance[4];
+#endif
 
 #ifdef MODE_VISIBILITY_IDS
 // The GPU-culled record's key, for the triangle IDs (MODE_VISIBILITY_IDS). Location 12 is vertex lighting's, never in depth.

@@ -1370,6 +1370,11 @@ public:
 				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
 				// shadows' widest blocker search.
 				bool masked = false;
+				// The GPU-culled MultiMesh records drawn into it culled to the receivers in the depth pre-pass (and, under
+				// volumetric fog, the froxels the screen reads): `masked` but also with fog, which leaves the CPU's off.
+				bool gpu_masked = false;
+				// Cached: its moving part may be culled to the receivers (the still part serves later views).
+				bool moving_masked = false;
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;
@@ -1385,6 +1390,11 @@ public:
 		uint32_t shadow_count;
 		// The directional cascades' casters culled by a receiver mask this frame (cull_hidden_casters).
 		bool receiver_mask = false;
+		// The GPU masks (per MultiMesh record, from the depth): also under volumetric fog, whose froxels mark them.
+		bool receiver_mask_gpu = false;
+		// With volumetric fog, the CPU's mask also counts the camera's air up to the fog's length as receivers
+		// (0: no fog).
+		real_t receiver_fog_length = 0.0;
 
 		struct SDFGI {
 			//have arrays here because SDFGI functions expects this, plus regions can have areas
@@ -1447,7 +1457,7 @@ public:
 
 	void _scene_cull_threaded(uint32_t p_thread, CullData *cull_data);
 	void _scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to);
-	void _cull_hidden_shadow_casters(const Transform3D &p_cam_transform);
+	void _cull_hidden_shadow_casters(const Transform3D &p_cam_transform, const Projection &p_cam_projection);
 	static _FORCE_INLINE_ AABB _instance_bounds_aabb(const InstanceBounds &p_bounds) {
 		return AABB(Vector3(p_bounds.bounds[0], p_bounds.bounds[1], p_bounds.bounds[2]), Vector3(p_bounds.bounds[3] - p_bounds.bounds[0], p_bounds.bounds[4] - p_bounds.bounds[1], p_bounds.bounds[5] - p_bounds.bounds[2]));
 	}
