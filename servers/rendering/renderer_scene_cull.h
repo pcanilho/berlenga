@@ -431,6 +431,9 @@ public:
 		// set_assembly_part()), or (assembly_single_owner) the base is the part MultiMesh of a single instance's mesh.
 		RID assembly_part;
 		bool assembly_single_owner = false;
+		// Nonzero on a mesh with parts and its part instances alike: the id under which renderers keep them in step
+		// (RenderGeometryInstance::set_assembly_group()).
+		uint32_t assembly_group = 0;
 		// Instance shader parameters set on it, handed to its parts (which declare their own).
 		HashMap<StringName, Variant> part_shader_parameters;
 
@@ -1315,6 +1318,7 @@ public:
 	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
 	mutable LocalVector<RID> parts_refresh; // MultiMesh instances whose mesh changed: their parts are remade in update().
 	void _instance_update_parts(Instance *p_instance);
+	void _instance_set_assembly_group(Instance *p_instance, uint32_t p_group);
 	void _mesh_parts_changed(RID p_mesh);
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;

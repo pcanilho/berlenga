@@ -52,7 +52,8 @@ vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
 // ASSEMBLY_MATRIX: the hit instance's object-to-world, without a merged record's transform (RenderingServer.mesh_set_parts).
 mat4 assembly_matrix = mat4(1.0);
-// ASSEMBLY_CUSTOM: the owner record's custom data; not carried by the path tracer's entries yet (zero).
+// ASSEMBLY_CUSTOM: the owner record's custom data (FLAG_ASSEMBLY), else the MultiMesh record's; filled by hit setup
+// only when the material uses INSTANCE_CUSTOM or ASSEMBLY_CUSTOM.
 vec4 assembly_custom = vec4(0.0);
 float rt_point_size = 1.0;
 vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.

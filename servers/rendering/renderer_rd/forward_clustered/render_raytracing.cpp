@@ -463,6 +463,51 @@ static bool _rt_instance_source(RSE::InstanceType p_type, RID p_base, RTInstance
 }
 
 // p_source as drawn by a shader that does (p_uses_trails) or doesn't use particle_trails: see RTVertexCapture::drawn_instances.
+static RTLodView _rt_lod_view(const RenderDataRD *p_render_data) {
+	RTLodView lod;
+	if (p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod")) {
+		lod.threshold = p_render_data->scene_data->screen_mesh_lod_threshold;
+		lod.distance_multiplier = p_render_data->scene_data->lod_distance_multiplier;
+		lod.orthogonal = p_render_data->scene_data->cam_orthogonal;
+		lod.camera = p_render_data->scene_data->main_cam_transform.origin;
+	}
+	return lod;
+}
+
+// The level of detail the path tracer draws p_surface of p_inst at, as the rasterizer picks a mesh's LOD from the
+// instance's nearest point (RTTlasBuilder::_mm_surface_lod()).
+uint32_t RenderRaytracing::surface_lod(const void *p_inst, const void *p_surf, const RTLodView &p_lod) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered &inst = *static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (p_lod.threshold <= 0.0f || !surface || !mesh_storage->mesh_surface_has_lod(surface->surface)) {
+		return 0;
+	}
+	float distance = 1.0f;
+	if (!p_lod.orthogonal) {
+		const Vector3 aabb_min = inst.transformed_aabb.position;
+		const Vector3 aabb_max = aabb_min + inst.transformed_aabb.size;
+		distance = Vector3().max(aabb_min - p_lod.camera).max(p_lod.camera - aabb_max).length();
+	}
+	uint32_t indices = 0;
+	return mesh_storage->mesh_surface_get_lod(surface->surface, inst.lod_model_scale * inst.lod_bias, distance * p_lod.distance_multiplier, p_lod.threshold, indices);
+}
+
+// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws in the
+// path tracer, thinned at the part's level of detail by raster's own rule (MeshStorage::parts_thinned(), Cook et al.
+// 2007); 0 for any other surface. The capture, its merged BLAS and its hits all count copies by it.
+uint32_t RenderRaytracing::assembly_parts(const void *p_inst, const void *p_surf, const RTLodView &p_lod) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered &inst = *static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	const uint32_t parts = inst.assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK;
+	if (parts == 0) {
+		return 0;
+	}
+	// The level counts camera levels only: a part mesh's shadow-only levels thin nothing (MeshStorage::parts_thin_level()).
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache &surf = *static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	const uint32_t level = RendererRD::MeshStorage::parts_thin_level(surface_lod(p_inst, p_surf, p_lod), RendererRD::MeshStorage::get_singleton()->mesh_surface_get_shadow_only_lod_count(surf.surface));
+	return RendererRD::MeshStorage::parts_thinned(parts, inst.assembly >> RenderForwardClustered::ASSEMBLY_THIN_SHIFT, level);
+}
+
 static RTInstanceSource _rt_drawn_instances(const RTInstanceSource &p_source, bool p_uses_trails) {
 	const RTVertexCapture::Instances drawn = RTVertexCapture::drawn_instances(p_source.count, p_source.stride, p_source.trail_steps, p_uses_trails);
 	RTInstanceSource source = p_source;
@@ -876,6 +921,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	_free_capture_entry_map(p_state->captured_mm_entries, true);
 	if (p_state->merge_billboard_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->merge_billboard_buffer);
+	}
+	if (p_state->assembly_records_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->assembly_records_buffer);
 	}
 	if (p_state->light_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->light_buffer);
@@ -2673,6 +2721,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RTVertexCapture::Mode mode = read_capture_mode();
+	const RTLodView lod = _rt_lod_view(p_render_data);
 	struct Candidate {
 		float distance_squared = 0.0f;
 		uint64_t bytes = 0;
@@ -2694,8 +2743,8 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
 		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
-		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES || (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK)) {
-			continue; // Mesh parts under MultiMesh records aren't captured.
+		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES) {
+			continue;
 		}
 		const AABB &aabb = inst->transformed_aabb;
 		const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
@@ -2716,6 +2765,8 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 			if (!surf->shader || !is_capture_surface(surf, mode)) {
 				continue;
 			}
+			// A mesh part under the records captures each record's kept part records (_plan_capture_instance()).
+			const uint32_t surface_copies = copies * MAX(assembly_parts(inst, surf, lod), 1u);
 			const bool far_rest = surf->shader->rt_capture.far_rest;
 			if (far_rest && !near && !in_view) {
 				continue; // Rests already.
@@ -2726,18 +2777,18 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 			const uint64_t vertices = mesh_storage->mesh_surface_get_vertex_count(surf->surface);
 			const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surf->surface, 0);
 			const uint64_t triangles = index_count > 0 ? index_count / 3 : vertices / 3;
-			const uint64_t bytes = uint64_t(copies) * (vertices * 20 + triangles * 64);
+			const uint64_t bytes = uint64_t(surface_copies) * (vertices * 20 + triangles * 64);
 			if (far_rest && near) {
 				capture_budget.reserved_near += bytes; // Not reserved: printed apart (RT_MEM_STATS "near").
 				if (list_reserved) {
-					reserved_list.push_back({ bytes, vformat("near v=%d t=%d copies=%d d=%.1f", vertices, triangles, copies, Math::sqrt(distance_squared)) });
+					reserved_list.push_back({ bytes, vformat("near v=%d t=%d copies=%d d=%.1f", vertices, triangles, surface_copies, Math::sqrt(distance_squared)) });
 				}
 			}
 			if (!far_rest) {
 				reserved += bytes;
 				capture_budget.reserved_never += bytes;
 				if (list_reserved) {
-					reserved_list.push_back({ bytes, vformat("never v=%d t=%d copies=%d d=%.1f", vertices, triangles, copies, Math::sqrt(distance_squared)) });
+					reserved_list.push_back({ bytes, vformat("never v=%d t=%d copies=%d d=%.1f", vertices, triangles, surface_copies, Math::sqrt(distance_squared)) });
 				}
 				continue;
 			}
@@ -4255,6 +4306,7 @@ RTPlanContext RenderRaytracing::_make_plan_context(const RenderDataRD *p_render_
 	}
 	ctx.rt_flags = p_rt_flags;
 	ctx.capture_mode = read_capture_mode();
+	ctx.lod = _rt_lod_view(p_render_data);
 	ctx.allow_mutation = true;
 	return ctx;
 }
@@ -4502,7 +4554,7 @@ static bool _rt_plan_element_equal(const RTPlanSurface &p_a, const RTPlanSurface
 
 // The entry memo is resolved by apply, so it isn't part of the plan.
 static bool _rt_plan_element_equal(const RTPlanCapture &p_a, const RTPlanCapture &p_b) {
-	return p_a.surf == p_b.surf && p_a.layout.vertex_count == p_b.layout.vertex_count && p_a.layout.instance_count == p_b.layout.instance_count &&
+	return p_a.surf == p_b.surf && p_a.layout.vertex_count == p_b.layout.vertex_count && p_a.layout.instance_count == p_b.layout.instance_count && p_a.layout.assembly_parts == p_b.layout.assembly_parts &&
 			p_a.layout.has_normal == p_b.layout.has_normal && p_a.layout.has_tangent == p_b.layout.has_tangent && p_a.layout.has_rest == p_b.layout.has_rest &&
 			p_a.dependencies == p_b.dependencies &&
 			p_a.triangle_count == p_b.triangle_count && p_a.surface_key == p_b.surface_key &&
@@ -4703,11 +4755,8 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 	if (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
 		return true;
 	}
-	// A mesh part under MultiMesh records is traced from its rest mesh (RTTlasBuilder::_gather_mm_surfaces()).
-	if (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) {
-		record.flags |= RT_PLAN_INSTANCE_NO_CAPTURE_SURFACES;
-		return true;
-	}
+	// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts) captures records x kept part records
+	// (RenderRaytracing::assembly_parts()): the capture draw decodes them as the raster draw does.
 
 	// Particle surface indices restart for every draw pass mesh, so they are keyed by list position.
 	uint32_t surface_ordinal = 0;
@@ -4733,7 +4782,8 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 		RTVertexCapture::Layout layout = _rt_capture_layout(surf->surface);
 		layout.has_rest = RTVertexCapture::needs_rest(surf->shader->rt_capture);
 		if (merged) {
-			layout.instance_count = _rt_drawn_instances(source, surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS).count;
+			layout.assembly_parts = assembly_parts(inst, surf, p_ctx.lod);
+			layout.instance_count = _rt_drawn_instances(source, surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS).count * MAX(layout.assembly_parts, 1u);
 		}
 		if (layout.point_count() == 0) {
 			continue;
@@ -4815,6 +4865,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
+		item.group = inst->assembly_group; // A plant's parts update in the same frame as the records they follow.
 		dynamic_items.push_back(item);
 		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, capture_transform, source.dead_position });
 	}
@@ -7657,6 +7708,11 @@ private:
 		// A mesh part under these MultiMesh records (RenderingServer.mesh_set_parts): the part's merged BLAS is entered
 		// once per record, at the instance's transform times the record's. RID(): the source's own instance.
 		RID owner_records;
+		// A mesh part under MultiMesh records, rested or captured: its owner and part records, for the entries'
+		// RTAssemblyRecords (assembly_parts 0: not a part under records).
+		RTInstanceSource assembly_owner;
+		RTInstanceSource assembly_part;
+		uint32_t assembly_parts = 0;
 		uint32_t instance_uniforms_ofs = 0xFFFFFFFFu;
 		float instance_alpha = 1.0f;
 		uint32_t material_flags = 0;
@@ -7808,6 +7864,8 @@ private:
 	RTDeformedGeometrySource _deformed_source(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod = 0);
 
 	void _upload_merge_billboards();
+	void _reserve_assembly_records();
+	uint64_t _push_assembly_records(const PendingMMSurface &p_pending, uint32_t p_owner_record, RID &r_source);
 	void _resolve_merged_jobs(LocalVector<MergedJob> &r_jobs);
 	bool _resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data);
 	bool _add_merged_mm_surface(const PendingMMSurface &p_pending, const MergedJob &p_job, const MMInstanceData &p_instance_data, RD::ComputeListID p_compute_list);
@@ -8120,6 +8178,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	_upload_merge_billboards();
 	LocalVector<MergedJob> jobs;
 	_resolve_merged_jobs(jobs);
+	_reserve_assembly_records();
 
 	LocalVector<MMFallback> fallbacks;
 	// Per instance of mm_instances, its first fallback; the instance stays persistable only if every surface expands.
@@ -8146,6 +8205,9 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	}
 	// process_surface updates and copies buffers, which RD forbids inside a compute list.
 	RD::get_singleton()->compute_list_end();
+	if (!state->assembly_records.is_empty()) {
+		RD::get_singleton()->buffer_update(state->assembly_records_buffer, 0, state->assembly_records.size() * sizeof(RTAssemblyRecords), state->assembly_records.ptr());
+	}
 
 	for (uint32_t m = 0; m < mm_instances.size(); m++) {
 		const MMInstanceSurfaces &surfaces = mm_instances[m];
@@ -8304,8 +8366,12 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		return false;
 	}
 	// A mesh part under the base's records (RenderingServer.mesh_set_parts): its source is the part MultiMesh, merged
-	// into one BLAS shared by every owner, entered once per owner record (_add_merged_mm_surface()).
-	const bool under_records = !is_particles && p_inst.assembly_part.is_valid() && (p_inst.assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK);
+	// into one BLAS shared by every owner, entered once per owner record (_add_merged_mm_surface()). While its vertex()
+	// is captured (wind), the capture holds every owner record's part records in the instance's space instead: one
+	// merged BLAS over records x part records, entered once, like any captured MultiMesh.
+	const uint32_t assembly_parts = p_inst.assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK;
+	const bool under_records = !is_particles && p_inst.assembly_part.is_valid() && assembly_parts != 0;
+	const RTInstanceSource owner_source = source;
 	if (under_records && !_rt_multimesh_source(p_inst.assembly_part, source)) {
 		return false;
 	}
@@ -8340,7 +8406,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 
 		PendingMMSurface pending;
 		const bool uses_trails = (mm_surf->flags & SurfaceCache::FLAG_USES_PARTICLE_TRAILS) && source.trail_steps > 1;
-		const bool captured = !under_records && rt._resolve_captured_mm(mm_surf, captures, pending.capture_entry, pending.capture_action, pending.bake);
+		const bool captured = rt._resolve_captured_mm(mm_surf, captures, pending.capture_entry, pending.capture_action, pending.bake);
 		// Trail ribbons are only shaped by the vertex shader, so they can't be traced from mesh vertices.
 		persistable = persistable && !captured && !uses_trails;
 		if (uses_trails && !captured) {
@@ -8367,6 +8433,16 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 			}
 		}
 		pending.source = _rt_drawn_instances(source, uses_trails);
+		// The parts each record draws in the path tracer: thinned at the part's level of detail (RenderRaytracing::assembly_parts()).
+		const uint32_t kept_parts = under_records ? RenderRaytracing::assembly_parts(&p_inst, mm_surf, ctx.lod) : 0u;
+		if (under_records && captured) {
+			// The capture's instances: owner record r's kept part record p at r x kept + p. Their colour and custom
+			// data come from the entry's RTAssemblyRecords, not per instance.
+			pending.source = _rt_drawn_instances(owner_source, false);
+			pending.source.count *= kept_parts;
+			pending.source.color_offset = UINT32_MAX;
+			pending.source.custom_offset = UINT32_MAX;
+		}
 		pending.mm_surf = mm_surf;
 		pending.mesh_surface = mm_surf->surface;
 		pending.surface_key = is_particles ? surface_ordinal : mm_surf->surface_index;
@@ -8383,7 +8459,12 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, pending.key, pending.material_flags);
 		pending.transparent = transparent;
 		pending.layer_mask = p_inst.layer_mask;
-		pending.owner_records = under_records ? p_inst.data->base : RID();
+		pending.owner_records = under_records && !captured ? p_inst.data->base : RID();
+		if (under_records) {
+			pending.assembly_owner = owner_source;
+			pending.assembly_part = source;
+			pending.assembly_parts = captured ? kept_parts : assembly_parts;
+		}
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
 		pending.instance_alpha = _instance_alpha(p_inst);
 		// Captured positions already include the billboard.
@@ -8824,6 +8905,60 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	return source;
 }
 
+// Sizes this frame's RTAssemblyRecords buffer for every entry a mesh part under MultiMesh records can push (one per
+// owner record while rested, one while captured), before any entry takes its address.
+void RTTlasBuilder::_reserve_assembly_records() {
+	state->assembly_records.clear();
+	uint64_t needed = 0;
+	for (const PendingMMSurface &pending : pending_mm_surfaces) {
+		if (pending.assembly_parts != 0) {
+			needed += pending.bake.captured ? 1u : pending.assembly_owner.count;
+		}
+	}
+	if (needed == 0 || needed <= state->assembly_records_capacity) {
+		return;
+	}
+	ERR_FAIL_COND_MSG(needed > UINT32_MAX / sizeof(RTAssemblyRecords), "Too many mesh part entries for the path tracer.");
+	if (state->assembly_records_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(state->assembly_records_buffer);
+	}
+	state->assembly_records_capacity = uint32_t(MAX(needed + needed / 2, uint64_t(64)));
+	state->assembly_records_buffer = RD::get_singleton()->storage_buffer_create(state->assembly_records_capacity * sizeof(RTAssemblyRecords), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	RD::get_singleton()->set_resource_name(state->assembly_records_buffer, "RT mesh part records");
+	state->assembly_records_address = RD::get_singleton()->buffer_get_device_address(state->assembly_records_buffer);
+}
+
+// The address of a new RTAssemblyRecords for an entry of p_pending (a mesh part under records), 0 when out of room.
+// p_owner_record: the entry's owner record while rested; UINT32_MAX for a capture of every owner record.
+uint64_t RTTlasBuilder::_push_assembly_records(const PendingMMSurface &p_pending, uint32_t p_owner_record, RID &r_source) {
+	if (state->assembly_records.size() >= state->assembly_records_capacity) {
+		return 0;
+	}
+	RTAssemblyRecords records;
+	MMInstanceData part;
+	if (p_pending.assembly_part.color_offset != UINT32_MAX || p_pending.assembly_part.custom_offset != UINT32_MAX) {
+		if (_resolve_instance_data(p_pending.assembly_part, part)) {
+			records.part_address = part.address;
+			records.part_layout = part.layout;
+		}
+	}
+	const RTInstanceSource &owner = p_pending.assembly_owner;
+	if (owner.gpu_buffer.is_valid() && (owner.color_offset != UINT32_MAX || owner.custom_offset != UINT32_MAX)) {
+		RID owner_source;
+		const uint64_t base = _rt_buffer_address(owner.gpu_buffer, owner_source);
+		if (base != 0) {
+			const uint32_t first = owner.current_offset + (p_owner_record == UINT32_MAX ? 0u : p_owner_record);
+			records.owner_address = base + uint64_t(first) * owner.stride * sizeof(float);
+			records.owner_layout = rt_pack_instance_data_layout(owner.stride, owner.color_offset, owner.custom_offset);
+		}
+	}
+	records.parts = p_owner_record == UINT32_MAX ? p_pending.assembly_parts : 0u;
+	r_source = state->assembly_records_buffer;
+	const uint64_t address = state->assembly_records_address + uint64_t(state->assembly_records.size()) * sizeof(RTAssemblyRecords);
+	state->assembly_records.push_back(records);
+	return address;
+}
+
 void RTTlasBuilder::_upload_merge_billboards() {
 	_rt_prune_handle_map(state->billboard_mm_entries, state->billboard_mm_prune, rt.merged_mm_pool);
 	// The merge shader always binds the billboard buffer, so keep one entry even when unused.
@@ -8935,7 +9070,10 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		if (!owner_data) {
 			return true; // Nothing to enter (and nothing to expand: the part is drawn under records only).
 		}
+		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / MAX(p_pending.source.count, 1u);
+		geom.flags |= RT_GEOM_FLAG_ASSEMBLY;
 		for (uint32_t r = 0; r < owner.count; r++) {
+			geom.instance_data_address = _push_assembly_records(p_pending, r, sources.instance_data);
 			const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 			const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
 			const uint32_t facing_flags = _push_tlas_instance(world, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
@@ -8944,6 +9082,12 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		}
 		_record_stats(mark, owner.count, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * owner.count, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
 		return true;
+	}
+	if (p_pending.assembly_parts != 0) {
+		// A captured mesh part under records: copy r x parts + p is owner record r's part record p.
+		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / MAX(p_pending.source.count, 1u);
+		geom.instance_data_address = _push_assembly_records(p_pending, UINT32_MAX, sources.instance_data);
+		geom.flags |= RT_GEOM_FLAG_ASSEMBLY;
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
