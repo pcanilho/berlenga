@@ -196,6 +196,9 @@ FS_IN(9, float, dp_clip)
 #endif
 
 FS_IN_FLAT(10, uint, instance_index_interp)
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+FS_IN_FLAT(13, uint, shadow_view_interp)
+#endif
 
 #ifdef MODE_VISIBILITY_IDS
 FS_IN_FLAT(12, uint, visibility_record_interp)
@@ -303,6 +306,7 @@ FS_IN(14, vec2, point_coord_interp)
 #define global_time scene_data_block.data.time
 #define global_prev_time scene_data_block.prev_data.time
 #define global_previous_frame false
+float global_shadow_texel = 0.0; // SHADOW_TEXEL: the drawn view's (fragment_shader() sets it from its scene data)
 
 // SCENE_DEPTH: opaque scene depth at this fragment (pre-transparent depth copy).
 float scene_depth_fetch() {
@@ -908,6 +912,7 @@ bool prepass_cut_done() {
 }
 
 void fragment_shader(in SceneData scene_data) {
+	global_shadow_texel = scene_data.shadow_texel;
 	uint instance_index = instance_index_interp & 0xFFFFFFu;
 	{
 		// A MultiMesh record crossfading between two forms by its own distance (multimesh_cull.glsl, step 4): one
@@ -3119,6 +3124,13 @@ void main() {
 #endif
 	}
 #endif
-	fragment_shader(scene_data_block.data);
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+	if (sc_shadow_views()) {
+		fragment_shader(shadow_views.data[shadow_view_interp]);
+	} else
+#endif
+	{
+		fragment_shader(scene_data_block.data);
+	}
 }
 #endif // !MODE_VISIBILITY_RESOLVE
