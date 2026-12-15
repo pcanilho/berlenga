@@ -2756,14 +2756,43 @@ void RenderForwardClustered::_visibility_stats_dispatch(Ref<RenderSceneBuffersRD
 		v.shader.initialize(modes);
 		v.shader_version = v.shader.version_create();
 		v.pipeline = rd->compute_pipeline_create(v.shader.version_get_shader(v.shader_version, 0));
-		v.buffer = rd->storage_buffer_create(8 * sizeof(uint32_t));
+		v.buffer = rd->storage_buffer_create(VisibilityStats::STATS_UINTS * sizeof(uint32_t));
 	}
 	if (v.pending) {
 		return; // one measurement at a time (another viewport this frame)
 	}
+	// Each opaque element's class, by its instance data index (the prepass wrote 1 + that index): what a resolve could
+	// take over. 0 static (no discard, not moving), 1 static with alpha clip or discard, 2 moving (wind, skinning,
+	// moved: the motion pass's surfaces, which the resolve would have to re-run vertex() for per corner).
+	const RenderList &opaque = render_list[RENDER_LIST_OPAQUE];
+	const uint32_t element_count = MAX(opaque.elements.size(), 1u);
+	v.class_data.resize(element_count);
+	v.class_data[0] = 0;
+	for (uint32_t i = 0; i < opaque.elements.size(); i++) {
+		const GeometryInstanceSurfaceDataCache *surf = opaque.elements[i];
+		uint32_t cls = 0;
+		// Moving as _fill_render_list decides it for the motion pass (which runs only under upscaling, so test it here).
+		const GeometryInstanceForwardClustered *inst = surf->owner;
+		const bool multimesh_moves = !(inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && RendererRD::MeshStorage::get_singleton()->_multimesh_uses_motion_vectors_offsets(inst->data->base);
+		const bool moving = inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::MOVED || inst->mesh_instance.is_valid() || (inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) || multimesh_moves;
+		if (moving || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_MOTION_VECTOR)) {
+			cls = 2;
+		} else if (surf->shader && (surf->shader->uses_alpha_clip || (surf->shader->uses_discard && !surf->shader->discard_only_camera_cutout))) {
+			cls = 1;
+		}
+		v.class_data[i] = cls;
+	}
+	if (v.classes_capacity < element_count) {
+		if (v.classes.is_valid()) {
+			rd->free_rid(v.classes);
+		}
+		v.classes_capacity = Math::next_power_of_2(element_count);
+		v.classes = rd->storage_buffer_create(v.classes_capacity * sizeof(uint32_t));
+	}
+	rd->buffer_update(v.classes, 0, element_count * sizeof(uint32_t), v.class_data.ptr());
 	const RID ids = p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("visibility_ids"));
 	v.size = p_render_buffers->get_internal_size();
-	rd->buffer_clear(v.buffer, 0, 8 * sizeof(uint32_t));
+	rd->buffer_clear(v.buffer, 0, VisibilityStats::STATS_UINTS * sizeof(uint32_t));
 	LocalVector<RD::Uniform> uniforms;
 	RD::Uniform u_ids;
 	u_ids.uniform_type = RD::UNIFORM_TYPE_IMAGE;
@@ -2775,13 +2804,18 @@ void RenderForwardClustered::_visibility_stats_dispatch(Ref<RenderSceneBuffersRD
 	u_buffer.binding = 1;
 	u_buffer.append_id(v.buffer);
 	uniforms.push_back(u_buffer);
+	RD::Uniform u_classes;
+	u_classes.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u_classes.binding = 2;
+	u_classes.append_id(v.classes);
+	uniforms.push_back(u_classes);
 	const RID shader = v.shader.version_get_shader(v.shader_version, 0);
 	RENDER_TIMESTAMP("Visibility Stats");
 	rd->draw_command_begin_label("Visibility Stats");
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, v.pipeline);
 	rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
-	int32_t push[4] = { v.size.x, v.size.y, 0, 0 };
+	int32_t push[4] = { v.size.x, v.size.y, int32_t(opaque.elements.size()), 0 };
 	rd->compute_list_set_push_constant(list, push, sizeof(push));
 	rd->compute_list_dispatch_threads(list, (v.size.x + 1) / 2, (v.size.y + 1) / 2, 1);
 	rd->compute_list_end();
@@ -2858,7 +2892,7 @@ void RenderForwardClustered::_visibility_stats_print() {
 		return;
 	}
 	v.pending = false;
-	const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(v.buffer, 0, 8 * sizeof(uint32_t));
+	const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(v.buffer, 0, VisibilityStats::STATS_UINTS * sizeof(uint32_t));
 	const uint32_t *s = reinterpret_cast<const uint32_t *>(data.ptr());
 	// Forward shades 4 lanes per (triangle, quad); a visibility resolve one per covered pixel.
 	const double forward_lanes = 4.0 * s[2];
@@ -2866,6 +2900,16 @@ void RenderForwardClustered::_visibility_stats_print() {
 	print_line(vformat("VIS_STATS size=%dx%d pixels=%d quads=%d tri_quads=%d single_px=%d quads_by_tris=%d,%d,%d,%d forward_lanes=%d resolve_lanes=%d quad_efficiency=%.3f lane_ratio=%.2f",
 			v.size.x, v.size.y, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], int64_t(forward_lanes), int64_t(resolve_lanes),
 			forward_lanes > 0.0 ? resolve_lanes / forward_lanes : 0.0, resolve_lanes > 0.0 ? forward_lanes / resolve_lanes : 0.0));
+	// By class (static, static with discard, moving): each class's share of the pixels and its own lane ratio, i.e. what
+	// a resolve serving only that class would save (docs/ideas/visibility-buffer.md, phase 2 sizing).
+	static const char *names[3] = { "static", "discard", "moving" };
+	String line = "VIS_CLASSES";
+	for (int c = 0; c < 3; c++) {
+		const double px = s[8 + c];
+		const double lanes = 4.0 * s[11 + c];
+		line += vformat(" %s_pixels=%d %s_share=%.3f %s_lane_ratio=%.2f", names[c], int64_t(px), names[c], resolve_lanes > 0.0 ? px / resolve_lanes : 0.0, names[c], px > 0.0 ? lanes / px : 0.0);
+	}
+	print_line(line);
 }
 
 bool RenderForwardClustered::_mm_cull_stats_enabled() {
@@ -8647,6 +8691,9 @@ RenderForwardClustered::~RenderForwardClustered() {
 		mm_cull.pyramid_shader.version_free(mm_cull.pyramid_shader_version);
 		if (visibility_stats.shader_version.is_valid()) {
 			RD::get_singleton()->free_rid(visibility_stats.buffer);
+			if (visibility_stats.classes.is_valid()) {
+				RD::get_singleton()->free_rid(visibility_stats.classes);
+			}
 			visibility_stats.shader.version_free(visibility_stats.shader_version);
 		}
 		RD::get_singleton()->free_rid(mm_cull.occlusion_buffer);

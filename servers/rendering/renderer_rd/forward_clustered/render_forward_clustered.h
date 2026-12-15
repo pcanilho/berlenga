@@ -1380,8 +1380,12 @@ protected:
 		VisibilityStatsShaderRD shader;
 		RID shader_version;
 		RID pipeline;
-		RID buffer; // 8 uints (visibility_stats.glsl)
+		RID buffer; // STATS_UINTS uints (visibility_stats.glsl)
+		RID classes; // one uint per opaque element: its class (visibility_stats.glsl, CLASS_*)
+		uint32_t classes_capacity = 0;
+		LocalVector<uint32_t> class_data;
 		bool pending = false;
+		static constexpr uint32_t STATS_UINTS = 14;
 		Size2i size;
 	} visibility_stats;
 	static bool _visibility_stats_enabled();
