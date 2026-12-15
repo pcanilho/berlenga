@@ -102,6 +102,10 @@ struct RTClusterLod {
 	RTClusterTemplate *hit_template = nullptr;
 	uint32_t hit_streaming = 0xFFFFFFFFu;
 	uint64_t page_clusters_address = 0; // Out: use_static_level() of a surface built from pages (StaticSurface::page_clusters).
+	// Out: use_static_level(): the level's triangle table for emissive light sampling (StaticLevel::light_table) and
+	// its triangle count.
+	uint64_t level_triangles_address = 0;
+	uint32_t level_triangles = 0;
 	bool streamed = false; // Out: use_static_level() of a surface whose levels build from pages, built or not.
 };
 
@@ -193,6 +197,11 @@ class RTClusters {
 		RID storage;
 		uint64_t bytes = 0;
 		RID blas;
+		// Emissive light sampling of the level (lights_emissive_sample()): the triangles its BLAS holds, so a light
+		// sample lands on the surface rays hit. 16-byte header {cluster count, triangle count}, then per level cluster
+		// {first triangle in the hierarchy's numbering, the level's triangles before it}. Built with the BLAS.
+		RID light_table;
+		uint32_t light_triangles = 0;
 		uint64_t used_frame = 0;
 		bool built = false;
 	};
@@ -242,6 +251,7 @@ class RTClusters {
 	uint64_t static_bytes = 0;
 	bool _static_pool_ready();
 	void _static_free_level(StaticSurface &r_surface, StaticLevel &r_level);
+	void _static_level_light_table(const StaticSurface &p_surface, StaticLevel &r_level);
 	void _static_free_surface(StaticSurface *p_surface);
 	Error _flush_static(uint64_t p_frame);
 

@@ -42,20 +42,20 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
-#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
-#include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_server_types.h"
 
 #define RB_TEX_RAYTRACING SNAME("raytracing")
 #define RB_TEX_RT_DEPTH SNAME("rt_depth")
@@ -100,7 +100,7 @@ namespace RendererSceneRenderImplementation {
 class RenderForwardClustered;
 class SceneShaderRaytracing;
 
-// Must match GLSL GeometryData (std430, 168 bytes, 8-byte alignment).
+// Must match GLSL GeometryData (std430, 176 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
 	uint64_t vertex_buffer_address;
 	uint64_t attribute_buffer_address;
@@ -147,8 +147,12 @@ struct alignas(8) RT_GeometryData {
 	// clusters' page table (RTClusterLod::page_clusters_address), which hit shaders with RT_STREAMED_CLUSTERS read
 	// the hit triangle's attributes through. 0 for everything else.
 	uint64_t streamed_clusters_address;
+	// A cached LOD level: its triangle table (RTClusterLod::level_triangles_address), from which emissive light
+	// sampling draws the level's triangles (primitive_count is then the level's triangle count). 0: primitive_count
+	// triangles from the start of the index buffer.
+	uint64_t emissive_triangles_address;
 };
-static_assert(sizeof(RT_GeometryData) == 168, "RT_GeometryData must be 168 bytes for std430");
+static_assert(sizeof(RT_GeometryData) == 176, "RT_GeometryData must be 176 bytes for std430");
 
 // Marks an absent field in RT_GeometryData::instance_data_layout.
 static constexpr uint32_t RT_INSTANCE_DATA_FIELD_NONE = 0xFF;

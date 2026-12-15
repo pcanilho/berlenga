@@ -1570,6 +1570,8 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.dag_index_count = 0;
 	r_lod.dag_full_triangles = 0;
 	r_lod.page_clusters_address = 0;
+	r_lod.level_triangles_address = 0;
+	r_lod.level_triangles = 0;
 	r_lod.streamed = false;
 	const bool leaves = p_level == STATIC_LEAF_LEVEL;
 	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level > STATIC_LEAF_LEVEL || (leaves ? p_threshold != 0.0f : !(p_threshold > 0.0f)) || p_vertex_stride < 12) {
@@ -1726,6 +1728,10 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.dag_index_count = t->triangle_count * 3;
 	r_lod.dag_full_triangles = t->dag_full_triangles;
 	r_lod.page_clusters_address = s->page_clusters.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->page_clusters) : 0;
+	if (level.light_table.is_valid()) {
+		r_lod.level_triangles_address = RD::get_singleton()->buffer_get_device_address(level.light_table);
+		r_lod.level_triangles = level.light_triangles;
+	}
 	return level.blas;
 }
 
@@ -1748,6 +1754,43 @@ void RTClusters::_static_free_level(StaticSurface &r_surface, StaticLevel &r_lev
 	}
 	r_level.storage = RID();
 	r_level.bytes = 0;
+	if (r_level.light_table.is_valid()) {
+		rd->free_rid(r_level.light_table);
+	}
+	r_level.light_table = RID();
+	r_level.light_triangles = 0;
+}
+
+// Emissive light sampling picks among the triangles a level's BLAS holds (Veach 1997: the light strategy's density at a
+// hit is only right for points that strategy can draw; full-detail triangles under a coarser level put light samples
+// beside or inside the surface rays hit). A uniform triangle of the level: binary search of the per-cluster prefix.
+void RTClusters::_static_level_light_table(const StaticSurface &p_surface, StaticLevel &r_level) {
+	const RTClusterTemplate *t = p_surface.source;
+	if (r_level.light_table.is_valid() || !t || r_level.clusters.is_empty()) {
+		return;
+	}
+	LocalVector<uint32_t> rows;
+	rows.resize(4 + uint64_t(r_level.clusters.size()) * 2);
+	uint32_t triangles = 0;
+	for (uint32_t i = 0; i < r_level.clusters.size(); i++) {
+		const uint32_t k = r_level.clusters[i];
+		ERR_FAIL_UNSIGNED_INDEX(k, t->partition.clusters.size());
+		rows[4 + i * 2 + 0] = t->partition.clusters[k].first_triangle;
+		rows[4 + i * 2 + 1] = triangles;
+		triangles += t->partition.clusters[k].triangle_count;
+	}
+	rows[0] = r_level.clusters.size();
+	rows[1] = triangles;
+	rows[2] = 0;
+	rows[3] = 0;
+	if (triangles == 0) {
+		return;
+	}
+	r_level.light_table = RD::get_singleton()->storage_buffer_create(rows.size() * sizeof(uint32_t), Span<uint8_t>(reinterpret_cast<const uint8_t *>(rows.ptr()), rows.size() * sizeof(uint32_t)), 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	if (r_level.light_table.is_valid()) {
+		RD::get_singleton()->set_resource_name(r_level.light_table, "RT cluster level light triangles");
+		r_level.light_triangles = triangles;
+	}
 }
 
 void RTClusters::_static_free_surface(StaticSurface *p_surface) {
@@ -2132,6 +2175,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		const uint64_t offset = _rt_align_up(base, caps.cluster_alignment) - base;
 		blas_destinations[b] = base + offset;
 		level.blas = rd->blas_create_from_cluster(level.storage, offset);
+		_static_level_light_table(*s, level);
 		RD::ClusterBottomLevelRecord record;
 		record.cluster_count = level.clusters.size();
 		record.cluster_addresses = level_addresses_base + uint64_t(building[b].first_address) * 8;

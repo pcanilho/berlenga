@@ -2240,8 +2240,10 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 					slot, threshold, lod, pending, !p_fallback);
 			if (blas.is_valid() && lod.dag_index_buffer == entry->cluster_dag_index_buffer) {
 				entry->cluster_ptr->blas = blas;
-				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
-				entry->cluster_ptr->geometry.primitive_count = lod.dag_full_triangles;
+				// Emissive light sampling picks among the level's own triangles (the ones rays hit), through its table;
+				// without one, among the full-detail triangles at the hierarchy's start.
+				entry->cluster_ptr->geometry.primitive_count = lod.level_triangles_address != 0 ? lod.level_triangles : lod.dag_full_triangles;
+				entry->cluster_ptr->geometry.emissive_triangles_address = lod.level_triangles_address;
 				entry->cluster_ptr->geometry.streamed_clusters_address = lod.page_clusters_address;
 				return entry->cluster_ptr;
 			}
@@ -2604,6 +2606,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			if (cluster_lod.dag_index_buffer.is_valid()) {
 				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
 				entry.ptr->geometry.primitive_count = cluster_lod.dag_full_triangles;
+				entry.ptr->geometry.emissive_triangles_address = 0;
 			}
 		} else if (data_changed) {
 			cache_misses++;

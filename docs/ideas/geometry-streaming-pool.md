@@ -327,9 +327,14 @@ streamed CLAS straight from loaded geometry:
   and attribute streams at the cluster's first vertex. Any layout mismatch leaves the mesh's own buffers answering.
   Called where hit shading loads a geometry: closest hit data, TBN-only paths, SSS probe, curvature, any-hit, custom
   fragment, inline and query shadows (fog's ray query shadows too).
-- Emissive light sampling still picks full-detail triangles from the mesh buffers (primitive_count =
-  dag_full_triangles); step 5c must exclude streamed surfaces from the emissive list (or sample the level) before
-  their mesh buffers go.
+- Emissive light sampling (5c-2, 15 Dec) samples the traced level's own triangles: each built level carries a
+  triangle table (`StaticLevel::light_table`: {first triangle, level triangles before it} per level cluster) in
+  `RT_GeometryData::emissive_triangles_address` (176 bytes), `primitive_count` is the level's triangle count, and
+  `lights_emissive_sample()` / `rt_emissive_hit_weight()` resolve the picked or hit triangle through
+  `rt_resolve_streamed()` like hit shading. Before, it picked full-detail triangles from the mesh buffers under any
+  level, so light samples landed beside or inside the coarser surface rays hit and the MIS densities of the two
+  strategies described different surfaces (Veach 1997, ch. 9: the weights need both densities of the same point).
+  Per-instance hierarchy cuts (deformed copies) still sample the full-detail triangles of their own copy.
 - Page data is a byte copy of the mesh's streams, so on vs off is the same image. Next: step 5c drops the mesh buffers
   of streamed surfaces.
 - Foliage (dilated positions) and non-float3 page positions stay on templates.
@@ -345,7 +350,7 @@ everything finer lives in the geometry pool. Every GPU consumer of those buffers
 | PT level 0 (near static copies) | mesh BLAS | 5c-1: leaves as a page-built level (done below) |
 | PT level still loading | full-detail mesh BLAS | 5c-1: nearest coarser built level (done below) |
 | PT hit attributes | pages for page-built levels (5b) | done |
-| PT emissive sampling | mesh buffers via dag_full_triangles | 5c-2: sample the traced level's resident clusters, or hit-only emission (MIS weight 1) for streamed surfaces |
+| PT emissive sampling | the traced level's triangles, from pages (5c-2) | done (15 Dec) |
 | PT captured/deformed copies (vertex() capture) | capture draw reads mesh buffers | out of scope: deforming surfaces keep their buffers (Nanite: WPO meshes stream too, but our capture is a raster draw; revisit with raster pages) |
 | Raster, mesh shading passes | pages when streaming/raster_pages (step 4) | 5c-3: every pass the surface draws in (prepass, shadows, colour, motion) on the page path; vertex-path fallbacks (wind, MultiMesh copies, resolve-keyed) keep buffers |
 | Fog ray queries | pages via rt_resolve_streamed (5b) | done |
@@ -381,7 +386,8 @@ non-Nanite path asks for it:
   vertex_address already does, meshlet fetch headers, VB resolve element table, cluster templates).
 - Surfaces whose buffers went unasked for `N` frames (every draw and trace came from pages) drop them, behind a restart
   setting (`rendering/streaming/release_mesh_buffers`, off). Eligible: streamed, static (no skin, blend shapes or
-  captures), not emissive (emissive light sampling reads full-detail triangles), not foliage.
+  captures), not foliage. (Emissive surfaces were excluded while light sampling read full-detail triangles; it
+  samples the traced level since 5c-2, and the path tracer's buffer holds keep whatever its rows still read.)
 - Raster: surfaces only qualify while every pass they draw in takes the page path (mesh shading device,
   `raster_pages` on, no vertex-path fallback such as MultiMesh copies or resolve-keyed elements).
 
