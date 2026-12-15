@@ -1587,6 +1587,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1626,6 +1627,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["HAIR_ROUGHNESS"] = "hair_roughness";
 		actions.renames["POINT_COORD"] = "point_coord";
 		actions.renames["INSTANCE_CUSTOM"] = "instance_custom";
+		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["SCREEN_UV"] = "screen_uv";
 		actions.renames["SCENE_DEPTH"] = "scene_depth_fetch()";
 		actions.renames["DEPTH"] = "gl_FragDepth";
@@ -1837,6 +1840,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
 		actions.renames["E"] = String::num(Math::E);
@@ -1956,6 +1960,11 @@ void fragment() {
 		us.binding = 1;
 		us.append_id(RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
 		uniforms.push_back(us);
+		RD::Uniform ua;
+		ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		ua.binding = 2; // No mesh parts' records.
+		ua.append_id(RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
+		uniforms.push_back(ua);
 
 		default_vec4_xform_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, default_shader_rd, RenderForwardClustered::TRANSFORMS_UNIFORM_SET);
 	}

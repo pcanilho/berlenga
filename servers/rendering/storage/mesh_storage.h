@@ -109,6 +109,11 @@ public:
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) { return PackedStringArray(); }
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
+	// The mesh's parts (RenderingServer.mesh_set_parts), whose box in mesh space mesh_get_aabb() includes, grown by
+	// what their thinning can scale them to (mesh_set_parts_thinning()).
+	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {}
+	// The share of its parts' instances kept per level of detail (RenderingServer.mesh_set_parts_thinning).
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;

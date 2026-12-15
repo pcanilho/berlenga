@@ -426,6 +426,11 @@ public:
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
 		// Internal instances drawing the base mesh's parts (mesh_set_parts), following this one's state.
 		LocalVector<RID> part_instances;
+		RID parts_mesh; // The mesh whose parts part_instances draw (a MultiMesh's mesh can change under it).
+		// This is such a part: a part MultiMesh drawn under its base MultiMesh's records (RenderGeometryInstance::
+		// set_assembly_part()), or (assembly_single_owner) the base is the part MultiMesh of a single instance's mesh.
+		RID assembly_part;
+		bool assembly_single_owner = false;
 		// Instance shader parameters set on it, handed to its parts (which declare their own).
 		HashMap<StringName, Variant> part_shader_parameters;
 
@@ -1308,10 +1313,12 @@ public:
 	/* MESH PARTS */
 
 	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
+	mutable LocalVector<RID> parts_refresh; // MultiMesh instances whose mesh changed: their parts are remade in update().
 	void _instance_update_parts(Instance *p_instance);
-	void _part_set_frame(RID p_part, const Transform3D &p_owner);
+	void _mesh_parts_changed(RID p_mesh);
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level);
 	virtual void mesh_parts_free(RID p_mesh);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();

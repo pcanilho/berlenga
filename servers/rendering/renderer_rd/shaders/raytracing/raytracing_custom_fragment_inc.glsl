@@ -45,6 +45,7 @@ inv_view_matrix = transpose(mat4(scene_data_block.data.inv_view_matrix[0],
 // The trace runs in world minus rt_origin; user code gets the absolute matrices it expects
 // (view_abs = view_rel * translate(-rt_origin)). Their product, MODELVIEW, is unchanged.
 read_model_matrix[3].xyz += rt_origin.xyz;
+assembly_matrix = read_model_matrix;
 inv_view_matrix[3].xyz += rt_origin.xyz;
 read_view_matrix[3].xyz -= mat3(read_view_matrix) * rt_origin.xyz;
 projection_matrix = scene_data_block.data.projection_matrix;

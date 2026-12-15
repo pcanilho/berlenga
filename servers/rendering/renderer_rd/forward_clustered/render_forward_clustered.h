@@ -46,6 +46,7 @@
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/geometry_page_raster.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
@@ -77,6 +78,19 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend class RTTlasBuilder;
 
 protected:
+	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
+	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
+	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
+	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
+	static constexpr uint32_t MM_CULL_MAX_JOB_VIEWS = 4;
+
+	// The part records kept at level of detail p_level (RendererRD::MeshStorage::parts_thinned(), from the assembly
+	// word's part count and thinning step; multimesh_cull.glsl and the scene shaders copy it bit for bit).
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_level) {
+		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, p_level);
+	}
+
 	enum {
 		SCENE_UNIFORM_SET = 0,
 		RENDER_PASS_UNIFORM_SET = 1,
@@ -469,6 +483,11 @@ protected:
 			uint32_t uv_offset; //packed
 			uint32_t multimesh_motion_vectors_current_offset;
 			uint32_t multimesh_motion_vectors_previous_offset;
+			uint32_t assembly; // Mesh parts (scene shaders' draw_call.assembly; MeshStorage::multimesh_get_assembly_word()).
+			// A mesh part under records: the draw's first record slot (its LOD band's list start, band x the job's count)
+			// and the part records each record draws there (assembly_thin_parts()).
+			uint32_t assembly_band_base;
+			uint32_t assembly_band_parts;
 			PushConstantUbershader ubershader;
 		};
 
@@ -793,6 +812,11 @@ protected:
 		bool in_camera_cutout = true;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
 		RID instance_state_material;
+		// A mesh part drawn under the base MultiMesh's records (RenderingServer.mesh_set_parts): the part MultiMesh, whose
+		// mesh this draws, and the push constant's assembly word (0: not drawn, the part can't be).
+		RID assembly_part;
+		uint32_t assembly = 0;
+		bool assembly_single_owner = false; // set_assembly_single_owner()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
@@ -844,6 +868,8 @@ protected:
 		virtual void pair_voxel_gi_instances(const RID *p_voxel_gi_instances, uint32_t p_voxel_gi_instance_count) override;
 
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
+		virtual void set_assembly_part(RID p_part_multimesh) override;
+		virtual void set_assembly_single_owner(bool p_enable) override;
 
 		void age_out_motion(uint64_t p_frame);
 	};
@@ -1218,8 +1244,12 @@ protected:
 			// view's texel in world metres (MultiMeshCull::view_shadow_texel, 0: not a shadow view), w 0. A record is kept
 			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 			float shadow_thin[4];
+			// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
+			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()): band b's
+			// records each draw assembly_thin_parts([0], its level) part records.
+			uint32_t assembly[4];
 		};
-		static_assert(sizeof(Job) == 320);
+		static_assert(sizeof(Job) == 336); // multimesh_cull.glsl Job, std430
 		// A view of a multi-view job: its planes, LOD band edges (lod_edge[7]: its shadow LOD floor) and receiver mask,
 		// in place of the job's own.
 		struct JobView {
@@ -1477,6 +1507,33 @@ protected:
 	uint32_t _mm_cull_multi_view_job(GeometryInstanceSurfaceDataCache *p_surface, const MultiMeshViewCull *p_views, const uint32_t *p_lods, uint32_t p_mask);
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	// Where band p_band's records start in a job's list, from its list offset: band x count x views, as the cull fill
+	// writes them (multimesh_cull.glsl). A mesh part's draws read from there (first instance, assembly_band_base).
+	static _FORCE_INLINE_ uint32_t _mm_job_band_start(const MultiMeshCull::Job &p_job, uint32_t p_band) {
+		const uint32_t views = p_job.views == 0 ? 1 : ((p_job.views >> 24) & 0xF);
+		return p_band * p_job.count * views;
+	}
+	// The MultiMesh cull's visible records of one GPU-culled draw (element cull_command != 0), for a GPU pass that draws
+	// the same records another way (paged MultiMesh copies, docs/ideas/cluster-blas-main.md): the same frustum, range,
+	// thinning and LOD bands as its indirect draws. Band b (0 to bands - 1, at LOD _mm_band_lod(lod_index, band_skip, b))
+	// lists list_buffer[list_offset + b * count * view_count + i] for i < counter_buffer[counter_index + b] (uints): the
+	// record in bits 0-23, its range fade in 24-31. A multi-view job (view_count > 1, single-pass shadow cascades) mixes
+	// its views; each entry's view is list_view_buffer at the same index. The prepass's phase 2 appends after the counts
+	// counter_snapshot_buffer holds at the same index (phase 1's). Written by _mm_cull_begin()'s and the passes' cull
+	// dispatches (multimesh_cull.glsl), so a pass reading it goes after them; valid for this frame.
+	struct MultiMeshVisibleList {
+		RID list_buffer;
+		RID list_view_buffer;
+		RID counter_buffer;
+		RID counter_snapshot_buffer;
+		uint32_t list_offset = 0;
+		uint32_t count = 0; // the MultiMesh's records (the list's stride per band and view)
+		uint32_t view_count = 1;
+		uint32_t bands = 1;
+		uint32_t counter_index = 0;
+		uint32_t job = 0;
+	};
+	bool _mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const;
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
@@ -1631,6 +1688,7 @@ public:
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
+	virtual bool geometry_instance_supports_assembly_parts() const override { return true; }
 
 	/* PIPELINES */
 

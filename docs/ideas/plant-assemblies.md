@@ -68,7 +68,60 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    step 1's uniforms). Path tracer: one TLAS entry per (parent record, part) over the merged part BLAS, a PTLAS
    partition per cell, the entry's custom index pointing at the parent record. Replaces VegetationField3D's per-tree
    part nodes.
-5. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
+   Built 14 Dec (branch claude/plant-parts-multimesh-179728711910104, off PR 441): a MultiMesh instance whose mesh
+   has parts gets internal part instances (base the owner MultiMesh, `set_assembly_part` the part MultiMesh). A part
+   draws owner records x part records instances; set 2 binding 2 holds the part records, the push constant word
+   `assembly` their count, stride, colour/custom flags (bits 0-28; 29 single owner; 30-31 thinning). The GPU cull
+   tests the owner record against the part MultiMesh's box and multiplies its counts. There is no per-part cull yet
+   (the planned second level): a kept record draws all its kept part records; parts sit close to their record, so
+   per-part culling waits until a measurement shows it pays. Path tracer: the merged part
+   BLAS once per owner record (rest mesh, no wind capture yet; `ASSEMBLY_CUSTOM` is zero there). The field's per-tree
+   part nodes are gone. Stage bumps plant_sets_v8, plant_variants_v5.
+   **Scale finding**: the near glade beech is 18 parts and 163,343 part records. Drawing every shoot of every far
+   tree (thousands in view) cannot scale, so far trees thin (step 6) and later go to voxels (step 7).
+6. **Thinning bands** (Paulo's pick 14 Dec 23:05Z, "thinning bands now, voxels next"): stochastic simplification
+   (Cook, Halstead, Planck and Ryu 2007) by record. `mesh_set_parts_thinning(mesh, keep_per_level)` /
+   `ArrayMesh.parts_thinning` (0.75, 0.5 or 0.375 per level): from LOD 1 each owner record draws only the first
+   `assembly_thin_parts(P, level)` records of each part (integer, the same in the cull fill and the vertex shader),
+   grown by sqrt(P / kept) about the part's origin so the area stays. The level is the part mesh's own LOD band (one
+   draw per band already, step 3b of gpu-driven-plants.md), so the push constant carries the band's first record
+   slot and kept count. TreeGenerator: far meshes (near split off) build their shoots as parts too, each prototype's
+   origin at its leaves' centre, records shuffled (a prefix is a fair sample), every surface of a prototype given the
+   whole TREE_LODS ladder (all leaves: the records thin instead, 0.5 a level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15,
+   0.08, 0.04 does a grown far mesh), the twig tube dropped at its first level thicker than it. Field numbers (albedo,
+   crown base, triangles) and the crown hull read a far mesh's parts laid out flat from each part's first 4096 records
+   (`PlantGenerator.flatten_parts_sampled`); `ArrayMesh.get_aabb()` includes the parts. Stage bumps plant_sets_v9,
+   plant_variants_v6. The path tracer traces every shoot (the merged BLAS).
+   Bounds (PR 537 review): a kept record grows past the un-thinned box, so the part box is grown by (s - 1) x the
+   records' reach (the farthest a record's mesh reaches from its origin, `MultiMesh.reach` in RD storage), with s the
+   scale at the job's deepest band (GPU cull) or the part mesh's deepest level (the owner mesh's AABB). A part draw's
+   band starts at band x count x views, as the cull fill writes multi-view jobs.
+7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
+   bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
+   stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.
+   Research 15 Dec (latest first):
+   - van Antwerpen, Gautron, Biddulph, Kubisch, Schmid, Stich (NVIDIA), "Real-time Path Tracing of Massive Dynamic
+     Foliage", PACMCGIT 2026 (doi 10.1145/3820021): partitioned TLAS + automatic clustered LOD + opacity micromaps
+     that replace irreducible detail (twigs, needles, leaf clusters) with opacity masks, LOD and animation error
+     bounded in screen space, tens of millions of plants. Per the Jon Peddie write-up: 5 x 5 km, 60 M plants, RTX 4090,
+     60 fps at 1440p (DLSS to 4K), 1 spp, 2 bounces; 1 px error for edge collapse, 4 px for OMMs and instance merging;
+     the last level is three OMM planes per plant; rigid instances past an animation cutoff; small far plants stamped
+     into the terrain, large ones merged into one aggregate mesh per group; TLAS partitions of up to 1,024 instances.
+   - UE 5.7/5.9 Nanite Foliage voxels: raster only. Ray-traced shadows of voxelised Nanite Foliage come from the
+     fallback mesh (Epic forum, 31 Jan 2026: "the assemblies are too compute intensive to ray traverse"); VSM is the
+     suggested shadow path. No Epic number on voxel ray tracing.
+   - Gruen (AMD), "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026: tetrahedral cages, rays moved into the
+     static mesh's frame; 25,000 wind-animated plants, 80 GB / 300 ms of BVH work down to 1.7 GB / 3.3 ms (RX 9070 XT).
+     The fork already has tet cages (fork-cage-lod).
+   - Fabre et al. 2026 (arXiv 2604.13191): SGGX-per-voxel microgeometry LOD (6 bytes a lobe, 8^3 blocks), CPU volume
+     path tracer, fabrics and fibres; no hardware ray tracing.
+   - Wang et al. (NVIDIA), "Real-Time LOD Rendering with ReSTIR", SIGGRAPH 2026: reservoir reuse across LOD changes
+     through a shared UV space; needs consistent UVs across a plant's levels.
+   Reading: no shipped or published system path-traces voxel foliage on hardware RT; the one that path-traces forests
+   at this scale uses clustered triangle LOD, OMMs and aggregates. A voxel far LOD here would need its own traced form
+   (procedural AABB hit groups over bricks, or a triangle/OMM stand-in), or the path tracer and raster would disagree,
+   as UE's shadows do.
+8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
 
 ## Shared steps (modules/vegetation/plant_parts.h)
 
