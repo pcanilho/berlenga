@@ -72,6 +72,12 @@ l, default 0.05 (NVIDIA, WoW). Restart setting `rendering/vrs/mode` (0 = upstrea
 Debug: BERLENGA_VRS_STATS=1 prints, every 120 frames, the share of tiles at each rate (CPU readback of the rate
 image, debug only).
 
+Discards added on main later (15 Dec merge): the dithered visibility-range fade (sc_dither_fade) discards per pixel
+in the colour pass as well, so a coarse discard would drop pixels the depth prepass kept (holes); those pipelines are
+1x1. The MultiMesh record crossfade (GPU-driven plants, step 4) skips its colour-pass discard after the prepass
+(color_after_prepass), so grass and plant crossfades keep VRS. Screen-reading surfaces (water, glass) are peeled per
+pixel against the front layer's depth and refract the screen copy per pixel: 1x1.
+
 ## Cloud check (8 Dec, lavapipe)
 
 Lavapipe (Mesa 25/26) does not expose VK_KHR_fragment_shading_rate, so the cloud cannot draw coarse pixels. The two

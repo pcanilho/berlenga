@@ -764,7 +764,12 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	// Shading 2019: a coarse pixel's discard drops all its pixels, and its coarser derivatives pick blurrier mips). The
 	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), so those keep VRS.
 	const bool cutout_discard_compiled_out = discard_only_camera_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
-	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !cutout_discard_compiled_out);
+	// The dithered visibility-range fade discards per pixel in the colour pass too (sc_dither_fade, not gated by
+	// color_after_prepass): a coarse discard there would drop pixels the prepass kept, leaving holes. The MultiMesh
+	// record crossfade skips its colour-pass discard after the prepass, so it keeps VRS. Screen-reading surfaces
+	// (water, glass) are peeled per pixel against the front layer's depth (SCENE_DATA_FLAGS_PEEL_BEHIND) and refract
+	// the screen copy pixel by pixel, so they stay 1x1 too.
+	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !cutout_discard_compiled_out) || p_pipeline_key.shader_specialization.dither_fade || uses_screen_texture;
 
 	if (p_pipeline_key.version == PIPELINE_VERSION_RT_CAPTURE) {
 		// One point per vertex; the vertex stage stores its output and nothing is rasterized.
