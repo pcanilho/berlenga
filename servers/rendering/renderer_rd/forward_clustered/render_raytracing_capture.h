@@ -91,6 +91,10 @@ public:
 		// animation cutoff). For fields of many small copies, such as grass blades, whose cages would cost more than
 		// their sway shows.
 		bool far_rigid = false;
+		// rt_vertex_rest_variants: past the rest distance each copy may be traced as an instance of one of a few shared
+		// rest shapes, captured with IN_RT_REST on from canonical instance data (the material's owner says which:
+		// GrassField3D.get_rest_variant_custom), scaled per copy (docs/ideas/grass.md, "Rest variants").
+		bool rest_variants = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};

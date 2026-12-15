@@ -165,6 +165,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_values["rt_vertex_frozen"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_FROZEN);
 	actions.render_mode_flags["rt_vertex_far_rest"] = &rt_capture.far_rest;
 	actions.render_mode_flags["rt_vertex_far_rigid"] = &rt_capture.far_rigid;
+	actions.render_mode_flags["rt_vertex_rest_variants"] = &rt_capture.rest_variants;
 	actions.render_mode_values["rt_blas_auto"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_AUTO);
 	actions.render_mode_values["rt_blas_refit"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REFIT);
 	actions.render_mode_values["rt_blas_rebuild"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REBUILD);
@@ -1091,6 +1092,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["INSTANCE_ID"] = "INSTANCE_INDEX";
 		actions.renames["VERTEX_ID"] = "VERTEX_INDEX";
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
+		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
+		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1115,6 +1118,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1229,6 +1233,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["POSITION"] = "#define OVERRIDE_POSITION\n";
 		actions.usage_defines["LIGHT_VERTEX"] = "#define LIGHT_VERTEX_USED\n";
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
+		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
+		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";

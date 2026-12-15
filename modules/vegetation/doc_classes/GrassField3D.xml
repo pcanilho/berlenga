@@ -76,6 +76,21 @@
 				The deer bed at a point on [param day] (see [member deer_beds]): x how flat the grass lies (0 none, 1 fresh), y and z the direction it lies in (world xz), w the bed's length in metres.
 			</description>
 		</method>
+		<method name="get_rest_variant_count" qualifiers="static">
+			<return type="int" />
+			<param index="0" name="arched" type="bool" />
+			<description>
+				How many shared rest blades the path tracer traces resting meadow blades as (render mode [code]rt_vertex_rest_variants[/code]): lean bins times bite bins, times the arch steps and the plain blade when [param arched] (a material with [member blade_arch] above 0).
+			</description>
+		</method>
+		<method name="get_rest_variant_custom" qualifiers="static">
+			<return type="Color" />
+			<param index="0" name="variant" type="int" />
+			<param index="1" name="arched" type="bool" />
+			<description>
+				The instance custom data that makes the blade shader draw rest variant [param variant] when [code]IN_RT_REST[/code] is on: an instance at identity with it is that variant's canonical blade. For a real blade, the shader writes [code]RT_REST_VARIANT[/code] and [code]RT_REST_TRANSFORM[/code], which maps this canonical blade onto the blade's own rest pose.
+			</description>
+		</method>
 		<method name="get_fairy_ring_at" qualifiers="static">
 			<return type="Vector3" />
 			<param index="0" name="global_position" type="Vector3" />
