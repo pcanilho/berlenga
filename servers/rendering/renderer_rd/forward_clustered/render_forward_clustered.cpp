@@ -844,11 +844,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			} else if (!shader->mesh_cull_safe && _mesh_shadows_supported() && mesh_pass_on) {
 				mesh_stat_uncullable.increment();
 			}
-			if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
-				if (mesh_hiz.phase == 2 && i < mesh_hiz.element_slot.size() && mesh_hiz.element_slot[i] != UINT32_MAX) {
-					continue; // Listed by the mesh path, which draws it in phase 2.
-				}
-			}
+			// An element phase 1 listed that the mesh path could not draw in phase 2 (its pipeline gone between the
+			// phases) falls through to a whole vertex draw: the meshlets phase 1 rejected must still draw this frame,
+			// and redrawing what phase 1 drew writes the same depth (both paths write an invariant position).
 		}
 
 		RID vertex_array_rd;
