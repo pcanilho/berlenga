@@ -72,6 +72,7 @@
 #include "editor/editor_string_names.h"
 #include "editor/editor_undo_redo_manager.h"
 #include "editor/export/dedicated_server_export_plugin.h"
+#include "editor/export/geometry_pages_export_plugin.h"
 #include "editor/export/editor_export.h"
 #include "editor/export/export_template_manager.h"
 #include "editor/export/gdextension_export_plugin.h"
@@ -9558,6 +9559,10 @@ EditorNode::EditorNode() {
 	dedicated_server_export_plugin.instantiate();
 
 	EditorExport::get_singleton()->add_export_plugin(dedicated_server_export_plugin);
+
+	Ref<GeometryPagesExportPlugin> geometry_pages_export_plugin;
+	geometry_pages_export_plugin.instantiate();
+	EditorExport::get_singleton()->add_export_plugin(geometry_pages_export_plugin);
 
 	Ref<ShaderBakerExportPlugin> shader_baker_export_plugin;
 	shader_baker_export_plugin.instantiate();

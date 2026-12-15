@@ -24,7 +24,7 @@ HEADER = re.compile(
 CATEGORIES_LINE = re.compile(r"RD memory categories \(MB, frame (\d+)\): (.*)$")
 # Meadow budget at 1440p, DLSS 0.75, fitting a 12 GB card (docs/ideas/vram-budget.md, VRAM thread 14 Dec), MB.
 CATEGORY_BUDGETS = {
-	"as": 1536.0,  # blas + blas_captured + tlas + clas_pool (persistent CLAS of streamed groups)
+	"as": 1536.0,  # blas + blas_captured + tlas + clas_pool (persistent CLAS of streamed groups) + level_blas_pool
 	"rt_geometry": 1024.0,
 	"mesh_multimesh": 1536.0,  # mesh + multimesh + geometry_pool + geometry_root (streamed pages replace mesh buffers)
 	"textures": 3072.0,
@@ -51,7 +51,7 @@ def read_category_lines(path):
 							vals[k] = float(v.rstrip(",."))
 						except ValueError:
 							pass
-				vals["as"] = vals.get("blas", 0.0) + vals.get("blas_captured", 0.0) + vals.get("tlas", 0.0) + vals.get("clas_pool", 0.0)
+				vals["as"] = vals.get("blas", 0.0) + vals.get("blas_captured", 0.0) + vals.get("tlas", 0.0) + vals.get("clas_pool", 0.0) + vals.get("level_blas_pool", 0.0)
 				vals["mesh_multimesh"] = vals.get("mesh", 0.0) + vals.get("multimesh", 0.0) + vals.get("geometry_pool", 0.0) + vals.get("geometry_root", 0.0)
 				out.append((int(m.group(1)), vals))
 	return out
