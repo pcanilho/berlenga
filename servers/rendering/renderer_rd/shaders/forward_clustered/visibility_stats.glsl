@@ -19,19 +19,33 @@ layout(set = 0, binding = 1, std430) restrict buffer Stats {
 	uint triangle_quads; // (triangle, quad) pairs: the forward pass shades 4 lanes for each
 	uint single_pixel_triangle_quads; // pairs where the triangle covers one pixel of the quad (3 helper lanes)
 	uint histogram[4]; // quads by distinct triangles: 1, 2, 3, 4
+	uint class_pixels[3]; // covered pixels by the class of their triangle's element (static, discard, moving)
+	uint class_triangle_quads[3]; // (triangle, quad) pairs by class
 }
 stats;
 
+// Each opaque element's class, by instance data index (render_forward_clustered.cpp, _visibility_stats_dispatch).
+layout(set = 0, binding = 2, std430) restrict readonly buffer Classes {
+	uint data[];
+}
+classes;
+
 layout(push_constant, std430) uniform Params {
 	ivec2 size;
-	ivec2 pad;
+	uint element_count;
+	uint pad;
 }
 params;
 
-shared uint s_counts[8];
+shared uint s_counts[14];
+
+uint element_class(uint p_id_x) {
+	uint index = (p_id_x & 0xFFFFFFu) - 1u;
+	return index < params.element_count ? min(classes.data[index], 2u) : 0u;
+}
 
 void main() {
-	if (gl_LocalInvocationIndex < 8u) {
+	if (gl_LocalInvocationIndex < 14u) {
 		s_counts[gl_LocalInvocationIndex] = 0u;
 	}
 	barrier();
@@ -55,6 +69,7 @@ void main() {
 				continue;
 			}
 			pixels++;
+			atomicAdd(s_counts[8u + element_class(ids[i].x)], 1u);
 			bool first = true;
 			for (int j = 0; j < i; j++) {
 				if (valid[j] && ids[j] == ids[i]) {
@@ -63,6 +78,7 @@ void main() {
 			}
 			if (first) {
 				triangles++;
+				atomicAdd(s_counts[11u + element_class(ids[i].x)], 1u);
 				uint same = 0u;
 				for (int j = 0; j < 4; j++) {
 					same += (valid[j] && ids[j] == ids[i]) ? 1u : 0u;
@@ -79,7 +95,7 @@ void main() {
 		}
 	}
 	barrier();
-	if (gl_LocalInvocationIndex < 8u && s_counts[gl_LocalInvocationIndex] != 0u) {
+	if (gl_LocalInvocationIndex < 14u && s_counts[gl_LocalInvocationIndex] != 0u) {
 		uint v = s_counts[gl_LocalInvocationIndex];
 		switch (gl_LocalInvocationIndex) {
 			case 0u:
@@ -94,8 +110,19 @@ void main() {
 			case 3u:
 				atomicAdd(stats.single_pixel_triangle_quads, v);
 				break;
-			default:
+			case 4u:
+			case 5u:
+			case 6u:
+			case 7u:
 				atomicAdd(stats.histogram[gl_LocalInvocationIndex - 4u], v);
+				break;
+			case 8u:
+			case 9u:
+			case 10u:
+				atomicAdd(stats.class_pixels[gl_LocalInvocationIndex - 8u], v);
+				break;
+			default:
+				atomicAdd(stats.class_triangle_quads[gl_LocalInvocationIndex - 11u], v);
 				break;
 		}
 	}

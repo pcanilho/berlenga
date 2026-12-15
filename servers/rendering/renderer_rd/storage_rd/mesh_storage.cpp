@@ -36,10 +36,11 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
-#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
+
+#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 #include "thirdparty/meshoptimizer/meshoptimizer.h"
@@ -1871,7 +1872,7 @@ void MeshStorage::update_mesh_instances() {
 	RD::get_singleton()->compute_list_end();
 }
 
-RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
+Vector<RD::VertexAttribute> MeshStorage::_mesh_surface_vertex_attributes(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
 	Vector<RD::VertexAttribute> attributes;
 	uint32_t normal_tangent_stride = 0;
 	uint32_t attribute_stride = 0;
@@ -2060,7 +2061,45 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 		}
 	}
 
-	return RD::get_singleton()->vertex_format_create(attributes);
+	return attributes;
+}
+
+RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
+	return RD::get_singleton()->vertex_format_create(_mesh_surface_vertex_attributes(p_surface_format, p_input_mask, p_instanced_surface, p_input_motion_vectors, p_point_size_emulated, r_position_stride));
+}
+
+// The forward draw's vertex inputs of a surface, location by location (ARRAY_VERTEX to ARRAY_CUSTOM3), for passes that
+// read them from the buffers themselves (the visibility resolve, docs/ideas/visibility-buffer.md). A location the surface
+// lacks gets an invalid buffer: the default buffer's value (mesh_default_rd_buffers).
+void MeshStorage::mesh_surface_get_vertex_fetch(void *p_surface, VertexFetch r_fetch[RSE::ARRAY_CUSTOM3 + 1]) {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	uint32_t position_stride = 0;
+	const Vector<RD::VertexAttribute> attributes = _mesh_surface_vertex_attributes(s->format, (1ULL << (RSE::ARRAY_CUSTOM3 + 1)) - 1, false, false, false, position_stride);
+	for (int i = 0; i <= RSE::ARRAY_CUSTOM3; i++) {
+		r_fetch[i] = VertexFetch();
+	}
+	for (const RD::VertexAttribute &vd : attributes) {
+		const int i = int(vd.location);
+		if (i > RSE::ARRAY_CUSTOM3 || vd.stride == 0 || !(s->format & (1ULL << i))) {
+			continue; // Not supplied: the default buffer.
+		}
+		VertexFetch &f = r_fetch[i];
+		switch (i) {
+			case RSE::ARRAY_VERTEX:
+			case RSE::ARRAY_NORMAL:
+				f.buffer = s->vertex_buffer;
+				f.offset = (i == RSE::ARRAY_NORMAL ? position_stride * s->vertex_count : 0) + vd.offset;
+				break;
+			case RSE::ARRAY_TANGENT:
+				continue; // Packed with the normal; the forward draw binds the default buffer here.
+			default:
+				f.buffer = s->attribute_buffer;
+				f.offset = vd.offset;
+				break;
+		}
+		f.stride = vd.stride;
+		f.format = vd.format;
+	}
 }
 
 void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis, uint32_t p_current_buffer, uint32_t p_previous_buffer) {

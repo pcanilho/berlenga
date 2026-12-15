@@ -461,6 +461,23 @@ bool ShaderRD::_is_mesh_variant(uint32_t p_variant) const {
 String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
 	Vector<String> lines = p_vertex_source.split("\n");
 	LocalVector<int> locations;
+	// Declarations behind the Forward+ vertex macros (scene_forward_clustered.glsl: VS_IN(location, type, name),
+	// VS_OUT(...), VS_OUT_FLAT(...)) are spelled out first, so the loop below treats them like written ones.
+	for (int i = 0; i < lines.size(); i++) {
+		const String l = lines[i].strip_edges();
+		const char *macros[3][2] = { { "VS_IN(", "in" }, { "VS_OUT(", "out" }, { "VS_OUT_FLAT(", "flat out" } };
+		for (const auto &m : macros) {
+			if (!l.begins_with(m[0]) || !l.ends_with(")")) {
+				continue;
+			}
+			const String args = l.substr(strlen(m[0]), l.length() - strlen(m[0]) - 1);
+			const Vector<String> parts = args.split(",");
+			if (parts.size() == 3) {
+				lines.write[i] = "layout(location = " + parts[0].strip_edges() + ") " + m[1] + " " + parts[1].strip_edges() + " " + parts[2].strip_edges() + ";";
+			}
+			break;
+		}
+	}
 	for (int i = 0; i < lines.size(); i++) {
 		const String l = lines[i].strip_edges();
 		if (!l.begins_with("layout(location") || !l.ends_with(";")) {
