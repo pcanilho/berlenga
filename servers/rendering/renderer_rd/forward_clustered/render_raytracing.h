@@ -1214,6 +1214,10 @@ struct RTMergeBakeInputs {
 	// A mesh part's thinned level (RenderRaytracing::assembly_parts()): every kept part record grows by this about its
 	// origin, sqrt(part records / kept), as the vertex shader grows it. 1: none.
 	float record_scale = 1.0f;
+	// The source surface's opacity micromap, built (opacity-micromaps.md, merged MultiMeshes): a copy's triangles are the
+	// source's in order, so the merged BLAS carries it through its per-triangle index replicated per copy. Used at LOD 0
+	// or a level whose indices are the full mesh's (mesh_surface_lod_matches_base()). Null: none.
+	RTOmmEntry *omm = nullptr;
 };
 
 // Replicated indices of one source surface and LOD, held by the merged MultiMesh entries tracing it (refs). copies
@@ -1242,6 +1246,10 @@ struct RTMergedMMEntry {
 	// surface and LOD: this entry's BLAS reads its first N * I indices. Null if non-indexed.
 	RTSharedReplicatedIndices *shared_indices = nullptr;
 	uint32_t index_count = 0; // Source indices per copy (0 if non-indexed): this entry's BLAS reads last_mm_count of them.
+	// The micromap's per-triangle index replicated per copy (RTMergeBakeInputs::omm), shared like the indices; and the
+	// serial of the micromap the BLAS was built with (0: none).
+	RTSharedReplicatedIndices *omm_indices = nullptr;
+	uint64_t omm_serial = 0;
 
 	RID prev_pos_buffer; // Previous-frame float3 positions (N*V) for motion vectors.
 	uint64_t prev_pos_address = 0; // Device address of prev_pos_buffer, taken when it is allocated.

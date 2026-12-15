@@ -212,6 +212,10 @@ struct RTSharedIndicesKey {
 static HashMap<RTSharedIndicesKey, RTSharedReplicatedIndices *> rt_shared_indices;
 
 // The key's buffer holding at least p_copies copies, with one more ref; null if it can't be allocated.
+// RTSharedIndicesKey::lod of an opacity micromap's per-triangle index replicated per copy (surface: the micromap's
+// serial, index_count: its triangles): a storage buffer, as micromap index buffers must be.
+static constexpr uint32_t RT_SHARED_INDICES_OMM = UINT32_MAX;
+
 static RTSharedReplicatedIndices *_rt_acquire_shared_indices(const RTSharedIndicesKey &p_key, uint32_t p_copies) {
 	RTSharedReplicatedIndices **found = rt_shared_indices.getptr(p_key);
 	RTSharedReplicatedIndices *shared = found ? *found : nullptr;
@@ -222,10 +226,12 @@ static RTSharedReplicatedIndices *_rt_acquire_shared_indices(const RTSharedIndic
 		const uint32_t copies = uint32_t(MIN(wanted, max_copies));
 		ERR_FAIL_COND_V(copies < p_copies, nullptr);
 		RD *rd = RD::get_singleton();
-		const RID buffer = rd->index_buffer_create(copies * p_key.index_count, RD::INDEX_BUFFER_FORMAT_UINT32, {}, false,
-				RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		const RID buffer = p_key.lod == RT_SHARED_INDICES_OMM
+				? rd->storage_buffer_create(copies * p_key.index_count * sizeof(int32_t), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT)
+				: rd->index_buffer_create(copies * p_key.index_count, RD::INDEX_BUFFER_FORMAT_UINT32, {}, false,
+						  RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 		ERR_FAIL_COND_V(!buffer.is_valid(), nullptr);
-		rd->set_resource_name(buffer, "RT MM shared replicated idx [" + itos(p_key.vertex_count) + " v, " + itos(copies) + " copies]");
+		rd->set_resource_name(buffer, String(p_key.lod == RT_SHARED_INDICES_OMM ? "RT MM shared replicated micromap idx [" : "RT MM shared replicated idx [") + itos(p_key.vertex_count) + " v, " + itos(copies) + " copies]");
 		if (shared) {
 			shared->retired = true;
 			if (shared->refs == 0) {
@@ -270,6 +276,7 @@ static void _release_merged_mm_entry(RTMergedMMEntry &r_entry) {
 		_free_rid_if_valid(*resource);
 	}
 	_rt_release_shared_indices(r_entry.shared_indices);
+	_rt_release_shared_indices(r_entry.omm_indices);
 }
 
 static void _reset_merged_mm_entry(RTMergedMMEntry &r_entry) {
@@ -7089,8 +7096,23 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			: entry.cached_mm_last_change != mm_last_change || (billboarded && entry.baked_billboard != p_state->merge_billboards[p_inputs.billboard_index]);
 
 	const bool has_rest = p_inputs.captured && p_inputs.has_rest;
+	// The source's opacity micromap (RTMergeBakeInputs::omm), where it indexes this level's triangles.
+	RTOmmEntry *omm = p_inputs.omm;
+	if (omm && (!indexed || omm->primitive_count != prim_count || !omm->micromap.is_valid() || !mesh_storage->mesh_surface_lod_matches_base(p_mesh_surface, lod))) {
+		omm = nullptr;
+	}
+	// RD frees a BLAS with its micromap: a BLAS built with one that went away is gone, and is built anew.
+	if (entry.omm_serial != 0 && entry.blas.is_valid() && !RD::get_singleton()->acceleration_structure_is_valid(entry.blas)) {
+		entry.blas = RID();
+		entry.blas_built_once = false;
+	}
+	// A held entry keeps tracing the BLAS it has: a micromap that lands meanwhile waits for its next build.
+	if (p_action == RT_SCHEDULER_HOLD && entry.blas_built_once) {
+		omm = entry.omm_serial != 0 && omm && omm->serial == entry.omm_serial ? omm : nullptr;
+	}
+	const uint64_t omm_serial = (p_action == RT_SCHEDULER_HOLD && entry.blas_built_once) ? entry.omm_serial : (omm ? omm->serial : 0);
 	bool structure_changed = (entry.last_mm_count != instance_count ||
-			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod);
+			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod || entry.omm_serial != omm_serial);
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
@@ -7112,6 +7134,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.last_has_rest = has_rest;
 		entry.last_lod = lod;
 		entry.surface_valid = false;
+		// After the BLAS: freeing a build input frees the BLASes built from it.
+		_rt_release_shared_indices(entry.omm_indices);
+		entry.omm_serial = omm_serial;
 	}
 
 	bool has_normal = surface_format & RSE::ARRAY_FORMAT_NORMAL;
@@ -7166,6 +7191,12 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.shared_indices = _rt_acquire_shared_indices(key, instance_count);
 		ERR_FAIL_NULL_V(entry.shared_indices, false);
 	}
+	if (omm && !entry.omm_indices) {
+		release_blas();
+		const RTSharedIndicesKey key = { omm->serial, 0, RT_SHARED_INDICES_OMM, 0, prim_count };
+		entry.omm_indices = _rt_acquire_shared_indices(key, instance_count);
+		ERR_FAIL_NULL_V(entry.omm_indices, false);
+	}
 
 	// Pre-validate source vertex buffer before opening the compute list.
 	RID vtx_buf = mesh_storage->mesh_surface_get_vertex_buffer(p_mesh_surface);
@@ -7182,9 +7213,13 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 	// Vertex bakes use MODE_NON_INDEXED (positions-only ones, for motion vectors, with TBN off); MODE_INDEXED with
 	// p_indices_only fills the shared replicated index buffer for all its copies.
-	auto dispatch_merge = [&](RID p_dst_vtx, bool p_full, uint32_t p_mm_offset, uint32_t p_billboard_index, bool p_indices_only = false) -> bool {
+	// With p_omm_indices it fills the micromap's per-triangle index for every copy of entry.omm_indices instead: copied
+	// unchanged (no vertex offset), from the micromap's int32 index buffer.
+	auto dispatch_merge = [&](RID p_dst_vtx, bool p_full, uint32_t p_mm_offset, uint32_t p_billboard_index, bool p_indices_only = false, bool p_omm_indices = false) -> bool {
 		const MergeShader::Mode mode = p_indices_only ? MergeShader::MODE_INDEXED : MergeShader::MODE_NON_INDEXED;
-		const uint32_t copies = p_indices_only ? entry.shared_indices->copies : instance_count;
+		RTSharedReplicatedIndices *dst_indices = p_omm_indices ? entry.omm_indices : entry.shared_indices;
+		const uint32_t copies = p_indices_only ? dst_indices->copies : instance_count;
+		const uint32_t src_index_count = p_omm_indices ? prim_count : index_count;
 		Vector<RD::Uniform> uniforms;
 		auto push_buf = [&](uint32_t binding, RID buf) {
 			RD::Uniform u;
@@ -7196,13 +7231,13 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		push_buf(0, p_dst_vtx);
 		push_buf(1, p_source.gpu_buffer);
 		if (mode == MergeShader::MODE_INDEXED) {
-			push_buf(4, entry.shared_indices->buffer);
+			push_buf(4, dst_indices->buffer);
 		}
 		push_buf(5, p_state->merge_billboard_buffer);
 		push_buf(6, p_inputs.captured ? capture_arena : p_source.gpu_buffer); // Unread without BAKE_CAPTURED.
 		push_buf(7, vtx_buf);
 		if (mode == MergeShader::MODE_INDEXED) {
-			push_buf(8, index_buffer);
+			push_buf(8, p_omm_indices ? omm->index_buffer : index_buffer);
 		}
 		RID merge_uniform_set = rd->uniform_set_create(uniforms, mm_merge_shader.version_shader[mode], 0, /*p_linear_pool=*/true);
 		ERR_FAIL_COND_V(!merge_uniform_set.is_valid(), false);
@@ -7229,10 +7264,10 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 		MergePC pc = {};
 		if (mode == MergeShader::MODE_INDEXED) {
-			pc.index_count = index_count;
-			pc.src_is_16bit = (vertex_count <= 65536) ? 1u : 0u;
+			pc.index_count = src_index_count;
+			pc.src_is_16bit = (!p_omm_indices && vertex_count <= 65536) ? 1u : 0u;
 		}
-		pc.vertex_count = vertex_count;
+		pc.vertex_count = p_omm_indices ? 0u : vertex_count;
 		pc.instance_count = copies;
 		pc.captured_base_words = p_inputs.captured ? p_inputs.capture_offset / 4 : 0u;
 		pc.src_tbn_base_words = src_tbn_byte_offset / 4;
@@ -7258,7 +7293,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		// Single thread count: every thread processes one vertex (idx < N*V)
 		// and -- for MODE_INDEXED -- one output index (idx < N*I) using disjoint
 		// destination buffers, so no in-shader barrier is required.
-		const uint32_t thread_count = p_indices_only ? copies * index_count : instance_count * vertex_count;
+		const uint32_t thread_count = p_indices_only ? copies * src_index_count : instance_count * vertex_count;
 		// One thread per vertex or index of every instance: a large skinned MultiMesh passes the device's X
 		// group limit (65535 on some), so the groups wrap into rows (the shader flattens X and Y back).
 		const uint32_t groups = Math::division_round_up(thread_count, 64u);
@@ -7277,6 +7312,10 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		if (indexed && !entry.shared_indices->filled) {
 			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, true), false);
 			entry.shared_indices->filled = true;
+		}
+		if (omm && !entry.omm_indices->filled) {
+			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, true, true), false);
+			entry.omm_indices->filled = true;
 		}
 	}
 	if (bake_motion) {
@@ -7297,6 +7336,18 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		if (indexed) {
 			as_geom.geometry.triangles.index_buffer = entry.shared_indices->buffer;
 			as_geom.geometry.triangles.index_count = instance_count * index_count;
+		}
+		if (omm) {
+			// The micromap's references, once per copy.
+			as_geom.geometry.triangles.micromap = omm->micromap;
+			as_geom.geometry.triangles.micromap_index_buffer = entry.omm_indices->buffer;
+			as_geom.geometry.triangles.micromap_index_offset = 0;
+			as_geom.geometry.triangles.micromap_usages.resize(omm->index_usages.size());
+			for (uint32_t i = 0; i < omm->index_usages.size(); i++) {
+				RD::MicromapUsage usage = omm->index_usages[i];
+				usage.count *= instance_count;
+				as_geom.geometry.triangles.micromap_usages.write[i] = usage;
+			}
 		}
 
 		// Scheduled entries (particles, captures, camera-dependent billboards) are rebuilt or refitted nearly every frame,
@@ -8476,6 +8527,11 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		}
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
 		pending.instance_alpha = _instance_alpha(p_inst);
+		// A merged MultiMesh carries its source surface's opacity micromap (_build_merged_mm_blas()); one that expands
+		// takes the surface's own micromap BLAS (_add_expanded_mm_surface()).
+		if (rt.omm_enabled && !is_particles) {
+			pending.bake.omm = rt._omm_built(mm_surf, pending.surface_counter, mat_data, pending.material_flags, pending.instance_alpha);
+		}
 		// Captured positions already include the billboard.
 		if (!captured && mm_surf->shader && mm_surf->shader->billboard.is_camera_dependent()) {
 			persistable = false;

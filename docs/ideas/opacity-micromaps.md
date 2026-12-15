@@ -109,8 +109,11 @@ What the bake has to match in this fork (read from `scene_raytracing_raygen.glsl
   - a grouped multi-surface BLAS: the group's key includes its members' micromaps, so a group with
     micromaps is its own variant;
   - MultiMesh, one TLAS instance per element: the surface's micromap BLAS;
-  - MultiMesh, merged (small MultiMeshes under `multimesh_merged_blas_max_triangles`): not yet. Its BLAS is
-    built inside a compute list, where the repeated index buffer cannot be uploaded; a follow-up.
+  - MultiMesh, merged (small MultiMeshes under `multimesh_merged_blas_max_triangles`, mesh parts under records,
+    their captures): the surface's micromap, through its per-triangle index replicated per copy by the merge shader
+    (no vertex offset, a storage buffer shared like the replicated indices, keyed by the micromap's serial), at LOD 0
+    or a level whose indices are the full mesh's (`mesh_surface_lod_matches_base()`: a tree's far shoots keep every
+    leaf at every level and thin by record). Plant-assemblies step 7b, 15 Dec.
 - **Persistent instances**: an instance whose slot is clean is not walked, so it would never pick up a
   micromap that lands later. A landed or released micromap changes a version in the slots' global key, so
   every slot is written again once (bakes arrive in bursts of at most 16 a frame, so a few full writes while
