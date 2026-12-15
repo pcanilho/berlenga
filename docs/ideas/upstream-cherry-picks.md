@@ -139,3 +139,15 @@ syntax pass on touched C++ (plain and `-DREAL_T_IS_DOUBLE`), full build, then th
 - #121835 (spirv-reflect `FindNode` lookup table) and #123319 (glslang preprocessor memcpy), both by Stuart Carnie,
   picked as `Upstream:` commits; their thirdparty patches are numbered 0004 here because our 0003s differ.
   At the NVIDIA sync take upstream's files and drop our numbering. Measurements in `pipeline-precompilation.md`.
+
+## XR / multiview uniform sets (2026-12-15)
+
+The fork's base predates upstream master's multiview fixes, so every stereo frame (Native mobile interface,
+`use_xr`, `xr/shaders/enabled`) logged uniform set and texture type errors, and the scene, the tonemapper and the
+final blit drew nothing. These are ported by hand to match upstream master's code (no upstream commit ids at hand):
+`SceneShaderForwardClustered::get_default_shader_rd(bool multiview)` for the render pass set, the cluster builder
+set up on layer 0 (`get_depth_texture(0)`, `get_internal_texture(0)`), the 2D array black default glow texture for
+multiview tonemapping, and the blit uniform set made against the mode's own shader variant. One fork-only fix on top:
+binding 40 (two-layer refraction, `color_buffer_peel`) gets a 2D default in multiview, where the shader aliases it to
+`color_buffer`. At the NVIDIA sync take upstream's versions of the four ported hunks. Guard: precheck's XR smoke
+(`docs/bench/xr_smoke`).

@@ -18,7 +18,9 @@
 #                       (BERLENGA_SHADER_CHECK), then runs spirv-val --target-env vulkan1.1spv1.4 on all of it
 #   smoke    (minutes)  one lavapipe launch of docs/bench/rt_gi: the RT GI tier and a path traced shot with ReSTIR
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
-#                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
+#                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it); then one
+#                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
+#                       on any uniform set or texture type error
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -211,6 +213,24 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 		echo "$hits"; result FAIL "smoke rt_gi tier + ReSTIR pt (rc=$rc; see $OUT/smoke_rtgi.log)"
 	else
 		result PASS "smoke rt_gi tier + ReSTIR pt ($(ls "$OUT"/smoke_rtgi_*.png 2>/dev/null | wc -l) stills)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
+	echo "== smoke: XR stereo multiview frame (Native mobile interface, lavapipe)"
+	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated
+	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
+	BAD_XR='SCRIPT ERROR|XR_SMOKE FAIL|Error compiling|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|needs to have the same|never supplied|ERROR: .*(pipeline|shader|uniform|binding|texture)'
+	bench_snapshot docs/bench/xr_smoke
+	VK_ICD_FILENAMES=$ICD timeout 900 xvfb-run -a "$GODOT" --path docs/bench/xr_smoke --rendering-driver vulkan --resolution 320x180 -- \
+		--frames=6 --out="$OUT/smoke_xr" >"$OUT/smoke_xr.log" 2>&1
+	rc=$?
+	bench_restore docs/bench/xr_smoke
+	hits=$(grep -E "$BAD_XR" "$OUT/smoke_xr.log" | sort | uniq -c | sort -rn | head -12)
+	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$OUT/smoke_xr.log"; then
+		echo "$hits"; result FAIL "smoke XR multiview (rc=$rc; see $OUT/smoke_xr.log)"
+	else
+		result PASS "smoke XR multiview ($(ls "$OUT"/smoke_xr_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
 	fi
 fi
 
