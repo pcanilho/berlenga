@@ -1,0 +1,114 @@
+# Software rasterizer for small triangles (Nanite-class step, 15 Dec 2026)
+
+Owner: shadow thread (visibility resolve owner). Asked via the coordinator: Paulo wants every Nanite-class step built in
+the cloud. Related: [visibility-buffer.md](visibility-buffer.md) (phase 2 resolve, on main as PR 541),
+[gpu-driven-plants.md](gpu-driven-plants.md) (cluster culling, step 5), [geometry-streaming-pool.md](geometry-streaming-pool.md)
+(cluster pages).
+
+## Problem
+
+Hardware rasterizers shade and test in 2x2 quads and set up every triangle at a fixed cost, so triangles near or under a
+pixel waste most of the pipeline. Our worst views are exactly that: the valley's 4090 line printed a lane ratio of 2.84
+at DLSS's 853x480, and scanned rocks and cliffs under cluster LOD keep triangles near the output pixel size, which is
+under a pixel at the render size (the DLSS guide asks for that LOD bias). The visibility resolve (PR 541) already removed
+the quad cost from shading. This step removes it from rasterization.
+
+## What the field does (newest first)
+
+- **Unreal 5.7 Nanite** (source walk-through, traceyang.com, Jun 2026; Karis et al. SIGGRAPH 2021): cluster culling
+  decides per cluster from its projected edge length whether the hardware or the software rasterizer draws it. The
+  software path is one compute kernel (`ClusterRasterize`) that fetches and transforms the cluster's vertices into shared
+  memory, then rasterizes a triangle per thread with fixed-point edge functions (vertices 4.8, half-edge constants 8.16,
+  so shared edges agree bit for bit), a top-left fill rule and only incremental adds in the inner loop. A triangle's
+  box is capped at 64x64 pixels; larger ones belong to hardware. Each covered pixel does one 64-bit
+  `InterlockedMax` of `(depth << 32) | (cluster << 7 | triangle)` into the VisBuffer64 (reversed Z, so max is
+  nearest), which is the depth test and the write in one atomic. Hardware triangles write the same buffer from their
+  pixel shader. A later pass emits scene depth, stencil and velocity from it. 5.7 moved the hardware path to mesh
+  shaders. World position offset and masked materials take a programmable path (per-bin dispatch), which Epic calls
+  costly.
+- **NVIDIA vk_lod_clusters** (nvpro-samples, Apache 2.0, updated Dec 2026): `render_raster_clusters_sw.comp.glsl`,
+  "a very basic implementation": one workgroup per cluster (up to 128 triangles), vertices to shared memory, one thread
+  per triangle, float edge functions over the triangle's pixel box, `imageAtomicMax` on an `r64ui` image. Small clusters
+  go to it when culling is on (`--swraster`, on by default); "it pays off where triangles approach pixel size, for
+  example Zorah at 3840x2160".
+- **CuRast** (Schuetz, Lipp, Kristmann, Wimmer, EGSR 2026): a CUDA software rasterizer for billions of triangles with a
+  64-bit depth+ID atomic-min visibility buffer and three stages by size: one thread per triangle up to a 128 pixel box,
+  a warp per triangle up to 4096, 64x64 tile parts past that. 2 to 12 times faster than the hardware pipeline on dense
+  meshes, 7 to 13 times slower on sparse ones (Sponza). Rejecting triangles that cover no sample centre cut 102.5 ms to
+  74.1 ms on the Zorah close-up: many tiny triangles fall between samples.
+- **Background:** Burns and Hunt 2013 (visibility buffer); Pineda 1988 (edge functions); the Vulkan spec's
+  rasterization rules (sample at pixel centre, top-left tie rule, implementation sub-pixel precision, 8 bits on
+  NVIDIA and lavapipe).
+
+Agreed points: the split is by projected triangle size per cluster; the software pass is a compute kernel per cluster;
+the depth test is a 64-bit atomic max of depth over ID; hardware keeps big triangles, moving geometry and masked
+materials.
+
+## Design
+
+1. **Which geometry.** Surfaces the visibility resolve takes (static, opaque, no discard, unskinned, single view, no
+   MSAA) whose `vertex()` leaves `VERTEX` and `POSITION` alone, drawn by main's cluster culling (step 5: a mesh with a
+   cluster table, `_mm_cluster_element()`). Nanite keeps world position offset off its software path for the same
+   reason: the compute pass needs positions without running the material. Not MultiMesh in the first cut (the resolve
+   does not take MultiMesh yet either).
+2. **The split.** In `multimesh_cull.glsl`'s cluster test, a visible cluster of a software-eligible job estimates its
+   triangles' screen size: the cluster's projected radius over the square root of its triangle count, in pixels at the
+   render size. Under `software_raster_max_edge_px` (setting, default 2, as Nanite's cut sits near a pixel or two) it
+   is appended to the SW cluster list (set 1 binding 57: instance, element, cluster) instead of counted into the
+   hardware draw. Bigger clusters draw by hardware as now.
+3. **The software pass** (`visibility_raster_sw.glsl`, compute), after the camera prepass, one workgroup of 128 per
+   listed cluster:
+   - Vertex fetch through the resolve's element table (set 1 binding 55: index format and address, position stream
+     with its format, compressed AABB), transformed by the instance's transform and the view projection, the same
+     matrices and the same float operations as the vertex stage (the raster path's `MODEL_MATRIX`, `VIEW`,
+     `PROJECTION` products), into shared memory.
+   - One thread per triangle: backface test as the pipeline's cull mode, snap to 8 sub-pixel bits (the hardware's
+     precision, so coverage matches it), integer edge functions with the top-left rule, depth from the plane through
+     the three vertices at each pixel centre, as the rasterizer interpolates it.
+   - Each covered pixel: `atomicMax` on VisBuffer64 (set 1 binding 56, a storage buffer of `uint64_t` per pixel,
+     `GL_EXT_shader_atomic_int64`) of `(depth bits << 32) | id`. Godot uses reversed Z, so larger is nearer, as in
+     Nanite. The ID is the visibility resolve's: element (instance data index) and global primitive (cluster's first
+     index / 3 + local triangle).
+   - Box capped at 64x64 pixels (Nanite); a bigger triangle in a listed cluster is drawn anyway with a slow loop rather
+     than lost.
+4. **Seeding and emit.** Before the pass, a compute pack seeds VisBuffer64 from the hardware prepass (depth bits over
+   the visibility IDs), so one atomic decides against both. After it, a full-screen raster pass writes
+   `gl_FragDepth` and the ID attachment where the software triangle won (stencil-free: depth test greater, fragments
+   discarded elsewhere). Everything after the prepass (Hi-Z, SSAO, the resolve, the colour pass's depth-equal test)
+   then sees one depth buffer, as Nanite's emit pass gives it.
+5. **The hardware ID for cluster draws.** Today a cluster draw loses the global primitive (gl_PrimitiveID restarts per
+   indirect draw), which is why the resolve skips cluster-drawn surfaces. For a non-MultiMesh cluster draw the
+   fill writes the cluster's first triangle as its first instance (the draw's instance count is 1), and the vertex
+   stage of a visibility-ID prepass adds it to `gl_PrimitiveID`. That lets the resolve take cluster-drawn static
+   surfaces whether hardware or software drew their pixels.
+6. **Streamed pages (PR 546).** Page clusters (128 KB self-contained pages: 32 B PageCluster with 8-bit cluster-local
+   indices, object-space float3 or quantized positions decoded by `mesh_page_quantized_position()`) come from
+   GeometryPageRaster's traversal as (page address, cluster) pairs, not from main's cluster cull. The software pass
+   reads a cluster through one accessor that takes either a main cluster row (index range into the mesh's cluster-order
+   index buffer, positions through the element table) or a page pair (the `scene_forward_clustered_mesh_fetch_inc.glsl`
+   helpers), so the page traversal can append small page clusters to the same SW list once 546 is on main. Clusters
+   hold up to 128 triangles and vertices today; the pass is sized for 256 (the page format's u8 count).
+7. **Switches.** `rendering/gpu_driven/software_raster` (off), `..._max_edge_px` (2). Env
+   `BERLENGA_SW_RASTER=0/1`, `BERLENGA_SW_RASTER_ALL=1` (every eligible cluster software, for the parity check),
+   `BERLENGA_VIS_STATS=1` adds `SW_RASTER clusters= triangles= pixels=`. Needs `shaderBufferInt64Atomics`
+   (Vulkan 1.2 feature, enabled in the Vulkan driver when present; the pass is off without it).
+
+## Proof
+
+- Lavapipe parity: the same frame with the software pass on (all eligible clusters forced software) and off. The
+  depth buffer and the visibility IDs should match except where two triangles tie on depth at a pixel (the atomic keeps
+  the larger ID; the hardware keeps the first drawn), and the final image within the resolve's own floor (17 px, 1/255).
+- Cloud cluster scene (/tmp/clustertest) and the valley trims of PR 541's check.
+- 4090 line for plan-v25: the valley view, software raster off / on in one launch, prepass and frame GPU ms, lane
+  ratio and the SW_RASTER line.
+
+## Sources
+
+- Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021 Advances.
+- Nanite, End to End: Pipeline Walkthrough + Q&A (UE 5.7 source), traceyang.com/en/2026/06/11/nanite-end-to-end-pipeline-walkthrough-qa/
+- NVIDIA nvpro-samples, vk_lod_clusters, shaders/render_raster_clusters_sw.comp.glsl (Apache 2.0), github.com/nvpro-samples/vk_lod_clusters
+- Schuetz, Lipp, Kristmann, Wimmer, "CuRast: Cuda-Based Software Rasterization for Billions of Triangles", EGSR 2026,
+  cg.tuwien.ac.at/research/publications/2026/SCHUETZ-2026-CURAST/
+- Epic Games, "Nanite GPU Driven Materials", GDC 2024.
+- Pineda, "A Parallel Algorithm for Polygon Rasterization", SIGGRAPH 1988.
+- Burns and Hunt, "The Visibility Buffer", JCGT 2013.
