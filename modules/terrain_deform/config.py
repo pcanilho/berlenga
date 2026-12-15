@@ -17,6 +17,7 @@ def get_doc_classes():
         "TerrainDeformer3D",
         "TerrainGenerator3D",
         "TerrainGuide3D",
+        "TerrainVirtualTexture",
     ]
 
 

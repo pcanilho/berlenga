@@ -6,6 +6,62 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-994bdbec (2026-12-15)
+
+### Fixed
+- Path traced frames could hang or lose the device on discrete GPUs after the acceleration structure scratch buffer shrank (a frame still in flight kept building with the freed buffer).
+- Under the Compatibility renderer (Web included) the boot splash no longer freezes while material shaders compile: they compile in the background where the driver allows, a few per frame otherwise, and the splash waits for them.
+- Path tracer: plants near the camera no longer bypass the vertex capture memory budget; captures are kept nearest-first and the rest trace their rest pose through cages, and the automatic budget is a sixteenth of VRAM, 256 MB to 1 GB (rendering/pathtracing/vertex_capture_memory_budget_mb) (#518).
+- The editor froze silently while a plant field placed itself again after a terrain edit; that now shows a progress dialog, species by species.
+- PhysX Flow's shader binary cache is kept per shader container format as well as per engine version, so builds with different container formats no longer reject and recompile each other's Flow shaders on every launch.
+- A headless `--import` can no longer hang on a texture: a WorkerThreadPool pump thread takes no other task while it waits, and Betsy hands compression to the CPU when there is no rendering device (#519).
+- Resources freed by an async readback callback at the start of a frame are kept until the frame submitted just before has finished, instead of being destroyed while it may still use them.
+- A cached omni light shadow whose cube was remade (a new atlas size) drew only one of its six faces of still casters.
+- Path tracing: a dynamic BLAS refitted under dynamic BLAS compaction is rebuilt once the bounds of its captured points grow past `rendering/pathtracing/dynamic_refit_area_ratio`, not only its instance AABB. Simulated hair (a fixed custom AABB) whose first build ran before the solver's first step kept a collapsed tree for good, and every ray tested nearly every strand.
+- Path tracing: a bounds rebuild of an item larger than `dynamic_blas_build_triangle_budget` runs as the frame's first build instead of never.
+- Skies with clouds no longer drop every cloud on every other frame after a second sky viewport (such as the boot splash) goes away.
+- PhysXWaterSurface3D: no longer stalls the load waiting on pipelines it throws away. The surface takes its material only once its shader's features have settled, and the world cache remembers each surface's final features, so later runs compile that variant from the start.
+
+### Changed
+- The boot splash names the step under way (downloading, starting engine, loading scene, starting scene, compiling shaders, preparing path tracing) instead of a bare "Loading".
+- WeatherMap3D: the cloud light grid's last stage (its filtered levels, the empty-space grid and the cloud sky map) runs on the worker pool, and the main thread only uploads the result: it held one physics step 80-90 ms about every 10 s.
+- With `BERLENGA_SLOW_TICK_MS` set, WeatherMap3D prints `WEATHER SLOW STEP` with the time of each part of a slow physics step.
+- DLSS: the Super Resolution preset is a player setting. `rendering/streamline/dlss_preset` offers only the models the DLSS runtime runs (`?` NVIDIA's pick per mode, `F`, `J`, `K`, `L`, `M`) and Ray Reconstruction's `?`, `D`, `E`, `F`; `Streamline.set_parameter` changes either at runtime (applies next frame) and refuses other letters with a warning; `Streamline.get_super_resolution_state()` reports `preset` and `ray_reconstruction_preset`.
+- Export templates come as one .tpz per platform group: Windows and Linux in the main one, and Web, Android, macOS and iOS each in their own, so a download holds only the platforms it exports to.
+- Positional lights redraw moving casters by their size on screen, not their distance, so a long lens keeps the light over its subject updating every frame (`positional_shadow/moving_caster_update`).
+- Path tracing: merged MultiMesh copies read the source mesh's attributes and share replicated index buffers instead of copying them per copy (40% less ray-tracing geometry memory on a grass meadow, same image).
+- `RD_MEMORY_REPORT` prints a parseable budget categories line, mesh and MultiMesh buffers carry names, and `RT_MEM_STATS` prints merged triangle counts.
+- meshoptimizer updated to 1.3 (cluster LOD border dilation for foliage, faster meshlet and vertex codecs).
+- A group added with a Callable keeps running on pool threads when a thread waits for it; only native and template groups have the waiting thread run their items.
+- A thread waiting for a WorkerThreadPool task that no pool thread has started takes it off the queue and runs it itself (task retraction), so a wait for one pipeline no longer sits behind every queued compile; a pool thread that waits runs its awaited task before the rest of the queue. Resource loads stay on pool threads (`WorkerThreadPool::keep_task_on_pool`); `BERLENGA_WTP_WAIT_RETRACTS=0` turns it off.
+- The path tracer records the materials each launch traced and builds their hit groups at start-up on the next launch (rendering/pathtracing/precompile/recorded_hit_groups), so each pipeline variant links once while a scene loads instead of relinking as each material arrives.
+- Path tracing pipeline links go through the pipeline cache (rendering/pathtracing/precompile/cache_links), so a second launch of the same build can skip them, and the log splits library build time from link time (RT_LINK lines).
+- The pipeline cache keeps the newest three builds' files (rendering/rendering_device/pipeline_cache/kept_builds) instead of only the current one, and a new build starts from the previous build's file (seed_from_previous_build), so two builds used in turn no longer wipe each other's cache and a new build's first launch reuses unchanged pipelines.
+- Scanned textures that systems load from files at run time (ground layers and overlays, stones, cave walls, bark and wood detail) are compressed to BC7 as the importer would, a quarter of their video memory and of their bandwidth when sampled; the compressed copy is kept in the world cache, so only the first launch after a scan changes compresses it. Setting rendering/textures/scans/compress (on).
+- Cached sun shadows keep their still layers in a pool per light, made as cascades first use them, and scroll each cascade within its own layer: a four-cascade sun holds 8 to 9 layers instead of 12, a two-cascade sun 2.
+- Tetrahedral cages build about 5 times faster and on worker threads, landing over a few frames instead of stalling one; `rendering/pathtracing/tet_cage_async_build` turns that off for repeatable frames (#494).
+- WorkerThreadPool: a thread waiting for a group task runs the group's items no worker has taken yet, so a main-thread wait no longer sits behind unrelated long tasks (`BERLENGA_WTP_WAIT_HELPS=0` restores the old wait).
+
+### Added
+- WeatherSkyMaterial cloud_light_budget (0 = off): past a ray's budget of cloud samples the cumulus march lights them the cheap way (light grid at the sample, no near detail or sky probes), bounding its longest rays.
+- WeatherSkyMaterial cloud_sample_budget (0 = off) and cloud_sample_growth: past a ray's budget of cloud samples the cumulus march takes geometrically growing steps, bounding its longest rays.
+- Editor freeze watch: with `BERLENGA_FREEZE_WATCH=1` the editor warns about every main-thread stall over half a second (drawing left out) that showed no progress; set to a file path it also samples the stalled stack every 50 ms there (Linux).
+- Geometry streaming groundwork: self-contained cluster pages, a fixed video memory pool with coarse-to-fine loads and fine-to-coarse eviction, page files on disk read on worker threads, and the per-group allocator for cluster acceleration structures; not yet used by any mesh (rendering/streaming/geometry_pool_mb, max_page_uploads, min_page_age_frames) (#522).
+- Vulkan: environment variable BERLENGA_PIPELINE_STATS prints the driver's statistics (registers, spills, as the driver names them) for every ray tracing and compute pipeline, and each ray tracing group's stack size, labelled with its shaders and specialization constants; nothing changes without it (#488).
+- `BERLENGA_SLOW_POOL_MS` also prints every group or task wait longer than the threshold, with how long its first share queued and what each pool thread was running when the wait began.
+- Path tracing: rendering/pathtracing/bounce_light_selection (off by default): a point a path reaches after a diffuse bounce traces one light ray instead of two, keeping either its sun/lamp sample or its sky sample in proportion to the light each would bring; the expectation is unchanged.
+- Path tracing: rendering/pathtracing/ser_termination_hint (off by default): shader execution reordering also groups the bounce hits that will likely end in the radiance cache apart from those that shade on; the image is the same.
+- DLSS Ray Reconstruction: specular motion vectors follow each reflector's curvature (thin mirror equation), so reflections in car bodies, chrome and curved panels stop smearing; primary surface replacement only runs on mirrors flat over the reflection distance. Setting `rendering/pathtracing/curved_mirror_motion` (on). Path tracing debug view Mirror Guides (`Environment.RT_DEBUG_MIRROR_GUIDES`) shows the decision per pixel. From NVIDIA's path tracer branch.
+- Path tracing debug view Texture Mip (`Environment.RT_DEBUG_TEXTURE_MIP`): colours each primary hit by the mip its albedo texture is read at (red mip 0 to magenta 7+), mipmap bias included; metal mirrors show the mips of what they reflect. For checking that path tracing keeps raster's texture detail (from NVIDIA's path tracer branch).
+- Path tracing: tiny far instances (opaque, smaller than a few pixels from the camera, sun shadow length included) leave shadow and bounce rays but stay visible to camera rays, like Unreal's ray tracing culling angle; off by default (rendering/pathtracing/tiny_far_cull, tiny_far_cull_pixels 4.0).
+- RenderingDevice: cluster acceleration structures (VK_NV_cluster_acceleration_structure, RTX Mega Geometry): capability query, build sizes, template, instantiate and cluster BLAS records, cluster builds in the acceleration structure batch (count from a GPU buffer), and TLAS instances of a cluster BLAS (`blas_create_from_cluster`). Vulkan only; nothing uses it yet.
+- RenderingDevice prints "RD lifetime:" when a GPU resource is queued for disposal on a frame after that frame came round and before its pending frees, so it would be freed while the frames in flight still use it; the precheck fails on the line.
+- Positional lights keep their cached shadow when they and their casters moved together (a level slid under a still camera, a vehicle carrying its lamps, an origin shift): setting `rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse`, on.
+- Sky far-cloud panorama: far cumulus past `cloud_far_split` is drawn into a cylindrical horizon band a column strip per frame on async compute, shared by the screen and reflection passes, which march only the near part and merge the far clouds with parallax correction (rendering/environment/sky/far_panorama, off; far_panorama_size, far_panorama_elevation, far_panorama_frames).
+- `BERLENGA_SLOW_PIPELINE_MS=N` (or `BERLENGA_SLOW_POOL_MS`) prints `SLOW PIPELINE` for each Forward+ material pipeline that took longer than N ms to create, with its pass and the material shader's path, size and first line.
+- Slow tick trace (`BERLENGA_SLOW_TICK_MS`): slow steps now name the time their nodes spent inside RenderingServer and PhysicsServer calls, the slowest calls, and each RenderingDevice wait on the GPU outside frame pacing ("GPU WAIT" lines: synchronous readbacks, a full staging buffer, local device syncs; threshold `BERLENGA_GPU_WAIT_MS`).
+- Precheck memory stage and tools/vram_gate.py: a path traced lavapipe run with RD_MEMORY_REPORT fails when any video memory category keeps growing after the scene settles, and the same script judges a log against a projected total and per-category budgets.
+
 ## build-c15a8d62 (2026-12-14)
 
 ### Added

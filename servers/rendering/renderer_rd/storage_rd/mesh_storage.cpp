@@ -30,6 +30,7 @@
 
 #include "mesh_storage.h"
 
+#include "clas_pool.h"
 #include "geometry_streaming.h"
 
 #include "core/config/project_settings.h"
@@ -244,6 +245,9 @@ MeshStorage::MeshStorage() {
 
 	if (!OS::get_singleton()->get_environment("BERLENGA_GEOMETRY_STREAMING_SELFTEST").is_empty()) {
 		GeometryStreaming::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md
+	}
+	if (!OS::get_singleton()->get_environment("BERLENGA_CLAS_POOL_SELFTEST").is_empty()) {
+		ClasPool::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md step 5
 	}
 }
 

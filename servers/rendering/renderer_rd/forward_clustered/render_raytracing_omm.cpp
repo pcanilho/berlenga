@@ -65,7 +65,7 @@ struct RTOmmPushConstant {
 	uint32_t count;
 	uint32_t base;
 	uint32_t word_stride;
-	uint32_t pad;
+	uint32_t opaque_unknown;
 };
 static_assert(sizeof(RTOmmPushConstant) == 64, "RTOmmPushConstant must match opacity_micromap.glsl");
 
@@ -115,6 +115,7 @@ static RTOmmPushConstant _omm_push_constant(const RTOmmKey &p_key, uint32_t p_wi
 	pc.threshold = _omm_bits_float(p_key.threshold);
 	pc.scale_texels = p_scale;
 	pc.max_level = p_max_level;
+	pc.opaque_unknown = p_key.opaque_unknown;
 	return pc;
 }
 
@@ -135,6 +136,7 @@ void RenderRaytracing::_omm_initialize() {
 	omm_scale = CLAMP(float(GLOBAL_GET("rendering/pathtracing/opacity_micromap_scale")), 0.25f, 64.0f);
 	omm_max_level = uint32_t(CLAMP(int(GLOBAL_GET("rendering/pathtracing/opacity_micromap_max_level")), 1, 12));
 	omm_max_level = MIN(omm_max_level, caps.max_4_state_subdivision_level);
+	omm_budget_bytes = uint64_t(MAX(int(GLOBAL_GET("rendering/pathtracing/opacity_micromap_budget_mb")), 0)) * 1024 * 1024;
 	if (omm_max_level == 0 || caps.triangle_entry_size != 8) {
 		WARN_PRINT("RT: the device's opacity micromaps take no subdivision or an unexpected triangle entry; opacity micromaps are off.");
 		return;
@@ -162,7 +164,7 @@ void RenderRaytracing::_omm_initialize() {
 	_rt_omm_owner = this;
 	omm_enabled = true;
 
-	print_line(vformat("RT: opacity micromaps: exact 4-state micromaps baked from alpha-tested standard materials, a micro-triangle about %.2f texels, levels up to %d.", omm_scale, omm_max_level));
+	print_line(vformat("RT: opacity micromaps: exact 4-state micromaps baked from alpha-tested standard materials, a micro-triangle about %.2f texels, levels up to %d, budget %d MB (0 = none).", omm_scale, omm_max_level, omm_budget_bytes / (1024 * 1024)));
 }
 
 void RenderRaytracing::_omm_finalize() {
@@ -192,8 +194,15 @@ void RenderRaytracing::_omm_finalize() {
 }
 
 RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surface_counter, const RTMaterialData *p_material, uint32_t p_material_flags, float p_instance_alpha) {
-	if (!omm_enabled || p_material == nullptr || p_material->is_custom_shader || p_material->rt_sbt_offset != 0 ||
-			p_material->albedo_texture_rd.is_null() || p_material->data.albedo_texture.index == 0) {
+	if (!omm_enabled || p_material == nullptr || p_material->albedo_texture_rd.is_null() || p_material->data.albedo_texture.index == 0) {
+		return nullptr;
+	}
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	// A custom shader's any-hit is its own code: baked only when it says its cut-out is BaseMaterial3D's
+	// (render_mode rt_opacity_albedo), against its own threshold.
+	const bool custom = p_material->is_custom_shader || p_material->rt_sbt_offset != 0;
+	const SceneShaderForwardClustered::ShaderData *shader = surf->shader;
+	if (custom && (shader == nullptr || !shader->rt_opacity_albedo)) {
 		return nullptr;
 	}
 	// The plain alpha test alone: no blending, no fade, no triplanar mapping, an opaque instance.
@@ -205,7 +214,6 @@ RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surfac
 		return nullptr; // Everything is cut: the any-hit is all there is to it.
 	}
 
-	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	RID mesh = surf->owner->data->base;
 	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
 		mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(mesh);
@@ -224,7 +232,9 @@ RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surfac
 	key.uv_offset[0] = _omm_float_bits(p_material->data.uv1_offset[0]);
 	key.uv_offset[1] = _omm_float_bits(p_material->data.uv1_offset[1]);
 	key.albedo_alpha = _omm_float_bits(p_material->data.albedo_color[3]);
-	key.threshold = _omm_float_bits(RT_OMM_THRESHOLD);
+	key.threshold = _omm_float_bits(custom ? p_material->alpha_scissor_threshold : RT_OMM_THRESHOLD);
+	// Its other discards (fire, distance fade) may cut opaque texels; the camera cut-out is compiled out in the tracer.
+	key.opaque_unknown = custom && shader->uses_discard && !shader->discard_only_camera_cutout ? 1u : 0u;
 
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	RTOmmEntry **found = omm_entries.getptr(key);
@@ -311,6 +321,11 @@ bool RenderRaytracing::_omm_referenced(const RTOmmEntry *p_entry) const {
 			return true;
 		}
 	}
+	for (const RID &blas : p_entry->deformed_blases) {
+		if (_persistent_blas_referenced(blas)) {
+			return true;
+		}
+	}
 	return false;
 }
 
@@ -360,6 +375,13 @@ void RenderRaytracing::_omm_process() {
 	static const uint32_t ttl = uint32_t(MAX(int(GLOBAL_GET("rendering/pathtracing/multimesh_blas_cache_ttl_frames")), 1));
 	LocalVector<RTOmmEntry *> expired;
 	for (const KeyValue<RTOmmKey, RTOmmEntry *> &kv : omm_entries) {
+		// Captured surfaces' BLASes rebuilt without it (or gone) no longer hold it.
+		LocalVector<RID> &deformed = kv.value->deformed_blases;
+		for (int64_t i = int64_t(deformed.size()) - 1; i >= 0; i--) {
+			if (!rd->acceleration_structure_is_valid(deformed[i])) {
+				deformed.remove_at_unordered(i);
+			}
+		}
 		const RID mesh = RID::from_uint64(kv.key.mesh_id);
 		void *mesh_surface = mesh_storage->owns_mesh(mesh) ? mesh_storage->mesh_get_surface(mesh, kv.key.surface_index) : nullptr;
 		const bool gone = mesh_surface == nullptr || mesh_storage->mesh_surface_get_rt_invalidation_counter(mesh_surface) != kv.key.surface_counter;
@@ -391,7 +413,7 @@ void RenderRaytracing::_omm_process() {
 
 	if (OS::get_singleton()->is_stdout_verbose() && frames_drawn % 300 == 0 && !omm_entries.is_empty()) {
 		const double coverage = omm_stats.known + omm_stats.unknown > 0 ? double(omm_stats.known) / double(omm_stats.known + omm_stats.unknown) : 0.0;
-		print_line(vformat("RT: opacity micromaps: %d live, %d baked and %d failed over the run, %d queued, %d in flight; %d KB of micromaps, %d descriptors for %d primitives (%d special); %d BLASes made; micro-triangles %d known and %d unknown (coverage %.4f).", omm_entries.size(), omm_stats.baked, omm_stats.failed, omm_queue.size(), omm_pending.size(), omm_stats.micromap_bytes / 1024, omm_stats.descriptors, omm_stats.primitives, omm_stats.special_primitives, omm_stats.blases, omm_stats.known, omm_stats.unknown, coverage));
+		print_line(vformat("RT: opacity micromaps: %d live, %d baked and %d failed over the run, %d queued, %d in flight; %d KB of micromaps (%d KB live, %d over budget), %d descriptors for %d primitives (%d special); %d BLASes made; micro-triangles %d known and %d unknown (coverage %.4f).", omm_entries.size(), omm_stats.baked, omm_stats.failed, omm_queue.size(), omm_pending.size(), omm_stats.micromap_bytes / 1024, omm_live_bytes / 1024, omm_stats.over_budget, omm_stats.descriptors, omm_stats.primitives, omm_stats.special_primitives, omm_stats.blases, omm_stats.known, omm_stats.unknown, coverage));
 	}
 }
 
@@ -603,7 +625,7 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 			continue;
 		}
 		if (state == RT_OMM_STATE_OPAQUE) {
-			indices[p] = RD::MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE;
+			indices[p] = p_entry->key.opaque_unknown ? RD::MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE : RD::MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE;
 			special++;
 			continue;
 		}
@@ -646,6 +668,13 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 	}
 	if (state_words * sizeof(uint32_t) > RT_OMM_MAX_STATE_BYTES) {
 		fail("its states exceed the budget at level 1");
+		return;
+	}
+	// Within the scene's budget: past it the surface keeps the any-hit alone, which is exact.
+	const uint64_t estimate_bytes = state_words * sizeof(uint32_t) + uint64_t(descriptor_source.size()) * 8;
+	if (omm_budget_bytes > 0 && omm_live_bytes + estimate_bytes > omm_budget_bytes) {
+		omm_stats.over_budget++;
+		fail("the scene's micromap budget (rendering/pathtracing/opacity_micromap_budget_mb) is full");
 		return;
 	}
 
@@ -779,9 +808,11 @@ void RenderRaytracing::_omm_bake(RTOmmEntry *p_entry, const PackedByteArray &p_s
 	p_entry->special_primitives = special;
 	p_entry->micromap_bytes = rd->micromap_get_size(p_entry->micromap);
 	p_entry->state = RTOmmEntry::STATE_BUILT;
+	p_entry->built_frame = RD::get_singleton()->get_frames_drawn();
 	omm_version++; // Persistent slots are written again, now with the micromap.
 	omm_stats.baked++;
 	omm_stats.micromap_bytes += p_entry->micromap_bytes;
+	omm_live_bytes += p_entry->micromap_bytes;
 	omm_stats.descriptors += p_entry->descriptors;
 	omm_stats.primitives += primitive_count;
 	omm_stats.special_primitives += special;
@@ -796,6 +827,7 @@ void RenderRaytracing::_omm_release_entry(RTOmmEntry *p_entry) {
 	_omm_free_surface_blas(p_entry);
 	if (p_entry->state == RTOmmEntry::STATE_BUILT) {
 		omm_version++; // Persistent slots are written again, without it.
+		omm_live_bytes -= MIN(omm_live_bytes, p_entry->micromap_bytes);
 	}
 	if (p_entry->micromap.is_valid()) {
 		rd->free_rid(p_entry->micromap);

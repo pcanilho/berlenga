@@ -105,8 +105,31 @@ TEST_CASE("[GeometryPageBuilder] Pages give back every cluster's triangles byte 
 			const uint32_t source = cluster.source_cluster;
 			REQUIRE(tri.size() == input.cluster_index_count[source]);
 			seen[source]++;
+			// Bounds (version 2): a sphere round every vertex the cluster draws, and a normal cone (when stored) holding
+			// every triangle's normal: dot(n, axis) >= sqrt(1 - cutoff^2).
+			CHECK(cluster.radius >= 0.0f);
+			if (cluster.cone_cutoff < 127) {
+				const Vector3 axis = Vector3(cluster.cone_axis[0], cluster.cone_axis[1], cluster.cone_axis[2]).normalized();
+				const float c = cluster.cone_cutoff / 127.0f;
+				for (uint32_t i = 0; i + 2 < tri.size(); i += 3) {
+					Vector3 v[3];
+					for (int k = 0; k < 3; k++) {
+						float f[3];
+						memcpy(f, p_page.ptr() + header.stream_offsets[0] + tri[i + k] * 12, 12);
+						v[k] = Vector3(f[0], f[1], f[2]);
+					}
+					const Vector3 n = (v[1] - v[0]).cross(v[2] - v[0]);
+					if (n.length() > 0) {
+						CHECK(n.normalized().dot(axis) >= Math::sqrt(1.0f - c * c) - 1e-5f);
+					}
+				}
+			}
 			for (uint32_t i = 0; i < tri.size(); i++) {
 				const uint32_t original = input.indices[input.cluster_first_index[source] + i];
+				const float dx = mesh.positions[original * 3 + 0] - cluster.center[0];
+				const float dy = mesh.positions[original * 3 + 1] - cluster.center[1];
+				const float dz = mesh.positions[original * 3 + 2] - cluster.center[2];
+				CHECK(dx * dx + dy * dy + dz * dz <= cluster.radius * cluster.radius * 1.0001f + 1e-6f);
 				CHECK(memcmp(p_page.ptr() + header.stream_offsets[0] + tri[i] * 12, &mesh.positions[original * 3], 12) == 0);
 				CHECK(memcmp(p_page.ptr() + header.stream_offsets[1] + tri[i] * 4, &mesh.attributes[original], 4) == 0);
 			}

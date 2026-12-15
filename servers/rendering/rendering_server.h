@@ -769,6 +769,19 @@ public:
 	virtual void scenario_set_fallback_environment(RID p_scenario, RID p_environment) = 0;
 	virtual void scenario_set_camera_attributes(RID p_scenario, RID p_camera_attributes) = 0;
 	virtual void scenario_set_compositor(RID p_scenario, RID p_compositor) = 0;
+	// Draws the bake pass (IN_BAKE_PASS, BAKE_OUTPUT0..3) of the scenario's visible geometry drawn with p_material
+	// (its material override) whose bounds meet p_aabb, seen from p_camera through p_projection, into p_region of
+	// p_framebuffer: a RenderingDevice framebuffer with four colour attachments, an R32F fifth (the view depth) and a
+	// depth attachment. Runs on the rendering thread in order with the other calls. Runtime virtual textures bake
+	// their pages with it (docs/ideas/terrain-virtual-texture.md).
+	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) = 0;
+	// The framebuffer scenario_bake_material() will draw into, given ahead: the renderer compiles the bake pass's
+	// pipelines for every material that writes BAKE_OUTPUT with the rest of its pipelines, not at the first bake.
+	virtual void scenario_bake_material_prepare(RID p_framebuffer) = 0;
+	// Whether scenario_bake_material() over this box would draw without waiting for a pipeline to compile. A caller
+	// that can wait (a virtual texture's pages keep their fallback meanwhile) bakes only once it is: the draw never
+	// stalls the frame on a cold driver cache (Unreal's PSO precaching skips a draw until its PSO is ready).
+	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) = 0;
 
 	/* INSTANCING API */
 

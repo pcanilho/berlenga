@@ -75,6 +75,8 @@ static bool _pipeline_stall_log() {
 
 using namespace RendererSceneRenderImplementation;
 
+static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count);
+
 #define PRELOAD_PIPELINES_ON_SURFACE_CACHE_CONSTRUCTION 1
 
 #define FADE_ALPHA_PASS_THRESHOLD 0.999
@@ -718,11 +720,23 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
 				const uint64_t stall_t0 = _pipeline_stall_log() ? OS::get_singleton()->get_ticks_usec() : 0;
+				const bool stall_submitted = _pipeline_stall_log() && shader->pipeline_hash_map.was_compilation_submitted(pipeline_hash);
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader || _ubershaders_skipped(), pipeline_source);
 				if (_pipeline_stall_log() && pipeline_key.ubershader) {
 					const uint64_t stall_usec = OS::get_singleton()->get_ticks_usec() - stall_t0;
 					if (stall_usec > 100) {
-						print_line(vformat("PIPELINE_STALL %.1f ms version %d color_pass_flags %d framebuffer_format %d pass_mode %d screen_readers_only %d peel_front %d shader '%s'", stall_usec / 1000.0, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), shader->path));
+						// "precompiled 0": nothing had started this pipeline before the draw (a precompilation miss); 1: it was
+						// submitted earlier and was still compiling (or queued) when the draw needed it.
+						// For a colour pass, the framebuffer format surface precompilation used for these flags: a different id here
+						// means the draw targets buffers precompilation did not assume (sample count, storage, view count).
+						RD::FramebufferFormatID precompile_fb = 0;
+						int fb_samples = 0;
+						if (pipeline_key.version == SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS) {
+							const uint32_t f = pipeline_key.color_pass_flags;
+							precompile_fb = _get_color_framebuffer_format_for_pipeline(_render_buffers_get_preferred_color_format(), _render_buffers_can_be_storage(), RD::TextureSamples(global_pipeline_data_required.texture_samples), f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR, f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS, (f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW) ? 2 : 1);
+							fb_samples = int(RD::get_singleton()->framebuffer_format_get_texture_samples(pipeline_key.framebuffer_format_id, 0));
+						}
+						print_line(vformat("PIPELINE_STALL %.1f ms version %d color_pass_flags %d framebuffer_format %d (precompile %d, samples %d) pass_mode %d screen_readers_only %d peel_front %d precompiled %d shader '%s' (%d chars) '%s'", stall_usec / 1000.0, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int64_t(precompile_fb), fb_samples, int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), int(stall_submitted), shader->path.is_empty() ? String("<generated>") : shader->path, shader->code.length(), shader->code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
 					}
 				}
 
@@ -4265,6 +4279,8 @@ uint32_t RenderForwardClustered::_mm_cull_job_views_add(const MultiMeshCull::Job
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	scene_state.used_uniform_buffer_count = 0;
+	// Page feedback: last frame's requests go back to the CPU, this frame writes a cleared buffer (once a frame).
+	page_feedback.begin_scene(RD::get_singleton()->get_frames_drawn());
 
 	_update_instance_states(p_render_data);
 	_mm_cull_begin(p_render_data);
@@ -5832,6 +5848,63 @@ void RenderForwardClustered::_render_particle_collider_heightfield(RID p_fb, con
 	RD::get_singleton()->draw_command_end_label();
 }
 
+// The bake pass (scenario_bake_material) draws with its own framebuffer format, which no other pass uses, so its
+// ubershader pipelines compiled on the first bake: on a cold driver cache the 4090's valley waited 78 s for them on
+// the main thread (14 Dec 2026). Given the framebuffer ahead, every surface whose material writes BAKE_OUTPUT queues
+// them with its other pipelines (_mesh_compile_pipelines_for_surface), as Godot's pipeline precompilation does for
+// the passes it knows (Godot 4.4 ubershaders; Unreal's PSO precaching).
+void RenderForwardClustered::material_bake_prepare(RID p_framebuffer) {
+	const RD::FramebufferFormatID format = RD::get_singleton()->framebuffer_get_format(p_framebuffer);
+	if (format == material_bake_framebuffer_format) {
+		return;
+	}
+	material_bake_framebuffer_format = format;
+	// The pass's shader versions live in the advanced group, which the first bake would enable anyway.
+	scene_shader.enable_advanced_shader_group();
+	global_pipeline_data_required.use_material_bake = true;
+	// Another format (a new target): regenerate every surface's set, already queued pipelines are skipped.
+	global_pipeline_data_compiled.key = ~global_pipeline_data_required.key;
+}
+
+// The bake pass's draws wait for their pipelines (the ubershader's, as every pass), so a caller asks first and bakes
+// only once they are compiled: until then the virtual texture's pixels keep their per-pixel fallback and the frame
+// never stalls on a compile (Unreal's PSO precaching skips a primitive's draw until its PSO is ready). The keys are
+// the ones _render_list_template() builds for PASS_MODE_DEPTH_MATERIAL; a CPU device draws its specialised pipelines
+// as it always has (_ubershaders_skipped).
+bool RenderForwardClustered::material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) {
+	if (_ubershaders_skipped() || material_bake_framebuffer_format == RD::INVALID_ID) {
+		return true;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	bool ready = true;
+	for (uint32_t i = 0; i < p_instances.size(); i++) {
+		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>(p_instances[i]);
+		for (GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf != nullptr; surf = surf->next) {
+			SceneShaderForwardClustered::ShaderData *shader = surf->shader;
+			if (shader == nullptr || surf->surface == nullptr) {
+				continue;
+			}
+			SceneShaderForwardClustered::ShaderData::PipelineKey key;
+			key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_MATERIAL;
+			key.framebuffer_format_id = material_bake_framebuffer_format;
+			key.primitive_type = surf->primitive;
+			key.cull_mode = RD::POLYGON_CULL_DISABLED;
+			key.front_face = (inst->mirror && preserve_front_facing_when_mirrored) ? RD::POLYGON_FRONT_FACE_COUNTER_CLOCKWISE : RD::POLYGON_FRONT_FACE_CLOCKWISE;
+			key.wireframe = false;
+			key.ubershader = 1;
+			key.shader_specialization = {};
+			const uint64_t input_mask = shader->get_vertex_input_mask(key.version, key.color_pass_flags, true);
+			const bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
+			key.vertex_format_id = mesh_storage->mesh_surface_get_vertex_format(surf->surface, input_mask, inst->mesh_instance.is_valid(), false, emulate_point_size);
+			// Every surface is asked (not only up to the first one compiling) so all of them queue at once.
+			if (!shader->pipeline_hash_map.is_pipeline_ready(key, key.hash(), RSE::PIPELINE_SOURCE_DRAW)) {
+				ready = false;
+			}
+		}
+	}
+	return ready;
+}
+
 void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {
 	RENDER_TIMESTAMP("Setup Rendering 3D Material");
 
@@ -5848,6 +5921,7 @@ void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_cam_transform;
+	scene_data.bake_pass = material_bake_pass;
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -6779,6 +6853,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.binding = 48;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(_mm_cull_list_view_buffer());
+		uniforms.push_back(u);
+	}
+	{
+		// Page feedback: the page each pixel's material wants (PAGE_FEEDBACK, PageFeedbackRD).
+		RD::Uniform u;
+		u.binding = 47; // 43 is PR 441's cull lists, 44-46 Mega Geometry
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(page_feedback.get_uniform_rid());
 		uniforms.push_back(u);
 	}
 	for (int i = 0; i < 2; i++) {
@@ -7949,6 +8031,14 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		}
 	}
 
+	if (p_global.use_material_bake && p_surface.shader->uses_bake_output && material_bake_framebuffer_format != RD::INVALID_ID && !multiview_enabled) {
+		// scenario_bake_material's bake pass (material_bake_prepare()): drawn with the surface's own shader and mesh.
+		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_MATERIAL;
+		pipeline_key.color_pass_flags = 0;
+		pipeline_key.framebuffer_format_id = material_bake_framebuffer_format;
+		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+	}
+
 	if (!p_surface.uses_depth) {
 		return;
 	}
@@ -8145,7 +8235,20 @@ RenderGeometryInstance *RenderForwardClustered::geometry_instance_create(RID p_b
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	uint64_t frame = RSG::rasterizer->get_frame_number();
-	if (frame != prev_transform_change_frame) {
+	if (!transform_set) {
+		// A new instance (a new base, or a mesh LOD swapped in by instance_set_base) has no previous frame to move
+		// from: it starts where it is, as after a teleport. Marking it moved drew it in the motion pass with motion
+		// vectors from the identity transform.
+		transform_set = true;
+		prev_transform = p_transform;
+		prev_transform_change_frame = frame;
+		transform_status = TransformStatus::TELEPORTED;
+		RenderForwardClustered::get_singleton()->_motion_age_add(this);
+	} else if (p_transform == transform) {
+		// The scene cull sets the transform again whenever it updates the instance for any reason (its bounds after a
+		// mesh or MultiMesh change, a dependency): only a changed transform is a move (render_raytracing's _moved()
+		// already treats it so). A terrain re-cached after each material change drew in the motion pass.
+	} else if (frame != prev_transform_change_frame) {
 		prev_transform = transform;
 		prev_transform_change_frame = frame;
 		transform_status = TransformStatus::MOVED;
