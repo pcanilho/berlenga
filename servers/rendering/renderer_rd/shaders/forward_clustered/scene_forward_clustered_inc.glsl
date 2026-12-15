@@ -27,6 +27,14 @@
 #define TANGENT_USED
 #endif
 
+// IN_CLUSTER_PAGES: this draw takes streamed page clusters (geometry streaming step 4, the paged mesh variants), whose
+// simplification already keeps a foliage surface's covered area (docs/ideas/cluster-blas-main.md, "Leaves").
+#ifdef MESH_PAGES
+#define in_cluster_pages true
+#else
+#define in_cluster_pages false
+#endif
+
 layout(push_constant, std430) uniform DrawCall {
 	uint instance_index;
 	uint uv_offset;
