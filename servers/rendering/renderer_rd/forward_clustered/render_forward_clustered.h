@@ -577,6 +577,13 @@ protected:
 
 		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_MOTION"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY"), MultiUmaBuffer<1u>("RENDER_LIST_OIT") };
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
+		// What _fill_instance_data() wrote to the secondary list (the only one filled in parts: the shadow passes, appended
+		// one after another) since its last fill from 0. When a later append has to map a new
+		// buffer (it grew, or the ring moved on), the elements before it are copied back from here rather than filled
+		// again: a fill depends on the view it ran for (its MultiMesh cull jobs and their draw commands), so a refill under
+		// a later view would cull an earlier view's elements with the wrong one and leave their element infos out of step
+		// with instance data the single-pass cascades kept.
+		LocalVector<InstanceData> secondary_mirror;
 
 		// True when this render can do the WBOIT MRT pass (no MSAA, single view, has buffers).
 		bool oit_pass_available = false;
@@ -1275,6 +1282,7 @@ protected:
 		// Single-pass cascades (_render_shadow_append_views()): the multi-view job a surface's element draws in place of
 		// its own, and whether the element just culled drew one (its instance then reads its cascade per record).
 		HashMap<const GeometryInstanceSurfaceDataCache *, uint32_t> forced_job;
+		uint32_t forced_commands = 0; // draw commands the forced jobs' elements still need (held back from the others)
 		bool element_multi_view = false;
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;
