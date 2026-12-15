@@ -42,7 +42,7 @@ of first builds at 500k triangles a frame (~8 tiles a frame).
   records); the count comes back by async read-back and the tile traces on its variants only from then on. A tile's
   variant set or its size changing (relink) starts it over.
   Redone only when the node, records, material, globals or instance uniforms change (no TIME, no camera), nearest
-  first, up to 2M points a frame. Unlisted tiles free theirs after 120 frames.
+  first, up to 2M copies a frame (the pass draws vertex 0 of each copy only). Unlisted tiles free theirs after 120 frames.
 - Rest: a linked tile rests (distance and budget rules of rt_vertex_far_rest) only once its set's variants have BLASes
   and its live count is back; until then it keeps its capture. No cages.
 - TLAS: multimesh_tlas_records.glsl rest variant jobs (level_count 0): world = node x record x RT_REST_TRANSFORM over

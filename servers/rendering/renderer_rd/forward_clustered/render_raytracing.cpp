@@ -1846,6 +1846,22 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
 	print_line(vformat("RT_MEM_STATS frame=%d cages=%d cage_blas_mb=%.1f", p_frame, cages, cage_blas_bytes * mb));
+	{
+		// Grass rest variants: tiles with records, those tracing on their variants, their copies and live copies.
+		uint32_t rest_ready = 0;
+		uint64_t rest_copies = 0;
+		uint64_t rest_live = 0;
+		uint64_t rest_bytes = 0;
+		for (const KeyValue<const void *, RestTile> &E : rest_tiles) {
+			rest_bytes += uint64_t(E.value.capacity + E.value.next_capacity) * 68u;
+			if (E.value.ready) {
+				rest_ready++;
+				rest_copies += E.value.copies;
+				rest_live += E.value.live;
+			}
+		}
+		print_line(vformat("RT_MEM_STATS frame=%d rest_tiles=%d rest_ready=%d rest_copies=%d rest_live=%d rest_records_mb=%.1f", p_frame, rest_tiles.size(), rest_ready, rest_copies, rest_live, rest_bytes * mb));
+	}
 	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f merged_blas_mb=%.1f merged_mtris=%.2f used_mtris=%.2f captured_mtris=%.2f singles=%d singles_used=%d singles_mb=%.1f singles_blas_mb=%.1f pending_surfaces=%d budget_evicted=%d budget_over=%s budget_mb=%.0f estimate_mb=%.1f reserved_mb=%.1f (near candidates %.1f, never rest %.1f) ratio=%.2f measured_mb=%.1f budget_distance=%.1f",
 			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, merged_blas_bytes * mb, tris * 1e-6, used_tris * 1e-6, captured_tris * 1e-6, singles, singles_used, singles_bytes * mb, singles_blas_bytes * mb, mem_stats_pending_surfaces, merged_mm_budget_evicted, capture_budget.over ? "yes" : "no", capture_budget.budget * mb, capture_budget.estimate * mb, capture_budget.reserved * mb, capture_budget.reserved_near * mb, capture_budget.reserved_never * mb, capture_budget.ratio, capture_budget.measured * mb,
 			capture_budget.distance_squared < Math::INF ? Math::sqrt(capture_budget.distance_squared) : -1.0f));
@@ -2853,6 +2869,20 @@ bool RenderRaytracing::_rest_variants_ready(const void *p_surf) const {
 	return set_ready && *set_ready && tile && tile->ready;
 }
 
+// A rest variants surface whose records are on their way: the record pass lists it (past the rest distance) and its
+// set's variants are built. It waits the frame or two they take, counted as pending, instead of taking a capture of its
+// own that it would drop once they come.
+bool RenderRaytracing::_rest_variants_waiting(const void *p_surf) const {
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (rest_view.distance <= 0.0f || !_rests_far(p_surf) || surf->shader->rt_capture.far_rest) {
+		return false;
+	}
+	const RestTile *tile = rest_tiles.getptr(p_surf);
+	const bool *set_ready = rest_sets_ready.getptr(surf->owner->rt_rest_variant_set);
+	return tile && !tile->ready && set_ready && *set_ready && RSG::rasterizer->get_frame_number() - tile->frame <= 2 && _rest_distance_test(p_surf, false);
+}
+
 // The distance and view test of is_rest_surface(), whatever the surface's readiness.
 bool RenderRaytracing::_rest_distance_test(const void *p_surf, bool p_off_view) const {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
@@ -3627,7 +3657,7 @@ const RenderRaytracing::CageCapture *RenderRaytracing::get_cage_capture(const vo
 
 // Points the rest record passes may draw a frame, nearest tiles first (a meadow tile draws about 100k). Their only
 // output is 64 bytes a copy; the dynamic BLAS budget doesn't apply, as they build no BLAS.
-static constexpr uint64_t RT_REST_RECORD_POINTS_PER_FRAME = 2u * 1024u * 1024u;
+static constexpr uint64_t RT_REST_RECORD_COPIES_PER_FRAME = 2u * 1024u * 1024u;
 // Frames a tile's rest records outlive its last listing (out of range, freed, relinked): then their memory goes.
 static constexpr uint32_t RT_REST_TILE_KEEP_FRAMES = 120;
 
@@ -3646,6 +3676,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		for (const void *key : stale) {
 			RestTile &tile = rest_tiles[key];
 			_free_rid_if_valid(tile.records);
+			_free_rid_if_valid(tile.next_records);
 			rest_tiles.erase(key);
 		}
 	}
@@ -3662,7 +3693,14 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		float distance_squared = 0.0f;
 		uint64_t set = 0;
 		uint32_t variant_count = 0;
-		bool operator<(const Candidate &p_other) const { return distance_squared < p_other.distance_squared; }
+		bool refresh = false; // Has records already: after the tiles without, oldest first.
+		uint32_t recorded_frame = 0;
+		bool operator<(const Candidate &p_other) const {
+			if (refresh != p_other.refresh) {
+				return !refresh;
+			}
+			return refresh ? recorded_frame < p_other.recorded_frame : distance_squared < p_other.distance_squared;
+		}
 	};
 	LocalVector<Candidate> candidates;
 	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
@@ -3690,6 +3728,8 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 				tile.set = inst->rt_rest_variant_set;
 				tile.variant_count = variant_count;
 				tile.ready = false;
+				tile.counting = false;
+				tile.generation++; // A count on its way is for the old one.
 				tile.inputs = RTVertexCapture::Stamps();
 			}
 			if (variant_count == 0) {
@@ -3700,25 +3740,27 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			// At rest nothing moves: the records follow the node, its records and what vertex() reads, not time or view.
 			const uint32_t dependencies = RTVertexCapture::surface_dependencies(surf->shader->rt_capture, false) & ~uint32_t(RTVertexCapture::DEP_TIME | RTVertexCapture::DEP_CAMERA);
 			const RTVertexCapture::Stamps inputs = _capture_inputs(plan_workspace.serial, surf, dependencies, p_ctx.view_stamps, tile.inputs, layout, source.last_change);
-			if (tile.copies != source.count) {
+			if (tile.ready && tile.copies != source.count) {
 				tile.ready = false; // Its records no longer match the copies.
 			}
-			if (tile.ready && RTVertexCapture::needs_recapture(true, tile.inputs, inputs, dependencies) == RTVertexCapture::RECAPTURE_NONE) {
+			// One record pass at a time: the next waits for this one's count. Its vertex() reads the world's maps through
+			// global uniforms, which can change every frame; the tile traces its current records meanwhile.
+			if (tile.counting || (tile.ready && RTVertexCapture::needs_recapture(true, tile.inputs, inputs, dependencies) == RTVertexCapture::RECAPTURE_NONE)) {
 				continue;
 			}
 			const AABB &aabb = inst->transformed_aabb;
 			const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
-			candidates.push_back({ surf, layout, inputs, inst->transform, nearest.distance_squared_to(rest_view.camera), tile.set, variant_count });
+			candidates.push_back({ surf, layout, inputs, inst->transform, nearest.distance_squared_to(rest_view.camera), tile.set, variant_count, tile.ready, tile.recorded_frame });
 		}
 	}
 	candidates.sort();
 	uint64_t points = 0;
 	for (const Candidate &c : candidates) {
 		const uint64_t bytes = uint64_t(c.layout.instance_count) * 64u;
-		if ((points > 0 && points + c.layout.point_count() > RT_REST_RECORD_POINTS_PER_FRAME) || r_arena_size + bytes > UINT32_MAX) {
+		if ((points > 0 && points + c.layout.instance_count > RT_REST_RECORD_COPIES_PER_FRAME) || r_arena_size + bytes > UINT32_MAX) {
 			break;
 		}
-		points += c.layout.point_count();
+		points += c.layout.instance_count; // One point a copy: its vertex 0.
 		RTCaptureRequest request;
 		request.surf = c.surf;
 		request.layout = c.layout;
@@ -3756,21 +3798,20 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 		if (!tile) {
 			continue;
 		}
-		if (copy.copies > tile->capacity || !tile->records.is_valid()) {
-			_free_rid_if_valid(tile->records);
-			tile->capacity = copy.copies;
-			tile->records = rd->storage_buffer_create(uint64_t(tile->capacity) * 68u, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-			rd->set_resource_name(tile->records, "RT grass rest records");
-			tile->address = rd->buffer_get_device_address(tile->records);
+		if (copy.copies > tile->next_capacity || !tile->next_records.is_valid()) {
+			_free_rid_if_valid(tile->next_records);
+			tile->next_capacity = copy.copies;
+			tile->next_records = rd->storage_buffer_create(uint64_t(tile->next_capacity) * 68u, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			rd->set_resource_name(tile->next_records, "RT grass rest records");
 		}
-		rd->buffer_copy(capture_arena, tile->records, copy.arena_offset, 0, uint64_t(copy.copies) * 64u);
-		tile->copies = copy.copies;
+		rd->buffer_copy(capture_arena, tile->next_records, copy.arena_offset, 0, uint64_t(copy.copies) * 64u);
+		tile->next_copies = copy.copies;
 		tile->set = copy.set;
 		tile->variant_count = copy.variant_count;
 		tile->inputs = copy.inputs;
-		// Traced again once its live count is back (_apply_rest_live_counts()).
-		tile->ready = false;
-		tile->live = 0;
+		tile->recorded_frame = RSG::rasterizer->get_frame_number();
+		// They replace the current ones once their live count is back (_apply_rest_live_counts()).
+		tile->counting = true;
 		tile->generation++;
 		pending.tiles.push_back(copy.surf);
 		pending.generations.push_back(tile->generation);
@@ -3793,11 +3834,11 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 	for (uint32_t i = 0; i < count; i++) {
 		const RestTile &tile = rest_tiles[pending.tiles[i]];
 		Vector<RD::Uniform> uniforms;
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, tile.records));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, tile.next_records));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, rest_live_count_buffer));
 		RID uniform_set = rd->uniform_set_create(uniforms, rest_compact_shader.version_shader, 0, /*p_linear_pool=*/true);
 		ERR_CONTINUE(!uniform_set.is_valid());
-		const uint32_t push[4] = { tile.copies, tile.variant_count, i, 0 };
+		const uint32_t push[4] = { tile.next_copies, tile.variant_count, i, 0 };
 		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
 		rd->compute_list_dispatch(list, 1, 1, 1);
@@ -3808,6 +3849,10 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 	if (rd->buffer_get_data_async(rest_live_count_buffer, callable_mp_static(&RenderRaytracing::_on_rest_live_counts_read).bind(ticket), 0, count * 4u) == OK) {
 		_rt_rest_owner = this;
 		rest_live_pending.insert(ticket, pending);
+	} else {
+		for (const void *surf : pending.tiles) {
+			rest_tiles[surf].counting = false; // Recorded again next frame.
+		}
 	}
 }
 
@@ -3824,6 +3869,7 @@ void RenderRaytracing::_on_rest_live_counts_read(const PackedByteArray &p_data, 
 
 // Tiles whose live count came back trace on their variants, unless a later record pass replaced their records.
 void RenderRaytracing::_apply_rest_live_counts() {
+	RD *rd = RD::get_singleton();
 	for (const RestLiveReadback &readback : rest_live_readbacks) {
 		const RestLivePending *pending = rest_live_pending.getptr(readback.ticket);
 		if (!pending) {
@@ -3833,8 +3879,15 @@ void RenderRaytracing::_apply_rest_live_counts() {
 		const uint32_t count = MIN(pending->tiles.size(), uint32_t(readback.data.size() / 4));
 		for (uint32_t i = 0; i < count; i++) {
 			RestTile *tile = rest_tiles.getptr(pending->tiles[i]);
-			if (tile && tile->generation == pending->generations[i] && counts[i] <= tile->copies) {
-				tile->live = counts[i];
+			if (tile && tile->generation == pending->generations[i]) {
+				// The new records become the traced ones; the old buffer takes the next record pass. Frames still tracing
+				// it are ordered before that pass's copy by the frames' full barriers.
+				SWAP(tile->records, tile->next_records);
+				SWAP(tile->capacity, tile->next_capacity);
+				tile->copies = tile->next_copies;
+				tile->address = rd->buffer_get_device_address(tile->records);
+				tile->counting = false;
+				tile->live = MIN(counts[i], tile->copies);
 				tile->ready = true;
 			}
 		}
@@ -3866,6 +3919,7 @@ void RenderRaytracing::_upload_rest_tables(RTViewportState *p_state) {
 void RenderRaytracing::_free_rest_tiles() {
 	for (KeyValue<const void *, RestTile> &E : rest_tiles) {
 		_free_rid_if_valid(E.value.records);
+		_free_rid_if_valid(E.value.next_records);
 	}
 	rest_tiles.clear();
 	rest_sets_ready.clear();
@@ -4996,8 +5050,8 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 			continue;
 		}
 		has_capture_surface = true; // Kept for rested surfaces too: they can need a capture again next frame.
-		if (is_rest_surface(surf, true)) {
-			continue; // Traced from its rest mesh.
+		if (is_rest_surface(surf, true) || _rest_variants_waiting(surf)) {
+			continue; // Traced from its rest mesh, or soon from its rest variants.
 		}
 		// Captures can only be committed once the surface's hit group is traced, so they aren't recorded before.
 		uint32_t material_slot = UINT32_MAX;

@@ -2013,18 +2013,27 @@ class RenderRaytracing {
 	// transform into the tile's rest records, kept until its inputs change; rest_records_compact.glsl then lists the
 	// live copies (those with a variant), and only those get TLAS records.
 	struct RestTile {
-		RID records; // 64 bytes a copy: RT_REST_TRANSFORM's rows, then RT_REST_VARIANT; then the live list, 4 bytes a copy.
+		// The records the TLAS uses: 64 bytes a copy (RT_REST_TRANSFORM's rows, then RT_REST_VARIANT), then the live list,
+		// 4 bytes a copy.
+		RID records;
 		uint64_t address = 0;
 		uint32_t copies = 0; // Copies the records hold.
 		uint32_t capacity = 0; // Copies the buffer holds.
 		uint32_t live = 0; // Copies on the live list, read back from the compaction.
+		// The records of the latest record pass, until its live count is back: then they swap with the ones above, so a
+		// tile keeps tracing while its records are redone.
+		RID next_records;
+		uint32_t next_copies = 0;
+		uint32_t next_capacity = 0;
 		uint32_t generation = 0; // Record passes copied in: a read-back count of an older one is dropped.
-		RTVertexCapture::Stamps inputs; // Of the records held.
+		RTVertexCapture::Stamps inputs; // Of the latest record pass.
 		uint64_t multimesh = 0; // Its MultiMesh's id: a surface cache reused for another starts over.
 		uint64_t set = 0; // Its variant set (RenderGeometryInstanceBase::rt_rest_variant_set) and its size when recorded.
 		uint32_t variant_count = 0;
 		uint32_t frame = 0; // Last frame it was listed.
-		bool ready = false; // Its records are written and its live count read back.
+		uint32_t recorded_frame = 0; // Frame of the latest record pass: refreshes go oldest first.
+		bool ready = false; // It has records with their live count.
+		bool counting = false; // The latest record pass's live count is on its way back.
 	};
 	HashMap<const void *, RestTile> rest_tiles; // By surface cache.
 	// Per variant set (RenderGeometryInstanceBase::rt_rest_variant_set): every variant captured when the TLAS was last
@@ -2079,6 +2088,7 @@ class RenderRaytracing {
 	uint64_t rest_tile_table_address = 0;
 	bool _rests_far(const void *p_surf) const;
 	bool _rest_variants_ready(const void *p_surf) const;
+	bool _rest_variants_waiting(const void *p_surf) const;
 	bool _rest_distance_test(const void *p_surf, bool p_off_view) const;
 	void _collect_rest_records(const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _upload_rest_tables(RTViewportState *p_state);
