@@ -2330,6 +2330,9 @@ private:
 	LocalVector<int32_t> motion_indices; // Per-instance: index into motion_transforms[], or -1.
 	// Persistent instances only, parallel to geometry_data: the material cache slot of each entry (UINT32_MAX for none).
 	LocalVector<uint32_t> geometry_material_slots;
+	// Mesh buffer residency (geometry-streaming-pool.md "Step 5c"): the mesh buffers this frame's rows point into, in row
+	// order (only while some surface can release them), so a persistent slot holds what its rows read.
+	LocalVector<RID> row_buffer_rids;
 	// Entries of the geometry buffer the last built view uploaded: persistent rows included.
 	uint32_t geometry_row_count = 0;
 	LocalVector<RT_InstanceMotionData> motion_transforms; // Compact: only moving instances.

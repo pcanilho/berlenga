@@ -19,6 +19,7 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
 namespace RendererSceneRenderImplementation {
 
@@ -103,6 +104,8 @@ struct RTPersistentInstances {
 
 	HashMap<uint32_t, LocalVector<RenderRaytracing::RTEmissiveCandidate>> emissive; // By rt_index; row-relative geometry_idx.
 	HashMap<RID, uint32_t> blas_refs; // Live persistent entries per BLAS.
+	// By rt_index: the mesh buffers the slot's rows read (geometry-streaming-pool.md "Step 5c"), held while it is enabled.
+	HashMap<uint32_t, LocalVector<RID>> buffer_holds;
 	LocalVector<RID> lost_blas; // Referenced BLASes freed since the last build.
 
 	// Inputs every slot depends on.
@@ -119,9 +122,54 @@ struct RTPersistentInstances {
 		uint32_t transparent = 0;
 		uint32_t rows = 0;
 		uint32_t emissive = 0;
+		uint32_t buffer_rids = 0;
 		uint32_t instances = 0;
 		uint32_t primitives = 0;
 	};
+
+	// Holds p_rids (repeats held once) for the slot, dropping what it held before.
+	void hold_slot_buffers(uint32_t p_rt_index, Span<const RID> p_rids) {
+		drop_slot_buffers(p_rt_index);
+		if (p_rids.is_empty()) {
+			return;
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		LocalVector<RID> &held = buffer_holds.insert(p_rt_index, LocalVector<RID>())->value;
+		for (const RID &rid : p_rids) {
+			if (held.find(rid) < 0) {
+				held.push_back(rid);
+				mesh_storage->mesh_buffer_hold(rid);
+			}
+		}
+	}
+
+	void drop_slot_buffers(uint32_t p_rt_index) {
+		LocalVector<RID> *held = buffer_holds.getptr(p_rt_index);
+		if (!held) {
+			return;
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		if (mesh_storage) {
+			for (const RID &rid : *held) {
+				mesh_storage->mesh_buffer_drop_hold(rid);
+			}
+		}
+		buffer_holds.erase(p_rt_index);
+	}
+
+	void drop_all_buffers() {
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		if (mesh_storage) {
+			for (const KeyValue<uint32_t, LocalVector<RID>> &kv : buffer_holds) {
+				for (const RID &rid : kv.value) {
+					mesh_storage->mesh_buffer_drop_hold(rid);
+				}
+			}
+		}
+		buffer_holds.clear();
+	}
+
+	~RTPersistentInstances() { drop_all_buffers(); }
 
 	void ensure_slot(uint32_t p_rt_index) {
 		if (p_rt_index < slots.size()) {
@@ -228,6 +276,7 @@ struct RTPersistentInstances {
 			enabled_primitives -= slot.primitives;
 		}
 		flags[p_rt_index] &= ~uint8_t(SLOT_ENABLED);
+		drop_slot_buffers(p_rt_index); // No TLAS entry reads its rows now.
 	}
 
 	// Gives the slot's ranges up; their entries are disabled and count as garbage until the next reset.
@@ -270,6 +319,7 @@ struct RTPersistentInstances {
 		enabled_instances = 0;
 		enabled_primitives = 0;
 		emissive.clear();
+		drop_all_buffers();
 		blas_refs.clear();
 		lost_blas.clear();
 	}

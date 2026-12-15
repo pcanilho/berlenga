@@ -110,6 +110,7 @@ struct RTClusterInstance {
 	uint32_t replicas = 0;
 	uint32_t vertex_count = 0;
 	uint64_t vertex_address = 0;
+	RID vertex_source; // The buffer at vertex_address, held while builds may read it (MeshStorage::mesh_buffer_hold()).
 	uint64_t serial = 0; // Renewed when the records change.
 	RID blas_storage;
 	uint64_t blas_address = 0;
@@ -990,6 +991,12 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 	if (instance->replicas != p_replicas || instance->vertex_address != vertex_address || instance->vertex_count != vertex_count) {
 		instance->replicas = p_replicas;
 		instance->vertex_address = vertex_address;
+		if (instance->vertex_source != p_vertices) {
+			// A mesh buffer that may be released (geometry-streaming-pool.md "Step 5c"): CLAS builds read it later.
+			RendererRD::MeshStorage::get_singleton()->mesh_buffer_drop_hold(instance->vertex_source);
+			instance->vertex_source = p_vertices;
+			RendererRD::MeshStorage::get_singleton()->mesh_buffer_hold(p_vertices);
+		}
 		instance->vertex_count = vertex_count;
 		instance->serial = next_serial++;
 	}
@@ -1068,6 +1075,9 @@ void RTClusters::release(RTClusterInstance *&r_instance) {
 	}
 	if (instance->source) {
 		instance->source->refs--;
+	}
+	if (RendererRD::MeshStorage::get_singleton()) {
+		RendererRD::MeshStorage::get_singleton()->mesh_buffer_drop_hold(instance->vertex_source);
 	}
 	const uint32_t index = instance->index;
 	if (index < instances.size() && instances[index] == instance) {
@@ -1604,6 +1614,8 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 		s->source = t;
 		t->refs++;
 		s->vertex_address = vertex_address;
+		s->vertex_source = p_vertices;
+		mesh_storage->mesh_buffer_hold(p_vertices); // Its levels' CLAS builds read it, frames later.
 		s->vertex_stride = p_vertex_stride;
 		const uint32_t groups = pages->groups.size();
 		s->group_first_cluster.resize(groups);
@@ -1749,6 +1761,9 @@ void RTClusters::_static_free_surface(StaticSurface *p_surface) {
 	}
 	if (p_surface->source) {
 		p_surface->source->refs--;
+	}
+	if (RendererRD::MeshStorage::get_singleton()) {
+		RendererRD::MeshStorage::get_singleton()->mesh_buffer_drop_hold(p_surface->vertex_source);
 	}
 	if (p_surface->page_clusters.is_valid()) {
 		RD::get_singleton()->free_rid(p_surface->page_clusters);

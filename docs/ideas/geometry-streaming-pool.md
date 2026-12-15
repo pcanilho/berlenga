@@ -417,9 +417,17 @@ non-Nanite path asks for it:
   (`released_skips` in PAGE_RASTER_STATS); no buffer is made inside a draw list.
 - Restore makes NEW RIDs, bumps `buffer_generation` and `rt_invalidation_counter`, and rewrites the meshlet header's
   buffer addresses.
-- Holds: `mesh_surface_hold_buffers()` / `_drop_buffers_hold()`. The path tracer's accessors
-  (`get_vertex_buffer`, `get_attribute_buffer`) hold for good until its caches take and drop holds themselves (agreed
-  with the PT owner); scripts asking for the RD RIDs, and in-place region updates, drop the host copy (never released).
+- Holds: `mesh_surface_hold_buffers()` / `_drop_buffers_hold()`, and by buffer RID (`mesh_buffer_hold()` /
+  `mesh_buffer_drop_hold()`, a no-op once the surface or that buffer went) for holders that keep only an address.
+  Scripts asking for the RD RIDs, and in-place region updates, drop the host copy (never released).
+- Path tracer (15 Dec, PT cluster owner): its accessors restore and stamp only. Every geometry row names the buffers
+  its addresses point into (`RTGeometrySources`, already checked by the RT validation layer): a row written this
+  frame marks them used (`mesh_buffer_use()`); a persistent slot that keeps its rows holds them by RID until it is
+  disabled, rewritten, freed or reset. Emissive sampling reads rows, so it follows. Cluster BLAS instances and static
+  cluster levels hold the vertex buffer their queued CLAS builds read. BLASes and OMMs need nothing once built.
+  Lavapipe (3 streamed bamboo meshes, PT 1 spp, raster pages on): traced frames keep the buffers (released=0 to
+  frame 120); hidden they are released (frame ~180, 5.7 MB); shown again they are restored (2.6 ms) and the trace
+  matches the release-off run as closely as two release-off launches do.
 - Lavapipe raster (rocks, raster pages on, `BERLENGA_GEOMETRY_STREAMING_STATS`): the rock's buffers released at frame
   ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
   them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never

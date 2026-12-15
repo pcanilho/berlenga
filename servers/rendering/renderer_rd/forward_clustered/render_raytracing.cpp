@@ -1925,6 +1925,7 @@ void RenderRaytracing::prepare_frame() {
 	emissive_candidates.clear();
 	motion_indices.clear();
 	geometry_material_slots.clear();
+	row_buffer_rids.clear();
 	motion_transforms.clear();
 
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
@@ -8423,6 +8424,7 @@ RTPersistentInstances::Mark RTTlasBuilder::_persistent_mark() const {
 	mark.transparent = rt.tlas_transparent_instances.blass.size();
 	mark.rows = rt.geometry_data.size();
 	mark.emissive = rt.emissive_candidates.size();
+	mark.buffer_rids = rt.row_buffer_rids.size();
 	mark.instances = tlas_instance_count;
 	mark.primitives = tlas_primitive_count;
 	return mark;
@@ -8559,10 +8561,13 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 
 	tlas.truncate(p_mark.tlas);
 	transparent.truncate(p_mark.transparent);
+	// The slot holds the mesh buffers its rows read while it keeps them (no per-frame row marks them any more).
+	p.hold_slot_buffers(index, Span<const RID>(rt.row_buffer_rids.ptr() + p_mark.buffer_rids, rt.row_buffer_rids.size() - p_mark.buffer_rids));
 	rt.geometry_data.resize(p_mark.rows);
 	rt.motion_indices.resize(p_mark.rows);
 	rt.geometry_material_slots.resize(p_mark.rows);
 	rt.emissive_candidates.resize(p_mark.emissive);
+	rt.row_buffer_rids.resize(p_mark.buffer_rids);
 
 	// A slot written with motion is written again next frame, which has none once the instance stops.
 	p.flags[index] = RTPersistentInstances::SLOT_STATIC | RTPersistentInstances::SLOT_ENABLED | (moved ? RTPersistentInstances::SLOT_REWRITE : 0);
@@ -9811,6 +9816,16 @@ uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID 
 void RTTlasBuilder::_push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
 		uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot) {
 	RT_VALIDATE(rt.geometry_sources.push_back(p_sources));
+	// Mesh buffer residency: the row reads these this frame (a persistent slot then holds them, _persistent_store()).
+	if (mesh_storage->mesh_buffer_residency_active()) {
+		const RID read[3] = { p_sources.vertex, p_sources.attribute, p_sources.index };
+		for (const RID &rid : read) {
+			if (rid.is_valid()) {
+				mesh_storage->mesh_buffer_use(rid);
+				rt.row_buffer_rids.push_back(rid);
+			}
+		}
+	}
 	rt.geometry_data.push_back(p_geometry);
 	if (persistent) {
 		rt.geometry_material_slots.push_back(p_material_slot);

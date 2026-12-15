@@ -2010,6 +2010,25 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 
 void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface) {
 	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
+	if (s.buffer_host) {
+		// Mesh buffer residency keeps the bytes as uploaded on the host (and the GPU buffers may be released): no
+		// download needed.
+		RenderingServerTypes::SurfaceData data;
+		data.format = s.format;
+		data.vertex_count = s.vertex_count;
+		data.index_count = s.index_count;
+		data.primitive = s.primitive;
+		data.aabb = s.aabb;
+		data.uv_scale = s.uv_scale;
+		data.vertex_data = s.buffer_host->vertex;
+		if (!(s.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (s.format & RSE::ARRAY_FORMAT_NORMAL) && !(s.format & RSE::ARRAY_FORMAT_TANGENT)) {
+			data.vertex_data.resize(data.vertex_data.size() - sizeof(uint16_t) * 2);
+		}
+		data.attribute_data = s.buffer_host->attribute;
+		data.index_data = s.buffer_host->index;
+		_surface_start_cluster_build(p_mesh, &s, p_mesh_rid, p_surface, data, true);
+		return;
+	}
 	const uint64_t id = cluster_build_next++;
 	s.cluster_pages_build = id;
 	FoliageReadback &r = foliage_readbacks.insert(id, FoliageReadback())->value;
@@ -4572,6 +4591,62 @@ void MeshStorage::_buffers_keep_host(Mesh::Surface *p_surface, const Vector<uint
 	p_surface->buffer_host = host;
 	p_surface->buffer_asked_frame = buffer_frame;
 	buffer_surfaces.push_back(p_surface);
+	_buffers_map_rids(p_surface, true);
+}
+
+void MeshStorage::_buffers_map_rids(Mesh::Surface *p_surface, bool p_add) {
+	const RID own[3] = { p_surface->vertex_buffer, p_surface->attribute_buffer, p_surface->index_buffer };
+	for (uint32_t i = 0; i < 3 + p_surface->lod_count; i++) {
+		const RID rid = i < 3 ? own[i] : p_surface->lods[i - 3].index_buffer;
+		if (rid.is_null()) {
+			continue;
+		}
+		if (p_add) {
+			buffer_rid_surfaces.insert(rid, p_surface);
+		} else {
+			buffer_rid_surfaces.erase(rid);
+			// A holder that still names it drops nothing: the surface (or its buffers) went first.
+			const uint32_t *holds = buffer_rid_holds.getptr(rid);
+			if (holds) {
+				p_surface->buffer_holds -= MIN(*holds, p_surface->buffer_holds);
+				buffer_rid_holds.erase(rid);
+			}
+		}
+	}
+}
+
+void MeshStorage::mesh_buffer_hold(RID p_buffer) {
+	if (p_buffer.is_null()) {
+		return;
+	}
+	Mesh::Surface **s = buffer_rid_surfaces.getptr(p_buffer);
+	if (!s) {
+		return;
+	}
+	_buffers_use(*s);
+	(*s)->buffer_holds++;
+	uint32_t *holds = buffer_rid_holds.getptr(p_buffer);
+	if (holds) {
+		(*holds)++;
+	} else {
+		buffer_rid_holds.insert(p_buffer, 1);
+	}
+}
+
+void MeshStorage::mesh_buffer_drop_hold(RID p_buffer) {
+	uint32_t *holds = p_buffer.is_valid() ? buffer_rid_holds.getptr(p_buffer) : nullptr;
+	if (!holds) {
+		return;
+	}
+	if (--(*holds) == 0) {
+		buffer_rid_holds.erase(p_buffer);
+	}
+	Mesh::Surface **s = buffer_rid_surfaces.getptr(p_buffer);
+	if (s) {
+		ERR_FAIL_COND((*s)->buffer_holds == 0);
+		(*s)->buffer_holds--;
+		(*s)->buffer_asked_frame = buffer_frame; // The frames after the last holder count from now.
+	}
 }
 
 void MeshStorage::_buffers_free_host(Mesh::Surface *p_surface) {
@@ -4581,6 +4656,7 @@ void MeshStorage::_buffers_free_host(Mesh::Surface *p_surface) {
 	if (p_surface->buffers_released) {
 		_buffers_restore(p_surface);
 	}
+	_buffers_map_rids(p_surface, false);
 	memdelete(p_surface->buffer_host);
 	p_surface->buffer_host = nullptr;
 	buffer_surfaces.erase(p_surface);
@@ -4597,6 +4673,7 @@ void MeshStorage::_buffers_release(Mesh::Surface *p_surface) {
 	}
 	p_surface->version_count = 0;
 	p_surface->version_lock.unlock();
+	_buffers_map_rids(p_surface, false); // No holds on them (update_buffer_residency() checked).
 	rd->free_rid(p_surface->vertex_buffer);
 	p_surface->vertex_buffer = RID();
 	if (p_surface->attribute_buffer.is_valid()) {
@@ -4644,6 +4721,7 @@ void MeshStorage::_buffers_restore(Mesh::Surface *p_surface) {
 		rd->buffer_update(p_surface->meshlet_buffer, 0, sizeof(words), words);
 	}
 	p_surface->buffers_released = false;
+	_buffers_map_rids(p_surface, true);
 	p_surface->buffer_generation++;
 	// Path tracer caches keyed on the counter rebuild with the new addresses.
 	p_surface->rt_invalidation_counter = _next_rt_invalidation_counter();

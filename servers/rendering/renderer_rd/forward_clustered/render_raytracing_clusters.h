@@ -199,6 +199,7 @@ class RTClusters {
 	struct StaticSurface {
 		RTClusterTemplate *source = nullptr; // A ref held.
 		uint64_t vertex_address = 0;
+		RID vertex_source; // The buffer at vertex_address, held (MeshStorage::mesh_buffer_hold()).
 		uint32_t vertex_stride = 0;
 		LocalVector<uint32_t> group_first_cluster;
 		LocalVector<uint32_t> group_cluster_count;
