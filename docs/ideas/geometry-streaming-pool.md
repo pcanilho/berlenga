@@ -364,3 +364,23 @@ a setting turned off). Order: 5c-1, 5c-2, 5c-3, then 5c-4 behind its own restart
   asked for or loaded), so the trace shows what is resident, as streamed LOD does. Only when none is built does the
   mesh's own BLAS stand in (until 5c-4 that is still there).
 - `_flush_static()`: group membership tests binary search the sorted level group lists (leaf levels have many groups).
+
+### 5c-4 design (needs the owners of the buffer users)
+
+Freeing a surface's GPU buffers outright breaks 41 direct uses outside MeshStorage (vertex arrays, LOD index buffers,
+RT geometry rows, meshlet fetch headers, VB resolve tables) and every cached device address. The design that keeps them
+all correct is on-demand residency of the mesh buffers themselves, as Nanite keeps a fallback mesh only where a
+non-Nanite path asks for it:
+
+- MeshStorage keeps the surface's buffer bytes on the host (RAM, not VRAM) once it streams; `mesh_get_surface()` reads
+  that copy instead of reading the GPU back.
+- Each surface gets a `buffer_generation`. Every accessor of its GPU buffers (`mesh_surface_get_vertex_buffer`,
+  `_attribute_buffer`, `_index_buffer`, `_index_array`, `_vertex_arrays_and_format`, the cluster DAG and page raster
+  tables) first makes them resident (re-upload from the host copy, generation + 1) and stamps the frame.
+- Caches holding device addresses or RIDs of those buffers key on the generation (RT geometry rows, static level
+  vertex_address already does, meshlet fetch headers, VB resolve element table, cluster templates).
+- Surfaces whose buffers went unasked for `N` frames (every draw and trace came from pages) drop them, behind a restart
+  setting (`rendering/streaming/release_mesh_buffers`, off). Eligible: streamed, static (no skin, blend shapes or
+  captures), not emissive (emissive light sampling reads full-detail triangles), not foliage.
+- Raster: surfaces only qualify while every pass they draw in takes the page path (mesh shading device,
+  `raster_pages` on, no vertex-path fallback such as MultiMesh copies or resolve-keyed elements).
