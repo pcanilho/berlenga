@@ -1921,6 +1921,12 @@ Vector<StringName> MaterialStorage::global_shader_parameter_get_list() const {
 void MaterialStorage::global_shader_parameter_set(const StringName &p_name, const Variant &p_value) {
 	ERR_FAIL_COND(!global_shader_uniforms.variables.has(p_name));
 	GlobalShaderUniforms::Variable &gv = global_shader_uniforms.variables[p_name];
+	if (gv.buffer_index < 0 && gv.value == p_value && gv.value.get_type() != Variant::NIL) {
+		// The same texture again (a caller that updates its texture in place and publishes it each time): nothing
+		// changed, and requeueing every material that reads it rebuilt their uniform sets, which marked every
+		// instance drawn with them dirty (a terrain's chunks re-cached their surfaces and drew as moved).
+		return;
+	}
 	gv.value = p_value;
 	if (gv.override.get_type() == Variant::NIL) {
 		if (gv.buffer_index >= 0) {

@@ -365,3 +365,28 @@ link set comes from what the scene used, not from waiting for arrivals (a hold-a
 
 Check: the PT_PIPELINE rebuilding count per variant on a second launch (cloud: grass bench twice; PC: run 3's meadow
 launches), image unchanged.
+
+## Valley cold-start draw waits (15 Dec)
+
+Run 1 (b929137b) spent 260 s of the valley's first launch on main-thread pipeline waits. Split by cause:
+- Sea, 22 + 19.6 s: water pipelines dropped from the material at load and rebuilt at the first draw. Fixed by PR 530.
+- Landscape, 78 s at frame 78 inside `scenario_bake_material`: the terrain virtual texture's bake pass (draft PR 477,
+  not on main). Its pipelines have to be precompiled with the terrain material's others in that PR.
+- Two draw-time waits of 66.8 and 61.4 s in the first raster shot. Each was one high-priority PipelineCompilation
+  added at the moment of the wait, with 82 low-priority compiles queued behind. In other words, a draw found a key that
+  nothing had started. The second launch (run 2) did not wait, because the driver cache was warm.
+
+The valley can't be reproduced on lavapipe with ubershaders. The terrain material's generated shader is 312,097
+characters, each of its depth ubershader pipelines takes 18-20 s there, and the run is OOM-killed at about 9 GB
+even with two workers. A small project does reproduce one class of miss: the boot splash's ring viewport renders
+with 4x MSAA, and precompilation only assumes the project's `msaa_3d`, so its StandardMaterial3D colour pipelines
+start at the draw (0.8 s each on lavapipe). Precompiling every scene surface for each sample count any viewport uses
+was tried and dropped. The splash draws on frame 1, so its wait stays, and every valley surface (the terrain
+included) would compile 4x MSAA variants no one draws.
+
+To attribute the 4090's waits in run 3, `PIPELINE_STALL_LOG` lines now say whether the pipeline had been submitted
+before the draw (`precompiled 0` is a miss, `precompiled 1` was still compiling). For a colour pass they also give
+the framebuffer format that precompilation used (`precompile`) next to the draw's own and its sample count, plus the
+material code's head and length for generated shaders (the path is empty for those). Pair them with PR 526's
+`SLOW PIPELINE` lines (compile time per pipeline and material) to tell a miss from a pipeline that is simply too slow
+to build.
