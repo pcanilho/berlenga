@@ -1455,7 +1455,10 @@ protected:
 	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.
 	RendererRD::GeometryPageRaster *page_raster = nullptr;
 	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near);
-	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface);
+	// Whether the surface will draw from its pages in this view (MultiMesh copies too), before its MultiMesh cull job.
+	bool _pages_wanted(GeometryInstanceSurfaceDataCache *p_surface);
+	// p_cull_job: the MultiMesh cull job whose visible records a MultiMesh's page job walks (0xFFFFFFFF: none).
+	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_job = 0xFFFFFFFF);
 	void _pages_dispatch();
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
@@ -1477,7 +1480,9 @@ protected:
 	uint32_t _mm_cull_multi_view_job(GeometryInstanceSurfaceDataCache *p_surface, const MultiMeshViewCull *p_views, const uint32_t *p_lods, uint32_t p_mask);
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
+	// p_paged: the surface draws from its geometry pages (_pages_wanted()): one band, and no occlusion of whole records
+	// (the list must be final when the page traversal reads it; the task stage tests each cluster against the pyramid).
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged = false);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);

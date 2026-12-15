@@ -1035,8 +1035,9 @@ public:
 	static void mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words);
 	// The raster traversal's table of a streamed surface (GeometryPageRaster, docs/ideas/geometry-streaming-pool.md
 	// step 4), PAGE_RASTER_* words: the page fetch header, then one row per hierarchy cluster (the cut's bounds and
-	// errors, its groups, the page group holding it and its index there), then the hierarchy-group table the rows
-	// point into. False when the surface has no pages or its hierarchy can't be cut by groups.
+	// errors, its groups, the page group holding it and its index there), sorted by the own group's error, largest
+	// first, then the hierarchy-group table the rows point into, then a sphere holding every row's own sphere (4 words).
+	// False when the surface has no pages or its hierarchy can't be cut by groups.
 	enum {
 		PAGE_RASTER_HEADER_WORDS = 16,
 		PAGE_RASTER_ROW_WORDS = 16,

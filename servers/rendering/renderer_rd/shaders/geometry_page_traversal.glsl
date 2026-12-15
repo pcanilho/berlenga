@@ -19,12 +19,25 @@
 //   MODE_CLEAR     one thread per job: empty record, header address; the first also empties the request list.
 //   MODE_TRAVERSE  one thread per (row, job).
 //   MODE_FINISH    one thread per job: task workgroup count from the entries (32 a workgroup).
+// MultiMesh copies (docs/ideas/cluster-blas-main.md, "Paged MultiMesh copies") take their records from the
+// MultiMesh cull's visible list for the view (multimesh_cull.glsl: frustum, visibility range, thinning already
+// applied), between CLEAR and FINISH:
+//   MODE_RECORDS   one thread per (list slot, job): the record's prefix of rows (rows are sorted by their own group's
+//                  error, largest first, so rows past the prefix are too fine to draw anywhere on the copy) as one
+//                  segment of the segment list; the first thread of the dispatch also clears its count.
+//   MODE_SEGMENTS  one thread: the segment list's indirect workgroup count.
+//   MODE_TRAVERSE_MM  one workgroup per segment (indirect), its lanes over the segment's rows: the same cut as
+//                  MODE_TRAVERSE with the copy's transform. Entries carry the list slot, which the mesh stage reads
+//                  the record through (as the vertex path's culled draws do).
 // The residency words and the pool are read through bindings (not device addresses), so the RenderingDevice graph
 // orders the traversal after the frame's page and word uploads, and the draws after the traversal.
 
 #define MODE_CLEAR 0
 #define MODE_TRAVERSE 1
 #define MODE_FINISH 2
+#define MODE_RECORDS 3
+#define MODE_SEGMENTS 4
+#define MODE_TRAVERSE_MM 5
 
 #define PAGE_SIZE 131072u
 #define ROW_WORDS 16u
@@ -48,7 +61,17 @@ struct Job {
 	uint header_lo; // The fetch header's device address.
 	uint header_hi;
 	uint capacity; // Entries the record holds.
-	uint pad[5];
+	uint mm_list; // MultiMesh copies: the cull job's list offset (in words of the list buffer); 0xFFFFFFFF: one instance.
+	vec4 bound; // The surface's bound sphere (every row's sphere inside it), model space.
+	uint mm_counter; // The cull job's first band counter.
+	uint mm_count; // List entries per band.
+	uint mm_bands;
+	uint mm_base; // vec4 of the first record.
+	uint mm_stride; // vec4s per record.
+	uint records_lo; // The MultiMesh's record buffer address.
+	uint records_hi;
+	uint records_size; // In vec4s: reads past it are skipped (device addresses have no robust access).
+	uint mm_pad[8];
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Tables {
@@ -89,6 +112,24 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer Pool {
 }
 pool;
 
+// The MultiMesh cull's per-view lists and band counters (RenderForwardClustered::mm_cull), for MultiMesh jobs.
+layout(set = 0, binding = 7, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+layout(set = 0, binding = 8, std430) restrict readonly buffer CullCounters {
+	uint data[];
+}
+cull_counters;
+
+// [0-2] indirect workgroup count of MODE_TRAVERSE_MM, [3] segments appended; then (job, list slot, rows) segments
+// of 4 words.
+layout(set = 0, binding = 9, std430) restrict buffer Segments {
+	uint data[];
+}
+segments;
+
 layout(push_constant, std430) uniform Params {
 	uint mode;
 	uint first_job;
@@ -98,12 +139,19 @@ layout(push_constant, std430) uniform Params {
 	uint pool_hi;
 	uint reset_requests; // MODE_CLEAR: empty the request list (first dispatch of a frame).
 	uint request_capacity;
+	uint segment_capacity; // MultiMesh dispatches: segments the list holds.
+	uint pad0;
+	uint pad1;
+	uint pad2;
 }
 params;
 
 // clang-format off
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer PageWords {
 	uint w[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Records {
+	vec4 v[];
 };
 // clang-format on
 
@@ -121,17 +169,37 @@ bool all_resident(Job p_job, uint p_first, uint p_count) {
 	return p_count > 0u;
 }
 
-float seen_error(Job p_job, vec4 p_sphere, float p_error) {
+// p_t: rows of the world-from-model matrix, p_scale its largest axis scale.
+float seen_error(Job p_job, vec4 p_t[3], float p_scale, vec4 p_sphere, float p_error) {
 	if (!(p_error < 1e30)) {
 		return 3.0e38; // A terminal group: never coarser.
 	}
 	if ((p_job.flags & 1u) != 0u) {
-		return p_error * p_job.scale;
+		return p_error * p_scale;
 	}
 	const vec4 c = vec4(p_sphere.xyz, 1.0);
-	const vec3 center = vec3(dot(p_job.transform[0], c), dot(p_job.transform[1], c), dot(p_job.transform[2], c));
-	const float distance = max(length(center - p_job.camera_threshold.xyz) - p_sphere.w * p_job.scale, p_job.z_near);
-	return p_error * p_job.scale / distance;
+	const vec3 center = vec3(dot(p_t[0], c), dot(p_t[1], c), dot(p_t[2], c));
+	const float distance = max(length(center - p_job.camera_threshold.xyz) - p_sphere.w * p_scale, p_job.z_near);
+	return p_error * p_scale / distance;
+}
+
+// A MultiMesh copy's world-from-model rows (the node's times the record's) and largest axis scale; false when its
+// record lies past the buffer.
+bool copy_transform(Job p_job, uint p_record, out vec4 r_t[3], out float r_scale) {
+	const uint ofs = p_job.mm_base + p_record * p_job.mm_stride;
+	if (ofs + 3u > p_job.records_size) {
+		return false;
+	}
+	Records records = Records(uvec2(p_job.records_lo, p_job.records_hi));
+	const mat4 node = transpose(mat4(p_job.transform[0], p_job.transform[1], p_job.transform[2], vec4(0.0, 0.0, 0.0, 1.0)));
+	const mat4 rec = transpose(mat4(records.v[ofs + 0u], records.v[ofs + 1u], records.v[ofs + 2u], vec4(0.0, 0.0, 0.0, 1.0)));
+	const mat4 m = transpose(node * rec);
+	r_t[0] = m[0];
+	r_t[1] = m[1];
+	r_t[2] = m[2];
+	const mat3 basis = mat3(node * rec);
+	r_scale = max(max(length(basis[0]), length(basis[1])), length(basis[2]));
+	return true;
 }
 
 void append(uint p_surface, uint p_group, float p_priority, uint p_kind) {
@@ -168,42 +236,10 @@ uvec3 locate(uvec2 p_word, uint p_local_cluster) {
 	return uvec3(base, first_cluster + p_local_cluster);
 }
 
-void main() {
-	if (params.mode == MODE_CLEAR || params.mode == MODE_FINISH) {
-		const uint j = gl_GlobalInvocationID.x;
-		if (params.mode == MODE_CLEAR && j == 0u && params.reset_requests != 0u) {
-			requests.data[0] = 0u;
-		}
-		if (j >= params.job_count) {
-			return;
-		}
-		const Job job = jobs.data[params.first_job + j];
-		if (params.mode == MODE_CLEAR) {
-			draws.data[job.record + 0] = 0u;
-			draws.data[job.record + 1] = 1u;
-			draws.data[job.record + 2] = 1u;
-			draws.data[job.record + 3] = 0u;
-			draws.data[job.record + 4] = job.header_lo;
-			draws.data[job.record + 5] = job.header_hi;
-			draws.data[job.record + 6] = 0u;
-			draws.data[job.record + 7] = 0u;
-		} else {
-			const uint count = min(draws.data[job.record + 3], job.capacity);
-			draws.data[job.record + 3] = count;
-			draws.data[job.record + 0] = (count + 31u) / 32u;
-		}
-		return;
-	}
-
-	const uint j = gl_GlobalInvocationID.y;
-	const uint k = gl_GlobalInvocationID.x;
-	if (j >= params.job_count) {
-		return;
-	}
-	const Job job = jobs.data[params.first_job + j];
-	if (k >= job.row_count) {
-		return;
-	}
+// The cut for row p_k of the job's surface, placed by p_t (p_scale): draws the row's cluster when its own group is
+// resident and coarse enough and the finer group it came from is not both wanted and resident (requesting it then).
+// p_slot: the entry's fourth word (a MultiMesh copy's list slot).
+void traverse_row(Job job, vec4 p_t[3], float p_scale, uint k, uint p_slot) {
 	const uint r = job.table + HEADER_WORDS + k * ROW_WORDS;
 	const vec4 self_sphere = vec4(uintBitsToFloat(tables.data[r + 0]), uintBitsToFloat(tables.data[r + 1]), uintBitsToFloat(tables.data[r + 2]), uintBitsToFloat(tables.data[r + 3]));
 	const float self_error = uintBitsToFloat(tables.data[r + 4]);
@@ -217,15 +253,15 @@ void main() {
 	const uint local_cluster = tables.data[r + 15];
 
 	const float threshold = job.camera_threshold.w;
-	const bool full_detail = threshold <= 0.0 || job.scale <= 0.0;
+	const bool full_detail = threshold <= 0.0 || p_scale <= 0.0;
 	if (!all_resident(job, self_first, self_count)) {
 		return; // Not here.
 	}
-	if (!full_detail && !(seen_error(job, self_sphere, self_error) > threshold)) {
+	if (!full_detail && !(seen_error(job, p_t, p_scale, self_sphere, self_error) > threshold)) {
 		return; // A coarser stand-in draws.
 	}
 	if (refined_count > 0u) {
-		const float want = full_detail ? 1e6 : seen_error(job, refined_sphere, refined_error) / threshold;
+		const float want = full_detail ? 1e6 : seen_error(job, p_t, p_scale, refined_sphere, refined_error) / threshold;
 		if (want > 1.0) {
 			if (all_resident(job, refined_first, refined_count)) {
 				return; // The finer group draws instead.
@@ -254,6 +290,144 @@ void main() {
 		draws.data[e + 0] = located.x;
 		draws.data[e + 1] = located.y;
 		draws.data[e + 2] = located.z;
-		draws.data[e + 3] = 0u;
+		draws.data[e + 3] = p_slot;
 	}
+}
+
+// Rows of the job's surface that can draw on a copy whose nearest point is p_distance away (largest error first: a
+// row draws only while its own group's error, seen from its own sphere, is past the threshold, and no row's sphere is
+// nearer than the surface's bound sphere).
+uint row_prefix(Job p_job, float p_scale, float p_distance) {
+	const float threshold = p_job.camera_threshold.w;
+	if (threshold <= 0.0 || p_scale <= 0.0) {
+		return p_job.row_count;
+	}
+	// Rows draw while error x scale / distance > threshold.
+	const float limit = (p_job.flags & 1u) != 0u ? threshold / p_scale : threshold * max(p_distance, p_job.z_near) / p_scale;
+	uint lo = 0u;
+	uint hi = p_job.row_count;
+	while (lo < hi) {
+		const uint mid = (lo + hi) >> 1u;
+		const float error = uintBitsToFloat(tables.data[p_job.table + HEADER_WORDS + mid * ROW_WORDS + 4u]);
+		if (!(error < 1e30) || error > limit) {
+			lo = mid + 1u;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
+
+void main() {
+	if (params.mode == MODE_CLEAR || params.mode == MODE_FINISH) {
+		const uint j = gl_GlobalInvocationID.x;
+		if (params.mode == MODE_CLEAR && j == 0u && params.reset_requests != 0u) {
+			requests.data[0] = 0u;
+		}
+		if (params.mode == MODE_CLEAR && j == 0u) {
+			segments.data[0] = 0u;
+			segments.data[1] = 1u;
+			segments.data[2] = 1u;
+			segments.data[3] = 0u;
+		}
+		if (j >= params.job_count) {
+			return;
+		}
+		const Job job = jobs.data[params.first_job + j];
+		if (params.mode == MODE_CLEAR) {
+			draws.data[job.record + 0] = 0u;
+			draws.data[job.record + 1] = 1u;
+			draws.data[job.record + 2] = 1u;
+			draws.data[job.record + 3] = 0u;
+			draws.data[job.record + 4] = job.header_lo;
+			draws.data[job.record + 5] = job.header_hi;
+			draws.data[job.record + 6] = 0u;
+			draws.data[job.record + 7] = 0u;
+		} else {
+			const uint wanted = draws.data[job.record + 3];
+			const uint count = min(wanted, job.capacity);
+			if (wanted > job.capacity) {
+				// A MultiMesh job past its room: the host sizes the surface's next records from this (kind 2), and
+				// the clusters that did not fit are missing this frame.
+				append(job.surface, wanted, 0.0, 2u);
+			}
+			draws.data[job.record + 3] = count;
+			draws.data[job.record + 0] = (count + 31u) / 32u;
+		}
+		return;
+	}
+
+	if (params.mode == MODE_RECORDS) {
+		const uint j = gl_GlobalInvocationID.y;
+		const uint slot = gl_GlobalInvocationID.x;
+		if (j >= params.job_count) {
+			return;
+		}
+		const Job job = jobs.data[params.first_job + j];
+		if (job.mm_list == 0xFFFFFFFFu || slot >= job.mm_count * job.mm_bands) {
+			return;
+		}
+		const uint band = slot / max(job.mm_count, 1u);
+		if (slot - band * job.mm_count >= cull_counters.data[job.mm_counter + band]) {
+			return; // Past the records that survived into this band.
+		}
+		const uint record = cull_lists.data[job.mm_list + slot] & 0xFFFFFFu;
+		vec4 t[3];
+		float scale;
+		if (!copy_transform(job, record, t, scale)) {
+			return;
+		}
+		const vec4 c = vec4(job.bound.xyz, 1.0);
+		const vec3 center = vec3(dot(t[0], c), dot(t[1], c), dot(t[2], c));
+		const uint rows = row_prefix(job, scale, length(center - job.camera_threshold.xyz) - job.bound.w * scale);
+		if (rows == 0u) {
+			return;
+		}
+		const uint s = atomicAdd(segments.data[3], 1u);
+		if (s < params.segment_capacity) {
+			segments.data[4u + s * 4u + 0u] = params.first_job + j;
+			segments.data[4u + s * 4u + 1u] = slot;
+			segments.data[4u + s * 4u + 2u] = rows;
+			segments.data[4u + s * 4u + 3u] = record;
+		}
+		return;
+	}
+
+	if (params.mode == MODE_SEGMENTS) {
+		if (gl_GlobalInvocationID.x == 0u) {
+			segments.data[0] = min(segments.data[3], params.segment_capacity);
+		}
+		return;
+	}
+
+	if (params.mode == MODE_TRAVERSE_MM) {
+		const uint s = gl_WorkGroupID.x;
+		if (s >= min(segments.data[3], params.segment_capacity)) {
+			return;
+		}
+		const Job job = jobs.data[segments.data[4u + s * 4u + 0u]];
+		const uint slot = segments.data[4u + s * 4u + 1u];
+		const uint rows = min(segments.data[4u + s * 4u + 2u], job.row_count);
+		vec4 t[3];
+		float scale;
+		if (!copy_transform(job, segments.data[4u + s * 4u + 3u], t, scale)) {
+			return;
+		}
+		for (uint k = gl_LocalInvocationIndex; k < rows; k += 64u) {
+			traverse_row(job, t, scale, k, slot);
+		}
+		return;
+	}
+
+	const uint j = gl_GlobalInvocationID.y;
+	const uint k = gl_GlobalInvocationID.x;
+	if (j >= params.job_count) {
+		return;
+	}
+	const Job job = jobs.data[params.first_job + j];
+	if (job.mm_list != 0xFFFFFFFFu || k >= job.row_count) {
+		return; // MultiMesh jobs walk their copies' segments (MODE_TRAVERSE_MM).
+	}
+	vec4 t[3] = vec4[3](job.transform[0], job.transform[1], job.transform[2]);
+	traverse_row(job, t, job.scale, k, 0u);
 }

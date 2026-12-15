@@ -1339,7 +1339,6 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 	if (!geometry_streaming_on || p_dir.is_empty()) {
 		return paths;
 	}
-	const RenderingServer *rs = RenderingServer::get_singleton();
 	for (uint32_t i = 0; i < mesh->surface_count; i++) {
 		const RenderingServerTypes::SurfaceData data = static_cast<const MeshStorage *>(this)->mesh_get_surface(p_mesh, int(i));
 		// The same surfaces mesh_add_surface() builds a streamed hierarchy for: the resident cluster LOD one, a foliage one.
@@ -4288,7 +4287,8 @@ bool MeshStorage::mesh_surface_get_page_raster_table(void *p_surface, LocalVecto
 		return false;
 	}
 	const uint32_t groups_base = PAGE_RASTER_HEADER_WORDS + count * PAGE_RASTER_ROW_WORDS;
-	r_words.resize(groups_base + pages->refined_groups.size());
+	// The refined group lists, then the bound sphere of every row's own sphere (4 words, last).
+	r_words.resize(groups_base + pages->refined_groups.size() + 4);
 	uint32_t *w = r_words.ptr();
 	// Header: the surface's fetch layout as the meshlet path's, but positions are the page's float3 stream unless the
 	// mesh is compressed (its own stream then, last); word 14 says which page stream holds what (0xFF: none).
@@ -4303,10 +4303,25 @@ bool MeshStorage::mesh_surface_get_page_raster_table(void *p_surface, LocalVecto
 	w[5] = 0;
 	w[14] = nt_stream | (attribute_stream << 8) | (position_stream << 16);
 	w[15] = count;
+	// Rows by their own group's error, largest first (terminal groups first), so a MultiMesh copy walks only the
+	// prefix that can still draw at its distance (geometry_page_traversal.glsl, MODE_RECORDS); the single-instance cut
+	// tests every row and does not care.
+	LocalVector<uint64_t> order;
+	order.resize(count);
 	for (uint32_t i = 0; i < count; i++) {
+		float error;
+		memcpy(&error, pages->table.ptr() + uint64_t(i) * CLUSTER_ROW_SIZE + 24 * sizeof(float), sizeof(float));
+		uint32_t bits;
+		const float key = (error < 1e30f) ? MAX(error, 0.0f) : FLT_MAX;
+		memcpy(&bits, &key, sizeof(bits)); // Non-negative floats order as their bits.
+		order[i] = (uint64_t(~bits) << 32) | i; // Descending error, then cluster order.
+	}
+	order.sort();
+	for (uint32_t k = 0; k < count; k++) {
+		const uint32_t i = uint32_t(order[k] & 0xFFFFFFFFu);
 		float f[28];
 		memcpy(f, pages->table.ptr() + uint64_t(i) * CLUSTER_ROW_SIZE, sizeof(f));
-		uint32_t *row = w + PAGE_RASTER_HEADER_WORDS + i * PAGE_RASTER_ROW_WORDS;
+		uint32_t *row = w + PAGE_RASTER_HEADER_WORDS + k * PAGE_RASTER_ROW_WORDS;
 		memcpy(row + 0, &f[16], sizeof(float) * 4); // The own group's simplified sphere,
 		memcpy(row + 4, &f[24], sizeof(float)); // and its error;
 		memcpy(row + 5, &f[20], sizeof(float) * 4); // the refined group's sphere,
@@ -4325,11 +4340,29 @@ bool MeshStorage::mesh_surface_get_page_raster_table(void *p_surface, LocalVecto
 			return false;
 		}
 		row[14] = page_group;
-		row[15] = i - pages->groups[page_group].first_cluster; // A page group's clusters are consecutive rows.
+		row[15] = i - pages->groups[page_group].first_cluster; // A page group's clusters are consecutive.
 	}
 	if (!pages->refined_groups.is_empty()) {
 		memcpy(w + groups_base, pages->refined_groups.ptr(), pages->refined_groups.size() * sizeof(uint32_t));
 	}
+	// A MultiMesh copy's nearest point (geometry_page_traversal.glsl, MODE_RECORDS) is taken from this sphere, so it
+	// holds every row's own sphere.
+	AABB box;
+	for (uint32_t k = 0; k < count; k++) {
+		float sphere[4];
+		memcpy(sphere, w + PAGE_RASTER_HEADER_WORDS + k * PAGE_RASTER_ROW_WORDS, sizeof(sphere));
+		const AABB b(Vector3(sphere[0], sphere[1], sphere[2]) - Vector3(sphere[3], sphere[3], sphere[3]), Vector3(2, 2, 2) * sphere[3]);
+		box = k == 0 ? b : box.merge(b);
+	}
+	const Vector3 center = box.get_center();
+	float radius = 0.0f;
+	for (uint32_t k = 0; k < count; k++) {
+		float sphere[4];
+		memcpy(sphere, w + PAGE_RASTER_HEADER_WORDS + k * PAGE_RASTER_ROW_WORDS, sizeof(sphere));
+		radius = MAX(radius, float(center.distance_to(Vector3(sphere[0], sphere[1], sphere[2]))) + sphere[3]);
+	}
+	const float bound[4] = { float(center.x), float(center.y), float(center.z), radius * 1.0001f };
+	memcpy(w + r_words.size() - 4, bound, sizeof(bound));
 	return true;
 }
 

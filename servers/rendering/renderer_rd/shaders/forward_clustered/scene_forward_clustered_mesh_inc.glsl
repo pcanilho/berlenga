@@ -66,6 +66,16 @@ uvec2 mesh_address_add(uvec2 p_address, uint p_bytes) {
 
 layout(local_size_x = MESH_TASK_GROUP) in;
 
+#ifdef MESH_PAGES
+// A paged MultiMesh draw's entries carry the slot of the copy's record in the MultiMesh cull's list (the vertex
+// stage's culled-draw lists, scene_forward_clustered_vertex_decls_inc.glsl), which the task stage reads the record
+// through to cull.
+layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+#endif
+
 shared uint mesh_task_count;
 shared uint mesh_task_lanes[MESH_TASK_GROUP / 4];
 
@@ -135,11 +145,11 @@ void main() {
 	const uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
 	const uint pair = group * MESH_TASK_GROUP + gl_LocalInvocationIndex;
 #ifdef MESH_PAGES
-	// One lane per entry of the job's record; a single instance.
+	// One lane per entry of the job's record: a single instance, or for a MultiMesh the copy's list slot in the entry.
 	MeshWords record = MeshWords(draw_call.meshlet_address);
-	uint instance_offset = 0;
 	uint meshlet = pair; // The entry.
 	bool visible = pair < record.w[3];
+	uint instance_offset = (visible && sc_multimesh()) ? record.w[MESH_PAGE_RECORD_WORDS + pair * 4u + 3u] : 0u;
 #else
 	uint instance_offset = pair / max(draw_call.meshlet_count, 1u);
 	uint meshlet = pair - instance_offset * draw_call.meshlet_count;
@@ -180,7 +190,13 @@ void main() {
 		mat4 model_matrix = transpose(mat4(t[0], t[1], t[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		if (sc_multimesh()) {
 			uint stride = 3u + (sc_multimesh_has_color() ? 1u : 0u) + (sc_multimesh_has_custom_data() ? 1u : 0u);
-			uint offset = stride * (instance_offset + draw_call.multimesh_motion_vectors_current_offset);
+			uint record_index = instance_offset;
+#ifdef MESH_PAGES
+			// A list slot: the record is the list's entry there (fade bits above).
+			const uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+			record_index = cull_list != 0u ? (cull_lists.data[cull_list - 1u + instance_offset] & 0xFFFFFFu) : instance_offset;
+#endif
+			uint offset = stride * (record_index + draw_call.multimesh_motion_vectors_current_offset);
 			mat4 record = transpose(mat4(transforms.data[offset + 0], transforms.data[offset + 1], transforms.data[offset + 2], vec4(0.0, 0.0, 0.0, 1.0)));
 			model_matrix = model_matrix * record;
 		}
