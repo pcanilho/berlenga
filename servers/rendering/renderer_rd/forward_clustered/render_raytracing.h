@@ -2342,6 +2342,8 @@ private:
 	// _refresh_custom_shader_slots before planning; others are checked by process_material on first use.
 	LocalVector<uint32_t> custom_material_slots; // Custom-shader material slots touched in material_frame.
 	LocalVector<uint32_t> custom_material_slots_prev; // Same, for the frame before.
+	HashMap<uint32_t, uint32_t> shadow_callable_slots; // Custom materials whose shadow needs their any-hit: slot -> frame last traced.
+	uint32_t material_frame_count = 0; // Refreshes so far (the first two know no materials yet).
 	uint32_t material_frame = UINT32_MAX; // Frame _refresh_custom_shader_slots last ran in.
 	uint64_t material_slot_version = 0; // Bumped when a material's hit group slot changes; part of RTPlanKey::material_version.
 	// Whether a cached material can bound a medium (RT_MATERIAL_FEATURE_MEDIA): scanned again when a material changes or
