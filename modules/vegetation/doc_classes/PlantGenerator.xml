@@ -27,6 +27,14 @@
 				Gives a [PlantSpecies] impostors of its meshes ([method make_impostor]): its meshes move to [member PlantSpecies.near_meshes] and are drawn up to [param range] metres, the impostors beyond, with a dithered crossfade. Raster only: under path tracing [VegetationField3D] draws the meshes at every distance, so path tracing keeps the plants' depth and shadows. The species must not have near meshes yet.
 			</description>
 		</method>
+		<method name="add_ray_planes" qualifiers="static">
+			<return type="bool" />
+			<param index="0" name="mesh" type="ArrayMesh" />
+			<param index="1" name="size" type="int" default="256" />
+			<description>
+				Bakes the parts of [param mesh] ([member ArrayMesh.parts]) onto three crossed planes through their bounds, [param size] texels square each, and sets them as its [member ArrayMesh.ray_planes]: the path tracer's last level of the plant, where opacity micromaps do the alpha test. Each texel is solid with the probability of the parts' coverage there and carries the albedo, back light and normal of the nearest leaf. [member ArrayMesh.ray_planes_error] becomes the parts' area-weighted mean distance to their nearest plane. Returns [code]false[/code] when the mesh has no parts or their materials can't be read.
+			</description>
+		</method>
 		<method name="apply_preset_colors">
 			<return type="void" />
 			<description>

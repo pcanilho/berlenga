@@ -1608,6 +1608,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		if (inst->ray_only) {
+			continue; // A plant's far planes (mesh_set_parts_ray_planes()): raster draws its parts or its impostor.
+		}
 
 		if (!cutout_fill) {
 			// (another list: the camera's reach stays)

@@ -829,6 +829,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
 				geom->geometry_instance->set_assembly_part(instance->assembly_part);
 				geom->geometry_instance->set_assembly_single_owner(instance->assembly_single_owner);
+				geom->geometry_instance->set_ray_only(instance->ray_only);
 				geom->geometry_instance->set_assembly_group(instance->assembly_group);
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
@@ -947,7 +948,14 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	const bool under_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH;
 	const uint32_t group = MAX(uint32_t(p_instance->self.get_id()), 1u);
 	_instance_set_assembly_group(p_instance, group);
-	for (const RID &mm : *parts) {
+	// Under records, the parts' far planes (mesh_set_parts_ray_planes()) are one more part, drawn by the path tracer only.
+	Vector<RID> drawn = *parts;
+	const RID *planes = under_records ? mesh_ray_planes.getptr(mesh) : nullptr;
+	if (planes) {
+		drawn.push_back(*planes);
+	}
+	for (int i = 0; i < drawn.size(); i++) {
+		const RID mm = drawn[i];
 		if (RSG::utilities->get_base_type(mm) != RSE::INSTANCE_MULTIMESH) {
 			continue;
 		}
@@ -957,6 +965,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		// Before the base: the geometry instance takes them when created.
 		part_instance->assembly_part = under_records ? mm : RID();
 		part_instance->assembly_single_owner = !under_records;
+		part_instance->ray_only = planes && i == drawn.size() - 1;
 		part_instance->assembly_group = group;
 		instance_set_base(part, under_records ? p_instance->base : mm);
 		instance_set_layer_mask(part, p_instance->layer_mask);
@@ -1023,6 +1032,19 @@ void RendererSceneCull::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_lev
 	}
 }
 
+void RendererSceneCull::mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) {
+	const bool valid = p_planes.is_valid() && p_error > 0.0f && RSG::utilities->get_base_type(p_planes) == RSE::INSTANCE_MULTIMESH;
+	if (valid) {
+		mesh_ray_planes[p_mesh] = p_planes;
+	} else {
+		mesh_ray_planes.erase(p_mesh);
+	}
+	RSG::mesh_storage->mesh_set_parts_ray_planes(p_mesh, valid ? p_planes : RID(), valid ? p_error : 0.0f);
+	if (mesh_parts.has(p_mesh)) {
+		_mesh_parts_changed(p_mesh);
+	}
+}
+
 void RendererSceneCull::_mesh_parts_changed(RID p_mesh) {
 	// Instances already drawing the mesh take the new parts.
 	const LocalVector<RID> owned = instance_owner.get_owned_list();
@@ -1051,6 +1073,7 @@ TypedArray<RID> RendererSceneCull::mesh_get_parts(RID p_mesh) const {
 
 void RendererSceneCull::mesh_parts_free(RID p_mesh) {
 	mesh_parts.erase(p_mesh);
+	mesh_ray_planes.erase(p_mesh);
 }
 
 void RendererSceneCull::instance_set_scenario(RID p_instance, RID p_scenario) {

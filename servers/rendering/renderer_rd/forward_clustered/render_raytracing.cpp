@@ -7769,6 +7769,10 @@ private:
 		// BLAS are owner_record_lists[owner_first, owner_first + owner_count); owner_count UINT32_MAX: every one.
 		uint32_t owner_first = 0;
 		uint32_t owner_count = UINT32_MAX;
+		// The parts' far planes (mesh_set_parts_ray_planes()) of the assembly assembly_group: left out when the group's
+		// other parts are captured (a capture holds every owner record, so they trace each record already).
+		bool ray_planes = false;
+		uint32_t assembly_group = 0;
 		uint32_t instance_uniforms_ofs = 0xFFFFFFFFu;
 		float instance_alpha = 1.0f;
 		uint32_t material_flags = 0;
@@ -7843,6 +7847,8 @@ private:
 	// Owner records of the entries _push_part_levels() splits by level, and its per-record scratch.
 	LocalVector<uint32_t> owner_record_lists;
 	LocalVector<uint8_t> part_level_scratch;
+	// Assemblies whose parts under records are captured this frame (their far planes stay out).
+	HashSet<uint32_t> captured_assemblies;
 	void _push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending);
 	// A MultiMesh instance's surfaces in pending_mm_surfaces. With persistent slots, an instance whose surfaces all
 	// expand to one TLAS entry per record keeps those entries in its slot while its rt_generation holds.
@@ -8236,6 +8242,12 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 
 void RTTlasBuilder::add_multimesh_surfaces() {
 	_upload_merge_billboards();
+	// Far planes of assemblies whose parts are captured: those parts trace every owner record already.
+	for (PendingMMSurface &pending : pending_mm_surfaces) {
+		if (pending.ray_planes && captured_assemblies.has(pending.assembly_group)) {
+			pending.owner_count = 0;
+		}
+	}
 	LocalVector<MergedJob> jobs;
 	_resolve_merged_jobs(jobs);
 	_reserve_assembly_records();
@@ -8524,6 +8536,10 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 			pending.assembly_owner = owner_source;
 			pending.assembly_part = source;
 			pending.assembly_parts = captured ? kept_parts : assembly_parts;
+			pending.assembly_group = p_inst.assembly_group;
+			if (captured && p_inst.assembly_group != 0) {
+				captured_assemblies.insert(p_inst.assembly_group);
+			}
 		}
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
 		pending.instance_alpha = _instance_alpha(p_inst);
@@ -8577,6 +8593,16 @@ static constexpr uint32_t RT_PART_LEVEL_KEYS = 16;
 void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending) {
 	RTInstanceSource owner;
 	const float *owner_data = _rt_multimesh_source(p_pending.owner_records, owner) ? mesh_storage->multimesh_get_local_data_ptr(owner.base) : nullptr;
+	// The parts' far planes (mesh_set_parts_ray_planes(), plant-assemblies.md step 7d): an owner record whose planes
+	// pass their screen-space test traces the planes part and none of its other parts.
+	const RID owner_mesh = owner_data ? mesh_storage->multimesh_get_mesh(p_pending.owner_records) : RID();
+	float planes_error = 0.0f;
+	const RID planes = owner_mesh.is_valid() ? mesh_storage->mesh_get_parts_ray_planes(owner_mesh, planes_error) : RID();
+	const bool is_planes = planes.is_valid() && p_inst.assembly_part == planes;
+	const bool planes_on = planes.is_valid() && lod_threshold > 0.0f && !lod_orthogonal;
+	if (is_planes && !planes_on) {
+		return; // The planes stand in for far parts only, which this view never has.
+	}
 	if (!owner_data || owner.count == 0) {
 		pending_mm_surfaces.push_back(p_pending); // Nothing to enter.
 		return;
@@ -8590,20 +8616,35 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	const bool per_record = lod_threshold > 0.0f && !lod_orthogonal && first_level < max_level && mesh_storage->mesh_surface_has_lod(surface);
 	// The records' box as the cull job's: the part records' bounds grown by the deepest level's thinning.
 	const AABB box = per_record ? mesh_storage->multimesh_get_thinned_aabb(p_inst.assembly_part, thin, -1) : AABB();
+	// The planes' test takes the whole plant's box (the owner mesh's, parts included), the same for every part.
+	const AABB plant_box = planes_on ? mesh_storage->mesh_get_aabb(owner_mesh) : AABB();
 	const float model_scale = p_inst.lod_model_scale * p_inst.lod_bias;
+	static constexpr uint8_t NOT_TRACED = 0xFF;
 
 	uint32_t counts[RT_PART_LEVEL_KEYS] = {};
 	part_level_scratch.resize(owner.count);
 	for (uint32_t r = 0; r < owner.count; r++) {
 		uint32_t level = first_level;
-		if (per_record) {
+		if (per_record || planes_on) {
 			const Transform3D record = _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
-			const AABB world_box = (p_pending.instance_transform * record).xform(box);
-			const float gap = Vector3().max(world_box.position - lod_camera).max(lod_camera - (world_box.position + world_box.size)).length();
+			const Transform3D record_xform = p_pending.instance_transform * record;
 			// The record's own scale on the mesh's error, as the instance's scale is (lod_model_scale).
 			const float record_scale = MAX(record.basis.get_column(0).length(), MAX(record.basis.get_column(1).length(), record.basis.get_column(2).length()));
-			uint32_t indices = 0;
-			level = CLAMP(mesh_storage->mesh_surface_get_lod(surface, model_scale * record_scale, gap * lod_distance_multiplier, lod_threshold, indices), first_level, max_level);
+			if (planes_on) {
+				const AABB plant = record_xform.xform(plant_box);
+				const float plant_gap = Vector3().max(plant.position - lod_camera).max(lod_camera - (plant.position + plant.size)).length();
+				const bool takes_planes = RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale * record_scale, plant_gap * lod_distance_multiplier, lod_threshold);
+				if (takes_planes != is_planes) {
+					part_level_scratch[r] = NOT_TRACED;
+					continue;
+				}
+			}
+			if (per_record) {
+				const AABB world_box = record_xform.xform(box);
+				const float gap = Vector3().max(world_box.position - lod_camera).max(lod_camera - (world_box.position + world_box.size)).length();
+				uint32_t indices = 0;
+				level = CLAMP(mesh_storage->mesh_surface_get_lod(surface, model_scale * record_scale, gap * lod_distance_multiplier, lod_threshold, indices), first_level, max_level);
+			}
 		}
 		part_level_scratch[r] = uint8_t(level);
 		counts[level]++;
@@ -8623,6 +8664,7 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 		entry.surface_key = p_pending.surface_key * RT_PART_LEVEL_KEYS + level;
 		entry.owner_first = owner_record_lists.size();
 		entry.owner_count = counts[level];
+		entry.ray_planes = is_planes;
 		for (uint32_t r = 0; r < owner.count; r++) {
 			if (part_level_scratch[r] == level) {
 				owner_record_lists.push_back(r);
@@ -9114,7 +9156,7 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 	const RTViewFrustum frustum(render_data);
 	for (uint32_t i = 0; i < pending_mm_surfaces.size(); i++) {
 		const PendingMMSurface &pending = pending_mm_surfaces[i];
-		const uint64_t triangles = pending.source.gpu_buffer.is_valid() ? _rt_merged_triangle_count(pending.source, pending.mesh_surface, pending.bake.captured) : 0;
+		const uint64_t triangles = pending.source.gpu_buffer.is_valid() && pending.owner_count != 0 ? _rt_merged_triangle_count(pending.source, pending.mesh_surface, pending.bake.captured) : 0;
 		if (triangles == 0) {
 			continue;
 		}

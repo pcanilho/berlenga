@@ -200,6 +200,8 @@ private:
 		AABB custom_aabb;
 		LocalVector<RID> parts; // mesh_set_parts_bounds(): the part MultiMeshes, whose box mesh_get_aabb() adds
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
+		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
+		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
 		uint64_t skeleton_aabb_version = 0;
@@ -509,6 +511,16 @@ public:
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
 	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
 	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
+	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
+	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
+	// Whether a record of a mesh whose parts have far planes takes the planes in place of its parts: the planes' error,
+	// scaled by the record as a level's edge length is (mesh_surface_get_lod()), against the screen-space threshold times
+	// RAY_PLANES_PIXELS. The record's parts and its planes test it alike, so exactly one of them traces it.
+	static constexpr float RAY_PLANES_PIXELS = 4.0f;
+	static _FORCE_INLINE_ bool ray_planes_take(float p_error, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_error > 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_model_scale <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
 	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
 	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.

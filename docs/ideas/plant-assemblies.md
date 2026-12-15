@@ -146,6 +146,23 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
      three perpendicular quads through its crown with a two-state micromap of its coverage and baked shading per
      micro-triangle (the paper's final level, used only when cheaper than the triangles at 4 px of error). Raster
      keeps HLOD impostors there; the planes are the traced form of the same far tree.
+     Paulo's pick (15 Dec 20:18Z, card): the planes, as the paper has them. Built (15 Dec):
+     - Engine: `RenderingServer.mesh_set_parts_ray_planes(mesh, planes_multimesh, error)` / `ArrayMesh.ray_planes`
+       + `ray_planes_error`. The scene cull adds the planes as one more part under records, ray-only (raster's
+       `_fill_render_list` skips it). Per owner record, `MeshStorage::ray_planes_take()` tests the planes' error,
+       scaled by the record, against the gap to the whole plant's box at 4 x the LOD threshold (the paper's 4 px):
+       the planes part enters that record and every other part leaves it out, so exactly one form traces it. Planes
+       stay out for an assembly whose parts are captured (wind; a capture holds every owner record) and without
+       `rendering/pathtracing/mesh_lod`.
+     - Bake: `PlantGenerator.add_ray_planes(mesh, size)`: the parts alone (not the trunk), flattened, rastered
+       orthographically onto planes X, Y, Z through their box centre, 4 x 4 samples a texel. Alpha is the coverage
+       dithered to two states (4 x 4 Bayer), so the runtime opacity micromap bake makes a two-state micromap whose
+       mean opacity is the parts'; albedo, back light and tangent-space normal of the nearest leaf on the front side.
+       Error = the parts' area-weighted mean distance to their nearest plane (a geometric error, as the LOD edge
+       lengths are). Shader keeps the leaf shader's per-tree crown tone (ASSEMBLY_MATRIX hash). Not baked: crown
+       occlusion (the path tracer has no AO input; the planes shadow one another) and fire/wear state.
+     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v12 /
+       plant_variants_v9.
    Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
    stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).

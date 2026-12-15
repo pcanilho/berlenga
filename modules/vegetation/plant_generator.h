@@ -47,6 +47,9 @@ public:
 	// make_impostor() whose light is filtered over the leaves' spread of normals (a crown far off, seen as many
 	// leaves to a pixel), for HLOD's tree impostors; the plain one keeps the vegetation fields' look.
 	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light);
+	// Bakes the mesh's parts onto three crossed opacity-micromap planes, the path tracer's last level of the plant, and
+	// sets them on the mesh (ArrayMesh.ray_planes, ray_planes_error). False when it has no parts or they can't be read.
+	static bool add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size = 256);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
@@ -543,6 +546,8 @@ private:
 	static Ref<Shader> shaders[5]; // Plain, textured and silk, shared by every generated plant; plain and textured instanced parts (made when used).
 	static Ref<Shader> impostor_shader; // plant_impostor.cpp.
 	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
+	static Ref<Shader> ray_planes_shader; // plant_impostor.cpp: add_ray_planes()' material.
+	static Ref<Shader> _ray_planes_shader();
 	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
 	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false, bool p_parts = false);
 	Ref<ShaderMaterial> _silk_material() const;
