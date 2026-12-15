@@ -90,7 +90,7 @@ layout(push_constant, std430) uniform PC {
 	uint mm_stride; // mm transform stride in floats
 	uint mm_offset; // mm current instance offset (motion vectors double-buffer)
 	uint bake_flags; // BAKE_* bits
-	uint pad0;
+	float record_scale; // Scale of every record's basis about its origin (a thinned part record's growth), 1: none.
 	uint billboard_index; // entry in `billboards`, or BILLBOARD_NONE
 	// Dead particles (zero basis, -INF origin) collapse here into zero-area triangles. Vulkan requires
 	// primitives active at build time to stay active on refit, so NaN can't be used instead.
@@ -186,7 +186,7 @@ void bake_instanced(uint idx, uint inst, uint vtx) {
 		rot = billboard_basis(billboards.v[push.billboard_index], rot, t, b);
 	}
 
-	vec3 wp = dead ? vec3(push.dead_x, push.dead_y, push.dead_z) : rot * p + t;
+	vec3 wp = dead ? vec3(push.dead_x, push.dead_y, push.dead_z) : rot * (p * push.record_scale) + t;
 	uint pos_base = idx * 3u;
 	dst_vtx.v[pos_base + 0u] = floatBitsToUint(wp.x);
 	dst_vtx.v[pos_base + 1u] = floatBitsToUint(wp.y);

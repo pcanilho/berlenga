@@ -196,6 +196,9 @@ private:
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
 				RID index_array;
+				// The level's indices are the full mesh's, in order (a plant part's leaves, which thin by record instead): what
+				// is made per triangle of the full mesh (an opacity micromap) serves it too.
+				bool matches_base = false;
 			};
 
 			LOD *lods = nullptr;
@@ -765,6 +768,13 @@ public:
 			count++;
 		}
 		return count;
+	}
+
+	// Whether LOD level p_lod draws the full mesh's triangles in order (level 0 always does): what is made per triangle
+	// of the full mesh (an opacity micromap) serves the level too.
+	_FORCE_INLINE_ bool mesh_surface_lod_matches_base(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count || s->lods[p_lod - 1].matches_base;
 	}
 
 	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
