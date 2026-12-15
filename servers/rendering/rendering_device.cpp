@@ -791,6 +791,10 @@ void RenderingDevice::cluster_encode_triangles(const ClusterTriangleRecord &p_re
 	driver->cluster_encode_triangles(p_record, r_dst);
 }
 
+RenderingDevice::ClusterTriangleRecordLayout RenderingDevice::cluster_get_triangle_record_layout() {
+	return driver->cluster_get_triangle_record_layout();
+}
+
 void RenderingDevice::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
 	driver->cluster_encode_instantiate(p_record, r_dst);
 }

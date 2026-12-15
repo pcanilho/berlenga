@@ -334,6 +334,28 @@ streamed CLAS straight from loaded geometry:
   of streamed surfaces.
 - Foliage (dilated positions) and non-float3 page positions stay on templates.
 
+## Step 5d, page CLAS records written on the GPU (15 Dec)
+
+vk_lod_clusters (4 Dec 2026, `stream_update_scene.comp.glsl`) writes the CLAS build infos of the groups it loads on
+the GPU, straight from the loaded group data; the host only sends patches. 5b encoded a driver record per cluster on
+the CPU, uploaded it, and wrote the hit table one 16-byte row per cluster (one `buffer_update` each). Now, with
+`rendering/streaming/gpu_page_clas_records` (restart, off until the 4090 A/B):
+
+- RD `cluster_get_triangle_record_layout()`: the record size and where the cluster ID, the counts (bit fields of one
+  word, found from the driver's own struct) and the index and vertex addresses sit. The Vulkan driver fills it from
+  `VkClusterAccelerationStructureBuildTriangleClusterInfoNV`.
+- `storage_rd/page_clas_records.*` + `shaders/page_clas_records.glsl`: one 32-byte job per loaded group (page address,
+  cluster count, first record, hit table address, first PageCluster and position stream offsets). One workgroup per
+  group copies the prototype record (`cluster_encode_triangles()` with the common fields) and patches the cluster ID
+  (the template cluster's first triangle, read from the hit table), the PageCluster's counts and the page addresses.
+- The host keeps its per-cluster check against the template (source cluster, triangle count) and the build limits,
+  and writes a group's hit table rows in one update when its clusters are consecutive hierarchy clusters (always, from
+  the builder), with or without the setting.
+- Check: `BERLENGA_PAGE_CLAS_RECORDS_SELFTEST=1` writes 40 records from a fake page in a real buffer (two groups, one
+  past a workgroup's 32 lanes) and compares them byte for byte with `cluster_encode_triangles()`: lavapipe 0 errors.
+  The builds themselves need the 4090 (no cluster acceleration structures in the cloud). Precheck runs it with the
+  other streaming self-tests ("smoke streaming self-tests").
+
 ## Step 5c, streamed surfaces without resident mesh buffers (15 Dec plan)
 
 Goal, as Nanite and vk_lod_clusters: a streamed static surface's GPU mesh buffers go; only root pages stay resident,

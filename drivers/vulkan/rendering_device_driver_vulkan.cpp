@@ -7917,6 +7917,44 @@ void RenderingDeviceDriverVulkan::cluster_encode_triangles(const ClusterTriangle
 #endif
 }
 
+RenderingDeviceDriver::ClusterTriangleRecordLayout RenderingDeviceDriverVulkan::cluster_get_triangle_record_layout() {
+	ClusterTriangleRecordLayout layout;
+#if VULKAN_RAYTRACING_ENABLED
+	using Info = VkClusterAccelerationStructureBuildTriangleClusterInfoNV;
+	// The counts are C bit fields after clusterFlags: find their word and bits from the struct itself.
+	auto bit_of = [](const Info &p_info, uint32_t &r_word, uint32_t &r_shift) {
+		const uint32_t *words = reinterpret_cast<const uint32_t *>(&p_info);
+		for (uint32_t w = 0; w < sizeof(Info) / 4; w++) {
+			if (words[w] != 0) {
+				r_word = w;
+				r_shift = 0;
+				while (((words[w] >> r_shift) & 1u) == 0) {
+					r_shift++;
+				}
+				return true;
+			}
+		}
+		return false;
+	};
+	Info probe = {};
+	probe.triangleCount = 1;
+	uint32_t triangle_word = 0;
+	uint32_t vertex_word = 0;
+	bool ok = bit_of(probe, triangle_word, layout.triangle_count_shift);
+	probe = {};
+	probe.vertexCount = 1;
+	ok = ok && bit_of(probe, vertex_word, layout.vertex_count_shift);
+	ERR_FAIL_COND_V(!ok || triangle_word != vertex_word, ClusterTriangleRecordLayout());
+	static_assert(sizeof(Info) % 4 == 0 && offsetof(Info, indexBuffer) % 4 == 0 && offsetof(Info, vertexBuffer) % 4 == 0);
+	layout.size = sizeof(Info);
+	layout.cluster_id_offset = offsetof(Info, clusterID);
+	layout.counts_offset = triangle_word * 4;
+	layout.index_address_offset = offsetof(Info, indexBuffer);
+	layout.vertex_address_offset = offsetof(Info, vertexBuffer);
+#endif
+	return layout;
+}
+
 void RenderingDeviceDriverVulkan::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
 #if VULKAN_RAYTRACING_ENABLED
 	VkClusterAccelerationStructureInstantiateClusterInfoNV info = {};

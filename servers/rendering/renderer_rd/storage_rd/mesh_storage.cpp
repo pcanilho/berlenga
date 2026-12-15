@@ -33,6 +33,7 @@
 #include "geometry_page_raster.h"
 
 #include "clas_pool.h"
+#include "page_clas_records.h"
 #include "geometry_streaming.h"
 
 #include "core/config/engine.h"
@@ -261,6 +262,9 @@ MeshStorage::MeshStorage() {
 	}
 	if (!OS::get_singleton()->get_environment("BERLENGA_CLAS_POOL_SELFTEST").is_empty()) {
 		ClasPool::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md step 5
+	}
+	if (!OS::get_singleton()->get_environment("BERLENGA_PAGE_CLAS_RECORDS_SELFTEST").is_empty()) {
+		PageClasRecords::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md step 5d
 	}
 }
 

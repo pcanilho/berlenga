@@ -18,7 +18,9 @@
 #                       (BERLENGA_SHADER_CHECK), then runs spirv-val --target-env vulkan1.1spv1.4 on all of it
 #   smoke    (minutes)  one lavapipe launch of docs/bench/rt_gi: the RT GI tier and a path traced shot with ReSTIR
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
-#                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
+#                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it); then one
+#                       launch of docs/bench/geometry_streaming with the streaming self-tests (residency, CLAS pool,
+#                       GPU page CLAS records), failing on any error they report
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -211,6 +213,24 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 		echo "$hits"; result FAIL "smoke rt_gi tier + ReSTIR pt (rc=$rc; see $OUT/smoke_rtgi.log)"
 	else
 		result PASS "smoke rt_gi tier + ReSTIR pt ($(ls "$OUT"/smoke_rtgi_*.png 2>/dev/null | wc -l) stills)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/geometry_streaming/project.godot ]; then
+	echo "== smoke: geometry streaming device self-tests (lavapipe)"
+	# The streaming pool's GPU passes checked against their host references (docs/ideas/geometry-streaming-pool.md):
+	# residency words and page loads, the CLAS pool allocator, GPU-written page CLAS records vs the driver's encoding.
+	VK_ICD_FILENAMES=$ICD BERLENGA_GEOMETRY_STREAMING_SELFTEST=1 BERLENGA_CLAS_POOL_SELFTEST=1 BERLENGA_PAGE_CLAS_RECORDS_SELFTEST=1 \
+		timeout 600 xvfb-run -a "$GODOT" --path docs/bench/geometry_streaming --rendering-driver vulkan --quit-after 3 -- --frames=1 \
+		>"$OUT/smoke_streaming_selftests.log" 2>&1
+	rc=$?
+	lines=$(grep -E '^(GEOMETRY_STREAMING|CLAS_POOL|PAGE_CLAS_RECORDS)_SELFTEST' "$OUT/smoke_streaming_selftests.log")
+	bad=$(echo "$lines" | grep -vE 'skipped' | grep -E 'errors=[1-9]|mismatches=[1-9]|bad_words=[1-9]|order_violations=[1-9]|FAIL')
+	count=$(echo "$lines" | grep -c SELFTEST)
+	if [ $rc -ne 0 ] || [ -n "$bad" ] || [ "$count" -lt 4 ]; then
+		echo "$lines"; result FAIL "smoke streaming self-tests (rc=$rc, $count of 4 reported; see $OUT/smoke_streaming_selftests.log)"
+	else
+		result PASS "smoke streaming self-tests ($count reported, 0 errors)"
 	fi
 fi
 

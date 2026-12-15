@@ -1050,6 +1050,20 @@ public:
 		BitField<AccelerationStructureGeometryFlagBits> geometry_flags = {};
 	};
 
+	// Where a triangle record's varying fields sit, so a compute pass can write records itself (vk_lod_clusters'
+	// stream_update_scene writes its build infos on the GPU): a prototype from cluster_encode_triangles() with
+	// cluster_id, the counts and both addresses 0, then each field patched. Offsets are bytes, multiples of 4; the
+	// counts are bit fields of the 32-bit word at counts_offset; the addresses are little-endian uint64 (two words).
+	struct ClusterTriangleRecordLayout {
+		uint32_t size = 0; // 0: unsupported.
+		uint32_t cluster_id_offset = 0;
+		uint32_t counts_offset = 0;
+		uint32_t triangle_count_shift = 0;
+		uint32_t vertex_count_shift = 0;
+		uint32_t index_address_offset = 0;
+		uint32_t vertex_address_offset = 0;
+	};
+
 	struct ClusterInstantiateRecord {
 		uint32_t cluster_id_offset = 0;
 		uint32_t geometry_index_offset = 0;

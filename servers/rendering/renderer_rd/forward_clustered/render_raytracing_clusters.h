@@ -25,6 +25,7 @@
 #include "core/templates/rid.h"
 #include "core/variant/variant.h"
 #include "servers/rendering/renderer_rd/storage_rd/clas_pool.h"
+#include "servers/rendering/renderer_rd/storage_rd/page_clas_records.h"
 
 // Cluster acceleration structures (RTX Mega Geometry; docs/ideas/mega-geometry.md), with
 // rendering/pathtracing/cluster_acceleration_structures on a device that has VK_NV_cluster_acceleration_structure.
@@ -221,6 +222,10 @@ class RTClusters {
 	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
 	ClasPool static_pool;
 	bool static_pool_failed = false;
+	// rendering/streaming/gpu_page_clas_records (docs/ideas/geometry-streaming-pool.md "Step 5d"): page loads' triangle
+	// records written on the GPU from the resident pages (one job per group) instead of encoded and uploaded per cluster.
+	PageClasRecords page_records;
+	bool page_records_tried = false;
 	LocalVector<uint32_t> static_free_slots;
 	LocalVector<uint32_t> static_unloads; // Slots freed since the last flush, for its pool update.
 	uint32_t static_slot_count = 0;
