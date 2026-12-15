@@ -7221,7 +7221,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			uint32_t dst_tbn_base_words;
 			uint32_t mm_stride, mm_offset;
 			uint32_t bake_flags;
-			uint32_t pad0;
+			float record_scale;
 			uint32_t billboard_index;
 			float dead_position[3];
 		};
@@ -7245,6 +7245,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		if (p_indices_only) {
 			pc.bake_flags = MergeShader::BAKE_INDICES_ONLY;
 		}
+		pc.record_scale = p_inputs.record_scale;
 		pc.billboard_index = p_billboard_index;
 		pc.dead_position[0] = p_source.dead_position.x;
 		pc.dead_position[1] = p_source.dead_position.y;
@@ -7713,6 +7714,10 @@ private:
 		RTInstanceSource assembly_owner;
 		RTInstanceSource assembly_part;
 		uint32_t assembly_parts = 0;
+		// A rested part under records split by level (_push_part_levels()): the owner records entered over this level's
+		// BLAS are owner_record_lists[owner_first, owner_first + owner_count); owner_count UINT32_MAX: every one.
+		uint32_t owner_first = 0;
+		uint32_t owner_count = UINT32_MAX;
 		uint32_t instance_uniforms_ofs = 0xFFFFFFFFu;
 		float instance_alpha = 1.0f;
 		uint32_t material_flags = 0;
@@ -7784,6 +7789,10 @@ private:
 
 	LocalVector<InstanceKind> instance_kinds; // Per rt_instances entry.
 	LocalVector<PendingMMSurface> pending_mm_surfaces;
+	// Owner records of the entries _push_part_levels() splits by level, and its per-record scratch.
+	LocalVector<uint32_t> owner_record_lists;
+	LocalVector<uint8_t> part_level_scratch;
+	void _push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending);
 	// A MultiMesh instance's surfaces in pending_mm_surfaces. With persistent slots, an instance whose surfaces all
 	// expand to one TLAS entry per record keeps those entries in its slot while its rt_generation holds.
 	struct MMInstanceSurfaces {
@@ -8485,7 +8494,11 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		if (!is_particles && !pending.bake.captured) {
 			needs_cpu_records = true;
 		}
-		pending_mm_surfaces.push_back(pending);
+		if (pending.owner_records.is_valid()) {
+			_push_part_levels(p_inst, pending);
+		} else {
+			pending_mm_surfaces.push_back(pending);
+		}
 	}
 	if (needs_cpu_records) {
 		mesh_storage->multimesh_get_local_data_ptr(source.base);
@@ -8494,6 +8507,73 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		mesh_storage->multimesh_get_local_data_ptr(p_inst.data->base); // The owner records, read per entry.
 	}
 	return persistable;
+}
+
+// Levels a rested mesh part under MultiMesh records keys its merged BLASes by (surface index x this + level).
+static constexpr uint32_t RT_PART_LEVEL_KEYS = 16;
+
+// A rested mesh part under MultiMesh records (plant-assemblies.md step 7a): each owner record takes the level raster's
+// cull gives it (multimesh_cull.glsl: the gap to the record's box times the LOD multiplier, against the part mesh's
+// switch lengths scaled by the record), never finer than the instance's. Each level taken gets one entry over the
+// first parts_thinned() part records at that mesh LOD, grown by sqrt(parts / kept) about their origins as the vertex
+// shader grows them (assembly_part_rows()): the merged BLAS of that level, shared by every owner record and instance
+// at it, entered once per owner record at it.
+void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending) {
+	RTInstanceSource owner;
+	const float *owner_data = _rt_multimesh_source(p_pending.owner_records, owner) ? mesh_storage->multimesh_get_local_data_ptr(owner.base) : nullptr;
+	if (!owner_data || owner.count == 0) {
+		pending_mm_surfaces.push_back(p_pending); // Nothing to enter.
+		return;
+	}
+	const uint32_t parts = p_inst.assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK;
+	const uint32_t thin = p_inst.assembly >> RenderForwardClustered::ASSEMBLY_THIN_SHIFT;
+	void *surface = p_pending.mesh_surface;
+	const uint32_t shadow_only = mesh_storage->mesh_surface_get_shadow_only_lod_count(surface);
+	const uint32_t max_level = MIN(mesh_storage->mesh_surface_get_lod_count(surface), RT_PART_LEVEL_KEYS - 1);
+	const uint32_t first_level = MIN(p_pending.bake.lod, max_level);
+	const bool per_record = lod_threshold > 0.0f && !lod_orthogonal && first_level < max_level && mesh_storage->mesh_surface_has_lod(surface);
+	// The records' box as the cull job's: the part records' bounds grown by the deepest level's thinning.
+	const AABB box = per_record ? mesh_storage->multimesh_get_thinned_aabb(p_inst.assembly_part, thin, -1) : AABB();
+	const float model_scale = p_inst.lod_model_scale * p_inst.lod_bias;
+
+	uint32_t counts[RT_PART_LEVEL_KEYS] = {};
+	part_level_scratch.resize(owner.count);
+	for (uint32_t r = 0; r < owner.count; r++) {
+		uint32_t level = first_level;
+		if (per_record) {
+			const Transform3D record = _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
+			const AABB world_box = (p_pending.instance_transform * record).xform(box);
+			const float gap = Vector3().max(world_box.position - lod_camera).max(lod_camera - (world_box.position + world_box.size)).length();
+			// The record's own scale on the mesh's error, as the instance's scale is (lod_model_scale).
+			const float record_scale = MAX(record.basis.get_column(0).length(), MAX(record.basis.get_column(1).length(), record.basis.get_column(2).length()));
+			uint32_t indices = 0;
+			level = CLAMP(mesh_storage->mesh_surface_get_lod(surface, model_scale * record_scale, gap * lod_distance_multiplier, lod_threshold, indices), first_level, max_level);
+		}
+		part_level_scratch[r] = uint8_t(level);
+		counts[level]++;
+	}
+	for (uint32_t level = first_level; level <= max_level; level++) {
+		if (counts[level] == 0) {
+			continue;
+		}
+		const uint32_t kept = MIN(RendererRD::MeshStorage::parts_thinned(parts, thin, RendererRD::MeshStorage::parts_thin_level(level, shadow_only)), p_pending.source.count);
+		if (kept == 0) {
+			continue;
+		}
+		PendingMMSurface entry = p_pending;
+		entry.source.count = kept;
+		entry.bake.lod = level;
+		entry.bake.record_scale = kept < parts ? Math::sqrt(float(parts) / float(kept)) : 1.0f;
+		entry.surface_key = p_pending.surface_key * RT_PART_LEVEL_KEYS + level;
+		entry.owner_first = owner_record_lists.size();
+		entry.owner_count = counts[level];
+		for (uint32_t r = 0; r < owner.count; r++) {
+			if (part_level_scratch[r] == level) {
+				owner_record_lists.push_back(r);
+			}
+		}
+		pending_mm_surfaces.push_back(entry);
+	}
 }
 
 // TLAS part of record p_index: reused from last frame or planned. True for instances that aren't meshes; false when deferred.
@@ -8912,7 +8992,7 @@ void RTTlasBuilder::_reserve_assembly_records() {
 	uint64_t needed = 0;
 	for (const PendingMMSurface &pending : pending_mm_surfaces) {
 		if (pending.assembly_parts != 0) {
-			needed += pending.bake.captured ? 1u : pending.assembly_owner.count;
+			needed += pending.bake.captured ? 1u : (pending.owner_count != UINT32_MAX ? pending.owner_count : pending.assembly_owner.count);
 		}
 	}
 	if (needed == 0 || needed <= state->assembly_records_capacity) {
@@ -8953,6 +9033,7 @@ uint64_t RTTlasBuilder::_push_assembly_records(const PendingMMSurface &p_pending
 		}
 	}
 	records.parts = p_owner_record == UINT32_MAX ? p_pending.assembly_parts : 0u;
+	records.part_scale = p_pending.bake.record_scale;
 	r_source = state->assembly_records_buffer;
 	const uint64_t address = state->assembly_records_address + uint64_t(state->assembly_records.size()) * sizeof(RTAssemblyRecords);
 	state->assembly_records.push_back(records);
@@ -9072,7 +9153,11 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		}
 		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / MAX(p_pending.source.count, 1u);
 		geom.flags |= RT_GEOM_FLAG_ASSEMBLY;
-		for (uint32_t r = 0; r < owner.count; r++) {
+		// Split by level (_push_part_levels()): only the owner records at this entry's level.
+		const bool listed = p_pending.owner_count != UINT32_MAX;
+		const uint32_t entries = listed ? p_pending.owner_count : owner.count;
+		for (uint32_t e = 0; e < entries; e++) {
+			const uint32_t r = listed ? owner_record_lists[p_pending.owner_first + e] : e;
 			geom.instance_data_address = _push_assembly_records(p_pending, r, sources.instance_data);
 			const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 			const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
@@ -9080,7 +9165,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 					prev_world != world ? _push_motion_transform(prev_world) : -1);
 		}
-		_record_stats(mark, owner.count, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * owner.count, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
+		_record_stats(mark, entries, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
 		return true;
 	}
 	if (p_pending.assembly_parts != 0) {

@@ -831,7 +831,7 @@ struct RTAssemblyRecords {
 	uint32_t part_layout = 0; // rt_pack_instance_data_layout() of each.
 	uint32_t owner_layout = 0;
 	uint32_t parts = 0; // Part records per owner record in the copy index; 0: the owner record is record 0.
-	uint32_t pad = 0;
+	float part_scale = 1.0f; // Growth of each kept part record about its origin (RTMergeBakeInputs::record_scale).
 };
 static_assert(sizeof(RTAssemblyRecords) == 32, "Must match assembly_records() in raytracing_hit_inc.glsl.");
 
@@ -1211,6 +1211,9 @@ struct RTMergeBakeInputs {
 	// Mesh LOD level whose index buffer the merged BLAS replicates (rendering/pathtracing/mesh_lod): the level the
 	// rasterizer draws the MultiMesh at. Its vertices are the whole mesh's, so a capture serves every level.
 	uint32_t lod = 0;
+	// A mesh part's thinned level (RenderRaytracing::assembly_parts()): every kept part record grows by this about its
+	// origin, sqrt(part records / kept), as the vertex shader grows it. 1: none.
+	float record_scale = 1.0f;
 };
 
 // Replicated indices of one source surface and LOD, held by the merged MultiMesh entries tracing it (refs). copies
