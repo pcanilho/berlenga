@@ -12,6 +12,7 @@
 // The vertex stage body is in scene_forward_clustered_vertex_inc.glsl, written against these names.
 #define VS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
 #define VS_OUT(m_location, m_type, m_name) layout(location = m_location) out m_type m_name;
+#define VS_OUT_FLAT(m_location, m_type, m_name) layout(location = m_location) out flat m_type m_name;
 #define VS_INVARIANT_POSITION invariant gl_Position;
 #define VS_POSITION gl_Position
 #define VS_VERTEX_INDEX gl_VertexIndex
@@ -22,11 +23,21 @@
 #define VS_DRAW_ID gl_DrawID
 #define VS_BASE_VERTEX gl_BaseVertex
 
+#ifdef MODE_VISIBILITY_RESOLVE
+// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws one full-screen triangle per material; its
+// fragment stage runs this vertex stage's body per triangle corner (scene_forward_clustered_vertex_inc.glsl).
+void main() {
+	vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+#else
+#include "scene_forward_clustered_vertex_decls_inc.glsl"
 #include "scene_forward_clustered_vertex_inc.glsl"
 
 void main() {
 	vertex_stage_main();
 }
+#endif
 
 #[fragment]
 
@@ -52,7 +63,39 @@ void main() {
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
+#ifdef MODE_VISIBILITY_RESOLVE
+// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the vertex stage's declarations, its outputs as
+// plain globals the resolve interpolates per pixel; its code follows the material's globals (visibility_resolve_inc.glsl).
+#define VS_IN_FRAGMENT
+#define VS_IN(m_location, m_type, m_name) m_type m_name;
+#define VS_OUT(m_location, m_type, m_name) m_type m_name;
+#define VS_OUT_FLAT(m_location, m_type, m_name) m_type m_name;
+#define VS_INVARIANT_POSITION
+vec4 vs_position;
+int vs_vertex_index;
+float vs_point_size;
+float vs_clip_distance[8];
+#define VS_POSITION vs_position
+#define VS_VERTEX_INDEX vs_vertex_index
+#define VS_INSTANCE_INDEX 0
+#define VS_POINT_SIZE vs_point_size
+#define VS_CLIP_DISTANCE vs_clip_distance
+#define VS_BASE_INSTANCE 0
+#define VS_DRAW_ID 0
+#define VS_BASE_VERTEX 0
+#define FS_IN(m_location, m_type, m_name)
+#define FS_IN_FLAT(m_location, m_type, m_name)
+vec4 vs_frag_coord;
+bool vs_front_facing;
+#define FS_FRAG_COORD vs_frag_coord
+#define FS_FRONT_FACING vs_front_facing
+#include "scene_forward_clustered_vertex_decls_inc.glsl"
+#else
 #define FS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
+#define FS_IN_FLAT(m_location, m_type, m_name) layout(location = m_location) in flat m_type m_name;
+#define FS_FRAG_COORD gl_FragCoord
+#define FS_FRONT_FACING gl_FrontFacing
+#endif
 
 /* Varyings */
 
@@ -113,10 +156,10 @@ FS_IN(9, float, dp_clip)
 
 #endif
 
-FS_IN(10, flat uint, instance_index_interp)
+FS_IN_FLAT(10, uint, instance_index_interp)
 
 #ifdef MODE_VISIBILITY_IDS
-FS_IN(12, flat uint, visibility_record_interp)
+FS_IN_FLAT(12, uint, visibility_record_interp)
 #endif
 
 #ifdef USE_LIGHTMAP
@@ -225,9 +268,9 @@ FS_IN(14, vec2, point_coord_interp)
 // SCENE_DEPTH: opaque scene depth at this fragment (pre-transparent depth copy).
 float scene_depth_fetch() {
 #if defined(USE_MULTIVIEW) && !defined(MODE_RENDER_SDF)
-	return texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(gl_FragCoord.xy), ViewIndex), 0).r;
+	return texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(FS_FRAG_COORD.xy), ViewIndex), 0).r;
 #else
-	return texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
+	return texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
 #endif
 }
 
@@ -378,7 +421,7 @@ float peel_layer_depth(vec2 uv) {
 	if (second > 0.0 && min(min(second4.x, second4.y), min(second4.z, second4.w)) <= 0.0) {
 		return 0.0; // the edge of the second layer
 	}
-	float own_lin = peel_linear_depth(gl_FragCoord.z);
+	float own_lin = peel_linear_depth(FS_FRAG_COORD.z);
 	if (second > 0.0) {
 		// The second layer: it must lie clearly behind this surface, and no other screen-reading surface clearly in
 		// front of this one there (else that second layer may be this very surface).
@@ -396,7 +439,7 @@ float peel_layer_depth(vec2 uv) {
 	if (peel_linear_depth(front) - own_lin <= 0.01 + 0.01 * own_lin) {
 		return 0.0;
 	}
-	vec2 start = gl_FragCoord.xy * scene_data_block.data.screen_pixel_size;
+	vec2 start = FS_FRAG_COORD.xy * scene_data_block.data.screen_pixel_size;
 	// A jump: a step well beyond the last one (a curved surface's slope grows smoothly, even toward its rim).
 	float prev = own_lin;
 	float prev_step = 0.01 + 0.01 * own_lin;
@@ -592,7 +635,7 @@ vec4 volumetric_fog_process(vec2 screen_uv, float z) {
 		fog_pos.z = pow(fog_pos.z, implementation_data.volumetric_fog_detail_spread);
 	}
 
-	return volumetric_fog_sample(volumetric_fog_texture, volumetric_fog_noise, SAMPLER_LINEAR_CLAMP, fog_pos, sc_volumetric_fog_sampling(), uvec2(gl_FragCoord.xy), scene_data_block.data.frame_number);
+	return volumetric_fog_sample(volumetric_fog_texture, volumetric_fog_noise, SAMPLER_LINEAR_CLAMP, fog_pos, sc_volumetric_fog_sampling(), uvec2(FS_FRAG_COORD.xy), scene_data_block.data.frame_number);
 }
 
 vec3 fog_get_directional_color(uint index) {
@@ -834,7 +877,7 @@ void fragment_shader(in SceneData scene_data) {
 		uint record_fade = instance_index_interp >> 24u;
 		if (record_fade != 0u && !prepass_cut_done()) {
 			float share = float(record_fade & 0x7Fu) / 127.0;
-			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
+			float threshold = fract(52.9829189 * fract(dot(floor(FS_FRAG_COORD.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
 			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
 				discard;
 			}
@@ -899,7 +942,7 @@ void fragment_shader(in SceneData scene_data) {
 		// Dithered visibility-range fade (Unreal's dithered LOD transition): the fading draw stays in the opaque passes
 		// and keeps a share of its pixels equal to its fade, chosen by interleaved gradient noise (Jimenez 2014) that
 		// moves each frame for the temporal resolve; the depth prepass and the colour pass agree pixel for pixel.
-		vec2 p = gl_FragCoord.xy + 5.588238 * float(uint(scene_data.taa_frame_count) & 63U);
+		vec2 p = FS_FRAG_COORD.xy + 5.588238 * float(uint(scene_data.taa_frame_count) & 63U);
 		float noise = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 		if (noise >= alpha_highp) {
 			discard;
@@ -918,7 +961,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef NORMAL_USED
 	vec3 normal_highp = normal_interp;
 #if defined(DO_SIDE_CHECK)
-	if (!gl_FrontFacing) {
+	if (!FS_FRONT_FACING) {
 		normal_highp = -normal_highp;
 	}
 #endif // DO_SIDE_CHECK
@@ -948,7 +991,7 @@ void fragment_shader(in SceneData scene_data) {
 
 	float normal_map_depth = 1.0;
 
-	vec2 screen_uv = gl_FragCoord.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
+	vec2 screen_uv = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
 
 	float sss_strength = 0.0;
 
@@ -1263,7 +1306,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef USE_MULTIVIEW
 	uvec2 cluster_pos = uvec2(combined_uv.xy / scene_data.screen_pixel_size) >> implementation_data.cluster_shift;
 #else
-	uvec2 cluster_pos = uvec2(gl_FragCoord.xy * implementation_data.frag_coord_scale) >> implementation_data.cluster_shift;
+	uvec2 cluster_pos = uvec2(FS_FRAG_COORD.xy * implementation_data.frag_coord_scale) >> implementation_data.cluster_shift;
 #endif
 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
 
@@ -2320,7 +2363,7 @@ void fragment_shader(in SceneData scene_data) {
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
 #ifndef USE_MULTIVIEW
-					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(gl_FragCoord.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
+					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
 #endif
 				}
 				if (i < 4) {
@@ -2939,7 +2982,7 @@ void fragment_shader(in SceneData scene_data) {
 	// Weighted-blended OIT, McGuire/Bavoil eq. 10: post-projection depth,
 	// scene-scale independent. Reverse-Z, so the near-weight is d^3 directly.
 	// Path-traced transparency uses bounded peeling instead of this weight.
-	float oit_weighted_alpha = alpha * max(0.01, 3000.0 * pow(gl_FragCoord.z, 3.0));
+	float oit_weighted_alpha = alpha * max(0.01, 3000.0 * pow(FS_FRAG_COORD.z, 3.0));
 	oit_accum_buffer = vec4(frag_color.rgb * oit_weighted_alpha, oit_weighted_alpha);
 #ifdef OIT_EXTINCTION
 	// Optical depth, summed by additive blending (alpha 1 kept finite: 1e-4 transmittance is opaque at 8 bits).
@@ -2963,9 +3006,12 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 }
 
+#ifdef MODE_VISIBILITY_RESOLVE
+#include "visibility_resolve_inc.glsl"
+#else
 void main() {
 #ifdef UBERSHADER
-	bool front_facing = gl_FrontFacing;
+	bool front_facing = FS_FRONT_FACING;
 	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
 		discard;
 	} else if (uc_cull_mode() == POLYGON_CULL_FRONT && front_facing) {
@@ -2988,13 +3034,13 @@ void main() {
 		discard;
 #else
 		if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_BEHIND)) {
-			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
-			if (gl_FragCoord.z >= front * (1.0 - 1.0e-3)) {
+			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
+			if (FS_FRAG_COORD.z >= front * (1.0 - 1.0e-3)) {
 				discard; // the front layer itself, or nothing in front (front 0: no screen-reading surface here)
 			}
 		} else if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
-			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
-			if (gl_FragCoord.z < front * (1.0 - 1.0e-3)) {
+			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
+			if (FS_FRAG_COORD.z < front * (1.0 - 1.0e-3)) {
 				discard; // behind the front layer
 			}
 		}
@@ -3003,3 +3049,4 @@ void main() {
 #endif
 	fragment_shader(scene_data_block.data);
 }
+#endif // !MODE_VISIBILITY_RESOLVE
