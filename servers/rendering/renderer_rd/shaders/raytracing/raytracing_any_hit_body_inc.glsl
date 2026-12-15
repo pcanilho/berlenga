@@ -90,8 +90,13 @@
 		shadow_ps.throughput *= rt_shadow_transmittance(hit_tint, shadow_transmission ? transmission : 0.0,
 				shadow_back_lighting ? backlight : vec3(0.0), specular, metallic);
 		if (ior >= 1.0 && shadow_transmission && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_front_face) {
-			// Leaving the medium of IOR, ABSORPTION and SCATTERING: its extinction from the shaded point on.
-			shadow_ps.throughput *= exp(-(max(absorption, vec3(0.0)) + max(scattering, vec3(0.0))) * RT_HIT_T);
+			// Leaving the medium of IOR, ABSORPTION and SCATTERING: its extinction from the shaded point on (from a
+			// scattering event of its similar medium, that medium's: sigma_s (1 - g) in place of sigma_s).
+			vec3 ah_scattering = max(scattering, vec3(0.0));
+			if ((shadow_ps.packed_bounces_flags & SHADOW_SIMILAR_MEDIUM_FLAG) != 0u) {
+				ah_scattering *= 1.0 - clamp(scattering_anisotropy, -1.0, 1.0);
+			}
+			shadow_ps.throughput *= exp(-(max(absorption, vec3(0.0)) + ah_scattering) * RT_HIT_T);
 		}
 		path_pack(payload, shadow_ps);
 		if (max(shadow_ps.throughput.r, max(shadow_ps.throughput.g, shadow_ps.throughput.b)) > 1e-3) {
