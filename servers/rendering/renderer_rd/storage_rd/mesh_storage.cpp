@@ -1593,7 +1593,9 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		if (clusters && !use_as_storage && cluster_mesh) {
 			_surface_start_cluster_build(mesh, s, p_mesh, mesh->surface_count, new_surface, false);
 		}
-		if (mesh->cluster_foliage && cluster_mesh) {
+		// A foliage hierarchy is only for the geometry pages: without streaming nothing reads it.
+		static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
+		if (mesh->cluster_foliage && cluster_mesh && geometry_streaming_on) {
 			_surface_start_cluster_build(mesh, s, p_mesh, mesh->surface_count, new_surface, true);
 		}
 	}
@@ -1939,6 +1941,7 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 	}
 	mesh->cluster_foliage = p_enable;
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	for (uint32_t i = 0; i < mesh->surface_count; i++) {
 		Mesh::Surface *s = mesh->surfaces[i];
 		// Whatever pages hierarchy the surface had (or waits for) goes; a foliage one is built in its place, or the
@@ -1954,7 +1957,7 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			}
 		}
 		s->cluster_pages_build = 0;
-		if (p_enable && s->primitive == RSE::PRIMITIVE_TRIANGLES && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
+		if (p_enable && geometry_streaming_on && s->primitive == RSE::PRIMITIVE_TRIANGLES && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
 			const RenderingServerTypes::SurfaceData data = static_cast<const MeshStorage *>(this)->mesh_get_surface(p_mesh, int(i));
 			_surface_start_cluster_build(mesh, s, p_mesh, i, data, true);
 		}
