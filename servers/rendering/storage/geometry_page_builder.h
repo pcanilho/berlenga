@@ -34,10 +34,19 @@
 //   indices: per cluster triangle_count * 3 bytes, local to the cluster's first vertex
 // The streams are the surface's own vertex streams with their own formats (position, normal/tangent, attributes),
 // copied byte for byte, so a page reads back exactly what the mesh held.
+//
+// Quantized positions (Input::quantize_positions; docs/ideas/geometry-page-quantization.md): the float3 position
+// stream is stored as Nanite stores it instead: every position snapped to one grid for the whole surface, step
+// 2^-P (header position_precision = P; object units), and per cluster a block of bit-packed offsets from the cluster's
+// minimum corner. That stream's stride is 0 and its section holds a uint32 per page cluster (the byte offset of its
+// block from the page start), then the blocks: int32 min[3], uint32 bit widths (x | y << 5 | z << 10), then vertex v's
+// x, y, z offsets at bit v * (bx + by + bz), x first, least significant bit first in little-endian uint32 words, one
+// spare word at the end (two-word reads). A position reads back as float(min + offset) * 2^-P; every grid value stays
+// under 2^24 in magnitude, so that product is exact on the CPU and on the GPU.
 class GeometryPageBuilder {
 public:
 	static constexpr uint32_t MAGIC = 0x50474542; // "BEGP"
-	static constexpr uint32_t VERSION = 2; // 2: clusters carry their bounds (sphere and normal cone) for culling.
+	static constexpr uint32_t VERSION = 3; // 2: clusters carry their bounds (sphere and normal cone). 3: quantized positions.
 	static constexpr uint32_t MAX_STREAMS = 4;
 	static constexpr uint32_t MAX_CLUSTER_VERTICES = 256;
 	static constexpr uint32_t MAX_CLUSTER_TRIANGLES = 256;
@@ -55,7 +64,8 @@ public:
 		uint32_t stream_strides[MAX_STREAMS] = {};
 		uint32_t indices_offset = 0;
 		uint32_t size = 0; // Bytes used.
-		uint32_t pad[2] = {};
+		uint32_t quantized = 0; // 1: the position stream is quantized (stride 0), see above.
+		int32_t position_precision = 0; // P: grid step 2^-P.
 	};
 	static_assert(sizeof(PageHeader) == 80);
 
@@ -119,6 +129,11 @@ public:
 		LocalVector<uint32_t> cluster_position_first;
 		const float *override_positions = nullptr;
 		uint32_t override_position_count = 0; // float3s in override_positions.
+		// Quantized positions (stream position_stream must be float3): the grid step is 2^-P with P = max(Nanite's
+		// automatic rule, 7 - round(mean log2 of cluster extents), and min_position_precision), lowered while any grid
+		// value would reach 2^24 or a cluster axis would need more than 21 bits.
+		bool quantize_positions = false;
+		int32_t min_position_precision = 15; // 2^-15 m = 0.03 mm (at most 1/256 cm, Paulo 15 Dec).
 	};
 
 	struct Output {
@@ -129,7 +144,13 @@ public:
 		// Per group: page index (streamed or root, by group_is_root), for mesh_surface_get_cluster_groups.
 		LocalVector<uint32_t> group_page;
 		LocalVector<uint8_t> group_is_root;
+		bool quantized = false;
+		int32_t position_precision = 0;
 	};
+
+	static constexpr uint32_t QUANTIZED_MAX_BITS = 21;
+	// A quantized cluster's positions as float3 (decoded exactly as the shaders do), from its page.
+	static bool read_quantized_positions(const uint8_t *p_page, uint32_t p_page_size, uint32_t p_cluster, LocalVector<float> &r_xyz);
 
 	// The bytes a group takes in a page (its groups, clusters, vertices and indices), or 0 when a cluster breaks the
 	// limits. Vertices are counted per cluster (a vertex shared by two clusters is stored twice).

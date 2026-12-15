@@ -63,6 +63,46 @@ struct MeshletJob {
 	LocalVector<uint32_t> lod_counts;
 };
 
+void MeshStorage::mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words) {
+	uint32_t *w = r_words;
+	memset(w, 0, MESHLET_HEADER_WORDS * 4);
+	uint32_t attrib_offsets[RSE::ARRAY_MAX] = {};
+	uint32_t attrib_stride_bytes = 0;
+	for (int a = RSE::ARRAY_COLOR; a <= RSE::ARRAY_CUSTOM3; a++) {
+		if (a == RSE::ARRAY_BONES || a == RSE::ARRAY_WEIGHTS || !(p_format & (1ULL << a))) {
+			continue;
+		}
+		attrib_offsets[a] = attrib_stride_bytes;
+		uint32_t size = 4;
+		if (a == RSE::ARRAY_TEX_UV || a == RSE::ARRAY_TEX_UV2) {
+			size = (p_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? 4 : 8;
+		} else if (a >= RSE::ARRAY_CUSTOM0) {
+			static const uint32_t custom_size[RSE::ARRAY_CUSTOM_MAX] = { 4, 4, 4, 8, 4, 8, 12, 16 };
+			size = custom_size[(p_format >> (RSE::ARRAY_FORMAT_CUSTOM_BASE + (a - RSE::ARRAY_CUSTOM0) * RSE::ARRAY_FORMAT_CUSTOM_BITS)) & RSE::ARRAY_FORMAT_CUSTOM_MASK];
+		}
+		attrib_stride_bytes += size;
+	}
+	const bool compressed = p_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+	const uint32_t position_stride_bytes = compressed ? 8 : 12;
+	uint32_t normal_bytes = 0;
+	if (p_format & RSE::ARRAY_FORMAT_NORMAL) {
+		normal_bytes = (compressed || !(p_format & RSE::ARRAY_FORMAT_TANGENT)) ? 4 : 8;
+	}
+	w[4] = position_stride_bytes;
+	w[5] = position_stride_bytes * p_vertex_count;
+	w[6] = normal_bytes;
+	w[7] = attrib_stride_bytes;
+	w[8] = attrib_offsets[RSE::ARRAY_COLOR] | (attrib_offsets[RSE::ARRAY_TEX_UV] << 16);
+	w[9] = attrib_offsets[RSE::ARRAY_TEX_UV2] | (attrib_offsets[RSE::ARRAY_CUSTOM0] << 16);
+	w[10] = attrib_offsets[RSE::ARRAY_CUSTOM1] | (attrib_offsets[RSE::ARRAY_CUSTOM2] << 16);
+	w[11] = attrib_offsets[RSE::ARRAY_CUSTOM3];
+	// Which arrays exist (bits as in the surface format, vertex to custom3), compressed in bit 16; then the four
+	// custom formats, 3 bits each.
+	w[12] = uint32_t(p_format & ((1u << (RSE::ARRAY_CUSTOM3 + 1)) - 1)) | (compressed ? (1u << 16) : 0u);
+	w[13] = uint32_t((p_format >> RSE::ARRAY_FORMAT_CUSTOM_BASE) & ((1u << (RSE::ARRAY_FORMAT_CUSTOM_BITS * 4)) - 1));
+	w[14] = p_vertex_count;
+}
+
 void MeshStorage::_meshlets_build_job(void *p_job) {
 	MeshletJob *job = static_cast<MeshletJob *>(p_job);
 	const RendererMeshStorage::MeshletFuncs &f = RendererMeshStorage::meshlet_funcs;
@@ -174,44 +214,7 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 		r[7] = d.vertex_count | (d.triangle_count << 8);
 	}
 	// Header, but for the buffer addresses (filled in at upload).
-	memset(w, 0, MESHLET_HEADER_WORDS * 4);
-	{
-		uint32_t attrib_offsets[RSE::ARRAY_MAX] = {};
-		uint32_t attrib_stride_bytes = 0;
-		for (int a = RSE::ARRAY_COLOR; a <= RSE::ARRAY_CUSTOM3; a++) {
-			if (a == RSE::ARRAY_BONES || a == RSE::ARRAY_WEIGHTS || !(job->format & (1ULL << a))) {
-				continue;
-			}
-			attrib_offsets[a] = attrib_stride_bytes;
-			uint32_t size = 4;
-			if (a == RSE::ARRAY_TEX_UV || a == RSE::ARRAY_TEX_UV2) {
-				size = (job->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? 4 : 8;
-			} else if (a >= RSE::ARRAY_CUSTOM0) {
-				static const uint32_t custom_size[RSE::ARRAY_CUSTOM_MAX] = { 4, 4, 4, 8, 4, 8, 12, 16 };
-				size = custom_size[(job->format >> (RSE::ARRAY_FORMAT_CUSTOM_BASE + (a - RSE::ARRAY_CUSTOM0) * RSE::ARRAY_FORMAT_CUSTOM_BITS)) & RSE::ARRAY_FORMAT_CUSTOM_MASK];
-			}
-			attrib_stride_bytes += size;
-		}
-		const bool compressed = job->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
-		const uint32_t position_stride_bytes = compressed ? 8 : 12;
-		uint32_t normal_bytes = 0;
-		if (job->format & RSE::ARRAY_FORMAT_NORMAL) {
-			normal_bytes = (compressed || !(job->format & RSE::ARRAY_FORMAT_TANGENT)) ? 4 : 8;
-		}
-		w[4] = position_stride_bytes;
-		w[5] = position_stride_bytes * job->vertex_count;
-		w[6] = normal_bytes;
-		w[7] = attrib_stride_bytes;
-		w[8] = attrib_offsets[RSE::ARRAY_COLOR] | (attrib_offsets[RSE::ARRAY_TEX_UV] << 16);
-		w[9] = attrib_offsets[RSE::ARRAY_TEX_UV2] | (attrib_offsets[RSE::ARRAY_CUSTOM0] << 16);
-		w[10] = attrib_offsets[RSE::ARRAY_CUSTOM1] | (attrib_offsets[RSE::ARRAY_CUSTOM2] << 16);
-		w[11] = attrib_offsets[RSE::ARRAY_CUSTOM3];
-		// Which arrays exist (bits as in the surface format, vertex to custom3), compressed in bit 16; then the four
-		// custom formats, 3 bits each.
-		w[12] = uint32_t(job->format & ((1u << (RSE::ARRAY_CUSTOM3 + 1)) - 1)) | (compressed ? (1u << 16) : 0u);
-		w[13] = uint32_t((job->format >> RSE::ARRAY_FORMAT_CUSTOM_BASE) & ((1u << (RSE::ARRAY_FORMAT_CUSTOM_BITS * 4)) - 1));
-		w[14] = job->vertex_count;
-	}
+	mesh_fetch_header(job->format, job->vertex_count, w);
 	if (all_vertices.size()) {
 		memcpy(w + vertex_base, all_vertices.ptr(), all_vertices.size() * 4);
 	}

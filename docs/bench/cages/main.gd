@@ -11,6 +11,8 @@ extends Node3D
 #   --out=FILE    save the last frame
 #   --async-builds  cages built on worker threads, landing over a few frames (rendering/pathtracing/tet_cage_async_build,
 #                 the engine default); without it each cage lands in the frame that starts it, so launches repeat
+#   --clusters=0|1  captured surfaces traced from cluster BLASes rebuilt every frame (default 1, where the GPU has
+#                 them) or from refitted BLASes under the update budget (0)
 # Prints CAGE_BENCH: mean frame time over frames 60 to 90 and memory at frame 90.
 
 var frames := 0
@@ -31,6 +33,7 @@ func _init() -> void:
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a == "--async-builds": async_builds = true
+		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_mode", 0)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", mode == "cage")
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", async_builds)
