@@ -3998,6 +3998,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/ser_termination_hint", false);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/custom_shader_texture_lod", true);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
