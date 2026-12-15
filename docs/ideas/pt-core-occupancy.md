@@ -221,6 +221,40 @@ bounce at the 4090's ~1 TB/s, partly hidden behind the trace. It has to be won b
   - The precheck with all variants (mesh variants too, lesson 25).
   - Then the 4090 meadow A/B with Nsight per kernel.
 
+## Form A as built (14 Dec)
+
+Paulo asked for every roadmap fix overnight (14 Dec). So Form A is built ahead of sizing, off by default, and the 4090
+A/B measures it instead of the model below.
+
+- **Setting.** `rendering/pathtracing/path_core`: 0 runs the megakernel (default), 1 runs Form A. Read every frame, so
+  one launch takes both sides of an A/B (`--set=rendering/pathtracing/path_core:1`).
+- **Passes** (`RT_PASS_PATH_*` in the launch band, each its own raytracing list):
+  - camera: the trace's variant runs segment 0 and parks the path;
+  - bounce x `max_bounces`: the bounce variant runs the parked path's next segment and parks it again;
+  - finish: the trace's variant runs any segments left (transmission and volume scatters past the bounce passes),
+    then the radiance cache training, the DLSS replacement and the pixel's output.
+- **Bounce variant.** RT_FLAG bit 25 `RT_FLAG_PATH_BOUNCE`, allocated by the coordinator; the spec-constant plan above
+  lost to the simpler bit. It is raygen-only (`RT_HIT_STAGE_FLAGS_MASK` clears it), so the variant shares every hit
+  group library and only its raygen compiles. In that raygen `camera_segment` is false at compile time, so the 21
+  camera-only branches of the loop fold out (guides, cut-out, heat shimmer, first-hit replacement), along with the code
+  after the loop.
+- **Path queue.** Set-0 binding 60 (a storage buffer, not BDA), field-major so loads and stores coalesce. A path
+  holds 33 words plus 6 per radiance cache record (four records with `radiance_cache_every_bounce`, else one): 228 or
+  156 B a pixel, 473 or 324 MB at 1920x1080. A 16-byte stand-in while off. Every field is stored as fp32 bits, so the
+  path resumes exactly.
+- **No compaction yet.** An ended path's thread reads one word and leaves. Indirect compaction is the next step if
+  the 4090's per-pass timestamps (`PT Path Bounce N`) show the empty lanes cost.
+- **Falls back to the megakernel** with indirect light reuse (its state lives across the loop), ORCA, the RT GI tier,
+  more than one sample a pixel, runs of samples, or until the bounce variant is built.
+- **Proof on lavapipe** (materials bench, 320x180, 1 spp, 24 frames, SER off):
+  - Form A is byte-identical to the megakernel on 8 scenes: clearcoat, backlight, transmission, water (medium),
+    mirrors, subsurface, hair and caustics.
+  - With the radiance cache and light visibility memory on, it is still byte-identical (clearcoat, water, hair).
+  - With `path_core` 0, the build is byte-identical to main on all 8 scenes.
+- **Registers.** The RADV null device crashes compiling this raygen on 14 Dec, both variants, so the cloud has no
+  register count. The 4090 run's `BERLENGA_PIPELINE_STATS=1` (PR 488) prints both pipelines' raygen registers, labelled
+  by spec flags (bit 25 set on the bounce variant).
+
 ## Sizing it from the 13 Dec 4090 run
 
 The run (`pc-jobs/plan-lean-13dec.md`) already holds what is needed. Nothing new has to be queued for sizing.

@@ -861,6 +861,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->radiance_cache_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->radiance_cache_buffer);
 	}
+	if (p_state->path_queue_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->path_queue_buffer);
+	}
 	if (p_state->caustics_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->caustics_buffer);
 	}
@@ -1054,6 +1057,11 @@ void RenderRaytracing::rt_ensure_sky_weight_texture(RenderSceneBuffersRD *p_rend
 bool RenderRaytracing::orca_wanted(uint32_t p_rt_flags) {
 	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED;
 	return (p_rt_flags & excluded) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_per_frame");
+}
+
+bool RenderRaytracing::path_core_wanted(uint32_t p_rt_flags) {
+	const uint32_t excluded = SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_HYBRID_GI | SceneShaderRaytracing::RT_FLAG_IR_PASSES;
+	return (p_rt_flags & excluded) == 0 && !orca_wanted(p_rt_flags) && GLOBAL_GET_CACHED(int, "rendering/pathtracing/path_core") == 1;
 }
 
 bool RenderRaytracing::sky_after_trace_mask_wanted() {
@@ -11089,6 +11097,41 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 45;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(p_state->radiance_cache_buffer);
+		uniforms.push_back(u);
+	}
+
+	// Binding 60: the path queue (rendering/pathtracing/path_core 1, scene_raytracing_raygen.glsl RT_PQ_*): every pixel's
+	// path between the trace's dispatches, field-major. Its fields are written before they are read each frame, so it is
+	// made without data, sized for the internal size and the radiance cache records a path may keep (four with
+	// radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
+	{
+		uint32_t paths = 0;
+		uint64_t bytes = 16;
+		if (path_core_wanted(p_rt_flags)) {
+			const Size2i size = rb->get_internal_size();
+			const uint32_t records = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_every_bounce") ? 4u : 1u;
+			paths = uint32_t(MAX(size.width, 1) * MAX(size.height, 1));
+			bytes = uint64_t(paths) * (RT_PATH_QUEUE_BASE_WORDS + records * RT_PATH_QUEUE_RECORD_WORDS) * sizeof(uint32_t);
+			if (bytes > uint64_t(UINT32_MAX)) {
+				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB at this internal size; tracing in one dispatch.");
+				paths = 0;
+				bytes = 16;
+			}
+		}
+		if (p_state->path_queue_buffer.is_valid() && p_state->path_queue_bytes != bytes) {
+			RD::get_singleton()->free_rid(p_state->path_queue_buffer);
+			p_state->path_queue_buffer = RID();
+		}
+		if (!p_state->path_queue_buffer.is_valid()) {
+			p_state->path_queue_buffer = RD::get_singleton()->storage_buffer_create(uint32_t(bytes));
+			RD::get_singleton()->set_resource_name(p_state->path_queue_buffer, "RT Path Queue");
+			p_state->path_queue_bytes = bytes;
+		}
+		p_state->path_queue_paths = paths;
+		RD::Uniform u;
+		u.binding = 60;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->path_queue_buffer);
 		uniforms.push_back(u);
 	}
 

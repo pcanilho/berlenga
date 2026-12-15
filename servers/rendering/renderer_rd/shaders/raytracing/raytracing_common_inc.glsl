@@ -36,6 +36,13 @@ rt_launch_band;
 #define RT_PASS_IR_PAIR 2u // indirect light reuse, the paired spatial shifts
 #define RT_PASS_IR_SPATIAL 3u // indirect light reuse, spatial and shading
 #define RT_PASS_IR_REPLAY 4u // ReSTIR PT random replay: hit shaders sample the BSDF only (raytracing_restir_pt_inc.glsl)
+// rendering/pathtracing/path_core 1, one dispatch per bounce (docs/ideas/pt-core-occupancy.md, Form A): the trace's
+// variant traces each camera segment and parks the path in the path queue (binding 60), the bounce variant
+// (RT_FLAG_PATH_BOUNCE) takes every parked path one segment further per dispatch, and the trace's variant then finishes
+// them (any segments past the bounce dispatches, the radiance cache's training, the pixel's output).
+#define RT_PASS_PATH_CAMERA 5u
+#define RT_PASS_PATH_BOUNCE 6u
+#define RT_PASS_PATH_FINISH 7u
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
@@ -92,6 +99,11 @@ uvec2 rt_launch_pixel() {
 #define RT_FLAG_SCENE_NO_SHADOW_FALLBACK (1u << 20) // No procedural or swept-sphere caster: no traced shadow fallback.
 // rendering/pathtracing/indirect_reuse_enhanced (rt_ir_enhanced()): the Enhanced rules and hybrids compiled in.
 #define RT_FLAG_IR_ENHANCED (1u << 24)
+// rendering/pathtracing/path_core: the bounce raygen's own variant (RT_PASS_PATH_BOUNCE). Ray generation only: hit stages
+// are specialized with it cleared, so it shares the trace variant's hit groups. Its raygen compiles the camera segment's
+// code out, so the bounce dispatches run at their own register count instead of the camera's.
+#define RT_FLAG_PATH_BOUNCE (1u << 25)
+#define RT_PATH_BOUNCE_VARIANT ((RT_FLAGS & RT_FLAG_PATH_BOUNCE) != 0u)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
