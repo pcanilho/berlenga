@@ -860,6 +860,9 @@ Ref<ResourceLoader::LoadToken> ResourceLoader::_load_start(const String &p_path,
 			}
 		} else {
 			load_task_ptr->task_id = WorkerThreadPool::get_singleton()->add_native_task(&ResourceLoader::_run_load_task, load_task_ptr);
+			// A load task tells its pool thread from the caller's by task id (thread_waiting_on, nested loads):
+			// it must never be run by a thread that waits for it.
+			WorkerThreadPool::get_singleton()->keep_task_on_pool(load_task_ptr->task_id);
 		}
 	} // MutexLock(thread_load_mutex).
 

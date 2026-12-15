@@ -19,15 +19,23 @@
 #   smoke    (minutes)  one lavapipe launch of docs/bench/rt_gi: the RT GI tier and a path traced shot with ReSTIR
 #                       light and indirect reuse on (the reuse passes' own variant), failing on a crash, a script error,
 #                       a failed pipeline or a shader/uniform set error in the log (--no-smoke skips it)
+#   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
+#                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
+#                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
+#                       Scene-scale totals are judged on the PC's memory smoke launch (pc-jobs/BATCH-RULES.md).
+#                       --no-memory skips it
+#   lifetime (seconds)  any launch above that printed "RD lifetime:" (a GPU resource freed while frames in flight use it)
 #   --projects "DIR|ARGS ..."  bench projects for the shader pass (ARGS after the project's "--", | for spaces)
 #   --quick  static + clang only (the pre-commit hook)
+#   PRECHECK_ICD=FILE  the lavapipe ICD json to draw with (default: the distribution's, else /opt/lavapipe; Mesa 26.0
+#            and 26.1 are refused, their llvmpipe crashes the path tracer)
 #   --keep-spv  keep every SPIR-V module in --out (default: only the invalid ones and failed sources, ~200 MB less)
 #   Bench projects are put back as they were after each launch (project.godot rewrites, new .uid files).
 #
 # Exit status 1 when any check fails; the summary at the end names each one.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-QUICK=0; SMOKE=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
+QUICK=0; SMOKE=1; MEMORY=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
 PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/grass docs/bench/cloth_pt"
 FRAMES=${PRECHECK_FRAMES:-3}
@@ -35,12 +43,13 @@ while [ $# -gt 0 ]; do
 	case $1 in
 		--quick) QUICK=1 ;;
 		--no-smoke) SMOKE=0 ;;
+		--no-memory) MEMORY=0 ;;
 		--keep-spv) KEEP_SPV=1 ;;
 		--base) BASE=$2; shift ;;
 		--godot) GODOT=$2; shift ;;
 		--projects) PROJECTS=$2; shift ;;
 		--out) OUT=$2; shift ;;
-		-h|--help) sed -n "3,24p" "$0"; exit 0 ;;
+		-h|--help) sed -n "3,26p" "$0"; exit 0 ;;
 		*) echo "precheck: unknown option $1"; exit 2 ;;
 	esac
 	shift
@@ -48,6 +57,30 @@ done
 mkdir -p "$OUT"
 declare -a RESULTS=(); FAILED=0
 result() { RESULTS+=("$(printf '%-6s %s' "$1" "$2")"); [ "$1" = PASS ] || [ "$1" = SKIP ] || FAILED=1; }
+
+# The lavapipe the launches draw with: PRECHECK_ICD when set, else the distribution's (mesa-vulkan-drivers), else
+# /opt/lavapipe. Mesa 26.0 and 26.1 are skipped: their llvmpipe reads a null buffer descriptor where a shader touches a
+# storage buffer in a branch no invocation takes (lane 0's descriptor, empty exec mask) and crashes with SIGSEGV in
+# JIT code; the path tracer's light visibility memory does that with any positional light (shadow_rays bench, 13 Dec).
+# Fixed in Mesa 26.2 by gallivm commit 63b89856 ("don't deref a NULL buffer descriptor with an empty exec mask").
+lavapipe_mesa() {
+	local lib
+	lib=$(sed -n 's/.*"library_path": *"\([^"]*\)".*/\1/p' "$1" | head -n1)
+	case $lib in /*) ;; *) lib=$(ldconfig -p 2>/dev/null | awk -v l="$lib" '$1 == l { print $NF; exit }') ;; esac
+	[ -f "$lib" ] && grep -aoE -m1 'Mesa [0-9]+\.[0-9]+\.[0-9]+' "$lib" | head -n1
+}
+pick_lavapipe() {
+	ICD=""; ICD_MESA=""; ICD_WHY=""
+	local c v
+	for c in ${PRECHECK_ICD:-} /usr/share/vulkan/icd.d/lvp_icd*.json /opt/lavapipe/lvp_icd.json; do
+		[ -f "$c" ] || continue
+		v=$(lavapipe_mesa "$c")
+		case $v in
+			"Mesa 26.0."* | "Mesa 26.1."*) ICD_WHY="${ICD_WHY:+$ICD_WHY; }$c is $v, whose llvmpipe crashes the path tracer (fixed in 26.2): apt-get install mesa-vulkan-drivers, or PRECHECK_ICD=<Mesa 25.x or >= 26.2 lvp_icd.json>" ;;
+			*) ICD=$c; ICD_MESA=${v:-Mesa version unknown}; return ;;
+		esac
+	done
+}
 
 # Launching a bench (import, first run) rewrites its project.godot and adds .uid files: put the tree back as it was,
 # so a refresh checkout after the gate is never blocked. Only files the launch changed are touched.
@@ -107,12 +140,13 @@ fi
 
 if [ $QUICK = 0 ]; then
 	echo "== every shader variant (BERLENGA_SHADER_CHECK on lavapipe)"
-	ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n1)
+	pick_lavapipe
 	if [ ! -x "$GODOT" ]; then
 		result FAIL "shader variants (no editor build at $GODOT; build it or pass --godot)"
 	elif [ -z "$ICD" ]; then
-		result FAIL "shader variants (lavapipe missing: apt-get install mesa-vulkan-drivers)"
+		result FAIL "shader variants (${ICD_WHY:-lavapipe missing: apt-get install mesa-vulkan-drivers})"
 	else
+		echo "lavapipe: $ICD ($ICD_MESA)"
 		# spirv-val as new as our glslang (a distribution's lags it and rejects newer capabilities).
 		SPIRV_VAL=$(tools/precheck_spirv_tools.sh 2>"$OUT/spirv_tools.log") || SPIRV_VAL=""
 		[ -n "$SPIRV_VAL" ] || result FAIL "spirv-val (could not build SPIRV-Tools; see $OUT/spirv_tools.log)"
@@ -165,7 +199,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ ! -f docs/bench/rt_gi/project.godot ]; 
 elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; then
 	echo "== smoke: rt_gi tier + path traced shot with ReSTIR reuse on (lavapipe)"
 	# A crash, a script error, a pipeline or shader that failed, a uniform set the pipeline does not accept.
-	BAD='SCRIPT ERROR|Error compiling|PT_PIPELINE failed|SHADER_CHECK FAIL|Unable to retrieve SPIR-V|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform|binding)'
+	BAD='SCRIPT ERROR|Error compiling|PT_PIPELINE failed|SHADER_CHECK FAIL|Unable to retrieve SPIR-V|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|RD lifetime:|ERROR: .*(pipeline|shader|uniform|binding)'
 	bench_snapshot docs/bench/rt_gi
 	VK_ICD_FILENAMES=$ICD timeout 2400 xvfb-run -a "$GODOT" --path docs/bench/rt_gi --rendering-driver vulkan --fixed-fps 30 -- \
 		--res=320x180 --frames=6 --pt-spp=1 --pt-frames=2 --wait-max=1500 --out="$OUT/smoke_rtgi.png" \
@@ -178,6 +212,40 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 	else
 		result PASS "smoke rt_gi tier + ReSTIR pt ($(ls "$OUT"/smoke_rtgi_*.png 2>/dev/null | wc -l) stills)"
 	fi
+fi
+
+if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ]; then
+	echo "== memory: grass path traced with RD_MEMORY_REPORT (lavapipe), growth gate"
+	# Repeat failures on the 4090 (7 Dec Mega copies 41 GB, 9 Dec ray proxies, 14 Dec captured merges 700 -> 1922):
+	# any category still growing after the scene settles is a cache with no bound.
+	# The shot waits for every pending surface (first captures, tet cages: about 80 frames since 15 Dec, 580 before the
+	# cage upload budget), then runs to --frames: 240 frames sampled every 10 give ~20 samples of the settled scene.
+	# A lavapipe frame takes ~2.8 s, start-up ~250 s: ~15 min. A timeout (rc 124) means the scene never settled.
+	bench_snapshot docs/bench/grass
+	VK_ICD_FILENAMES=$ICD RD_MEMORY_REPORT=10 RT_MEM_STATS=20 timeout 1800 xvfb-run -a "$GODOT" --path docs/bench/grass --rendering-driver vulkan \
+		--fixed-fps 30 --resolution 160x90 -- --wind=7,0 --spp=1 --frames=240 --out="$OUT/memory_grass.png" >"$OUT/memory_grass.log" 2>&1
+	rc=$?
+	bench_restore docs/bench/grass
+	python3 tools/vram_gate.py "$OUT/memory_grass.log" --settle-samples 2 > "$OUT/memory_grass.gate" 2>&1
+	grc=$?
+	cat "$OUT/memory_grass.gate"
+	if [ $rc -eq 124 ]; then
+		result FAIL "memory grass PT (timed out at 1800 s, $(grep -oE 'pending_surfaces=[0-9]+' "$OUT/memory_grass.log" | tail -1 || echo 'no RT_MEM_STATS'); see $OUT/memory_grass.log)"
+	elif [ $rc -ne 0 ]; then
+		result FAIL "memory grass PT (rc=$rc; see $OUT/memory_grass.log)"
+	elif [ $grc -ne 0 ]; then
+		result FAIL "memory grass PT ($(grep -m1 -E 'FAIL|NO SAMPLES' "$OUT/memory_grass.gate"))"
+	else
+		result PASS "memory grass PT ($(grep -m1 -oE 'projected peak [0-9]+ MB' "$OUT/memory_grass.gate"), no category growing)"
+	fi
+fi
+
+# GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after
+# it came round and before its pending frees (freed while the frames in flight still use it; PR 503's scratch trim).
+# Lavapipe completes every submit, so the launch itself never fails: only the line shows it.
+if [ $QUICK = 0 ] && ls "$OUT"/*.log >/dev/null 2>&1; then
+	lt=$(grep -l 'RD lifetime:' "$OUT"/*.log 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')
+	if [ -n "$lt" ]; then result FAIL "GPU lifetime (RD lifetime: in $lt)"; else result PASS "GPU lifetime (no RD lifetime: line in any launch)"; fi
 fi
 
 echo; echo "== precheck summary ($(git rev-parse --short HEAD))"

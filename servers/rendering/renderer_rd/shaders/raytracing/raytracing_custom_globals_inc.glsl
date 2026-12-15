@@ -50,7 +50,14 @@ vec2 alpha_texture_coordinate = vec2(0.0);
 // Vertex-stage built-ins with no RT equivalent; writes are discarded.
 vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
+// ASSEMBLY_MATRIX: the hit instance's object-to-world, without a merged record's transform (RenderingServer.mesh_set_parts).
+mat4 assembly_matrix = mat4(1.0);
+// ASSEMBLY_CUSTOM: the owner record's custom data; not carried by the path tracer's entries yet (zero).
+vec4 assembly_custom = vec4(0.0);
 float rt_point_size = 1.0;
+vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.
+int rt_rest_variant = -1; // RT_REST_VARIANT / RT_REST_TRANSFORM: read only by the rest record pass.
+mat4 rt_rest_transform = mat4(1.0);
 int rt_instance_id = 0;
 int rt_vertex_id = 0;
 float roughness = 0.5;
@@ -69,6 +76,9 @@ float alpha = 1.0;
 float metallic = 0.0;
 float specular = 0.5;
 vec3 emission = vec3(0.0);
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: the raster colour pass only
 float emission_indirect = 1.0;
 vec3 normal_map = vec3(0.5, 0.5, 1.0);
 vec3 bent_normal_map = vec3(0.5, 0.5, 1.0); // written by BENT_NORMAL_MAP, unused: the path tracer traces the ambient light itself

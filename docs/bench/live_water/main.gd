@@ -19,6 +19,10 @@ extends Node3D
 #   --stop=FRAME    the spring stops and the water soaks away fast from this frame (to watch the ground dry)
 #   --pt-from=N     rasterize until frame N, path trace from then on
 #   --seq=N --seq-step=K  also save N frames after --frames, every Kth, as <out>_0000.png ...
+#   --gpu           solve on the GPU (physics/physx_3d/water/live_water_gpu; needs a rendering device, not --headless);
+#                   BERLENGA_LIVE_WATER_GPU_SYNC=1 waits for each tick's water, so CPU and GPU runs step alike
+#   --dump=path     at --frames: write the volume, the loss and the depth every 0.5 m (sample_depth) as text, print the
+#                   mean and worst main-thread cost a tick (get_cost_ms) and the mean frame GPU time from frame 31, then quit
 # Prints volume, wet cells and the solver's cost every 30 frames.
 
 var SIZE := 80.0
@@ -26,6 +30,10 @@ var RES := 161 # height samples per side, 0.5 m apart
 var tracker: Node3D
 
 var scene_name := "spring"
+var dump := ""
+var cost_sum := 0.0
+var cost_max := 0.0
+var gpu_sum := 0.0
 var view := "overview"
 var cell := 0.5
 var frames := 300
@@ -84,6 +92,10 @@ func _ready() -> void:
 		elif a.begins_with("--stop="): stop_frame = int(a.substr(7))
 		elif a.begins_with("--pt-from="): pt_from = int(a.substr(10))
 		elif a.begins_with("--seq-step="): seq_step = maxi(int(a.substr(11)), 1)
+		elif a == "--gpu": ProjectSettings.set_setting("physics/physx_3d/water/live_water_gpu", true)
+		elif a.begins_with("--dump="):
+			dump = a.substr(7)
+			RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 
 	env = Environment.new()
 	var sky := Sky.new()
@@ -312,6 +324,36 @@ func _process(_delta: float) -> void:
 			print("frame %d: volume %.2f m3, legs at x %.1f, surface 0.4 m ahead %+.3f m, 0.4 m behind %+.3f m, beside %+.3f m, %.2f ms a tick" % [n, water.call("get_total_volume"), lp.x, float(water.call("sample_height", lp + Vector3(0.4, 0, 0))) - still, float(water.call("sample_height", lp - Vector3(0.4, 0, 0))) - still, float(water.call("sample_height", lp + Vector3(0, 0, 0.5))) - still, water.call("get_cost_ms")])
 		else:
 			print("frame %d: volume %.1f m3, lost over the edges %.1f m3, %.2f ms a tick" % [n, water.call("get_total_volume"), water.call("get_volume_out"), water.call("get_cost_ms")])
+	if n > 30:
+		var c: float = water.call("get_cost_ms")
+		cost_sum += c
+		cost_max = maxf(cost_max, c)
+		gpu_sum += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	if n == 30:
+		print("solver: %s" % ("GPU" if water.call("is_solving_on_gpu") else "CPU"))
+	if dump != "" and n == frames:
+		DirAccess.make_dir_recursive_absolute(dump.get_base_dir())
+		var f := FileAccess.open(dump, FileAccess.WRITE)
+		if f == null:
+			# Without this a missing folder stopped the script here every frame from then on, so the run never quit.
+			push_error("live_water: cannot write --dump=%s (%s)" % [dump, error_string(FileAccess.get_open_error())])
+			get_tree().quit(1)
+			return
+		f.store_line("volume %.6f lost %.6f" % [water.call("get_total_volume"), water.call("get_volume_out")])
+		print("main-thread cost from frame 31: mean %.3f ms a tick, max %.3f; frame GPU time mean %.3f ms" % [cost_sum / maxi(n - 30, 1), cost_max, gpu_sum / maxi(n - 30, 1)])
+		var half := 0.5 * (SIZE - 1.0)
+		var z := -half + 0.25
+		while z < half:
+			var row := PackedStringArray()
+			var x := -half + 0.25
+			while x < half:
+				row.append("%.6f" % float(water.call("sample_depth", Vector3(x, 0.0, z))))
+				x += 0.5
+			f.store_line(" ".join(row))
+			z += 0.5
+		f.close()
+		if out == "":
+			get_tree().quit()
 	if out != "":
 		if n == frames:
 			get_viewport().get_texture().get_image().save_png(out)

@@ -345,6 +345,8 @@ public:
 		PIPELINE_STAGE_ALL_GRAPHICS_BIT = (1 << 15),
 		PIPELINE_STAGE_ALL_COMMANDS_BIT = (1 << 16),
 		PIPELINE_STAGE_CLEAR_STORAGE_BIT = (1 << 17),
+		PIPELINE_STAGE_TASK_SHADER_BIT = (1 << 19),
+		PIPELINE_STAGE_MESH_SHADER_BIT = (1 << 20),
 		PIPELINE_STAGE_RAY_TRACING_SHADER_BIT = (1 << 21),
 		PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT = (1 << 22),
 		PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT = (1 << 23),
@@ -718,6 +720,10 @@ public:
 	virtual void command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) = 0;
 	virtual void command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) = 0;
 	virtual void command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) = 0;
+	// Mesh shading (get_mesh_shader_capabilities()). Indirect records are three uint32 group counts.
+	virtual void command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) {}
+	virtual void command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {}
+	virtual void command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {}
 
 	// Buffer binding.
 	virtual void command_render_bind_vertex_buffers(CommandBufferID p_cmd_buffer, uint32_t p_binding_count, const BufferID *p_buffers, const uint64_t *p_offsets, uint64_t p_dynamic_offsets) = 0;
@@ -898,6 +904,44 @@ public:
 	virtual MicromapID micromap_create(BufferID p_storage, uint64_t p_size, VectorView<MicromapUsage> p_usages) { return MicromapID(); }
 	virtual void micromap_free(MicromapID p_micromap) {}
 
+	// ----- CLUSTER ACCELERATION STRUCTURES -----
+
+	// One operation over p_count records at src_records (each the operation's record size apart). Destinations are
+	// explicit: dst_addresses holds a uint64 address per record, where the structure is written; storage there
+	// must come from a buffer created with BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT, at least the size
+	// cluster_get_build_sizes() gives for one structure, aligned as the capabilities say. Scratch holds the size it
+	// gives for the whole operation; the driver aligns its address.
+	struct ClusterBuild {
+		ClusterOperationLimits limits;
+		uint32_t count = 0;
+		uint64_t src_records = 0;
+		uint64_t dst_addresses = 0;
+		uint64_t scratch = 0;
+		uint64_t implicit_data = 0; // With limits.implicit_destinations: the block the structures are packed into.
+		uint64_t src_count = 0; // Address of a uint32 count of records to build (at most count); 0: count.
+		uint64_t dst_sizes = 0; // Address of a uint32 per structure, its size once built; 0: none.
+	};
+
+	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() {
+		static MeshShaderCapabilities unsupported;
+		return unsupported;
+	}
+	virtual const ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() {
+		static ClusterAccelerationStructureCapabilities unsupported;
+		return unsupported;
+	}
+	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
+	virtual void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) {
+		r_size = 0;
+		r_scratch_size = 0;
+	}
+	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) {}
+	// A BLAS that refers to a cluster BLAS at p_address, for TLAS instances. It owns no storage and is never built.
+	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) { return AccelerationStructureID(); }
+
 	// ----- PIPELINE -----
 
 	struct PipelineShader {
@@ -927,6 +971,8 @@ public:
 	virtual void command_update_blas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset) = 0;
 	virtual void command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) = 0;
 	virtual void command_build_micromap(CommandBufferID p_cmd_buffer, const MicromapBuild &p_build) {}
+	// Full memory dependencies on both sides, as command_build_micromap().
+	virtual void command_build_clusters(CommandBufferID p_cmd_buffer, const ClusterBuild &p_build) {}
 	virtual void command_acceleration_structure_size_query_reset(CommandBufferID p_cmd_buffer, QueryPoolID p_pool_id, uint32_t p_first_query, uint32_t p_query_count) {}
 	virtual void command_acceleration_structure_write_compacted_size(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, QueryPoolID p_pool_id, uint32_t p_query) {}
 	virtual void command_copy_acceleration_structure_compact(CommandBufferID p_cmd_buffer, AccelerationStructureID p_src, AccelerationStructureID p_dst) {}
@@ -1105,6 +1151,13 @@ public:
 		r_allocation_count = 0;
 		r_block_bytes = 0;
 		r_block_count = 0;
+	}
+	// The free space inside the allocator's device-local blocks as separate ranges: how many, and the largest. Many small
+	// ranges and a largest range below the typical request size = fragmentation (freed space new allocations can't use).
+	// Walks every block: call at report frequency, never per frame. 0 when the driver can't tell.
+	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
+		r_range_count = 0;
+		r_largest_range = 0;
 	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);

@@ -52,6 +52,8 @@ public:
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) = 0;
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) = 0;
 	virtual void set_lod_bias(float p_lod_bias) = 0;
+	// The most the material moves a vertex from rest, metres (vertex_motion_bound; negative: not declared).
+	virtual void set_motion_bound(float p_metres) {}
 	virtual void set_layer_mask(uint32_t p_layer_mask) = 0;
 	virtual void set_fade_range(bool p_enable_near, float p_near_begin, float p_near_end, bool p_enable_far, float p_far_begin, float p_far_end) = 0;
 	virtual void set_parent_fade_alpha(float p_alpha) = 0;
@@ -82,6 +84,13 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) {}
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) {}
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
+	// Draw this part MultiMesh's mesh under each record of the base MultiMesh (RenderingServer.mesh_set_parts), each
+	// record drawing every part record; RID(): draw the base. Only when the renderer supports it
+	// (RendererSceneRender::geometry_instance_supports_assembly_parts()).
+	virtual void set_assembly_part(RID p_part_multimesh) {}
+	// A part of a single instance's mesh (RenderingServer.mesh_set_parts): the instance's transform is the assembly's
+	// (the shaders' ASSEMBLY_MATRIX), not its records'.
+	virtual void set_assembly_single_owner(bool p_enable) {}
 };
 
 // Base implementation of RenderGeometryInstance shared by internal renderers.
@@ -102,6 +111,7 @@ public:
 	bool non_uniform_scale = false;
 	float lod_model_scale = 1.0;
 	float lod_bias = 0.0;
+	float motion_bound = -1.0f;
 	float sorting_offset = 0.0;
 	bool use_aabb_center = true;
 
@@ -158,6 +168,7 @@ public:
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) override;
 	virtual void set_lod_bias(float p_lod_bias) override;
+	virtual void set_motion_bound(float p_metres) override { motion_bound = p_metres; }
 	virtual void set_layer_mask(uint32_t p_layer_mask) override;
 	virtual void set_fade_range(bool p_enable_near, float p_near_begin, float p_near_end, bool p_enable_far, float p_far_begin, float p_far_end) override;
 	virtual void set_parent_fade_alpha(float p_alpha) override;
