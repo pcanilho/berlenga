@@ -134,6 +134,9 @@ private:
 		SCENE_DATA_FLAGS_PEEL_ACTIVE = 1 << 13, // the transparent pass, with a peeled screen copy
 		SCENE_DATA_FLAGS_PEEL_FRONT_COLOR = 1 << 14, // the front layer, in colour
 		SCENE_DATA_FLAGS_BAKE_PASS = 1 << 15, // render_material()'s bake pass: the material writes BAKE_OUTPUT0..3
+		// One-call motion vectors (docs/ideas/gpu-driven-plants.md, step 3g): materials writing PREVIOUS_VERTEX skip
+		// the previous-frame vertex() call (rendering/gpu_driven/motion_previous_vertex, read every frame).
+		SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX = 1 << 17, // 16: STF (coordinator allocation)
 		SCENE_DATA_FLAGS_MAX
 	};
 
