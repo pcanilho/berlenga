@@ -1,2 +1,0 @@
-### Added
-- DLSS Ray Reconstruction: specular motion vectors follow each reflector's curvature (thin mirror equation), so reflections in car bodies, chrome and curved panels stop smearing; primary surface replacement only runs on mirrors flat over the reflection distance. Setting `rendering/pathtracing/curved_mirror_motion` (on). Path tracing debug view Mirror Guides (`Environment.RT_DEBUG_MIRROR_GUIDES`) shows the decision per pixel. From NVIDIA's path tracer branch.

@@ -19,10 +19,102 @@
 #include "geometry_page_builder.h"
 
 #include "core/error/error_macros.h"
+#include "core/math/math_funcs.h"
+#include "core/math/vector3.h"
 #include "core/templates/hash_map.h"
 #include "core/variant/variant.h"
 
 namespace {
+
+// Bounds of one cluster from the positions as the page stores them (float3), so culling matches what is drawn. The
+// meshoptimizer meshopt_computeClusterBounds scheme (Kapoulkine), done here because servers link before modules: a
+// sphere round every vertex (Ritter's two passes, then grown to hold the rest), a normal cone round the triangle
+// normals' mean, its axis as snorm8 and the cutoff widened by the quantization so the facing test stays conservative.
+// A cone wider than about 84 degrees (mean dot under 0.1) is not stored: such clusters face every way.
+void cluster_bounds(const uint8_t *p_positions, bool p_float3, uint32_t p_vertex_count, const LocalVector<uint8_t> &p_indices, GeometryPageBuilder::PageCluster &r_cluster) {
+	if (!p_float3 || p_vertex_count == 0) {
+		return; // No bounds: never culled.
+	}
+	LocalVector<Vector3> p;
+	p.resize(p_vertex_count);
+	for (uint32_t v = 0; v < p_vertex_count; v++) {
+		float f[3];
+		memcpy(f, p_positions + v * 12, 12);
+		p[v] = Vector3(f[0], f[1], f[2]);
+	}
+	// Ritter: the farthest point from vertex 0, then the farthest from it; grow for anything outside.
+	uint32_t a = 0;
+	for (uint32_t v = 1; v < p_vertex_count; v++) {
+		if (p[v].distance_squared_to(p[0]) > p[a].distance_squared_to(p[0])) {
+			a = v;
+		}
+	}
+	uint32_t b = a;
+	for (uint32_t v = 0; v < p_vertex_count; v++) {
+		if (p[v].distance_squared_to(p[a]) > p[b].distance_squared_to(p[a])) {
+			b = v;
+		}
+	}
+	Vector3 center = (p[a] + p[b]) * 0.5;
+	real_t radius = p[a].distance_to(p[b]) * 0.5;
+	for (uint32_t v = 0; v < p_vertex_count; v++) {
+		const real_t d = p[v].distance_to(center);
+		if (d > radius) {
+			const real_t grown = (radius + d) * 0.5;
+			center += (p[v] - center) * ((d - grown) / d);
+			radius = grown;
+		}
+	}
+	// Float rounding: every vertex stays inside.
+	for (uint32_t v = 0; v < p_vertex_count; v++) {
+		radius = MAX(radius, p[v].distance_to(center));
+	}
+	r_cluster.center[0] = float(center.x);
+	r_cluster.center[1] = float(center.y);
+	r_cluster.center[2] = float(center.z);
+	r_cluster.radius = float(radius) * (1.0f + 1e-6f) + 1e-7f;
+
+	LocalVector<Vector3> normals;
+	Vector3 sum;
+	for (uint32_t i = 0; i + 2 < p_indices.size(); i += 3) {
+		const Vector3 n = (p[p_indices[i + 1]] - p[p_indices[i]]).cross(p[p_indices[i + 2]] - p[p_indices[i]]);
+		const real_t len = n.length();
+		if (len > 0) {
+			normals.push_back(n / len);
+			sum += n / len;
+		}
+	}
+	r_cluster.cone_cutoff = 127;
+	if (normals.is_empty() || sum.length() == 0) {
+		return;
+	}
+	Vector3 axis = sum.normalized();
+	int8_t q[3];
+	for (int k = 0; k < 3; k++) {
+		q[k] = int8_t(CLAMP(Math::round(axis[k] * 127.0), -127.0, 127.0));
+	}
+	// The cone round the axis the shader reads back.
+	const Vector3 qaxis = Vector3(q[0], q[1], q[2]).normalized();
+	if (qaxis == Vector3()) {
+		return;
+	}
+	real_t min_dot = 1;
+	for (const Vector3 &n : normals) {
+		min_dot = MIN(min_dot, n.dot(qaxis));
+	}
+	if (min_dot <= 0.1) {
+		return;
+	}
+	const real_t cutoff = Math::sqrt(1 - min_dot * min_dot);
+	const int cutoff_q = int(Math::ceil(cutoff * 127.0)) + 1;
+	if (cutoff_q >= 127) {
+		return;
+	}
+	for (int k = 0; k < 3; k++) {
+		r_cluster.cone_axis[k] = q[k];
+	}
+	r_cluster.cone_cutoff = int8_t(cutoff_q);
+}
 
 _FORCE_INLINE_ uint32_t align16(uint32_t p_value) {
 	return (p_value + 15u) & ~15u;
@@ -50,7 +142,7 @@ bool localize_cluster(const GeometryPageBuilder::Input &p_input, uint32_t p_clus
 	r_indices.clear();
 	const uint32_t first = p_input.cluster_first_index[p_cluster];
 	const uint32_t count = p_input.cluster_index_count[p_cluster];
-	if (count % 3 != 0 || count / 3 > GeometryPageBuilder::MAX_CLUSTER_TRIANGLES) {
+	if (count == 0 || count % 3 != 0 || count / 3 > GeometryPageBuilder::MAX_CLUSTER_TRIANGLES) { // Counts are stored minus one.
 		return false;
 	}
 	HashMap<uint32_t, uint32_t> local;
@@ -123,10 +215,10 @@ Vector<uint8_t> write_page(const GeometryPageBuilder::Input &p_input, const Pend
 			localize_cluster(p_input, cluster, local_vertices, local_indices); // Checked by group_bytes().
 			B::PageCluster &pc = clusters[cluster_at++];
 			pc.source_cluster = cluster;
-			pc.first_vertex = vertex_at;
+			pc.first_vertex = uint16_t(vertex_at); // Checked by group_bytes(): a page holds far fewer than 65536 vertices.
 			pc.index_offset = index_at;
-			pc.vertex_count = uint16_t(local_vertices.size());
-			pc.triangle_count = uint16_t(local_indices.size() / 3);
+			pc.vertex_count_minus_one = uint8_t(local_vertices.size() - 1);
+			pc.triangle_count_minus_one = uint8_t(local_indices.size() / 3 - 1);
 			const uint32_t position_first = p_input.cluster_position_first.is_empty() ? B::Input::INVALID_POSITIONS : p_input.cluster_position_first[cluster];
 			for (uint32_t s = 0; s < p_input.streams.size(); s++) {
 				const B::Stream &stream = p_input.streams[s];
@@ -140,6 +232,7 @@ Vector<uint8_t> write_page(const GeometryPageBuilder::Input &p_input, const Pend
 				}
 			}
 			memcpy(w + index_at, local_indices.ptr(), local_indices.size());
+			cluster_bounds(w + header.stream_offsets[p_input.position_stream] + uint64_t(vertex_at) * 12, p_input.streams[p_input.position_stream].stride == 12, local_vertices.size(), local_indices, pc);
 			index_at += local_indices.size();
 			vertex_at += local_vertices.size();
 		}
@@ -171,7 +264,8 @@ Error GeometryPageBuilder::build(const Input &p_input, Output &r_output) {
 	ERR_FAIL_COND_V(p_input.group_cluster_count.size() != group_count, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_input.group_parent_offsets.size() != group_count + 1, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(p_input.cluster_first_index.size() != p_input.cluster_index_count.size(), ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_input.page_size < 4096 || p_input.page_size % 16 != 0, ERR_INVALID_PARAMETER);
+	// Page vertex indices are 16-bit (PageCluster::first_vertex); a vertex takes at least 4 bytes per stream.
+	ERR_FAIL_COND_V(p_input.page_size < 4096 || p_input.page_size % 16 != 0 || p_input.page_size > 65536 * 4, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V(!p_input.cluster_position_first.is_empty() && (p_input.cluster_position_first.size() != p_input.cluster_first_index.size() ||
 			p_input.position_stream >= p_input.streams.size() || p_input.streams[p_input.position_stream].stride != 12 || p_input.override_positions == nullptr), ERR_INVALID_PARAMETER);
 
@@ -276,10 +370,10 @@ bool GeometryPageBuilder::read_cluster(const uint8_t *p_page, uint32_t p_page_si
 	ERR_FAIL_UNSIGNED_INDEX_V(p_cluster, header.cluster_count, false);
 	PageCluster cluster;
 	memcpy(&cluster, p_page + header.clusters_offset + p_cluster * sizeof(PageCluster), sizeof(cluster));
-	ERR_FAIL_COND_V(cluster.index_offset + cluster.triangle_count * 3u > header.size, false);
-	for (uint32_t i = 0; i < cluster.triangle_count * 3u; i++) {
+	ERR_FAIL_COND_V(cluster.index_offset + cluster.triangle_count() * 3u > header.size, false);
+	for (uint32_t i = 0; i < cluster.triangle_count() * 3u; i++) {
 		const uint8_t local = p_page[cluster.index_offset + i];
-		ERR_FAIL_COND_V(local >= cluster.vertex_count, false);
+		ERR_FAIL_COND_V(local >= cluster.vertex_count(), false);
 		r_page_vertex_indices.push_back(cluster.first_vertex + local);
 	}
 	return true;

@@ -8099,7 +8099,20 @@ RenderGeometryInstance *RenderForwardClustered::geometry_instance_create(RID p_b
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	uint64_t frame = RSG::rasterizer->get_frame_number();
-	if (frame != prev_transform_change_frame) {
+	if (!transform_set) {
+		// A new instance (a new base, or a mesh LOD swapped in by instance_set_base) has no previous frame to move
+		// from: it starts where it is, as after a teleport. Marking it moved drew it in the motion pass with motion
+		// vectors from the identity transform.
+		transform_set = true;
+		prev_transform = p_transform;
+		prev_transform_change_frame = frame;
+		transform_status = TransformStatus::TELEPORTED;
+		RenderForwardClustered::get_singleton()->_motion_age_add(this);
+	} else if (p_transform == transform) {
+		// The scene cull sets the transform again whenever it updates the instance for any reason (its bounds after a
+		// mesh or MultiMesh change, a dependency): only a changed transform is a move (render_raytracing's _moved()
+		// already treats it so). A terrain re-cached after each material change drew in the motion pass.
+	} else if (frame != prev_transform_change_frame) {
 		prev_transform = transform;
 		prev_transform_change_frame = frame;
 		transform_status = TransformStatus::MOVED;
