@@ -846,14 +846,20 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
-		SafeFlag cancelled; // Its surface went, or the server is closing: a build not yet started skips its work.
+		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
 		// Results.
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
 	};
-	LocalVector<ClusterBuild *> cluster_builds;
+	// Builds wait here (main thread only) until a worker slot frees: at most _cluster_builds_running_max() run at
+	// once, so a scene that makes and frees meshes faster than the workers finish holds only the arrays of meshes
+	// still alive (a waiting build of a freed surface is dropped at once, its arrays with it).
+	LocalVector<ClusterBuild *> cluster_build_queue;
+	LocalVector<ClusterBuild *> cluster_builds; // submitted to the worker pool
 	uint64_t cluster_build_next = 1;
 	static void _cluster_build_task(void *p_build);
+	static void _cluster_build_run(ClusterBuild *p_build);
+	void _cluster_builds_submit();
 	void _surface_free_clusters(Mesh::Surface &r_surface);
 	// Attaches the builds the workers finished (from the renderer, once per frame).
 	void process_cluster_builds();

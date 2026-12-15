@@ -759,6 +759,10 @@ Files extracted from upstream repository:
 - `LICENSE.md`
 - `demo/clusterlod.h` (cluster LOD hierarchy builder, MIT, same author; Berlenga GPU-driven raster, at the same commit)
 
+Patches:
+
+- `0001-clusterlod-abort.patch` (Berlenga: an output callback returning `clodAbort` stops `clodBuild`, so a cancelled mesh cluster build stops early)
+
 
 ## mingw-std-threads
 

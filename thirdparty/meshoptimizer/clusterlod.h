@@ -135,6 +135,8 @@ struct clodGroup
 
 // gets called for each group in sequence
 // returned value gets saved for clusters emitted from this group (clodCluster::refined)
+// Berlenga: returning clodAbort stops the build after this group (the caller's work was cancelled)
+#define clodAbort (-2147483647 - 1)
 typedef int (*clodOutput)(void* output_context, clodGroup group, const clodCluster* clusters, size_t cluster_count);
 
 #ifdef __cplusplus
@@ -628,7 +630,8 @@ size_t clodBuild(clodConfig config, clodMesh mesh, void* output_context, clodOut
 			if (simplified.size() > merged.size() * config.simplify_threshold)
 			{
 				bounds.error = FLT_MAX; // terminal group, won't simplify further
-				outputGroup(config, mesh, clusters, groups[i], bounds, depth, output_context, output_callback);
+				if (outputGroup(config, mesh, clusters, groups[i], bounds, depth, output_context, output_callback) == clodAbort)
+					return 0;
 				continue; // simplification is stuck; abandon the merge
 			}
 
@@ -637,6 +640,8 @@ size_t clodBuild(clodConfig config, clodMesh mesh, void* output_context, clodOut
 
 			// output the new group with all clusters; the resulting id will be recorded in new clusters as clodCluster::refined
 			int refined = outputGroup(config, mesh, clusters, groups[i], bounds, depth, output_context, output_callback);
+			if (refined == clodAbort)
+				return 0;
 
 			// discard clusters from the group - they won't be used anymore
 			for (size_t j = 0; j < groups[i].size(); ++j)

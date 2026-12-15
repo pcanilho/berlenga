@@ -1487,38 +1487,32 @@ void grass_blade_stand(vec3 base_w, mat3 to_local, float rnd, inout float h, ino
 			// them.
 			w *= 1.0 - graze * (0.45 + 0.2 * fract(rnd * 9.13));
 		}
-		mat3 to_local = inverse(mat3(MODEL_MATRIX));
-		// Deer lawns (Putman 1986; Kuijper et al. 2009): where deer graze hard the blades are bitten down to about
-		// graze_height, a few new leaves a little over it; the blade keeps its width, so the turf reads dense and even.
-		v_graze = 0.0;
-		float crop = 1.0;
-		if (graze_rect.z > 0.0) {
-			vec2 guv = (base_w.xz - graze_rect.xy) / graze_rect.zw;
-			if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
-				vec2 gr = textureLod(graze_map, guv, 0.0).rg;
-				v_graze = gr.r;
-				// Boar rooting (g: the share torn out): those blades are gone, the rest stand short and thin on the
-				// turned soil.
-				if (fract(rnd * 7.77) < gr.g) {
+	}
+	// Drylands (climate_bare, WorldContracts::bare_patch): the sward grows in the clumps of cover, none on the bare soil
+	// between them, which the terrain material draws from the same pattern. The patch's edge is a few centimetres of
+	// the noise, so its blades thin out across it rather than stop on a line.
+	// A cold summer's share is bare too (WorldContracts::bare_share_for_july: tundra's open cover), and what grows
+	// there is low (stature_for_july, as VegetationField3D's cover plants).
+	if (climate_bare) {
+		float cb = wc_climate_bare(base_w);
+		if (cb > 0.0 && fract(rnd * 23.17) < wc_bare_patch(base_w, cb, 0.0)) {
+			h = 0.0;
+			w = 0.0;
+		}
+		h *= wc_climate_stature(base_w);
+		// Frost-sorted ground (RockField3D frost_sorting, terrain_frost_map: r the gate, g the stones' share): the
+		// fine centres are churned by frost heave every year and stay almost bare, the plants keep to the margins
+		// against the stone borders, and few of them (D'Amico et al. 2015, sorted circles in the Alps: "almost bare
+		// centers and better vegetated margins"). Kept at about a fiftieth on the centres and the stones, a fifth
+		// on the margins.
+		if (terrain_frost_rect.z > 0.0) {
+			vec2 fuv = (base_w.xz - terrain_frost_rect.xy) / terrain_frost_rect.zw;
+			if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
+				vec2 fr = textureLod(terrain_frost_map, fuv, 0.0).rg;
+				if (fr.x > 0.0 && fract(rnd * 31.71) >= mix(1.0, wc_sorted_keep(fr.y), fr.x)) {
 					h = 0.0;
 					w = 0.0;
 				}
-				h *= 1.0 - 0.5 * gr.g;
-				// Not one even height: grazers bite patchily (patch grazing; Adler, Raff and Lauenroth 2001), keeping some
-				// patches close-cropped and leaving others, by dung or unpalatable plants, as taller roughs, a mosaic at a
-				// metre and a few metres; within it each blade stands at its own bite, a few just regrown (skewed tall).
-				float mosaic = grass_noise(base_w.xz * 1.3 + 3.1) * 0.55 + grass_noise(base_w.xz * 0.31 + 17.0) * 0.45;
-				float patch_h = mix(0.65, 1.5, smoothstep(0.3, 0.75, mosaic)) * (1.0 + 1.2 * smoothstep(0.72, 0.86, mosaic));
-				float bite = fract(rnd * 5.31);
-				float crop_h = graze_height * patch_h * (0.5 + 0.8 * bite * bite + (fract(rnd * 3.17) < 0.12 ? 0.6 : 0.0));
-				float h_full = h;
-				h = mix(h, min(h, crop_h), v_graze);
-				crop = clamp(h / max(h_full, 1e-4), 0.0, 1.0);
-				// Regrowth after a bite is fine young leaf: narrower blades keep the short turf from reading as teeth. A
-				// grazed sward is mostly perennial ryegrass, leaves 2 to 6 mm wide (Lolium perenne, Flora of China 22): 0.35
-				// to 0.55 of the meadow blade. The turf ground under the sward (get_ground_shader_code()) closes it between
-				// them.
-				w *= 1.0 - v_graze * (0.45 + 0.2 * fract(rnd * 9.13));
 			}
 		}
 	}
@@ -1627,8 +1621,9 @@ void grass_blade_stand(vec3 base_w, mat3 to_local, float rnd, inout float h, ino
 					h = 0.0;
 					w = 0.0;
 				}
-				h *= 1.0 - 0.35 * fairy.y;
-				v_fairy_dead = step(fract(rnd * 19.1), 0.9 * fairy.y);
+				h *= mix(1.0, 0.3, tread);
+			} else {
+				h *= 1.0 + 0.15 * form;
 			}
 		}
 	}
@@ -2073,85 +2068,84 @@ void vertex() {
 			}
 		}
 
-			v_t = t;
-			v_dry = rnd;
-			v_wet = 0.0;
-			v_frost = 0.0;
-			v_salt = grass_salt_burn(base_w.xz);
-			v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
-			v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
-			v_soft = 0.0;
-			// Softness with distance (docs/ideas/grass.md, "Colour without blotches"; Ghost of Tsushima, GDC 2021: normals
-			// blended towards a common normal with distance): past a few metres each blade's own facing and value flicker
-			// into speckle, so they ease towards the sward's: the normal towards the ground's up, the tint towards the large-
-			// scale drift. The meadow then reads as a mass of fine fibres (Planet Tech v5), not grit. Measured from the
-			// fade band's centre, so the shadow pass and the path tracer agree.
-			if (fade_band.w > 0.0) {
-				float soft_d = length(base_w.xz - fade_band.xy);
-				float soft = smoothstep(6.0, 35.0, soft_d);
-				v_soft = soft;
-				// Towards the ground's own normal, not straight up (Ghost of Tsushima; Pesce 2024, "Making a greener grass"),
-				// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
-				// over the far rings, where a blade is a pixel or less and its own facing only flickers.
-				vec3 ground_n = vec3(0.0, 1.0, 0.0);
-				if (shape && ground_data_rect.z > 0.0) {
-					vec2 ts = vec2(textureSize(ground_data_map, 0));
-					vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
-					vec2 du = vec2(1.0 / ts.x, 0.0);
-					vec2 dv = vec2(0.0, 1.0 / ts.y);
-					float hx = textureLod(ground_data_map, uv + du, 0.0).r - textureLod(ground_data_map, uv - du, 0.0).r;
-					float hz = textureLod(ground_data_map, uv + dv, 0.0).r - textureLod(ground_data_map, uv - dv, 0.0).r;
-					vec2 cell = 2.0 * ground_data_rect.zw / ts;
-					ground_n = normalize(vec3(-hx / cell.x, 1.0, -hz / cell.y));
-				}
-				float soft_mix = 0.55 * soft;
-				if (ring_blade) {
-					soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
-				}
-				NORMAL = normalize(mix(NORMAL, normalize(to_local * ground_n), soft_mix));
-				v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
+		v_t = t;
+		v_dry = rnd;
+		v_wet = 0.0;
+		v_frost = 0.0;
+		v_salt = grass_salt_burn(base_w.xz);
+		v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
+		v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
+		v_soft = 0.0;
+		// Softness with distance (docs/ideas/grass.md, "Colour without blotches"; Ghost of Tsushima, GDC 2021: normals
+		// blended towards a common normal with distance): past a few metres each blade's own facing and value flicker
+		// into speckle, so they ease towards the sward's: the normal towards the ground's up, the tint towards the large-
+		// scale drift. The meadow then reads as a mass of fine fibres (Planet Tech v5), not grit. Measured from the
+		// fade band's centre, so the shadow pass and the path tracer agree.
+		if (fade_band.w > 0.0) {
+			float soft_d = length(base_w.xz - fade_band.xy);
+			float soft = smoothstep(6.0, 35.0, soft_d);
+			v_soft = soft;
+			// Towards the ground's own normal, not straight up (Ghost of Tsushima; Pesce 2024, "Making a greener grass"),
+			// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
+			// over the far rings, where a blade is a pixel or less and its own facing only flickers.
+			vec3 ground_n = vec3(0.0, 1.0, 0.0);
+			if (shape && ground_data_rect.z > 0.0) {
+				vec2 ts = vec2(textureSize(ground_data_map, 0));
+				vec2 uv = (base_w.xz - ground_data_rect.xy) / ground_data_rect.zw;
+				vec2 du = vec2(1.0 / ts.x, 0.0);
+				vec2 dv = vec2(0.0, 1.0 / ts.y);
+				float hx = textureLod(ground_data_map, uv + du, 0.0).r - textureLod(ground_data_map, uv - du, 0.0).r;
+				float hz = textureLod(ground_data_map, uv + dv, 0.0).r - textureLod(ground_data_map, uv - dv, 0.0).r;
+				vec2 cell = 2.0 * ground_data_rect.zw / ts;
+				ground_n = normalize(vec3(-hx / cell.x, 1.0, -hz / cell.y));
 			}
-			// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
-			// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
-			// across the blades, as on hair. Tangent across the blade, square to the normal, so raster and the path
-			// tracer (which squares it) agree.
-			if (shape) {
-				vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
-				TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
-				BINORMAL = normalize(cross(NORMAL, TANGENT));
+			float soft_mix = 0.55 * soft;
+			if (ring_blade) {
+				soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
 			}
-			// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
-			// post-fire green flush), fading over a year and a half; the plants' shader does the same.
-			v_flush = 0.0;
-			if (burn_flush_rect.z > 0.0) {
-				vec2 fuv = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
-				if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
-					v_flush = textureLod(burn_flush_map, fuv, 0.0).r;
-					v_tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), v_flush);
-				}
-			}
-			// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
-			v_tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), v_graze);
-			// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
-			v_tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
-			if (weather_map_rect.z > 0.0) {
-				vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
-				vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-				v_wet = textureLod(weather_state_map, uv, 0.0).g;
-				// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-				v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
-			}
-			if (weather_contact_rect.z > 0.0) {
-				// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
-				vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
-				vec2 ce = min(cuv, 1.0 - cuv);
-				float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
-				if (edge > 0.0) {
-					v_wet = max(v_wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
-				}
-			}
-			v_graze += 2.0 * round(crop * 255.0);
+			NORMAL = normalize(mix(NORMAL, normalize(to_local * ground_n), soft_mix));
+			v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
 		}
+		// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
+		// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
+		// across the blades, as on hair. Tangent across the blade, square to the normal, so raster and the path
+		// tracer (which squares it) agree.
+		if (shape) {
+			vec3 fib_t = across - dot(across, NORMAL) * NORMAL;
+			TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
+			BINORMAL = normalize(cross(NORMAL, TANGENT));
+		}
+		// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
+		// post-fire green flush), fading over a year and a half; the plants' shader does the same.
+		v_flush = 0.0;
+		if (burn_flush_rect.z > 0.0) {
+			vec2 fuv = (base_w.xz - burn_flush_rect.xy) / burn_flush_rect.zw;
+			if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
+				v_flush = textureLod(burn_flush_map, fuv, 0.0).r;
+				v_tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), v_flush);
+			}
+		}
+		// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
+		v_tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), v_graze);
+		// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
+		v_tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
+		if (weather_map_rect.z > 0.0) {
+			vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
+			vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
+			v_wet = textureLod(weather_state_map, uv, 0.0).g;
+			// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
+			v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
+		}
+		if (weather_contact_rect.z > 0.0) {
+			// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
+			vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
+			vec2 ce = min(cuv, 1.0 - cuv);
+			float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
+			if (edge > 0.0) {
+				v_wet = max(v_wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
+			}
+		}
+		v_graze += 2.0 * round(crop * 255.0);
 	}
 }
 
