@@ -189,6 +189,10 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 				continue;
 			}
 			if (e[3] == 0) {
+				Table *t = tables.getptr(e[0]);
+				if (t) {
+					t->last_request_frame = frame;
+				}
 				float priority;
 				memcpy(&priority, &e[2], sizeof(float));
 				p_streaming->request_group(e[0], e[1], priority);
@@ -269,6 +273,15 @@ GeometryPageRaster::Table *GeometryPageRaster::_get_table(void *p_mesh_surface, 
 		Table table;
 		if (mesh_storage->mesh_surface_get_page_raster_table(p_mesh_surface, table.words)) {
 			table.row_count = table.words[MeshStorage::PAGE_RASTER_HEADER_WORDS - 1];
+			// Rows are sorted by their own group's error, largest first: the root groups' rows lead.
+			while (table.root_rows < table.row_count) {
+				float error;
+				memcpy(&error, table.words.ptr() + MeshStorage::PAGE_RASTER_HEADER_WORDS + table.root_rows * MeshStorage::PAGE_RASTER_ROW_WORDS + 4, sizeof(float));
+				if (error < 1e30f) {
+					break;
+				}
+				table.root_rows++;
+			}
 			table_layout_dirty = true; // Placed at the next frame's begin.
 		} else {
 			table.words.clear(); // Cached: this surface can't be drawn by pages.
@@ -322,7 +335,9 @@ uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_
 		slots = p_multimesh->count * MAX(p_multimesh->bands, 1u);
 		const uint64_t most = MIN(uint64_t(t->row_count) * slots, uint64_t(MULTIMESH_MAX_ENTRIES));
 		const uint64_t guess = t->multimesh_entries ? uint64_t(t->multimesh_entries) + t->multimesh_entries / 4 : uint64_t(slots) * 8;
-		entries = uint32_t(MIN(most, MAX(guess, uint64_t(MIN(t->row_count, 4096u)))));
+		// At least every copy's root cut: a copy whose own cut does not fit draws its roots (MODE_TRAVERSE_MM).
+		const uint64_t roots = MIN(uint64_t(t->root_rows) * slots, uint64_t(MULTIMESH_MAX_ENTRIES));
+		entries = uint32_t(MAX(roots, MIN(most, MAX(guess, uint64_t(MIN(t->row_count, 4096u))))));
 	}
 	const uint32_t record_words = RECORD_HEADER_WORDS + entries * ENTRY_WORDS;
 	job_needed++;
@@ -375,6 +390,7 @@ uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_
 		job.records_lo = uint32_t(records_address);
 		job.records_hi = uint32_t(records_address >> 32);
 		job.records_size = p_multimesh->records_vec4s;
+		job.root_rows = t->root_rows;
 		max_slots = MAX(max_slots, slots);
 		if (!record_buffers.has(p_multimesh->records)) {
 			record_buffers.push_back(p_multimesh->records);
@@ -385,10 +401,17 @@ uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_
 	draw_used += record_words;
 	jobs.push_back(job);
 	job_ready.push_back(0);
+	if (t->first_job_frame == 0) {
+		t->first_job_frame = frame;
+	}
+	if (!t->warm && frame - t->first_job_frame > WARM_FRAMES && frame - t->last_request_frame > WARM_FRAMES) {
+		t->warm = true;
+	}
+
 	max_rows = MAX(max_rows, t->row_count);
 	stats.jobs++;
 	stats.rows += t->row_count;
-	return index + 1;
+	return t->warm ? index + 1 : 0; // Warming up: the job runs for its requests, the vertex path draws.
 }
 
 bool GeometryPageRaster::_ensure_buffers(GeometryStreaming *p_streaming) {

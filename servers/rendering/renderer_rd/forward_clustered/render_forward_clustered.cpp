@@ -1538,14 +1538,26 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		// Mesh parts under MultiMesh records (PR 537) stay on the vertex path: the page traversal does not decode records x
 		// part records.
 		const bool paged = !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && _pages_wanted(surface);
-		const uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
-		if (cull_command && mm_cull.element_multi_view) {
-			instance_data.flags |= INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL; // Each record's cascade from CullListViews.
-		}
+		uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
+		bool multi_view = cull_command && mm_cull.element_multi_view;
 		mm_cull.element_multi_view = false;
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
 		uint32_t cluster_bands = 0;
-		const uint32_t page_job = !paged ? 0 : (cull_command ? ((instance_data.flags & INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL) ? 0 : _pages_element(surface, cull_command, cull_bands)) : ((inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? 0 : _pages_element(surface)));
+		const uint32_t page_job = !paged ? 0 : (cull_command ? (multi_view ? 0 : _pages_element(surface, cull_command, cull_bands)) : ((inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? 0 : _pages_element(surface)));
+		if (paged && !page_job && cull_command) {
+			// Off the page path in this view (its surface still warming up, its record spilled, or a multi-view job):
+			// the paged job (one band, no occlusion) only fed the traversal, and the vertex path draws from a cull job
+			// made for it, as for a surface that was never paged.
+			cull_bands = 1;
+			cull_band_skip = 0;
+			cull_job = 0xFFFFFFFF;
+			cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, false);
+			multi_view = cull_command && mm_cull.element_multi_view;
+			mm_cull.element_multi_view = false;
+		}
+		if (multi_view) {
+			instance_data.flags |= INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL; // Each record's cascade from CullListViews.
+		}
 		if (!page_job) {
 			// Mesh buffer residency (geometry-streaming-pool.md "Step 5c"): a surface off the page path draws from its
 			// buffers, made again here (before any draw list) if they were released.

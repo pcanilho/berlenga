@@ -119,9 +119,22 @@ Reference: vertex path with mesh LOD threshold 0. Main with PR 554.
 - Settled coverage is within 2% on every path. No path reaches 45 dB crops against the reference, the vertex path
   with its own LODs included: alpha-tested cards differ pixel by pixel (paged plants skip the card reduction by
   design, IN_CLUSTER_PAGES). Judge crops on the 4090 at 2560x1440 against the same reference, not at 45 dB.
-- While pages load, plants whose finer groups are requested show bare stalks for a few frames, and MultiMesh jobs
-  past their entry room (sized from a readback) drop clusters that frame (PAGE_RASTER_STATS overflows). Both settle
-  by frame 75 here. Repeated paged runs are byte-identical.
+- While pages loaded, plants showed bare stalks for a few frames (frame 20: -14.8% coverage against the vertex path at
+  the same frame). Two causes, both fixed (15 Dec, Paulo: no visible pop-in):
+  1. MultiMesh jobs past their entry room (sized from what the last frame drew, which grows as pages arrive) dropped
+     clusters that frame. Now each copy's cut takes its room as one block (a copy draws whole), the record is sized
+     from the cut each copy draws once its pages are in (residency left out: row_settled() in
+     geometry_page_traversal.glsl), and room is kept for every copy's root cut, which a copy that still does not fit
+     draws instead (roots are always resident, as Nanite's root pages). Overflows: only on a surface's first paged
+     frame, before any readback.
+  2. Coarser stand-ins drawn for groups still loading lose thin blades (the coverage bound holds where a group is
+     chosen for its error, not where it stands in closer). A streamed surface now draws from pages only once
+     GeometryPageRaster has read back no request for it for WARM_FRAMES (4) frames; until then its jobs run for their
+     requests and the vertex path draws it. Latched: later stand-ins are the usual streaming behind a moving view.
+  With both, frame 20 matches the vertex path byte for byte and frames 30-50 stay within 0.2% coverage.
+- Found on the way: a paged MultiMesh handed back to the vertex path (record spilled, multi-view shadow job) drew
+  nothing from its paged cull job (one band, no occlusion). It now gets a cull job of its own for the vertex path.
+- Repeated paged runs are byte-identical.
 - The meadow floor-walk bench (docs/bench/vegetation --floor) builds no foliage pages: its floor meshes are under
   rendering/gpu_driven/cluster_culling_min_triangles (4096).
 

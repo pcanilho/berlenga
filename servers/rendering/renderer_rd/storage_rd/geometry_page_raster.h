@@ -69,7 +69,10 @@ public:
 		uint32_t records_lo = 0;
 		uint32_t records_hi = 0;
 		uint32_t records_size = 0;
-		uint32_t mm_pad[8] = {};
+		// Rows of the surface's root groups (the table's first rows): the coarsest complete cut, always resident. A
+		// MultiMesh copy whose own cut does not fit the record draws these instead, so no copy ever goes missing.
+		uint32_t root_rows = 0;
+		uint32_t mm_pad[7] = {};
 	};
 	static_assert(sizeof(Job) == 192);
 
@@ -109,8 +112,15 @@ private:
 	struct Table {
 		uint32_t offset = 0xFFFFFFFFu; // In words of the table buffer; 0xFFFFFFFF: the surface can't be cut (cached).
 		uint32_t row_count = 0;
+		uint32_t root_rows = 0; // Leading rows whose own group is a root (error past 1e30, terminal).
 		LocalVector<uint32_t> words; // Host copy, for repacking.
 		uint32_t multimesh_entries = 0; // Entries a MultiMesh job of it needed last (read back), 0: none seen.
+		// Warm-up: a surface's jobs run (and request its pages) from its first job on, but add_job() hands them out
+		// only once a few frames have passed with no request read back for it, so its first frames are never coarse
+		// stand-ins for groups still loading: the vertex path draws it until then, as for a spilled job. Latched.
+		uint32_t first_job_frame = 0;
+		uint32_t last_request_frame = 0;
+		bool warm = false;
 	};
 
 	RenderingDevice *rd = nullptr;
@@ -157,6 +167,7 @@ private:
 
 	LocalVector<Job> jobs;
 	LocalVector<uint8_t> job_ready; // Dispatched: its record is written before any draw that reads it.
+	static constexpr uint32_t WARM_FRAMES = 4; // Frames without a request: more than the readback's latency.
 	uint32_t first_undispatched = 0;
 	uint32_t frame = 0;
 	bool requests_reset = false; // The first dispatch of the frame has emptied the request list.
