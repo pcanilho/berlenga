@@ -99,6 +99,28 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
 7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
    bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
    stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.
+   Research 15 Dec (latest first):
+   - van Antwerpen, Gautron, Biddulph, Kubisch, Schmid, Stich (NVIDIA), "Real-time Path Tracing of Massive Dynamic
+     Foliage", PACMCGIT 2026 (doi 10.1145/3820021): partitioned TLAS + automatic clustered LOD + opacity micromaps
+     that replace irreducible detail (twigs, needles, leaf clusters) with opacity masks, LOD and animation error
+     bounded in screen space, tens of millions of plants. Per the Jon Peddie write-up: 5 x 5 km, 60 M plants, RTX 4090,
+     60 fps at 1440p (DLSS to 4K), 1 spp, 2 bounces; 1 px error for edge collapse, 4 px for OMMs and instance merging;
+     the last level is three OMM planes per plant; rigid instances past an animation cutoff; small far plants stamped
+     into the terrain, large ones merged into one aggregate mesh per group; TLAS partitions of up to 1,024 instances.
+   - UE 5.7/5.9 Nanite Foliage voxels: raster only. Ray-traced shadows of voxelised Nanite Foliage come from the
+     fallback mesh (Epic forum, 31 Jan 2026: "the assemblies are too compute intensive to ray traverse"); VSM is the
+     suggested shadow path. No Epic number on voxel ray tracing.
+   - Gruen (AMD), "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026: tetrahedral cages, rays moved into the
+     static mesh's frame; 25,000 wind-animated plants, 80 GB / 300 ms of BVH work down to 1.7 GB / 3.3 ms (RX 9070 XT).
+     The fork already has tet cages (fork-cage-lod).
+   - Fabre et al. 2026 (arXiv 2604.13191): SGGX-per-voxel microgeometry LOD (6 bytes a lobe, 8^3 blocks), CPU volume
+     path tracer, fabrics and fibres; no hardware ray tracing.
+   - Wang et al. (NVIDIA), "Real-Time LOD Rendering with ReSTIR", SIGGRAPH 2026: reservoir reuse across LOD changes
+     through a shared UV space; needs consistent UVs across a plant's levels.
+   Reading: no shipped or published system path-traces voxel foliage on hardware RT; the one that path-traces forests
+   at this scale uses clustered triangle LOD, OMMs and aggregates. A voxel far LOD here would need its own traced form
+   (procedural AABB hit groups over bricks, or a triangle/OMM stand-in), or the path tracer and raster would disagree,
+   as UE's shadows do.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
 
 ## Shared steps (modules/vegetation/plant_parts.h)
