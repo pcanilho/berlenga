@@ -8599,7 +8599,7 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	float planes_error = 0.0f;
 	const RID planes = owner_mesh.is_valid() ? mesh_storage->mesh_get_parts_ray_planes(owner_mesh, planes_error) : RID();
 	const bool is_planes = planes.is_valid() && p_inst.assembly_part == planes;
-	const bool planes_on = planes.is_valid() && lod_threshold > 0.0f && !lod_orthogonal;
+	const bool planes_on = planes.is_valid() && lod_threshold > 0.0f && !lod_orthogonal && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_ray_planes");
 	if (is_planes && !planes_on) {
 		return; // The planes stand in for far parts only, which this view never has.
 	}
