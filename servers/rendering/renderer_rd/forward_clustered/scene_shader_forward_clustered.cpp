@@ -1118,7 +1118,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
-		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
+		actions.renames["IN_RT_REST"] = "SHADER_IN_RT_REST"; // True only in the path tracer's rest captures (rt_capture_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";

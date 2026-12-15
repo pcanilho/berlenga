@@ -2036,9 +2036,9 @@
 		<method name="instance_set_rt_rest_variants">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
-			<param index="1" name="variants_instance" type="RID" />
+			<param index="1" name="variants" type="RID[]" />
 			<description>
-				Gives the path tracer the rest variants of [param instance]'s MultiMesh: [param variants_instance] is a MultiMesh instance (usually never rastered, with no visible layers) whose copies are the canonical rest shapes, one per variant, drawn with the same mesh and material. Where the path tracer rests [param instance] (a shader with [code]render_mode rt_vertex_rest_variants[/code]), it captures [param variants_instance] once with [code]IN_RT_REST[/code] true, one acceleration structure per copy, and traces each copy of [param instance] as an instance of the variant its [code]vertex()[/code] picks ([code]RT_REST_VARIANT[/code]), placed by [code]RT_REST_TRANSFORM[/code]. Many instances may share one [param variants_instance]. An invalid RID unlinks it.
+				Gives the path tracer the rest variants of [param instance]'s MultiMesh. [param variants] are instances of one copy each (MultiMesh instances with the record at identity, usually never rastered, with no visible layers), drawn with the same mesh and material: variant [code]i[/code] is [code]variants[i][/code]. Where the path tracer rests [param instance] (a shader with [code]render_mode rt_vertex_rest_variants[/code]), it captures each variant once with [code]IN_RT_REST[/code] true, and traces each copy of [param instance] as an instance of the variant its [code]vertex()[/code] picks ([code]RT_REST_VARIANT[/code]), placed by [code]RT_REST_TRANSFORM[/code]. A variant is never traced on its own. Many instances may share the same variants. An empty array unlinks them.
 			</description>
 		</method>
 		<method name="instance_geometry_set_shader_parameter">

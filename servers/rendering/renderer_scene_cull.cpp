@@ -767,6 +767,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				_geometry_instance_set_shadow_casting(geom->geometry_instance, instance);
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
 				geom->geometry_instance->set_rt_rest_variants(instance->rt_rest_variants);
+				geom->geometry_instance->set_rt_rest_variant_source(instance->rt_rest_variant_source);
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -1558,14 +1559,26 @@ void RendererSceneCull::_instance_update_shadow_casting(Instance *p_instance) {
 	_instance_queue_update(p_instance, false, true);
 }
 
-void RendererSceneCull::instance_set_rt_rest_variants(RID p_instance, RID p_variants_instance) {
+void RendererSceneCull::instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
-	ERR_FAIL_COND(p_variants_instance.is_valid() && !instance_owner.owns(p_variants_instance));
+	Vector<RID> variants;
+	variants.resize(p_variants.size());
+	for (int i = 0; i < p_variants.size(); i++) {
+		const RID rid = p_variants[i];
+		ERR_FAIL_COND_MSG(!instance_owner.owns(rid), "Rest variants must be instance RIDs.");
+		variants.write[i] = rid;
+		// Each variant's own geometry is captured once with IN_RT_REST and traced only through the linked copies.
+		Instance *variant = instance_owner.get_or_null(rid);
+		variant->rt_rest_variant_source = true;
+		if ((1 << variant->base_type) & RSE::INSTANCE_GEOMETRY_MASK && variant->base_data) {
+			static_cast<InstanceGeometryData *>(variant->base_data)->geometry_instance->set_rt_rest_variant_source(true);
+		}
+	}
 
-	instance->rt_rest_variants = p_variants_instance;
+	instance->rt_rest_variants = variants;
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
-		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_rest_variants(p_variants_instance);
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_rest_variants(variants);
 	}
 }
 

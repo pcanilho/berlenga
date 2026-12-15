@@ -20,6 +20,11 @@
 #else
 #define SHADER_IN_PATH_TRACER false
 #endif
+#ifdef MODE_RT_CAPTURE
+#define SHADER_IN_RT_REST rt_capture_in_rest()
+#else
+#define SHADER_IN_RT_REST false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -926,6 +931,7 @@ void main() {
 #else
 #define SHADER_IN_PATH_TRACER false
 #endif
+#define SHADER_IN_RT_REST false
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true

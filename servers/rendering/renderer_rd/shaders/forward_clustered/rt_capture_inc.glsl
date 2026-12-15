@@ -19,6 +19,9 @@ struct RTCaptureDraw {
 #define RT_CAPTURE_FLAG_TANGENT (1u << 1)
 // A second block in the same layout holds the vertex() inputs, the rest pose the hit re-runs vertex() on.
 #define RT_CAPTURE_FLAG_REST (1u << 2)
+// IN_RT_REST is true in this draw: the rest variants of a material (render_mode rt_vertex_rest_variants), captured
+// once, and the record pass, which reads each copy's RT_REST_VARIANT and RT_REST_TRANSFORM.
+#define RT_CAPTURE_FLAG_IN_REST (1u << 3)
 
 // Indexed by draw_call.instance_index so the push constant layout stays untouched.
 layout(set = RT_CAPTURE_UNIFORM_SET, binding = 0, std430) restrict readonly buffer RTCaptureParams {
@@ -53,6 +56,10 @@ vec2 rt_capture_tangent_to_oct(vec3 p_t, float p_sign) {
 	o.y = o.y * 0.5 + 0.5;
 	o.y = p_sign >= 0.0 ? o.y : 1.0 - o.y;
 	return o;
+}
+
+bool rt_capture_in_rest() {
+	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_IN_REST);
 }
 
 vec3 rt_capture_transform_dir(RTCaptureDraw p_draw, vec3 p_dir) {

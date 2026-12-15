@@ -219,6 +219,7 @@ public:
 		DRAW_FLAG_NORMAL = 1u << 0,
 		DRAW_FLAG_TANGENT = 1u << 1,
 		DRAW_FLAG_REST = 1u << 2,
+		DRAW_FLAG_IN_REST = 1u << 3, // IN_RT_REST true: rest variant captures and the rest record pass.
 	};
 
 	// Must match RTCaptureDraw in rt_capture_inc.glsl (std430).

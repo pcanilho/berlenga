@@ -434,7 +434,8 @@ public:
 		RSE::ShadowCastingSetting cast_shadows;
 		BitField<RSE::ShadowRenderer> shadow_renderers = RSE::SHADOW_RENDERER_ALL;
 		RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO;
-		RID rt_rest_variants; // instance_set_rt_rest_variants(): the instance whose copies are its rest variants.
+		bool rt_rest_variant_source = false; // Linked as another instance's rest variant.
+		Vector<RID> rt_rest_variants; // instance_set_rt_rest_variants(): one-copy instances, the rest variants in order.
 
 		bool casts_shadow_in(RSE::ShadowRenderer p_renderer) const { return is_shadow_cast_by(cast_shadows, shadow_renderers, p_renderer); }
 
@@ -1281,7 +1282,7 @@ public:
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers);
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
-	virtual void instance_set_rt_rest_variants(RID p_instance, RID p_variants_instance);
+	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants);
 	virtual RenderGeometryInstance *instance_get_geometry_instance(RID p_instance) const;
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
