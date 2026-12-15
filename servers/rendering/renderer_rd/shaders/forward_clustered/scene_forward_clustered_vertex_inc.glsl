@@ -50,6 +50,7 @@ void vertex_shader(vec3 vertex_input,
 		in vec3 model_precision,
 #endif
 		out vec4 screen_pos) {
+	global_shadow_texel = scene_data.shadow_texel;
 	vec4 instance_custom = vec4(0.0);
 #if defined(COLOR_USED)
 	color_interp = color_attrib;
@@ -817,6 +818,41 @@ void vertex_stage_main() {
 	global_time = scene_data_block.data.time;
 	global_prev_time = scene_data_block.prev_data.time;
 	global_previous_frame = false;
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+	if (sc_shadow_views()) {
+		// The cascade: from the culled record's slot for a GPU-culled MultiMesh, else from the instance's flags. Its
+		// scene data already maps the cascade onto its rectangle of the atlas; the clip planes keep it there.
+		uint view_flags = instances.data[instance_index].flags;
+		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		uint view = bool(view_flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL) && cull_list != 0u ? cull_list_views.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
+		shadow_view_interp = view;
+		vertex_shader(vertex,
+#ifdef NORMAL_USED
+				normal,
+#endif
+#ifdef TANGENT_USED
+				tangent,
+				binormal,
+#endif
+				instance_index, draw_call.multimesh_motion_vectors_current_offset, shadow_views.data[view], instances.data[instance_index].transform,
+#ifdef USE_DOUBLE_PRECISION
+				instances.data[instance_index].model_precision.xyz,
+#endif
+				screen_position);
+		// rect: x min, x max, y min, y max of the cascade's rectangle in clip space (over w).
+		vec4 r = shadow_views.rect[view];
+		gl_ClipDistance[0] = VS_POSITION.x - r.x * VS_POSITION.w;
+		gl_ClipDistance[1] = r.y * VS_POSITION.w - VS_POSITION.x;
+		gl_ClipDistance[2] = VS_POSITION.y - r.z * VS_POSITION.w;
+		gl_ClipDistance[3] = r.w * VS_POSITION.w - VS_POSITION.y;
+		return;
+	}
+	shadow_view_interp = 0u;
+	gl_ClipDistance[0] = 1.0;
+	gl_ClipDistance[1] = 1.0;
+	gl_ClipDistance[2] = 1.0;
+	gl_ClipDistance[3] = 1.0;
+#endif
 	vertex_shader(vertex,
 #ifdef NORMAL_USED
 			normal,

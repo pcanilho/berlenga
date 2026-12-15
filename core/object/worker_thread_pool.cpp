@@ -233,6 +233,18 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 			}
 		}
 
+		if (unlikely(runlevel == RUNLEVEL_PRE_EXIT_LANGUAGES) && !task_queue.first() && !low_priority_task_queue.first()) {
+			// A thread that woke for the runlevel switch while a task was still queued did not count itself idle and
+			// went back to sleep; with the queues now empty, nothing else would wake it, and exit_languages_threads()
+			// would wait for it forever.
+			for (uint32_t i = 0; i < threads.size(); i++) {
+				if (!threads[i].pre_exited_languages && !threads[i].signaled) {
+					threads[i].cond_var.notify_one();
+					threads[i].signaled = true;
+				}
+			}
+		}
+
 		task_mutex.unlock();
 	}
 
