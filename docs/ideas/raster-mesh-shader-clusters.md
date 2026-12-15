@@ -135,3 +135,49 @@ causes, both against the vendors' guidance:
 No newer public source (2025-26) changes this guidance that I could find. BERLENGA_MESH_STATS=N prints draws, task
 groups, pairs and lane use every N frames, with what one row per copy would have launched. Lavapipe mesh_shadows
 checks (default, --only=shadow|opaque|occlusion, --flip, --count=2000) match the old build.
+
+## On PR 441's head, for main (15 Dec)
+
+Steps 1-5 of the stack (RD mesh shading, meshlets, shadow passes, prepass and opaque colour, task-stage occlusion
+with PR 441's depth pyramid) were ported onto PR 441's head as one series, so mesh shading can reach main without
+the rest of the stack. Everything is off by default (`meshlets`, `shadow_passes`, `opaque_passes`) until a 4090 A/B.
+
+Research checked again for this step (newest first):
+
+- Vulkanised 2026 (DevSH, mesh shading in practice): per-triangle culling in the mesh stage costs more than it saves
+  on tiled GPUs. Meshlet culling in the task stage is the part that pays. That matches this path: no per-triangle
+  culling until the 4090 numbers say otherwise.
+- interplayoflight, "Meshlet culling" (May 2025): frustum plus Hi-Z occlusion per meshlet was about 40% faster than
+  frustum alone on a dense scene. Same order as here (frustum, cone, then the depth pyramid).
+- Alan Wake 2 (Erik Jansson, Remedy, Digital Dragons 2024): 64-vertex, 64-triangle meshlets; culling per instance,
+  then per meshlet (frustum, contribution, Hi-Z), then per primitive in the mesh shader. Normal cones were tried and
+  not shipped. Hi-Z saved 2.2 ms; 173 M triangles went to 10.6 M.
+- AMD GPUOpen, mesh shader best practices (GDC 2024): up to 128 vertices and 256 triangles per meshlet, 128 threads,
+  compaction in the amplification (task) stage, a small payload.
+- NVIDIA, "Advanced API Performance: Mesh Shaders": 64 vertices and 126 triangles, payload at most 108 bytes; a mesh
+  path that culls nothing only redoes the fixed-function vertex work (why moving-vertex materials stay on the vertex
+  path, 8 Dec).
+- Nanite (UE 5.x) uses mesh shaders for its hardware raster of big triangles; the cluster DAG and streaming are
+  [geometry-streaming-pool.md](geometry-streaming-pool.md) and cluster-blas-main.md.
+
+The fork's meshlets (64 vertices, 124 triangles, 36-byte payload) sit inside both vendors' ranges.
+
+Port fixes found on lavapipe (the mesh_shadows bench compares the mesh path with the vertex path pixel for pixel):
+
+- `SHADER_VERSION_LAST` on PR 441 is the index of the last motion ubershader, not a count. The mesh variants now
+  start after it; before, the mesh depth variant shared that slot, a CPU device disabled it, and every mesh pipeline
+  failed and fell back to the vertex path (the bench said 0 differing pixels because nothing drew on the mesh path).
+- Shader container 6 (stack ec7a9ae8): raster uniforms are exactly vertex + fragment visible, so the mesh variants'
+  set 1 layout matches the uniform set built from the vertex variant.
+- PR 441's vertex code reads its record through `vertex_instance_index`, set only in the vertex `main()`. The mesh
+  stage now sets it from the task stage's instance offset (fade 0); before, every MultiMesh copy read record 0.
+- Draws that PR 441's GPU culling reduced to a survivor list (`cull_command`, `cluster_job`) keep the vertex path:
+  the task stage would have to walk that list. Reading the list in the task stage is a later step, if the A/B shows
+  the mesh path pays on plants.
+
+Forward-clustered set 1: the mesh Hi-Z and the two recheck lists moved from 44-46 to 51-53 (43-46 are PR 441's
+plants, 47 terrain VT, 48-49 single-pass cascades, 50 grass shadow LOD).
+
+Lavapipe after the fixes: shadow 0 px, occlusion 0 px (also with `--flip`), opaque 1 px at 1/255 (rounding).
+Full precheck passes (815 variants, spirv-val, smoke). Next: the raster page fetch (the mesh stage reads streamed
+pages through BDA, [geometry-streaming-pool.md](geometry-streaming-pool.md)).
