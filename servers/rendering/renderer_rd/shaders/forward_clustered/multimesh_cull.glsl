@@ -711,7 +711,9 @@ void main() {
 	// A mesh part's command draws each kept record's part records (Job.assembly), as many as its band's level keeps.
 	uvec4 assembly = jobs.data[k / 8u].assembly; // a job's counters: job x MM_CULL_MAX_BANDS (8) + band
 	uint band = k % 8u;
-	uint per = max(assembly_thin_parts(assembly.x, band == 0u ? assembly.y : assembly.y + assembly.z + band), 1u);
+	// Levels count past the surface's shadow-only ones (assembly.w): those thin nothing (MeshStorage::parts_thin_level()).
+	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
+	uint per = max(assembly_thin_parts(assembly.x, lod > assembly.w ? lod - assembly.w : 0u), 1u);
 	if (params.run == RUN_PHASE_2) {
 		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.
 		uint first = phase_one_counters.data[k];

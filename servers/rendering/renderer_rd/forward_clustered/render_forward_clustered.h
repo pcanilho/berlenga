@@ -86,8 +86,10 @@ protected:
 
 	// The part records kept at level of detail p_level (RendererRD::MeshStorage::parts_thinned(), from the assembly
 	// word's part count and thinning step; multimesh_cull.glsl and the scene shaders copy it bit for bit).
-	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_level) {
-		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, p_level);
+	// p_lod is a level of the part mesh surface whose first p_shadow_only_levels levels are shadow-only
+	// (MeshStorage::mesh_surface_get_shadow_only_lod_count()): they don't thin, as camera views skip them.
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(p_lod, p_shadow_only_levels));
 	}
 
 	enum {
@@ -1243,8 +1245,8 @@ protected:
 			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 			float shadow_thin[4];
 			// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
-			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()): band b's
-			// records each draw assembly_thin_parts([0], its level) part records.
+			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
+			// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
 			uint32_t assembly[4];
 		};
 		static_assert(sizeof(Job) == 336); // multimesh_cull.glsl Job, std430
