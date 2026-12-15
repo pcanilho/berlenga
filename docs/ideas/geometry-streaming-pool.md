@@ -187,6 +187,26 @@ Built and tested in the cloud, not yet wired to any surface (that needs PR 441's
 - Settings `rendering/streaming/geometry_pool_mb` (0 auto), `max_page_uploads` 64, `min_page_age_frames` 16.
   Memory report keys `geometry_pool`, `geometry_root` (tools/vram_gate.py counts them with mesh + multimesh).
 
+### Step 5, device side of the CLAS pool (15 Dec)
+
+Unblocked by main's RD cluster acceleration structures (#527). Built on the cloud, not yet used by the path tracer
+(the PT cut instantiates every frame until the cluster BLAS owner's cached-levels step and streaming RT use it):
+
+- RD: `CLUSTER_OPERATION_MOVE_OBJECTS` (`VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_MOVE_OBJECTS_NV`, explicit
+  destinations, `max_moved_bytes`, `cluster_encode_move()`), and `ClusterBuildInfo::dst_sizes` (the build writes each
+  structure's real size: an implicit-destination CLAS build into scratch then says what each group needs).
+- `servers/rendering/renderer_rd/storage_rd/clas_pool.*` + `shaders/clas_pool.glsl`: nvpro's per-frame order with
+  plain atomics (no subgroup operations, so lavapipe runs the same code): unload bits, free gaps per 4 MB sector
+  (empty sectors skip the scan), gaps binned by size, each load takes a gap of its size or up to 16 units bigger
+  (the whole gap, no slivers), else a max-size gap (its tail stays free unless smaller than 32 units), then one move
+  build whose record count the GPU writes. Host budget `guaranteed_loads()`: max-size gaps of the last status read
+  back, minus loads sent since; a load within it always finds a place.
+- Buffer "CLAS pool" = memory category `clas_pool` (tools/vram_gate.py counts it with the acceleration structures).
+  Setting `rendering/streaming/clas_pool_mb` (0 auto: VRAM / 48, 256 MB - 2 GB).
+- `BERLENGA_CLAS_POOL_SELFTEST=1` (lavapipe): 80 updates of random loads and unloads against a fake pool address
+  with a carry in the low word; every update checks no overlap, device bits = live allocations, sizes cover the CLAS,
+  per-cluster addresses, used units, and no load within the budget left unplaced.
+
 ## Not doing (now)
 
 - No sparse buffers or pool growth: fixed pools, quality scaling instead.

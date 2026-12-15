@@ -1690,6 +1690,11 @@ public:
 		// buffers are sized for). Lets compute passes decide the work without a readback.
 		RID count_buffer;
 		uint64_t count_offset = 0;
+		// Optional: the build writes each structure's size in bytes (a uint32 each, `count` of them) at
+		// dst_sizes_offset in this buffer (BUFFER_CREATION_DEVICE_ADDRESS_BIT). With implicit destinations that is
+		// the real size of each CLAS, which a persistent pool allocates by.
+		RID dst_sizes;
+		uint64_t dst_sizes_offset = 0;
 	};
 
 	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;
@@ -1698,6 +1703,8 @@ public:
 	void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst);
 	void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst);
 	void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst);
+	// A move record: the CLAS at p_src_address moves to the build's destination address of the same index.
+	void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst);
 	Error cluster_build(const ClusterBuildInfo &p_build);
 	// A BLAS for TLAS instances that is the cluster BLAS at p_offset in p_storage. It is never built; it is valid
 	// as long as the caller keeps that cluster BLAS built (cluster_build() before each TLAS build that changes

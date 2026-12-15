@@ -3587,6 +3587,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "rt_point_size";
+		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant"; // raytracing_custom_globals_inc.glsl
+		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";
 		actions.renames["VERTEX_ID"] = "rt_vertex_id";
 
@@ -3626,6 +3628,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
+		actions.renames["IN_RT_REST"] = "false"; // Hits run vertex() on the copy's own instance data.
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";

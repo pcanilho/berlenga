@@ -146,6 +146,10 @@ extends Node3D
 #                    GrassField3D.burn_recovery (2 years), short and sparse first; GRASS_NO_FLUSH=1 without the
 #                    regrowth flush (the before frame)
 #   GRASS_FIBRE=ab   with --out: also saves out_nofibre.png, the same frame with GrassField3D.fibre_shading 0
+#   GRASS_REST=ab    with --out: also saves out_rest.png, the blades in the path tracer's rest pose (IN_RT_REST on), and
+#                    out_restvar.png, each blade as its shared rest variant through its RT_REST_TRANSFORM (the variants'
+#                    binning error against out_rest.png; docs/ideas/grass.md, "Rest variants") and out_restfine.png
+#                    (bins a thousand times finer: the transform alone, equal to out_rest.png). Use with --wind=0,0.
 #   --undergrowth-edge  with --undergrowth: its edge from 1 m up, 3.5 m along it (--no-margin: no margin)
 #   --no-rock-foot   with --rocks: the floor species without PlantSpecies.rock_foot
 #   --undergrowth=bracken|bramble   a stand of it in the open meadow, framed from 5 m and 3 m up in side light; the sward
@@ -4574,6 +4578,20 @@ func _process(dt: float) -> void:
 			for i in 30:
 				await RenderingServer.frame_post_draw
 			get_viewport().get_texture().get_image().save_png(out.get_basename() + "_nofibre.png")
+		if OS.get_environment("GRASS_REST") == "ab":
+			# The rest pose, then the rest variants through their transforms, in place of the raster blades.
+			var rest_mat := grass.get_material() as ShaderMaterial
+			var rest_code: String = rest_mat.shader.code.replace("IN_RT_REST", "true")
+			for k in 3:
+				var rest_sh := Shader.new()
+				rest_sh.code = rest_code if k == 0 else rest_code.replace("shader_type spatial;", "shader_type spatial;\n#define GRASS_REST_SELF_TEST")
+				if k == 2:
+					# Bins a thousand times finer: the transform alone, which should match the rest pose to rounding.
+					rest_sh.code = rest_sh.code.replace("#define GRASS_REST_LEAN_BINS 16", "#define GRASS_REST_LEAN_BINS 1024").replace("#define GRASS_REST_ARC_BINS 9", "#define GRASS_REST_ARC_BINS 1023").replace("#define GRASS_REST_BITE_BINS 4", "#define GRASS_REST_BITE_BINS 1024")
+				rest_mat.shader = rest_sh
+				for i in 30:
+					await RenderingServer.frame_post_draw
+				get_viewport().get_texture().get_image().save_png(out.get_basename() + ["_rest.png", "_restvar.png", "_restfine.png"][k])
 	if _shot_i + 1 < _shots.size():
 		_next_shot()
 		return

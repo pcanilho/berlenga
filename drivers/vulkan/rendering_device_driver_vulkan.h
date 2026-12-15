@@ -255,6 +255,12 @@ private:
 	HashMap<uint32_t, VmaPool> small_allocs_pools;
 
 	VmaPool _find_or_create_small_allocs_pool(uint32_t p_mem_type_index);
+	// Acceleration structures built to be compacted keep their full-size storage only until the compacted copy lands
+	// (NVIDIA RTXMU: build and compacted results apart). In blocks of their own, the holes they leave never split the
+	// blocks long-lived buffers and compacted structures live in.
+	HashMap<uint32_t, VmaPool> as_build_pools;
+	VmaPool _find_or_create_as_build_pool(uint32_t p_mem_type_index);
+	BufferID _buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool);
 
 private:
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
@@ -829,11 +835,12 @@ public:
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) override final;
 	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) override final;
+	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) override final;
 	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) override final;
 
 private:
 	void _acceleration_structure_create(VkAccelerationStructureTypeKHR p_type, VkAccelerationStructureBuildSizesInfoKHR p_size_info, AccelerationStructureInfo *r_accel_info);
-	bool _acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info);
+	bool _acceleration_structure_create_storage(VkAccelerationStructureTypeKHR p_type, VkDeviceSize p_size, AccelerationStructureInfo *r_accel_info, bool p_to_compact = false);
 	AccelerationStructureID _blas_move_storage(AccelerationStructureInfo *p_accel_info, VkDeviceSize p_size);
 
 private:
@@ -988,6 +995,7 @@ public:
 	virtual uint64_t get_lazily_memory_used() override final;
 	virtual void get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) override final;
 	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) override final;
+	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;
 	virtual bool has_feature(Features p_feature) override final;

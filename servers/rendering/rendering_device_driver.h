@@ -913,6 +913,7 @@ public:
 		uint64_t scratch = 0;
 		uint64_t implicit_data = 0; // With limits.implicit_destinations: the block the structures are packed into.
 		uint64_t src_count = 0; // Address of a uint32 count of records to build (at most count); 0: count.
+		uint64_t dst_sizes = 0; // Address of a uint32 per structure, its size once built; 0: none.
 	};
 
 	virtual const ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() {
@@ -927,6 +928,7 @@ public:
 	virtual void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {}
 	virtual void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {}
 	virtual void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {}
+	virtual void cluster_encode_move(uint64_t p_src_address, uint8_t *r_dst) {}
 	// A BLAS that refers to a cluster BLAS at p_address, for TLAS instances. It owns no storage and is never built.
 	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) { return AccelerationStructureID(); }
 
@@ -1139,6 +1141,13 @@ public:
 		r_allocation_count = 0;
 		r_block_bytes = 0;
 		r_block_count = 0;
+	}
+	// The free space inside the allocator's device-local blocks as separate ranges: how many, and the largest. Many small
+	// ranges and a largest range below the typical request size = fragmentation (freed space new allocations can't use).
+	// Walks every block: call at report frequency, never per frame. 0 when the driver can't tell.
+	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) {
+		r_range_count = 0;
+		r_largest_range = 0;
 	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);
