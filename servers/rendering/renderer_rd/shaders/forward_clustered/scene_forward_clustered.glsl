@@ -491,6 +491,14 @@ void vertex_shader(vec3 vertex_input,
 	float z_clip_scale = 1.0;
 #endif
 
+// The path tracer's rest variant outputs (RT_REST_VARIANT, RT_REST_TRANSFORM): only its record pass reads them.
+#ifdef RT_REST_VARIANT_USED
+	int rt_rest_variant = -1;
+#endif
+#ifdef RT_REST_TRANSFORM_USED
+	mat4 rt_rest_transform = mat4(1.0);
+#endif
+
 	float roughness_highp = 1.0;
 
 	mat4 read_view_matrix = transpose(mat4(scene_data.view_matrix[0],
