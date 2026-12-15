@@ -47,6 +47,11 @@ void GeometryStreaming::finalize() {
 			remove_surface(i);
 		}
 	}
+	if (words_buffer.is_valid()) {
+		rd->free_rid(words_buffer);
+		words_buffer = RID();
+	}
+	words_capacity = words_end = words_holes = 0;
 	pool.finalize();
 	DEV_ASSERT(pending_reads.is_empty());
 }
@@ -150,11 +155,15 @@ uint32_t GeometryStreaming::_add(GeometryPageBuilder::Output &&p_pages, const St
 	for (uint32_t g = 0; g < group_count; g++) {
 		s.words[g] = s.pages.group_is_root[g] ? _resident_word(s, g) : WORD_MISSING;
 	}
+	s.words_dirty = true;
 	if (group_count > 0) {
-		s.words_buffer = rd->storage_buffer_create(group_count * sizeof(uint64_t), Span<uint8_t>(reinterpret_cast<const uint8_t *>(s.words.ptr()), group_count * sizeof(uint64_t)));
-		rd->set_resource_name(s.words_buffer, "Geometry pool residency");
+		if (words_end + group_count <= words_capacity) {
+			s.words_offset = words_end;
+			words_end += group_count;
+		} else {
+			words_layout_dirty = true; // process() packs and grows the buffer.
+		}
 	}
-	s.words_dirty = false;
 	return id;
 }
 
@@ -177,8 +186,11 @@ void GeometryStreaming::remove_surface(uint32_t p_surface) {
 	if (s->root_buffer.is_valid()) {
 		rd->free_rid(s->root_buffer);
 	}
-	if (s->words_buffer.is_valid()) {
-		rd->free_rid(s->words_buffer);
+	if (s->words_offset != INVALID) {
+		words_holes += s->words.size();
+		if (words_holes > words_end / 2) {
+			words_layout_dirty = true;
+		}
 	}
 	*s = Surface();
 	free_surfaces.push_back(p_surface);
@@ -321,16 +333,54 @@ GeometryPagePool::Frame GeometryStreaming::process() {
 	}
 
 	for (Surface &s : surfaces) {
+		if (s.used) {
+			_settle_live(s);
+		}
+	}
+	if (words_layout_dirty) {
+		_layout_words();
+	}
+	for (Surface &s : surfaces) {
 		if (!s.used) {
 			continue;
 		}
-		_settle_live(s);
-		if (s.words_dirty && s.words_buffer.is_valid()) {
-			rd->buffer_update(s.words_buffer, 0, s.words.size() * sizeof(uint64_t), s.words.ptr());
+		if (s.words_dirty && s.words_offset != INVALID && !s.words.is_empty()) {
+			rd->buffer_update(words_buffer, s.words_offset * sizeof(uint64_t), s.words.size() * sizeof(uint64_t), s.words.ptr());
 		}
 		s.words_dirty = false;
 	}
 	return result;
+}
+
+void GeometryStreaming::_layout_words() {
+	words_layout_dirty = false;
+	uint32_t needed = 0;
+	for (const Surface &s : surfaces) {
+		needed += s.used ? s.words.size() : 0;
+	}
+	// Room to grow by half again before the next relayout.
+	const uint32_t capacity = MAX(needed + needed / 2, 1024u);
+	LocalVector<uint64_t> all;
+	all.resize(capacity);
+	memset(all.ptr(), 0xFF, capacity * sizeof(uint64_t)); // WORD_MISSING past the surfaces.
+	uint32_t end = 0;
+	for (Surface &s : surfaces) {
+		if (!s.used || s.words.is_empty()) {
+			continue;
+		}
+		s.words_offset = end;
+		memcpy(all.ptr() + end, s.words.ptr(), s.words.size() * sizeof(uint64_t));
+		end += s.words.size();
+		s.words_dirty = false;
+	}
+	if (words_buffer.is_valid()) {
+		rd->free_rid(words_buffer); // RenderingDevice frees it once frames in flight are done with it.
+	}
+	words_buffer = rd->storage_buffer_create(capacity * sizeof(uint64_t), Span<uint8_t>(reinterpret_cast<const uint8_t *>(all.ptr()), capacity * sizeof(uint64_t)));
+	rd->set_resource_name(words_buffer, "Geometry pool residency");
+	words_capacity = capacity;
+	words_end = end;
+	words_holes = 0;
 }
 
 uint64_t GeometryStreaming::get_group_word(uint32_t p_surface, uint32_t p_group) const {
@@ -362,9 +412,14 @@ RID GeometryStreaming::get_root_buffer(uint32_t p_surface) const {
 	return s != nullptr ? s->root_buffer : RID();
 }
 
-RID GeometryStreaming::get_words_buffer(uint32_t p_surface) const {
+uint32_t GeometryStreaming::get_words_offset(uint32_t p_surface) const {
 	const Surface *s = _surface(p_surface);
-	return s != nullptr ? s->words_buffer : RID();
+	return s != nullptr ? s->words_offset : INVALID;
+}
+
+uint64_t GeometryStreaming::get_root_address(uint32_t p_surface) const {
+	const Surface *s = _surface(p_surface);
+	return s != nullptr ? s->root_address : 0;
 }
 
 // BERLENGA_GEOMETRY_STREAMING_SELFTEST=1 (cloud/lavapipe check, no scene needed): streams a synthetic hierarchy through
@@ -468,7 +523,8 @@ void GeometryStreaming::self_test(RenderingDevice *p_rd) {
 			bad_words++;
 		}
 	}
-	const Vector<uint8_t> words_bytes = p_rd->buffer_get_data(streaming.get_words_buffer(surface));
+	const uint32_t words_offset = streaming.get_words_offset(surface);
+	const Vector<uint8_t> words_bytes = words_offset != INVALID ? p_rd->buffer_get_data(streaming.get_words_buffer(), words_offset * sizeof(uint64_t), group_count * sizeof(uint64_t)) : Vector<uint8_t>();
 	if (words_bytes.size() != int64_t(group_count * sizeof(uint64_t)) || memcmp(words_bytes.ptr(), streaming.surfaces[surface].words.ptr(), words_bytes.size()) != 0) {
 		bad_words++;
 	}

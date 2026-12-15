@@ -659,7 +659,12 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 	}
 }
 
-uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
+uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_pages) {
+	const uint16_t version = _get_mesh_shader_version(p_pipeline_version, p_color_pass_flags);
+	return (version != 0 && p_pages) ? version - SHADER_VERSION_MESH_DEPTH_PASS + SHADER_VERSION_MESH_PAGES_DEPTH_PASS : version;
+}
+
+uint16_t SceneShaderForwardClustered::ShaderData::_get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
 	if (p_pipeline_version != PIPELINE_VERSION_COLOR_PASS && (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS)) {
 		// A prepass that writes motion vectors (PR 441 step 3h) has no mesh-shader variant: vertex path.
 		return 0;
@@ -935,7 +940,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
 	specialization_constants.push_back(sc);
 
-	RID shader_rid = p_pipeline_key.mesh_shading ? _get_shader_variant(get_mesh_shader_version(p_pipeline_key.version, p_pipeline_key.color_pass_flags)) : get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
+	RID shader_rid = p_pipeline_key.mesh_shading ? _get_shader_variant(get_mesh_shader_version(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.mesh_shading == 2)) : get_shader_variant(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
 	ERR_FAIL_COND(shader_rid.is_null());
 
 	// PIPELINE_MEM_LOG=1 in the environment: one line per pipeline compiled, with its time, the process's resident
@@ -1421,6 +1426,12 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				version += color_pass_flags[4]; // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
 			}
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, version, false));
+		}
+		// SHADER_VERSION_MESH_PAGES_DEPTH_PASS to SHADER_VERSION_MESH_PAGES_MAX: the same, reading streamed pages.
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_MAX);
+		for (int i = SHADER_VERSION_MESH_DEPTH_PASS; i < SHADER_VERSION_MESH_MAX; i++) {
+			const String text = String::utf8(shader_versions[i].text.get_data()) + "#define MESH_PAGES\n";
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES, text, false));
 		}
 
 		Vector<uint64_t> dynamic_buffers;

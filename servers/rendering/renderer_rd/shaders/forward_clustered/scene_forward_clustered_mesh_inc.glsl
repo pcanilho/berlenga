@@ -20,8 +20,20 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 
 #define MESH_TASK_GROUP 32
+#ifdef MESH_PAGES
+// Streamed pages (docs/ideas/geometry-streaming-pool.md, step 4): the draw is one job's record of the raster
+// traversal (geometry_page_traversal.glsl): words 0-3 task arguments and entry count, 4-5 the surface's fetch header
+// address (the meshlet header's layout; word 14 says which page stream holds positions, normals, attributes), then
+// one entry (page address, cluster in the page) per cluster to draw. Bounds and cone come from the page's
+// PageCluster (geometry_page_builder.h), as the meshlet records hold them. Clusters of the cluster LOD hierarchy are
+// up to 128 vertices and 128 triangles (clodDefaultConfig(128), as nvpro vk_lod_clusters draws them).
+#define MESH_MAX_VERTICES 128
+#define MESH_MAX_TRIANGLES 128
+#define MESH_PAGE_RECORD_WORDS 8
+#else
 #define MESH_MAX_VERTICES 64
 #define MESH_MAX_TRIANGLES 124
+#endif
 #define MESH_HEADER_WORDS 16
 #define MESH_RECORD_WORDS 8
 
@@ -122,9 +134,17 @@ void main() {
 
 	const uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
 	const uint pair = group * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+#ifdef MESH_PAGES
+	// One lane per entry of the job's record; a single instance.
+	MeshWords record = MeshWords(draw_call.meshlet_address);
+	uint instance_offset = 0;
+	uint meshlet = pair; // The entry.
+	bool visible = pair < record.w[3];
+#else
 	uint instance_offset = pair / max(draw_call.meshlet_count, 1u);
 	uint meshlet = pair - instance_offset * draw_call.meshlet_count;
 	bool visible = instance_offset < draw_call.mesh_instance_count;
+#endif
 	if (bool(draw_call.mesh_flags & MESH_FLAG_RECHECK)) {
 		// Phase 2 of the prepass: the meshlets phase 1 listed, one group of 32 per task workgroup.
 		uint entry = pair;
@@ -140,10 +160,22 @@ void main() {
 	// A MultiMesh copy is placed by its record, as the vertex code reads it (3D records only).
 	if (visible && !(sc_multimesh() && sc_multimesh_format_2d()) && bool(draw_call.mesh_flags & MESH_FLAG_CULL)) {
 		uint instance_index = sc_multimesh() ? draw_call.instance_index : draw_call.instance_index + instance_offset;
+#ifdef MESH_PAGES
+		const uint e = MESH_PAGE_RECORD_WORDS + meshlet * 4u;
+		MeshWords m = MeshWords(uvec2(record.w[e + 0], record.w[e + 1]));
+		const uint r = (m.w[7] >> 2) + record.w[e + 2] * 8u - 1u; // PageCluster: cone at r + 4, sphere at r + 5.
+		vec3 center = vec3(uintBitsToFloat(m.w[r + 5]), uintBitsToFloat(m.w[r + 6]), uintBitsToFloat(m.w[r + 7]));
+		float radius = uintBitsToFloat(m.w[r + 8]);
+		const uint cone_word = m.w[r + 4];
+		const bool has_bounds = radius >= 0.0; // A page cluster without bounds is never culled.
+#else
 		MeshWords m = MeshWords(draw_call.meshlet_address);
 		uint r = MESH_HEADER_WORDS + (draw_call.meshlet_first + meshlet) * MESH_RECORD_WORDS;
 		vec3 center = vec3(uintBitsToFloat(m.w[r + 0]), uintBitsToFloat(m.w[r + 1]), uintBitsToFloat(m.w[r + 2]));
 		float radius = uintBitsToFloat(m.w[r + 3]);
+		const uint cone_word = m.w[r + 4];
+		const bool has_bounds = true;
+#endif
 		mat3x4 t = instances.data[instance_index].transform;
 		mat4 model_matrix = transpose(mat4(t[0], t[1], t[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		if (sc_multimesh()) {
@@ -155,13 +187,12 @@ void main() {
 		mat3x4 vt = scene_data_block.data.view_matrix;
 		mat4 view_matrix = transpose(mat4(vt[0], vt[1], vt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		mat4 clip_from_model = scene_data_block.data.projection_matrix * view_matrix * model_matrix;
-		visible = mesh_sphere_in_frustum(clip_from_model, center, radius);
+		visible = !has_bounds || mesh_sphere_in_frustum(clip_from_model, center, radius);
 
 		// Normal cone (meshoptimizer: dot(center - camera, axis) >= cutoff * |center - camera| + radius rejects), only
 		// when back faces are culled and the scale keeps handedness.
-		if (visible && bool(draw_call.mesh_flags & (MESH_FLAG_CULL_BACK | MESH_FLAG_CULL_FRONT))) {
-			uint c = m.w[r + 4];
-			vec4 cone = unpackSnorm4x8(c);
+		if (visible && has_bounds && bool(draw_call.mesh_flags & (MESH_FLAG_CULL_BACK | MESH_FLAG_CULL_FRONT))) {
+			vec4 cone = unpackSnorm4x8(cone_word);
 			// meshoptimizer's test rejects meshlets whose every triangle faces away from the camera. Which way the
 			// raster culls depends on the pass's culled face and on whether the transform mirrors the winding
 			// (checked on lavapipe both ways: shadow passes cull front faces, the camera's back faces; the wrong
@@ -187,11 +218,11 @@ void main() {
 
 		// Occlusion. The view keeps lengths: the sphere scales by the model's largest axis scale (1% slack for rounding).
 		float scaled_radius = radius * sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz)))) * 1.01 + 1e-4;
-		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
+		if (visible && has_bounds && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
 			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
 			visible = !mesh_sphere_occluded(view_center, scaled_radius, scene_data_block.data.projection_matrix, scene_data_block.data.viewport_size);
 		}
-		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
+		if (visible && has_bounds && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
 			// Phase 1 of the prepass: last frame's pyramid, seen from last frame's camera. A meshlet it hides is listed
 			// for phase 2, which re-tests it against this frame's first depth.
 			mat3x4 pvt = scene_data_block.prev_data.view_matrix;
