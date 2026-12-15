@@ -1245,9 +1245,10 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 				Vector<uint8_t> level_indices;
 				Vector<uint8_t> level_table;
 				uint32_t level_count = 0;
+				const SafeFlag not_cancelled; // An export bake runs to the end.
 				const bool index_16 = data.vertex_count <= 65536 && data.vertex_count > 0;
 				const uint32_t vertex_bytes = rs->mesh_surface_get_format_vertex_stride(data.format, 1) + rs->mesh_surface_get_format_normal_tangent_stride(data.format, 1) + rs->mesh_surface_get_format_attribute_stride(data.format, 1);
-				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, vertex_bytes, level_indices, level_table, level_count, pages)) {
+				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
 					continue;
 				}
 				GeometryPageBuilder::Output *output = _mesh_build_geometry_pages(data, positions, pages);
