@@ -427,7 +427,7 @@ non-Nanite path asks for it:
   cluster levels hold the vertex buffer their queued CLAS builds read. BLASes and OMMs need nothing once built.
   Lavapipe (3 streamed bamboo meshes, PT 1 spp, raster pages on): traced frames keep the buffers (released=0 to
   frame 120); hidden they are released (frame ~180, 5.7 MB); shown again they are restored (2.6 ms) and the trace
-  matches the release-off run as closely as two release-off launches do.
+  differs from the release-off run by as much after the release (322 of 129600 px) as before it (298), i.e. launch noise.
 - Lavapipe raster (rocks, raster pages on, `BERLENGA_GEOMETRY_STREAMING_STATS`): the rock's buffers released at frame
   ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
   them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never
