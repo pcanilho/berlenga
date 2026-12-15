@@ -330,10 +330,10 @@ public:
 		float receiver_near = 0.0;
 		float receiver_far = 0.0;
 		float soft_expand = 0.0;
-		// A directional cascade's still part kept in one of three layers per cascade (docs/ideas/shadow-caching.md):
-		// it is in `cache_layer` (0 to 2). With `static_redraw` the whole layer is drawn with `instances`;
-		// otherwise, with `scroll`, the layer last drawn (`copy_layer`) is first copied across by the window's
-		// move (`copy_from` in it to `copy_to` in this one, `copy_size` texels), and then each of the
+		// A directional cascade's still part kept in a texture of the light's pool (docs/ideas/shadow-caching.md):
+		// it is in `cache_layer` (0 to 7). With `static_redraw` the whole layer is drawn with `instances`;
+		// otherwise, with `scroll`, the layer last drawn (`copy_layer`, the same one) is first copied across by the
+		// window's move (`copy_from` in it to `copy_to` in this one, `copy_size` texels), and then each of the
 		// `redraw_rect_count` rectangles (texels of the layer) drawn again with its own casters. No scroll and no
 		// rectangle: the layer holds as it is.
 		static constexpr int MAX_REDRAW_RECTS = 8;

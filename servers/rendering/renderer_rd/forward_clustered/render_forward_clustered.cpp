@@ -5489,15 +5489,15 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		}
 	}
 	if (directional && cached) {
-		// A cached cascade (docs/ideas/shadow-caching.md): its still casters' layer in one of the light's caches
-		// (`cache_layer`, one of three), drawn whole when asked or just made; else scrolled from the one last drawn and only its
-		// changed pages drawn. Then the layer is copied into the cascade's rect and what moves drawn over it there.
+		// A cached cascade (docs/ideas/shadow-caching.md): its still casters' layer in one of the light's pooled textures
+		// (`cache_layer`), drawn whole when asked or just made; else scrolled within itself (through the light's scratch
+		// texture) and only its changed pages drawn. Then the layer is copied into the cascade's rect and what moves drawn over it there.
 		// The layer's casters take their mesh LOD from the cascade's texels only (the camera's distance is left
 		// out, lod multiplier 0), so pages drawn frames apart match.
 		RID directional_texture = light_storage->directional_shadow_get_texture();
-		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES, true);
-		const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, p_pass);
+		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true);
 		const int which = p_shadow_data->cache_layer;
+		const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, which);
 		// The clip space of a projection over the layer scaled and moved so `p_rect` (texels) fills it, depth
 		// untouched: drawn into that rectangle, its texels fall where the whole layer's would.
 		const auto to_rect = [&](const Rect2i &p_rect) -> Projection {
@@ -5512,12 +5512,23 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			m.columns[3][1] = -cy / sy;
 			return m;
 		};
-		RID layer_fb = light_storage->light_instance_get_shadow_cache_pair_fb(p_light, which, p_pass);
+		RID layer_fb = light_storage->light_instance_get_shadow_cache_pair_fb(p_light, which);
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(layer_fb, p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, 0.0, p_screen_mesh_lod_threshold, Rect2i(Point2i(), atlas_rect.size), flip_y, true, p_open_pass, false, p_render_info, p_viewport_size, p_main_cam_transform);
 		} else {
 			if (p_shadow_data->scroll && p_shadow_data->copy_size.x > 0 && p_shadow_data->copy_size.y > 0) {
-				_render_shadow_add_copy(light_storage->light_instance_get_shadow_cache_pair(p_light, p_shadow_data->copy_layer, p_pass), 0, Vector3(p_shadow_data->copy_from.x, p_shadow_data->copy_from.y, 0), light_storage->light_instance_get_shadow_cache_pair(p_light, which, p_pass), 0, Vector3(p_shadow_data->copy_to.x, p_shadow_data->copy_to.y, 0), Vector3(p_shadow_data->copy_size.x, p_shadow_data->copy_size.y, 1));
+				const RID from = light_storage->light_instance_get_shadow_cache_pair(p_light, p_shadow_data->copy_layer);
+				const RID to = light_storage->light_instance_get_shadow_cache_pair(p_light, which);
+				const Vector3 copy_size(p_shadow_data->copy_size.x, p_shadow_data->copy_size.y, 1);
+				if (from == to) {
+					// Within one texture: what both windows share out to the scratch texture and back, moved (a copy's
+					// source and destination may not overlap in one image).
+					const RID scratch = light_storage->light_instance_get_shadow_cache_scratch(p_light);
+					_render_shadow_add_copy(from, 0, Vector3(p_shadow_data->copy_from.x, p_shadow_data->copy_from.y, 0), scratch, 0, Vector3(), copy_size);
+					_render_shadow_add_copy(scratch, 0, Vector3(), to, 0, Vector3(p_shadow_data->copy_to.x, p_shadow_data->copy_to.y, 0), copy_size);
+				} else {
+					_render_shadow_add_copy(from, 0, Vector3(p_shadow_data->copy_from.x, p_shadow_data->copy_from.y, 0), to, 0, Vector3(p_shadow_data->copy_to.x, p_shadow_data->copy_to.y, 0), copy_size);
+				}
 			}
 			// Each rectangle drawn again with the slice of the cascade's projection over it.
 			for (int r = 0; r < p_shadow_data->redraw_rect_count; r++) {
@@ -5528,17 +5539,22 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		if (p_shadow_data->build_layer >= 0 && p_shadow_data->build_rect.size.x > 0 && p_shadow_data->build_rect.size.y > 0) {
 			// A band of the layer being made ahead for the light's new axes, in the same way.
 			const Rect2i &rect = p_shadow_data->build_rect;
-			_render_shadow_append(light_storage->light_instance_get_shadow_cache_pair_fb(p_light, p_shadow_data->build_layer, p_pass), p_shadow_data->build_instances, to_rect(rect) * p_shadow_data->build_projection, p_shadow_data->build_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, 0.0, p_screen_mesh_lod_threshold, rect, flip_y, true, false, false, p_render_info, p_viewport_size, p_main_cam_transform);
+			// Its first band is what fills it: made now or not, it is no longer fresh.
+			light_storage->light_instance_take_shadow_cache_fresh(p_light, p_shadow_data->build_layer);
+			_render_shadow_append(light_storage->light_instance_get_shadow_cache_pair_fb(p_light, p_shadow_data->build_layer), p_shadow_data->build_instances, to_rect(rect) * p_shadow_data->build_projection, p_shadow_data->build_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, 0.0, p_screen_mesh_lod_threshold, rect, flip_y, true, false, false, p_render_info, p_viewport_size, p_main_cam_transform);
 		}
 		mm_cull.view_receiver_mask = receiver_mask;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_viewport_size, p_main_cam_transform);
 		mm_cull.view_receiver_mask = 0xFFFFFFFF;
-		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache_pair(p_light, which, p_pass), directional_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0, 0);
+		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache_pair(p_light, which), directional_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0, 0);
 	} else if (render_cubemap && cached) {
 		// The still casters into the light's own cube when they changed (or it was just made),
 		// then that face copied into the shared cube and what moves drawn over it.
 		const int side = RD::get_singleton()->texture_get_format(render_texture).width;
-		const bool made = light_storage->light_instance_ensure_shadow_cache(p_light, Size2i(side, side), light_storage->get_cubemap_depth_format(), true);
+		// (a cube is made once for its six faces: each face is fresh until drawn, or a resized cube kept five faces
+		// never drawn)
+		light_storage->light_instance_ensure_shadow_cache(p_light, Size2i(side, side), light_storage->get_cubemap_depth_format(), true);
+		const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, p_pass);
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, true, true, true, p_render_info, p_viewport_size, p_main_cam_transform);
 		}
@@ -5726,7 +5742,7 @@ void RenderForwardClustered::_render_shadow_end() {
 		RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, shadow_pass.copy_from_pos, shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
 	};
 	if (group_copies) {
-		// A copy on its own (copy_only: a cached cascade's layer scrolled into its other texture) stays in the first
+		// A copy on its own (copy_only: a cached cascade's layer scrolled through the scratch texture) stays in the first
 		// group, in order, since the page redraws after it draw over what it copied.
 		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
 			if (shadow_pass.copy_only) {

@@ -1850,13 +1850,13 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	if (canopy_r <= 0.0f) {
 		for (const Ref<Mesh> &m : ps.meshes) {
 			if (m.is_valid()) {
-				const AABB bb = m->get_aabb();
+				const AABB bb = _rest_aabb(m);
 				ps.spread = MAX(ps.spread, MAX(MAX(Math::abs(bb.position.x), Math::abs(bb.get_end().x)), MAX(Math::abs(bb.position.z), Math::abs(bb.get_end().z))));
 			}
 		}
 	}
 	if (canopy_r > 0.0f && ps.meshes.size() > 0 && ps.meshes[0].is_valid()) {
-		ps.canopy_top = ps.meshes[0]->get_aabb().get_end().y;
+		ps.canopy_top = _rest_aabb(ps.meshes[0]).get_end().y;
 		ps.stem_foot = _foot_radius(ps.meshes[0], ps.footprint > 0.0f ? ps.footprint : 1.0f);
 		ps.canopy_base = _crown_base(ps.meshes[0]);
 	}
@@ -1887,7 +1887,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	ps.clone_scale = float(ps.sp->get_meta(SNAME("clone_scale"), 0.0f));
 	if (ps.far_widen && bool(ps.sp->get_meta(SNAME("far_skyline"), true)) && !ps.meshes.is_empty() && ps.meshes[0].is_valid()) {
 		// Meta far_skyline = false: thinned on the skyline too.
-		ps.far_top = ps.meshes[0]->get_aabb().get_end().y;
+		ps.far_top = _rest_aabb(ps.meshes[0]).get_end().y;
 	}
 	{
 		bool any_bank = false;
@@ -1907,7 +1907,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 		float top = 0.0f;
 		for (const Ref<Mesh> &m : ps.meshes) {
 			if (m.is_valid()) {
-				top = MAX(top, m->get_aabb().get_end().y);
+				top = MAX(top, _rest_aabb(m).get_end().y);
 			}
 		}
 		const int preset = int(p_sp->get_meta(SNAME("plant_preset"), -1));
@@ -2020,7 +2020,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 		ps.frontal = 0.0f;
 		if (ps.meshes.size() > 0 && ps.meshes[0].is_valid()) {
 			// A tuft's leaves hide about 0.4 of its outline (optical porosity 0.6, grasses).
-			const AABB bb = ps.meshes[0]->get_aabb();
+			const AABB bb = _rest_aabb(ps.meshes[0]);
 			ps.frontal = 0.4f * MAX(bb.get_end().y, 0.0f) * 0.5f * (bb.size.x + bb.size.z);
 		}
 	}
@@ -2768,7 +2768,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 		// A nebkha shrub's crown: its leaves' reach at unit scale (the mesh's footprint if it has none).
 		float nebkha_unit = ps.spread;
 		if (nebkha_sp && nebkha_unit <= 0.0f && !ps.meshes.is_empty() && ps.meshes[0].is_valid()) {
-			const AABB ab = ps.meshes[0]->get_aabb();
+			const AABB ab = _rest_aabb(ps.meshes[0]);
 			nebkha_unit = 0.5f * MAX(ab.size.x, ab.size.z);
 		}
 		LocalVector<Vector2> mound_xz;
@@ -3908,6 +3908,12 @@ static void _draw_block_member_records(const LocalVector<Transform3D> &p_xforms,
 // GPU-driven cull (which also grows each cluster's sphere by it) then never drop a plant whose leaves still show.
 // Impostor quads lean as a whole (plant_impostor.cpp, at most 1.1 rad) and take the far scale. Meshes that already
 // carry a custom AABB keep their producer's.
+// The mesh's own shape, not the box _declare_vertex_bound() grew for its sway: the field's shape stats (crown top,
+// spread, ground cover, far shell) read this, so they do not change with the declared bound.
+AABB VegetationField3D::_rest_aabb(const Ref<Mesh> &p_mesh) {
+	return p_mesh->has_meta(SNAME("vertex_rest_aabb")) ? AABB(p_mesh->get_meta(SNAME("vertex_rest_aabb"))) : p_mesh->get_aabb();
+}
+
 void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 	Ref<ArrayMesh> am = p_mesh;
 	if (am.is_null() || am->get_custom_aabb() != AABB() || am->get_surface_count() == 0) {
@@ -3943,6 +3949,7 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 		return;
 	}
 	// The root too: the shrinking effects (fire, the far fade, torn out) pull vertices towards it.
+	am->set_meta(SNAME("vertex_rest_aabb"), rest);
 	am->set_custom_aabb(rest.merge(AABB(Vector3(), Vector3())).grow(bound));
 }
 
@@ -5089,7 +5096,7 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 		if (mesh.is_null()) {
 			continue;
 		}
-		const AABB bb = mesh->get_aabb();
+		const AABB bb = _rest_aabb(mesh);
 		const float height = bb.get_end().y;
 		const float half = 0.25f * (bb.size.x + bb.size.z);
 		if (height < cell * 0.5f) {
@@ -5396,6 +5403,67 @@ void VegetationField3D::prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArr
 	_foot_radius(p_mesh, 1e9f, arrays);
 }
 
+// An image's mean colour (linear) over its opaque texels (alpha at least 0.5), sampled on a 64 x 64 grid; alpha 0
+// where it has none (or no image).
+Color VegetationField3D::_image_opaque_mean(const Ref<Image> &p_image) {
+	if (p_image.is_null() || p_image->is_empty()) {
+		return Color(0, 0, 0, 0);
+	}
+	Ref<Image> img = p_image->duplicate();
+	if (img->is_compressed()) {
+		img->decompress();
+	}
+	img->convert(Image::FORMAT_RGBA8);
+	const int step = MAX(1, MAX(img->get_width(), img->get_height()) / 64);
+	double tr = 0.0, tg = 0.0, tb = 0.0, tw = 0.0;
+	for (int y = 0; y < img->get_height(); y += step) {
+		for (int x = 0; x < img->get_width(); x += step) {
+			const Color px = img->get_pixel(x, y);
+			if (px.a < 0.5f) {
+				continue;
+			}
+			const Color l = px.srgb_to_linear();
+			tr += l.r;
+			tg += l.g;
+			tb += l.b;
+			tw += 1.0;
+		}
+	}
+	if (tw <= 0.0) {
+		return Color(0, 0, 0, 0);
+	}
+	return Color(tr / tw, tg / tw, tb / tw, 1.0f);
+}
+
+// What a texture is, for the albedo memo's key, the same in every launch: its content key where it was made
+// (prime_texture_stats), else its file. Not a built-in texture's path: a set loaded from the world cache holds its
+// textures under a temporary file of that launch ("berlenga_plant_set_<pid>_..res::ImageTexture_x"), so a key on it
+// never matched and every textured plant was read back again at each warm launch (valley log, 14 Dec). Else (a
+// texture made elsewhere, unsaved) the object itself, for this launch.
+uint32_t VegetationField3D::_texture_look(const Ref<Texture2D> &p_texture) {
+	static const StringName key = SNAME("_vegetation_texture_key");
+	if (p_texture->has_meta(key)) {
+		return uint32_t(int64_t(p_texture->get_meta(key)));
+	}
+	const String path = p_texture->get_path();
+	if (path.is_resource_file()) {
+		return path.hash();
+	}
+	return hash_murmur3_one_64(uint64_t(p_texture->get_instance_id()));
+}
+
+void VegetationField3D::prime_texture_stats(const Ref<Texture2D> &p_texture, const Ref<Image> &p_image) {
+	if (p_texture.is_null() || p_image.is_null() || p_image->is_empty()) {
+		return;
+	}
+	const Vector<uint8_t> data = p_image->get_data();
+	uint32_t h = hash_murmur3_buffer(data.ptr(), data.size());
+	h = hash_murmur3_one_32(uint32_t(p_image->get_format()), h);
+	h = hash_murmur3_one_32(uint32_t(p_image->get_width()) * 65536u + uint32_t(p_image->get_height()), h);
+	p_texture->set_meta(SNAME("_vegetation_texture_key"), int64_t(h));
+	p_texture->set_meta(SNAME("_vegetation_texture_mean"), _image_opaque_mean(p_image));
+}
+
 // A plant mesh's mean albedo as the plant shader draws it (linear): base_color times the vertex colour, the worn
 // share (vertex alpha) yellowed and browned as the shader does, by triangle area over every surface. The far shell's
 // colour, so the far stand has the near plants' own hue (a dry sward's gold, not its leaves' green).
@@ -5416,7 +5484,7 @@ Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<
 		looks = hash_murmur3_one_32(sm->get_shader_parameter(SNAME("dead_color")).hash(), looks);
 		const Ref<Texture2D> tex = sm->get_shader_parameter(SNAME("albedo_tex"));
 		if (tex.is_valid()) {
-			looks = hash_murmur3_one_32(tex->get_path().hash(), looks);
+			looks = hash_murmur3_one_32(_texture_look(tex), looks);
 			looks = hash_murmur3_one_32(tex->get_width() * 65536 + tex->get_height(), looks);
 		}
 	}
@@ -5468,35 +5536,22 @@ Color VegetationField3D::_mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArr
 		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(si);
 		if (sm.is_valid() && sm->get_shader_parameter(SNAME("albedo_tex")).get_type() == Variant::OBJECT) {
 			// Textured cards: their colour is the texture's (its mean, where opaque), white without it.
+			// Kept with the texture where it was made (prime_texture_stats), else read back (Texture2D.get_image).
 			const Ref<Texture2D> tex = sm->get_shader_parameter(SNAME("albedo_tex"));
-			Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
-			if (img.is_null() || img->is_empty()) {
+			static const StringName mean_key = SNAME("_vegetation_texture_mean");
+			Color mean(0, 0, 0, 0);
+			if (tex.is_valid() && tex->has_meta(mean_key)) {
+				mean = tex->get_meta(mean_key);
+			} else if (tex.is_valid()) {
+				if (OS::get_singleton()->is_stdout_verbose()) {
+					print_line(vformat("VegetationField3D: read back texture %s (%s).", tex->get_name(), tex->get_path()));
+				}
+				mean = _image_opaque_mean(tex->get_image());
+			}
+			if (mean.a <= 0.0f) {
 				return Color(0, 0, 0, 0); // Unknown: the far colour stands.
 			}
-			img = img->duplicate();
-			if (img->is_compressed()) {
-				img->decompress();
-			}
-			img->convert(Image::FORMAT_RGBA8);
-			const int step = MAX(1, MAX(img->get_width(), img->get_height()) / 64);
-			double tr = 0.0, tg = 0.0, tb = 0.0, tw = 0.0;
-			for (int y = 0; y < img->get_height(); y += step) {
-				for (int x = 0; x < img->get_width(); x += step) {
-					const Color px = img->get_pixel(x, y);
-					if (px.a < 0.5f) {
-						continue;
-					}
-					const Color l = px.srgb_to_linear();
-					tr += l.r;
-					tg += l.g;
-					tb += l.b;
-					tw += 1.0;
-				}
-			}
-			if (tw <= 0.0) {
-				return Color(0, 0, 0, 0);
-			}
-			base = Color(tr / tw, tg / tw, tb / tw);
+			base = Color(mean.r, mean.g, mean.b);
 		} else if (sm.is_valid()) {
 			const Variant bc = sm->get_shader_parameter(SNAME("base_color"));
 			if (bc.get_type() == Variant::COLOR) {
@@ -5684,11 +5739,11 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			continue;
 		}
 		const Vector2 sr = sp->get_scale_range();
-		const float h = ps.meshes[0]->get_aabb().get_end().y * 0.5f * (sr.x + sr.y);
+		const float h = _rest_aabb(ps.meshes[0]).get_end().y * 0.5f * (sr.x + sr.y);
 		// The share of ground its leaves hide where it grows at full suitability: its plants a square metre (a Poisson
 		// disc pattern of its spacing holds about 0.7 / spacing^2, times its density), each a disc of its crown's
 		// half width at its mean scale, half of it leaves, overlapping at random (1 - e^-x).
-		const AABB ab = ps.meshes[0]->get_aabb();
+		const AABB ab = _rest_aabb(ps.meshes[0]);
 		const float r = 0.25f * (ab.size.x + ab.size.z) * 0.5f * (sr.x + sr.y);
 		const float per_m2 = 0.7f * sp->get_density() / MAX(sp->get_spacing() * sp->get_spacing(), 1e-4f);
 		const float cover = 1.0f - Math::exp(-per_m2 * Math::PI * r * r * 0.5f) * 1.0f;
@@ -7003,7 +7058,7 @@ void VegetationField3D::_far_tree_kinds() {
 		kind.range = ps->range;
 		kind.reach = ps->reach;
 		kind.dry_rooted = ps->sp->get_rule_range(PlantSpecies::RULE_WATER_DEPTH).y + ps->sp->get_rule_fade(PlantSpecies::RULE_WATER_DEPTH) <= 0.1f;
-		kind.top = traced.is_valid() ? MAX(float(traced->get_aabb().get_end().y), 0.0f) : 0.0f;
+		kind.top = traced.is_valid() ? MAX(float(_rest_aabb(traced).get_end().y), 0.0f) : 0.0f;
 		kind.skyline = bool(ps->sp->get_meta(SNAME("far_skyline"), true));
 	}
 }
@@ -7876,7 +7931,7 @@ float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh, const TypedArray<A
 	}
 	float base;
 	if (ys.is_empty()) {
-		base = p_mesh->get_aabb().get_end().y / 3.0f;
+		base = _rest_aabb(p_mesh).get_end().y / 3.0f;
 	} else {
 		ys.sort();
 		base = MAX(ys[ys.size() / 20], 0.0f);
@@ -10187,7 +10242,7 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 					}
 				}
 				const float angle = speed <= 0.0f ? 1.1f : MIN(speed * 0.12f / MAX(stiffness, 0.05f), 1.1f);
-				bound = Math::sin(angle) * 0.5f * MAX(mesh->get_aabb().get_end().y, 0.0f);
+				bound = Math::sin(angle) * 0.5f * MAX(_rest_aabb(mesh).get_end().y, 0.0f);
 			} else if (!still) {
 				bound = PlantGenerator::get_bend_bounds(mesh, speed)["offset"];
 			}
