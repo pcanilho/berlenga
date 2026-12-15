@@ -47,6 +47,8 @@ namespace RendererRD {
 
 class MeshStorage : public RendererMeshStorage {
 public:
+	// Bumped when the cluster hierarchy build changes its output (page file names include it).
+	static constexpr uint32_t CLUSTER_DAG_VERSION = 1;
 	// A run of a hierarchy's clusters (first_cluster .. + cluster_count, contiguous in the table and the index
 	// buffer) that clodBuild made as one group, or part of one split to fit a page. center/radius/error: the
 	// group's simplified bounds (the clusters' own error in the table rows); depth: the DAG level.
@@ -511,6 +513,7 @@ public:
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
+	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
