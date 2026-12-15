@@ -1974,10 +1974,76 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 		}
 		s->cluster_pages_build = 0;
 		if (p_enable && geometry_streaming_on && s->primitive == RSE::PRIMITIVE_TRIANGLES && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
-			const RenderingServerTypes::SurfaceData data = static_cast<const MeshStorage *>(this)->mesh_get_surface(p_mesh, int(i));
-			_surface_start_cluster_build(mesh, s, p_mesh, i, data, true);
+			// Its arrays left the host when it was added: read them back without stalling the frame (mesh_get_surface()
+			// waits for every frame in flight), as plants are flagged while cells stream in.
+			_foliage_readback_start(mesh, p_mesh, i);
 		}
 	}
+}
+
+void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface) {
+	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
+	const uint64_t id = cluster_build_next++;
+	s.cluster_pages_build = id;
+	FoliageReadback &r = foliage_readbacks.insert(id, FoliageReadback())->value;
+	r.mesh = p_mesh_rid;
+	r.surface = p_surface;
+	r.data.format = s.format;
+	r.data.vertex_count = s.vertex_count;
+	r.data.index_count = s.index_count;
+	r.data.primitive = s.primitive;
+	r.data.aabb = s.aabb;
+	r.data.uv_scale = s.uv_scale;
+	const RID buffers[3] = { s.vertex_buffer, s.attribute_buffer, s.index_count ? s.index_buffer : RID() };
+	for (int part = 0; part < 3; part++) {
+		if (buffers[part].is_null()) {
+			continue;
+		}
+		if (RD::get_singleton()->buffer_get_data_async(buffers[part], callable_mp_static(&MeshStorage::_foliage_readback_landed).bind(id, part)) != OK) {
+			// Nothing will land for it: no foliage hierarchy (pages keep none for this surface).
+			ERR_PRINT("Foliage cluster pages: reading the surface back failed; it draws without pages.");
+			s.cluster_pages_build = 0;
+			if (r.pending == 0) {
+				foliage_readbacks.erase(id);
+			}
+			return;
+		}
+		r.pending++;
+	}
+	if (r.pending == 0) {
+		foliage_readbacks.erase(id);
+		s.cluster_pages_build = 0;
+	}
+}
+
+void MeshStorage::_foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
+	MeshStorage *self = singleton;
+	FoliageReadback *r = self->foliage_readbacks.getptr(p_id);
+	if (!r) {
+		return;
+	}
+	if (p_part == 0) {
+		r->data.vertex_data = p_data;
+		// An uncompressed buffer with normals but no tangents carries padding (as mesh_get_surface() trims).
+		if (!(r->data.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (r->data.format & RSE::ARRAY_FORMAT_NORMAL) && !(r->data.format & RSE::ARRAY_FORMAT_TANGENT)) {
+			r->data.vertex_data.resize(r->data.vertex_data.size() - sizeof(uint16_t) * 2);
+		}
+	} else if (p_part == 1) {
+		r->data.attribute_data = p_data;
+	} else {
+		r->data.index_data = p_data;
+	}
+	if (--r->pending > 0) {
+		return;
+	}
+	const FoliageReadback done = *r;
+	self->foliage_readbacks.erase(p_id);
+	// The surface may have gone, or been switched again, while the downloads ran.
+	Mesh *mesh = self->mesh_owner.get_or_null(done.mesh);
+	if (!mesh || done.surface >= mesh->surface_count || mesh->surfaces[done.surface]->cluster_pages_build != p_id || !mesh->cluster_foliage) {
+		return;
+	}
+	self->_surface_start_cluster_build(mesh, mesh->surfaces[done.surface], done.mesh, done.surface, done.data, true);
 }
 
 AABB MeshStorage::mesh_get_custom_aabb(RID p_mesh) const {

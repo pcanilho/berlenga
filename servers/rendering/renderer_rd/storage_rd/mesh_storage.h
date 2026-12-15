@@ -1009,6 +1009,18 @@ public:
 	LocalVector<ClusterBuild *> cluster_build_queue;
 	LocalVector<ClusterBuild *> cluster_builds; // submitted to the worker pool
 	uint64_t cluster_build_next = 1;
+	// mesh_set_cluster_foliage() on a mesh that already has surfaces reads their buffers back without stalling (the
+	// RD's asynchronous downloads), then starts the foliage build; keyed by the id the surface waits for
+	// (cluster_pages_build), so a surface freed or switched again meanwhile drops it.
+	struct FoliageReadback {
+		RID mesh;
+		uint32_t surface = 0;
+		RenderingServerTypes::SurfaceData data;
+		uint32_t pending = 0;
+	};
+	HashMap<uint64_t, FoliageReadback> foliage_readbacks;
+	void _foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
+	static void _foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);
 	void _cluster_builds_submit();
