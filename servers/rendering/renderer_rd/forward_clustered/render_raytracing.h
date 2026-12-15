@@ -100,7 +100,7 @@ namespace RendererSceneRenderImplementation {
 class RenderForwardClustered;
 class SceneShaderRaytracing;
 
-// Must match GLSL GeometryData (std430, 160 bytes, 8-byte alignment).
+// Must match GLSL GeometryData (std430, 168 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
 	uint64_t vertex_buffer_address;
 	uint64_t attribute_buffer_address;
@@ -143,8 +143,12 @@ struct alignas(8) RT_GeometryData {
 	// The CUSTOM0-3 vertex attributes in the attribute buffer: bits 0-7 byte offset of the first present one, then per
 	// attribute 4 bits (bit 3 present, bits 0-2 its RSE::ArrayCustomFormat). Packed by rt_pack_custom_layout().
 	uint32_t custom_layout;
+	// A cached LOD level built from streamed geometry pages (docs/ideas/geometry-streaming-pool.md "Step 5b"): its
+	// clusters' page table (RTClusterLod::page_clusters_address), which hit shaders with RT_STREAMED_CLUSTERS read
+	// the hit triangle's attributes through. 0 for everything else.
+	uint64_t streamed_clusters_address;
 };
-static_assert(sizeof(RT_GeometryData) == 160, "RT_GeometryData must be 160 bytes for std430");
+static_assert(sizeof(RT_GeometryData) == 168, "RT_GeometryData must be 168 bytes for std430");
 
 // Marks an absent field in RT_GeometryData::instance_data_layout.
 static constexpr uint32_t RT_INSTANCE_DATA_FIELD_NONE = 0xFF;

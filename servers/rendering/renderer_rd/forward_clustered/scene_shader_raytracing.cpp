@@ -2831,8 +2831,8 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 	contexts.push_back({ all, "#define RT_LSS\n", true });
 	// Cluster BLASes and hit-based geometry streaming (RTClusters::shader_defines()): devices with
 	// VK_NV_cluster_acceleration_structure only.
-	contexts.push_back({ 0, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n", false });
-	contexts.push_back({ all, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n", true });
+	contexts.push_back({ 0, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", false });
+	contexts.push_back({ all, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", true });
 
 	for (const Context &c : contexts) {
 		const String context = vformat("PT context 0x%x%s", c.flags, c.defines.is_empty() ? String() : " +" + c.defines.strip_edges().replace("#define ", ""));

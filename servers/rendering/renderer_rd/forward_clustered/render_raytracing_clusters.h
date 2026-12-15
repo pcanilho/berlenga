@@ -101,6 +101,7 @@ struct RTClusterLod {
 	// RT_GEOM_FLAG_STREAMED_HIERARCHY.
 	RTClusterTemplate *hit_template = nullptr;
 	uint32_t hit_streaming = 0xFFFFFFFFu;
+	uint64_t page_clusters_address = 0; // Out: use_static_level() of a surface built from pages (StaticSurface::page_clusters).
 };
 
 class RTClusters {
@@ -211,6 +212,10 @@ class RTClusters {
 		// clusters' IDs, so hits read the same triangles), and the level's groups' pages are asked for and kept.
 		uint32_t streaming = 0xFFFFFFFFu;
 		LocalVector<uint64_t> group_page_address; // The page each loaded group's CLAS were built from.
+		// Hits resolve a streamed cluster's attributes from its page (RT_STREAMED_CLUSTERS, RT_GeometryData::
+		// streamed_clusters_address): a 16-byte header (cluster count) then per hierarchy cluster, in first triangle
+		// order, {first triangle, PageCluster byte offset in its page, page address (0: not built from a page)}.
+		RID page_clusters;
 	};
 	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
 	ClasPool static_pool;
@@ -355,6 +360,9 @@ public:
 	// Hit-based streaming: whether hit shaders report the groups rays hit (RT_GEOMETRY_HIT_STREAMING), the buffer
 	// they report into (set 0 binding 61; RID() when off: bind a stand-in), and this frame's streamed geometry entries.
 	static bool hit_streaming_supported();
+	// Path traced pages (rendering/streaming/path_traced_pages): cached levels of streamed surfaces build their CLAS from
+	// pages, and hit shaders read those clusters from their pages (RT_STREAMED_CLUSTERS).
+	static bool path_traced_pages_supported();
 	RID get_hit_buffer() const { return hit_buffer; }
 	void register_streamed_geometry(uint64_t p_index_address, const RTClusterLod &p_lod);
 

@@ -210,7 +210,19 @@ String RTClusters::shader_defines() {
 	if (!is_supported()) {
 		return String();
 	}
-	return hit_streaming_supported() ? String("\n#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n") : String("\n#define RT_CLUSTERS\n");
+	String defines = "\n#define RT_CLUSTERS\n";
+	if (hit_streaming_supported()) {
+		defines += "#define RT_GEOMETRY_HIT_STREAMING\n";
+	}
+	if (path_traced_pages_supported()) {
+		defines += "#define RT_STREAMED_CLUSTERS\n";
+	}
+	return defines;
+}
+
+bool RTClusters::path_traced_pages_supported() {
+	// Restart settings: hits resolve streamed clusters from their pages only in shaders compiled for it.
+	return is_supported() && bool(GLOBAL_GET("rendering/streaming/geometry_streaming")) && bool(GLOBAL_GET("rendering/streaming/path_traced_pages"));
 }
 
 bool RTClusters::hit_streaming_supported() {
@@ -1532,6 +1544,7 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.dag_index_buffer = RID();
 	r_lod.dag_index_count = 0;
 	r_lod.dag_full_triangles = 0;
+	r_lod.page_clusters_address = 0;
 	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_level >= STATIC_MAX_LEVELS || !(p_threshold > 0.0f) || p_vertex_stride < 12) {
 		return RID();
 	}
@@ -1594,11 +1607,28 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 		// Path traced pages (docs/ideas/geometry-streaming-pool.md "Step 5b"): the levels' CLAS are built from the
 		// triangles of the surface's resident pages instead of instantiated from the mesh's vertices.
 		const uint32_t streaming_surface = mesh_storage->mesh_surface_get_streaming(p_mesh_surface);
-		if (streaming_surface != GeometryStreaming::INVALID && mesh_storage->get_geometry_streaming() && bool(GLOBAL_GET("rendering/streaming/path_traced_pages"))) {
-			s->streaming = streaming_surface;
-			s->group_page_address.resize(groups);
-			for (uint32_t g = 0; g < groups; g++) {
-				s->group_page_address[g] = 0;
+		if (streaming_surface != GeometryStreaming::INVALID && mesh_storage->get_geometry_streaming() && path_traced_pages_supported()) {
+			// The hits' cluster table: rows in hierarchy order, which is first triangle order (the DAG's index buffer
+			// holds its clusters one after the other), so a hit finds its cluster by binary search.
+			LocalVector<uint32_t> rows;
+			rows.resize(4 + uint64_t(count) * 4);
+			memset(rows.ptr(), 0, rows.size() * sizeof(uint32_t));
+			rows[0] = count;
+			bool ascending = true;
+			for (uint32_t k = 0; k < count; k++) {
+				rows[4 + k * 4] = t->partition.clusters[k].first_triangle;
+				ascending = ascending && (k == 0 || t->partition.clusters[k].first_triangle > t->partition.clusters[k - 1].first_triangle);
+			}
+			if (ascending) {
+				s->page_clusters = RD::get_singleton()->storage_buffer_create(rows.size() * sizeof(uint32_t), Span<uint8_t>(reinterpret_cast<const uint8_t *>(rows.ptr()), rows.size() * sizeof(uint32_t)), 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			}
+			if (s->page_clusters.is_valid()) {
+				RD::get_singleton()->set_resource_name(s->page_clusters, "RT cluster page table");
+				s->streaming = streaming_surface;
+				s->group_page_address.resize(groups);
+				for (uint32_t g = 0; g < groups; g++) {
+					s->group_page_address[g] = 0;
+				}
 			}
 		}
 		static_surfaces.insert(t->key, s);
@@ -1659,6 +1689,7 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 	r_lod.dag_index_buffer = t->dag_index_buffer;
 	r_lod.dag_index_count = t->triangle_count * 3;
 	r_lod.dag_full_triangles = t->dag_full_triangles;
+	r_lod.page_clusters_address = s->page_clusters.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->page_clusters) : 0;
 	return level.blas;
 }
 
@@ -1694,6 +1725,9 @@ void RTClusters::_static_free_surface(StaticSurface *p_surface) {
 	}
 	if (p_surface->source) {
 		p_surface->source->refs--;
+	}
+	if (p_surface->page_clusters.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->page_clusters);
 	}
 	memdelete(p_surface);
 }
@@ -1883,6 +1917,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			const bool ok = streaming && streaming->get_group_clusters(p.surface->streaming, p.group, gc) && gc.cluster_count == n;
 			ERR_FAIL_COND_V(!ok, ERR_BUG); // Checked when the load was planned, this flush.
 			p.surface->group_page_address[p.group] = gc.page_address;
+			uint32_t table[4 * STATIC_GROUP_CLUSTERS];
 			const uint32_t record_size = caps.triangle_record_size;
 			op.records.resize(op.records.size() + uint64_t(n) * record_size);
 			for (uint32_t c = 0; c < n; c++) {
@@ -1904,6 +1939,12 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				record.vertex_stride = 12;
 				record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
 				rd->cluster_encode_triangles(record, op.records.ptr() + uint64_t(op.count) * record_size);
+				table[c * 4 + 0] = cluster.first_triangle;
+				table[c * 4 + 1] = uint32_t(reinterpret_cast<const uint8_t *>(&pc) - reinterpret_cast<const uint8_t *>(gc.header)); // The directory mirrors the page.
+				table[c * 4 + 2] = uint32_t(gc.page_address);
+				table[c * 4 + 3] = uint32_t(gc.page_address >> 32);
+				// Hits only read rows of built levels, built after this (the table update orders before the trace).
+				rd->buffer_update(p.surface->page_clusters, 16 + uint64_t(pc.source_cluster) * 16, 16, table + c * 4);
 				op.count++;
 				op.limits.max_cluster_triangles = MAX(op.limits.max_cluster_triangles, record.triangle_count);
 				op.limits.max_cluster_vertices = MAX(op.limits.max_cluster_vertices, record.vertex_count);

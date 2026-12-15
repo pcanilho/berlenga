@@ -319,6 +319,17 @@ streamed CLAS straight from loaded geometry:
   CLAS and frees the levels built on it (`group_page_address`), so a level never traces a slot whose page is gone.
 - Loads in one flush run as two cluster builds into the same built arrays: template instantiations first, page
   triangles second (`ClasPool::Load.first_built` follows).
-- Hits still read the mesh's own buffers, which hold the same data, so on vs off is the same image. Next: hits read
-  attributes from pages (`RT_STREAMED_CLUSTERS`), then step 5c drops the mesh buffers of streamed surfaces.
+- Hits read the hit cluster from its page (`RT_STREAMED_CLUSTERS`, compiled in when the setting is on): the level's
+  geometry entry carries `streamed_clusters_address` (RT_GeometryData grows 160 -> 168 bytes), a per-surface table
+  {first triangle, PageCluster offset, page address} per hierarchy cluster, rows written as each group's CLAS is built.
+  `rt_resolve_streamed()` binary searches the hit triangle's row and rewrites the GeometryData to the page: 8-bit
+  local indices (index_format 3, address biased by the cluster's first triangle), positions at stream 0, normal/tangent
+  and attribute streams at the cluster's first vertex. Any layout mismatch leaves the mesh's own buffers answering.
+  Called where hit shading loads a geometry: closest hit data, TBN-only paths, SSS probe, curvature, any-hit, custom
+  fragment, inline and query shadows (fog's ray query shadows too).
+- Emissive light sampling still picks full-detail triangles from the mesh buffers (primitive_count =
+  dag_full_triangles); step 5c must exclude streamed surfaces from the emissive list (or sample the level) before
+  their mesh buffers go.
+- Page data is a byte copy of the mesh's streams, so on vs off is the same image. Next: step 5c drops the mesh buffers
+  of streamed surfaces.
 - Foliage (dilated positions) and non-float3 page positions stay on templates.

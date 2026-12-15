@@ -292,6 +292,7 @@ HitData compute_hit_data() {
 	HitData h;
 	h.geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 
 	// Custom hit groups may reference vertex color in their fragment code, so
 	// pull all attributes; default HGs can skip color for perf.
@@ -1405,6 +1406,7 @@ vec3 rt_terminator_shadow_point(HitData h) {
 	}
 #endif
 	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul) {
 		return h.hit_pos;
 	}
@@ -1562,6 +1564,7 @@ bool sample_subsurface_entry(HitData h, MaterialResult m, MaterialProperties mat
 void rt_sss_probe_hit() {
 	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
 	mat3 normal_matrix = mat3(normalize(model_rotation[0]), normalize(model_rotation[1]), normalize(model_rotation[2]));
 	vec3 n;
@@ -1804,6 +1807,7 @@ bool dlss_rr_curved_mirrors() {
 // (NVIDIA's 964ff0ecba) does. vec2(0) for flat or normal-less meshes and procedural hits. Closest hits only.
 vec2 rt_hit_curvature(HitData h) {
 	GeometryData geom = geometries[h.geometry_idx];
+	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul
 #ifdef ENABLE_INTERSECTION_SHADERS
 			|| (geom.flags & FLAG_PROCEDURAL) != 0u

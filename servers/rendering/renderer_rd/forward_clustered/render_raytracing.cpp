@@ -2233,6 +2233,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 				entry->cluster_ptr->blas = blas;
 				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
 				entry->cluster_ptr->geometry.primitive_count = lod.dag_full_triangles;
+				entry->cluster_ptr->geometry.streamed_clusters_address = lod.page_clusters_address;
 				return entry->cluster_ptr;
 			}
 			entry->cluster_ptr->blas = RID();
