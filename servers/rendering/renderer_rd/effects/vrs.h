@@ -30,8 +30,13 @@
 
 #pragma once
 
+#include "core/math/projection.h"
+#include "core/object/ref_counted.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/vrs.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/vrs_adaptive.glsl.gen.h"
+
+class RenderSceneBuffersRD;
 
 namespace RendererRD {
 
@@ -59,6 +64,50 @@ private:
 		PipelineCacheRD pipelines[VRS_MAX];
 	} vrs_shader;
 
+	// Berlenga: content-adaptive shading rates (Viewport.VRS_ADAPTIVE, docs/ideas/adaptive-vrs.md).
+	enum AdaptiveMode {
+		ADAPTIVE_ANALYSE,
+		ADAPTIVE_RATE,
+		ADAPTIVE_MAX,
+	};
+
+	struct AdaptiveAnalysePushConstant {
+		int32_t internal_size[2];
+		int32_t tile_size[2];
+		float source_scale[2];
+		uint32_t decode_srgb;
+		uint32_t pad;
+	};
+
+	struct AdaptiveRatePushConstant {
+		float reprojection[16];
+		int32_t tiles[2];
+		int32_t tile_size[2];
+		int32_t internal_size[2];
+		float sensitivity;
+		float environment_luminance;
+		uint32_t flags;
+		uint32_t pad[3];
+	};
+
+	enum {
+		ADAPTIVE_FLAG_VALID = 1,
+		ADAPTIVE_FLAG_REPROJECT = 2,
+		ADAPTIVE_FLAG_QUARTER = 4,
+		ADAPTIVE_FLAG_STATS = 8,
+	};
+
+	struct AdaptiveShader {
+		VrsAdaptiveShaderRD shader;
+		RID shader_version;
+		RID pipelines[ADAPTIVE_MAX];
+	} adaptive_shader;
+
+	bool adaptive_available = false;
+	RID adaptive_stats_buffer; // BERLENGA_VRS_STATS: tiles per rate texel value
+	bool adaptive_stats = false;
+	uint64_t adaptive_stats_frame = 0;
+
 public:
 	VRS();
 	~VRS();
@@ -67,6 +116,17 @@ public:
 
 	Size2i get_vrs_texture_size(const Size2i p_base_size) const;
 	void update_vrs_texture(RID p_vrs_fb, RID p_render_target);
+
+	// Berlenga: Adaptive mode. Only renderers that run both passes every frame enable it (Forward+); elsewhere a
+	// viewport in Adaptive mode gets no rate attachment.
+	void set_adaptive_available(bool p_available) { adaptive_available = p_available; }
+	bool is_adaptive_available() const;
+	// End of frame N: per rate tile, the estimated error of half-rate shading from the tonemapped image.
+	void adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_source_texture, const Size2i &p_source_size, bool p_decode_srgb);
+	// Frame N+1, before the colour pass: the shading rate image from frame N's analysis. p_depth (this frame's depth
+	// after the prepass) and p_reprojection (this frame's clip space to frame N's) reproject it; without a depth the
+	// tiles map one to one.
+	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false);
 };
 
 } // namespace RendererRD

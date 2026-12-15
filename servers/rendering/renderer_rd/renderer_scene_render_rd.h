@@ -87,7 +87,8 @@ protected:
 
 	virtual RendererRD::ForwardIDStorage *create_forward_id_storage() { return memnew(RendererRD::ForwardIDStorage); }
 
-	void _update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers);
+	// p_adaptive_full_rate: an Adaptive viewport shades this frame at 1x1 (path traced frames: only overlays rasterize).
+	void _update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_adaptive_full_rate = false);
 
 	virtual void setup_render_buffer_data(Ref<RenderSceneBuffersRD> p_render_buffers) = 0;
 
