@@ -2464,6 +2464,16 @@ void GrassField3D::_free_hedges() {
 
 void GrassField3D::_build_hedges() {
 	hedges_queued = false;
+	// Each shrub stands on the data map's ground: a map not baked yet has no heights (its queries give NaN, which put
+	// every hedge at NaN, drawn nowhere and counted inside every field), so the hedges wait for its bake.
+	TerrainDataMap3D *wait_map = is_inside_tree() ? Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map)) : nullptr;
+	if (hedges && crop != CROP_NONE && !plots.is_empty() && wait_map && !wait_map->is_baked()) {
+		const Callable again = callable_mp(this, &GrassField3D::_queue_hedges);
+		if (!wait_map->is_connected(SNAME("baked"), again)) {
+			wait_map->connect(SNAME("baked"), again, CONNECT_ONE_SHOT);
+		}
+		return;
+	}
 	_free_hedges();
 	const bool had_runs = !hedge_runs.is_empty();
 	hedge_runs.clear();
