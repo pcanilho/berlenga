@@ -61,15 +61,47 @@ the geometry path (shared plant geometry), not here.
 
 The shader-side card reduction and a cluster hierarchy must not both act on one mesh. Plan:
 
-- Build leaf-card hierarchies with `simplify_dilate_borders` on and `simplify_permissive` with UV seams in
-  `attribute_protect_mask` (meshoptimizer's own foliage setting; it is the area preservation Nanite used before
-  voxels). The mesh says it is foliage (a surface flag set by the plant generators) rather than the engine guessing.
-- When a card mesh has a hierarchy, its shader's card reduction turns off for it (a per-surface flag the material's
+- Leaf-card hierarchies are built for the geometry pages only (`RenderingServer.mesh_set_cluster_foliage()`, set by
+  the plant generators) with `simplify_dilate_borders` on: meshoptimizer's foliage setting, the area preservation
+  Nanite shipped as "Preserve Area" ("most useful for foliage where leaves tend to become disjoint triangles and
+  quads ... scale each leaf up"). Each cluster keeps its own dilated positions in its page.
+- When a card mesh draws from pages, its shader's card reduction turns off for it (a per-surface flag the material's
   `plant_pose()` reads), so the hierarchy alone chooses detail, in raster and in the path tracer alike.
-- Gate: PT and raster stills of the bamboo meadow and the trees bench at 100% crop, hierarchy vs today's discrete card
-  reduction, no 256 px crop under 45 dB; and the leaf coverage (alpha-tested pixel share) within 2% at 50, 150 and
-  400 m. Coordinate with the plants thread before changing their opt-out.
-- Far foliage mass (voxels or OMM planes) stays a later step of the geometry path.
+- Gate: PT and raster stills of the bamboo meadow and the trees bench at 100% crop, pages vs today's discrete card
+  reduction, no 256 px crop under 45 dB; leaf coverage (alpha-tested pixel share) within 2% at 50, 150 and 400 px.
+  Coordinate with the plants thread before changing their opt-out.
+- Far foliage mass (voxels, as UE 5.7+ Nanite Foliage, or the HLOD impostors we have) takes over where the coverage
+  bound below keeps too many triangles.
+
+### Measured (15 Dec, cloud, leaf surfaces dumped from the meadow and trees bench)
+
+Harness (not committed): clodBuild as the engine runs it (128-triangle clusters, partitions of 16, regular
+simplification), cut at a 1 px error for a 60 degree, 1080p view, each cut rasterised alpha-tested (4x4 supersampled,
+3 axes) against full detail. Coverage is cut/full; diff is the share of full coverage that differs.
+
+| Surface | Config | 150 px span | 50 px span | 15 px span |
+|---|---|---|---|---|
+| fern 4.5k tris | no dilation | 12.5% tris, cov 0.885 | 0.8%, 0.193 | 0.8%, 0.185 |
+| | dilated | 12.5%, 0.885 | 1.5%, 0.650 | 0.8%, 0.588 |
+| | dilated + coverage 16 px² | 100%, 1.000 | 25%, 0.947 | 1.5%, 0.659 |
+| bamboo leaves 174k | no dilation | 3.1%, 0.365 | 0.0%, 0.010 | 0.0%, 0.011 |
+| | dilated | 6.2%, 0.853 | 0.8%, 0.757 | 0.1%, 0.940 (diff 0.40) |
+| | dilated + coverage 16 px² | 41%, 0.995 | 23%, 0.978 | 4%, 0.816 |
+| beech near leaves 4.7M | dilated | 1.0%, 1.044 (diff 0.21) | 0.2%, 0.955 (0.32) | 0.02%, 0.759 (0.50) |
+| | dilated + coverage 16 px² | 6.2%, 1.036 (0.08) | 1.6%, 1.062 (0.13) | 0.4%, 0.981 (0.21) |
+
+- Dilation is required: without it the bamboo leaves vanish past 50 px. Permissive simplification, the sloppy
+  fallback, fold preservation and UV attribute weights changed these numbers by under 2%: the engine keeps regular
+  simplification (seams kept) with normals as attributes.
+- Dilation alone still loses 25-40% of the coverage at 50 px. The geometric error is a distance, and leaves are mostly
+  open border: shifting every edge by under a pixel loses much of the area when the boundary is many times longer
+  than the plant is wide on screen. `simplify_error_merge_additive` 0.5 helped bamboo at 150 px but not at 50 px.
+- Coverage bound (`rendering/gpu_driven/cluster_foliage_coverage_error`, default 16 px²): a group's error is raised
+  to sqrt(A / bound), A the area it lost against the original triangles it stands for, so where the cut draws it the
+  lost area is under the bound in square pixels; errors are then made monotonic again. Plain triangle area gives the
+  same cuts as alpha-weighted area, so the build needs no material. 4 px² keeps coverage within 1% to 50 px at
+  about twice the triangles of 16 px²; 64 px² lands near dilation alone. The 4090 A/B picks the default (4, 16, 0).
+- At 15 px the bound keeps 4-6% of the triangles of a bamboo clump: that range belongs to the far foliage step.
 
 ## API shared with the streaming thread
 

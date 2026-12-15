@@ -529,9 +529,80 @@ static void _dump_cluster_pages(const MeshStorage::ClusterPages &p_pages) {
 	f->store_buffer(reinterpret_cast<const uint8_t *>(p_pages.group_parents.ptr()), p_pages.group_parents.size() * 4);
 }
 
+// Area of a cluster's triangles (p_indices into p_positions, float3).
+static double _mesh_cluster_area(const unsigned int *p_indices, size_t p_index_count, const float *p_positions) {
+	double area = 0.0;
+	for (size_t t = 0; t + 2 < p_index_count; t += 3) {
+		const float *a = p_positions + p_indices[t + 0] * 3;
+		const float *b = p_positions + p_indices[t + 1] * 3;
+		const float *c = p_positions + p_indices[t + 2] * 3;
+		const Vector3 e1(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+		const Vector3 e2(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+		area += 0.5 * double(e1.cross(e2).length());
+	}
+	return area;
+}
+
+// Coverage bound for foliage hierarchies. The simplifier's error is a distance, so a group passes the cut once that
+// distance is under a pixel; leaves are mostly open border, so a sub-pixel shift of every edge still loses a large
+// share of the plant's area (a fern at 50 px kept 65% of its alpha-tested coverage at the 1 px cut even with dilated
+// borders; Nanite's Preserve Area has the same limit, and UE 5.7 hands far foliage to voxels). Here a group's error is
+// raised so that the area it has lost against the original triangles it stands for, A (m^2), stays within
+// p_max_px2 square pixels where the cut draws it: the cut takes a group while error * s <= 1 px (s: pixels per metre),
+// and A * s^2 <= p_max_px2 holds for every such s when error >= sqrt(A / p_max_px2). Plain triangle area is enough:
+// alpha-weighted area gave the same cuts on fern, bamboo and beech leaf surfaces. Errors are then made monotonic again
+// (a group at least as coarse as every group its clusters came from), as the cut needs.
+static void _mesh_cluster_coverage_error(LocalVector<clodBounds> &r_groups, const LocalVector<uint32_t> &p_cluster_group, const LocalVector<int> &p_cluster_refined, const LocalVector<double> &p_cluster_area, float p_max_px2) {
+	const uint32_t group_count = r_groups.size();
+	const uint32_t cluster_count = p_cluster_group.size();
+	// Per cluster: the original area it stands for (its own for original clusters, a share of its source group's).
+	LocalVector<double> original;
+	original.resize(cluster_count);
+	LocalVector<double> group_original; // per group: the original area of its clusters
+	LocalVector<double> simplified_area; // per group: the area of the clusters simplified from it
+	group_original.resize(group_count);
+	simplified_area.resize(group_count);
+	for (uint32_t g = 0; g < group_count; g++) {
+		group_original[g] = 0.0;
+		simplified_area[g] = 0.0;
+	}
+	for (uint32_t c = 0; c < cluster_count; c++) {
+		if (p_cluster_refined[c] >= 0) {
+			simplified_area[p_cluster_refined[c]] += p_cluster_area[c];
+		}
+	}
+	// clodBuild emits groups finest first, and a cluster comes out with the group it belongs to, after the group it was
+	// simplified from: so by cluster order, a cluster's source group is complete before the cluster is reached.
+	for (uint32_t c = 0; c < cluster_count; c++) {
+		const int refined = p_cluster_refined[c];
+		if (refined < 0) {
+			original[c] = p_cluster_area[c];
+		} else {
+			original[c] = simplified_area[refined] > 0.0 ? group_original[refined] * p_cluster_area[c] / simplified_area[refined] : 0.0;
+		}
+		group_original[p_cluster_group[c]] += original[c];
+	}
+	for (uint32_t g = 0; g < group_count; g++) {
+		if (r_groups[g].error == FLT_MAX || simplified_area[g] <= 0.0) {
+			continue; // A root, or a group nothing was simplified from.
+		}
+		const double lost = Math::abs(group_original[g] - simplified_area[g]); // Lost, or grown by the dilation.
+		r_groups[g].error = MAX(r_groups[g].error, float(Math::sqrt(lost / double(p_max_px2))));
+	}
+	for (uint32_t c = 0; c < cluster_count; c++) {
+		if (p_cluster_refined[c] < 0) {
+			continue;
+		}
+		clodBounds &own = r_groups[p_cluster_group[c]];
+		own.error = MAX(own.error, r_groups[p_cluster_refined[c]].error); // FLT_MAX (roots) stays.
+	}
+}
+
 // p_foliage: dilate open cluster borders as the levels simplify (positions kept per cluster in r_pages), for the pages
-// only. p_vertex_bytes: what a page stores per cluster vertex, to size groups to pages.
-static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, bool p_foliage, uint32_t p_vertex_bytes, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, MeshStorage::ClusterPages &r_pages) {
+// only. p_foliage_coverage_error: with p_foliage, the area in square pixels a group may lose at the 1 px cut (0: no
+// bound; rendering/gpu_driven/cluster_foliage_coverage_error). p_vertex_bytes: what a page stores per cluster vertex,
+// to size groups to pages.
+static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, bool p_foliage, float p_foliage_coverage_error, uint32_t p_vertex_bytes, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, MeshStorage::ClusterPages &r_pages) {
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 	const uint32_t index_size = p_index_16 ? 2 : 4;
 	const uint32_t vertex_count = p_positions.size() / 3;
@@ -610,6 +681,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		LocalVector<uint32_t> cluster_first;
 		LocalVector<uint32_t> cluster_count;
 		LocalVector<uint32_t> cluster_position_first;
+		LocalVector<double> cluster_area; // foliage with a coverage bound: per cluster, its triangles' area
 		LocalVector<float> override_positions;
 		LocalVector<uint32_t> indices;
 		LocalVector<MeshStorage::ClusterGroup> runs;
@@ -670,6 +742,9 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			out.cluster_refined.push_back(cl.refined);
 			out.cluster_first.push_back(out.indices.size());
 			out.cluster_count.push_back(cl.index_count);
+			if (p_foliage && p_foliage_coverage_error > 0.0f) {
+				out.cluster_area.push_back(_mesh_cluster_area(cl.indices, cl.index_count, positions));
+			}
 			for (size_t k = 0; k < cl.index_count; k++) {
 				out.indices.push_back(cl.indices[k]);
 			}
@@ -710,6 +785,12 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 	const uint32_t count = out.cluster_group.size();
 	if (count == 0 || p_cancelled.is_set()) {
 		return false;
+	}
+	if (p_foliage && p_foliage_coverage_error > 0.0f) {
+		_mesh_cluster_coverage_error(out.groups, out.cluster_group, out.cluster_refined, out.cluster_area, p_foliage_coverage_error);
+		for (uint32_t r = 0; r < out.runs.size(); r++) {
+			out.runs[r].error = out.groups[out.run_group[r]].error;
+		}
 	}
 	r_indices.resize(out.indices.size() * index_size);
 	uint8_t *iw = r_indices.ptrw();
@@ -859,7 +940,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 // streaming pages on disk the same way: built when a mesh is imported, cooked into the shipped package. Looked up in
 // GEOMETRY_PAGES_SHIPPED_DIR first (written by the editor, packed by GeometryPagesExportPlugin), then in
 // rendering/streaming/geometry_page_cache. Returns "" when p_dir is empty.
-static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_surface, bool p_foliage, const String &p_dir) {
+static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_surface, bool p_foliage, float p_foliage_coverage_error, const String &p_dir) {
 	if (p_dir.is_empty()) {
 		return String();
 	}
@@ -870,7 +951,11 @@ static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_su
 			ctx.update(reinterpret_cast<const uint8_t *>(p_data), p_size);
 		}
 	};
-	const uint32_t versions[7] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, MeshStorage::CLUSTER_DAG_VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32), p_foliage ? 1u : 0u };
+	// The foliage coverage bound changes the hierarchy's errors, so it is part of the name.
+	const float coverage = p_foliage ? MAX(p_foliage_coverage_error, 0.0f) : 0.0f;
+	uint32_t coverage_bits;
+	memcpy(&coverage_bits, &coverage, sizeof(coverage_bits));
+	const uint32_t versions[8] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, MeshStorage::CLUSTER_DAG_VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32), p_foliage ? 1u : 0u, coverage_bits };
 	add(versions, sizeof(versions));
 	const uint32_t counts[3] = { p_surface.vertex_count, p_surface.index_count, uint32_t(p_surface.primitive) };
 	add(counts, sizeof(counts));
@@ -1015,17 +1100,17 @@ void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 	if (build->lod || build->pages_only) {
 		ClusterBuildLevel level;
 		ClusterPages *pages = memnew(ClusterPages);
-		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, build->pages_only, build->vertex_bytes, build->cancelled, level.indices, level.table, level.count, *pages)) {
+		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, build->pages_only, build->foliage_coverage_error, build->vertex_bytes, build->cancelled, level.indices, level.table, level.count, *pages)) {
 			build->levels.push_back(level);
 			build->pages = pages;
 			build->dag = true;
 			if (build->stream && !build->cancelled.is_set()) {
 				// A shipped file (the export packed it) first; the editor writes its files there itself.
-				const String shipped = Engine::get_singleton()->is_editor_hint() ? String() : _mesh_page_file_name(build->data, build->pages_only, MeshStorage::GEOMETRY_PAGES_SHIPPED_DIR);
+				const String shipped = Engine::get_singleton()->is_editor_hint() ? String() : _mesh_page_file_name(build->data, build->pages_only, build->foliage_coverage_error, MeshStorage::GEOMETRY_PAGES_SHIPPED_DIR);
 				if (_mesh_page_file_readable(shipped, pages)) {
 					build->page_file = shipped;
 				} else {
-					build->page_file = _mesh_page_file_name(build->data, build->pages_only, build->page_cache);
+					build->page_file = _mesh_page_file_name(build->data, build->pages_only, build->foliage_coverage_error, build->page_cache);
 					if (!_mesh_page_file_readable(build->page_file, pages)) {
 						build->page_output = _mesh_build_geometry_pages(build->data, positions, *pages);
 						_mesh_save_page_file(build->page_output, build->page_file);
@@ -1229,6 +1314,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 	static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+	static const float foliage_coverage_error = GLOBAL_GET("rendering/gpu_driven/cluster_foliage_coverage_error");
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, paths);
 	if (!geometry_streaming_on || p_dir.is_empty()) {
@@ -1246,7 +1332,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 				continue;
 			}
 			const bool foliage = k == 1;
-			String path = _mesh_page_file_name(data, foliage, p_dir);
+			String path = _mesh_page_file_name(data, foliage, foliage_coverage_error, p_dir);
 			if (!_mesh_page_file_readable(path, nullptr)) {
 				LocalVector<float> positions;
 				ClusterPages pages;
@@ -1256,7 +1342,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 				const SafeFlag not_cancelled; // An export bake runs to the end.
 				const bool index_16 = data.vertex_count <= 65536 && data.vertex_count > 0;
 				const uint32_t vertex_bytes = rs->mesh_surface_get_format_vertex_stride(data.format, 1) + rs->mesh_surface_get_format_normal_tangent_stride(data.format, 1) + rs->mesh_surface_get_format_attribute_stride(data.format, 1);
-				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
+				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, foliage_coverage_error, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
 					continue;
 				}
 				GeometryPageBuilder::Output *output = _mesh_build_geometry_pages(data, positions, pages);
@@ -1285,6 +1371,8 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	build->index_16 = p_data.vertex_count <= 65536 && p_data.vertex_count > 0;
 	build->min_triangles = uint32_t(MAX(cluster_min, 1));
 	build->pages_only = p_pages_only;
+	static const float foliage_coverage_error = GLOBAL_GET("rendering/gpu_driven/cluster_foliage_coverage_error");
+	build->foliage_coverage_error = foliage_coverage_error;
 	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	build->stream = geometry_streaming_on;
 	// The editor writes page files where an export packs them (GeometryPagesExportPlugin), so a shipped game finds

@@ -978,6 +978,7 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
+		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
 		uint32_t vertex_bytes = 0;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
