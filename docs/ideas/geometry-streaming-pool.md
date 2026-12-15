@@ -301,3 +301,24 @@ What this fork does (setting `rendering/streaming/hit_streaming`, restart, off; 
 - Stats: `BERLENGA_GEOMETRY_STREAMING_STATS` prints `GEOMETRY_HIT_STATS` every 60 frames.
 - The cloud has no cluster extension: compile, spirv-val and the cut replay only; the 4090 line compares residency
   and a 100% crop of a bounce-lit scene with it off and on.
+
+## Step 5b, path traced levels from resident pages (15 Dec)
+
+Static copies trace cached LOD levels (StaticSurface, one cluster BLAS per level over ClasPool slots). With
+`rendering/streaming/path_traced_pages` (restart, off) a streamed surface's levels build their CLAS from the triangles
+the resident pages hold instead of instantiating templates over the mesh's vertices, as vk_lod_clusters builds its
+streamed CLAS straight from loaded geometry:
+
+- RD: `CLUSTER_OPERATION_BUILD_TRIANGLES` + `ClusterTriangleRecord` (Vulkan BUILD_TRIANGLE_CLUSTER_NV): u8 local
+  indices at page + index_offset, float3 positions at page stream 0 + first_vertex * 12.
+- The record's cluster ID is the template cluster's first triangle, so a hit's `gl_PrimitiveID + gl_ClusterIDNV`
+  still indexes the hierarchy's triangles. Pages keep each cluster's triangle order (localize_cluster), and the load
+  checks `PageCluster.source_cluster` and the triangle count against the template.
+- `use_static_level()` asks GeometryStreaming for the level's missing groups and touches resident ones (once per
+  level per frame). A level builds once all its groups' pages are in; a group whose page leaves or moves unloads its
+  CLAS and frees the levels built on it (`group_page_address`), so a level never traces a slot whose page is gone.
+- Loads in one flush run as two cluster builds into the same built arrays: template instantiations first, page
+  triangles second (`ClasPool::Load.first_built` follows).
+- Hits still read the mesh's own buffers, which hold the same data, so on vs off is the same image. Next: hits read
+  attributes from pages (`RT_STREAMED_CLUSTERS`), then step 5c drops the mesh buffers of streamed surfaces.
+- Foliage (dilated positions) and non-float3 page positions stay on templates.

@@ -63,6 +63,10 @@ private:
 		LocalVector<uint32_t> group_in_page; // Group's index in its page's group table.
 		LocalVector<LocalVector<uint32_t>> page_groups; // Streamed page -> groups.
 		LocalVector<uint32_t> root_page_offsets; // In root_buffer.
+		// Each page's header, group table and cluster table (get_group_clusters()), kept on the host once the page's
+		// bytes were seen: at add for root pages and stage A, when the read lands for stage B.
+		LocalVector<Vector<uint8_t>> directories;
+		LocalVector<Vector<uint8_t>> root_directories;
 		RID root_buffer;
 		uint64_t root_address = 0;
 		LocalVector<uint64_t> words;
@@ -159,6 +163,16 @@ public:
 	uint64_t get_group_word(uint32_t p_surface, uint32_t p_group) const;
 	bool is_group_resident(uint32_t p_surface, uint32_t p_group) const { return (get_group_word(p_surface, p_group) & WORD_MISSING) == 0; }
 	GroupLocation get_group_location(uint32_t p_surface, uint32_t p_group) const;
+	// A resident group's clusters as its page holds them: the page's device address and the page's own tables (the
+	// cluster rows of the group are clusters[0 .. cluster_count - 1]). False when the group is not resident, or its
+	// page's tables were never seen (a device without buffer device addresses).
+	struct GroupClusters {
+		uint64_t page_address = 0;
+		const GeometryPageBuilder::PageHeader *header = nullptr;
+		const GeometryPageBuilder::PageCluster *clusters = nullptr;
+		uint32_t cluster_count = 0;
+	};
+	bool get_group_clusters(uint32_t p_surface, uint32_t p_group, GroupClusters &r_clusters) const;
 	RID get_root_buffer(uint32_t p_surface) const;
 	// The shared words buffer (64-bit words; valid after process()) and the surface's first word in it (INVALID until
 	// the process() after add_surface()). The buffer is replaced when it grows: fetch it every frame.

@@ -36,6 +36,24 @@ const uint8_t *GeometryStreaming::_page_source(void *p_self, uint32_t p_surface,
 	return s->pages.pages[p_page].ptr();
 }
 
+// A page's header, group table and cluster table: what the host needs of a page once its bytes are on the device.
+static Vector<uint8_t> _page_directory(const uint8_t *p_page, uint32_t p_size) {
+	using B = GeometryPageBuilder;
+	if (p_page == nullptr || p_size < sizeof(B::PageHeader)) {
+		return Vector<uint8_t>();
+	}
+	B::PageHeader header;
+	memcpy(&header, p_page, sizeof(header));
+	const uint64_t end = uint64_t(header.clusters_offset) + uint64_t(header.cluster_count) * sizeof(B::PageCluster);
+	if (header.magic != B::MAGIC || end > p_size || uint64_t(header.groups_offset) + uint64_t(header.group_count) * sizeof(B::PageGroup) > p_size) {
+		return Vector<uint8_t>();
+	}
+	Vector<uint8_t> directory;
+	directory.resize(end);
+	memcpy(directory.ptrw(), p_page, end);
+	return directory;
+}
+
 bool GeometryStreaming::initialize(RenderingDevice *p_rd, uint64_t p_pool_bytes) {
 	rd = p_rd;
 	return pool.initialize(p_rd, &GeometryStreaming::_page_source, this, p_pool_bytes);
@@ -148,9 +166,16 @@ uint32_t GeometryStreaming::_add(GeometryPageBuilder::Output &&p_pages, const St
 		s.root_buffer = rd->storage_buffer_create(root_size, root_bytes.span(), 0, bits);
 		rd->set_resource_name(s.root_buffer, "Geometry root"); // RD memory categories: geometry_root.
 		s.root_address = bits.has_flag(RenderingDevice::BUFFER_CREATION_DEVICE_ADDRESS_BIT) ? rd->buffer_get_device_address(s.root_buffer) : 0;
-		s.pages.root_pages.clear(); // On the device now; nothing reads them on the host again.
+		for (uint32_t p = 0; p < s.pages.root_pages.size(); p++) {
+			s.root_directories.push_back(_page_directory(s.pages.root_pages[p].ptr(), s.pages.root_pages[p].size()));
+		}
+		s.pages.root_pages.clear(); // On the device now; only their tables stay on the host.
 	}
 
+	s.directories.resize(s.pages.pages.size());
+	for (uint32_t p = 0; p < s.pages.pages.size() && s.file_path.is_empty(); p++) {
+		s.directories[p] = _page_directory(s.pages.pages[p].ptr(), s.pages.pages[p].size());
+	}
 	s.words.resize(group_count);
 	s.demand.resize(group_count);
 	s.demand_frame.resize(group_count);
@@ -352,6 +377,9 @@ GeometryPagePool::Frame GeometryStreaming::process() {
 		if (s != nullptr && read->error == OK && !read->bytes.is_empty()) {
 			pool.upload(read->slot, read->bytes.ptr(), read->bytes.size());
 			result.uploaded_bytes += read->bytes.size();
+			if (read->page < s->directories.size() && s->directories[read->page].is_empty()) {
+				s->directories[read->page] = _page_directory(read->bytes.ptr(), read->bytes.size());
+			}
 			s->awaiting_live.push_back(read->page);
 		} else if (s != nullptr) {
 			ERR_PRINT(vformat("Geometry page %d of '%s' could not be read (%s); retrying.", read->page, read->path, error_names[read->error]));
@@ -438,6 +466,49 @@ GeometryStreaming::GroupLocation GeometryStreaming::get_group_location(uint32_t 
 		location.resident = location.slot_or_root_page != INVALID && s->live[s->pages.group_page[p_group]];
 	}
 	return location;
+}
+
+bool GeometryStreaming::get_group_clusters(uint32_t p_surface, uint32_t p_group, GroupClusters &r_clusters) const {
+	using B = GeometryPageBuilder;
+	r_clusters = GroupClusters();
+	const Surface *s = _surface(p_surface);
+	if (s == nullptr || p_group >= s->words.size() || (s->words[p_group] & WORD_MISSING) != 0) {
+		return false;
+	}
+	const GroupLocation location = get_group_location(p_surface, p_group);
+	if (!location.resident || location.slot_or_root_page == INVALID) {
+		return false;
+	}
+	const Vector<uint8_t> *directory = nullptr;
+	if (location.root) {
+		if (s->root_address == 0 || location.slot_or_root_page >= s->root_directories.size()) {
+			return false;
+		}
+		directory = &s->root_directories[location.slot_or_root_page];
+		r_clusters.page_address = s->root_address + s->root_page_offsets[location.slot_or_root_page];
+	} else {
+		const uint32_t page = s->pages.group_page[p_group];
+		if (pool.get_address() == 0 || page >= s->directories.size()) {
+			return false;
+		}
+		directory = &s->directories[page];
+		r_clusters.page_address = pool.get_address() + pool.get_slot_offset(location.slot_or_root_page);
+	}
+	if (directory->size() < int64_t(sizeof(B::PageHeader))) {
+		return false;
+	}
+	r_clusters.header = reinterpret_cast<const B::PageHeader *>(directory->ptr());
+	if (location.page_group >= r_clusters.header->group_count) {
+		return false;
+	}
+	const B::PageGroup *groups = reinterpret_cast<const B::PageGroup *>(directory->ptr() + r_clusters.header->groups_offset);
+	const B::PageGroup &group = groups[location.page_group];
+	if (uint64_t(group.first_cluster) + group.cluster_count > r_clusters.header->cluster_count) {
+		return false;
+	}
+	r_clusters.clusters = reinterpret_cast<const B::PageCluster *>(directory->ptr() + r_clusters.header->clusters_offset) + group.first_cluster;
+	r_clusters.cluster_count = group.cluster_count;
+	return true;
 }
 
 RID GeometryStreaming::get_root_buffer(uint32_t p_surface) const {

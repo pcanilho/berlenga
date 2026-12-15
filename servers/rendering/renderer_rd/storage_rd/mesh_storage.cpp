@@ -1253,7 +1253,6 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 	if (!geometry_streaming_on || p_dir.is_empty()) {
 		return paths;
 	}
-	const RenderingServer *rs = RenderingServer::get_singleton();
 	for (uint32_t i = 0; i < mesh->surface_count; i++) {
 		const RenderingServerTypes::SurfaceData data = static_cast<const MeshStorage *>(this)->mesh_get_surface(p_mesh, int(i));
 		// The same surfaces mesh_add_surface() builds a streamed hierarchy for: the resident cluster LOD one, a foliage one.

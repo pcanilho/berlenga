@@ -174,6 +174,7 @@ class RTClusters {
 		uint64_t clas_bytes = 0;
 		uint64_t blas_bytes = 0;
 		uint64_t template_bytes = 0;
+		uint64_t static_page_loads = 0; // Clusters built from pages (path traced pages), all time.
 	} stats;
 
 	// Cached cluster LOD levels of static copies (rendering/pathtracing/cluster_lod_static; vk_lod_clusters'
@@ -205,6 +206,11 @@ class RTClusters {
 		LocalVector<uint8_t> group_resident;
 		StaticLevel levels[STATIC_MAX_LEVELS];
 		uint64_t used_frame = 0;
+		// Path traced pages (rendering/streaming/path_traced_pages, docs/ideas/geometry-streaming-pool.md "Step 5b"):
+		// the surface streams, its groups' CLAS are built from their resident pages' triangles (with the template
+		// clusters' IDs, so hits read the same triangles), and the level's groups' pages are asked for and kept.
+		uint32_t streaming = 0xFFFFFFFFu;
+		LocalVector<uint64_t> group_page_address; // The page each loaded group's CLAS were built from.
 	};
 	HashMap<uint64_t, StaticSurface *> static_surfaces; // By the hierarchy template's key.
 	ClasPool static_pool;
@@ -212,7 +218,7 @@ class RTClusters {
 	LocalVector<uint32_t> static_free_slots;
 	LocalVector<uint32_t> static_unloads; // Slots freed since the last flush, for its pool update.
 	uint32_t static_slot_count = 0;
-	RID static_records; // Instantiate records of this update's loads.
+	RID static_records; // Instantiate records of this update's loads, then the page loads' triangle records.
 	uint64_t static_records_capacity = 0;
 	RID static_built_addresses; // Where the loads' CLAS were built (scratch), and their sizes.
 	uint64_t static_built_addresses_capacity = 0;

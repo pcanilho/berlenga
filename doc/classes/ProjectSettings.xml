@@ -4232,6 +4232,9 @@
 		<member name="rendering/streaming/hit_streaming" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], path traced rays steer which streamed geometry stays resident, as NVIDIA's hit-based streaming does: closest hits report the groups they hit and their ray cone's width, those groups stay resident, and copies outside the camera frustum (swept towards the shadow-casting directional lights) load finer groups only as far as the rays that reach them need. Copies inside it keep the camera's level of detail. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
+		<member name="rendering/streaming/path_traced_pages" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the path tracer's cached levels of detail of static streamed meshes build their cluster acceleration structures from the triangles of the resident geometry pages, and ask for the pages they need. A level is traced once all its pages are in; a page that leaves takes the levels built on it along. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
 		<member name="rendering/streaming/max_page_uploads" type="int" setter="" getter="" default="64">
 			Most geometry pages (128 KB each) the streaming pool loads in one frame. Pages wanted beyond this wait for later frames, highest priority first.
 		</member>
