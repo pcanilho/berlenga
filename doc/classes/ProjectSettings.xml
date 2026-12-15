@@ -3486,6 +3486,9 @@
 		<member name="rendering/pathtracing/indirect_reuse_variable_rate_budget" type="float" setter="" getter="" default="0.75">
 			The average cost of a pixel that takes the diffuse bounce, in samples, that [member rendering/pathtracing/indirect_reuse_variable_rate] keeps, in steps of 1/16. Pixels without a settled history always trace their bounce, and settled ones at least one frame in 8 on average, so a low budget may not be met.
 		</member>
+		<member name="rendering/pathtracing/inline_shadow_call_batch" type="int" setter="" getter="" default="2">
+			When above [code]0[/code], an inline shadow ray (see [member rendering/pathtracing/inline_shadow_callables]) gathers up to this many surfaces of custom shaders it passes while it walks the acceleration structure, and runs each shader's shadow test once after the walk, for all of its surfaces, instead of once per surface during it. A ray that something opaque blocks runs none. More surfaces than that are tested in batches as the walk goes. The shadows are the same. [code]0[/code] tests each surface as the walk meets it. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/inline_shadow_callables" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], an inline shadow ray (see [member rendering/pathtracing/inline_shadow_rays]) that meets a surface of a custom shader with its own any-hit pass (alpha scissor, transparency, [code]TRANSMISSION[/code] or [code]BACKLIGHT[/code], such as grass and leaves) runs that shader's any-hit code as a callable shader and stays inline. If [code]false[/code], such a ray is traced again through the ray tracing pipeline. The shadows are the same either way. Changing this setting requires a restart.
 		</member>
