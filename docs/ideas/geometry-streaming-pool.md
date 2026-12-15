@@ -271,3 +271,33 @@ Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Set
   meshlet path does; with no forced loads the raster's own requests bring every page in (0 -> 7 resident by frame 30);
   at 1 px error the cut looks the same as full detail at 100% crop. The resident side must run with mesh LOD threshold 0
   for that compare (PR 441's raster cluster LOD otherwise coarsens it).
+
+## Step 5a, hit-based streaming for the path tracer (15 Dec)
+
+Source: NVIDIA vk_lod_clusters "Hit-based Streaming" (docs/hitbased_streaming.md, Nov 2026). Their numbers: residency
+drops 14-44% with it, and **most of that comes from the LoD adjustment** (ray cone widths); hit ageing alone saves 1-4%
+and costs frame time. Their shadow rays run a minimal closest-hit to register (sun, to depth 1), AO and sky rays never.
+
+What this fork does (setting `rendering/streaming/hit_streaming`, restart, off; needs `geometry_streaming` and clusters):
+
+- **Report.** Closest hits on a streamed hierarchy copy (`RT_GEOM_FLAG_STREAMED_HIERARCHY` 8192) at path depth <= 2,
+  caustic photons excluded, call `rt_geometry_hit_report()` after `rt_texture_cone()` (the same place texture
+  streaming reports its footprint): the copy's template is found by its index buffer address in a per-frame hash,
+  the hit triangle's cluster by binary search over the template's cluster first triangles, and its page group's
+  residency word gets one entry a frame (stamp + slot per word, `atomicMax` of frame << 16 | inverted log2 width, so
+  the narrowest cone of the frame wins). One buffer, PT set 0 binding 61 (`RTClusters::HitHeader`), bound so the
+  read-back orders after the trace.
+- **Read back.** Each frame's first cluster flush reads last frame's entries (16384 at most) and resets the count;
+  entries become `GeometryStreaming::hit_group()`: a touch in the same LRU the raster traversal's touches feed, and
+  a demand width (narrowest hit, relaxed x2 per 16 frames, gone after 48 frames: nvpro's smoothing and age).
+  Word indices from before a words relayout are dropped (`get_words_serial()`).
+- **Cut.** Copies whose bounds reach into the camera frustum swept towards the shadow-casting directional lights
+  (frustum planes facing away from every sun) keep the camera metric's cut and touches: direct view and direct sun
+  shadows lose nothing, and shadow rays stay as they are (no closest-hit on them). Other copies, reached only by
+  bounces, trace a hierarchy group h finer than its simplification only while rays recently hit h, or the clusters
+  simplified from h, with a cone narrower than h's simplification error (nvpro's LoD adjustment and demand flood,
+  one level per round trip). The test depends on h alone, asked both by h's rows and by the rows simplified from
+  h, so the cut stays crack-free; terminal groups always pass. Their groups age by hits only.
+- Stats: `BERLENGA_GEOMETRY_STREAMING_STATS` prints `GEOMETRY_HIT_STATS` every 60 frames.
+- The cloud has no cluster extension: compile, spirv-val and the cut replay only; the 4090 line compares residency
+  and a 100% crop of a bounce-lit scene with it off and on.

@@ -2586,6 +2586,13 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		}
 		entry.ptr->blas = cluster_blas;
 		entry.blas_built_once = true;
+		// Hit-based streaming: hits on this copy report their groups (by the index buffer the hit shader reads).
+		if (cluster_lod.hit_template != nullptr && cluster_lod.dag_index_buffer.is_valid()) {
+			entry.ptr->geometry.flags |= RT_GEOM_FLAG_STREAMED_HIERARCHY;
+			clusters.register_streamed_geometry(entry.ptr->geometry.index_buffer_address, cluster_lod);
+		} else {
+			entry.ptr->geometry.flags &= ~uint32_t(RT_GEOM_FLAG_STREAMED_HIERARCHY);
+		}
 	} else if (needs_new_blas) {
 		cache_misses++;
 		if (!entry.ptr) {
@@ -8230,6 +8237,34 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			cluster_lod_view.orthogonal = p_render_data->scene_data->cam_orthogonal;
 			cluster_lod_view.threshold = 2.0f * pixel_error / (height * Math::abs(projection.columns[1][1]));
 			cluster_lod_view.z_near = MAX(p_render_data->scene_data->z_near, 0.001f);
+			// Hit-based streaming's floor (RTClusterLodView::hit_streaming): the camera frustum swept towards each
+			// shadow-casting sun keeps every plane that faces away from all of them (a superset of the casters' reach,
+			// as the raster's directional shadow culling sweeps it).
+			if (RTClusters::hit_streaming_supported()) {
+				RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+				LocalVector<Vector3> to_suns;
+				if (p_render_data->lights) {
+					const PagedArray<RID> &lights = *p_render_data->lights;
+					for (uint32_t li = 0; li < uint32_t(lights.size()); li++) {
+						const RID base = ls->light_instance_get_base_light(lights[li]);
+						if (ls->light_get_type(base) == RSE::LIGHT_DIRECTIONAL && ls->light_has_shadow(base)) {
+							to_suns.push_back(ls->light_instance_get_base_transform(lights[li]).basis.get_column(2).normalized());
+						}
+					}
+				}
+				const Vector<Plane> planes = projection.get_projection_planes(p_render_data->scene_data->cam_transform);
+				cluster_lod_view.hit_streaming = true;
+				cluster_lod_view.floor_plane_count = 0;
+				for (const Plane &plane : planes) {
+					bool faces_away = true;
+					for (const Vector3 &to_sun : to_suns) {
+						faces_away = faces_away && plane.normal.dot(to_sun) <= 0.0f;
+					}
+					if (faces_away && cluster_lod_view.floor_plane_count < 6) {
+						cluster_lod_view.floor_planes[cluster_lod_view.floor_plane_count++] = plane;
+					}
+				}
+			}
 		}
 		dag_static = cluster_lod_view.threshold > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod_static");
 	}
@@ -11973,6 +12008,16 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 60;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(p_state->path_queue_buffer);
+		uniforms.push_back(u);
+	}
+
+	// Binding 61: geometry hit streaming feedback (RTClusters::HitHeader, rt_geometry_hit_report()), written by the
+	// closest hits. A stand-in while off; the hit shaders only touch it with RT_GEOMETRY_HIT_STREAMING.
+	{
+		RD::Uniform u;
+		u.binding = 61;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(clusters.get_hit_buffer().is_valid() ? clusters.get_hit_buffer() : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
 	}
 

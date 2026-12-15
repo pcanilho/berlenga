@@ -818,6 +818,10 @@ enum {
 	// A merged MultiMesh of N copies of a V-vertex source: the attribute buffer is the source's, read at vertex i % V
 	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
 	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
+	// 4096: RT_GEOM_FLAG_REST_VARIANT (PR 536).
+	// A cluster LOD hierarchy copy whose surface streams (rendering/streaming/hit_streaming): closest hits report the
+	// group they hit (RTClusters::register_streamed_geometry(), rt_geometry_hit_report()).
+	RT_GEOM_FLAG_STREAMED_HIERARCHY = 8192u,
 };
 
 // Facing state of the path traced triangles of one TLAS instance.

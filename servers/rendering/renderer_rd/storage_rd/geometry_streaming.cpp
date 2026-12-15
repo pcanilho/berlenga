@@ -152,6 +152,12 @@ uint32_t GeometryStreaming::_add(GeometryPageBuilder::Output &&p_pages, const St
 	}
 
 	s.words.resize(group_count);
+	s.demand.resize(group_count);
+	s.demand_frame.resize(group_count);
+	for (uint32_t g = 0; g < group_count; g++) {
+		s.demand[g] = float(Math::INF);
+		s.demand_frame[g] = 0;
+	}
 	for (uint32_t g = 0; g < group_count; g++) {
 		s.words[g] = s.pages.group_is_root[g] ? _resident_word(s, g) : WORD_MISSING;
 	}
@@ -222,6 +228,32 @@ void GeometryStreaming::touch_group(uint32_t p_surface, uint32_t p_group) {
 	if (!s->pages.group_is_root[p_group]) {
 		pool.get_residency().touch(s->residency, s->pages.group_page[p_group]);
 	}
+}
+
+void GeometryStreaming::hit_group(uint32_t p_surface, uint32_t p_group, float p_width) {
+	Surface *s = _surface(p_surface);
+	ERR_FAIL_NULL(s);
+	ERR_FAIL_UNSIGNED_INDEX(p_group, s->words.size());
+	touch_group(p_surface, p_group);
+	if (!(p_width > 0.0f) || !(p_width < float(Math::INF))) {
+		return;
+	}
+	// nvpro's smoothed width: a hit pulls the demand finer at once, it relaxes back slowly, so a frame without the
+	// finest hits (DLSS jitter, brief occlusion) does not flip the cut.
+	s->demand[p_group] = MIN(get_group_demand(p_surface, p_group), p_width);
+	s->demand_frame[p_group] = frame;
+}
+
+float GeometryStreaming::get_group_demand(uint32_t p_surface, uint32_t p_group) const {
+	const Surface *s = _surface(p_surface);
+	if (s == nullptr || p_group >= s->demand.size()) {
+		return float(Math::INF);
+	}
+	const uint64_t age = frame - s->demand_frame[p_group];
+	if (s->demand_frame[p_group] == 0 || age > DEMAND_FRAMES || !(s->demand[p_group] < float(Math::INF))) {
+		return float(Math::INF);
+	}
+	return s->demand[p_group] * Math::pow(2.0f, float(age) / float(DEMAND_RELAX_FRAMES));
 }
 
 void GeometryStreaming::_read_task(void *p_read) {
@@ -354,6 +386,7 @@ GeometryPagePool::Frame GeometryStreaming::process() {
 
 void GeometryStreaming::_layout_words() {
 	words_layout_dirty = false;
+	words_serial++;
 	uint32_t needed = 0;
 	for (const Surface &s : surfaces) {
 		needed += s.used ? s.words.size() : 0;

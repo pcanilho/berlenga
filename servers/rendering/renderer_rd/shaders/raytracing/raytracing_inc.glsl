@@ -596,6 +596,7 @@ const uint FLAG_INSTANCE_XFORM = 512u;
 const uint FLAG_CAGE_RECORD = 1024u;
 // A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
 const uint FLAG_SHARED_ATTRIBUTES = 2048u;
+const uint FLAG_STREAMED_HIERARCHY = 8192u; // RT_GEOM_FLAG_STREAMED_HIERARCHY (4096: PR 536's REST_VARIANT).
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

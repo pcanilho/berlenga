@@ -4229,6 +4229,9 @@
 		<member name="rendering/streaming/geometry_streaming" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], meshes with a cluster LOD hierarchy also build geometry pages and register them with the streaming pool ([member rendering/streaming/geometry_pool_mb]). Experimental: nothing draws from the pages yet. See [code]docs/ideas/geometry-streaming-pool.md[/code].
 		</member>
+		<member name="rendering/streaming/hit_streaming" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], path traced rays steer which streamed geometry stays resident, as NVIDIA's hit-based streaming does: closest hits report the groups they hit and their ray cone's width, those groups stay resident, and copies outside the camera frustum (swept towards the shadow-casting directional lights) load finer groups only as far as the rays that reach them need. Copies inside it keep the camera's level of detail. Needs [member rendering/streaming/geometry_streaming] and a device with cluster acceleration structures. Takes effect after a restart. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
 		<member name="rendering/streaming/max_page_uploads" type="int" setter="" getter="" default="64">
 			Most geometry pages (128 KB each) the streaming pool loads in one frame. Pages wanted beyond this wait for later frames, highest priority first.
 		</member>

@@ -4133,6 +4133,7 @@ void RenderingServer::init() {
 	// until a 4090 A/B. Pixel error: a group's simplification may span that many pixels of the view's height.
 	GLOBAL_DEF("rendering/streaming/raster_pages", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/streaming/raster_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05"), 1.0);
+	GLOBAL_DEF_RST("rendering/streaming/hit_streaming", false);
 
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);
