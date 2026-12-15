@@ -917,7 +917,10 @@
 		<constant name="VRS_XR" value="2" enum="VRSMode">
 			Variable Rate Shading's texture is supplied by the primary [XRInterface].
 		</constant>
-		<constant name="VRS_MAX" value="3" enum="VRSMode">
+		<constant name="VRS_ADAPTIVE" value="3" enum="VRSMode">
+			Content-adaptive shading: every frame, the shading rate of each tile follows the visible contrast of the previous frame's image there (NVIDIA Adaptive Shading's estimator against a just-noticeable difference), so flat, low-contrast areas shade at a coarser rate and detailed ones stay at full rate. Materials that can discard always shade at full rate. Forward+ renderer only; see [member ProjectSettings.rendering/vrs/adaptive_sensitivity].
+		</constant>
+		<constant name="VRS_MAX" value="4" enum="VRSMode">
 			Represents the size of the [enum VRSMode] enum.
 		</constant>
 		<constant name="VRS_UPDATE_DISABLED" value="0" enum="VRSUpdateMode">
