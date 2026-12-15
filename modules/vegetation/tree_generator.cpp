@@ -17795,6 +17795,7 @@ PackedFloat32Array TreeGenerator::_rig_data() const {
 		o[RIG_DIR_Z] = rb.dir.z;
 		o[RIG_GROUP] = float(b == 0 ? 0 : rb.group);
 		o[RIG_MASS] = float(rb.m0);
+		o[RIG_ATTACH] = rb.attach;
 	}
 	return d;
 }
@@ -23096,9 +23097,15 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
 				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
+				rb.bend_profile.push_back(Vector2(axis_offset[q] + nodes[q].length - s0, float(comp)));
 			}
 			if (q0 >= 0 && m_base > 1e-9 && comp > 0.0) {
 				rb.compliance = comp / m_base;
+				for (Vector2 &e : rb.bend_profile) {
+					e.y = float(double(e.y) / comp);
+				}
+			} else {
+				rb.bend_profile.clear();
 			}
 		}
 		// The root plate turns under the stem's foot (trees.md 8k). Detter et al. 2023 (Forests 14:533; 280 trees
@@ -23123,6 +23130,51 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			const double ei = double(WOOD_MODULUS) * Math::PI * double(r) * r * r * r * 0.25;
 			const double stem_c = rb.compliance > 0.0 ? rb.compliance : double(MAX(rb.length, 0.05f)) / (2.0 * ei);
 			rb.compliance = stem_c + 1.0 / k_root;
+			// The plate's tilt carries everything on the stem whole; the stem's own bend grows along it.
+			const double plate = (1.0 / k_root) / rb.compliance;
+			for (Vector2 &e : rb.bend_profile) {
+				e.y = float(plate + (1.0 - plate) * double(e.y));
+			}
+			rb.bend_profile.insert(0, Vector2(0.0f, float(plate)));
+		}
+		// Where each bone forks off its parent, the share of the parent's bend it inherits: a branch rides its parent's
+		// rotation at the fork, not at the parent's tip (Euler-Bernoulli: the slope at s is the integral of M / E I from
+		// the base to s), as beam models of trees join their branches (Kerzenmacher and Gardiner 1998, Sellier and
+		// Fourcaud 2005). Joined at the base joint whole, three stems forking within a metre of each other each took the
+		// others' full bends, and an oak's limb tips moved a metre in a 10 m/s wind while its trunk top moved 16 cm.
+		// A bone with no profile (no axis) is a tapering-free beam under a load at its tip: 2 E I / L is its stiffness,
+		// and its slope at s is (2 s L - s^2) / L^2 of the tip's.
+		for (uint32_t b = 1; b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.parent <= 0) {
+				continue;
+			}
+			const RigBone &pb = rig[rb.parent];
+			const float len = MAX(pb.length, 1e-4f);
+			const float s = CLAMP((rb.pivot - pb.pivot).dot(pb.dir), 0.0f, len);
+			if (s >= len - 1e-3f) {
+				rb.attach = 1.0f;
+				continue;
+			}
+			if (pb.bend_profile.is_empty()) {
+				const float x = s / len;
+				rb.attach = 2.0f * x - x * x;
+				continue;
+			}
+			// Linear between the profile's points (the share at a node's end), from 0 at the pivot.
+			float prev_s = 0.0f;
+			float prev_v = 0.0f;
+			float share = pb.bend_profile[pb.bend_profile.size() - 1].y;
+			for (const Vector2 &e : pb.bend_profile) {
+				if (s <= e.x) {
+					const float t = e.x > prev_s + 1e-6f ? (s - prev_s) / (e.x - prev_s) : 1.0f;
+					share = Math::lerp(prev_v, e.y, CLAMP(t, 0.0f, 1.0f));
+					break;
+				}
+				prev_s = e.x;
+				prev_v = e.y;
+			}
+			rb.attach = CLAMP(share, 0.0f, 1.0f);
 		}
 	}
 
@@ -31310,6 +31362,7 @@ void TreeGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(RIG_DIR_Z);
 	BIND_ENUM_CONSTANT(RIG_GROUP);
 	BIND_ENUM_CONSTANT(RIG_MASS);
+	BIND_ENUM_CONSTANT(RIG_ATTACH);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_ALTERNATE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_OPPOSITE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_WHORLED);

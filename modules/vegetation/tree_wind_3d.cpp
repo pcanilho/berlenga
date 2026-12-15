@@ -110,6 +110,7 @@ TreeWind3D::Rig TreeWind3D::parse_rig(const PackedFloat32Array &p_data, float p_
 		const float inertia = MAX(o[TreeGenerator::RIG_INERTIA], 1e-6f);
 		bone.omega = b == 0 ? 0.0f : Math::sqrt(MAX(bone.stiffness, 0.0f) / inertia);
 		groups[b] = CLAMP(int(o[TreeGenerator::RIG_GROUP]), 0, count - 1);
+		bone.attach = CLAMP(o[TreeGenerator::RIG_ATTACH], 0.0f, 1.0f);
 		bone.radius = o[TreeGenerator::RIG_RADIUS];
 		bone.mass = o[TreeGenerator::RIG_MASS];
 		bone.length = o[TreeGenerator::RIG_LENGTH];
@@ -386,6 +387,30 @@ void TreeWind3D::solve_pose(const Rig &p_rig, const Transform3D &p_world, uint32
 	const Vector2 ec(-ea.y, ea.x);
 	const float t = float(Math::fmod(time, 3600.0 * 24.0));
 	r_bones[0] = Transform3D();
+	// Per bone: the frame its own turn applies in, and that turn (axis x angle), so a branch rides its parent's bend
+	// only as far as its fork (Bone::attach).
+	thread_local LocalVector<Transform3D> base_frame;
+	thread_local LocalVector<Vector3> own_turn;
+	base_frame.resize(count);
+	own_turn.resize(count);
+	base_frame[0] = Transform3D();
+	own_turn[0] = Vector3();
+	auto fork_frame = [&](uint32_t p_b) -> Transform3D {
+		const Bone &bone = p_rig.bones[p_b];
+		const uint32_t parent = MIN(uint32_t(bone.parent), p_b - 1);
+		const float angle = own_turn[parent].length();
+		if (parent == 0 || bone.attach >= 1.0f || angle < 1e-7f) {
+			return r_bones[parent];
+		}
+		const Bone &pb = p_rig.bones[parent];
+		const Basis part(own_turn[parent] / angle, angle * bone.attach);
+		return base_frame[parent] * Transform3D(part, pb.pivot - part.xform(pb.pivot));
+	};
+	auto place = [&](uint32_t p_b, const Vector3 &p_turn, const Transform3D &p_local) {
+		base_frame[p_b] = fork_frame(p_b);
+		own_turn[p_b] = p_turn;
+		r_bones[p_b] = base_frame[p_b] * p_local;
+	};
 	const uint32_t wave_count = waves.size();
 	const uint32_t per_axis = MAX(wave_count / 3, 1u);
 	const bool storm = r_storm && p_rig.storm;
@@ -418,6 +443,7 @@ void TreeWind3D::solve_pose(const Rig &p_rig, const Transform3D &p_world, uint32
 			const Vector3 v = to_local.xform(ws.mean);
 			const float vs = v.length();
 			Transform3D local;
+			Vector3 turn;
 			if (vs > 1e-4f || p_snow_kg > 0.0f) {
 				const float cd = DRAG_COEFFICIENT * (vs > RECONFIGURATION_SPEED ? Math::pow(vs / RECONFIGURATION_SPEED, p_rig.vogel) : 1.0f);
 				const Vector3 force = v * (0.5f * AIR_DENSITY * cd * bone.area * scale * scale * vs * drag_scale);
@@ -427,11 +453,12 @@ void TreeWind3D::solve_pose(const Rig &p_rig, const Transform3D &p_world, uint32
 				const float angle = theta.length();
 				if (angle > 1e-6f) {
 					const float bent = max_bend * Math::tanh(angle / max_bend);
-					const Basis turn(theta / angle, bent);
-					local = Transform3D(turn, bone.pivot - turn.xform(bone.pivot));
+					turn = theta / angle * bent;
+					const Basis rot(theta / angle, bent);
+					local = Transform3D(rot, bone.pivot - rot.xform(bone.pivot));
 				}
 			}
-			r_bones[b] = r_bones[MIN(uint32_t(bone.parent), b - 1)] * local;
+			place(b, turn, local);
 			continue;
 		}
 		const float omega0 = MAX(bone.omega / scale * Math::sqrt(stiffness_scale), 1e-3f);
@@ -513,22 +540,26 @@ void TreeWind3D::solve_pose(const Rig &p_rig, const Transform3D &p_world, uint32
 		}
 		const float angle = theta.length();
 		Transform3D local;
+		Vector3 turn;
 		if (angle > 1e-6f) {
 			const float bent = max_bend * Math::tanh(angle / max_bend);
-			const Basis turn(theta / angle, bent);
-			local = Transform3D(turn, bone.pivot - turn.xform(bone.pivot));
+			turn = theta / angle * bent;
+			const Basis rot(theta / angle, bent);
+			local = Transform3D(rot, bone.pivot - rot.xform(bone.pivot));
 		}
-		r_bones[b] = r_bones[MIN(uint32_t(bone.parent), b - 1)] * local;
+		place(b, turn, local);
 		if (has_flat && p_touch->flat[b]) {
 			// A stem segment snapped at its joint by a storm: its own wood is pressed flat onto the
 			// joint's plane (under the fracture cap), so the stem below keeps its full girth up to the
 			// break where its skin blends into this bone; collapsed to a point, it pinched to a cone.
 			const Vector3 d = bone.dir.normalized();
 			const Basis flat(Vector3(1.0f - d.x * d.x, -d.x * d.y, -d.x * d.z), Vector3(-d.y * d.x, 1.0f - d.y * d.y, -d.y * d.z), Vector3(-d.z * d.x, -d.z * d.y, 1.0f - d.z * d.z));
-			r_bones[b] = r_bones[MIN(uint32_t(bone.parent), b - 1)] * Transform3D(flat, d * d.dot(bone.pivot));
+			r_bones[b] = base_frame[b] * Transform3D(flat, d * d.dot(bone.pivot));
+			own_turn[b] = Vector3(); // its children ride the flattened frame whole (fork_frame: no turn)
 		} else if (has_broken && p_touch->broken[b]) {
 			// Snapped off: the bone's geometry collapses to its pivot (the piece is a rigid body now).
 			r_bones[b] = Transform3D(Basis(Vector3(), Vector3(), Vector3()), r_bones[b].xform(bone.pivot));
+			own_turn[b] = Vector3(); // its children collapse with it (fork_frame: no turn)
 		}
 	}
 	if (storm && p_rig.anchorage > 0.0f && !(has_broken && p_touch->broken[1])) {
@@ -3594,14 +3625,31 @@ PackedVector3Array TreeWind3D::get_bone_bends(const Ref<Mesh> &p_mesh, const Tra
 	_gather_waves();
 	Transform3D bones[256];
 	solve_pose(*rig, p_placement, uint32_t(p_seed), bones);
-	out.resize(rig->bones.size());
-	for (uint32_t b = 0; b < rig->bones.size(); b++) {
-		// Rotation of the bone relative to its parent, as axis * angle.
-		const Transform3D rel = bones[MIN(uint32_t(rig->bones[b].parent), b)].affine_inverse() * bones[b];
+	const uint32_t count = rig->bones.size();
+	out.resize(count);
+	// The frame each bone's own bend applies in: its parent's base frame turned by the share of the parent's bend at the
+	// fork (Bone::attach), as solve_pose() composes them.
+	Transform3D base[256];
+	base[0] = Transform3D();
+	out.set(0, Vector3());
+	for (uint32_t b = 1; b < count; b++) {
+		const TreeWind3D::Bone &bone = rig->bones[b];
+		const uint32_t parent = MIN(uint32_t(bone.parent), b - 1);
+		const Vector3 pt = out[parent];
+		const real_t pa = pt.length();
+		if (parent == 0 || bone.attach >= 1.0f || pa < 1e-7f) {
+			base[b] = bones[parent];
+		} else {
+			const Basis part(pt / pa, pa * bone.attach);
+			const Vector3 pp = rig->bones[parent].pivot;
+			base[b] = base[parent] * Transform3D(part, pp - part.xform(pp));
+		}
+		// Rotation of the bone relative to that frame, as axis * angle.
+		const Transform3D rel = base[b].affine_inverse() * bones[b];
 		Vector3 axis;
 		real_t angle = 0.0f;
 		rel.basis.orthonormalized().get_axis_angle(axis, angle);
-		out.set(b, b == 0 ? Vector3() : axis * angle);
+		out.set(b, axis * angle);
 	}
 	return out;
 }

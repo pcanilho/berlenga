@@ -53,6 +53,7 @@ public:
 		float reach = 0.3f; // Foliage reach around the bone's axis (m), for touch.
 		float length = 0.0f;
 		float strength = 0.0f; // Bending moment that breaks it (N m at scale 1): MOR pi r^3 / 4, less knots.
+		float attach = 1.0f; // The share of its parent's bend its pivot rides (TreeGenerator::RIG_ATTACH).
 	};
 	struct Rig {
 		LocalVector<Bone> bones;
