@@ -186,6 +186,48 @@ float get_rt_param(uint idx) {
 	return rt_params[idx >> 2u][idx & 3u];
 }
 
+// The light a shadow ray has let through so far, rounded as its payload holds it between any-hits (path_pack(): half
+// floats), so the inline query (raytracing_shadow_inline_inc.glsl) and the pipeline's any-hit decide on equal values.
+vec3 rt_shadow_payload_round(vec3 p_transmittance) {
+	const vec3 t = clamp(p_transmittance, vec3(0.0), vec3(65504.0));
+	return max(vec3(unpackHalf2x16(packHalf2x16(t.rg)), unpackHalf2x16(packHalf2x16(vec2(t.b, 0.0))).x), vec3(0.0));
+}
+
+// Whether a shadow ray goes on past a caster that let r_transmittance of the light through so far (back light,
+// transmission, blended coverage); false stops it there, blocked. With rendering/pathtracing/shadow_transmittance_roulette
+// (RT_PARAM_SHADOW_ROULETTE) above 0, light below that share plays Russian roulette: kept with probability
+// light / threshold and divided by it, so the shadow keeps its expected value while a ray through a deep stack of thin
+// casters (a meadow toward a low sun) stops after a couple more of them instead of filtering through every one (Arvo
+// and Kirk 1990, "Particle Transport and Image Synthesis"; Novak et al. 2014 residual ratio tracking roulettes
+// transmittance the same way; Enderton et al. 2010 / Sun et al. 2025 take coverage stochastically on ray tracing
+// hardware). The draw hashes the ray and the candidate (instance, geometry, primitive), never a running state, so the
+// any-hit, its shadow callable and the inline query decide each candidate alike in any traversal order, and a frame
+// repeats exactly. Off: filtered down to 1e-3, as before.
+bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive) {
+	const float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
+	if (!(threshold > 0.0)) {
+		return max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b)) > 1e-3;
+	}
+	r_transmittance = rt_shadow_payload_round(r_transmittance);
+	const float light = max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b));
+	if (light >= threshold) {
+		return true;
+	}
+	if (!(light > 0.0)) {
+		return false;
+	}
+	const uvec3 o = floatBitsToUint(p_origin);
+	const uvec3 d = floatBitsToUint(p_direction);
+	uint h = pcg_hash(o.x ^ pcg_hash(o.y ^ pcg_hash(o.z ^ pcg_hash(d.x ^ pcg_hash(d.y ^ pcg_hash(d.z ^ uint(get_rt_param(RT_PARAM_FRAME_INDEX))))))));
+	h = pcg_hash(h ^ pcg_hash(p_instance ^ pcg_hash(p_geometry ^ pcg_hash(p_primitive))));
+	const float keep = light / threshold;
+	if (float(h >> 8u) * (1.0 / 16777216.0) >= keep) {
+		return false;
+	}
+	r_transmittance = rt_shadow_payload_round(r_transmittance / keep);
+	return true;
+}
+
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.
 uint rt_tiny_bit() {
 	return (uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) >> 8u) & 0xFFu;
