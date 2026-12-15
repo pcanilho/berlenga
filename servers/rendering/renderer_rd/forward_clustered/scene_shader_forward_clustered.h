@@ -399,6 +399,18 @@ public:
 		void _compile_instance_state();
 		void _free_instance_state();
 
+		// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the same code compiled a second time with the
+		// vertex function run inside the fragment stage (varyings as plain globals), into the resolve shader's versions.
+		// Compiled on the first resolve draw of the material; not valid when it fails or its uniform layout differs.
+		struct VisibilityResolve {
+			bool tried = false;
+			RID version;
+			HashMap<uint64_t, RID> pipelines; // framebuffer format, separate specular and specialization -> pipeline
+		} visibility_resolve;
+		bool visibility_resolve_compile();
+		void _free_visibility_resolve();
+		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, const ShaderSpecialization &p_specialization);
+
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
 			RT_BLEND_MIX,
@@ -540,6 +552,9 @@ public:
 		// The material's uniforms and textures for the instance state pass (its set 3), made on first use.
 		RID instance_state_uniform_set;
 		RID get_instance_state_uniform_set();
+		// The same uniforms and textures for the visibility resolve version (stage visibility differs), made on first use.
+		RID visibility_resolve_uniform_set;
+		RID get_visibility_resolve_uniform_set();
 		virtual ~MaterialData();
 	};
 
@@ -550,6 +565,21 @@ public:
 
 	SceneForwardClusteredShaderRD shader;
 	ShaderCompiler compiler;
+
+	// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): a shader of its own from the same template with only
+	// the resolve's variants (VISIBILITY_RESOLVE_VARIANT_*), so a material's resolve version compiles nothing else.
+	enum {
+		VISIBILITY_RESOLVE_VARIANT_COLOR,
+		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR,
+		VISIBILITY_RESOLVE_VARIANT_MAX,
+	};
+	SceneForwardClusteredShaderRD visibility_resolve_shader;
+	ShaderCompiler visibility_resolve_compiler;
+	bool visibility_resolve_initialized = false;
+	String visibility_resolve_defines;
+	RID visibility_resolve_default_shader_rd; // the default material's resolve version: the render pass set's layout
+	bool visibility_resolve_supported() const;
+	bool visibility_resolve_initialize(); // false: unsupported or failed; call on the render thread.
 
 	// Instance state pass (docs/ideas/gpu-driven-plants.md).
 	enum {

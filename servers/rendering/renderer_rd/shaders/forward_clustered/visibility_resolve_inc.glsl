@@ -6,13 +6,13 @@
 //
 // Derivatives: a 2x2 quad shades each distinct triangle of this material it covers once, all four lanes evaluating
 // that triangle's plane (so helper lanes extrapolate it as raster's helpers do); each lane keeps its own triangle's
-// result. A quad inside one triangle shades once. Lanes of other materials or of no geometry are demoted to helpers.
+// result. A quad inside one triangle shades once. Lanes of other materials or of no geometry take part as helpers would
+// and discard at the end, once every derivative is taken.
 //
 // Included at the end of the fragment stage (MODE_VISIBILITY_RESOLVE), after the material's globals.
 
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
-#extension GL_EXT_demote_to_helper_invocation : require
 #extension GL_KHR_shader_subgroup_quad : require
 
 layout(set = 1, binding = 54) uniform utexture2D visibility_ids_texture;
@@ -164,10 +164,6 @@ VisibilityResolveDrawCall visibility_resolve_draw_call;
 #define projection_matrix scene_data.projection_matrix
 #define inv_projection_matrix scene_data.inv_projection_matrix
 
-#ifndef VISIBILITY_RESOLVE_FRONT_NEGATIVE
-#define VISIBILITY_RESOLVE_FRONT_NEGATIVE true
-#endif
-
 // Runs the vertex stage on the three corners of p_primitive and sets the fragment stage's inputs at this pixel.
 void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_xy) {
 	VisibilityResolveElement element = visibility_resolve_elements.data[p_instance];
@@ -282,8 +278,9 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 
 	vec4 clip_at = b.x * clip[0] + b.y * clip[1] + b.z * clip[2];
 	vs_frag_coord = vec4(p_frag_xy, clip_at.z / clip_at.w, 1.0 / clip_at.w);
-	// The rasterizer's facing: the sign of the triangle's area in framebuffer space.
-	vs_front_facing = (determinant(m) < 0.0) == VISIBILITY_RESOLVE_FRONT_NEGATIVE;
+	// The rasterizer's facing: the sign of the triangle's area in framebuffer space. Resolved surfaces are never
+	// mirrored, so their pipelines' front face is always clockwise (render_forward_clustered.cpp, pipeline_key.front_face).
+	vs_front_facing = determinant(m) > 0.0;
 }
 
 void main() {
@@ -302,10 +299,6 @@ void main() {
 	if (quad_keys[0].x == 0xFFFFFFFFu && quad_keys[1].x == 0xFFFFFFFFu && quad_keys[2].x == 0xFFFFFFFFu && quad_keys[3].x == 0xFFFFFFFFu) {
 		discard; // the whole quad: no derivative needs it
 	}
-	if (!mine) {
-		demote; // a helper for the quad's triangles of this material
-	}
-
 #if defined(MODE_SEPARATE_SPECULAR)
 	vec4 own_diffuse = vec4(0.0);
 	vec4 own_specular = vec4(0.0);
@@ -331,6 +324,9 @@ void main() {
 			own_color = frag_color;
 #endif
 		}
+	}
+	if (!mine) {
+		discard; // another material's pixel: it only lent its lane to the quad's derivatives
 	}
 #if defined(MODE_SEPARATE_SPECULAR)
 	diffuse_buffer = own_diffuse;
