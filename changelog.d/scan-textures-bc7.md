@@ -1,2 +1,0 @@
-### Changed
-- Scanned textures that systems load from files at run time (ground layers and overlays, stones, cave walls, bark and wood detail) are compressed to BC7 as the importer would, a quarter of their video memory and of their bandwidth when sampled; the compressed copy is kept in the world cache, so only the first launch after a scan changes compresses it. Setting rendering/textures/scans/compress (on).
