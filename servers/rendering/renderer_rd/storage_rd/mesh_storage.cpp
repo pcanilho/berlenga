@@ -33,6 +33,7 @@
 #include "clas_pool.h"
 #include "geometry_streaming.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/crypto/crypto_core.h"
 #include "core/io/dir_access.h"
@@ -834,12 +835,15 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 // The hierarchy as geometry pages (docs/ideas/geometry-streaming-pool.md): streams are the surface's own, except the
 // positions, stored as float3 always (decoded when the surface is compressed), so every page reads positions the same
 // way and per-cluster dilated positions (foliage) fit in place. Skinned data stays out: pages are for static shapes.
-// Stage B of geometry streaming (docs/ideas/geometry-streaming-pool.md): a surface's pages go to a page file in the
-// cache (rendering/streaming/geometry_page_cache), named by a SHA-256 of everything the pages are built from (the
-// surface's arrays, the hierarchy's tables, the page format), so system memory keeps only root pages and tables and
-// later runs reuse the file. Nanite keeps streaming pages on disk the same way. Returns "" when the cache is off.
-static String _mesh_cached_page_file(const RenderingServerTypes::SurfaceData &p_surface, const MeshStorage::ClusterPages &p_pages, const String &p_cache) {
-	if (p_cache.is_empty()) {
+// Stage B of geometry streaming (docs/ideas/geometry-streaming-pool.md): a surface's pages go to a page file, named
+// by a SHA-256 of everything the hierarchy and its pages are built from (the surface's arrays and format, the foliage
+// flag, the hierarchy, page and file versions), so system memory keeps only root pages and tables and later runs reuse
+// the file. The name needs no hierarchy build, so an export finds a surface's file without one. Nanite keeps
+// streaming pages on disk the same way: built when a mesh is imported, cooked into the shipped package. Looked up in
+// GEOMETRY_PAGES_SHIPPED_DIR first (written by the editor, packed by GeometryPagesExportPlugin), then in
+// rendering/streaming/geometry_page_cache. Returns "" when p_dir is empty.
+static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_surface, bool p_foliage, const String &p_dir) {
+	if (p_dir.is_empty()) {
 		return String();
 	}
 	CryptoCore::SHA256Context ctx;
@@ -849,35 +853,27 @@ static String _mesh_cached_page_file(const RenderingServerTypes::SurfaceData &p_
 			ctx.update(reinterpret_cast<const uint8_t *>(p_data), p_size);
 		}
 	};
-	const uint32_t versions[5] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32) };
+	const uint32_t versions[7] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, MeshStorage::CLUSTER_DAG_VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32), p_foliage ? 1u : 0u };
 	add(versions, sizeof(versions));
-	const uint32_t counts[4] = { p_surface.vertex_count, p_surface.index_count, p_pages.cluster_count, p_pages.vertex_bytes };
+	const uint32_t counts[3] = { p_surface.vertex_count, p_surface.index_count, uint32_t(p_surface.primitive) };
 	add(counts, sizeof(counts));
 	add(p_surface.vertex_data.ptr(), p_surface.vertex_data.size());
 	add(p_surface.attribute_data.ptr(), p_surface.attribute_data.size());
 	add(p_surface.index_data.ptr(), p_surface.index_data.size());
-	add(p_pages.indices.ptr(), p_pages.indices.size());
-	add(p_pages.cluster_first_index.ptr(), p_pages.cluster_first_index.size() * 4);
-	add(p_pages.cluster_index_count.ptr(), p_pages.cluster_index_count.size() * 4);
-	add(p_pages.groups.ptr(), p_pages.groups.size() * sizeof(MeshStorage::ClusterGroup));
-	add(p_pages.group_parent_offsets.ptr(), p_pages.group_parent_offsets.size() * 4);
-	add(p_pages.group_parents.ptr(), p_pages.group_parents.size() * 4);
-	add(p_pages.cluster_position_first.ptr(), p_pages.cluster_position_first.size() * 4);
-	add(p_pages.override_positions.ptr(), p_pages.override_positions.size() * 4);
 	uint8_t digest[32];
 	ctx.finish(digest);
-	return p_cache.path_join(String::hex_encode_buffer(digest, 16) + ".begf");
+	return p_dir.path_join(String::hex_encode_buffer(digest, 16) + ".begf");
 }
 
 // A cached page file this hierarchy can use: present, its tables in bounds and as many groups as the hierarchy has.
 // Anything else (a truncated file, a crash mid-write before the rename existed) is rebuilt and written again.
-static bool _mesh_page_file_readable(const String &p_path, const MeshStorage::ClusterPages &p_pages) {
-	if (!FileAccess::exists(p_path)) {
+static bool _mesh_page_file_readable(const String &p_path, const MeshStorage::ClusterPages *p_pages) {
+	if (p_path.is_empty() || !FileAccess::exists(p_path)) {
 		return false;
 	}
 	GeometryPageBuilder::Output tables;
 	LocalVector<GeometryPageFile::PageEntry> entries;
-	return GeometryPageFile::load_tables(p_path, tables, entries) == OK && tables.group_page.size() == p_pages.groups.size();
+	return GeometryPageFile::load_tables(p_path, tables, entries) == OK && (p_pages == nullptr || tables.group_page.size() == p_pages->groups.size());
 }
 
 // Writes the pages to p_path and checks the file reads back; on success the pages leave system memory (r_pages is
@@ -996,10 +992,16 @@ void MeshStorage::_cluster_build_task(void *p_build) {
 			build->pages = pages;
 			build->dag = true;
 			if (build->stream && !build->cancelled.is_set()) {
-				build->page_file = _mesh_cached_page_file(build->data, *pages, build->page_cache);
-				if (build->page_file.is_empty() || !_mesh_page_file_readable(build->page_file, *pages)) {
-					build->page_output = _mesh_build_geometry_pages(build->data, positions, *pages);
-					_mesh_save_page_file(build->page_output, build->page_file);
+				// A shipped file (the export packed it) first; the editor writes its files there itself.
+				const String shipped = Engine::get_singleton()->is_editor_hint() ? String() : _mesh_page_file_name(build->data, build->pages_only, MeshStorage::GEOMETRY_PAGES_SHIPPED_DIR);
+				if (_mesh_page_file_readable(shipped, pages)) {
+					build->page_file = shipped;
+				} else {
+					build->page_file = _mesh_page_file_name(build->data, build->pages_only, build->page_cache);
+					if (!_mesh_page_file_readable(build->page_file, pages)) {
+						build->page_output = _mesh_build_geometry_pages(build->data, positions, *pages);
+						_mesh_save_page_file(build->page_output, build->page_file);
+					}
 				}
 			}
 			return;
@@ -1158,6 +1160,55 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_f
 	}
 }
 
+PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) {
+	PackedStringArray paths;
+	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
+	static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
+	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
+	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL_V(mesh, paths);
+	if (!geometry_streaming_on || p_dir.is_empty()) {
+		return paths;
+	}
+	const RenderingServer *rs = RenderingServer::get_singleton();
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		const RenderingServerTypes::SurfaceData data = static_cast<const MeshStorage *>(this)->mesh_get_surface(p_mesh, int(i));
+		// The same surfaces mesh_add_surface() builds a streamed hierarchy for: the resident cluster LOD one, a foliage one.
+		const bool cluster_mesh = data.primitive == RSE::PRIMITIVE_TRIANGLES && data.index_count / 3 >= uint32_t(MAX(cluster_min, 1));
+		const bool use_as_storage = data.skin_data.size() || mesh->blend_shape_count > 0;
+		bool kinds[2] = { clusters && !use_as_storage && cluster_mesh && cluster_lod && !mesh->cluster_lod_off, mesh->cluster_foliage && cluster_mesh };
+		for (int k = 0; k < 2; k++) {
+			if (!kinds[k]) {
+				continue;
+			}
+			const bool foliage = k == 1;
+			String path = _mesh_page_file_name(data, foliage, p_dir);
+			if (!_mesh_page_file_readable(path, nullptr)) {
+				LocalVector<float> positions;
+				ClusterPages pages;
+				Vector<uint8_t> level_indices;
+				Vector<uint8_t> level_table;
+				uint32_t level_count = 0;
+				const bool index_16 = data.vertex_count <= 65536 && data.vertex_count > 0;
+				const uint32_t vertex_bytes = rs->mesh_surface_get_format_vertex_stride(data.format, 1) + rs->mesh_surface_get_format_normal_tangent_stride(data.format, 1) + rs->mesh_surface_get_format_attribute_stride(data.format, 1);
+				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, vertex_bytes, level_indices, level_table, level_count, pages)) {
+					continue;
+				}
+				GeometryPageBuilder::Output *output = _mesh_build_geometry_pages(data, positions, pages);
+				_mesh_save_page_file(output, path);
+				if (output) {
+					memdelete(output);
+				}
+			}
+			if (!path.is_empty()) {
+				paths.push_back(path);
+			}
+		}
+	}
+	return paths;
+}
+
 void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only) {
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
@@ -1172,7 +1223,9 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	build->pages_only = p_pages_only;
 	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	build->stream = geometry_streaming_on;
-	static const String geometry_page_cache = GLOBAL_GET("rendering/streaming/geometry_page_cache");
+	// The editor writes page files where an export packs them (GeometryPagesExportPlugin), so a shipped game finds
+	// every surface the editor drew without writing its own first.
+	static const String geometry_page_cache = Engine::get_singleton()->is_editor_hint() ? ProjectSettings::get_singleton()->globalize_path(GEOMETRY_PAGES_SHIPPED_DIR) : String(GLOBAL_GET("rendering/streaming/geometry_page_cache"));
 	build->page_cache = geometry_page_cache;
 	build->lod = !p_pages_only && cluster_lod && !p_mesh->cluster_lod_off;
 	// A page stores the surface's vertex streams per cluster vertex: positions, normals and tangents, attributes.
