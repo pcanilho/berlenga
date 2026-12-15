@@ -82,6 +82,7 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) {}
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) {}
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
+	virtual void set_rt_rest_variants(RID p_variants_instance) {}
 };
 
 // Base implementation of RenderGeometryInstance shared by internal renderers.
@@ -110,6 +111,7 @@ public:
 	bool rt_shadows_only = false; // cast_shadows == SHADOW_CASTING_SETTING_SHADOWS_ONLY.
 	bool rt_self_shadowing = false; // cast_shadows == SHADOW_CASTING_SETTING_SELF_SHADOWING.
 	RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO; // AUTO follows the shader's rt_blas render mode.
+	RID rt_rest_variants; // Instance whose copies are this one's rest variants (instance_set_rt_rest_variants).
 
 	bool fade_near = false;
 	float fade_near_begin = 0;
@@ -170,6 +172,7 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) override;
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) override;
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) override;
+	virtual void set_rt_rest_variants(RID p_variants_instance) override;
 
 	virtual void reset_motion_vectors() override;
 

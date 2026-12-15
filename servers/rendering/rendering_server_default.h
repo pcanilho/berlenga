@@ -1039,6 +1039,7 @@ public:
 	FUNC2(instance_geometry_set_cast_shadows_setting, RID, RSE::ShadowCastingSetting)
 	FUNC2(instance_geometry_set_shadow_renderers, RID, BitField<RSE::ShadowRenderer>)
 	FUNC2(instance_geometry_set_rt_blas_update, RID, RSE::RTBlasUpdate)
+	FUNC2(instance_set_rt_rest_variants, RID, RID)
 	FUNC2(instance_geometry_set_material_override, RID, RID)
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
 

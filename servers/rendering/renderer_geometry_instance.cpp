@@ -118,6 +118,11 @@ void RenderGeometryInstanceBase::set_rt_shadow_caster(bool p_casts) {
 	rt_shadow_caster = p_casts;
 }
 
+void RenderGeometryInstanceBase::set_rt_rest_variants(RID p_variants_instance) {
+	bump_rt_generation();
+	rt_rest_variants = p_variants_instance;
+}
+
 void RenderGeometryInstanceBase::set_rt_blas_update(RSE::RTBlasUpdate p_update) {
 	bump_rt_generation();
 	rt_blas_update = p_update;
