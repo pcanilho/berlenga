@@ -115,6 +115,9 @@ ShaderTypes::ShaderTypes() {
 	// True only while the path tracer captures a material's rest variant shapes (render mode rt_vertex_rest_variants):
 	// vertex() builds the variant its instance data names, with no wind, contact or view-dependent shaping.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_REST"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Drawn by the cluster page fetch (geometry streaming step 4): the clusters are a paged, coverage-bound cut, so effects
+	// that thin the mesh themselves (the plant shader's card reduction) stay off. False wherever no page fetch draws.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_CLUSTER_PAGES"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["PI"] = constvt(ShaderLanguage::TYPE_FLOAT, { pi_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["TAU"] = constvt(ShaderLanguage::TYPE_FLOAT, { tau_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["E"] = constvt(ShaderLanguage::TYPE_FLOAT, { e_scalar });
