@@ -66,6 +66,7 @@ public:
 	uint64_t get_slot_offset(uint32_t p_slot) const { return uint64_t(p_slot) * PAGE_SIZE; }
 	uint64_t get_slot_address(uint32_t p_slot) const { return address != 0 ? address + get_slot_offset(p_slot) : 0; }
 	uint64_t get_size() const { return buffer_size; }
+	uint64_t get_address() const { return address; } // 0 without buffer device addresses.
 
 	// Plans this frame's loads and evictions after the requests and touches, and uploads the loaded pages into their
 	// slots (RD orders the uploads before the frame's draws). The caller patches its residency table from the plan.

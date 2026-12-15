@@ -47,10 +47,13 @@ namespace RendererRD {
 
 struct MeshletJob;
 
+class GeometryPageRaster;
+
 class MeshStorage : public RendererMeshStorage {
 public:
 	// Bumped when the cluster hierarchy build changes its output (page file names include it).
-	static constexpr uint32_t CLUSTER_DAG_VERSION = 1;
+	// 2: compressed meshes' pages also hold the mesh's own position stream (raster page reads), groups sized for it.
+	static constexpr uint32_t CLUSTER_DAG_VERSION = 2;
 	// A run of a hierarchy's clusters (first_cluster .. + cluster_count, contiguous in the table and the index
 	// buffer) that clodBuild made as one group, or part of one split to fit a page. center/radius/error: the
 	// group's simplified bounds (the clusters' own error in the table rows); depth: the DAG level.
@@ -1016,12 +1019,28 @@ public:
 
 	/* GEOMETRY STREAMING (docs/ideas/geometry-streaming-pool.md): surfaces whose hierarchy has pages */
 	GeometryStreaming *geometry_streaming = nullptr; // Created with the first streamed surface.
+	GeometryPageRaster *geometry_page_raster = nullptr; // get_geometry_page_raster().
 	uint64_t geometry_streaming_frame = 0;
 	void _surface_attach_streaming(Mesh::Surface &r_surface, ClusterBuild *p_build);
 	void _surface_drop_streaming(Mesh::Surface &r_surface);
 	void _geometry_streaming_update();
 
 	GeometryStreaming *get_geometry_streaming() const { return geometry_streaming; }
+	// The raster's page traversal (step 4), when rendering/streaming/raster_pages is on and the device can read pages;
+	// created on first use.
+	GeometryPageRaster *get_geometry_page_raster();
+	// The vertex fetch layout the mesh shading path reads (16 words, scene_forward_clustered_mesh_inc.glsl): words 0-3
+	// (buffer addresses) zero, 4-14 strides, attribute offsets, arrays and custom formats of p_format, vertex count.
+	static void mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words);
+	// The raster traversal's table of a streamed surface (GeometryPageRaster, docs/ideas/geometry-streaming-pool.md
+	// step 4), PAGE_RASTER_* words: the page fetch header, then one row per hierarchy cluster (the cut's bounds and
+	// errors, its groups, the page group holding it and its index there), then the hierarchy-group table the rows
+	// point into. False when the surface has no pages or its hierarchy can't be cut by groups.
+	enum {
+		PAGE_RASTER_HEADER_WORDS = 16,
+		PAGE_RASTER_ROW_WORDS = 16,
+	};
+	bool mesh_surface_get_page_raster_table(void *p_surface, LocalVector<uint32_t> &r_words) const;
 	// The surface's GeometryStreaming id (group = its ClusterPages group index), 0xFFFFFFFF when it has no pages.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_streaming(void *p_surface) const {
 		return reinterpret_cast<Mesh::Surface *>(p_surface)->streaming_surface;

@@ -58,6 +58,7 @@ public:
 		SHADER_GROUP_VISIBILITY_IDS, // Normal-roughness prepass with triangle IDs; compiled when the IDs are first wanted.
 		SHADER_GROUP_PREPASS_MOTION, // Prepass versions writing motion vectors (step 3h); compiled when first wanted.
 		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
+		SHADER_GROUP_MESH_PAGES, // Mesh shading from streamed geometry pages (geometry-streaming-pool.md step 4); on first use.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -105,6 +106,9 @@ public:
 	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI = SHADER_VERSION_MESH_DEPTH_PASS + 2;
 	static constexpr uint16_t SHADER_VERSION_MESH_COLOR_PASS = SHADER_VERSION_MESH_DEPTH_PASS + 3;
 	static constexpr uint16_t SHADER_VERSION_MESH_MAX = SHADER_VERSION_MESH_COLOR_PASS + 4;
+	// The same seven versions drawing streamed pages (MESH_PAGES), in the same order.
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS = SHADER_VERSION_MESH_MAX;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MAX = SHADER_VERSION_MESH_PAGES_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
 	// The color pass flags a mesh shading colour variant exists for.
 	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
 
@@ -263,7 +267,7 @@ public:
 			ShaderSpecialization shader_specialization = {};
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
-			uint32_t mesh_shading = false; // The variant with task and mesh stages; vertex_format_id is INVALID_ID.
+			uint32_t mesh_shading = 0; // 1: the variant with task and mesh stages (vertex_format_id INVALID_ID); 2: its page variant.
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -288,7 +292,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_MAX;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_PAGES_MAX;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -544,7 +548,8 @@ public:
 		virtual Pair<ShaderRD *, RID> get_native_shader_and_version() const override;
 		uint16_t _get_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
 		// The mesh shading variant for a pass, or 0 when there is none.
-		static uint16_t get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags);
+		static uint16_t get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_pages = false);
+		static uint16_t _get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags);
 		RID _get_shader_variant(uint16_t p_shader_version) const;
 		void _clear_vertex_input_mask_cache();
 		RID get_shader_variant(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;

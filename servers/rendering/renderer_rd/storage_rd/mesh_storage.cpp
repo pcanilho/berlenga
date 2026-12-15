@@ -30,6 +30,8 @@
 
 #include "mesh_storage.h"
 
+#include "geometry_page_raster.h"
+
 #include "clas_pool.h"
 #include "geometry_streaming.h"
 
@@ -280,6 +282,10 @@ MeshStorage::~MeshStorage() {
 	}
 	cluster_builds.clear();
 	if (geometry_streaming) {
+		if (geometry_page_raster) {
+			memdelete(geometry_page_raster);
+			geometry_page_raster = nullptr;
+		}
 		memdelete(geometry_streaming); // Its surfaces' pages go with it.
 		geometry_streaming = nullptr;
 	}
@@ -942,6 +948,15 @@ static void _mesh_save_page_file(GeometryPageBuilder::Output *&r_pages, String &
 	r_pages = nullptr;
 }
 
+// What a page stores per cluster vertex (_mesh_build_geometry_pages()): float3 positions, the normal/tangent and
+// attribute streams as the mesh holds them, and for a compressed mesh its own position stream too (the raster's mesh
+// stage reads it, unorm16 positions with the tangent angle in w, so a page draws exactly what the vertex path does).
+static uint32_t _mesh_page_vertex_bytes(uint64_t p_format) {
+	const RenderingServer *rs = RenderingServer::get_singleton();
+	return uint32_t(sizeof(float) * 3) + rs->mesh_surface_get_format_normal_tangent_stride(p_format, 1) + rs->mesh_surface_get_format_attribute_stride(p_format, 1) +
+			((p_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? rs->mesh_surface_get_format_vertex_stride(p_format, 1) : 0u);
+}
+
 static GeometryPageBuilder::Output *_mesh_build_geometry_pages(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, const MeshStorage::ClusterPages &p_pages) {
 	const RenderingServer *rs = RenderingServer::get_singleton();
 	const uint32_t vertex_count = p_surface.vertex_count;
@@ -960,6 +975,10 @@ static GeometryPageBuilder::Output *_mesh_build_geometry_pages(const RenderingSe
 	}
 	if (attribute_stride > 0) {
 		input.streams.push_back({ p_surface.attribute_data.ptr(), attribute_stride });
+	}
+	if (p_surface.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+		// The mesh's own compressed positions, last (MeshStorage::mesh_surface_get_page_raster_table()).
+		input.streams.push_back({ p_surface.vertex_data.ptr(), position_stride });
 	}
 	LocalVector<uint32_t> indices;
 	const uint32_t index_count = p_pages.indices.size() / (p_pages.index_16 ? 2 : 4);
@@ -1255,7 +1274,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 				uint32_t level_count = 0;
 				const SafeFlag not_cancelled; // An export bake runs to the end.
 				const bool index_16 = data.vertex_count <= 65536 && data.vertex_count > 0;
-				const uint32_t vertex_bytes = rs->mesh_surface_get_format_vertex_stride(data.format, 1) + rs->mesh_surface_get_format_normal_tangent_stride(data.format, 1) + rs->mesh_surface_get_format_attribute_stride(data.format, 1);
+				const uint32_t vertex_bytes = _mesh_page_vertex_bytes(data.format);
 				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
 					continue;
 				}
@@ -1292,9 +1311,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	static const String geometry_page_cache = Engine::get_singleton()->is_editor_hint() ? ProjectSettings::get_singleton()->globalize_path(GEOMETRY_PAGES_SHIPPED_DIR) : String(GLOBAL_GET("rendering/streaming/geometry_page_cache"));
 	build->page_cache = geometry_page_cache;
 	build->lod = !p_pages_only && cluster_lod && !p_mesh->cluster_lod_off;
-	// A page stores the surface's vertex streams per cluster vertex: positions, normals and tangents, attributes.
-	const RenderingServer *rs = RenderingServer::get_singleton();
-	build->vertex_bytes = rs->mesh_surface_get_format_vertex_stride(p_data.format, 1) + rs->mesh_surface_get_format_normal_tangent_stride(p_data.format, 1) + rs->mesh_surface_get_format_attribute_stride(p_data.format, 1);
+	build->vertex_bytes = _mesh_page_vertex_bytes(p_data.format);
 	if (p_pages_only) {
 		s->cluster_pages_build = build->id;
 	} else {
@@ -4167,6 +4184,64 @@ void MeshStorage::skeleton_update_dependency(RID p_skeleton, DependencyTracker *
 
 /* GEOMETRY STREAMING (docs/ideas/geometry-streaming-pool.md) */
 
+bool MeshStorage::mesh_surface_get_page_raster_table(void *p_surface, LocalVector<uint32_t> &r_words) const {
+	const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+	const ClusterPages *pages = s->cluster_pages;
+	if (!pages || s->streaming_surface == GeometryStreaming::INVALID) {
+		return false;
+	}
+	const uint32_t count = pages->cluster_count;
+	const uint32_t hierarchy_groups = pages->refined_group_offsets.size();
+	if (count == 0 || hierarchy_groups < 2 || uint64_t(pages->table.size()) != uint64_t(count) * CLUSTER_ROW_SIZE || pages->cluster_group.size() != count ||
+			pages->cluster_refined.size() != count || pages->cluster_source_group.size() != count) {
+		return false;
+	}
+	const uint32_t groups_base = PAGE_RASTER_HEADER_WORDS + count * PAGE_RASTER_ROW_WORDS;
+	r_words.resize(groups_base + pages->refined_groups.size());
+	uint32_t *w = r_words.ptr();
+	// Header: the surface's fetch layout as the meshlet path's, but positions are the page's float3 stream unless the
+	// mesh is compressed (its own stream then, last); word 14 says which page stream holds what (0xFF: none).
+	mesh_fetch_header(s->format, s->vertex_count, w);
+	const RenderingServer *rs = RenderingServer::get_singleton();
+	const bool compressed = s->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+	uint32_t stream = 1;
+	const uint32_t nt_stream = rs->mesh_surface_get_format_normal_tangent_stride(s->format, 1) > 0 ? stream++ : 0xFF;
+	const uint32_t attribute_stream = rs->mesh_surface_get_format_attribute_stride(s->format, 1) > 0 ? stream++ : 0xFF;
+	const uint32_t position_stream = compressed ? stream++ : 0;
+	w[4] = compressed ? w[4] : 12;
+	w[5] = 0;
+	w[14] = nt_stream | (attribute_stream << 8) | (position_stream << 16);
+	w[15] = count;
+	for (uint32_t i = 0; i < count; i++) {
+		float f[28];
+		memcpy(f, pages->table.ptr() + uint64_t(i) * CLUSTER_ROW_SIZE, sizeof(f));
+		uint32_t *row = w + PAGE_RASTER_HEADER_WORDS + i * PAGE_RASTER_ROW_WORDS;
+		memcpy(row + 0, &f[16], sizeof(float) * 4); // The own group's simplified sphere,
+		memcpy(row + 4, &f[24], sizeof(float)); // and its error;
+		memcpy(row + 5, &f[20], sizeof(float) * 4); // the refined group's sphere,
+		memcpy(row + 9, &f[25], sizeof(float)); // and its error (< 0: original geometry).
+		const uint32_t own = pages->cluster_source_group[i];
+		const int32_t refined = pages->cluster_refined[i];
+		if (own + 1 >= hierarchy_groups || (refined >= 0 && uint32_t(refined) + 1 >= hierarchy_groups)) {
+			return false;
+		}
+		row[10] = groups_base + pages->refined_group_offsets[own];
+		row[11] = pages->refined_group_offsets[own + 1] - pages->refined_group_offsets[own];
+		row[12] = refined >= 0 ? groups_base + pages->refined_group_offsets[refined] : 0;
+		row[13] = refined >= 0 ? pages->refined_group_offsets[refined + 1] - pages->refined_group_offsets[refined] : 0;
+		const uint32_t page_group = pages->cluster_group[i];
+		if (page_group >= pages->groups.size() || i < pages->groups[page_group].first_cluster) {
+			return false;
+		}
+		row[14] = page_group;
+		row[15] = i - pages->groups[page_group].first_cluster; // A page group's clusters are consecutive rows.
+	}
+	if (!pages->refined_groups.is_empty()) {
+		memcpy(w + groups_base, pages->refined_groups.ptr(), pages->refined_groups.size() * sizeof(uint32_t));
+	}
+	return true;
+}
+
 void MeshStorage::_surface_attach_streaming(Mesh::Surface &r_surface, ClusterBuild *p_build) {
 	if (!p_build->page_output && p_build->page_file.is_empty()) {
 		return;
@@ -4189,8 +4264,24 @@ void MeshStorage::_surface_attach_streaming(Mesh::Surface &r_surface, ClusterBui
 	r_surface.streaming_surface = geometry_streaming->add_surface(std::move(*p_build->page_output));
 }
 
+GeometryPageRaster *MeshStorage::get_geometry_page_raster() {
+	if (!geometry_streaming || !GLOBAL_GET_CACHED(bool, "rendering/streaming/raster_pages")) {
+		return nullptr;
+	}
+	if (!geometry_page_raster) {
+		geometry_page_raster = memnew(GeometryPageRaster);
+		if (!geometry_page_raster->initialize(RD::get_singleton())) {
+			WARN_PRINT_ONCE("Geometry streaming: the raster can't read pages on this device (no buffer device addresses); streamed surfaces draw from their full buffers.");
+		}
+	}
+	return geometry_page_raster->is_initialized() ? geometry_page_raster : nullptr;
+}
+
 void MeshStorage::_surface_drop_streaming(Mesh::Surface &r_surface) {
 	if (geometry_streaming && r_surface.streaming_surface != GeometryStreaming::INVALID) {
+		if (geometry_page_raster) {
+			geometry_page_raster->remove_surface(r_surface.streaming_surface);
+		}
 		geometry_streaming->remove_surface(r_surface.streaming_surface);
 	}
 	r_surface.streaming_surface = GeometryStreaming::INVALID;

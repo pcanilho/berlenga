@@ -4223,6 +4223,12 @@
 		<member name="rendering/streaming/min_page_age_frames" type="int" setter="" getter="" default="16">
 			Frames a streamed geometry page must go unused before the pool may evict it for another page.
 		</member>
+		<member name="rendering/streaming/raster_pages" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the camera and shadow views draw streamed geometry from its resident pages, as the path tracer cuts it: per view, the GPU picks the clusters whose simplification error stays under [member rendering/streaming/raster_pixel_error], drawing a coarser resident group where a finer one is still loading and asking for it. Needs [member rendering/streaming/geometry_streaming] and a device with mesh shaders; other surfaces and devices draw as before. Read every frame. See [code]docs/ideas/geometry-streaming-pool.md[/code].
+		</member>
+		<member name="rendering/streaming/raster_pixel_error" type="float" setter="" getter="" default="1.0">
+			With [member rendering/streaming/raster_pages], how many pixels of the view's height a group's simplification error may span before a finer group draws instead. [code]0[/code] draws full detail wherever it is resident. Read every frame.
+		</member>
 		<member name="rendering/streamline/dlss_preset" type="String" setter="" getter="" default="&quot;?&quot;">
 			The NVIDIA DLSS Super Resolution preset (model) at startup: [code]"?"[/code] (default) lets NVIDIA pick per quality mode, which with the DLSS 310.5 runtime is [code]K[/code] for DLAA, Quality and Balanced, [code]M[/code] for Performance and [code]L[/code] for Ultra Performance. [code]K[/code] is the first transformer model, [code]J[/code] a variant of it with slightly less ghosting and more flicker, [code]M[/code] and [code]L[/code] the second-generation transformer (DLSS 4.5, tuned for Performance and Ultra Performance, but usable at any mode), [code]F[/code] the older convolutional model (deprecated by NVIDIA).
 			[code]M[/code] and [code]L[/code] need the DLSS 310.5 runtime or newer, and cost noticeably more on GeForce RTX 20 and 30 series GPUs, which lack FP8; [code]K[/code] is the cheaper choice there.

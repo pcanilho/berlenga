@@ -242,3 +242,32 @@ second occlusion pass (reject lists) instead of traversing twice.
 Gate: raster stills streamed vs resident with a pool that holds every page and threshold 0 are byte-identical; then
 the 4090 A/B (pool 8 MB vs resident) at 100% crop. Streamed surfaces never take the vertex path once their full
 buffers are freed, so devices without mesh shading keep the resident buffers (geometry_streaming stays off there).
+
+### Step 4 as built (15 Dec)
+
+Branch `claude/project-thread-qajf2f`, stacked on the cluster BLAS PR (544). Setting `rendering/streaming/raster_pages`
+(off, read every frame) and `rendering/streaming/raster_pixel_error` (1.0).
+
+- **Traversal** `geometry_page_traversal.glsl`, host `storage_rd/geometry_page_raster.*`. One job per (view,
+  streamed instance), one thread per hierarchy row, the same resident cut as `rt_cluster_cut.h` (so raster and path
+  tracer agree on what a group is). Per-surface tables (`MeshStorage::mesh_surface_get_page_raster_table()`: fetch
+  header, 16-word rows with both spheres and errors, groups, page group and index in it) live in one buffer. Output per
+  job: a record in the draw buffer (task arguments, header address, entries of page address + cluster in page).
+- **Ordering.** The residency words moved into one shared buffer (`GeometryStreaming::get_words_buffer()`, offset per
+  surface), and the traversal reads both the words and the pool through bindings, so the RenderingDevice graph puts it
+  after the frame's word and page uploads, and the draws after it (device address reads are invisible to the graph).
+- **Requests and touches** go to a list (deduplicated per group per frame with stamps; touches at most every 4
+  frames), read back asynchronously and handed to the residency at the next render's begin. A page drawn by the raster
+  can't be evicted under it: eviction needs `min_page_age_frames` (16) without a touch, far past the read-back delay.
+- **Draw.** The mesh shading path's page variant (`SHADER_GROUP_MESH_PAGES`, `MESH_PAGES`): 128-vertex/128-triangle
+  outputs (clusterlod's clusters), one task lane per entry, culling by the PageCluster sphere and cone, Hi-Z and the
+  two-phase prepass lists as the meshlet path. The mesh stage reads the page's streams with the surface's own formats;
+  compressed meshes' pages carry the mesh's own position stream too (unorm16 with the tangent angle; `CLUSTER_DAG_VERSION`
+  2 sizes groups for it). Materials that move vertices draw paged too, unculled (paged leaves with wind).
+- **Shadows.** Shadow views (not dual paraboloid) cut in the light's projection: error against a shadow texel.
+- **Not on this path:** MultiMesh copies, skinned/blend shape, particles, multiview. `VERTEX_ID` is the page's vertex.
+- **Lavapipe gate** (rocks bench, `/tmp` copy of docs/bench/cluster_lod with `--tangents`/`--compress` options): at
+  full detail, pages vs resident stills differ by 4-6 pixels at 1/255 (plain, tangents, compressed formats), as the
+  meshlet path does; with no forced loads the raster's own requests bring every page in (0 -> 7 resident by frame 30);
+  at 1 px error the cut looks the same as full detail at 100% crop. The resident side must run with mesh LOD threshold 0
+  for that compare (PR 441's raster cluster LOD otherwise coarsens it).

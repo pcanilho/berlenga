@@ -39,7 +39,9 @@
 //             a root page (a root page's base is its offset in the surface's root buffer, 16-byte aligned, so root
 //             words keep the local index beside the base instead: see get_group_location())
 //   missing:  WORD_MISSING | the frame it was last requested, so a group is requested once a frame.
-// The words of every surface are mirrored to a storage buffer per surface for GPU traversal (step 4).
+// The words of every surface are mirrored to one storage buffer, each surface at its own offset (get_words_offset()),
+// which the raster traversal binds (step 4): a bound buffer orders the traversal after this frame's word uploads in
+// the RenderingDevice graph, which device address reads would not.
 class GeometryStreaming {
 public:
 	static constexpr uint64_t WORD_MISSING = uint64_t(1) << 63;
@@ -64,7 +66,7 @@ private:
 		RID root_buffer;
 		uint64_t root_address = 0;
 		LocalVector<uint64_t> words;
-		RID words_buffer;
+		uint32_t words_offset = INVALID; // In the shared words buffer (64-bit words), set by _layout_words().
 		bool words_dirty = true;
 		// Stage B.
 		String file_path;
@@ -95,6 +97,15 @@ private:
 	LocalVector<uint32_t> free_surfaces;
 	LocalVector<uint32_t> residency_owner; // Residency surface id -> this class's surface id.
 	uint64_t frame = 1;
+
+	// Every surface's words, packed (_layout_words() reassigns the offsets when a new surface does not fit or holes from
+	// removed ones pile up, and uploads them all).
+	RID words_buffer;
+	uint32_t words_capacity = 0; // 64-bit words.
+	uint32_t words_end = 0; // First free word after the last surface.
+	uint32_t words_holes = 0; // Words of removed surfaces below words_end.
+	bool words_layout_dirty = false;
+	void _layout_words();
 
 	static const uint8_t *_page_source(void *p_self, uint32_t p_surface, uint32_t p_page, uint32_t &r_size);
 	uint64_t _resident_word(const Surface &p_surface, uint32_t p_group) const;
@@ -127,11 +138,22 @@ public:
 	// Uploads this frame's pages and the changed residency words.
 	GeometryPagePool::Frame process();
 
+	bool has_surface(uint32_t p_surface) const { return _surface(p_surface) != nullptr; }
+	uint32_t get_group_count(uint32_t p_surface) const {
+		const Surface *s = _surface(p_surface);
+		return s != nullptr ? s->words.size() : 0;
+	}
 	uint64_t get_group_word(uint32_t p_surface, uint32_t p_group) const;
 	bool is_group_resident(uint32_t p_surface, uint32_t p_group) const { return (get_group_word(p_surface, p_group) & WORD_MISSING) == 0; }
 	GroupLocation get_group_location(uint32_t p_surface, uint32_t p_group) const;
 	RID get_root_buffer(uint32_t p_surface) const;
-	RID get_words_buffer(uint32_t p_surface) const;
+	// The shared words buffer (64-bit words; valid after process()) and the surface's first word in it (INVALID until
+	// the process() after add_surface()). The buffer is replaced when it grows: fetch it every frame.
+	RID get_words_buffer() const { return words_buffer; }
+	uint32_t get_words_capacity() const { return words_capacity; }
+	uint32_t get_words_offset(uint32_t p_surface) const;
+	uint64_t get_root_address(uint32_t p_surface) const;
+	uint64_t get_frame() const { return frame; }
 	// Error threshold multiplier for the users (>= 1): the pool is short of room for what they ask.
 	float quality_scale() const { return pool.is_initialized() ? pool.get_residency().quality_scale() : 1.0f; }
 
