@@ -829,6 +829,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
 				geom->geometry_instance->set_assembly_part(instance->assembly_part);
 				geom->geometry_instance->set_assembly_single_owner(instance->assembly_single_owner);
+				geom->geometry_instance->set_assembly_group(instance->assembly_group);
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -931,6 +932,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	if (p_instance->assembly_part.is_valid() || p_instance->assembly_single_owner) {
 		return; // A part has no parts of its own.
 	}
+	_instance_set_assembly_group(p_instance, 0);
 	RID mesh;
 	if (p_instance->base_type == RSE::INSTANCE_MESH) {
 		mesh = p_instance->base;
@@ -943,6 +945,8 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		return;
 	}
 	const bool under_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH;
+	const uint32_t group = MAX(uint32_t(p_instance->self.get_id()), 1u);
+	_instance_set_assembly_group(p_instance, group);
 	for (const RID &mm : *parts) {
 		if (RSG::utilities->get_base_type(mm) != RSE::INSTANCE_MULTIMESH) {
 			continue;
@@ -953,6 +957,7 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		// Before the base: the geometry instance takes them when created.
 		part_instance->assembly_part = under_records ? mm : RID();
 		part_instance->assembly_single_owner = !under_records;
+		part_instance->assembly_group = group;
 		instance_set_base(part, under_records ? p_instance->base : mm);
 		instance_set_layer_mask(part, p_instance->layer_mask);
 		instance_set_pivot_data(part, p_instance->sorting_offset, p_instance->use_aabb_center);
@@ -978,6 +983,16 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		}
 		instance_set_scenario(part, p_instance->scenario ? p_instance->scenario->self : RID());
 		p_instance->part_instances.push_back(part);
+	}
+}
+
+void RendererSceneCull::_instance_set_assembly_group(Instance *p_instance, uint32_t p_group) {
+	p_instance->assembly_group = p_group;
+	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && p_instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
+		if (geom->geometry_instance) {
+			geom->geometry_instance->set_assembly_group(p_group);
+		}
 	}
 }
 

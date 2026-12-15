@@ -815,6 +815,7 @@ protected:
 		RID assembly_part;
 		uint32_t assembly = 0;
 		bool assembly_single_owner = false; // set_assembly_single_owner()
+		uint32_t assembly_group = 0; // set_assembly_group()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
@@ -868,6 +869,7 @@ protected:
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
 		virtual void set_assembly_part(RID p_part_multimesh) override;
 		virtual void set_assembly_single_owner(bool p_enable) override;
+		virtual void set_assembly_group(uint32_t p_group) override { assembly_group = p_group; }
 
 		void age_out_motion(uint64_t p_frame);
 	};
