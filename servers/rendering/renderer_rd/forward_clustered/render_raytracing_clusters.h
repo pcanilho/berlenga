@@ -26,6 +26,7 @@
 #include "core/variant/variant.h"
 #include "servers/rendering/renderer_rd/storage_rd/clas_pool.h"
 #include "servers/rendering/renderer_rd/storage_rd/page_clas_records.h"
+#include "servers/rendering/storage/deferred_range_allocator.h"
 
 // Cluster acceleration structures (RTX Mega Geometry; docs/ideas/mega-geometry.md), with
 // rendering/pathtracing/cluster_acceleration_structures on a device that has VK_NV_cluster_acceleration_structure.
@@ -191,7 +192,8 @@ class RTClusters {
 		float threshold = -1.0f;
 		LocalVector<uint32_t> clusters; // Hierarchy clusters of the cut, in table order.
 		LocalVector<uint32_t> groups; // Page groups they are in.
-		RID storage;
+		RID storage; // Its own buffer when the level BLAS pool is off.
+		uint64_t pool_offset = UINT64_MAX; // Its range in the level BLAS pool when on.
 		uint64_t bytes = 0;
 		RID blas;
 		uint64_t used_frame = 0;
@@ -244,6 +246,17 @@ class RTClusters {
 	RID static_level_blas_addresses;
 	uint64_t static_level_blas_addresses_capacity = 0;
 	uint64_t static_bytes = 0;
+	// Level BLAS pool (rendering/streaming/level_blas_pool_mb, docs/ideas/geometry-streaming-pool.md "Level BLAS pool"):
+	// one fixed buffer the host suballocates for the levels' cluster BLASes, as vk_lod_clusters' BLAS caching does
+	// (sizes from the cluster BLAS prebuild, which only depends on the cluster count). Ranges coalesce when freed and
+	// go back only once every frame that could still trace them has finished.
+	RID level_pool;
+	uint64_t level_pool_size = 0;
+	bool level_pool_tried = false;
+	DeferredRangeAllocator level_ranges;
+	uint64_t level_pool_fallbacks = 0; // Levels left unbuilt for lack of room (their copies trace a coarser level).
+	uint64_t level_pool_evictions = 0;
+	bool _level_pool_init();
 	bool _static_pool_ready();
 	void _static_free_level(StaticSurface &r_surface, StaticLevel &r_level);
 	void _static_free_surface(StaticSurface *p_surface);
@@ -380,5 +393,5 @@ public:
 	uint32_t get_cluster_count() const { return stats.clusters; }
 	uint32_t get_lod_cut_clusters() const { return stats.lod_clusters; } // Clusters the cuts picked in the last flush.
 	float get_lod_error_scale() const { return lod_error_scale; }
-	uint64_t get_memory_bytes() const { return stats.clas_bytes + stats.blas_bytes + stats.template_bytes + static_bytes; }
+	uint64_t get_memory_bytes() const { return stats.clas_bytes + stats.blas_bytes + stats.template_bytes + static_bytes + level_pool_size; }
 };

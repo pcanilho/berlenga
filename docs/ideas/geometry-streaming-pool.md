@@ -378,6 +378,25 @@ GPU pages stay as they are (raster and hits read them directly).
   the pool, but every page reader (mesh stage, hit resolve, CLAS builds from float3) must decode; it changes the image,
   so it needs a precision rule and a 4090 A/B.
 
+## Level BLAS pool (15 Dec)
+
+Each cached cluster LOD level (StaticLevel, one cluster BLAS) had a buffer of its own, outside any fixed pool and
+re-created as pages come and go. nvpro vk_lod_clusters (blas_caching.md, 4 Dec 2026) keeps its cached BLASes in a
+persistent space the host suballocates, sized from the cluster BLAS prebuild ("very good, only depending on the number
+of clusters"). With `rendering/streaming/level_blas_pool_mb` (restart, 0 = off, as before):
+
+- One buffer "Level BLAS pool" (RD memory category `level_blas_pool`, counted with the acceleration structures by
+  tools/vram_gate.py), one alignment larger so ranges start at an aligned address whatever offset the allocator gives
+  it. `DeferredRangeAllocator` (servers/rendering/storage): first fit, free ranges coalesced, a freed range back only
+  after `get_frame_delay() + 1` frames (lesson 28). Unit tests: tests/servers/rendering/test_deferred_range_allocator.cpp.
+- Conditions from the cluster BLAS owner: never evict a level traced this frame; evict only through
+  `_static_free_level()` (group refs, the leaf branch's emissive table); a rebuild makes a new view RID so persistent
+  TLAS slots re-push their rows; the view is freed before its range goes back.
+- When a level does not fit: evict the levels unused longest until free plus waiting space would hold it, and count
+  a fallback (`level_pool_fallbacks` in RT_STATIC_PAGES); its copies keep the nearest coarser built level, full detail
+  last (5c-1's order). It builds a few frames later when the evicted ranges come back.
+- Cloud: compiles, allocator tests pass; the builds need cluster acceleration structures (4090 line).
+
 ## Step 5c, streamed surfaces without resident mesh buffers (15 Dec plan)
 
 Goal, as Nanite and vk_lod_clusters: a streamed static surface's GPU mesh buffers go; only root pages stay resident,

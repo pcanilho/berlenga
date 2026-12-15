@@ -275,6 +275,13 @@ void RTClusters::finalize() {
 	static_pool.finalize();
 	page_records.finalize();
 	page_records_tried = false;
+	if (level_pool.is_valid()) {
+		RD::get_singleton()->free_rid(level_pool); // The levels' views went with their surfaces above.
+	}
+	level_pool = RID();
+	level_pool_size = 0;
+	level_pool_tried = false;
+	level_ranges.reset(0, 0);
 	for (RID *buffer : { &static_records, &static_built_addresses, &static_built_sizes, &static_staging, &static_level_addresses, &static_level_records, &static_level_blas_addresses }) {
 		if (buffer->is_valid()) {
 			RD::get_singleton()->free_rid(*buffer);
@@ -1410,6 +1417,12 @@ Error RTClusters::_flush() {
 		static_pool.finalize();
 		page_records.finalize();
 		page_records_tried = false;
+		if (level_pool.is_valid()) {
+			RD::get_singleton()->free_rid(level_pool);
+		}
+		level_pool = RID();
+		level_pool_size = 0;
+		level_ranges.reset(0, 0);
 		static_pool_failed = true;
 	}
 	_evict_templates(frame);
@@ -1739,7 +1752,34 @@ void RTClusters::_static_free_level(StaticSurface &r_surface, StaticLevel &r_lev
 		static_bytes -= r_level.bytes;
 	}
 	r_level.storage = RID();
+	if (r_level.pool_offset != UINT64_MAX) {
+		level_ranges.free(r_level.pool_offset, r_level.bytes, RSG::rasterizer->get_frame_number()); // Back once no frame in flight can trace it.
+		r_level.pool_offset = UINT64_MAX;
+	}
 	r_level.bytes = 0;
+}
+
+bool RTClusters::_level_pool_init() {
+	if (level_pool_tried) {
+		return level_pool.is_valid();
+	}
+	level_pool_tried = true;
+	const int64_t mb = int64_t(GLOBAL_GET("rendering/streaming/level_blas_pool_mb"));
+	if (mb <= 0) {
+		return false;
+	}
+	RD *rd = RD::get_singleton();
+	const uint64_t size = MIN(uint64_t(mb) << 20, uint64_t(UINT32_MAX) & ~uint64_t(0xFFFF));
+	// One alignment more, so ranges can start at the first aligned address whatever offset the allocator gives the
+	// buffer (the geometry pool's lesson: suballocated buffers start at any 256 bytes).
+	const uint64_t align = MAX(uint64_t(rd->get_cluster_acceleration_structure_capabilities().cluster_alignment), uint64_t(256));
+	level_pool = rd->storage_buffer_create(uint32_t(size + align), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT);
+	ERR_FAIL_COND_V_MSG(level_pool.is_null(), false, "Cached cluster LOD levels: the level BLAS pool could not be created; levels keep their own buffers.");
+	rd->set_resource_name(level_pool, "Level BLAS pool");
+	level_pool_size = size;
+	const uint64_t base = rd->buffer_get_device_address(level_pool);
+	level_ranges.reset(_rt_align_up(base, align) - base, size);
+	return true;
 }
 
 void RTClusters::_static_free_surface(StaticSurface *p_surface) {
@@ -2078,7 +2118,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				built += (kv.value->streaming != 0xFFFFFFFFu && level.built) ? 1 : 0;
 			}
 		}
-		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d page_clusters=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_page_loads));
+		print_line(vformat("RT_STATIC_PAGES frame=%d surfaces=%d streamed=%d built_levels=%d page_clusters=%d level_pool_mb=%.1f level_pool_used_mb=%.1f level_pool_fallbacks=%d level_pool_evictions=%d", p_frame, static_surfaces.size(), streamed, built, stats.static_page_loads, level_pool_size / 1048576.0, level_ranges.get_used() / 1048576.0, int64_t(level_pool_fallbacks), int64_t(level_pool_evictions)));
 	}
 	if (!loads.is_empty() || !unloads.is_empty()) {
 		static_pool.update(unloads, loads, loads.is_empty() ? RID() : static_built_sizes, loads.is_empty() ? RID() : static_built_addresses);
@@ -2094,6 +2134,10 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		uint32_t first_address;
 	};
 	LocalVector<Building> building;
+	const bool use_pool = _level_pool_init();
+	if (use_pool) {
+		level_ranges.release(p_frame, uint64_t(rd->get_frame_delay()) + 1); // Lesson 28: past the frame ring.
+	}
 	uint32_t total_clusters = 0;
 	uint32_t max_clusters = 0;
 	for (KeyValue<uint64_t, StaticSurface *> &kv : static_surfaces) {
@@ -2115,6 +2159,40 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			uint64_t unused = 0;
 			rd->cluster_get_build_sizes(one, blas_size, unused);
 			level.bytes = blas_size + caps.cluster_alignment;
+			if (ready && blas_size > 0 && level.bytes <= UINT32_MAX && use_pool) {
+				// The pool: the same size as a buffer of its own, rounded to the alignment so every range stays aligned.
+				const uint64_t align = MAX(uint64_t(caps.cluster_alignment), uint64_t(256));
+				level.bytes = _rt_align_up(blas_size, align);
+				uint64_t offset = 0;
+				const bool placed = level_ranges.alloc(level.bytes, offset);
+				if (!placed) {
+					// Evict the levels unused longest (never one traced this frame, only through _static_free_level())
+					// until what is free plus what is waiting for its frames to finish would hold this one. Evicted
+					// ranges come back frames later, so this level builds then; meanwhile it falls back.
+					while (level_ranges.get_largest_free() + level_ranges.get_waiting() < level.bytes) {
+						StaticSurface *victim_surface = nullptr;
+						StaticLevel *victim = nullptr;
+						for (KeyValue<uint64_t, StaticSurface *> &other : static_surfaces) {
+							for (StaticLevel &l : other.value->levels) {
+								if (l.built && l.pool_offset != UINT64_MAX && l.used_frame != p_frame && (victim == nullptr || l.used_frame < victim->used_frame)) {
+									victim_surface = other.value;
+									victim = &l;
+								}
+							}
+						}
+						if (victim == nullptr) {
+							break;
+						}
+						_static_free_level(*victim_surface, *victim);
+						level_pool_evictions++;
+					}
+				}
+				if (!placed) {
+					level_pool_fallbacks++; // Its copies keep the nearest coarser built level (use_static_level()).
+					continue;
+				}
+				level.pool_offset = offset;
+			}
 			if (ready && blas_size > 0 && level.bytes <= UINT32_MAX) {
 				building.push_back({ s, &level, total_clusters });
 				total_clusters += level.clusters.size();
@@ -2152,16 +2230,24 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			at += n;
 			i += n;
 		}
-		const uint64_t bytes = level.bytes;
-		level.storage = rd->storage_buffer_create(uint32_t(bytes), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT);
-		ERR_FAIL_COND_V(!level.storage.is_valid(), ERR_OUT_OF_MEMORY);
-		rd->set_resource_name(level.storage, "RT cluster LOD level BLAS");
-		level.bytes = bytes;
-		static_bytes += bytes;
-		const uint64_t base = rd->buffer_get_device_address(level.storage);
-		const uint64_t offset = _rt_align_up(base, caps.cluster_alignment) - base;
-		blas_destinations[b] = base + offset;
-		level.blas = rd->blas_create_from_cluster(level.storage, offset);
+		if (level.pool_offset != UINT64_MAX) {
+			// A new view RID each build, so persistent TLAS slots see the change and re-push their rows.
+			const uint64_t base = rd->buffer_get_device_address(level_pool);
+			ERR_FAIL_COND_V((base + level.pool_offset) % MAX(caps.cluster_alignment, 1u) != 0, ERR_BUG);
+			blas_destinations[b] = base + level.pool_offset;
+			level.blas = rd->blas_create_from_cluster(level_pool, level.pool_offset);
+		} else {
+			const uint64_t bytes = level.bytes;
+			level.storage = rd->storage_buffer_create(uint32_t(bytes), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_CLUSTER_STORAGE_BIT);
+			ERR_FAIL_COND_V(!level.storage.is_valid(), ERR_OUT_OF_MEMORY);
+			rd->set_resource_name(level.storage, "RT cluster LOD level BLAS");
+			level.bytes = bytes;
+			static_bytes += bytes;
+			const uint64_t base = rd->buffer_get_device_address(level.storage);
+			const uint64_t offset = _rt_align_up(base, caps.cluster_alignment) - base;
+			blas_destinations[b] = base + offset;
+			level.blas = rd->blas_create_from_cluster(level.storage, offset);
+		}
 		RD::ClusterBottomLevelRecord record;
 		record.cluster_count = level.clusters.size();
 		record.cluster_addresses = level_addresses_base + uint64_t(building[b].first_address) * 8;
