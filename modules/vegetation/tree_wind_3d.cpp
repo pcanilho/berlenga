@@ -19,8 +19,9 @@
 #include "tree_wind_3d.h"
 
 #include "tree_generator.h"
-#include "vegetation_fire.h"
 #include "vegetation_field_3d.h"
+#include "vegetation_fire.h"
+#include "vegetation_motion_bound.h"
 
 #include "core/config/engine.h"
 #include "core/math/random_pcg.h"
@@ -42,6 +43,7 @@
 #include "scene/resources/3d/cylinder_shape_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/image_texture.h"
+#include "scene/resources/material.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -251,6 +253,28 @@ const TreeWind3D::Rig *TreeWind3D::_rig_for(const Ref<Mesh> &p_mesh) {
 		}
 		if (p_mesh->has_meta(SNAME("tree_colliders"))) {
 			rig.colliders = p_mesh->get_meta(SNAME("tree_colliders"));
+		}
+		if (p_mesh->has_meta(SNAME("tree_bone_reach"))) {
+			const PackedFloat32Array reach = p_mesh->get_meta(SNAME("tree_bone_reach"));
+			if (reach.size() == int(rig.bones.size())) {
+				rig.bone_reach.resize(reach.size());
+				for (int b = 0; b < reach.size(); b++) {
+					rig.bone_reach[b] = reach[b];
+				}
+			}
+		}
+		// Leaf flutter (TreeGenerator::_flutter_material) moves a vertex along its normal by at most
+		// flutter_size x flutter_amount x (0.07 + 0.5 x 0.5): tip twist and blade edge at full wind.
+		for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+			const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(i);
+			if (sm.is_null() || sm->get_shader().is_null() || !sm->get_shader()->get_code().contains("flutter_amount")) {
+				continue;
+			}
+			const Variant amount = sm->get_shader_parameter(SNAME("flutter_amount"));
+			const Variant size = sm->get_shader_parameter(SNAME("flutter_size"));
+			const float a = amount.get_type() == Variant::NIL ? 1.0f : float(amount);
+			const float z = size.get_type() == Variant::NIL ? 0.1f : float(size);
+			rig.flutter = MAX(rig.flutter, 0.32f * Math::abs(a * z));
 		}
 		if (p_mesh->has_meta(SNAME("tree_static_materials"))) {
 			rig.static_materials = p_mesh->get_meta(SNAME("tree_static_materials"));
@@ -576,6 +600,7 @@ void TreeWind3D::_solve_job(uint32_t p_index, int p_unused) {
 	float *w = t.write + size_t(job.instance) * t.bones * RECORD_FLOATS;
 	if (tc && tc->uprooted) {
 		// Thrown by a storm: the tree is a body now; the instance draws nothing.
+		t.sway[job.instance] = 0.0f; // Gone, not swaying: its damage signature redraws the pages once.
 		for (int b = 0; b < t.bones; b++) {
 			float *f = w + b * RECORD_FLOATS;
 			for (int k = 0; k < 12; k++) {
@@ -588,6 +613,11 @@ void TreeWind3D::_solve_job(uint32_t p_index, int p_unused) {
 		return;
 	}
 	solve_pose(*t.rig, job.world * placement, seed, bones, tc, job.min_length, job.storm ? &job.load : nullptr, job.snow_kg);
+	if (!t.rig->bone_reach.is_empty()) {
+		const Basis &pb = placement.basis;
+		const float scale = MAX(pb.get_column(0).length(), MAX(pb.get_column(1).length(), pb.get_column(2).length()));
+		t.sway[job.instance] = (_pose_reach(*t.rig, bones, MIN(uint32_t(t.bones), t.rig->bones.size()), tc) + t.rig->flutter) * scale;
+	}
 	for (int b = 0; b < t.bones; b++) {
 		const Transform3D r = placement * bones[b];
 		float *f = w + b * RECORD_FLOATS;
@@ -603,6 +633,89 @@ void TreeWind3D::_solve_job(uint32_t p_index, int p_unused) {
 		f[9] = r.basis.rows[2][1];
 		f[10] = r.basis.rows[2][2];
 		f[11] = r.origin.z;
+	}
+}
+
+// How far a pose moves any of the tree's vertices from rest (tree space), as Nanite foliage bounds skinned foliage
+// from its skinning matrices rather than a worst-case displacement (UE 5.7, Nanite Foliage). A vertex v skinned to
+// bone b moves |P_b v - v| <= |P_b c - c| + |M_b - I| |v - c| for any c: c the bone's pivot, |v - c| at most its reach
+// (TreeGenerator's tree_bone_reach), |M - I| the spectral norm (sqrt(3 - trace) for a rotation, else the Frobenius
+// norm, never less). Blended vertices move a weighted mean of their bones' moves, so no more than the largest. Bones
+// snapped off or flattened by a storm are left out: they are damage, not sway (the damage signature).
+float TreeWind3D::_pose_reach(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count, const Touch *p_touch) {
+	const bool has_broken = p_touch && p_touch->broken.size() == p_rig.bones.size();
+	const bool has_flat = p_touch && p_touch->flat.size() == p_rig.bones.size();
+	float most = 0.0f;
+	for (uint32_t b = 0; b < MIN(p_count, p_rig.bone_reach.size()); b++) {
+		if ((has_broken && p_touch->broken[b]) || (has_flat && p_touch->flat[b])) {
+			continue;
+		}
+		const Transform3D &pose = p_bones[b];
+		const Vector3 c = p_rig.bones[b].pivot;
+		const Basis d = pose.basis - Basis();
+		const Basis gram = pose.basis.transposed() * pose.basis - Basis();
+		float frob2 = 0.0f;
+		float ortho2 = 0.0f;
+		for (int i = 0; i < 3; i++) {
+			frob2 += d.rows[i].length_squared();
+			ortho2 += gram.rows[i].length_squared();
+		}
+		const float trace = pose.basis.rows[0][0] + pose.basis.rows[1][1] + pose.basis.rows[2][2];
+		const float turn = (ortho2 < 1e-8f && pose.basis.determinant() > 0.0f) ? Math::sqrt(MAX(3.0f - trace, 0.0f)) : Math::sqrt(frob2);
+		most = MAX(most, (pose.xform(c) - c).length() + turn * p_rig.bone_reach[b]);
+	}
+	return most;
+}
+
+// Each target's vertex_motion_bound from its trees' poses (TreeWind3D owns it on rigged MultiMeshes; VegetationField3D
+// leaves them out): the GPU cull grows the trees' boxes by it, and a cached cascade whose texel is over four times it
+// keeps their shadow instead of redrawing it every frame (renderer_scene_cull: pose updates within the bound are sway).
+// A snapped, flattened or thrown tree redraws the pages it covers once (bump_motion_version).
+void TreeWind3D::_publish_motion_bounds() {
+	static const StringName prop("vertex_motion_bound");
+	for (Target &t : targets) {
+		MultiMeshInstance3D *mmi = ObjectDB::get_instance<MultiMeshInstance3D>(t.node);
+		if (!mmi || !t.rig || t.rig->bone_reach.is_empty()) {
+			continue;
+		}
+		if (t.max_scale < 0.0f) {
+			t.max_scale = 0.0f;
+			for (const Transform3D &p : t.placements) {
+				t.max_scale = MAX(t.max_scale, MAX(p.basis.get_column(0).length(), MAX(p.basis.get_column(1).length(), p.basis.get_column(2).length())));
+			}
+		}
+		// Trees at rest (out of the wind's range, or not solved yet) still flutter their leaves.
+		float most = t.rig->flutter * t.max_scale;
+		for (float s : t.sway) {
+			most = MAX(most, s);
+		}
+		if (mmi->is_inside_tree()) {
+			const Basis wb = mmi->get_global_transform().basis;
+			most *= MAX(wb.get_column(0).length(), MAX(wb.get_column(1).length(), wb.get_column(2).length()));
+		}
+		bool valid = false;
+		const float current = mmi->get(prop, &valid);
+		if (!valid) {
+			return; // a build without the motion bound API
+		}
+		VegetationMotionBound::set_bound(mmi, VegetationMotionBound::settle(current, most));
+		uint64_t damage = 0;
+		for (const KeyValue<int, Touch> &kv : t.touch) {
+			uint32_t parts = 0;
+			for (uint8_t v : kv.value.broken) {
+				parts += v;
+			}
+			for (uint8_t v : kv.value.flat) {
+				parts += v;
+			}
+			if (parts > 0 || kv.value.uprooted) { // Touch entries come and go with the bodies bending a tree.
+				damage += hash_murmur3_one_64((uint64_t(uint32_t(kv.key)) << 32) | (uint64_t(parts) << 1) | (kv.value.uprooted ? 1 : 0));
+			}
+		}
+		if (damage != t.damage_signature) {
+			t.damage_signature = damage;
+			VegetationMotionBound::bump(mmi);
+		}
 	}
 }
 
@@ -696,6 +809,7 @@ void TreeWind3D::_scan_node(Node *p_node) {
 				t.customs.resize(n);
 				t.moving.resize(n);
 				t.slot.resize(n);
+				t.sway.resize_initialized(n);
 				t.base_char.resize(n);
 				t.snag_age.resize(n);
 				t.avalanche_hit.resize(n);
@@ -939,6 +1053,7 @@ void TreeWind3D::update(double p_delta) {
 					f[11] = r.origin.z;
 				}
 				t.moving[i] = 0;
+				t.sway[i] = 0.0f;
 				any = true;
 			}
 		}
@@ -964,6 +1079,8 @@ void TreeWind3D::update(double p_delta) {
 	if (!storm_parts.is_empty() || !caps.is_empty()) {
 		_storm_parts(p_delta);
 	}
+	// Before the records: the GPU cull and cached shadows read the bound with the pose it covers.
+	_publish_motion_bounds();
 	for (Target *t : changed) {
 		RenderingServer::get_singleton()->multimesh_set_buffer(t->multimesh->get_rid(), t->buffer);
 	}

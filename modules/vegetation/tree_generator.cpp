@@ -23207,6 +23207,28 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	PackedVector3Array bark_profile_verts;
 	PackedColorArray bark_profile_colors;
 	Builder glaze_ice; // The glaze's ice (glaze_mm > 0), built from the finished bark.
+	// Each bone's reach: the furthest vertex skinned to it (any weight), from its pivot, in tree space. TreeWind3D bounds
+	// how far a pose moves the tree's vertices from it (tree_bone_reach), with no read-back of the mesh.
+	PackedFloat32Array bone_reach;
+	if (rigged) {
+		bone_reach.resize(rig.size());
+		bone_reach.fill(0.0f);
+	}
+	auto add_bone_reach = [&](const Builder &p_b) {
+		const int nv = p_b.verts.size();
+		if (bone_reach.is_empty() || p_b.bones.size() != nv * 4 || p_b.weights.size() != nv * 4) {
+			return;
+		}
+		float *reach = bone_reach.ptrw();
+		for (int v = 0; v < nv; v++) {
+			for (int k = 0; k < 4; k++) {
+				const int bone = p_b.bones[v * 4 + k];
+				if (p_b.weights[v * 4 + k] > 0.0f && bone >= 0 && bone < bone_reach.size()) {
+					reach[bone] = MAX(reach[bone], p_b.verts[v].distance_to(rig[bone].pivot));
+				}
+			}
+		}
+	};
 	for (int s = 0; s < 10; s++) {
 		Builder &b = *builders[s];
 		// A far mesh whose leaves are all shoots (parts) still makes the leaf material, for the shoots and the near mesh
@@ -23592,6 +23614,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (rigged) {
 				arrays[Mesh::ARRAY_BONES] = b.bones;
 				arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
+				add_bone_reach(b);
 			}
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
 			if (s == 0 && glaze_mm > 0.0f) {
@@ -23876,6 +23899,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 	}
 	if (!glaze_ice.indices.is_empty()) {
+		add_bone_reach(glaze_ice);
 		_glaze_surface(mesh, glaze_ice, material_source, static_materials);
 	}
 	if (rigged && static_materials.size() == mesh->get_surface_count()) {
@@ -23963,6 +23987,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	}
 	if (rigged) {
 		mesh->set_meta(SNAME("tree_rig"), _rig_data());
+		mesh->set_meta(SNAME("tree_bone_reach"), bone_reach);
 		// The crown's spread (95th percentile of the leaves' reach), for the snow it holds (TreeWind3D; trees.md 5al).
 		mesh->set_meta(SNAME("tree_crown_radius"), crown_radius);
 		const LocalVector<CapSite> merged = _merged_cap_sites();
