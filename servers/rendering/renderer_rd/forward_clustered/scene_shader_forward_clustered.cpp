@@ -282,6 +282,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	cull_mode = RSE::CullMode(cull_modei);
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
 	uses_screen_texture = gen_code.uses_screen_texture;
+	uses_bake_output = code.contains("BAKE_OUTPUT");
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
 	uses_normal_texture = gen_code.uses_normal_roughness_texture;
 	uses_vertex_time = gen_code.uses_vertex_time;
@@ -1310,6 +1311,15 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "scene_data_block.prev_data.main_cam_inv_view_matrix";
 		// True while the path tracer captures the geometry (vertex() run for its BLAS).
 		actions.renames["IN_PATH_TRACER"] = "SHADER_IN_PATH_TRACER";
+		actions.renames["IN_BAKE_PASS"] = "SHADER_IN_BAKE_PASS";
+		actions.renames["IN_RAY_TRACING"] = "false";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "SHADER_IN_DEPTH_ONLY_PASS";
+		actions.loop_attributes = true; // SHADER_LOOP_DONT_UNROLL: scene_forward_clustered_inc.glsl
+		actions.renames["BAKE_OUTPUT0"] = "bake_output0";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output1";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
@@ -1412,6 +1422,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["AO_LIGHT_AFFECT"] = "#define AO_USED\n";
 		actions.usage_defines["UV"] = "#define UV_USED\n";
 		actions.usage_defines["STREAMING_UV"] = "#define STREAMING_UV_USED\n";
+		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n";
 		actions.usage_defines["UV2"] = "#define UV2_USED\n";
 		actions.usage_defines["BONE_INDICES"] = "#define BONES_USED\n";
 		actions.usage_defines["BONE_WEIGHTS"] = "#define WEIGHTS_USED\n";
