@@ -273,7 +273,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_blas_update = RSE::RTBlasUpdate(rt_blasi);
 	rt_capture.writes_vertex = uses_vertex;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
-	mesh_cull_safe = !uses_vertex && !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_bound_cull_safe = !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
+	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
 	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
@@ -301,7 +302,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	stencil_flags = stencil_readi | stencil_writei | stencil_write_depth_faili;
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
-	mesh_hiz_safe = mesh_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_bound_hiz_safe = mesh_bound_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
+	mesh_hiz_safe = mesh_cull_safe && mesh_bound_hiz_safe;
 
 #if 0
 	print_line("**compiling shader:");
@@ -1599,7 +1601,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
 		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
-		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
+		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "gl_FragCoord";
@@ -1853,7 +1855,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
-		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Instance state runs per record, never per page cluster.
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
 		actions.renames["E"] = String::num(Math::E);

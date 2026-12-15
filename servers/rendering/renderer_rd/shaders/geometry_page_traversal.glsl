@@ -19,12 +19,27 @@
 //   MODE_CLEAR     one thread per job: empty record, header address; the first also empties the request list.
 //   MODE_TRAVERSE  one thread per (row, job).
 //   MODE_FINISH    one thread per job: task workgroup count from the entries (32 a workgroup).
+// MultiMesh copies (docs/ideas/cluster-blas-main.md, "Paged MultiMesh copies") take their records from the
+// MultiMesh cull's visible list for the view (multimesh_cull.glsl: frustum, visibility range, thinning already
+// applied), between CLEAR and FINISH:
+//   MODE_RECORDS   one thread per (list slot, job): the record's prefix of rows (rows are sorted by their own group's
+//                  error, largest first, so rows past the prefix are too fine to draw anywhere on the copy) as one
+//                  segment of the segment list; the first thread of the dispatch also clears its count.
+//   MODE_SEGMENTS  one thread: the segment list's indirect workgroup count.
+//   MODE_TRAVERSE_MM  one workgroup per segment (indirect), its lanes over the segment's rows: the same cut as
+//                  MODE_TRAVERSE with the copy's transform. Entries carry the list slot, which the mesh stage reads
+//                  the record through (as the vertex path's culled draws do). A copy's entries are one block of the
+//                  record (or its root rows when the block does not fit). MultiMesh records use header word 6 for the
+//                  job's copies (MODE_RECORDS) and word 7 for the sum of the copies' settled cuts (the host's sizing).
 // The residency words and the pool are read through bindings (not device addresses), so the RenderingDevice graph
 // orders the traversal after the frame's page and word uploads, and the draws after the traversal.
 
 #define MODE_CLEAR 0
 #define MODE_TRAVERSE 1
 #define MODE_FINISH 2
+#define MODE_RECORDS 3
+#define MODE_SEGMENTS 4
+#define MODE_TRAVERSE_MM 5
 
 #define PAGE_BYTES 131072u
 #define ROW_WORDS 16u
@@ -33,6 +48,14 @@
 #define TOUCH_PERIOD 4u // Frames between two touches of one page group.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// MODE_TRAVERSE_MM: the copy's cut size now and once its pages are in, whether it got room, where, and entries written
+// so far.
+shared uint mm_cut;
+shared uint mm_settled;
+shared uint mm_fits;
+shared uint mm_base;
+shared uint mm_written;
 
 struct Job {
 	vec4 transform[3]; // Rows of the 3 x 4 world-from-model matrix.
@@ -48,7 +71,18 @@ struct Job {
 	uint header_lo; // The fetch header's device address.
 	uint header_hi;
 	uint capacity; // Entries the record holds.
-	uint pad[5];
+	uint mm_list; // MultiMesh copies: the cull job's list offset (in words of the list buffer); 0xFFFFFFFF: one instance.
+	vec4 bound; // The surface's bound sphere (every row's sphere inside it), model space.
+	uint mm_counter; // The cull job's first band counter.
+	uint mm_count; // List entries per band.
+	uint mm_bands;
+	uint mm_base; // vec4 of the first record.
+	uint mm_stride; // vec4s per record.
+	uint records_lo; // The MultiMesh's record buffer address.
+	uint records_hi;
+	uint records_size; // In vec4s: reads past it are skipped (device addresses have no robust access).
+	uint root_rows; // The table's leading rows whose own group is a root: the coarsest complete cut.
+	uint mm_pad[7];
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Tables {
@@ -89,6 +123,24 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer Pool {
 }
 pool;
 
+// The MultiMesh cull's per-view lists and band counters (RenderForwardClustered::mm_cull), for MultiMesh jobs.
+layout(set = 0, binding = 7, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+layout(set = 0, binding = 8, std430) restrict readonly buffer CullCounters {
+	uint data[];
+}
+cull_counters;
+
+// [0-2] indirect workgroup count of MODE_TRAVERSE_MM, [3] segments appended; then (job, list slot, rows) segments
+// of 4 words.
+layout(set = 0, binding = 9, std430) restrict buffer Segments {
+	uint data[];
+}
+segments;
+
 layout(push_constant, std430) uniform Params {
 	uint mode;
 	uint first_job;
@@ -98,12 +150,19 @@ layout(push_constant, std430) uniform Params {
 	uint pool_hi;
 	uint reset_requests; // MODE_CLEAR: empty the request list (first dispatch of a frame).
 	uint request_capacity;
+	uint segment_capacity; // MultiMesh dispatches: segments the list holds.
+	uint pad0;
+	uint pad1;
+	uint pad2;
 }
 params;
 
 // clang-format off
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer PageWords {
 	uint w[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Records {
+	vec4 v[];
 };
 // clang-format on
 
@@ -121,17 +180,37 @@ bool all_resident(Job p_job, uint p_first, uint p_count) {
 	return p_count > 0u;
 }
 
-float seen_error(Job p_job, vec4 p_sphere, float p_error) {
+// p_t: rows of the world-from-model matrix, p_scale its largest axis scale.
+float seen_error(Job p_job, vec4 p_t[3], float p_scale, vec4 p_sphere, float p_error) {
 	if (!(p_error < 1e30)) {
 		return 3.0e38; // A terminal group: never coarser.
 	}
 	if ((p_job.flags & 1u) != 0u) {
-		return p_error * p_job.scale;
+		return p_error * p_scale;
 	}
 	const vec4 c = vec4(p_sphere.xyz, 1.0);
-	const vec3 center = vec3(dot(p_job.transform[0], c), dot(p_job.transform[1], c), dot(p_job.transform[2], c));
-	const float distance = max(length(center - p_job.camera_threshold.xyz) - p_sphere.w * p_job.scale, p_job.z_near);
-	return p_error * p_job.scale / distance;
+	const vec3 center = vec3(dot(p_t[0], c), dot(p_t[1], c), dot(p_t[2], c));
+	const float distance = max(length(center - p_job.camera_threshold.xyz) - p_sphere.w * p_scale, p_job.z_near);
+	return p_error * p_scale / distance;
+}
+
+// A MultiMesh copy's world-from-model rows (the node's times the record's) and largest axis scale; false when its
+// record lies past the buffer.
+bool copy_transform(Job p_job, uint p_record, out vec4 r_t[3], out float r_scale) {
+	const uint ofs = p_job.mm_base + p_record * p_job.mm_stride;
+	if (ofs + 3u > p_job.records_size) {
+		return false;
+	}
+	Records records = Records(uvec2(p_job.records_lo, p_job.records_hi));
+	const mat4 node = transpose(mat4(p_job.transform[0], p_job.transform[1], p_job.transform[2], vec4(0.0, 0.0, 0.0, 1.0)));
+	const mat4 rec = transpose(mat4(records.v[ofs + 0u], records.v[ofs + 1u], records.v[ofs + 2u], vec4(0.0, 0.0, 0.0, 1.0)));
+	const mat4 m = transpose(node * rec);
+	r_t[0] = m[0];
+	r_t[1] = m[1];
+	r_t[2] = m[2];
+	const mat3 basis = mat3(node * rec);
+	r_scale = max(max(length(basis[0]), length(basis[1])), length(basis[2]));
+	return true;
 }
 
 void append(uint p_surface, uint p_group, float p_priority, uint p_kind) {
@@ -168,11 +247,139 @@ uvec3 locate(uvec2 p_word, uint p_local_cluster) {
 	return uvec3(base, first_cluster + p_local_cluster);
 }
 
+// The cut for row p_k of the job's surface, placed by p_t (p_scale): true when the row's cluster draws, that is when its
+// own group is resident and coarse enough and the finer group it came from is not both wanted and resident. With
+// p_effects the wanted, missing finer groups are requested and the drawn page group is touched now and then.
+bool row_draws(Job job, vec4 p_t[3], float p_scale, uint k, bool p_effects) {
+	const uint r = job.table + HEADER_WORDS + k * ROW_WORDS;
+	const vec4 self_sphere = vec4(uintBitsToFloat(tables.data[r + 0]), uintBitsToFloat(tables.data[r + 1]), uintBitsToFloat(tables.data[r + 2]), uintBitsToFloat(tables.data[r + 3]));
+	const float self_error = uintBitsToFloat(tables.data[r + 4]);
+	const vec4 refined_sphere = vec4(uintBitsToFloat(tables.data[r + 5]), uintBitsToFloat(tables.data[r + 6]), uintBitsToFloat(tables.data[r + 7]), uintBitsToFloat(tables.data[r + 8]));
+	const float refined_error = uintBitsToFloat(tables.data[r + 9]);
+	const uint self_first = tables.data[r + 10];
+	const uint self_count = tables.data[r + 11];
+	const uint refined_first = tables.data[r + 12];
+	const uint refined_count = tables.data[r + 13];
+
+	const float threshold = job.camera_threshold.w;
+	const bool full_detail = threshold <= 0.0 || p_scale <= 0.0;
+	if (!all_resident(job, self_first, self_count)) {
+		return false; // Not here.
+	}
+	if (!full_detail && !(seen_error(job, p_t, p_scale, self_sphere, self_error) > threshold)) {
+		return false; // A coarser stand-in draws.
+	}
+	if (refined_count > 0u) {
+		const float want = full_detail ? 1e6 : seen_error(job, p_t, p_scale, refined_sphere, refined_error) / threshold;
+		if (want > 1.0) {
+			if (all_resident(job, refined_first, refined_count)) {
+				return false; // The finer group draws instead.
+			}
+			if (p_effects) {
+				for (uint i = 0; i < refined_count; i++) {
+					const uint g = tables.data[job.table + refined_first + i];
+					const uint stamp = 2u * (job.words_offset + g);
+					if (word_missing(words.data[job.words_offset + g]) && atomicExchange(stamps.data[stamp], params.frame) != params.frame) {
+						append(job.surface, g, min(want, 1e6), 0u);
+					}
+				}
+			}
+		}
+	}
+	if (p_effects) {
+		// Touch the page group drawn, at most every TOUCH_PERIOD frames (the first row of the group to get there).
+		const uint page_group = tables.data[r + 14];
+		const uint stamp = 2u * (job.words_offset + page_group) + 1u;
+		const uint old = stamps.data[stamp];
+		if (params.frame - old >= TOUCH_PERIOD && atomicCompSwap(stamps.data[stamp], old, params.frame) == old) {
+			append(job.surface, page_group, 1.0, 1u);
+		}
+	}
+	return true;
+}
+
+// Whether row p_k's cluster is in the cut the copy will draw once every group it wants is resident: its own group
+// coarse enough and no finer group wanted. Residency does not enter, so the room this needs is known while the pages
+// still load (the cut drawn meanwhile, of coarser stand-ins, is not larger: a group stands for its finer ones with
+// fewer clusters).
+bool row_settled(Job job, vec4 p_t[3], float p_scale, uint k) {
+	const uint r = job.table + HEADER_WORDS + k * ROW_WORDS;
+	const uint refined_count = tables.data[r + 13];
+	const float threshold = job.camera_threshold.w;
+	if (threshold <= 0.0 || p_scale <= 0.0) {
+		return refined_count == 0u;
+	}
+	const vec4 self_sphere = vec4(uintBitsToFloat(tables.data[r + 0]), uintBitsToFloat(tables.data[r + 1]), uintBitsToFloat(tables.data[r + 2]), uintBitsToFloat(tables.data[r + 3]));
+	if (!(seen_error(job, p_t, p_scale, self_sphere, uintBitsToFloat(tables.data[r + 4])) > threshold)) {
+		return false;
+	}
+	if (refined_count == 0u) {
+		return true;
+	}
+	const vec4 refined_sphere = vec4(uintBitsToFloat(tables.data[r + 5]), uintBitsToFloat(tables.data[r + 6]), uintBitsToFloat(tables.data[r + 7]), uintBitsToFloat(tables.data[r + 8]));
+	return !(seen_error(job, p_t, p_scale, refined_sphere, uintBitsToFloat(tables.data[r + 9])) / threshold > 1.0);
+}
+
+// Row p_k's cluster as entry p_entry of the job's record (p_slot: the entry's fourth word, a MultiMesh copy's list
+// slot).
+void write_entry(Job job, uint k, uint p_slot, uint p_entry) {
+	const uint r = job.table + HEADER_WORDS + k * ROW_WORDS;
+	const uint page_group = tables.data[r + 14];
+	const uint local_cluster = tables.data[r + 15];
+	const uvec3 located = locate(words.data[job.words_offset + page_group], local_cluster);
+	const uint e = job.record + RECORD_ENTRIES + p_entry * 4u;
+	draws.data[e + 0] = located.x;
+	draws.data[e + 1] = located.y;
+	draws.data[e + 2] = located.z;
+	draws.data[e + 3] = p_slot;
+}
+
+// One instance: every row is one thread, and the record holds every row (capacity = row count).
+void traverse_row(Job job, vec4 p_t[3], float p_scale, uint k, uint p_slot) {
+	if (!row_draws(job, p_t, p_scale, k, true)) {
+		return;
+	}
+	const uint entry = atomicAdd(draws.data[job.record + 3], 1u);
+	if (entry < job.capacity) {
+		write_entry(job, k, p_slot, entry);
+	}
+}
+
+// Rows of the job's surface that can draw on a copy whose nearest point is p_distance away (largest error first: a
+// row draws only while its own group's error, seen from its own sphere, is past the threshold, and no row's sphere is
+// nearer than the surface's bound sphere).
+uint row_prefix(Job p_job, float p_scale, float p_distance) {
+	const float threshold = p_job.camera_threshold.w;
+	if (threshold <= 0.0 || p_scale <= 0.0) {
+		return p_job.row_count;
+	}
+	// Rows draw while error x scale / distance > threshold.
+	const float limit = (p_job.flags & 1u) != 0u ? threshold / p_scale : threshold * max(p_distance, p_job.z_near) / p_scale;
+	uint lo = 0u;
+	uint hi = p_job.row_count;
+	while (lo < hi) {
+		const uint mid = (lo + hi) >> 1u;
+		const float error = uintBitsToFloat(tables.data[p_job.table + HEADER_WORDS + mid * ROW_WORDS + 4u]);
+		if (!(error < 1e30) || error > limit) {
+			lo = mid + 1u;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
+
 void main() {
 	if (params.mode == MODE_CLEAR || params.mode == MODE_FINISH) {
 		const uint j = gl_GlobalInvocationID.x;
 		if (params.mode == MODE_CLEAR && j == 0u && params.reset_requests != 0u) {
 			requests.data[0] = 0u;
+		}
+		if (params.mode == MODE_CLEAR && j == 0u) {
+			segments.data[0] = 0u;
+			segments.data[1] = 1u;
+			segments.data[2] = 1u;
+			segments.data[3] = 0u;
 		}
 		if (j >= params.job_count) {
 			return;
@@ -188,9 +395,137 @@ void main() {
 			draws.data[job.record + 6] = 0u;
 			draws.data[job.record + 7] = 0u;
 		} else {
+			// MultiMesh jobs: every copy's settled cut (word 7), whether it got room or drew its roots.
+			const uint wanted = job.mm_list != 0xFFFFFFFFu ? draws.data[job.record + 7] : draws.data[job.record + 3];
 			const uint count = min(draws.data[job.record + 3], job.capacity);
+			// MultiMesh: the room every copy's own cut needs next to the roots kept for each.
+			const uint need = job.mm_list != 0xFFFFFFFFu ? wanted + min(job.root_rows, job.row_count) * draws.data[job.record + 6] : wanted;
+			if (need > job.capacity) {
+				// A MultiMesh job past its room: the host sizes the surface's next records from this (kind 2). The
+				// copies that did not fit drew their root cut this frame.
+				append(job.surface, need, 0.0, 2u);
+			}
 			draws.data[job.record + 3] = count;
 			draws.data[job.record + 0] = (count + 31u) / 32u;
+		}
+		return;
+	}
+
+	if (params.mode == MODE_RECORDS) {
+		const uint j = gl_GlobalInvocationID.y;
+		const uint slot = gl_GlobalInvocationID.x;
+		if (j >= params.job_count) {
+			return;
+		}
+		const Job job = jobs.data[params.first_job + j];
+		if (job.mm_list == 0xFFFFFFFFu || slot >= job.mm_count * job.mm_bands) {
+			return;
+		}
+		const uint band = slot / max(job.mm_count, 1u);
+		if (slot - band * job.mm_count >= cull_counters.data[job.mm_counter + band]) {
+			return; // Past the records that survived into this band.
+		}
+		const uint record = cull_lists.data[job.mm_list + slot] & 0xFFFFFFu;
+		vec4 t[3];
+		float scale;
+		if (!copy_transform(job, record, t, scale)) {
+			return;
+		}
+		const vec4 c = vec4(job.bound.xyz, 1.0);
+		const vec3 center = vec3(dot(t[0], c), dot(t[1], c), dot(t[2], c));
+		const uint rows = row_prefix(job, scale, length(center - job.camera_threshold.xyz) - job.bound.w * scale);
+		if (rows == 0u) {
+			return;
+		}
+		const uint s = atomicAdd(segments.data[3], 1u);
+		if (s < params.segment_capacity) {
+			atomicAdd(draws.data[job.record + 6], 1u); // The job's copies, each with room kept for its roots.
+			segments.data[4u + s * 4u + 0u] = params.first_job + j;
+			segments.data[4u + s * 4u + 1u] = slot;
+			segments.data[4u + s * 4u + 2u] = rows;
+			segments.data[4u + s * 4u + 3u] = record;
+		}
+		return;
+	}
+
+	if (params.mode == MODE_SEGMENTS) {
+		if (gl_GlobalInvocationID.x == 0u) {
+			segments.data[0] = min(segments.data[3], params.segment_capacity);
+		}
+		return;
+	}
+
+	if (params.mode == MODE_TRAVERSE_MM) {
+		const uint s = gl_WorkGroupID.x;
+		if (s >= min(segments.data[3], params.segment_capacity)) {
+			return;
+		}
+		const Job job = jobs.data[segments.data[4u + s * 4u + 0u]];
+		const uint slot = segments.data[4u + s * 4u + 1u];
+		const uint rows = min(segments.data[4u + s * 4u + 2u], job.row_count);
+		vec4 t[3];
+		float scale;
+		if (!copy_transform(job, segments.data[4u + s * 4u + 3u], t, scale)) {
+			return;
+		}
+		// A copy's cut takes its room in the record as one block, so a copy draws whole or not at all, and room is
+		// kept for every copy's root cut (the job's root rows: always resident, complete, the coarsest). A copy
+		// whose cut does not fit the room left above those draws its roots instead and still requests what its cut
+		// wants, so it refines once the host has grown the record from the reported need (record word 7). Nanite
+		// keeps its root pages resident for the same reason: some cut of everything always draws.
+		// The host sizes the next records from the settled cuts (word 7), not from what draws while pages load, so the
+		// room is there before the pages are: the roots stand in only on a sudden jump of the view.
+		if (gl_LocalInvocationIndex == 0u) {
+			mm_cut = 0u;
+			mm_settled = 0u;
+			mm_written = 0u;
+		}
+		barrier();
+		uint mine = 0u;
+		uint settled = 0u;
+		for (uint k = gl_LocalInvocationIndex; k < rows; k += 64u) {
+			mine += row_draws(job, t, scale, k, false) ? 1u : 0u;
+			settled += row_settled(job, t, scale, k) ? 1u : 0u;
+		}
+		atomicAdd(mm_cut, mine);
+		atomicAdd(mm_settled, settled);
+		barrier();
+		if (gl_LocalInvocationIndex == 0u) {
+			const uint cut = mm_cut;
+			atomicAdd(draws.data[job.record + 7], max(cut, mm_settled));
+			const uint roots = min(job.root_rows, job.row_count);
+			const uint reserved = roots * draws.data[job.record + 6]; // Every copy's roots (MODE_RECORDS counted them).
+			const uint limit = job.capacity > reserved ? job.capacity - reserved : 0u;
+			mm_fits = 0u;
+			mm_base = 0xFFFFFFFFu;
+			uint old = draws.data[job.record + 3];
+			while (old + cut <= limit) {
+				const uint seen = atomicCompSwap(draws.data[job.record + 3], old, old + cut);
+				if (seen == old) {
+					mm_fits = 1u;
+					mm_base = old;
+					break;
+				}
+				old = seen;
+			}
+			if (mm_fits == 0u && roots > 0u) {
+				// Main cuts stop at the limit, and roots take at most the reserved room: this always fits.
+				const uint base = atomicAdd(draws.data[job.record + 3], roots);
+				mm_base = base + roots <= job.capacity ? base : 0xFFFFFFFFu;
+			}
+		}
+		barrier();
+		const bool fits = mm_fits != 0u;
+		const uint base = mm_base;
+		for (uint k = gl_LocalInvocationIndex; k < rows; k += 64u) {
+			if (row_draws(job, t, scale, k, true) && fits) {
+				write_entry(job, k, slot, base + atomicAdd(mm_written, 1u));
+			}
+		}
+		if (!fits && base != 0xFFFFFFFFu) {
+			for (uint k = gl_LocalInvocationIndex; k < min(job.root_rows, job.row_count); k += 64u) {
+				write_entry(job, k, slot, base + k);
+			}
 		}
 		return;
 	}
@@ -201,59 +536,9 @@ void main() {
 		return;
 	}
 	const Job job = jobs.data[params.first_job + j];
-	if (k >= job.row_count) {
-		return;
+	if (job.mm_list != 0xFFFFFFFFu || k >= job.row_count) {
+		return; // MultiMesh jobs walk their copies' segments (MODE_TRAVERSE_MM).
 	}
-	const uint r = job.table + HEADER_WORDS + k * ROW_WORDS;
-	const vec4 self_sphere = vec4(uintBitsToFloat(tables.data[r + 0]), uintBitsToFloat(tables.data[r + 1]), uintBitsToFloat(tables.data[r + 2]), uintBitsToFloat(tables.data[r + 3]));
-	const float self_error = uintBitsToFloat(tables.data[r + 4]);
-	const vec4 refined_sphere = vec4(uintBitsToFloat(tables.data[r + 5]), uintBitsToFloat(tables.data[r + 6]), uintBitsToFloat(tables.data[r + 7]), uintBitsToFloat(tables.data[r + 8]));
-	const float refined_error = uintBitsToFloat(tables.data[r + 9]);
-	const uint self_first = tables.data[r + 10];
-	const uint self_count = tables.data[r + 11];
-	const uint refined_first = tables.data[r + 12];
-	const uint refined_count = tables.data[r + 13];
-	const uint page_group = tables.data[r + 14];
-	const uint local_cluster = tables.data[r + 15];
-
-	const float threshold = job.camera_threshold.w;
-	const bool full_detail = threshold <= 0.0 || job.scale <= 0.0;
-	if (!all_resident(job, self_first, self_count)) {
-		return; // Not here.
-	}
-	if (!full_detail && !(seen_error(job, self_sphere, self_error) > threshold)) {
-		return; // A coarser stand-in draws.
-	}
-	if (refined_count > 0u) {
-		const float want = full_detail ? 1e6 : seen_error(job, refined_sphere, refined_error) / threshold;
-		if (want > 1.0) {
-			if (all_resident(job, refined_first, refined_count)) {
-				return; // The finer group draws instead.
-			}
-			for (uint i = 0; i < refined_count; i++) {
-				const uint g = tables.data[job.table + refined_first + i];
-				const uint stamp = 2u * (job.words_offset + g);
-				if (word_missing(words.data[job.words_offset + g]) && atomicExchange(stamps.data[stamp], params.frame) != params.frame) {
-					append(job.surface, g, min(want, 1e6), 0u);
-				}
-			}
-		}
-	}
-	// Touch the page group drawn, at most every TOUCH_PERIOD frames (the first row of the group to get there).
-	{
-		const uint stamp = 2u * (job.words_offset + page_group) + 1u;
-		const uint old = stamps.data[stamp];
-		if (params.frame - old >= TOUCH_PERIOD && atomicCompSwap(stamps.data[stamp], old, params.frame) == old) {
-			append(job.surface, page_group, 1.0, 1u);
-		}
-	}
-	const uvec3 located = locate(words.data[job.words_offset + page_group], local_cluster);
-	const uint entry = atomicAdd(draws.data[job.record + 3], 1u);
-	if (entry < job.capacity) {
-		const uint e = job.record + RECORD_ENTRIES + entry * 4u;
-		draws.data[e + 0] = located.x;
-		draws.data[e + 1] = located.y;
-		draws.data[e + 2] = located.z;
-		draws.data[e + 3] = 0u;
-	}
+	vec4 t[3] = vec4[3](job.transform[0], job.transform[1], job.transform[2]);
+	traverse_row(job, t, job.scale, k, 0u);
 }

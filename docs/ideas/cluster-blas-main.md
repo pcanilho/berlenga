@@ -61,15 +61,82 @@ the geometry path (shared plant geometry), not here.
 
 The shader-side card reduction and a cluster hierarchy must not both act on one mesh. Plan:
 
-- Build leaf-card hierarchies with `simplify_dilate_borders` on and `simplify_permissive` with UV seams in
-  `attribute_protect_mask` (meshoptimizer's own foliage setting; it is the area preservation Nanite used before
-  voxels). The mesh says it is foliage (a surface flag set by the plant generators) rather than the engine guessing.
-- When a card mesh has a hierarchy, its shader's card reduction turns off for it (a per-surface flag the material's
+- Leaf-card hierarchies are built for the geometry pages only (`RenderingServer.mesh_set_cluster_foliage()`, set by
+  the plant generators) with `simplify_dilate_borders` on: meshoptimizer's foliage setting, the area preservation
+  Nanite shipped as "Preserve Area" ("most useful for foliage where leaves tend to become disjoint triangles and
+  quads ... scale each leaf up"). Each cluster keeps its own dilated positions in its page.
+- When a card mesh draws from pages, its shader's card reduction turns off for it (a per-surface flag the material's
   `plant_pose()` reads), so the hierarchy alone chooses detail, in raster and in the path tracer alike.
-- Gate: PT and raster stills of the bamboo meadow and the trees bench at 100% crop, hierarchy vs today's discrete card
-  reduction, no 256 px crop under 45 dB; and the leaf coverage (alpha-tested pixel share) within 2% at 50, 150 and
-  400 m. Coordinate with the plants thread before changing their opt-out.
-- Far foliage mass (voxels or OMM planes) stays a later step of the geometry path.
+- Gate: PT and raster stills of the bamboo meadow and the trees bench at 100% crop, pages vs today's discrete card
+  reduction, no 256 px crop under 45 dB; leaf coverage (alpha-tested pixel share) within 2% at 50, 150 and 400 px.
+  Coordinate with the plants thread before changing their opt-out.
+- Far foliage mass (voxels, as UE 5.7+ Nanite Foliage, or the HLOD impostors we have) takes over where the coverage
+  bound below keeps too many triangles.
+
+### Measured (15 Dec, cloud, leaf surfaces dumped from the meadow and trees bench)
+
+Harness (not committed): clodBuild as the engine runs it (128-triangle clusters, partitions of 16, regular
+simplification), cut at a 1 px error for a 60 degree, 1080p view, each cut rasterised alpha-tested (4x4 supersampled,
+3 axes) against full detail. Coverage is cut/full; diff is the share of full coverage that differs.
+
+| Surface | Config | 150 px span | 50 px span | 15 px span |
+|---|---|---|---|---|
+| fern 4.5k tris | no dilation | 12.5% tris, cov 0.885 | 0.8%, 0.193 | 0.8%, 0.185 |
+| | dilated | 12.5%, 0.885 | 1.5%, 0.650 | 0.8%, 0.588 |
+| | dilated + coverage 16 px² | 100%, 1.000 | 25%, 0.947 | 1.5%, 0.659 |
+| bamboo leaves 174k | no dilation | 3.1%, 0.365 | 0.0%, 0.010 | 0.0%, 0.011 |
+| | dilated | 6.2%, 0.853 | 0.8%, 0.757 | 0.1%, 0.940 (diff 0.40) |
+| | dilated + coverage 16 px² | 41%, 0.995 | 23%, 0.978 | 4%, 0.816 |
+| beech near leaves 4.7M | dilated | 1.0%, 1.044 (diff 0.21) | 0.2%, 0.955 (0.32) | 0.02%, 0.759 (0.50) |
+| | dilated + coverage 16 px² | 6.2%, 1.036 (0.08) | 1.6%, 1.062 (0.13) | 0.4%, 0.981 (0.21) |
+
+- Dilation is required: without it the bamboo leaves vanish past 50 px. Permissive simplification, the sloppy
+  fallback, fold preservation and UV attribute weights changed these numbers by under 2%: the engine keeps regular
+  simplification (seams kept) with normals as attributes.
+- Dilation alone still loses 25-40% of the coverage at 50 px. The geometric error is a distance, and leaves are mostly
+  open border: shifting every edge by under a pixel loses much of the area when the boundary is many times longer
+  than the plant is wide on screen. `simplify_error_merge_additive` 0.5 helped bamboo at 150 px but not at 50 px.
+- Coverage bound (`rendering/gpu_driven/cluster_foliage_coverage_error`, default 16 px²): a group's error is raised
+  to sqrt(A / bound), A the area it lost against the original triangles it stands for, so where the cut draws it the
+  lost area is under the bound in square pixels; errors are then made monotonic again. Plain triangle area gives the
+  same cuts as alpha-weighted area, so the build needs no material. 4 px² keeps coverage within 1% to 50 px at
+  about twice the triangles of 16 px²; 64 px² lands near dilation alone. The 4090 A/B picks the default (4, 16, 0).
+- At 15 px the bound keeps 4-6% of the triangles of a bamboo clump: that range belongs to the far foliage step.
+
+### Meadow gate (15 Dec, lavapipe, docs/bench/paged_leaves)
+
+The bamboo meadow's species (bamboo near mesh x40, silver grass x400, mugwort x300, paspalum x400) with their own
+plant materials, flagged as the field flags them, from standing height at 960x540; coverage = lit share of the still.
+Reference: vertex path with mesh LOD threshold 0. Main with PR 554.
+
+| Path | Coverage vs reference | PSNR | Worst 256 px crop |
+|---|---|---|---|
+| vertex path, own LODs | -0.2% | 38.9 dB | 36.5 dB |
+| pages, default pixel error, frame 60 | -0.8% | 31.9 dB | 28.4 dB |
+| pages, full detail, frame 75 (settled) | -0.2% | 35.9 dB | 31.9 dB |
+| pages, full detail, frame 40 (pages still loading) | -4.8% | 30.7 dB | 27.7 dB |
+
+- Settled coverage is within 2% on every path. No path reaches 45 dB crops against the reference, the vertex path
+  with its own LODs included: alpha-tested cards differ pixel by pixel (paged plants skip the card reduction by
+  design, IN_CLUSTER_PAGES). Judge crops on the 4090 at 2560x1440 against the same reference, not at 45 dB.
+- While pages loaded, plants showed bare stalks for a few frames (frame 20: -14.8% coverage against the vertex path at
+  the same frame). Two causes, both fixed (15 Dec, Paulo: no visible pop-in):
+  1. MultiMesh jobs past their entry room (sized from what the last frame drew, which grows as pages arrive) dropped
+     clusters that frame. Now each copy's cut takes its room as one block (a copy draws whole), the record is sized
+     from the cut each copy draws once its pages are in (residency left out: row_settled() in
+     geometry_page_traversal.glsl), and room is kept for every copy's root cut, which a copy that still does not fit
+     draws instead (roots are always resident, as Nanite's root pages). Overflows: only on a surface's first paged
+     frame, before any readback.
+  2. Coarser stand-ins drawn for groups still loading lose thin blades (the coverage bound holds where a group is
+     chosen for its error, not where it stands in closer). A streamed surface now draws from pages only once
+     GeometryPageRaster has read back no request for it for WARM_FRAMES (4) frames; until then its jobs run for their
+     requests and the vertex path draws it. Latched: later stand-ins are the usual streaming behind a moving view.
+  With both, frame 20 matches the vertex path byte for byte and frames 30-50 stay within 0.2% coverage.
+- Found on the way: a paged MultiMesh handed back to the vertex path (record spilled, multi-view shadow job) drew
+  nothing from its paged cull job (one band, no occlusion). It now gets a cull job of its own for the vertex path.
+- Repeated paged runs are byte-identical.
+- The meadow floor-walk bench (docs/bench/vegetation --floor) builds no foliage pages: its floor meshes are under
+  rendering/gpu_driven/cluster_culling_min_triangles (4096).
 
 ## API shared with the streaming thread
 
@@ -106,3 +173,27 @@ parent sphere and error), as in `vk_lod_clusters`.
   Requests: (surface, group, priority = projected error / threshold), a CPU list for now.
 - Persistent CLAS allocator (scratch build, then a move, 128 B units): the streaming thread writes it as a generic RD
   class (their step 5). Cached DAG levels (step 5 here) wait for it; nothing earlier needs it.
+
+## Paged MultiMesh copies (15 Dec, plan)
+
+Step 4 (PR 546) draws single-instance static surfaces from pages; plants are MultiMesh copies, so paged leaves need
+copies. Sources: nvpro `vk_lod_clusters` (instances seeded into a GPU traversal, frustum/HiZ culled per instance;
+distant instances that use one resident level skip the hierarchy walk), Nanite (instance cull, then a persistent
+node/cluster cull), Haar and Aaltonen 2015 / Wihlidal 2016 (compacted visible lists, indirect dispatch).
+
+- Records come from PR 441's MultiMesh cull (multimesh_cull.glsl): its per-view visible index list already applies
+  the frustum, visibility range and thinning bands, so paged copies draw exactly the plants the vertex path would.
+- Per record, the traversal only needs the rows whose own group can still be coarse enough to draw: a row draws only
+  if its group error, scaled, over the record's nearest distance exceeds the threshold. Rows are emitted sorted by own
+  group error, descending, so each record walks a prefix (binary search on the error); a far plant walks only its root
+  rows (the per-instance LOD range of vk_lod_clusters, without a second structure).
+- Passes per view: RECORDS (one thread per visible record: prefix length, allocate that many work items in a
+  compacted list, bump an indirect dispatch), TRAVERSE_MM (indirect, one thread per (record, row) work item: the same
+  resident cut as single instances, the record's transform from the MultiMesh buffer), FINISH. Entries carry the record
+  index in their spare word; the mesh path's MultiMesh branch places the copy by it (the record buffer, as its non-paged
+  MultiMesh draws do). Work items and entries are budgeted per frame; a job that overflows draws by the vertex path
+  that frame (as step 4's spill).
+- Cull spheres of copies grow by the mesh's declared displacement bound (custom AABB vs rest AABB, PR 441's
+  ClusterJob.displacement), since wind moves leaves past their rest clusters.
+- Gate: lavapipe meadow and bamboo shots, paged vs vertex path within step 4's 4-6 px at 1/255 with card reduction
+  forced on both sides; then with IN_CLUSTER_PAGES (card reduction off on the paged side) against full detail.

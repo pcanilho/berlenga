@@ -57,18 +57,51 @@ public:
 		uint32_t header_lo = 0;
 		uint32_t header_hi = 0;
 		uint32_t capacity = 0;
-		uint32_t pad[5] = {};
+		// MultiMesh copies (docs/ideas/cluster-blas-main.md, "Paged MultiMesh copies"): the view's cull job list, its
+		// band counters and the record layout; 0xFFFFFFFF: one instance.
+		uint32_t mm_list = 0xFFFFFFFFu;
+		float bound[4] = {}; // The surface's bound sphere (table end), model space.
+		uint32_t mm_counter = 0;
+		uint32_t mm_count = 0;
+		uint32_t mm_bands = 0;
+		uint32_t mm_base = 0;
+		uint32_t mm_stride = 0;
+		uint32_t records_lo = 0;
+		uint32_t records_hi = 0;
+		uint32_t records_size = 0;
+		// Rows of the surface's root groups (the table's first rows): the coarsest complete cut, always resident. A
+		// MultiMesh copy whose own cut does not fit the record draws these instead, so no copy ever goes missing.
+		uint32_t root_rows = 0;
+		uint32_t mm_pad[7] = {};
 	};
-	static_assert(sizeof(Job) == 128);
+	static_assert(sizeof(Job) == 192);
+
+	// A MultiMesh's copies in the current view: where the MultiMesh cull (RenderForwardClustered::mm_cull) put its
+	// visible records, and the records themselves.
+	struct MultiMeshSource {
+		uint32_t list_offset = 0; // In words of the cull's list buffer.
+		uint32_t counter = 0; // Its first band counter.
+		uint32_t count = 0; // Entries per band.
+		uint32_t bands = 1;
+		uint32_t base = 0; // vec4 of the first record.
+		uint32_t stride = 0; // vec4s per record.
+		RID records;
+		uint32_t records_vec4s = 0;
+	};
 
 	static constexpr uint32_t RECORD_HEADER_WORDS = 8; // Task arguments (x, y, z, entry count), header address, pad.
 	static constexpr uint32_t ENTRY_WORDS = 4; // Page address, cluster in the page, pad.
 	static constexpr uint32_t REQUEST_CAPACITY = 8192;
+	// Entries one MultiMesh job may list: its task launch is one workgroup per 32 (Vulkan's guaranteed 65535 in x).
+	static constexpr uint32_t MULTIMESH_MAX_ENTRIES = 65535u * 32u;
 
 	struct Stats {
 		uint32_t jobs = 0;
 		uint32_t rows = 0;
 		uint32_t spilled = 0; // Jobs that did not fit this frame (drawn by the vertex path).
+		uint32_t multimesh_jobs = 0;
+		uint32_t copies = 0; // Visible-list slots the MultiMesh jobs may walk.
+		uint32_t overflows = 0; // MultiMesh jobs past their entries (read back this frame).
 		uint32_t requests = 0; // Read back this frame.
 		uint32_t touches = 0;
 		uint32_t tables = 0;
@@ -79,7 +112,15 @@ private:
 	struct Table {
 		uint32_t offset = 0xFFFFFFFFu; // In words of the table buffer; 0xFFFFFFFF: the surface can't be cut (cached).
 		uint32_t row_count = 0;
+		uint32_t root_rows = 0; // Leading rows whose own group is a root (error past 1e30, terminal).
 		LocalVector<uint32_t> words; // Host copy, for repacking.
+		uint32_t multimesh_entries = 0; // Entries a MultiMesh job of it needed last (read back), 0: none seen.
+		// Warm-up: a surface's jobs run (and request its pages) from its first job on, but add_job() hands them out
+		// only once a few frames have passed with no request read back for it, so its first frames are never coarse
+		// stand-ins for groups still loading: the vertex path draws it until then, as for a spilled job. Latched.
+		uint32_t first_job_frame = 0;
+		uint32_t last_request_frame = 0;
+		bool warm = false;
 	};
 
 	RenderingDevice *rd = nullptr;
@@ -109,10 +150,24 @@ private:
 	uint32_t stamp_capacity = 0; // Residency words covered.
 	RID bound_words_buffer;
 	RID bound_pool_buffer;
+	// MultiMesh jobs: the cull's lists and counters (bindings 7 and 8), the segment list (binding 9).
+	RID cull_lists_buffer;
+	RID cull_counters_buffer;
+	RID bound_cull_lists_buffer;
+	RID bound_cull_counters_buffer;
+	RID dummy_buffer;
+	RID segment_buffer;
+	uint32_t segment_capacity = 0; // Segments.
+	uint32_t segment_needed = 0; // The most one dispatch needed this frame (the buffer grows to it next frame).
+	uint32_t segment_pending = 0; // Of the undispatched MultiMesh jobs.
+	RID bound_segment_buffer;
+	uint32_t max_slots = 0; // List slots of the undispatched MultiMesh jobs, the largest.
+	LocalVector<RID> record_buffers; // Of the undispatched MultiMesh jobs: read by address, declared to the graph.
 	RID uniform_set;
 
 	LocalVector<Job> jobs;
 	LocalVector<uint8_t> job_ready; // Dispatched: its record is written before any draw that reads it.
+	static constexpr uint32_t WARM_FRAMES = 4; // Frames without a request: more than the readback's latency.
 	uint32_t first_undispatched = 0;
 	uint32_t frame = 0;
 	bool requests_reset = false; // The first dispatch of the frame has emptied the request list.
@@ -135,6 +190,7 @@ private:
 	Stats last_stats;
 
 	void _layout_tables();
+	Table *_get_table(void *p_mesh_surface, uint32_t &r_surface);
 	bool _ensure_buffers(GeometryStreaming *p_streaming);
 
 public:
@@ -152,7 +208,12 @@ public:
 	bool has_view() const { return view.valid; }
 	// A job for the mesh surface's instance in the current view: 1 + its index, 0 when it has no pages to draw by (or no
 	// room this frame).
-	uint32_t add_job(void *p_mesh_surface, const Transform3D &p_transform);
+	uint32_t add_job(void *p_mesh_surface, const Transform3D &p_transform, const MultiMeshSource *p_multimesh = nullptr);
+	// Whether the surface has a table the traversal can cut in this view (asks for one the first time: it is placed at
+	// the next frame's begin).
+	bool prepare_table(void *p_mesh_surface);
+	// The MultiMesh cull's list and counter buffers for this frame's MultiMesh jobs (before dispatch()).
+	void set_multimesh_buffers(RID p_lists, RID p_counters);
 	// The job's record (device address, and the byte offset of its task arguments in the draw buffer), and how many
 	// entries it can hold (phase 1 occlusion lists that many).
 	uint64_t get_job_record_address(uint32_t p_job) const { return draw_address + uint64_t(jobs[p_job - 1].record) * 4; }

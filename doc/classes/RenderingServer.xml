@@ -2703,7 +2703,7 @@
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Default: [code]false[/code].
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Built only with [member ProjectSettings.rendering/streaming/geometry_streaming] on, as nothing else reads it. Default: [code]false[/code].
 			</description>
 		</method>
 		<method name="mesh_set_cluster_lod">

@@ -792,7 +792,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			// material that moves vertices still draws them (wind on paged leaves), only unculled.
 			// Multiview passes draw pages where the mesh stages may run in them (multiviewMeshShader); dual paraboloid
 			// shadow halves have their own page version.
-			const bool page_draw = element_info.page_job != 0 && page_raster && page_raster->is_job_ready(element_info.page_job) && (p_params->view_count == 1 || mesh_caps.multiview_supported) &&
+			const bool page_draw = element_info.page_job != 0 && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && page_raster && page_raster->is_job_ready(element_info.page_job) && (p_params->view_count == 1 || mesh_caps.multiview_supported) &&
 					SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags, true) != 0 && !emulate_point_size && !shader->uses_point_size;
 			if (page_draw) {
 				meshlet_address = page_raster->get_job_record_address(element_info.page_job);
@@ -850,24 +850,34 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						mesh_push.meshlet_first = meshlet_first;
 						mesh_push.meshlet_count = meshlet_count;
 						mesh_push.mesh_instance_count = page_draw ? 1 : mesh_instances;
-						// Culling needs the vertices where the vertex code leaves them (a page draw of a material that
-						// moves vertices draws every listed cluster).
-						if (!page_draw || shader->mesh_cull_safe) {
+						// Culling needs the vertices where the vertex code leaves them. A page draw of a material that
+						// moves vertices culls by spheres grown by the reach its mesh declares for every pose (custom
+						// AABB past the rest box, as _mm_cluster_element() grows cluster spheres; Unreal's Max World
+						// Position Offset Displacement), without normal cones, as the normals move too; with no declared
+						// box it draws every listed cluster.
+						float cull_margin = shader->mesh_cull_safe ? 0.0f : -1.0f;
+						if (page_draw && !shader->mesh_cull_safe && shader->mesh_bound_cull_safe) {
+							const RID base = surf->owner->data->base;
+							cull_margin = _mesh_declared_reach((surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? mesh_storage->multimesh_get_mesh(base) : base);
+						}
+						if (!page_draw || cull_margin >= 0.0f) {
 							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
+							mesh_push.mesh_cull_margin = MAX(cull_margin, 0.0f);
 							// Normal cones skip meshlets that face only the culled way (shadow passes cull front faces).
 							// A counter-clockwise front face swaps which side the culled face is.
-							if (cull_mode == RD::POLYGON_CULL_BACK) {
+							if (shader->mesh_cull_safe && cull_mode == RD::POLYGON_CULL_BACK) {
 								mesh_push.mesh_flags |= flip_front_face ? 4 : 2; // MESH_FLAG_CULL_FRONT : MESH_FLAG_CULL_BACK
-							} else if (cull_mode == RD::POLYGON_CULL_FRONT) {
+							} else if (shader->mesh_cull_safe && cull_mode == RD::POLYGON_CULL_FRONT) {
 								mesh_push.mesh_flags |= flip_front_face ? 2 : 4;
 							}
+							const bool hiz_safe = shader->mesh_cull_safe ? shader->mesh_hiz_safe : shader->mesh_bound_hiz_safe;
 							if constexpr (p_pass_mode == PASS_MODE_COLOR) {
-								if (mesh_hiz.texture.is_valid() && shader->mesh_hiz_safe) {
+								if (mesh_hiz.texture.is_valid() && hiz_safe) {
 									mesh_push.mesh_flags |= 8; // MESH_FLAG_HIZ
 								}
 							}
 							if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
-								if (mesh_hiz.phase == 1 && shader->mesh_hiz_safe && i < mesh_hiz.element_slot.size()) {
+								if (mesh_hiz.phase == 1 && hiz_safe && i < mesh_hiz.element_slot.size()) {
 									const uint32_t entries = page_draw ? page_raster->get_job_capacity(element_info.page_job) : meshlet_count * mesh_instances;
 									mesh_hiz.list_wanted += entries;
 									mesh_hiz.slots_wanted++;
@@ -1523,15 +1533,31 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		uint32_t cull_job = 0xFFFFFFFF;
 		mm_cull.element_multi_view = false;
 		uint32_t cull_band_skip = 0;
-		const uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip);
-		if (cull_command && mm_cull.element_multi_view) {
-			instance_data.flags |= INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL; // Each record's cascade from CullListViews.
-		}
+		// Step 4 of geometry streaming: a streamed surface draws from its pages (its own cluster LOD); a MultiMesh's copies
+		// walk the records its cull job keeps.
+		// Mesh parts under MultiMesh records (PR 537) stay on the vertex path: the page traversal does not decode records x
+		// part records.
+		const bool paged = !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && _pages_wanted(surface);
+		uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
+		bool multi_view = cull_command && mm_cull.element_multi_view;
 		mm_cull.element_multi_view = false;
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
 		uint32_t cluster_bands = 0;
-		// Step 4 of geometry streaming: a streamed surface draws from its pages instead (its own cluster LOD).
-		const uint32_t page_job = cull_command ? 0 : _pages_element(surface);
+		const uint32_t page_job = !paged ? 0 : (cull_command ? (multi_view ? 0 : _pages_element(surface, cull_command, cull_bands)) : ((inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? 0 : _pages_element(surface)));
+		if (paged && !page_job && cull_command) {
+			// Off the page path in this view (its surface still warming up, its record spilled, or a multi-view job):
+			// the paged job (one band, no occlusion) only fed the traversal, and the vertex path draws from a cull job
+			// made for it, as for a surface that was never paged.
+			cull_bands = 1;
+			cull_band_skip = 0;
+			cull_job = 0xFFFFFFFF;
+			cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, false);
+			multi_view = cull_command && mm_cull.element_multi_view;
+			mm_cull.element_multi_view = false;
+		}
+		if (multi_view) {
+			instance_data.flags |= INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL; // Each record's cascade from CullListViews.
+		}
 		if (!page_job) {
 			// Mesh buffer residency (geometry-streaming-pool.md "Step 5c"): a surface off the page path draws from its
 			// buffers, made again here (before any draw list) if they were released.
@@ -3779,9 +3805,9 @@ void RenderForwardClustered::_pages_set_view(const Projection &p_projection, con
 	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), threshold, p_z_near);
 }
 
-uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface) {
+bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_surface) {
 	if (!page_raster || !page_raster->has_view()) {
-		return 0;
+		return false;
 	}
 	// BERLENGA_MESH_BUFFER_FLIP=A,B: frames [A, B) draw off the page path, so released mesh buffers come back (step 5c
 	// restore check: the still after them must match one that never released).
@@ -3789,17 +3815,61 @@ uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache
 	if (flip.size() == 2) {
 		const uint64_t frame = RSG::rasterizer->get_frame_number();
 		if (frame >= uint64_t(flip[0].to_int()) && frame < uint64_t(flip[1].to_int())) {
-			return 0;
+			return false;
 		}
 	}
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
-	// Static triangle surfaces of a single instance (a MultiMesh's copies, skinned and particle surfaces keep the
-	// vertex path; the traversal cuts for one transform).
-	if (p_surface->primitive != RSE::PRIMITIVE_TRIANGLES || inst->mesh_instance.is_valid() || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || (inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) ||
+	// Static triangle surfaces, of one instance or of a MultiMesh's copies (skinned and particle surfaces, indirect
+	// MultiMeshes and point sizes keep the vertex path).
+	if (p_surface->primitive != RSE::PRIMITIVE_TRIANGLES || inst->mesh_instance.is_valid() || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) ||
 			(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) || (p_surface->shader && p_surface->shader->uses_point_size)) {
+		return false;
+	}
+	return page_raster->prepare_table(p_surface->surface);
+}
+
+float RenderForwardClustered::_mesh_declared_reach(RID p_mesh) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (p_mesh.is_null() || mesh_storage->mesh_get_custom_aabb(p_mesh) == AABB()) {
+		return -1.0f;
+	}
+	const AABB rest = mesh_storage->mesh_get_rest_aabb(p_mesh);
+	const AABB bound = mesh_storage->mesh_get_custom_aabb(p_mesh);
+	const Vector3 below = rest.position - bound.position;
+	const Vector3 above = bound.get_end() - rest.get_end();
+	return MAX(0.0f, float(MAX(MAX(MAX(below.x, below.y), below.z), MAX(MAX(above.x, above.y), above.z))));
+}
+
+uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_cull_bands) {
+	const GeometryInstanceForwardClustered *inst = p_surface->owner;
+	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
+		return page_raster->add_job(p_surface->surface, inst->transform);
+	}
+	// A MultiMesh's copies: the records its cull job keeps in this view (docs/ideas/cluster-blas-main.md, "Paged
+	// MultiMesh copies"), as _mm_cull_visible_list() gives them; 3D records of one view only.
+	RenderElementInfo info = {};
+	info.cull_command = p_cull_command;
+	info.cull_bands = p_cull_bands;
+	MultiMeshVisibleList list;
+	if (!_mm_cull_visible_list(info, list) || list.view_count != 1 || mm_cull.jobs[list.job].format_2d) {
 		return 0;
 	}
-	return page_raster->add_job(p_surface->surface, inst->transform);
+	const MultiMeshCull::Job &cj = mm_cull.jobs[list.job];
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	RendererRD::GeometryPageRaster::MultiMeshSource source;
+	RID states;
+	uint32_t states_vec4s = 0;
+	if (!mesh_storage->multimesh_get_cull_buffers(inst->data->base, source.records, states, source.records_vec4s, states_vec4s)) {
+		return 0;
+	}
+	source.list_offset = list.list_offset;
+	source.counter = list.counter_index;
+	source.count = list.count;
+	source.bands = list.bands;
+	source.base = cj.base;
+	source.stride = cj.stride;
+	page_raster->set_multimesh_buffers(list.list_buffer, list.counter_buffer);
+	return page_raster->add_job(p_surface->surface, inst->transform, &source);
 }
 
 void RenderForwardClustered::_pages_dispatch() {
@@ -3887,7 +3957,7 @@ bool RenderForwardClustered::_mm_cull_record_ranges(const GeometryInstanceForwar
 	return mm_cull.record_ranges && (p_instance->fade_near || p_instance->fade_far) && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && p_instance->mesh_instance.is_null() && p_instance->instance_count >= MM_CULL_MIN_INSTANCES;
 }
 
-uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip) {
+uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip, bool p_paged) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
 		return 0;
@@ -3895,7 +3965,8 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
 	// Every record in a cached shadow layer: a band by the camera's distance would bake into pages no signature tracks.
 	const bool ranges = _mm_cull_record_ranges(inst) && !c.view_camera_free;
-	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
+	// A paged MultiMesh needs a job whatever its size: the page traversal walks the job's list.
+	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || (inst->instance_count < MM_CULL_MIN_INSTANCES && !p_paged)) {
 		return 0;
 	}
 	if (p_surface->shader && p_surface->shader->uses_point_size) {
@@ -3923,7 +3994,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
 	const bool dag = c.cluster_supported && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
-	if (!forced && c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
+	if (!forced && !p_paged && c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
 		for (int a = 0; a < 3; a++) {
@@ -3965,9 +4036,10 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 	}
 
-	const bool occlusion = c.view_occlusion;
-	// Surfaces sorted per LOD keep their own job: their bands start at their own distances.
-	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0);
+	const bool occlusion = c.view_occlusion && !p_paged;
+	// Surfaces sorted per LOD keep their own job: their bands start at their own distances. A paged surface's job is
+	// its own too (no occlusion, one band).
+	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0) ^ (bands > 1 ? (uint64_t(p_surface->surface_index + 1) << 56) : 0) ^ (p_paged ? (uint64_t(p_surface->surface_index + 1) << 40) ^ (uint64_t(1) << 63) : 0);
 	uint32_t job_index;
 	const uint32_t *found = forced ? forced : c.job_of.getptr(key);
 	if (found) {
@@ -3988,7 +4060,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			return 0;
 		}
 		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
-		const bool rejects = c.two_phase && c.view_recull && !occlusion;
+		const bool rejects = c.two_phase && c.view_recull && !occlusion && !p_paged;
 		const uint64_t entries = uint64_t(count) * bands + (rejects ? count + 1 : 0);
 		c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), c.jobs.size() + c.job_spill + 1), uint64_t(UINT32_MAX)));
 		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
@@ -4027,7 +4099,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.format_2d = layout.format_2d ? 1 : 0;
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
-		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion ? 8 : 0);
+		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion && !p_paged ? 8 : 0);
 		job.range[0] = inst->fade_near_begin;
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
@@ -4382,14 +4454,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// cluster's sphere grows by that, in the mesh's units (Unreal's Max World Position Offset Displacement grows Nanite's
 	// cluster bounds the same way). Without it a cluster whose leaves a press laid outside its rest sphere was culled
 	// while they still showed.
-	job.displacement = 0.0f;
-	if (moved_mesh.is_valid() && mesh_storage->mesh_get_custom_aabb(moved_mesh) != AABB()) {
-		const AABB rest = mesh_storage->mesh_get_rest_aabb(moved_mesh);
-		const AABB bound = mesh_storage->mesh_get_custom_aabb(moved_mesh);
-		const Vector3 below = rest.position - bound.position;
-		const Vector3 above = bound.get_end() - rest.get_end();
-		job.displacement = MAX(0.0f, float(MAX(MAX(MAX(below.x, below.y), below.z), MAX(MAX(above.x, above.y), above.z))));
-	}
+	job.displacement = MAX(0.0f, _mesh_declared_reach(moved_mesh));
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
 	job.record_count = record_count;
 	job.lod_threshold = c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f); // A bias over 1 asks for finer detail.
@@ -5255,7 +5320,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			print_line(vformat("MESH_STATS draws=%d task_groups=%d meshlet_pairs=%d lane_use=%.3f per_copy_groups=%d per_copy_lane_use=%.3f vertex_path_uncullable=%d", mesh_stat_take(mesh_stat_draws), groups, pairs, groups ? double(pairs) / double(groups * 32) : 0.0, groups_per_copy, groups_per_copy ? double(pairs) / double(groups_per_copy * 32) : 0.0, mesh_stat_take(mesh_stat_uncullable)));
 			if (page_raster) {
 				const RendererRD::GeometryPageRaster::Stats &ps = page_raster->get_last_stats();
-				print_line(vformat("PAGE_RASTER_STATS page_draws=%d jobs=%d rows=%d spilled=%d requests=%d touches=%d released_skips=%d", mesh_stat_take(mesh_stat_page_draws), ps.jobs, ps.rows, ps.spilled, ps.requests, ps.touches, mesh_stat_take(mesh_stat_released_skips)));
+				print_line(vformat("PAGE_RASTER_STATS page_draws=%d jobs=%d rows=%d spilled=%d requests=%d touches=%d multimesh_jobs=%d copies=%d overflows=%d released_skips=%d", mesh_stat_take(mesh_stat_page_draws), ps.jobs, ps.rows, ps.spilled, ps.requests, ps.touches, ps.multimesh_jobs, ps.copies, ps.overflows, mesh_stat_take(mesh_stat_released_skips)));
 			}
 		}
 	}

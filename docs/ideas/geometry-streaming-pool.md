@@ -327,9 +327,14 @@ streamed CLAS straight from loaded geometry:
   and attribute streams at the cluster's first vertex. Any layout mismatch leaves the mesh's own buffers answering.
   Called where hit shading loads a geometry: closest hit data, TBN-only paths, SSS probe, curvature, any-hit, custom
   fragment, inline and query shadows (fog's ray query shadows too).
-- Emissive light sampling still picks full-detail triangles from the mesh buffers (primitive_count =
-  dag_full_triangles); step 5c must exclude streamed surfaces from the emissive list (or sample the level) before
-  their mesh buffers go.
+- Emissive light sampling (5c-2, 15 Dec) samples the traced level's own triangles: each built level carries a
+  triangle table (`StaticLevel::light_table`: {first triangle, level triangles before it} per level cluster) in
+  `RT_GeometryData::emissive_triangles_address` (176 bytes), `primitive_count` is the level's triangle count, and
+  `lights_emissive_sample()` / `rt_emissive_hit_weight()` resolve the picked or hit triangle through
+  `rt_resolve_streamed()` like hit shading. Before, it picked full-detail triangles from the mesh buffers under any
+  level, so light samples landed beside or inside the coarser surface rays hit and the MIS densities of the two
+  strategies described different surfaces (Veach 1997, ch. 9: the weights need both densities of the same point).
+  Per-instance hierarchy cuts (deformed copies) still sample the full-detail triangles of their own copy.
 - Page data is a byte copy of the mesh's streams, so on vs off is the same image. Next: step 5c drops the mesh buffers
   of streamed surfaces.
 - Foliage (dilated positions) and non-float3 page positions stay on templates.
@@ -409,7 +414,7 @@ everything finer lives in the geometry pool. Every GPU consumer of those buffers
 | PT level 0 (near static copies) | mesh BLAS | 5c-1: leaves as a page-built level (done below) |
 | PT level still loading | full-detail mesh BLAS | 5c-1: nearest coarser built level (done below) |
 | PT hit attributes | pages for page-built levels (5b) | done |
-| PT emissive sampling | mesh buffers via dag_full_triangles | 5c-2: sample the traced level's resident clusters, or hit-only emission (MIS weight 1) for streamed surfaces |
+| PT emissive sampling | the traced level's triangles, from pages (5c-2) | done (15 Dec) |
 | PT captured/deformed copies (vertex() capture) | capture draw reads mesh buffers | out of scope: deforming surfaces keep their buffers (Nanite: WPO meshes stream too, but our capture is a raster draw; revisit with raster pages) |
 | Raster, mesh shading passes | pages when streaming/raster_pages (step 4) | 5c-3: every pass the surface draws in (prepass, shadows, colour, motion) on the page path; vertex-path fallbacks (wind, MultiMesh copies, resolve-keyed) keep buffers |
 | Fog ray queries | pages via rt_resolve_streamed (5b) | done |
@@ -445,7 +450,8 @@ non-Nanite path asks for it:
   vertex_address already does, meshlet fetch headers, VB resolve element table, cluster templates).
 - Surfaces whose buffers went unasked for `N` frames (every draw and trace came from pages) drop them, behind a restart
   setting (`rendering/streaming/release_mesh_buffers`, off). Eligible: streamed, static (no skin, blend shapes or
-  captures), not emissive (emissive light sampling reads full-detail triangles), not foliage.
+  captures), not foliage. (Emissive surfaces were excluded while light sampling read full-detail triangles; it
+  samples the traced level since 5c-2, and the path tracer's buffer holds keep whatever its rows still read.)
 - Raster: surfaces only qualify while every pass they draw in takes the page path (mesh shading device,
   `raster_pages` on, no vertex-path fallback such as MultiMesh copies or resolve-keyed elements).
 
@@ -481,9 +487,25 @@ non-Nanite path asks for it:
   (`released_skips` in PAGE_RASTER_STATS); no buffer is made inside a draw list.
 - Restore makes NEW RIDs, bumps `buffer_generation` and `rt_invalidation_counter`, and rewrites the meshlet header's
   buffer addresses.
-- Holds: `mesh_surface_hold_buffers()` / `_drop_buffers_hold()`. The path tracer's accessors
-  (`get_vertex_buffer`, `get_attribute_buffer`) hold for good until its caches take and drop holds themselves (agreed
-  with the PT owner); scripts asking for the RD RIDs, and in-place region updates, drop the host copy (never released).
+- Holds: `mesh_surface_hold_buffers()` / `_drop_buffers_hold()`, and by buffer RID (`mesh_buffer_hold()` /
+  `mesh_buffer_drop_hold()`, a no-op once the surface or that buffer went) for holders that keep only an address.
+  Scripts asking for the RD RIDs, and in-place region updates, drop the host copy (never released).
+- Path tracer (15 Dec, PT cluster owner): its accessors restore and stamp only. Every geometry row names the buffers
+  its addresses point into (`RTGeometrySources`, already checked by the RT validation layer): a row written this
+  frame marks them used (`mesh_buffer_use()`); a persistent slot that keeps its rows holds them by RID until it is
+  disabled, rewritten, freed or reset. Emissive sampling reads rows, so it follows. Cluster BLAS instances and static
+  cluster levels hold the vertex buffer their queued CLAS builds read. BLASes and OMMs need nothing once built.
+  Lavapipe (3 streamed bamboo meshes, PT 1 spp, raster pages on): traced frames keep the buffers (released=0 to
+  frame 120); hidden they are released (frame ~180, 5.7 MB); shown again they are restored (2.6 ms) and the trace
+  differs from the release-off run by as much after the release (322 of 129600 px) as before it (298), i.e. launch noise.
+- Page-only levels (15 Dec): a level built from pages whose streams match its row's layout (the CPU twin of
+  `rt_resolve_streamed()`'s check, `_rt_level_reads_pages_only()`; mixed page layouts in one surface never qualify)
+  writes its row without the mesh's vertex/attribute sources, so the row marks and holds nothing of the mesh; its
+  index source is the hierarchy's buffer (never released). Page-built `StaticSurface`s no longer hold or check the
+  vertex buffer (only template surfaces instantiate from it), and a streamed surface's later frames take the vertex
+  buffer RID from the level entry instead of the mesh's accessors, which would restore released buffers. Emissive
+  sampling resolves from pages since 5c-2. Not reachable on lavapipe (no cluster acceleration structures): judged
+  on the 4090 (pc-jobs/next-batch-mega-geometry.md, MESH_BUFFER_STATS released > 0 while far copies trace).
 - Lavapipe raster (rocks, raster pages on, `BERLENGA_GEOMETRY_STREAMING_STATS`): the rock's buffers released at frame
   ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
   them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never
