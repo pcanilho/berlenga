@@ -30,13 +30,63 @@
 
 #include "mesh_storage.h"
 
+#include "clas_pool.h"
+#include "geometry_streaming.h"
+
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
+#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
 
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+#include "thirdparty/meshoptimizer/meshoptimizer.h"
+
+#include <assert.h>
+#define CLUSTERLOD_IMPLEMENTATION
+#include "thirdparty/meshoptimizer/clusterlod.h"
+#endif
+
 using namespace RendererRD;
+
+// Names a mesh's video memory by kind, so RD_MEMORY_REPORT can tell mesh data apart from the rest (its groups drop
+// the " [path]" part; the largest-buffer list keeps it).
+static void _mesh_name_surface_buffers(const String &p_path, RID p_vertex, RID p_attribute, RID p_skin, RID p_index, RID p_blend) {
+	RD *rd = RD::get_singleton();
+	const String suffix = p_path.is_empty() ? String() : " [" + p_path + "]";
+	if (p_vertex.is_valid()) {
+		rd->set_resource_name(p_vertex, "Mesh vertex" + suffix);
+	}
+	if (p_attribute.is_valid()) {
+		rd->set_resource_name(p_attribute, "Mesh attribute" + suffix);
+	}
+	if (p_skin.is_valid()) {
+		rd->set_resource_name(p_skin, "Mesh skin" + suffix);
+	}
+	if (p_index.is_valid()) {
+		rd->set_resource_name(p_index, "Mesh index" + suffix);
+	}
+	if (p_blend.is_valid()) {
+		rd->set_resource_name(p_blend, "Mesh blend shapes" + suffix);
+	}
+}
+
+void MeshStorage::_mesh_name_buffers(Mesh *p_mesh, uint32_t p_surface) {
+	const Mesh::Surface *s = p_mesh->surfaces[p_surface];
+	// Meshes built at run time have no path: their size names them instead (vertices, LOD0 indices, compressed or not).
+	const String label = p_mesh->path.is_empty()
+			? vformat("%d v, %d i%s", s->vertex_count, s->index_count, (s->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? ", compressed" : "")
+			: p_mesh->path;
+	_mesh_name_surface_buffers(label, s->vertex_buffer, s->attribute_buffer, s->skin_buffer, s->index_buffer, s->blend_shape_buffer);
+	const String suffix = " [" + label + "]";
+	for (uint32_t i = 0; i < s->lod_count; i++) {
+		if (s->lods[i].index_buffer.is_valid()) {
+			RD::get_singleton()->set_resource_name(s->lods[i].index_buffer, "Mesh LOD index" + suffix);
+		}
+	}
+}
 
 MeshStorage *MeshStorage::singleton = nullptr;
 
@@ -48,6 +98,11 @@ MeshStorage::MeshStorage() {
 	singleton = this;
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
+	{
+		Vector<uint8_t> zero;
+		zero.resize_initialized(sizeof(float) * 4);
+		instance_state_dummy_buffer = RD::get_singleton()->storage_buffer_create(zero.size(), zero);
+	}
 
 	//default rd buffers
 	{
@@ -187,9 +242,29 @@ MeshStorage::MeshStorage() {
 			skeleton_shader.default_skeleton_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, skeleton_shader.version_shader[0], SkeletonShader::UNIFORM_SET_SKELETON);
 		}
 	}
+
+	if (!OS::get_singleton()->get_environment("BERLENGA_GEOMETRY_STREAMING_SELFTEST").is_empty()) {
+		GeometryStreaming::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md
+	}
+	if (!OS::get_singleton()->get_environment("BERLENGA_CLAS_POOL_SELFTEST").is_empty()) {
+		ClasPool::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md step 5
+	}
 }
 
 MeshStorage::~MeshStorage() {
+	// The builds run at low priority, a few at a time: the running ones stop at their next check rather than hold the exit.
+	for (ClusterBuild *build : cluster_build_queue) {
+		memdelete(build);
+	}
+	cluster_build_queue.clear();
+	for (ClusterBuild *build : cluster_builds) {
+		build->cancelled.set();
+	}
+	for (ClusterBuild *build : cluster_builds) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
+		memdelete(build);
+	}
+	cluster_builds.clear();
 	//def buffers
 	for (int i = 0; i < DEFAULT_RD_BUFFER_MAX; i++) {
 		RD::get_singleton()->free_rid(mesh_default_rd_buffers[i]);
@@ -198,6 +273,7 @@ MeshStorage::~MeshStorage() {
 	skeleton_shader.shader.version_free(skeleton_shader.version);
 
 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
+	RD::get_singleton()->free_rid(instance_state_dummy_buffer);
 
 	singleton = nullptr;
 }
@@ -259,6 +335,407 @@ void MeshStorage::mesh_set_blend_shape_count(RID p_mesh, int p_blend_shape_count
 	ERR_FAIL_COND(mesh->surface_count > 0); //surfaces already exist
 
 	mesh->blend_shape_count = p_blend_shape_count;
+}
+
+// Step 5 (docs/ideas/gpu-driven-plants.md): a big triangle mesh split into clusters of up to 128 triangles
+// (meshoptimizer's meshlets, built for culling with a cone weight), the shape every GPU-driven renderer culls at
+// (Haar and Aaltonen 2015, AC Unity's 64-triangle clusters; Wihlidal 2016; Karis 2021, Nanite; Anvil's micropolygon
+// pipeline, GDC 2026). Returns the indices in cluster order, in the surface's index format, and the table.
+static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_surface, LocalVector<float> &r_positions) {
+	if (p_surface.primitive != RSE::PRIMITIVE_TRIANGLES || p_surface.index_count < 3 || p_surface.vertex_count == 0 || (p_surface.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(p_surface.format & RSE::ARRAY_FORMAT_VERTEX)) {
+		return false;
+	}
+	const bool compressed = p_surface.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+	// The vertex buffer starts with the positions, a stream of their own (float3, or 4 x uint16 over the AABB when
+	// compressed); normals and tangents follow in a second stream.
+	const uint32_t stride = compressed ? 8 : 12;
+	if (uint64_t(stride) * p_surface.vertex_count > uint64_t(p_surface.vertex_data.size())) {
+		return false;
+	}
+	r_positions.resize(p_surface.vertex_count * 3);
+	const uint8_t *vr = p_surface.vertex_data.ptr();
+	for (uint32_t v = 0; v < p_surface.vertex_count; v++) {
+		const uint8_t *src = vr + v * stride;
+		if (compressed) {
+			uint16_t q[3];
+			memcpy(q, src, sizeof(q));
+			for (int a = 0; a < 3; a++) {
+				r_positions[v * 3 + a] = float(p_surface.aabb.position[a] + p_surface.aabb.size[a] * (real_t(q[a]) / 65535.0));
+			}
+		} else {
+			memcpy(&r_positions[v * 3], src, sizeof(float) * 3);
+		}
+	}
+	return true;
+}
+
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+// One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, multimesh_cull.glsl's Cluster): culling sphere,
+// normal cone, cone apex, index range, then for cluster LOD the bounds of the cluster's own group and of the group
+// it was simplified from, and their errors (FLT_MAX: never coarse enough; -1: original geometry, nothing finer).
+static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, uint32_t p_first, uint32_t p_count, const float *p_self, const float *p_refined, float p_self_error, float p_refined_error) {
+	float row[28] = {};
+	row[0] = p_bounds.center[0];
+	row[1] = p_bounds.center[1];
+	row[2] = p_bounds.center[2];
+	row[3] = p_bounds.radius;
+	row[4] = p_bounds.cone_axis[0];
+	row[5] = p_bounds.cone_axis[1];
+	row[6] = p_bounds.cone_axis[2];
+	row[7] = p_bounds.cone_cutoff;
+	row[8] = p_bounds.cone_apex[0];
+	row[9] = p_bounds.cone_apex[1];
+	row[10] = p_bounds.cone_apex[2];
+	if (p_self) {
+		memcpy(&row[16], p_self, sizeof(float) * 4);
+	}
+	if (p_refined) {
+		memcpy(&row[20], p_refined, sizeof(float) * 4);
+	}
+	row[24] = p_self_error;
+	row[25] = p_refined_error;
+	memcpy(r_row, row, sizeof(row));
+	const uint32_t range[4] = { p_first, p_count, 0, 0 };
+	memcpy(r_row + 48, range, sizeof(range));
+}
+#endif
+
+// Clusters of one index set (the full mesh or one LOD). Returns the indices in cluster order, in the same index
+// format, and the table: 64 bytes per cluster (sphere, cone axis and cutoff, cone apex, first index and count).
+static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Vector<uint8_t> &p_index_data, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+	const uint32_t index_size = p_index_16 ? 2 : 4;
+	const uint32_t index_count = p_index_data.size() / index_size;
+	const uint32_t vertex_count = p_positions.size() / 3;
+	if (index_count < 3) {
+		return false;
+	}
+	LocalVector<uint32_t> indices;
+	indices.resize(index_count);
+	for (uint32_t i = 0; i < index_count; i++) {
+		if (p_index_16) {
+			uint16_t x;
+			memcpy(&x, p_index_data.ptr() + i * 2, 2);
+			indices[i] = x;
+		} else {
+			memcpy(&indices[i], p_index_data.ptr() + i * 4, 4);
+		}
+		if (indices[i] >= vertex_count) {
+			return false;
+		}
+	}
+	const size_t max_vertices = 128;
+	const size_t max_triangles = 128;
+	const size_t bound = meshopt_buildMeshletsBound(indices.size(), max_vertices, max_triangles);
+	LocalVector<meshopt_Meshlet> meshlets;
+	meshlets.resize(bound);
+	LocalVector<unsigned int> meshlet_vertices;
+	meshlet_vertices.resize(bound * max_vertices);
+	LocalVector<unsigned char> meshlet_triangles;
+	meshlet_triangles.resize(bound * max_triangles * 3);
+	const size_t count = meshopt_buildMeshlets(meshlets.ptr(), meshlet_vertices.ptr(), meshlet_triangles.ptr(), indices.ptr(), indices.size(), p_positions.ptr(), vertex_count, sizeof(float) * 3, max_vertices, max_triangles, 0.25f);
+	if (count == 0) {
+		return false;
+	}
+	r_indices.resize(index_count * index_size);
+	r_table.resize(count * MeshStorage::CLUSTER_ROW_SIZE);
+	uint8_t *iw = r_indices.ptrw();
+	uint8_t *tw = r_table.ptrw();
+	uint32_t at = 0;
+	for (size_t m = 0; m < count; m++) {
+		const meshopt_Meshlet &ml = meshlets[m];
+		// Godot's front faces wind clockwise, meshoptimizer's counter-clockwise: the cone comes from the triangles
+		// with two corners swapped, so its axis and apex face the way the drawn faces do.
+		unsigned char flipped[128 * 3];
+		for (uint32_t t = 0; t < ml.triangle_count; t++) {
+			flipped[t * 3 + 0] = meshlet_triangles[ml.triangle_offset + t * 3 + 0];
+			flipped[t * 3 + 1] = meshlet_triangles[ml.triangle_offset + t * 3 + 2];
+			flipped[t * 3 + 2] = meshlet_triangles[ml.triangle_offset + t * 3 + 1];
+		}
+		const meshopt_Bounds b = meshopt_computeMeshletBounds(&meshlet_vertices[ml.vertex_offset], flipped, ml.triangle_count, p_positions.ptr(), vertex_count, sizeof(float) * 3);
+		const uint32_t first = at;
+		for (uint32_t t = 0; t < ml.triangle_count * 3; t++) {
+			const uint32_t vi = meshlet_vertices[ml.vertex_offset + meshlet_triangles[ml.triangle_offset + t]];
+			if (p_index_16) {
+				const uint16_t x = uint16_t(vi);
+				memcpy(iw + at * 2, &x, 2);
+			} else {
+				memcpy(iw + at * 4, &vi, 4);
+			}
+			at++;
+		}
+		_mesh_cluster_row(tw + m * MeshStorage::CLUSTER_ROW_SIZE, b, first, ml.triangle_count * 3, nullptr, nullptr, FLT_MAX, -1.0f);
+	}
+	// meshoptimizer leaves out degenerate triangles (two equal indices: no pixels), so the clusters may hold fewer
+	// indices than the surface; the rest of the buffer stays unused.
+	ERR_FAIL_COND_V(at > index_count, false);
+	memset(iw + at * index_size, 0, (index_count - at) * index_size);
+	r_count = count;
+	return true;
+#else
+	return false;
+#endif
+}
+
+// Step 5c (docs/ideas/gpu-driven-plants.md): the cluster LOD hierarchy of a big mesh, Nanite's DAG (Karis 2021) as
+// meshoptimizer's clusterlod builds it (Kapoulkine 2025): clusters of 128, grouped and simplified together with
+// their shared borders locked, level after level. Every level's clusters go into one index buffer, each row
+// carrying its own group's simplified bounds and the bounds of the group it came from: the GPU draws a cluster when
+// its own group is too coarse for the view and the finer one fine enough, the cut Nanite draws, crack-free.
+static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+	const uint32_t index_size = p_index_16 ? 2 : 4;
+	const uint32_t vertex_count = p_positions.size() / 3;
+	LocalVector<uint32_t> indices;
+	indices.resize(p_surface.index_count);
+	for (uint32_t i = 0; i < p_surface.index_count; i++) {
+		if (p_index_16) {
+			uint16_t x;
+			memcpy(&x, p_surface.index_data.ptr() + i * 2, 2);
+			indices[i] = x;
+		} else {
+			memcpy(&indices[i], p_surface.index_data.ptr() + i * 4, 4);
+		}
+		if (indices[i] >= vertex_count) {
+			return false;
+		}
+	}
+	// Normals steer the simplifier (attribute-aware), as the clusterlod demo weighs them.
+	LocalVector<float> normals;
+	float normal_weights[3] = { 0.5f, 0.5f, 0.5f };
+	if (p_surface.format & RSE::ARRAY_FORMAT_NORMAL) {
+		const Array arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(p_surface);
+		const PackedVector3Array n = arrays[RSE::ARRAY_NORMAL];
+		if (uint32_t(n.size()) == vertex_count) {
+			normals.resize(vertex_count * 3);
+			for (uint32_t v = 0; v < vertex_count; v++) {
+				normals[v * 3 + 0] = n[v].x;
+				normals[v * 3 + 1] = n[v].y;
+				normals[v * 3 + 2] = n[v].z;
+			}
+		}
+	}
+
+	clodConfig config = clodDefaultConfig(128);
+	// Regular simplification only: it keeps attribute seams (UVs, hard normals) where permissive and sloppy would cross
+	// them; a group that cannot simplify far enough stays finer, which costs triangles, never looks.
+	config.simplify_permissive = false;
+	config.simplify_fallback_permissive = false;
+	config.simplify_fallback_sloppy = false;
+	config.optimize_bounds = true;
+
+	clodMesh mesh = {};
+	mesh.indices = indices.ptr();
+	mesh.index_count = indices.size();
+	mesh.vertex_count = vertex_count;
+	mesh.vertex_positions = p_positions.ptr();
+	mesh.vertex_positions_stride = sizeof(float) * 3;
+	if (normals.size()) {
+		mesh.vertex_attributes = normals.ptr();
+		mesh.vertex_attributes_stride = sizeof(float) * 3;
+		mesh.attribute_weights = normal_weights;
+		mesh.attribute_count = 3;
+	}
+
+	struct Out {
+		LocalVector<clodBounds> groups; // simplified bounds per group, by the id the callback returns
+		LocalVector<uint32_t> cluster_group; // per cluster: its own group
+		LocalVector<int> cluster_refined;
+		LocalVector<meshopt_Bounds> cluster_bounds;
+		LocalVector<uint32_t> cluster_first;
+		LocalVector<uint32_t> cluster_count;
+		LocalVector<uint32_t> indices;
+	} out;
+	const LocalVector<float> &positions = p_positions;
+	// A cancelled build (its surface freed) stops after the group in hand: clodAbort is a Berlenga patch
+	// (thirdparty/meshoptimizer/patches), as clodBuild has no stop of its own and a scanned cliff runs for minutes.
+	clodBuild(config, mesh, [&](clodGroup p_group, const clodCluster *p_clusters, size_t p_cluster_count) -> int {
+		if (p_cancelled.is_set()) {
+			return clodAbort;
+		}
+		const int group_id = int(out.groups.size());
+		out.groups.push_back(p_group.simplified);
+		LocalVector<uint32_t> flipped;
+		for (size_t i = 0; i < p_cluster_count; i++) {
+			const clodCluster &cl = p_clusters[i];
+			// The cone from the triangles wound counter-clockwise (Godot's front faces are clockwise).
+			flipped.resize(cl.index_count);
+			for (size_t t = 0; t < cl.index_count; t += 3) {
+				flipped[t + 0] = cl.indices[t + 0];
+				flipped[t + 1] = cl.indices[t + 2];
+				flipped[t + 2] = cl.indices[t + 1];
+			}
+			out.cluster_bounds.push_back(meshopt_computeClusterBounds(flipped.ptr(), cl.index_count, positions.ptr(), vertex_count, sizeof(float) * 3));
+			out.cluster_group.push_back(group_id);
+			out.cluster_refined.push_back(cl.refined);
+			out.cluster_first.push_back(out.indices.size());
+			out.cluster_count.push_back(cl.index_count);
+			for (size_t k = 0; k < cl.index_count; k++) {
+				out.indices.push_back(cl.indices[k]);
+			}
+		}
+		return group_id;
+	});
+	const uint32_t count = out.cluster_group.size();
+	if (count == 0 || p_cancelled.is_set()) {
+		return false;
+	}
+	r_indices.resize(out.indices.size() * index_size);
+	uint8_t *iw = r_indices.ptrw();
+	for (uint32_t i = 0; i < out.indices.size(); i++) {
+		if (p_index_16) {
+			const uint16_t x = uint16_t(out.indices[i]);
+			memcpy(iw + i * 2, &x, 2);
+		} else {
+			memcpy(iw + i * 4, &out.indices[i], 4);
+		}
+	}
+	r_table.resize(count * MeshStorage::CLUSTER_ROW_SIZE);
+	uint8_t *tw = r_table.ptrw();
+	for (uint32_t i = 0; i < count; i++) {
+		const clodBounds &self = out.groups[out.cluster_group[i]];
+		const float self_sphere[4] = { self.center[0], self.center[1], self.center[2], self.radius };
+		float refined_sphere[4] = {};
+		float refined_error = -1.0f;
+		if (out.cluster_refined[i] >= 0) {
+			const clodBounds &refined = out.groups[out.cluster_refined[i]];
+			refined_sphere[0] = refined.center[0];
+			refined_sphere[1] = refined.center[1];
+			refined_sphere[2] = refined.center[2];
+			refined_sphere[3] = refined.radius;
+			refined_error = refined.error;
+		}
+		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error);
+	}
+	r_count = count;
+	return true;
+#else
+	return false;
+#endif
+}
+
+void MeshStorage::_cluster_build_task(void *p_build) {
+	ClusterBuild *build = static_cast<ClusterBuild *>(p_build);
+	_cluster_build_run(build);
+	// The copy of the surface's arrays goes as soon as the work ends (finished or cancelled), not when the renderer
+	// next collects the build: a freed mesh's arrays are held only while a worker still reads them.
+	build->data = RenderingServerTypes::SurfaceData();
+	if (build->cancelled.is_set()) {
+		build->levels.clear();
+	}
+}
+
+void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
+	ClusterBuild *build = p_build;
+	if (build->cancelled.is_set()) {
+		return;
+	}
+	LocalVector<float> positions;
+	if (!_mesh_cluster_positions(build->data, positions)) {
+		return;
+	}
+	// Step 5c: one cluster LOD hierarchy in place of the discrete levels (their LODs stay for everything else).
+	if (build->lod) {
+		ClusterBuildLevel level;
+		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, build->cancelled, level.indices, level.table, level.count)) {
+			build->levels.push_back(level);
+			build->dag = true;
+			return;
+		}
+	}
+	for (int l = 0; l <= build->data.lods.size() && !build->cancelled.is_set(); l++) {
+		const Vector<uint8_t> &index_data = l == 0 ? build->data.index_data : build->data.lods[l - 1].index_data;
+		if (index_data.size() / (build->index_16 ? 2 : 4) / 3 < build->min_triangles) {
+			break;
+		}
+		ClusterBuildLevel level;
+		if (!_mesh_build_clusters(positions, index_data, build->index_16, level.indices, level.table, level.count)) {
+			break;
+		}
+		build->levels.push_back(level);
+	}
+}
+
+void MeshStorage::process_cluster_builds() {
+	for (uint32_t i = 0; i < cluster_builds.size();) {
+		ClusterBuild *build = cluster_builds[i];
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(build->task)) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
+		Mesh *mesh = mesh_owner.get_or_null(build->mesh);
+		// The surface may have gone (or been rebuilt, or its vertices moved) while the worker ran.
+		if (mesh && build->surface < mesh->surface_count && mesh->surfaces[build->surface]->cluster_build == build->id && build->levels.size()) {
+			Mesh::Surface *s = mesh->surfaces[build->surface];
+			s->cluster_levels = memnew_arr(Mesh::Surface::ClusterLevel, build->levels.size());
+			s->cluster_level_count = build->levels.size();
+			for (uint32_t l = 0; l < build->levels.size(); l++) {
+				const ClusterBuildLevel &level = build->levels[l];
+				const uint32_t index_count = level.indices.size() / (build->index_16 ? 2 : 4);
+				Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
+				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false);
+				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
+				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
+				cl.count = level.count;
+			}
+			s->cluster_dag = build->dag;
+			s->cluster_build = 0;
+		}
+		memdelete(build);
+		cluster_builds.remove_at_unordered(i);
+	}
+	_cluster_builds_submit();
+}
+
+void MeshStorage::_cluster_builds_submit() {
+	// As many as the pool runs low-priority tasks at once (its 0.3 ratio): more would only wait inside the pool
+	// holding their arrays, where here a waiting build of a freed surface is dropped at once.
+	const uint32_t running_max = MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
+	uint32_t taken = 0;
+	while (cluster_builds.size() < running_max && taken < cluster_build_queue.size()) {
+		ClusterBuild *build = cluster_build_queue[taken++];
+		build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, false, "Mesh clusters");
+		cluster_builds.push_back(build);
+	}
+	if (taken) {
+		// Keep the rest in order (oldest first).
+		for (uint32_t i = taken; i < cluster_build_queue.size(); i++) {
+			cluster_build_queue[i - taken] = cluster_build_queue[i];
+		}
+		cluster_build_queue.resize(cluster_build_queue.size() - taken);
+	}
+}
+
+void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface) {
+	for (uint32_t j = 0; j < r_surface.cluster_level_count; j++) {
+		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].index_buffer); // Its index array goes with it.
+		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].table);
+	}
+	if (r_surface.cluster_levels) {
+		memdelete_arr(r_surface.cluster_levels);
+	}
+	r_surface.cluster_levels = nullptr;
+	r_surface.cluster_level_count = 0;
+	r_surface.cluster_dag = false;
+	if (r_surface.cluster_build) {
+		bool found = false;
+		for (uint32_t i = 0; i < cluster_build_queue.size(); i++) {
+			if (cluster_build_queue[i]->id == r_surface.cluster_build) {
+				memdelete(cluster_build_queue[i]); // Not started: its arrays go now.
+				cluster_build_queue.remove_at(i);
+				found = true;
+				break;
+			}
+		}
+		for (uint32_t i = 0; !found && i < cluster_builds.size(); i++) {
+			if (cluster_builds[i]->id == r_surface.cluster_build) {
+				cluster_builds[i]->cancelled.set(); // Stops at its next check; its arrays go when the worker leaves it.
+				break;
+			}
+		}
+	}
+	r_surface.cluster_build = 0;
 }
 
 void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) {
@@ -446,6 +923,27 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 				s->lods[i].index_count = indices;
 			}
 		}
+		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read
+		// when the surface is made, so a change applies to new meshes. Built on a worker (a scanned cliff takes
+		// seconds); the surface draws as before until process_cluster_builds() attaches them. Low priority: these
+		// builds can run for minutes on a small CPU, and as high-priority tasks they took every worker while a
+		// pipeline compile the frame waits on sat behind them (the frame stalled until the last build ended).
+		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
+		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+		static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
+		if (clusters && !use_as_storage && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
+			ClusterBuild *build = memnew(ClusterBuild);
+			build->mesh = p_mesh;
+			build->surface = mesh->surface_count;
+			build->id = cluster_build_next++;
+			build->data = new_surface;
+			build->index_16 = is_index_16;
+			build->min_triangles = uint32_t(MAX(cluster_min, 1));
+			build->lod = cluster_lod && !mesh->cluster_lod_off;
+			s->cluster_build = build->id;
+			cluster_build_queue.push_back(build);
+			_cluster_builds_submit();
+		}
 	}
 
 	ERR_FAIL_COND_MSG(!new_surface.index_count && !new_surface.vertex_count, "Meshes must contain a vertex array, an index array, or both");
@@ -512,6 +1010,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
 	mesh->surfaces[mesh->surface_count] = s;
 	mesh->surface_count++;
+	_mesh_name_buffers(mesh, mesh->surface_count - 1);
 
 	for (MeshInstance *mi : mesh->instances) {
 		_mesh_instance_add_surface(mi, mesh, mesh->surface_count - 1);
@@ -547,6 +1046,7 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	if (s.index_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.index_buffer);
 	}
+	_surface_free_clusters(s);
 
 	if (s.lod_count) {
 		for (uint32_t j = 0; j < s.lod_count; j++) {
@@ -593,6 +1093,9 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
+
+	// Moved vertices leave the clusters' bounds behind (step 5): the surface draws whole from now on.
+	_surface_free_clusters(*mesh->surfaces[p_surface]);
 
 	// Invalidate RT cache for this surface.
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
@@ -754,10 +1257,32 @@ void MeshStorage::mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) {
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 }
 
+void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->cluster_lod_off = !p_enable;
+	if (p_enable) {
+		return; // Surfaces added from now on; those built without one keep their discrete levels.
+	}
+	// Surfaces already given a hierarchy (or waiting for one) drop it and draw whole by their discrete LODs.
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		Mesh::Surface *s = mesh->surfaces[i];
+		if (s->cluster_dag || s->cluster_build) {
+			_surface_free_clusters(*s);
+		}
+	}
+}
+
 AABB MeshStorage::mesh_get_custom_aabb(RID p_mesh) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, AABB());
 	return mesh->custom_aabb;
+}
+
+AABB MeshStorage::mesh_get_rest_aabb(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL_V(mesh, AABB());
+	return mesh->aabb;
 }
 
 AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
@@ -886,6 +1411,9 @@ void MeshStorage::mesh_set_path(RID p_mesh, const String &p_path) {
 	ERR_FAIL_NULL(mesh);
 
 	mesh->path = p_path;
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		_mesh_name_buffers(mesh, i);
+	}
 }
 
 String MeshStorage::mesh_get_path(RID p_mesh) const {
@@ -1122,6 +1650,7 @@ void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh
 		buffer_flags.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 	}
 	s->vertex_buffer[p_buffer_index] = RD::get_singleton()->vertex_buffer_create(mesh->surfaces[p_surface]->vertex_buffer_size, Vector<uint8_t>(), buffer_flags);
+	RD::get_singleton()->set_resource_name(s->vertex_buffer[p_buffer_index], "Mesh instance deformed vertex");
 
 	Vector<RD::Uniform> uniforms;
 	{
@@ -1616,6 +2145,15 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->rd_readback_in_flight = false;
 	multimesh->rd_readback_again = false;
 
+	if (multimesh->state_buffer.is_valid()) {
+		// Sized by the record count; the next geometry update makes it again.
+		RD::get_singleton()->free_rid(multimesh->state_buffer);
+		multimesh->state_buffer = RID();
+		multimesh->state_per = 0;
+		multimesh->state_frame = UINT64_MAX;
+		multimesh->state_compute_set = RID(); // Cleared by dependency.
+	}
+
 	if (multimesh->buffer.is_valid()) {
 		RD::get_singleton()->free_rid(multimesh->buffer);
 		multimesh->buffer = RID();
@@ -1659,17 +2197,179 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 
 	if (multimesh->instances) {
 		uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
+		// Device addresses: ray tracing reads records through them, and the batched Instance State pass
+		// (render_forward_clustered.cpp, _update_instance_states()) reaches every MultiMesh in one dispatch.
 		BitField<RD::BufferCreationBits> mm_flags = 0;
-		if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 			mm_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		}
 		// Cleared on the GPU: a zeroed CPU copy sent through the staging buffer cost more than the rest
 		// of a MultiMesh's creation, which grass and plant tiles do several times a frame.
 		multimesh->buffer = RD::get_singleton()->storage_buffer_create(buffer_size, {}, 0, mm_flags);
+		RD::get_singleton()->set_resource_name(multimesh->buffer, "MultiMesh records");
 		RD::get_singleton()->buffer_clear(multimesh->buffer, 0, buffer_size);
 	}
 
 	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+/* MultiMesh instance state (docs/ideas/gpu-driven-plants.md) */
+
+void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	if (multimesh->instances == 0) {
+		p_per = 0;
+		p_cull = false;
+	}
+	const bool need = p_per > 0 || p_cull;
+	if (multimesh->state_per == p_per && need == multimesh->state_buffer.is_valid()) {
+		return;
+	}
+	if (multimesh->state_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(multimesh->state_buffer);
+		multimesh->state_buffer = RID();
+	}
+	multimesh->state_per = p_per;
+	multimesh->state_frame = UINT64_MAX;
+	multimesh->state_compute_set = RID(); // Cleared by dependency.
+	if (multimesh->cull_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->cull_compute_set)) {
+		RD::get_singleton()->free_rid(multimesh->cull_compute_set); // It binds the state buffer (or the dummy).
+	}
+	multimesh->cull_compute_set = RID();
+	if (need) {
+		// Header, both halves, then CULL: one float per record.
+		const uint32_t instances = uint32_t(multimesh->instances);
+		const uint32_t size = (1 + 2 * instances * p_per + (instances + 3) / 4) * sizeof(float) * 4;
+		BitField<RD::BufferCreationBits> state_flags = 0;
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			state_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The batched Instance State pass writes it by address.
+		}
+		multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size, {}, 0, state_flags);
+		// A zero header reads as no state until the first write.
+		RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, size);
+	}
+	if (multimesh->uniform_set_3d.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->uniform_set_3d)) {
+		RD::get_singleton()->free_rid(multimesh->uniform_set_3d);
+	}
+	multimesh->uniform_set_3d = RID();
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+bool MeshStorage::multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid() || multimesh->state_frame == p_frame) {
+		return false;
+	}
+	multimesh->state_frame = p_frame;
+	return true;
+}
+
+bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {
+		return false;
+	}
+	r_layout.records = multimesh->buffer;
+	r_layout.state = multimesh->state_buffer;
+	r_layout.count = multimesh->instances;
+	r_layout.stride = multimesh->stride_cache / 4;
+	r_layout.format_2d = multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D;
+	r_layout.color_offset = multimesh->uses_colors ? multimesh->color_offset_cache / 4 : 0xFFFFFFFF;
+	r_layout.custom_offset = multimesh->uses_custom_data ? multimesh->custom_data_offset_cache / 4 : 0xFFFFFFFF;
+	// The motion vector halves, as the draw reads them (offsets in records, _multimesh_get_motion_vectors_offsets()):
+	// the current half even once the MultiMesh stops moving, since the other half then holds stale records.
+	const uint32_t current = multimesh->motion_vectors_current_offset;
+	const uint32_t previous = _multimesh_uses_motion_vectors(multimesh) ? multimesh->motion_vectors_previous_offset : current;
+	r_layout.current_base = current * r_layout.stride;
+	r_layout.previous_base = previous * r_layout.stride;
+	r_layout.per = multimesh->state_per;
+	return true;
+}
+
+bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid() || multimesh->mesh.is_null()) {
+		return false;
+	}
+	r_layout.records = multimesh->buffer;
+	r_layout.mesh = multimesh->mesh;
+	r_layout.count = multimesh->visible_instances >= 0 ? uint32_t(multimesh->visible_instances) : uint32_t(multimesh->instances);
+	r_layout.stride = multimesh->stride_cache / 4;
+	r_layout.format_2d = multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D;
+	// The half the draw reads (_multimesh_get_motion_vectors_offsets()), in records.
+	r_layout.base = multimesh->motion_vectors_current_offset * r_layout.stride;
+	// CULL flags (instance_state()): after the state's header and halves; ~0 with no state.
+	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? 1 + 2 * uint32_t(multimesh->instances) * multimesh->state_per : 0xFFFFFFFF;
+	r_layout.shadow_thin_width = multimesh->shadow_thin_width;
+	r_layout.shadow_thin_keep_min = multimesh->shadow_thin_keep_min;
+	return true;
+}
+
+void MeshStorage::multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	multimesh->shadow_thin_width = MAX(p_blade_width, 0.0f);
+	multimesh->shadow_thin_keep_min = CLAMP(p_keep_min, 0.0f, 1.0f);
+}
+
+RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid()) {
+		return RID();
+	}
+	if (multimesh->cull_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->cull_compute_set)) {
+		return multimesh->cull_compute_set;
+	}
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 0;
+	u.append_id(multimesh->buffer);
+	uniforms.push_back(u);
+	RD::Uniform us;
+	us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	us.binding = 1;
+	us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+	uniforms.push_back(us);
+	multimesh->cull_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
+	return multimesh->cull_compute_set;
+}
+
+bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid()) {
+		return false;
+	}
+	r_records = multimesh->buffer;
+	r_states = multimesh->state_buffer;
+	const uint32_t instances = uint32_t(multimesh->instances);
+	r_records_vec4s = instances * multimesh->stride_cache / 4 * (multimesh->motion_vectors_enabled ? 2 : 1);
+	r_states_vec4s = multimesh->state_buffer.is_valid() ? 1 + 2 * instances * multimesh->state_per + (instances + 3) / 4 : 0;
+	return true;
+}
+
+RID MeshStorage::multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {
+		return RID();
+	}
+	if (multimesh->state_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->state_compute_set)) {
+		return multimesh->state_compute_set;
+	}
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 0;
+	u.append_id(multimesh->buffer);
+	uniforms.push_back(u);
+	RD::Uniform us;
+	us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	us.binding = 1;
+	us.append_id(multimesh->state_buffer);
+	uniforms.push_back(us);
+	multimesh->state_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
+	return multimesh->state_compute_set;
 }
 
 void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
@@ -1690,10 +2390,11 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 	uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
 	uint32_t new_buffer_size = buffer_size * 2;
 	BitField<RD::BufferCreationBits> mm_mv_flags = 0;
-	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 		mm_mv_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 	}
 	RID new_buffer = RD::get_singleton()->storage_buffer_create(new_buffer_size, {}, 0, mm_mv_flags);
+	RD::get_singleton()->set_resource_name(new_buffer, "MultiMesh records");
 
 	if (multimesh->buffer_set && multimesh->data_cache.is_empty()) {
 		// If the buffer was set but there's no data cached in the CPU, we copy the buffer directly on the GPU.
@@ -1765,6 +2466,7 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 
 			RID newBuffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * INDIRECT_MULTIMESH_COMMAND_STRIDE * mesh->surface_count, newVector, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 			multimesh->command_buffer = newBuffer;
+			RD::get_singleton()->set_resource_name(newBuffer, "MultiMesh indirect commands");
 		}
 	}
 
@@ -2253,6 +2955,47 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
 }
 
+// A range of records rewritten (multimesh_set_buffer_range(): draw blocks give a streamed tile's slots to another
+// tile's plants). Both motion vector halves take them: the records do not move, and a slot given to another plant must
+// not read the old one's transform as its previous frame (the per-record instance state reads that half too).
+void MeshStorage::_multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_COND(multimesh->stride_cache == 0 || multimesh->buffer.is_null());
+	const uint32_t stride = multimesh->stride_cache;
+	ERR_FAIL_COND(p_buffer.size() % stride != 0);
+	const int count = p_buffer.size() / stride;
+	ERR_FAIL_COND(p_first_instance < 0 || p_first_instance + count > multimesh->instances);
+	ERR_FAIL_COND_MSG(!multimesh->buffer_set, "Set the whole buffer (multimesh_set_buffer()) before a range.");
+	if (count == 0) {
+		return;
+	}
+	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
+	if (uses_motion_vectors) {
+		_multimesh_enable_motion_vectors(multimesh);
+	}
+	const uint32_t halves = multimesh->motion_vectors_enabled ? 2 : 1;
+	const uint32_t bytes = p_buffer.size() * sizeof(float);
+	for (uint32_t h = 0; h < halves; h++) {
+		const uint32_t first = h * multimesh->instances + p_first_instance;
+		RD::get_singleton()->buffer_update(multimesh->buffer, first * stride * sizeof(float), bytes, p_buffer.ptr());
+		if (multimesh->data_cache.size() >= int((first + count) * stride)) {
+			memcpy(multimesh->data_cache.ptrw() + first * stride, p_buffer.ptr(), bytes);
+		}
+	}
+	if (multimesh->mesh.is_valid() && multimesh->custom_aabb == AABB()) {
+		// Grown to the new records (never shrunk: the old ones are not known here without the CPU copy).
+		const AABB old_aabb = multimesh->aabb;
+		_multimesh_re_create_aabb(multimesh, p_buffer.ptr(), count);
+		if (old_aabb != AABB()) {
+			multimesh->aabb.merge_with(old_aabb);
+		}
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	}
+	multimesh->records_version++;
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
+}
+
 RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
@@ -2337,6 +3080,22 @@ bool MeshStorage::_multimesh_is_rt_instanced(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, false);
 	return multimesh->rt_instanced;
+}
+
+void MeshStorage::_multimesh_set_rt_merged(RID p_multimesh, bool p_merged) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	if (multimesh->rt_merged == p_merged) {
+		return;
+	}
+	multimesh->rt_merged = p_merged;
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+bool MeshStorage::_multimesh_is_rt_merged(RID p_multimesh) const {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, false);
+	return multimesh->rt_merged;
 }
 
 void MeshStorage::_multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) {
@@ -2611,6 +3370,7 @@ void MeshStorage::skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_
 	if (skeleton->size) {
 		skeleton->data.resize(skeleton->size * (skeleton->use_2d ? 8 : 12));
 		skeleton->buffer = RD::get_singleton()->storage_buffer_create(skeleton->data.size() * sizeof(float));
+		RD::get_singleton()->set_resource_name(skeleton->buffer, "Skeleton bones");
 		memset(skeleton->data.ptr(), 0, skeleton->data.size() * sizeof(float));
 
 		_skeleton_make_dirty(skeleton);

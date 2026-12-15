@@ -1,0 +1,63 @@
+# Opacity micromaps on animated foliage and cluster BLASes
+
+[opacity-micromaps.md](opacity-micromaps.md) bakes a micromap per (mesh surface, alpha texture, UV transform) for
+static surfaces traced with the plain hit group 0 alpha test. The foliage that costs the path tracer most is left out
+twice: tree leaves are custom shaders (BaseMaterial3D code with the fire blocks added, tree_generator.cpp), and wind
+makes them captured surfaces, which since 4 Dec trace cluster BLASes ([mega-geometry.md](mega-geometry.md)). This note
+brings micromaps to both.
+
+## Sources (newest first)
+
+- The Witcher 4 foliage (GDC 2026, NVIDIA; Wccftech 10 Mar 2026): RTX Mega Geometry clusters, partitioned TLAS and
+  opacity micromaps together for path-traced forests of tens of millions of plants.
+- van Antwerpen, Gautron, Biddulph, Kubisch, Schmid, Stich, "Real-time Path Tracing of Massive Dynamic Foliage"
+  (HPG 2026, DOI 10.1145/3820021): partitioned TLAS + automatic clustered LOD + opacity micromaps; unique animation
+  per plant; detail that cannot be reduced further (twigs, needles, leaf clusters) becomes compact opacity masks.
+- `VK_NV_cluster_acceleration_structure`
+  ([VkClusterAccelerationStructureBuildTriangleClusterInfoNV](https://docs.vulkan.org/refpages/latest/refpages/source/VkClusterAccelerationStructureBuildTriangleClusterInfoNV.html),
+  [proposal](https://docs.vulkan.org/features/latest/features/proposals/VK_NV_cluster_acceleration_structure.html)):
+  a cluster or cluster template takes `opacityMicromapArray` (0 disables micromaps for it) and
+  `opacityMicromapIndexBuffer` (one index per cluster triangle, 0 means the triangle's index in the cluster); the
+  build needs `VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_CLUSTER_OPACITY_MICROMAPS_BIT_NV` in the operation's input flags.
+  A template keeps its non-positional properties, which its instantiations inherit: the instantiate record has no
+  micromap fields.
+- Indiana Jones and the Great Circle (NVIDIA blog, 2025): four-state micromaps cooked offline for static models with
+  covermaps; shadow rays use four states, indirect rays force two (`gl_RayFlagsForceOpacityMicromap2StateEXT`).
+  RTX 5080, Peru: TraceMain 7.90 to 3.58 ms, any-hit samples 17% to 3%. The post does not say micromaps went on its
+  animated vegetation BLASes. A micromap indexes triangles and reads UVs, never positions, which is why moving
+  vertices can keep it (VK_EXT_opacity_micromap: the per-triangle index and the micro-triangle states only).
+
+## What the fork does
+
+1. **BaseMaterial-derived custom shaders opt in.** `render_mode rt_opacity_albedo` promises that the cut-out is
+   BaseMaterial3D's: `texture_albedo.a * albedo.a` at `UV * uv1_scale.xy + uv1_offset.xy` against the material's
+   `alpha_scissor_threshold` (what the shader writes to `ALPHA_SCISSOR_THRESHOLD`), and that anything else only cuts
+   more. The bake reads those uniforms and that threshold. Transparent micro-triangles are then exact. Opaque ones are
+   exact only when the camera cut-out is the shader's only discard (`discard_only_camera_cutout`; the tracer compiles
+   the cut-out away and handles it with its probe rays). Otherwise (fire, distance fade) they bake as unknown-opaque
+   and whole-opaque triangles take `FULLY_UNKNOWN_OPAQUE`, so the any-hit still runs there and only the holes are
+   skipped. The micromap key carries that choice.
+2. **Animated surfaces keep their micromap.** A micromap reads UVs, never positions, and wind moves positions only. A
+   captured surface traced at LOD 0 (other levels have other triangles) keeps the mesh's triangle order, so its
+   classic BLAS build attaches the surface's micromap. BaseMaterial code writes UV in vertex() (the UV1 transform),
+   which the promise above covers. RD frees a BLAS with its micromap, so the micromap stays while a persistent TLAS
+   slot traces one of those BLASes, and a captured entry whose BLAS went with it builds a new one.
+3. **Cluster templates carry it.** Templates are cut from LOD 0 indices in mesh order, so cluster c's triangles are mesh
+   triangles first..first+n, and its micromap index buffer is the surface's at first x 4 bytes. A surface with a
+   micromap gets its own template set, keyed by the index buffer and the micromap's serial, built with the allow flag
+   (set on template and instantiate operations alike whenever micromaps are on). Instantiations inherit it. The plain
+   templates trace the surface until its set is built. Template builds read the micromap by device address, which
+   RD's graph does not track, so they take only micromaps built in an earlier frame. A micromap outlives the
+   templates that reference it; when its surface changes, its templates stop being handed out and are freed once no
+   copy uses them.
+
+The tree generator's leaf shaders need `render_mode rt_opacity_albedo` (trees and vegetation owners).
+
+Not in scope here: far-LOD opacity-mask proxies (the paper's replacement of twigs by masks) belong with the trees
+thread's far band; merged MultiMesh BLASes stay as opacity-micromaps.md lists them.
+
+## Validation
+
+Lavapipe has neither extension: the cloud checks the build and that nothing changes without them. On the 4090: the
+willow and bamboo shots with `rendering/pathtracing/opacity_micromaps` on and off (any-hit invocations and trace time
+from the PT timing split), and the 100% crop parity gate.

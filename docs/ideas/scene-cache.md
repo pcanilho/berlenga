@@ -12,6 +12,10 @@ time goes, and what is built.
   per stage and per zone, zstd-packed on disk under a SHA-256 of everything the piece reads. Stages: erosion runs and
   tiles, dunes, falls spray, sky tiles, ground heights (`land_heights*`), rock shapes, rock cells and kits, cloud noise
   volumes, plant species sets (`plant_sets_v2`, PR 441's ray stand-ins included). Size cap 4 GB.
+  TreeGenerator stands (`make_stand`, `make_edge`) since 14 Dec, in the set stage under the generator's stored
+  properties and source state: the deer wood's grown beech stand and edge are 2.3 GB packed (90M vertices), past the
+  old 2 GB per-piece read limit (now 8 GB); cloud setup 142 s -> 26 s warm, every tree mesh and species property
+  hash-identical cold vs warm. A wooded scene needs room in the cap beside the other scenes' pieces.
 - **Pipelines**: the RenderingDevice's Vulkan pipeline cache (`user://vulkan/pipelines.*.cache`) is passed to every
   ray tracing pipeline create (`vkCreateRayTracingPipelinesKHR(..., pipelines_cache.vk_cache, ...)`), and the driver
   keeps its own disk cache. PR 442 records the PT variants used (`user://shader_cache/RaytracingSPIRV/variants.txt`)
@@ -142,3 +146,13 @@ across launches: two warm launches (same data, same speed) differ in about 1 M p
 mist placement), so the bench's frame is not launch-repeatable with or without the cache (wall-clock budgeted bakes,
 for example `weather_ground_mist.cpp`). Next lever on the PC: the Vulkan pipeline cache passed its 1 GB
 `max_size_mb` and stopped saving, so each launch recompiles what did not fit (precompile thread).
+
+## Water shader features (14 Dec)
+
+Run 1 on the 4090 (14 Dec, valley): the Sea's first process tick took 42 s, all of it two waits on water raster
+pipelines (22 s and 20 s). A shader feature joined the surface's variant after the material was set, the old variant
+was dropped, and `PipelineHashMapRD::clear_pipelines()` waits for every in-flight pipeline of the variant it frees; the
+new variant then compiled again. Now the surface carries no material while its features settle (it is undrawn then
+anyway), and stage `water_shader_features_v1` keeps each surface's final feature bits (key: code, node path, main
+scene, the run's arguments less output paths and frame counts), so a later run starts from them. Exact either way:
+a compiled-in feature draws nothing until the node sets its uniform.

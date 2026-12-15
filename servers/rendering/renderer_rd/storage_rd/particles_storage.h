@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/shaders/particles.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/particles_copy.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_compiler.h"
 #include "servers/rendering/storage/particles_storage.h"
@@ -557,6 +558,14 @@ public:
 				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 				u.binding = 0;
 				u.append_id(particles->particle_instance_buffer);
+				uniforms.push_back(u);
+			}
+			{
+				// No instance state for particles (scene shaders' set 2 binding 1; docs/ideas/gpu-driven-plants.md).
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+				u.binding = 1;
+				u.append_id(MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
 				uniforms.push_back(u);
 			}
 

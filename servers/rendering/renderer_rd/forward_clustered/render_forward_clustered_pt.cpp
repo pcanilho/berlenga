@@ -122,6 +122,13 @@ using namespace RendererSceneRenderImplementation;
 
 void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	ERR_FAIL_NULL(p_render_data);
+	// Page feedback (RenderForwardClustered::_render_scene does the same; once a frame either way).
+	if (PageFeedbackRD *pf = PageFeedbackRD::get_singleton()) {
+		pf->begin_scene(RD::get_singleton()->get_frames_drawn());
+	}
+
+	// Before the path tracer's captures run vertex() (docs/ideas/gpu-driven-plants.md).
+	_update_instance_states(p_render_data);
 
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
@@ -250,6 +257,13 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 					use_rt = false;
 				}
 			}
+		}
+		// rendering/pathtracing/path_core 1 (one dispatch per bounce): the path core's camera and bounce variants, built
+		// beside the trace's; only their raygens compile (RT_FLAG_PATH_CORE is raygen-only). Until both are ready the trace
+		// runs in one dispatch.
+		if (use_rt && RenderRaytracing::path_core_wanted(rt_flags)) {
+			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_camera_flags(rt_flags));
+			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::path_bounce_flags(rt_flags));
 		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
@@ -416,6 +430,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		const bool dlss_rr_enabled = (rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) != 0;
 		if (dlss_rr_enabled) {
+			if (scale_type != SCALE_3D_DLSS) {
+				WARN_PRINT_ONCE("The DLSS Ray Reconstruction denoiser only runs with the viewport 3D scaling mode set to DLSS; the path traced image is not denoised.");
+			}
 			raytracing->dlss_rr_ensure_buffers(rb.ptr());
 			using_depth_reconstruct = true;
 		} else if (raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -778,8 +795,49 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// ORCA's per-frame draw of each tile's sparse pixel (rt_orca_tile_slot()).
 		static uint32_t orca_seed = 0;
 		orca_seed += orca ? 1u : 0u;
+		// rendering/pathtracing/path_core 1 (docs/ideas/pt-core-occupancy.md, Form A, RE Engine's one dispatch per bounce):
+		// the trace's variant traces every camera segment and parks each path in the path queue, the bounce variant takes
+		// the parked paths one segment further per dispatch (max_bounces of them), and the trace's variant finishes them
+		// (segments past those, training, output). Each its own raytracing list, so each waits for the last. Same image as
+		// one dispatch. One sample a pixel, whole pixels (no runs of samples), no ORCA.
+		const uint32_t path_camera_flags = SceneShaderRaytracing::path_camera_flags(rt_flags);
+		const uint32_t path_bounce_flags = SceneShaderRaytracing::path_bounce_flags(rt_flags);
+		const bool path_core = RenderRaytracing::path_core_wanted(rt_flags) && !orca && spp == 1 && run_samples >= spp &&
+				rt_state->path_queue_paths == uint32_t(width * height) &&
+				raytracing->get_shader()->is_pipeline_bundle_ready(path_camera_flags) && raytracing->get_shader()->is_pipeline_bundle_ready(path_bounce_flags) &&
+				raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags).is_valid() && raytracing->get_shader()->get_raytracing_pipeline(path_bounce_flags).is_valid();
 		RD::get_singleton()->capture_timestamp(trace_begin_name);
-		for (uint32_t phase = orca ? 1u : 0u; phase <= (orca ? 2u : 0u); phase++) {
+		if (path_core) {
+			const RID camera_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_camera_flags);
+			const RID camera_hit_sbt = raytracing->get_shader()->get_hit_sbt(path_camera_flags);
+			const RID bounce_pipeline = raytracing->get_shader()->get_raytracing_pipeline(path_bounce_flags);
+			const RID bounce_hit_sbt = raytracing->get_shader()->get_hit_sbt(path_bounce_flags);
+			const uint32_t bounce_passes = (rt_flags >> SceneShaderRaytracing::RT_MAX_BOUNCES_SHIFT) & SceneShaderRaytracing::RT_MAX_BOUNCES_MASK;
+			static constexpr uint32_t RT_PASS_PATH_CAMERA = 5u; // raytracing_common_inc.glsl
+			static constexpr uint32_t RT_PASS_PATH_BOUNCE = 6u;
+			static constexpr uint32_t RT_PASS_PATH_FINISH = 7u;
+			if (dispatch_log) {
+				print_line(vformat("PT_DISPATCH trace %d: path core, camera + %d bounce + finish passes, camera flags 0x%x, bounce flags 0x%x", (int64_t)traces, (int64_t)bounce_passes, (int64_t)path_camera_flags, (int64_t)path_bounce_flags));
+			}
+			for (uint32_t i = 0; i <= bounce_passes + 1; i++) {
+				const bool bounce = i > 0 && i <= bounce_passes;
+				const uint32_t pass = i == 0 ? RT_PASS_PATH_CAMERA : (bounce ? RT_PASS_PATH_BOUNCE : RT_PASS_PATH_FINISH);
+				RENDER_TIMESTAMP(i == 0 ? String("PT Path Camera") : (bounce ? vformat("PT Path Bounce %d", i) : String("PT Path Finish")));
+				RD::RaytracingListID path_list = RD::get_singleton()->raytracing_list_begin();
+				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(path_list, bounce ? bounce_pipeline : camera_pipeline);
+				RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, rt_uniform_set, 0);
+				if (bindless_set.is_valid()) {
+					RD::get_singleton()->raytracing_list_bind_uniform_set(path_list, bindless_set, 1);
+				}
+				for (uint32_t y = 0; y < height; y += band_rows) {
+					const uint32_t band[8] = { y, (uint32_t)height, 0u, 0u, pass, 0u, (uint32_t)width & 0xffffu, i };
+					RD::get_singleton()->raytracing_list_set_push_constant(path_list, band, sizeof(band));
+					RD::get_singleton()->raytracing_list_trace_rays(path_list, 0, bounce ? bounce_hit_sbt : camera_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+				}
+				RD::get_singleton()->raytracing_list_end();
+			}
+		}
+		for (uint32_t phase = orca ? 1u : 0u; !path_core && phase <= (orca ? 2u : 0u); phase++) {
 			// The sparse pass launches one thread a 4x4 tile, in bands of tile rows (raytracing_common_inc.glsl).
 			const uint32_t launch_w = phase == 1u ? uint32_t((width + 3) / 4) : uint32_t(width);
 			const uint32_t launch_h = phase == 1u ? uint32_t((height + 3) / 4) : uint32_t(height);
@@ -1247,6 +1305,7 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
+	raytracing->measure_capture_bounds(rt_capture_requests);
 }
 
 bool RenderForwardClusteredPT::_rt_capture_variant_ready(const SceneShaderForwardClustered::ShaderData *p_shader) {

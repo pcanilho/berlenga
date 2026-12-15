@@ -1793,6 +1793,61 @@ void WeatherMap3D::set_season_anomaly(float p_kelvin) {
 	season_anomaly = p_kelvin;
 }
 
+// Slow step trace for the physics step (BERLENGA_SLOW_TICK_MS, see SceneTree): each part's time, printed when the
+// whole step passes the threshold.
+namespace {
+struct WeatherStepTimer {
+	static uint64_t get_threshold() {
+		static const uint64_t t = OS::get_singleton()->has_environment("BERLENGA_SLOW_TICK_MS") ? (uint64_t)MAX(OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float() * 1000.0, 1.0) : 0;
+		return t;
+	}
+	const uint64_t threshold = get_threshold();
+	const bool on = threshold != 0;
+	const uint64_t begin = on ? OS::get_singleton()->get_ticks_usec() : 0;
+	const char *names[48] = {};
+	uint64_t usec[48] = {};
+	int count = 0;
+	void add(const char *p_name, uint64_t p_from) {
+		const uint64_t t = OS::get_singleton()->get_ticks_usec() - p_from;
+		for (int i = 0; i < count; i++) {
+			if (names[i] == p_name) {
+				usec[i] += t;
+				return;
+			}
+		}
+		if (count < 48) {
+			names[count] = p_name;
+			usec[count++] = t;
+		}
+	}
+	~WeatherStepTimer() {
+		if (!on) {
+			return;
+		}
+		const uint64_t total = OS::get_singleton()->get_ticks_usec() - begin;
+		if (total < threshold) {
+			return;
+		}
+		String line = vformat("WEATHER SLOW STEP %.1f ms:", total / 1000.0);
+		for (int i = 0; i < count; i++) {
+			if (usec[i] >= 500) {
+				line += vformat(" %s %.1f", names[i], usec[i] / 1000.0);
+			}
+		}
+		print_line(line);
+	}
+};
+} // namespace
+
+#define WEATHER_TIMED(m_name, m_call) \
+	do { \
+		const uint64_t _weather_t0 = wst.on ? OS::get_singleton()->get_ticks_usec() : 0; \
+		m_call; \
+		if (wst.on) { \
+			wst.add(m_name, _weather_t0); \
+		} \
+	} while (0)
+
 void WeatherMap3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
@@ -1862,9 +1917,11 @@ void WeatherMap3D::_notification(int p_what) {
 			_restore_fog();
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
+			// Slow step trace (BERLENGA_SLOW_TICK_MS): a step of this node past the threshold prints its parts.
+			WeatherStepTimer wst;
 			const double dt = get_physics_process_delta_time();
 			const double wdt = dt * time_scale;
-			_advance(wdt, dt);
+			WEATHER_TIMED("advance", _advance(wdt, dt));
 			// The live air's departure from the climate, averaged over about a month of weather time.
 			if (climate.is_valid() && wdt > 0.0 && !air_follows_climate) {
 				const WeatherSeason::Climate c = _season_climate();
@@ -1876,64 +1933,64 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			update_accum += wdt;
 			const double period = time_scale / MAX(update_rate, 0.01f);
-			_follow(_follow_position());
+			WEATHER_TIMED("follow", _follow(_follow_position()));
 			{
 				const Vector3 c = _follow_position();
 				shelter_mover_timer += float(dt);
 				if (shelter_mover_timer >= 2.0f && !shelter_movers.is_empty()) {
 					shelter_mover_timer = 0.0f;
-					_check_shelter_movers();
+					WEATHER_TIMED("check_shelter_movers", _check_shelter_movers());
 				}
 				if (shelter.needs_bake(Vector2(c.x, c.z), cur_wind_direction)) {
-					_bake_shelter();
+					WEATHER_TIMED("bake_shelter", _bake_shelter());
 				}
 			}
-			_update_terrain_wind();
-			_update_mountain_waves(float(dt));
-			_update_lake_effect(float(dt));
+			WEATHER_TIMED("update_terrain_wind", _update_terrain_wind());
+			WEATHER_TIMED("update_mountain_waves", _update_mountain_waves(float(dt)));
+			WEATHER_TIMED("update_lake_effect", _update_lake_effect(float(dt)));
 			// Cloud shadows bake in the background; between bakes they slide with the clouds.
 			shadow_timer += dt;
 			if (shadow_task != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()->is_group_task_completed(shadow_task)) {
-				_finish_shadow_bake(false);
+				WEATHER_TIMED("finish_shadow_bake", _finish_shadow_bake(false));
 			} else if (shadow_task == WorkerThreadPool::INVALID_TASK_ID && shadow_timer >= cloud_shadow_interval) {
-				_start_shadow_bake();
+				WEATHER_TIMED("start_shadow_bake", _start_shadow_bake());
 			}
-			_apply_shadow();
+			WEATHER_TIMED("apply_shadow", _apply_shadow());
 			sky_shadow_timer += dt;
 			if (sky_shadow_task != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()->is_group_task_completed(sky_shadow_task)) {
-				_finish_sky_shadow_bake(false);
+				WEATHER_TIMED("finish_sky_shadow_bake", _finish_sky_shadow_bake(false));
 			} else if (sky_shadow_task == WorkerThreadPool::INVALID_TASK_ID && sky_shadow_timer >= 2.0 * cloud_shadow_interval) {
-				_start_sky_shadow_bake();
+				WEATHER_TIMED("start_sky_shadow_bake", _start_sky_shadow_bake());
 			}
-			_apply_sky_shadow();
+			WEATHER_TIMED("apply_sky_shadow", _apply_sky_shadow());
 			light_grid_timer += dt;
 			light_grid_fade = MAX(light_grid_fade - float(dt) / kLightGridFade, 0.0f);
 			if (light_grid_task != WorkerThreadPool::INVALID_TASK_ID) {
-				_step_light_grid_bake();
+				WEATHER_TIMED("step_light_grid_bake", _step_light_grid_bake());
 			} else if (light_grid_timer >= 4.0 * cloud_shadow_interval) {
-				_start_light_grid_bake();
+				WEATHER_TIMED("start_light_grid_bake", _start_light_grid_bake());
 			}
-			_apply_light_grid();
-			_step_cover_map();
-			_apply_near_ground(float(dt));
-			_apply_haze();
-			_update_shafts();
-			_update_sky_view_table();
-			_update_sky_reprojection_layer();
-			_update_cloud_cell_mask();
-			_update_cloud_sky_vis(dt);
-			_update_contact(wdt);
-			_tracks_step(float(dt));
+			WEATHER_TIMED("apply_light_grid", _apply_light_grid());
+			WEATHER_TIMED("step_cover_map", _step_cover_map());
+			WEATHER_TIMED("apply_near_ground", _apply_near_ground(float(dt)));
+			WEATHER_TIMED("apply_haze", _apply_haze());
+			WEATHER_TIMED("update_shafts", _update_shafts());
+			WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
+			WEATHER_TIMED("update_sky_reprojection_layer", _update_sky_reprojection_layer());
+			WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
+			WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis(dt));
+			WEATHER_TIMED("update_contact", _update_contact(wdt));
+			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
 			if (update_accum >= period) {
-				_update_cells(update_accum);
+				WEATHER_TIMED("update_cells", _update_cells(update_accum));
 				update_accum = 0.0;
-				_upload();
-				_push_sky();
+				WEATHER_TIMED("upload", _upload());
+				WEATHER_TIMED("push_sky", _push_sky());
 			} else if (gust_texture.is_valid()) {
 				// The gust phases move every tick; the cells only at update_rate.
-				_fill_gust_image();
+				WEATHER_TIMED("fill_gust_image", _fill_gust_image());
 				gust_texture->update(gust_image);
-				_publish_globals();
+				WEATHER_TIMED("publish_globals", _publish_globals());
 			}
 		} break;
 	}
@@ -5002,7 +5059,7 @@ void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
 		const float sigma = WeatherClouds::extinction_at(state, p);
 		{
 			// Occupancy: the centre and the lower face's corners (Unreal samples voxel corners for its empty-space
-			// grid), now and at the grid's last read; the dilation in _build_skip_grid covers what falls between.
+			// grid), now and at the grid's last read; the dilation in LightGridBake::build_skip covers what falls between.
 			const float yb = y0 + level * dy;
 			const Vector3 q[5] = { p, Vector3(p.x - 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x - 0.5f * texel, yb, p.z + 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z + 0.5f * texel) };
 			bool occ = sigma > 0.0f;
@@ -5100,7 +5157,10 @@ void WeatherMap3D::_launch_light_grid_level() {
 	light_grid_task = WorkerThreadPool::get_singleton()->add_template_group_task(light_grid_bake, &LightGridBake::row, (void *)nullptr, kLightGridResolution, -1, light_grid_texture.is_null(), String("Cloud light grid"));
 }
 
-// A level a frame (Nubis amortises its grid over frames too): each level needs the one above it done.
+// A level a frame (Nubis amortises its grid over frames too): each level needs the one above it done. After the
+// bottom level, the grid's filters, the empty-space grid and the cloud sky map run on the pool as a last stage (three
+// independent items), and the main thread only uploads what they made: done here they held one physics tick 80-90 ms
+// about every 10 s (13 Dec 2026).
 void WeatherMap3D::_step_light_grid_bake() {
 	if (light_grid_task == WorkerThreadPool::INVALID_TASK_ID || !WorkerThreadPool::get_singleton()->is_group_task_completed(light_grid_task)) {
 		return;
@@ -5113,8 +5173,16 @@ void WeatherMap3D::_step_light_grid_bake() {
 		_launch_light_grid_level();
 		return;
 	}
-	lb.level = -1;
-	_build_light_grid_texture();
+	if (lb.level == 0) {
+		_launch_light_grid_post();
+		return;
+	}
+	_publish_light_grid();
+}
+
+void WeatherMap3D::_launch_light_grid_post() {
+	light_grid_bake->level = LightGridBake::kPostLevel;
+	light_grid_task = WorkerThreadPool::get_singleton()->add_template_group_task(light_grid_bake, &LightGridBake::post, (void *)nullptr, LightGridBake::POST_COUNT, -1, light_grid_texture.is_null(), String("Cloud light grid post"));
 }
 
 void WeatherMap3D::_finish_light_grid_bake(bool p_discard) {
@@ -5126,6 +5194,7 @@ void WeatherMap3D::_finish_light_grid_bake(bool p_discard) {
 	LightGridBake &lb = *light_grid_bake;
 	if (p_discard) {
 		lb.level = -1;
+		lb.clear_outputs();
 		return;
 	}
 	while (lb.level > 0) {
@@ -5134,12 +5203,36 @@ void WeatherMap3D::_finish_light_grid_bake(bool p_discard) {
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(light_grid_task);
 		light_grid_task = WorkerThreadPool::INVALID_TASK_ID;
 	}
-	lb.level = -1;
-	_build_light_grid_texture();
+	if (lb.level == 0) {
+		_launch_light_grid_post();
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(light_grid_task);
+		light_grid_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	_publish_light_grid();
 }
 
-void WeatherMap3D::_build_light_grid_texture() {
-	const LightGridBake &lb = *light_grid_bake;
+void WeatherMap3D::LightGridBake::post(uint32_t p_part, void *) {
+	switch (p_part) {
+		case POST_GRID:
+			build_grid();
+			break;
+		case POST_SKIP:
+			build_skip();
+			break;
+		case POST_SKY:
+			build_sky();
+			break;
+	}
+}
+
+void WeatherMap3D::LightGridBake::clear_outputs() {
+	out_grid.clear();
+	out_skip.clear();
+	out_sky.unref();
+}
+
+void WeatherMap3D::LightGridBake::build_grid() {
+	const LightGridBake &lb = *this;
 	const int n = kLightGridResolution;
 	// Green: the bounce light, the sunlit share of the cloud round each texel, at two reaches averaged (a cone's
 	// footprint widening with distance, as voxel cone tracing reads coarser mips further out; Crassin 2011): 5 by 5
@@ -5236,7 +5329,8 @@ void WeatherMap3D::_build_light_grid_texture() {
 	}
 	const Vector<float> near = box(2, 1);
 	const Vector<float> far = box(6, 2);
-	Vector<Ref<Image>> levels;
+	Vector<Ref<Image>> &levels = out_grid;
+	levels.clear();
 	for (int l = 0; l < nl; l++) {
 		Vector<uint8_t> bytes;
 		bytes.resize(n * n * 8);
@@ -5247,6 +5341,18 @@ void WeatherMap3D::_build_light_grid_texture() {
 		}
 		levels.push_back(Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes));
 	}
+}
+
+// On the main thread: the pool's images into the textures, and the state the sky reads with them.
+void WeatherMap3D::_publish_light_grid() {
+	LightGridBake &lb = *light_grid_bake;
+	lb.level = -1;
+	if (lb.out_grid.size() != kLightGridLevels || lb.out_skip.size() != kLightGridLevels || lb.out_sky.is_null()) {
+		lb.clear_outputs();
+		return;
+	}
+	const int n = kLightGridResolution;
+	const Vector<Ref<Image>> &levels = lb.out_grid;
 	if (light_grid_texture.is_null() || light_grid_y0 != lb.y0 || light_grid_y1 != lb.y1) {
 		// A new texture whenever the box's height changes too, so the sky never reads one level against another's
 		// (and no fade from the old one, whose levels differ).
@@ -5275,8 +5381,20 @@ void WeatherMap3D::_build_light_grid_texture() {
 	light_grid_drift = lb.state.drift;
 	light_grid_y0 = lb.y0;
 	light_grid_y1 = lb.y1;
-	_build_skip_grid();
-	_build_cloud_sky_map();
+	if (skip_grid_texture.is_null()) {
+		skip_grid_texture.instantiate();
+		skip_grid_texture->create(Image::FORMAT_RF, n, n, kLightGridLevels, false, lb.out_skip);
+	} else {
+		skip_grid_texture->update(lb.out_skip);
+	}
+	skip_grid_span = lb.evolving ? Vector2(lb.state.evolve, lb.state_ahead.evolve) : Vector2(-1.0f, -1.0f);
+	if (cloud_sky_texture.is_null()) {
+		cloud_sky_texture = ImageTexture::create_from_image(lb.out_sky);
+	} else {
+		cloud_sky_texture->update(lb.out_sky);
+	}
+	cloud_sky_ground_y = lb.ground_y;
+	lb.clear_outputs();
 	_apply_light_grid();
 }
 
@@ -5286,8 +5404,8 @@ void WeatherMap3D::_build_light_grid_texture() {
 // by more, so it cannot reach cloud (a lower bound on the Euclidean distance, so safe to sphere trace by; Hart 1995).
 // Separable: the gap along x, then the max-plus over z, then over y. Capped horizontally at the box's edge, past
 // which the grid knows nothing.
-void WeatherMap3D::_build_skip_grid() {
-	const LightGridBake &lb = *light_grid_bake;
+void WeatherMap3D::LightGridBake::build_skip() {
+	const LightGridBake &lb = *this;
 	const int n = kLightGridResolution;
 	const int nl = kLightGridLevels;
 	const float hx = lb.texel;
@@ -5354,7 +5472,8 @@ void WeatherMap3D::_build_skip_grid() {
 	}
 	Vector<uint8_t> bytes;
 	bytes.resize(n * n * 4);
-	Vector<Ref<Image>> levels;
+	Vector<Ref<Image>> &levels = out_skip;
+	levels.clear();
 	for (int l = 0; l < nl; l++) {
 		float *o = reinterpret_cast<float *>(bytes.ptrw());
 		for (int z = 0; z < n; z++) {
@@ -5374,13 +5493,6 @@ void WeatherMap3D::_build_skip_grid() {
 		}
 		levels.push_back(Image::create_from_data(n, n, false, Image::FORMAT_RF, bytes));
 	}
-	if (skip_grid_texture.is_null()) {
-		skip_grid_texture.instantiate();
-		skip_grid_texture->create(Image::FORMAT_RF, n, n, nl, false, levels);
-	} else {
-		skip_grid_texture->update(levels);
-	}
-	skip_grid_span = lb.evolving ? Vector2(lb.state.evolve, lb.state_ahead.evolve) : Vector2(-1.0f, -1.0f);
 }
 
 // The clouds' sky visibility, the share of the clear sky's diffuse light that reaches the ground through them: a
@@ -5392,8 +5504,8 @@ void WeatherMap3D::_build_skip_grid() {
 // rings by 8). Red: that visibility at the followed point's height; green: the column's depth; blue: its height;
 // alpha: the column's transmission straight up (mipmapped, so its last level is the clouds' mean past the map). The surfaces dim their sky light by it against the camera's own (the sky they
 // read is the one the camera sees, clouds and all).
-void WeatherMap3D::_build_cloud_sky_map() {
-	const LightGridBake &lb = *light_grid_bake;
+void WeatherMap3D::LightGridBake::build_sky() {
+	const LightGridBake &lb = *this;
 	const int n = kLightGridResolution;
 	const int nl = kLightGridLevels;
 	const float dy = (lb.y1 - lb.y0) / nl;
@@ -5449,14 +5561,8 @@ void WeatherMap3D::_build_cloud_sky_map() {
 			o[i * 4 + 3] = 1.0f / (1.0f + 0.75f * (1.0f - 0.85f) * cw[i * 2 + 0]);
 		}
 	}
-	const Ref<Image> image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, bytes);
-	image->generate_mipmaps(); // the last level's alpha: the clouds' mean transmission, past the map
-	if (cloud_sky_texture.is_null()) {
-		cloud_sky_texture = ImageTexture::create_from_image(image);
-	} else {
-		cloud_sky_texture->update(image);
-	}
-	cloud_sky_ground_y = lb.ground_y;
+	out_sky = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, bytes);
+	out_sky->generate_mipmaps(); // the last level's alpha: the clouds' mean transmission, past the map
 }
 
 void WeatherMap3D::_apply_near_ground(float p_dt) {
@@ -6030,6 +6136,27 @@ String WeatherMap3D::get_wind_shader_code() {
 	return c;
 }
 
+// A wind speed (m/s) that nothing the wind bends feels above, for motion bounds (cached sun shadows,
+// GeometryInstance3D.vertex_motion_bound): the fastest cell's mean wind at 10 m (or the set wind before the cells
+// exist), plus three standard deviations of the turbulent gusts (gust_sigma_scale, the shaders' relative sigma) and
+// three of the gust patches (gust_patch_strength), added rather than combined so it holds where both peak together,
+// plus the fastest vortex's swirl.
+float WeatherMap3D::get_wind_speed_bound() const {
+	float top = MAX(cur_wind_speed, wind_speed);
+	if (origin_valid) {
+		const float *w = cell_wind.ptr();
+		const int n = cell_wind.size() / 2;
+		for (int i = 0; i < n; i++) {
+			top = MAX(top, Vector2(w[i * 2 + 0], w[i * 2 + 1]).length());
+		}
+	}
+	float swirl = 0.0f;
+	for (const Vortex &v : vortices) {
+		swirl = MAX(swirl, v.swirl);
+	}
+	return top * (1.0f + 3.0f * (gust_sigma_scale + gust_patch_strength)) + swirl;
+}
+
 void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_extent", "extent"), &WeatherMap3D::set_extent);
 	ClassDB::bind_method(D_METHOD("get_extent"), &WeatherMap3D::get_extent);
@@ -6047,6 +6174,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_height"), &WeatherMap3D::get_ground_height);
 	ClassDB::bind_method(D_METHOD("set_wind_speed", "speed"), &WeatherMap3D::set_wind_speed);
 	ClassDB::bind_method(D_METHOD("get_wind_speed"), &WeatherMap3D::get_wind_speed);
+	ClassDB::bind_method(D_METHOD("get_wind_speed_bound"), &WeatherMap3D::get_wind_speed_bound);
 	ClassDB::bind_method(D_METHOD("set_wind_direction", "direction"), &WeatherMap3D::set_wind_direction);
 	ClassDB::bind_method(D_METHOD("get_wind_direction"), &WeatherMap3D::get_wind_direction);
 	ClassDB::bind_method(D_METHOD("set_roughness_length", "z0"), &WeatherMap3D::set_roughness_length);
