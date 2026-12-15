@@ -647,6 +647,7 @@ public:
 	RID debug_shadow_splits_material_shader;
 	RID debug_shadow_splits_material;
 	RID default_shader_rd;
+	RID default_multiview_shader_rd; // Made on first use: get_default_shader_rd(true).
 	RID default_shader_sdfgi_rd;
 
 	RID default_vec4_xform_buffer;
@@ -685,6 +686,9 @@ public:
 	// additive blending (R16F), resolved as exp(-sum), instead of multiplying (1 - alpha) into an R8 target.
 	static bool oit_extinction_revealage();
 	bool is_multiview_shader_group_enabled() const;
+	// The default material's colour pass shader, a multiview variant for multiview passes (whose render pass set binds
+	// texture arrays); the multiview one is made on first use, as the multiview group is enabled only for XR.
+	RID get_default_shader_rd(bool p_is_multiview = false);
 	bool is_advanced_shader_group_enabled(bool p_multiview) const;
 	bool is_oit_shader_group_enabled() const;
 	uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);

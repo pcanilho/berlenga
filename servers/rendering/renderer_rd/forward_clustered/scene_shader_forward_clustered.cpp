@@ -1796,7 +1796,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
 		actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;
 		actions.global_buffer_array_variable = "global_shader_uniforms.data";
-		actions.instance_uniform_index_variable = "instances.data[instance_index_interp].instance_uniforms_ofs";
+		// instance_index_interp carries a GPU-culled MultiMesh record's visibility fade in its top byte (step 4).
+		actions.instance_uniform_index_variable = "instances.data[instance_index_interp & 0xFFFFFFu].instance_uniforms_ofs";
 
 		actions.check_multiview_samplers = true;
 		actions.screen_texture_second_layer = true;
@@ -2025,6 +2026,21 @@ void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_mult
 
 bool SceneShaderForwardClustered::is_multiview_shader_group_enabled() const {
 	return shader.is_group_enabled(SHADER_GROUP_MULTIVIEW);
+}
+
+RID SceneShaderForwardClustered::get_default_shader_rd(bool p_is_multiview) {
+	if (!p_is_multiview) {
+		return default_shader_rd;
+	}
+	if (default_multiview_shader_rd.is_null()) {
+		RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+		ERR_FAIL_NULL_V(material_storage, RID());
+		ERR_FAIL_COND_V(default_material.is_null(), RID());
+		MaterialData *md = static_cast<MaterialData *>(material_storage->material_get_data(default_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		ERR_FAIL_NULL_V(md, RID());
+		default_multiview_shader_rd = md->shader_data->get_shader_variant(PIPELINE_VERSION_COLOR_PASS, PIPELINE_COLOR_PASS_FLAG_MULTIVIEW, false);
+	}
+	return default_multiview_shader_rd;
 }
 
 bool SceneShaderForwardClustered::is_advanced_shader_group_enabled(bool p_multiview) const {
