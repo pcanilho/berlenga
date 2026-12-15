@@ -31,7 +31,7 @@
 // rendering/streaming/max_page_uploads (64 = 8 MB).
 class GeometryPagePool {
 public:
-	static constexpr uint32_t PAGE_BYTES = 128 * 1024; // Nanite's streaming page.
+	static constexpr uint32_t PAGE_BYTES = 128 * 1024; // Nanite's streaming page. Not PAGE_SIZE: Android and Emscripten define that macro.
 
 	// Bytes of a page (at most PAGE_BYTES), valid until the call returns. Stage A: pages kept in system memory. nullptr
 	// with r_size 0: not in memory yet (stage B, read from disk); the load is listed in Frame::deferred and the caller
