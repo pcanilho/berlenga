@@ -569,6 +569,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		}
 
 		push_constant.base_index = i + p_params->element_offset;
+		push_constant.assembly = surf->owner->assembly;
+		push_constant.assembly_band_base = 0;
+		push_constant.assembly_band_parts = assembly_thin_parts(surf->owner->assembly, element_info.lod_index);
 
 		RID material_uniform_set;
 		void *mesh_surface;
@@ -774,11 +777,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			const RDD::MeshShaderCapabilities &mesh_caps = RD::get_singleton()->get_mesh_shader_capabilities();
 			// Never a visibility-resolved element: the colour pass skipped those above (their prepass writes triangle IDs
 			// through the vertex path, as get_mesh_shader_version() has no visibility ID variant), so none is shaded twice.
+			// A mesh part under MultiMesh records (draw_call.assembly) stays on the vertex path: the mesh stage does not decode
+			// records x part records.
 			const bool mesh_pass_on = shadow_pass ? GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/shadow_passes") : GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes");
 			// A streamed surface with a page job draws from its resident pages (geometry-streaming-pool.md, step 4),
 			// whatever the meshlet path's switches: its record holds the clusters the view's traversal picked. A
 			// material that moves vertices still draws them (wind on paged leaves), only unculled.
-			const bool page_draw = element_info.page_job != 0 && page_raster && page_raster->is_job_ready(element_info.page_job) && p_params->view_count == 1 &&
+			const bool page_draw = element_info.page_job != 0 && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && page_raster && page_raster->is_job_ready(element_info.page_job) && p_params->view_count == 1 &&
 					SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags, true) != 0 && !emulate_point_size && !shader->uses_point_size;
 			if (page_draw) {
 				meshlet_address = page_raster->get_job_record_address(element_info.page_job);
@@ -793,7 +798,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				i += element_info.repeat - 1;
 				continue;
 			}
-			if (page_draw || (_mesh_shadows_supported() && mesh_pass_on && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1]))) {
+			if (page_draw || (_mesh_shadows_supported() && mesh_pass_on && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1]))) {
 				const SceneShaderForwardClustered::ShaderGroup mesh_group = page_draw ? SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES : SceneShaderForwardClustered::SHADER_GROUP_MESH;
 				if (!scene_shader.shader.is_group_enabled(mesh_group)) {
 					scene_shader.shader.enable_group(mesh_group);
@@ -825,6 +830,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						SceneState::MeshPushConstant mesh_push = {};
 						mesh_push.base_index = push_constant.base_index;
 						mesh_push.uv_offset = push_constant.uv_offset;
+						mesh_push.assembly = push_constant.assembly;
+						mesh_push.assembly_band_base = push_constant.assembly_band_base;
+						mesh_push.assembly_band_parts = push_constant.assembly_band_parts;
 						if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
 							mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, mesh_push.multimesh_motion_vectors_current_offset, mesh_push.multimesh_motion_vectors_previous_offset);
 						}
@@ -1038,6 +1046,18 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 				instance_count /= surf->owner->trail_steps;
 			}
+			if (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
+				// A mesh part under the records: each record draws the part records its level of detail keeps
+				// (draw_call.assembly_band_parts).
+				// Instance indices are 32-bit: records past what fits are not drawn (the GPU cull refuses such a job, as
+				// _mm_cull_element() does).
+				const uint32_t per = MAX(push_constant.assembly_band_parts, 1u);
+				const uint32_t records = MIN(surf->owner->instance_count, UINT32_MAX / per);
+				if (records < surf->owner->instance_count) {
+					ERR_PRINT_ONCE(vformat("Mesh parts: %d records x %d part records pass 2^32 instances; drawing %d records.", surf->owner->instance_count, per, records));
+				}
+				instance_count = records * per;
+			}
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
 
@@ -1066,6 +1086,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, element_info.cull_band_skip, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
+					}
+					if (element_info.cull_command != 0 && (surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK)) {
+						// A mesh part: the band's records start at band x the job's count, each drawing the part records
+						// the band's level keeps (the job's levels, which its fill counted by: multimesh_cull.glsl).
+						const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS];
+						push_constant.assembly_band_base = _mm_job_band_start(job, b);
+						push_constant.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b));
+						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					// Phase 2 of the two-phase prepass draws the records appended after phase 1's (the commands' copies).
 					const uint32_t command = element_info.cull_command - 1 + b + (mm_cull.prepass_phase == 2 ? mm_cull.command_capacity : 0);
@@ -1485,7 +1513,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		uint32_t cull_band_skip = 0;
 		// Step 4 of geometry streaming: a streamed surface draws from its pages (its own cluster LOD); a MultiMesh's copies
 		// walk the records its cull job keeps.
-		const bool paged = _pages_wanted(surface);
+		// Mesh parts under MultiMesh records (PR 537) stay on the vertex path: the page traversal does not decode records x
+		// part records.
+		const bool paged = !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && _pages_wanted(surface);
 		const uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset, cull_bands, cull_job, cull_band_skip, paged);
 		if (cull_command && mm_cull.element_multi_view) {
 			instance_data.flags |= INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL; // Each record's cascade from CullListViews.
@@ -3909,7 +3939,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	uint32_t band_skip = 0;
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
-	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	const bool dag = c.cluster_supported && !(inst->assembly & ASSEMBLY_PART_COUNT_MASK) && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
 	if (!forced && !p_paged && c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
@@ -3969,6 +3999,12 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		if (ranges && count >= (1u << 24)) {
 			return 0; // The fade rides in the list entry's top byte.
 		}
+		// A mesh part under the records: each kept record draws every part record, so instance indices run to
+		// bands x count x parts (multimesh_cull.glsl's fill, the scene shaders' draw_call.assembly).
+		const uint32_t parts = inst->assembly & ASSEMBLY_PART_COUNT_MASK;
+		if (parts && uint64_t(count) * MM_CULL_MAX_BANDS * MM_CULL_MAX_JOB_VIEWS * parts >= (uint64_t(1) << 32)) {
+			return 0;
+		}
 		// Two-phase prepass (step 5e): room for the records phase 1 hides, a count then the records.
 		const bool rejects = c.two_phase && c.view_recull && !occlusion && !p_paged;
 		const uint64_t entries = uint64_t(count) * bands + (rejects ? count + 1 : 0);
@@ -3983,7 +4019,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
 		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
-		const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		// A mesh part's: its part records' box in the record's space, grown by the scale its thinning gives the kept
+		// records at the job's deepest band (MeshStorage::multimesh_get_thinned_aabb()).
+		const AABB aabb = parts ? mesh_storage->multimesh_get_thinned_aabb(inst->assembly_part, inst->assembly >> ASSEMBLY_THIN_SHIFT, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1)) : mesh_storage->mesh_get_aabb(layout.mesh, RID());
 		// A declared vertex_motion_bound is the most the material moves a vertex (as UE's
 		// MaxWorldPositionOffsetDisplacement grows the bounds its shadow and instance culling test): never less than it.
 		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
@@ -4028,6 +4066,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
 		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF; // step 5j, decided in _mm_cull_dispatch()
+		job.assembly[0] = parts ? inst->assembly : 0;
+		job.assembly[1] = p_lod_index;
+		job.assembly[2] = bands > 1 ? band_skip : 0;
 		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
 		if (c.view_shadow && thin_test.size() == 3) {
 			job.shadow_thin[0] = thin_test[0];
@@ -4069,7 +4110,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		c.commands.push_back(0); // instance count, from the band's counter
 		c.commands.push_back(0);
 		c.commands.push_back(0);
-		c.commands.push_back(b * job.count * job_views); // first instance: the band's list follows the one before
+		c.commands.push_back(_mm_job_band_start(job, b) * MAX(job.assembly[0] & ASSEMBLY_PART_COUNT_MASK, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
 		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
 			c.stat_command_view.push_back((c.stat_views.size() - 1) * 2 + (occlusion ? 1 : 0));
@@ -4113,6 +4154,9 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	}
 	if (p_surface->shader && p_surface->shader->uses_point_size) {
 		return none;
+	}
+	if (inst->assembly & ASSEMBLY_PART_COUNT_MASK) {
+		return none; // A mesh part's draws decode one view's records x part records: one job per cascade (_mm_cull_element()).
 	}
 	// The views up to the highest in the mask, and the first one in it (portable: no compiler bit builtins).
 	uint32_t view_count = 0;
@@ -4298,6 +4342,9 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	const bool multimesh = inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
 	if (multimesh && p_instance_job == 0xFFFFFFFF) {
 		return 0;
+	}
+	if (p_surface->owner->assembly & ASSEMBLY_PART_COUNT_MASK) {
+		return 0; // A mesh part under the records draws by its records x part records (_mm_cull_element()).
 	}
 	if (multimesh && c.jobs[p_instance_job].views != 0) {
 		return 0; // A multi-view job's lists interleave its views: its records draw whole (single-pass cascades).
@@ -5190,7 +5237,7 @@ uint32_t RenderForwardClustered::_mm_cull_job_views_add(const MultiMeshCull::Job
 	// The views of one multi-view job, consecutive; the job's views field = the returned value. 0 when they do not fit
 	// this frame's buffer (grown for the next frame): the caller then makes a job per view.
 	MultiMeshCull &c = mm_cull;
-	ERR_FAIL_COND_V(p_count < 2 || p_count > 4, 0);
+	ERR_FAIL_COND_V(p_count < 2 || p_count > MM_CULL_MAX_JOB_VIEWS, 0);
 	const uint32_t first = c.job_views.size();
 	c.job_view_needed = uint32_t(MIN(MAX(uint64_t(c.job_view_needed), first + c.job_view_spill + p_count), uint64_t(UINT32_MAX)));
 	if (first + p_count > c.job_view_capacity || c.job_view_buffer.is_null()) {
@@ -8996,8 +9043,28 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 		} break;
 
 		case RSE::INSTANCE_MULTIMESH: {
-			RID mesh = mesh_storage->multimesh_get_mesh(ginstance->data->base);
-			if (mesh.is_valid()) {
+			// A mesh part under the records (set_assembly_part()) draws the part MultiMesh's mesh, each record drawing
+			// all its part records; a part that can't be drawn so (multimesh_get_assembly_word()) draws nothing.
+			const bool part = ginstance->assembly_part.is_valid();
+			ginstance->assembly = part ? mesh_storage->multimesh_get_assembly_word(ginstance->assembly_part) : (ginstance->assembly_single_owner ? ASSEMBLY_SINGLE_OWNER : 0);
+			if (ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) {
+				// The owner mesh's thinning of its parts per level of detail (mesh_set_parts_thinning()).
+				ginstance->assembly |= mesh_storage->mesh_get_parts_thin_step(mesh_storage->multimesh_get_mesh(ginstance->data->base)) << ASSEMBLY_THIN_SHIFT;
+			}
+			RID mesh = part ? ((ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) ? mesh_storage->multimesh_get_mesh(ginstance->assembly_part) : RID()) : mesh_storage->multimesh_get_mesh(ginstance->data->base);
+			if (mesh.is_valid() && part) {
+				const RID *materials = nullptr;
+				uint32_t surface_count;
+				// The part's own materials; the records' instance state is the owner's (its materials run it).
+				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+				ginstance->instance_state_material = RID();
+				if (materials) {
+					for (uint32_t j = 0; j < surface_count; j++) {
+						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+					}
+				}
+				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
+			} else if (mesh.is_valid()) {
 				const RID *materials = nullptr;
 				uint32_t surface_count;
 
@@ -9030,6 +9097,9 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 			if (ginstance->data->dirty_dependencies) {
 				// The path tracer's persistent slots follow the records through DEPENDENCY_CHANGED_MULTIMESH_DATA.
 				RSG::utilities->base_update_dependency(ginstance->data->base, &ginstance->data->dependency_tracker);
+				if (part) {
+					RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				}
 			}
 
 		} break;
@@ -9094,7 +9164,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->transforms_uniform_set = (ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -9935,6 +10005,23 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::pair_voxel_gi_ins
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) {
 	using_projectors = p_projector;
 	using_softshadows = p_softshadow;
+	_mark_dirty();
+}
+
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_part(RID p_part_multimesh) {
+	if (assembly_part == p_part_multimesh) {
+		return;
+	}
+	assembly_part = p_part_multimesh;
+	data->dirty_dependencies = true;
+	_mark_dirty();
+}
+
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_assembly_single_owner(bool p_enable) {
+	if (assembly_single_owner == p_enable) {
+		return;
+	}
+	assembly_single_owner = p_enable;
 	_mark_dirty();
 }
 

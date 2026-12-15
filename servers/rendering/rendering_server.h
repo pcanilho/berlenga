@@ -249,6 +249,7 @@ public:
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) = 0;
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) = 0;
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;

@@ -40,6 +40,15 @@ layout(push_constant, std430) uniform DrawCall {
 	uint uv_offset;
 	uint multimesh_motion_vectors_current_offset;
 	uint multimesh_motion_vectors_previous_offset;
+	// Mesh parts (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md): bits 0-23 the part records drawn per
+	// MultiMesh record (0: not a part under MultiMesh records), 24-26 vec4s per part record, 27 part records with
+	// colour, 28 with custom data, 29 a part of a single instance's mesh (its transform is the assembly's), 30-31 the
+	// parts' thinning step.
+	uint assembly;
+	// A mesh part under records (RenderForwardClustered::assembly_thin_parts()): bits 30-31 of assembly the thinning
+	// step; the draw's first record slot (its LOD band's list start) and the part records each record draws.
+	uint assembly_band_base;
+	uint assembly_band_parts;
 #ifdef UBERSHADER
 	uint sc_packed_0;
 	uint sc_packed_1;
@@ -669,5 +678,18 @@ layout(set = 2, binding = 1, std430) restrict readonly buffer InstanceStates {
 	vec4 data[];
 }
 instance_states;
+
+// The part records (owner space) of a mesh part drawn under MultiMesh records (draw_call.assembly): each record's
+// instance draws every part record, record r's part k at instance r x parts + k.
+layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
+	vec4 data[];
+}
+assembly_parts;
+
+#define ASSEMBLY_PART_COUNT (draw_call.assembly & 0xFFFFFFu)
+#define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)
+#define ASSEMBLY_PART_HAS_COLOR ((draw_call.assembly & (1u << 27u)) != 0u)
+#define ASSEMBLY_PART_HAS_CUSTOM ((draw_call.assembly & (1u << 28u)) != 0u)
+#define ASSEMBLY_OWNER_SINGLE ((draw_call.assembly & (1u << 29u)) != 0u)
 
 /* Set 3 User Material */

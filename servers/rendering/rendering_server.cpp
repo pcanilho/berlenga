@@ -1355,7 +1355,9 @@ Error RenderingServer::mesh_create_surface_data_from_arrays(RenderingServerTypes
 			Vector<int> indices = p_lods[E];
 			ERR_CONTINUE(indices.is_empty());
 			uint32_t index_count = indices.size();
-			ERR_CONTINUE(index_count >= (uint32_t)index_array_len); // Should be smaller..
+			// No larger than the surface's own. As large: a level that keeps every triangle, where the level stands for
+			// something else (a mesh part's records thin per level: mesh_set_parts_thinning()).
+			ERR_CONTINUE(index_count > (uint32_t)index_array_len);
 
 			const int *r = indices.ptr();
 
@@ -2408,6 +2410,7 @@ void RenderingServer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("mesh_set_shadow_mesh", "mesh", "shadow_mesh"), &RenderingServer::mesh_set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts", "mesh", "multimeshes"), &RenderingServer::mesh_set_parts);
+	ClassDB::bind_method(D_METHOD("mesh_set_parts_thinning", "mesh", "keep_per_level"), &RenderingServer::mesh_set_parts_thinning);
 	ClassDB::bind_method(D_METHOD("mesh_get_parts", "mesh"), &RenderingServer::mesh_get_parts);
 
 	BIND_ENUM_CONSTANT(RSE::ARRAY_VERTEX);

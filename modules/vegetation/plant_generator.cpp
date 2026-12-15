@@ -7916,11 +7916,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v7"; // v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v10"; // v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v4"; // v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v7"; // v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8328,14 +8328,9 @@ uniform bool rigid_sway = false;
 uniform bool card_reduction = true;
 uniform float rigid_weight = 0.6;
 #ifdef PLANT_PARTS
-// Instanced parts: the plant's frame (basis columns, its scale included) and its custom, set on each part's node.
-// To become the ASSEMBLY_MATRIX and ASSEMBLY_CUSTOM built-ins with mesh_set_parts (parts drawn under MultiMesh records,
-// on PR 441's GPU-driven path); PLANT_M and PLANT_C are the only readers.
-instance uniform vec3 assembly_origin;
-instance uniform vec3 assembly_basis_x;
-instance uniform vec3 assembly_basis_y;
-instance uniform vec3 assembly_basis_z;
-instance uniform vec4 assembly_custom;
+// Instanced parts: the plant's frame (its scale included) and custom are its owner's, the ASSEMBLY_MATRIX and
+// ASSEMBLY_CUSTOM built-ins (RenderingServer.mesh_set_parts: the plant's node, or its MultiMesh record); PLANT_M and
+// PLANT_C are the only readers.
 #else
 #define PLANT_M MODEL_MATRIX
 #define PLANT_C INSTANCE_CUSTOM
@@ -8677,11 +8672,11 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 void vertex() {
 #ifdef PLANT_PARTS
 	// Instanced parts (ArrayMesh.parts, PlantGenerator::_assemble_with_parts): MODEL_MATRIX is the plant's frame times
-	// this part's record. The plant's own frame and custom come from the assembly uniforms on the part's node; the
+	// this part's record. The plant's own frame and custom are its owner's (ASSEMBLY_MATRIX, ASSEMBLY_CUSTOM); the
 	// part's vertex is shaped in the plant's space, as a grown leaf's, and put back in the record's after.
-	mat4 PLANT_M = mat4(vec4(assembly_basis_x, 0.0), vec4(assembly_basis_y, 0.0), vec4(assembly_basis_z, 0.0), vec4(assembly_origin, 1.0));
+	mat4 PLANT_M = ASSEMBLY_MATRIX;
 	mat4 part_m = inverse(PLANT_M) * MODEL_MATRIX;
-	vec4 PLANT_C = assembly_custom;
+	vec4 PLANT_C = ASSEMBLY_CUSTOM;
 	vec4 PLANT_CUSTOM0 = vec4((part_m * vec4(CUSTOM0.xyz, 1.0)).xyz, CUSTOM0.w);
 	// A part's record sits at the part, not at the plant's root, so what instance_state() worked out at its
 	// MODEL_MATRIX is not the plant's: a part works its per-plant values out here.
@@ -11013,6 +11008,13 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 // every record, with the part's material. For bakes that read the mesh's own triangles (the far impostor); the mesh
 // itself when it has none.
 Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
+	return flatten_parts_sampled(p_mesh, 0);
+}
+
+// p_max_records > 0: each part's first records only, grown about their origin by sqrt(records / kept) so the leaf area
+// stays (the renderer's thinning, mesh_set_parts_thinning(): a tree's shoot records are stored in random order, so the
+// first ones are a fair sample). Part surfaces keep their names ("leaves", "bark"), which the field's numbers read.
+Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records) {
 	const Ref<ArrayMesh> am = p_mesh;
 	if (am.is_null() || am->get_parts().is_empty()) {
 		return p_mesh;
@@ -11028,6 +11030,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 		}
 		out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a, Array(), Dictionary(), c0);
 		out->surface_set_material(i, p_mesh->surface_get_material(i));
+		out->surface_set_name(i, am->surface_get_name(i));
 	}
 	for (int k = 0; k < parts.size(); k++) {
 		const Ref<MultiMesh> mm = parts[k];
@@ -11036,7 +11039,13 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 			continue;
 		}
 		const PackedFloat32Array buf = RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
-		const int count = buf.size() / 12;
+		const int stride = mm->get_transform_format() == MultiMesh::TRANSFORM_3D ? 12 + (mm->is_using_colors() ? 4 : 0) + (mm->is_using_custom_data() ? 4 : 0) : 0;
+		if (stride == 0) {
+			continue;
+		}
+		const int all = buf.size() / stride;
+		const int count = p_max_records > 0 ? MIN(all, p_max_records) : all;
+		const float grow = count > 0 ? Math::sqrt(float(all) / float(count)) : 1.0f;
 		for (int si = 0; si < pm->get_surface_count(); si++) {
 			const Array a = pm->surface_get_arrays(si);
 			const PackedVector3Array pv = a[Mesh::ARRAY_VERTEX];
@@ -11050,8 +11059,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 			PackedColorArray c;
 			PackedInt32Array ix;
 			for (int r = 0; r < count; r++) {
-				const float *b = buf.ptr() + r * 12;
-				const Transform3D t(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10], b[3], b[7], b[11]);
+				const float *b = buf.ptr() + r * stride;
+				Transform3D t(b[0], b[1], b[2], b[4], b[5], b[6], b[8], b[9], b[10], b[3], b[7], b[11]);
+				t.basis *= grow;
 				const int first = v.size();
 				for (int q = 0; q < pv.size(); q++) {
 					v.push_back(t.xform(pv[q]));
@@ -11078,15 +11088,26 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 			arr.resize(Mesh::ARRAY_MAX);
 			arr[Mesh::ARRAY_VERTEX] = v;
 			arr[Mesh::ARRAY_NORMAL] = n;
-			arr[Mesh::ARRAY_TEX_UV] = uv;
-			arr[Mesh::ARRAY_TEX_UV2] = uv2;
-			arr[Mesh::ARRAY_COLOR] = c;
+			// Only the attributes the part mesh has (an empty array is read as a present one of the wrong size).
+			if (uv.size() == v.size()) {
+				arr[Mesh::ARRAY_TEX_UV] = uv;
+			}
+			if (uv2.size() == v.size()) {
+				arr[Mesh::ARRAY_TEX_UV2] = uv2;
+			}
+			if (c.size() == v.size()) {
+				arr[Mesh::ARRAY_COLOR] = c;
+			}
 			arr[Mesh::ARRAY_INDEX] = ix;
 			if (has_c0) {
 				arr[Mesh::ARRAY_CUSTOM0] = c0;
 			}
 			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0);
 			out->surface_set_material(out->get_surface_count() - 1, pm->surface_get_material(si));
+			const Ref<ArrayMesh> pam = pm;
+			if (pam.is_valid()) {
+				out->surface_set_name(out->get_surface_count() - 1, pam->surface_get_name(si));
+			}
 		}
 	}
 	return out;
