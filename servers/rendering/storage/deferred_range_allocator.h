@@ -114,6 +114,35 @@ public:
 		return waiting;
 	}
 	uint32_t get_free_range_count() const { return free_ranges.size(); }
+	// The largest contiguous run once every waiting range is back: what evicting more could still be waiting for.
+	uint64_t get_largest_run_with_waiting() const {
+		LocalVector<Range> all;
+		for (const Range &r : free_ranges) {
+			all.push_back(r);
+		}
+		for (const Range &r : deferred) {
+			all.push_back(r);
+		}
+		// Insertion sort by offset (few ranges); free and waiting ranges never overlap.
+		for (uint32_t i = 1; i < all.size(); i++) {
+			const Range r = all[i];
+			uint32_t j = i;
+			while (j > 0 && all[j - 1].offset > r.offset) {
+				all[j] = all[j - 1];
+				j--;
+			}
+			all[j] = r;
+		}
+		uint64_t largest = 0;
+		uint64_t run = 0;
+		uint64_t end = 0;
+		for (uint32_t i = 0; i < all.size(); i++) {
+			run = (i > 0 && all[i].offset == end) ? run + all[i].size : all[i].size;
+			end = all[i].offset + all[i].size;
+			largest = run > largest ? run : largest;
+		}
+		return largest;
+	}
 
 private:
 	LocalVector<Range> free_ranges; // Sorted by offset, coalesced.

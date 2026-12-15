@@ -2134,7 +2134,17 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 		uint32_t first_address;
 	};
 	LocalVector<Building> building;
+	// _level_pool_init() tries once a run: a failed pool (no memory) stays off, levels keep buffers of their own.
 	const bool use_pool = _level_pool_init();
+	struct Victim {
+		StaticSurface *surface;
+		StaticLevel *level;
+	};
+	struct VictimOrder {
+		bool operator()(const Victim &a, const Victim &b) const { return a.level->used_frame > b.level->used_frame; }
+	};
+	LocalVector<Victim> victims;
+	bool victims_listed = false;
 	if (use_pool) {
 		level_ranges.release(p_frame, uint64_t(rd->get_frame_delay()) + 1); // Lesson 28: past the frame ring.
 	}
@@ -2169,22 +2179,26 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 					// Evict the levels unused longest (never one traced this frame, only through _static_free_level())
 					// until what is free plus what is waiting for its frames to finish would hold this one. Evicted
 					// ranges come back frames later, so this level builds then; meanwhile it falls back.
-					while (level_ranges.get_largest_free() + level_ranges.get_waiting() < level.bytes) {
-						StaticSurface *victim_surface = nullptr;
-						StaticLevel *victim = nullptr;
+					if (!victims_listed) {
+						// Once a flush: the pool's built levels not traced this frame, unused longest last.
+						victims_listed = true;
 						for (KeyValue<uint64_t, StaticSurface *> &other : static_surfaces) {
 							for (StaticLevel &l : other.value->levels) {
-								if (l.built && l.pool_offset != UINT64_MAX && l.used_frame != p_frame && (victim == nullptr || l.used_frame < victim->used_frame)) {
-									victim_surface = other.value;
-									victim = &l;
+								if (l.built && l.pool_offset != UINT64_MAX && l.used_frame != p_frame) {
+									victims.push_back({ other.value, &l });
 								}
 							}
 						}
-						if (victim == nullptr) {
-							break;
+						victims.sort_custom<VictimOrder>();
+					}
+					// Contiguous room, waiting ranges included: a sum of scattered ranges would evict forever.
+					while (level_ranges.get_largest_run_with_waiting() < level.bytes && !victims.is_empty()) {
+						const Victim v = victims[victims.size() - 1];
+						victims.resize(victims.size() - 1);
+						if (v.level->built && v.level->pool_offset != UINT64_MAX) {
+							_static_free_level(*v.surface, *v.level);
+							level_pool_evictions++;
 						}
-						_static_free_level(*victim_surface, *victim);
-						level_pool_evictions++;
 					}
 				}
 				if (!placed) {

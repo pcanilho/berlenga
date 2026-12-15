@@ -392,7 +392,8 @@ of clusters"). With `rendering/streaming/level_blas_pool_mb` (restart, 0 = off, 
 - Conditions from the cluster BLAS owner: never evict a level traced this frame; evict only through
   `_static_free_level()` (group refs, the leaf branch's emissive table); a rebuild makes a new view RID so persistent
   TLAS slots re-push their rows; the view is freed before its range goes back.
-- When a level does not fit: evict the levels unused longest until free plus waiting space would hold it, and count
+- When a level does not fit: evict the levels unused longest (one list a flush, sorted by last use) until the
+  largest contiguous run of free and waiting ranges would hold it (a sum of scattered ranges would evict forever), and count
   a fallback (`level_pool_fallbacks` in RT_STATIC_PAGES); its copies keep the nearest coarser built level, full detail
   last (5c-1's order). It builds a few frames later when the evicted ranges come back.
 - Cloud: compiles, allocator tests pass; the builds need cluster acceleration structures (4090 line).

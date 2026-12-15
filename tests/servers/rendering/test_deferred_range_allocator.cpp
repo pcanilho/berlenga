@@ -50,6 +50,26 @@ TEST_CASE("[DeferredRangeAllocator] Freed ranges come back only after the frame 
 	CHECK(a.get_used() == 4096);
 }
 
+TEST_CASE("[DeferredRangeAllocator] Waiting ranges count only where they join a contiguous run") {
+	DeferredRangeAllocator a;
+	a.reset(0, 4096);
+	uint64_t r[4];
+	for (int i = 0; i < 4; i++) {
+		REQUIRE(a.alloc(1024, r[i]));
+	}
+	// Free 0 and 2: 2048 waiting, but never 2048 in one piece.
+	a.free(r[0], 1024, 5);
+	a.free(r[2], 1024, 5);
+	CHECK(a.get_largest_free() + a.get_waiting() == 2048); // The sum the old test used: would wait forever.
+	CHECK(a.get_largest_run_with_waiting() == 1024);
+	a.free(r[1], 1024, 6);
+	CHECK(a.get_largest_run_with_waiting() == 3072);
+	a.release(10, 3);
+	uint64_t o = 0;
+	CHECK(a.alloc(3072, o));
+	CHECK(o == 0);
+}
+
 TEST_CASE("[DeferredRangeAllocator] Random use never overlaps and gives everything back") {
 	DeferredRangeAllocator a;
 	const uint64_t base = 512;

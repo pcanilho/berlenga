@@ -11,6 +11,8 @@
 #   --raster          raster instead of path traced
 #   --frames=N        frames before the still (default 240); the last half are timed
 #   --out=PATH        still path (default user://cluster_lod.png)
+#   --fly=N           the camera flies 200 m down the rows and back over the first N frames (streaming and level
+#                     pool evictions run), then holds its start position until the still
 # With BERLENGA_CLUSTER_LOD_STATS=1 the engine prints CLUSTER_LOD lines: triangles the cuts trace against full detail
 # (needs cluster acceleration structures; none on lavapipe).
 # Prints CLUSTER_LOD_BENCH frames=.. cpu_ms=.. gpu_ms=.. prims=.. at the end.
@@ -109,7 +111,12 @@ func _ready() -> void:
 	var cpu := 0.0
 	var gpu := 0.0
 	var timed := 0
+	var fly := int(_arg("fly", "0"))
 	for f in frames:
+		if fly > 0:
+			# Out and back: 0 -> 200 m -> 0 over fly frames, then still at the start.
+			var t := clampf(float(f) / float(fly), 0.0, 1.0)
+			cam.position.z = 1.0 - 200.0 * (1.0 - absf(2.0 * t - 1.0))
 		await get_tree().process_frame
 		if f >= frames / 2:
 			cpu += RenderingServer.viewport_get_measured_render_time_cpu(_vp)
