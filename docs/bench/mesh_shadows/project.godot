@@ -8,3 +8,6 @@ run/main_scene="res://main.tscn"
 [rendering]
 anti_aliasing/quality/msaa_3d=0
 mesh_shading/cpu_devices=true
+mesh_shading/meshlets=true
+mesh_shading/shadow_passes=true
+mesh_shading/opaque_passes=true

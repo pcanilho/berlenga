@@ -985,6 +985,9 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 
 #ifdef MESH_SHADING_MESH
 void vertex_main() {
+	// The mesh stage draws only unculled draws (no cull list): the record is the task stage's instance offset.
+	vertex_instance_index = int(mesh_instance_offset);
+	vertex_record_fade = 0u;
 #else
 void main() {
 #ifdef MODE_VISIBILITY_IDS
