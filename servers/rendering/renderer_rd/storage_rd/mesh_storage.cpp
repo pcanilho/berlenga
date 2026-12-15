@@ -30,8 +30,11 @@
 
 #include "mesh_storage.h"
 
+#include "geometry_streaming.h"
+
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
@@ -238,10 +241,18 @@ MeshStorage::MeshStorage() {
 			skeleton_shader.default_skeleton_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, skeleton_shader.version_shader[0], SkeletonShader::UNIFORM_SET_SKELETON);
 		}
 	}
+
+	if (!OS::get_singleton()->get_environment("BERLENGA_GEOMETRY_STREAMING_SELFTEST").is_empty()) {
+		GeometryStreaming::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md
+	}
 }
 
 MeshStorage::~MeshStorage() {
-	// The builds run at low priority, a few at a time: the ones still queued skip their work rather than hold the exit.
+	// The builds run at low priority, a few at a time: the running ones stop at their next check rather than hold the exit.
+	for (ClusterBuild *build : cluster_build_queue) {
+		memdelete(build);
+	}
+	cluster_build_queue.clear();
 	for (ClusterBuild *build : cluster_builds) {
 		build->cancelled.set();
 	}
@@ -467,7 +478,7 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 // their shared borders locked, level after level. Every level's clusters go into one index buffer, each row
 // carrying its own group's simplified bounds and the bounds of the group it came from: the GPU draws a cluster when
 // its own group is too coarse for the view and the finer one fine enough, the cut Nanite draws, crack-free.
-static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
+static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 	const uint32_t index_size = p_index_16 ? 2 : 4;
 	const uint32_t vertex_count = p_positions.size() / 3;
@@ -532,7 +543,12 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		LocalVector<uint32_t> indices;
 	} out;
 	const LocalVector<float> &positions = p_positions;
+	// A cancelled build (its surface freed) stops after the group in hand: clodAbort is a Berlenga patch
+	// (thirdparty/meshoptimizer/patches), as clodBuild has no stop of its own and a scanned cliff runs for minutes.
 	clodBuild(config, mesh, [&](clodGroup p_group, const clodCluster *p_clusters, size_t p_cluster_count) -> int {
+		if (p_cancelled.is_set()) {
+			return clodAbort;
+		}
 		const int group_id = int(out.groups.size());
 		out.groups.push_back(p_group.simplified);
 		LocalVector<uint32_t> flipped;
@@ -557,7 +573,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		return group_id;
 	});
 	const uint32_t count = out.cluster_group.size();
-	if (count == 0) {
+	if (count == 0 || p_cancelled.is_set()) {
 		return false;
 	}
 	r_indices.resize(out.indices.size() * index_size);
@@ -596,6 +612,17 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 
 void MeshStorage::_cluster_build_task(void *p_build) {
 	ClusterBuild *build = static_cast<ClusterBuild *>(p_build);
+	_cluster_build_run(build);
+	// The copy of the surface's arrays goes as soon as the work ends (finished or cancelled), not when the renderer
+	// next collects the build: a freed mesh's arrays are held only while a worker still reads them.
+	build->data = RenderingServerTypes::SurfaceData();
+	if (build->cancelled.is_set()) {
+		build->levels.clear();
+	}
+}
+
+void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
+	ClusterBuild *build = p_build;
 	if (build->cancelled.is_set()) {
 		return;
 	}
@@ -606,7 +633,7 @@ void MeshStorage::_cluster_build_task(void *p_build) {
 	// Step 5c: one cluster LOD hierarchy in place of the discrete levels (their LODs stay for everything else).
 	if (build->lod) {
 		ClusterBuildLevel level;
-		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, level.indices, level.table, level.count)) {
+		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, build->cancelled, level.indices, level.table, level.count)) {
 			build->levels.push_back(level);
 			build->dag = true;
 			return;
@@ -654,6 +681,26 @@ void MeshStorage::process_cluster_builds() {
 		memdelete(build);
 		cluster_builds.remove_at_unordered(i);
 	}
+	_cluster_builds_submit();
+}
+
+void MeshStorage::_cluster_builds_submit() {
+	// As many as the pool runs low-priority tasks at once (its 0.3 ratio): more would only wait inside the pool
+	// holding their arrays, where here a waiting build of a freed surface is dropped at once.
+	const uint32_t running_max = MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
+	uint32_t taken = 0;
+	while (cluster_builds.size() < running_max && taken < cluster_build_queue.size()) {
+		ClusterBuild *build = cluster_build_queue[taken++];
+		build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, false, "Mesh clusters");
+		cluster_builds.push_back(build);
+	}
+	if (taken) {
+		// Keep the rest in order (oldest first).
+		for (uint32_t i = taken; i < cluster_build_queue.size(); i++) {
+			cluster_build_queue[i - taken] = cluster_build_queue[i];
+		}
+		cluster_build_queue.resize(cluster_build_queue.size() - taken);
+	}
 }
 
 void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface) {
@@ -668,9 +715,18 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface) {
 	r_surface.cluster_level_count = 0;
 	r_surface.cluster_dag = false;
 	if (r_surface.cluster_build) {
-		for (ClusterBuild *build : cluster_builds) {
-			if (build->id == r_surface.cluster_build) {
-				build->cancelled.set(); // Skipped if not started yet; dropped when it finishes otherwise.
+		bool found = false;
+		for (uint32_t i = 0; i < cluster_build_queue.size(); i++) {
+			if (cluster_build_queue[i]->id == r_surface.cluster_build) {
+				memdelete(cluster_build_queue[i]); // Not started: its arrays go now.
+				cluster_build_queue.remove_at(i);
+				found = true;
+				break;
+			}
+		}
+		for (uint32_t i = 0; !found && i < cluster_builds.size(); i++) {
+			if (cluster_builds[i]->id == r_surface.cluster_build) {
+				cluster_builds[i]->cancelled.set(); // Stops at its next check; its arrays go when the worker leaves it.
 				break;
 			}
 		}
@@ -881,8 +937,8 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 			build->min_triangles = uint32_t(MAX(cluster_min, 1));
 			build->lod = cluster_lod && !mesh->cluster_lod_off;
 			s->cluster_build = build->id;
-			build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, false, "Mesh clusters");
-			cluster_builds.push_back(build);
+			cluster_build_queue.push_back(build);
+			_cluster_builds_submit();
 		}
 	}
 

@@ -532,17 +532,23 @@ public:
 		return s->lod_count > 0;
 	}
 
-	// The error (edge length) a LOD level was made at, as mesh_surface_get_lod() tests it; 0 for the full mesh.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
 		return reinterpret_cast<Mesh::Surface *>(p_surface)->lod_count;
 	}
 
+	// The error (edge length) a LOD level was made at, as mesh_surface_get_lod() tests it; 0 for the full mesh.
 	_FORCE_INLINE_ float mesh_surface_get_lod_edge_length(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		if (p_lod == 0 || p_lod > s->lod_count) {
 			return 0.0f;
 		}
 		return s->lods[p_lod - 1].edge_length;
+	}
+
+	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_index_count(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count ? s->index_count : s->lods[p_lod - 1].index_count;
 	}
 
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertices_drawn_count(void *p_surface) const {
@@ -840,14 +846,20 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
-		SafeFlag cancelled; // Its surface went, or the server is closing: a build not yet started skips its work.
+		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
 		// Results.
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
 	};
-	LocalVector<ClusterBuild *> cluster_builds;
+	// Builds wait here (main thread only) until a worker slot frees: at most _cluster_builds_running_max() run at
+	// once, so a scene that makes and frees meshes faster than the workers finish holds only the arrays of meshes
+	// still alive (a waiting build of a freed surface is dropped at once, its arrays with it).
+	LocalVector<ClusterBuild *> cluster_build_queue;
+	LocalVector<ClusterBuild *> cluster_builds; // submitted to the worker pool
 	uint64_t cluster_build_next = 1;
 	static void _cluster_build_task(void *p_build);
+	static void _cluster_build_run(ClusterBuild *p_build);
+	void _cluster_builds_submit();
 	void _surface_free_clusters(Mesh::Surface &r_surface);
 	// Attaches the builds the workers finished (from the renderer, once per frame).
 	void process_cluster_builds();
