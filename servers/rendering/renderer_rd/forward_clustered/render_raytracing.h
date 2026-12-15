@@ -52,6 +52,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/rendering_device.h"
@@ -1993,16 +1994,21 @@ class RenderRaytracing {
 	// docs/ideas/grass-rest-variants.md). Each variant (a one-copy MultiMesh the cull lists apart) is captured once with
 	// IN_RT_REST; a tile past the rest distance then traces each copy as an instance of its variant's BLAS, through
 	// node x record x RT_REST_TRANSFORM, instead of a capture of its own. The record pass writes each copy's variant and
-	// transform into the tile's rest records, kept until its inputs change.
+	// transform into the tile's rest records, kept until its inputs change; rest_records_compact.glsl then lists the
+	// live copies (those with a variant), and only those get TLAS records.
 	struct RestTile {
-		RID records; // 64 bytes a copy: RT_REST_TRANSFORM's rows, then RT_REST_VARIANT.
+		RID records; // 64 bytes a copy: RT_REST_TRANSFORM's rows, then RT_REST_VARIANT; then the live list, 4 bytes a copy.
 		uint64_t address = 0;
 		uint32_t copies = 0; // Copies the records hold.
 		uint32_t capacity = 0; // Copies the buffer holds.
+		uint32_t live = 0; // Copies on the live list, read back from the compaction.
+		uint32_t generation = 0; // Record passes copied in: a read-back count of an older one is dropped.
 		RTVertexCapture::Stamps inputs; // Of the records held.
 		uint64_t multimesh = 0; // Its MultiMesh's id: a surface cache reused for another starts over.
+		uint64_t set = 0; // Its variant set (RenderGeometryInstanceBase::rt_rest_variant_set) and its size when recorded.
+		uint32_t variant_count = 0;
 		uint32_t frame = 0; // Last frame it was listed.
-		bool ready = false; // Its records are written.
+		bool ready = false; // Its records are written and its live count read back.
 	};
 	HashMap<const void *, RestTile> rest_tiles; // By surface cache.
 	// Per variant set (RenderGeometryInstanceBase::rt_rest_variant_set): every variant captured when the TLAS was last
@@ -2014,9 +2020,33 @@ class RenderRaytracing {
 		uint32_t request = 0;
 		uint32_t arena_offset = 0;
 		uint32_t copies = 0;
+		uint64_t set = 0;
+		uint32_t variant_count = 0;
 		RTVertexCapture::Stamps inputs;
 	};
 	LocalVector<RestRecordCopy> rest_record_copies;
+	// Live counts of the tiles compacted in one frame, read back a few frames later (_apply_rest_live_counts()).
+	struct RestLivePending {
+		LocalVector<const void *> tiles;
+		LocalVector<uint32_t> generations;
+	};
+	HashMap<uint64_t, RestLivePending> rest_live_pending; // By read-back ticket.
+	struct RestLiveReadback {
+		uint64_t ticket = 0;
+		PackedByteArray data;
+	};
+	LocalVector<RestLiveReadback> rest_live_readbacks;
+	uint64_t rest_live_next_ticket = 0;
+	RID rest_live_count_buffer;
+	uint32_t rest_live_count_capacity = 0;
+	struct RestCompactShader {
+		RestRecordsCompactShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} rest_compact_shader;
+	static void _on_rest_live_counts_read(const PackedByteArray &p_data, uint64_t p_ticket);
+	void _apply_rest_live_counts();
 	// Per variant's geometry instance this frame: its captured entry, the BLAS rested copies trace.
 	struct RestVariantGeometry {
 		RT_GeometryData geometry;

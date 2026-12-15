@@ -749,8 +749,21 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		mm_records_shader.pipeline = RD::get_singleton()->compute_pipeline_create(mm_records_shader.version_shader);
 	}
 
+	// Live lists of rested grass tiles.
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		rest_compact_shader.shader.initialize(modes);
+		rest_compact_shader.version = rest_compact_shader.shader.version_create();
+		rest_compact_shader.version_shader = rest_compact_shader.shader.version_get_shader(rest_compact_shader.version, 0);
+		rest_compact_shader.pipeline = RD::get_singleton()->compute_pipeline_create(rest_compact_shader.version_shader);
+	}
+
 	_omm_initialize();
 }
+
+// The renderer that queued the rest live count read-backs (_on_rest_live_counts_read).
+static RenderRaytracing *_rt_rest_owner = nullptr;
 
 RenderRaytracing::~RenderRaytracing() {
 	for (KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
@@ -786,6 +799,12 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	_free_cage_buffers();
 	_free_rest_tiles();
+	if (_rt_rest_owner == this) {
+		_rt_rest_owner = nullptr;
+	}
+	if (rest_compact_shader.version.is_valid()) {
+		rest_compact_shader.shader.version_free(rest_compact_shader.version);
+	}
 	if (mm_records_shader.version.is_valid()) {
 		mm_records_shader.shader.version_free(mm_records_shader.version);
 	}
@@ -3620,6 +3639,8 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		RTVertexCapture::Stamps inputs;
 		Transform3D transform;
 		float distance_squared = 0.0f;
+		uint64_t set = 0;
+		uint32_t variant_count = 0;
 		bool operator<(const Candidate &p_other) const { return distance_squared < p_other.distance_squared; }
 	};
 	LocalVector<Candidate> candidates;
@@ -3640,10 +3661,18 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			}
 			RestTile &tile = rest_tiles[surf];
 			tile.frame = frame;
-			if (tile.multimesh != inst->data->base.get_id()) {
+			const LocalVector<RenderGeometryInstance *> *variants = p_render_data->rt_rest_variant_sets->getptr(inst->rt_rest_variant_set);
+			const uint32_t variant_count = variants ? variants->size() : 0;
+			if (tile.multimesh != inst->data->base.get_id() || tile.set != inst->rt_rest_variant_set || tile.variant_count != variant_count) {
+				// Another MultiMesh, or relinked: its records and live list start over.
 				tile.multimesh = inst->data->base.get_id();
+				tile.set = inst->rt_rest_variant_set;
+				tile.variant_count = variant_count;
 				tile.ready = false;
 				tile.inputs = RTVertexCapture::Stamps();
+			}
+			if (variant_count == 0) {
+				continue;
 			}
 			RTVertexCapture::Layout layout = _rt_capture_layout(surf->surface);
 			layout.instance_count = source.count;
@@ -3658,7 +3687,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 			}
 			const AABB &aabb = inst->transformed_aabb;
 			const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
-			candidates.push_back({ surf, layout, inputs, inst->transform, nearest.distance_squared_to(rest_view.camera) });
+			candidates.push_back({ surf, layout, inputs, inst->transform, nearest.distance_squared_to(rest_view.camera), tile.set, variant_count });
 		}
 	}
 	candidates.sort();
@@ -3684,6 +3713,8 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 		copy.request = r_requests.size();
 		copy.arena_offset = request.arena_offset;
 		copy.copies = c.layout.instance_count;
+		copy.set = c.set;
+		copy.variant_count = c.variant_count;
 		copy.inputs = c.inputs;
 		rest_record_copies.push_back(copy);
 		r_requests.push_back(request);
@@ -3695,6 +3726,7 @@ void RenderRaytracing::_collect_rest_records(const RenderDataRD *p_render_data, 
 // Moves this frame's recorded rest records from the capture arena into their tiles' buffers, which then trace.
 void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests) {
 	RD *rd = RD::get_singleton();
+	RestLivePending pending;
 	for (const RestRecordCopy &copy : rest_record_copies) {
 		if (copy.request >= p_requests.size() || !p_requests[copy.request].recorded) {
 			continue;
@@ -3706,16 +3738,88 @@ void RenderRaytracing::copy_rest_records(const LocalVector<RTCaptureRequest> &p_
 		if (copy.copies > tile->capacity || !tile->records.is_valid()) {
 			_free_rid_if_valid(tile->records);
 			tile->capacity = copy.copies;
-			tile->records = rd->storage_buffer_create(uint64_t(tile->capacity) * 64u, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			tile->records = rd->storage_buffer_create(uint64_t(tile->capacity) * 68u, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 			rd->set_resource_name(tile->records, "RT grass rest records");
 			tile->address = rd->buffer_get_device_address(tile->records);
 		}
 		rd->buffer_copy(capture_arena, tile->records, copy.arena_offset, 0, uint64_t(copy.copies) * 64u);
 		tile->copies = copy.copies;
+		tile->set = copy.set;
+		tile->variant_count = copy.variant_count;
 		tile->inputs = copy.inputs;
-		tile->ready = true;
+		// Traced again once its live count is back (_apply_rest_live_counts()).
+		tile->ready = false;
+		tile->live = 0;
+		tile->generation++;
+		pending.tiles.push_back(copy.surf);
+		pending.generations.push_back(tile->generation);
 	}
 	rest_record_copies.clear();
+	if (pending.tiles.is_empty() || !rest_compact_shader.pipeline.is_valid()) {
+		return;
+	}
+
+	// Each tile's live list, then their counts, read back.
+	const uint32_t count = pending.tiles.size();
+	if (count > rest_live_count_capacity || !rest_live_count_buffer.is_valid()) {
+		_free_rid_if_valid(rest_live_count_buffer);
+		rest_live_count_capacity = MAX(count, 64u);
+		rest_live_count_buffer = rd->storage_buffer_create(uint64_t(rest_live_count_capacity) * 4u);
+		rd->set_resource_name(rest_live_count_buffer, "RT grass rest live counts");
+	}
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, rest_compact_shader.pipeline);
+	for (uint32_t i = 0; i < count; i++) {
+		const RestTile &tile = rest_tiles[pending.tiles[i]];
+		Vector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, tile.records));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, rest_live_count_buffer));
+		RID uniform_set = rd->uniform_set_create(uniforms, rest_compact_shader.version_shader, 0, /*p_linear_pool=*/true);
+		ERR_CONTINUE(!uniform_set.is_valid());
+		const uint32_t push[4] = { tile.copies, tile.variant_count, i, 0 };
+		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+		rd->compute_list_set_push_constant(list, push, sizeof(push));
+		rd->compute_list_dispatch(list, 1, 1, 1);
+		rd->free_rid(uniform_set);
+	}
+	rd->compute_list_end();
+	const uint64_t ticket = rest_live_next_ticket++;
+	if (rd->buffer_get_data_async(rest_live_count_buffer, callable_mp_static(&RenderRaytracing::_on_rest_live_counts_read).bind(ticket), 0, count * 4u) == OK) {
+		_rt_rest_owner = this;
+		rest_live_pending.insert(ticket, pending);
+	}
+}
+
+// Called by RenderingDevice as it begins a later frame: applied before the next TLAS build.
+void RenderRaytracing::_on_rest_live_counts_read(const PackedByteArray &p_data, uint64_t p_ticket) {
+	if (_rt_rest_owner == nullptr) {
+		return;
+	}
+	RestLiveReadback readback;
+	readback.ticket = p_ticket;
+	readback.data = p_data;
+	_rt_rest_owner->rest_live_readbacks.push_back(readback);
+}
+
+// Tiles whose live count came back trace on their variants, unless a later record pass replaced their records.
+void RenderRaytracing::_apply_rest_live_counts() {
+	for (const RestLiveReadback &readback : rest_live_readbacks) {
+		const RestLivePending *pending = rest_live_pending.getptr(readback.ticket);
+		if (!pending) {
+			continue;
+		}
+		const uint32_t *counts = reinterpret_cast<const uint32_t *>(readback.data.ptr());
+		const uint32_t count = MIN(pending->tiles.size(), uint32_t(readback.data.size() / 4));
+		for (uint32_t i = 0; i < count; i++) {
+			RestTile *tile = rest_tiles.getptr(pending->tiles[i]);
+			if (tile && tile->generation == pending->generations[i] && counts[i] <= tile->copies) {
+				tile->live = counts[i];
+				tile->ready = true;
+			}
+		}
+		rest_live_pending.erase(readback.ticket);
+	}
+	rest_live_readbacks.clear();
 }
 
 // Uploads this frame's rest variant and rest tile tables (_add_rest_variant_records) for the record pass and hits.
@@ -3745,6 +3849,10 @@ void RenderRaytracing::_free_rest_tiles() {
 	rest_tiles.clear();
 	rest_sets_ready.clear();
 	rest_record_copies.clear();
+	rest_live_pending.clear();
+	rest_live_readbacks.clear();
+	_free_rid_if_valid(rest_live_count_buffer);
+	rest_live_count_capacity = 0;
 	rest_variant_geometry.clear();
 	rest_variant_table.clear();
 	rest_tile_table.clear();
@@ -9384,9 +9492,13 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	const RenderRaytracing::RestTile *tile = rt.rest_tiles.getptr(p_pending.mm_surf);
 	const LocalVector<RenderGeometryInstance *> *variants = render_data->rt_rest_variant_sets ? render_data->rt_rest_variant_sets->getptr(inst->rt_rest_variant_set) : nullptr;
 	const bool *set_ready = rt.rest_sets_ready.getptr(inst->rt_rest_variant_set);
-	if (!rt.has_mm_gpu_records() || !tile || !tile->ready || tile->copies != source.count || !variants || !set_ready || !*set_ready || !source.gpu_buffer.is_valid() || source.stride < 12) {
+	if (!rt.has_mm_gpu_records() || !tile || !tile->ready || tile->copies != source.count || !variants || tile->set != inst->rt_rest_variant_set || tile->variant_count != variants->size() ||
+			!set_ready || !*set_ready || !source.gpu_buffer.is_valid() || source.stride < 12) {
 		pending_surface_count++; // Back to its capture next frame (is_rest_surface()); missing for this one.
 		return false;
+	}
+	if (tile->live == 0) {
+		return true; // Every blade of the tile is gone at rest.
 	}
 	const uint32_t tile_slot = rt.rest_tile_table.size() / 8;
 	if (tile_slot > 0xFFFFu) {
@@ -9407,7 +9519,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		}
 		job.node[row * 4 + 3] = float(node.origin[row]);
 	}
-	job.count = source.count;
+	job.count = tile->live; // One record per live copy (rest_records_compact.glsl).
 	job.mm_first = source.current_offset * source.stride;
 	job.mm_stride = source.stride;
 	job.level_count = 0; // A rest variant job.
@@ -9455,6 +9567,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	job.entries[0] = *first;
 	job.entries[1] = variants->size();
 	job.entries[2] = tile_slot;
+	job.entries[3] = tile->copies * 16; // The live list's first word.
 	job.blas[0] = uint32_t(tile->address);
 	job.blas[1] = uint32_t(tile->address >> 32);
 
@@ -9942,6 +10055,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	rest_variant_table.clear();
 	rest_tile_table.clear();
 	_apply_cage_lod_readbacks();
+	_apply_rest_live_counts();
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
 	RTTlasBuilder builder(*this, p_render_data, ctx, r_captures, state);
 	for (const RID &blas : cage_blas) {

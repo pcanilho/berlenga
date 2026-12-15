@@ -37,19 +37,26 @@ of first builds at 500k triangles a frame (~8 tiles a frame).
   RenderRaytracing::rest_variant_geometry instead of the TLAS.
 - Record pass: per tile, the capture pipeline drawn with the IN_REST and RECORDS flags; vertex 0 of each copy writes
   RT_REST_TRANSFORM's rows and RT_REST_VARIANT (16 words) to the arena, copied into the tile's own buffer (64 B a copy).
+- Live list: right after the copy, rest_records_compact.glsl (one workgroup a tile, ordered scan, so the same on every
+  run) lists the copies with one of the tile's variants and an invertible, finite transform (4 B a copy after the
+  records); the count comes back by async read-back and the tile traces on its variants only from then on. A tile's
+  variant set or its size changing (relink) starts it over.
   Redone only when the node, records, material, globals or instance uniforms change (no TIME, no camera), nearest
   first, up to 2M points a frame. Unlisted tiles free theirs after 120 frames.
 - Rest: a linked tile rests (distance and budget rules of rt_vertex_far_rest) only once its set's variants have BLASes
-  and its records are written; until then it keeps its capture. No cages.
+  and its live count is back; until then it keeps its capture. No cages.
 - TLAS: multimesh_tlas_records.glsl rest variant jobs (level_count 0): world = node x record x RT_REST_TRANSFORM over
-  the variant's BLAS from the variant table; a dropped blade (negative variant) gets mask 0. One entry per variant and
+  the variant's BLAS from the variant table, one thread and one TLAS record per live copy: a dropped blade (negative
+  variant) has no record at all. (Writing dropped blades as mask-0 instances crashed lavapipe's traversal, as inactive
+  instances did for the cage LOD pick; they also cost TLAS rows.) One entry per variant and
   mirroring is shared by every tile of a set (RT_GEOM_FLAG_REST_VARIANT); the cage record table holds tile slot << 16 |
   copy, so a tile holds at most 65536 copies.
 - Hit: FLAG_REST_VARIANT reads the rest tile table (RaytracingParams::rt_rest_tiles: instance data address, layout,
   records address) for the copy's own record and RT_REST_TRANSFORM, sets IN_RT_REST true and runs vertex() on the
   variant's captured rest inputs with MODEL_MATRIX = node x record (the traced transform times RT_REST_TRANSFORM's
   inverse), as raster has it.
-- Memory per rested copy: 64 B of records + one TLAS instance (64 B), against a captured tile's points and BLAS.
+- Memory per rested copy: 68 B of records and live list + one TLAS instance (64 B) per live copy, against a captured
+  tile's points and BLAS.
 
 ## Checks
 - Cages bench `--mode=rigid --budget=1 --face-grove`: 0 cages, columns past the budget distance rigid.
