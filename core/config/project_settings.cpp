@@ -1838,6 +1838,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);
+	GLOBAL_DEF("rendering/forward_clustered/visibility_resolve", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::BOOL, "rendering/rendering_device/pipeline_cache/enable"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/rendering_device/pipeline_cache/save_chunk_size_mb", PROPERTY_HINT_RANGE, "0.000001,64.0,0.001,or_greater"), 3.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/max_size_mb", PROPERTY_HINT_RANGE, "1,2047,1"), 1024);
@@ -1854,6 +1855,15 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/pathtracing/cluster_lod", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cluster_lod_pixel_error", PROPERTY_HINT_RANGE, "0.1,8.0,0.05"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cluster_lod_budget_mb", PROPERTY_HINT_RANGE, "0,16384,1,suffix:MiB"), 2048.0);
+	// Meshlets for the mesh shading raster path, built on worker threads as static meshes are added.
+	GLOBAL_DEF_RST("rendering/mesh_shading/meshlets", false); // Off until a 4090 A/B.
+	// Shadow passes draw meshlet surfaces with task-shader culling; read every frame (for A/B runs).
+	GLOBAL_DEF("rendering/mesh_shading/shadow_passes", false);
+	// The camera's opaque passes (depth prepass and colour) likewise.
+	GLOBAL_DEF("rendering/mesh_shading/opaque_passes", false);
+	// The opaque colour pass skips meshlets behind the depth prepass (farthest-depth pyramid); read every frame.
+	GLOBAL_DEF("rendering/mesh_shading/occlusion_culling", true);
+	GLOBAL_DEF_RST("rendering/mesh_shading/cpu_devices", false);
 
 	GLOBAL_DEF_RST("rendering/rendering_device/d3d12/max_resource_descriptors", 65536);
 	custom_prop_info["rendering/rendering_device/d3d12/max_resource_descriptors"] = PropertyInfo(Variant::INT, "rendering/rendering_device/d3d12/max_resource_descriptors", PROPERTY_HINT_RANGE, "512,1000000");

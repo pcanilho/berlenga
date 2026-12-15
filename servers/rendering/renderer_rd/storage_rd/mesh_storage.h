@@ -45,6 +45,8 @@
 
 namespace RendererRD {
 
+struct MeshletJob;
+
 class MeshStorage : public RendererMeshStorage {
 public:
 	// Bumped when the cluster hierarchy build changes its output (page file names include it).
@@ -223,6 +225,18 @@ private:
 
 			uint32_t rt_invalidation_counter = 0; // Bump on geometry changes for RT cache invalidation.
 
+			// Meshlets for the mesh shading raster path, built on a worker after the surface is added
+			// (docs/ideas/raster-mesh-shader-clusters.md). meshlet_lods[0] is the full index buffer, then one
+			// range per LOD. Empty until built, and dropped for good when the geometry is edited in place.
+			struct MeshletRange {
+				uint32_t offset = 0; // First meshlet record.
+				uint32_t count = 0;
+			};
+			RID meshlet_buffer;
+			uint64_t meshlet_address = 0;
+			LocalVector<MeshletRange> meshlet_lods;
+			struct MeshletJob *meshlet_job = nullptr;
+
 			uint32_t render_index = 0;
 			uint64_t render_pass = 0;
 
@@ -267,6 +281,15 @@ private:
 	mutable RID_Owner<Mesh, true> mesh_owner;
 
 	uint64_t rt_invalidation_version = 0;
+
+	/* MESHLETS */
+
+	bool meshlets_enabled = false;
+	LocalVector<Mesh::Surface *> meshlet_pending;
+	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	void _meshlets_drop(Mesh::Surface *p_surface);
+	static void _meshlets_build_job(void *p_job);
+
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
 
 	/* Mesh Instance API */
@@ -299,6 +322,7 @@ private:
 				weight_update_list(this), array_update_list(this) {}
 	};
 
+	Vector<RD::VertexAttribute> _mesh_surface_vertex_attributes(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
@@ -656,6 +680,14 @@ public:
 		return s->aabb;
 	}
 
+	struct VertexFetch {
+		RID buffer; // Invalid: the location's default buffer.
+		uint32_t offset = 0; // Bytes to the first vertex's value.
+		uint32_t stride = 0;
+		RD::DataFormat format = RD::DATA_FORMAT_MAX;
+	};
+	void mesh_surface_get_vertex_fetch(void *p_surface, VertexFetch r_fetch[RSE::ARRAY_CUSTOM3 + 1]);
+
 	_FORCE_INLINE_ uint64_t mesh_surface_get_format(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->format;
@@ -744,13 +776,18 @@ public:
 		}
 	}
 
-	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count) const {
+	// A level with a negative edge length is shadow-only (RenderingServer::mesh_create_surface_data_from_arrays()):
+	// shadow passes (p_shadow) take it at its absolute error, every other pass skips it.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
 		int32_t current_lod = -1;
 		r_index_count = s->index_count;
 		for (uint32_t i = 0; i < s->lod_count; i++) {
-			float screen_size = s->lods[i].edge_length * p_model_scale / p_distance_threshold;
+			if (s->lods[i].edge_length < 0.0f && !p_shadow) {
+				continue;
+			}
+			float screen_size = Math::abs(s->lods[i].edge_length) * p_model_scale / p_distance_threshold;
 			if (screen_size > p_mesh_lod_threshold) {
 				break;
 			}
@@ -988,6 +1025,21 @@ public:
 	// The surface's GeometryStreaming id (group = its ClusterPages group index), 0xFFFFFFFF when it has no pages.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_streaming(void *p_surface) const {
 		return reinterpret_cast<Mesh::Surface *>(p_surface)->streaming_surface;
+	}
+
+	// Uploads finished meshlet builds. Called once a frame.
+	void meshlets_process();
+	bool meshlets_is_enabled() const { return meshlets_enabled; }
+	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
+	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
+			return false;
+		}
+		r_address = s->meshlet_address;
+		r_offset = s->meshlet_lods[p_lod].offset;
+		r_count = s->meshlet_lods[p_lod].count;
+		return true;
 	}
 
 	/* MULTIMESH API */
