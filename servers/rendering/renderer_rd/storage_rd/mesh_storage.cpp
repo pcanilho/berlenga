@@ -1306,6 +1306,74 @@ AABB MeshStorage::mesh_get_rest_aabb(RID p_mesh) const {
 }
 
 AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
+	AABB box = _mesh_get_own_aabb(p_mesh, p_skeleton);
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	if (mesh == nullptr) {
+		return box;
+	}
+	// Its parts' boxes, each grown by the scale the thinning gives its records at the deepest level they draw at.
+	for (const RID &part : mesh->parts) {
+		if (multimesh_owner.owns(part)) {
+			const AABB part_box = multimesh_get_thinned_aabb(part, mesh->parts_thin_step, -1);
+			box = box == AABB() ? part_box : box.merge(part_box);
+		}
+	}
+	return box;
+}
+
+void MeshStorage::mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->parts.clear();
+	for (const RID &part : p_multimeshes) {
+		mesh->parts.push_back(part);
+	}
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+AABB MeshStorage::multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level) {
+	const AABB box = _multimesh_get_aabb(p_multimesh);
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || p_step == 0 || multimesh->instances == 0 || multimesh->reach <= 0.0f) {
+		return box;
+	}
+	uint32_t level = MAX(p_level, 0);
+	if (p_level < 0) {
+		// The deepest level its mesh's surfaces have (a part draws at its own surface's level of detail).
+		const Mesh *part_mesh = mesh_owner.get_or_null(multimesh->mesh);
+		for (uint32_t i = 0; part_mesh && i < part_mesh->surface_count; i++) {
+			level = MAX(level, part_mesh->surfaces[i]->lod_count);
+		}
+	}
+	const uint32_t parts = multimesh->instances;
+	const float scale = Math::sqrt(float(parts) / float(MAX(parts_thinned(parts, p_step, level), 1u)));
+	// A record scaled by s about its origin reaches (s - 1) x its reach further.
+	return box.grow((scale - 1.0f) * multimesh->reach);
+}
+
+void MeshStorage::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	// The nearest of the steps the shaders take (RenderForwardClustered::assembly_thin_parts()).
+	static const float keep[4] = { 1.0f, 0.75f, 0.5f, 0.375f };
+	uint32_t step = 0;
+	for (uint32_t i = 1; i < 4; i++) {
+		if (Math::abs(p_keep_per_level - keep[i]) < Math::abs(p_keep_per_level - keep[step])) {
+			step = i;
+		}
+	}
+	if (mesh->parts_thin_step != step) {
+		mesh->parts_thin_step = step;
+		mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB); // Thinned parts grow (mesh_get_aabb()).
+	}
+}
+
+uint32_t MeshStorage::mesh_get_parts_thin_step(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh ? mesh->parts_thin_step : 0;
+}
+
+AABB MeshStorage::_mesh_get_own_aabb(RID p_mesh, RID p_skeleton) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, AABB());
 
@@ -2217,6 +2285,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		multimesh->buffer = RID();
 		multimesh->uniform_set_2d = RID(); //cleared by dependency
 		multimesh->uniform_set_3d = RID(); //cleared by dependency
+		multimesh->assembly_uniform_sets.clear(); // Cleared by dependency.
 	}
 
 	if (multimesh->data_cache_dirty_regions) {
@@ -2392,6 +2461,52 @@ RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, u
 	uniforms.push_back(us);
 	multimesh->cull_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 	return multimesh->cull_compute_set;
+}
+
+RID MeshStorage::multimesh_get_3d_assembly_uniform_set(RID p_multimesh, RID p_part, RID p_shader, uint32_t p_set) const {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	const MultiMesh *part = multimesh_owner.get_or_null(p_part);
+	if (multimesh == nullptr || part == nullptr || !multimesh->buffer.is_valid() || !part->buffer.is_valid()) {
+		return RID();
+	}
+	const RID *found = multimesh->assembly_uniform_sets.getptr(p_part);
+	if (found && RD::get_singleton()->uniform_set_is_valid(*found)) {
+		return *found;
+	}
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 0;
+	u.append_id(multimesh->buffer);
+	uniforms.push_back(u);
+	RD::Uniform us;
+	us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	us.binding = 1;
+	us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+	uniforms.push_back(us);
+	RD::Uniform ua;
+	ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	ua.binding = 2;
+	ua.append_id(part->buffer);
+	uniforms.push_back(ua);
+	const RID set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
+	multimesh->assembly_uniform_sets[p_part] = set;
+	return set;
+}
+
+uint32_t MeshStorage::multimesh_get_assembly_word(RID p_part) const {
+	const MultiMesh *part = multimesh_owner.get_or_null(p_part);
+	if (part == nullptr || !part->buffer.is_valid() || part->xform_format != RSE::MULTIMESH_TRANSFORM_3D || part->indirect) {
+		return 0;
+	}
+	// The shaders read the first half of the buffer (static records: a part MultiMesh with motion vectors holds the
+	// same records in both halves once settled).
+	const uint32_t records = multimesh_get_instances_to_draw(p_part);
+	const uint32_t stride = part->stride_cache / 4;
+	if (records == 0 || records >= (1u << 24) || stride > 7) {
+		return 0;
+	}
+	return records | (stride << 24) | (part->uses_colors ? (1u << 27) : 0) | (part->uses_custom_data ? (1u << 28) : 0);
 }
 
 bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const {
@@ -2667,11 +2782,24 @@ void MeshStorage::_multimesh_mark_all_dirty(MultiMesh *multimesh, bool p_data, b
 
 void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p_data, int p_instances) {
 	ERR_FAIL_COND(multimesh->mesh.is_null());
+	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
+	// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
+	// multimesh_get_thinned_aabb()).
+	float reach = 0.0f;
+	if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
+		for (int i = 0; i < p_instances; i++) {
+			const float *data = p_data + multimesh->stride_cache * i;
+			const Basis b(data[0], data[1], data[2], data[4], data[5], data[6], data[8], data[9], data[10]);
+			for (int c = 0; c < 8; c++) {
+				reach = MAX(reach, float(b.xform(mesh_aabb.get_endpoint(c)).length()));
+			}
+		}
+	}
+	multimesh->reach = reach;
 	if (multimesh->custom_aabb != AABB()) {
 		return;
 	}
 	AABB aabb;
-	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
 	for (int i = 0; i < p_instances; i++) {
 		const float *data = p_data + multimesh->stride_cache * i;
 		Transform3D t;

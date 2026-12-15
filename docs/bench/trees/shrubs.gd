@@ -26,6 +26,9 @@ func _check(ok: bool, what: String) -> void:
 		fails += 1
 
 func _low_foliage(m: Mesh, p_frac: float) -> float:
+	# Leaves instanced as shoots (mesh parts) are read back as plain surfaces.
+	if m is ArrayMesh and not (m as ArrayMesh).get_parts().is_empty():
+		m = PlantGenerator.flatten_parts(m)
 	var b := m.get_aabb()
 	var cut := b.position.y + b.size.y * p_frac
 	var low := 0

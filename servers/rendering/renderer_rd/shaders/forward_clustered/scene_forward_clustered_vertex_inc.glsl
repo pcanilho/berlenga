@@ -79,6 +79,12 @@ void vertex_shader(vec3 vertex_input,
 
 	mat4 matrix;
 	mat4 read_model_matrix = model_matrix;
+	// ASSEMBLY_MATRIX, ASSEMBLY_CUSTOM: the plant (assembly) a vertex belongs to, in world space, and its custom data. A
+	// mesh part's are its owner's (RenderingServer.mesh_set_parts): the instance (a single instance's part), or the
+	// instance times the MultiMesh record it is drawn under. Any other draw is its own assembly: MODEL_MATRIX (the
+	// record's transform included), INSTANCE_CUSTOM.
+	mat4 assembly_matrix = model_matrix;
+	vec4 assembly_custom = vec4(0.0);
 
 	if (sc_multimesh()) {
 		//multimesh, instances are for it
@@ -150,6 +156,25 @@ void vertex_shader(vec3 vertex_input,
 
 		if (sc_multimesh_has_custom_data()) {
 			instance_custom = transforms.data[offset];
+		}
+
+		assembly_custom = instance_custom;
+		if (ASSEMBLY_PART_COUNT != 0u) {
+			// Under the record: owner space to the record's, then the part record's own colour and custom data.
+			assembly_matrix = model_matrix * transpose(matrix);
+			matrix = assembly_part_rows() * matrix;
+			uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE + 3u;
+			if (ASSEMBLY_PART_HAS_COLOR) {
+#ifdef COLOR_USED
+				color_interp *= assembly_parts.data[o];
+#endif
+				o += 1u;
+			}
+			instance_custom = ASSEMBLY_PART_HAS_CUSTOM ? assembly_parts.data[o] : vec4(0.0);
+		} else if (ASSEMBLY_OWNER_SINGLE) {
+			assembly_custom = vec4(0.0);
+		} else {
+			assembly_matrix = model_matrix * transpose(matrix);
 		}
 
 #endif
@@ -659,7 +684,7 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 		} else {
 			matrix = mat4(transforms.data[offset + 0], transforms.data[offset + 1], transforms.data[offset + 2], vec4(0.0, 0.0, 0.0, 1.0));
 		}
-		matrix = transpose(matrix);
+		matrix = transpose(assembly_part_rows() * matrix);
 #ifndef USE_DOUBLE_PRECISION
 		model_matrix = model_matrix * matrix;
 #endif
@@ -705,8 +730,18 @@ void vertex_stage_main() {
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
 		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
 		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
-		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
-		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+		// A mesh part under MultiMesh records draws records x part records instances: the record's slot, then the part.
+		uint raw_instance = uint(RAW_INSTANCE_INDEX);
+		// Its draw's records start at its band's list start (band x count x views); each draws the first
+		// assembly_band_parts part records (thinned per level of detail).
+		uint parts = ASSEMBLY_PART_COUNT;
+		uint kept = max(draw_call.assembly_band_parts, 1u);
+		uint rel = parts != 0u ? raw_instance - draw_call.assembly_band_base * parts : raw_instance;
+		uint record_slot = parts != 0u ? draw_call.assembly_band_base + rel / kept : raw_instance;
+		vertex_assembly_part = parts != 0u ? rel % kept : 0u;
+		vertex_assembly_scale = parts != 0u ? sqrt(float(parts) / float(kept)) : 1.0;
+		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : int(record_slot);
 		vertex_record_fade = cull_entry >> 24u;
 #ifdef MODE_VISIBILITY_IDS
 		// A GPU-culled record's key: its slot in the job's list region (draw's list start + record), unique per job

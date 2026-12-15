@@ -2694,8 +2694,8 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
 		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
-		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES) {
-			continue;
+		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES || (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK)) {
+			continue; // Mesh parts under MultiMesh records aren't captured.
 		}
 		const AABB &aabb = inst->transformed_aabb;
 		const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
@@ -3624,6 +3624,9 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 		RTInstanceSource source;
 		if (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
 			continue;
+		}
+		if (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) {
+			continue; // Traced from its rest mesh (RTTlasBuilder::_gather_mm_surfaces()).
 		}
 		const Transform3D capture_to_world = merged && source.world_space ? Transform3D() : inst->transform;
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
@@ -4698,6 +4701,11 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 	const bool merged = inst->data->base_type != RSE::INSTANCE_MESH;
 	RTInstanceSource source;
 	if (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+		return true;
+	}
+	// A mesh part under MultiMesh records is traced from its rest mesh (RTTlasBuilder::_gather_mm_surfaces()).
+	if (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) {
+		record.flags |= RT_PLAN_INSTANCE_NO_CAPTURE_SURFACES;
 		return true;
 	}
 
@@ -7646,6 +7654,9 @@ private:
 		RTSurfaceGroupKey key;
 		bool transparent;
 		uint32_t layer_mask;
+		// A mesh part under these MultiMesh records (RenderingServer.mesh_set_parts): the part's merged BLAS is entered
+		// once per record, at the instance's transform times the record's. RID(): the source's own instance.
+		RID owner_records;
 		uint32_t instance_uniforms_ofs = 0xFFFFFFFFu;
 		float instance_alpha = 1.0f;
 		uint32_t material_flags = 0;
@@ -8126,7 +8137,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 				continue;
 			}
 			const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
-			if (!merged && !pending.source.particles && !pending.bake.captured) {
+			if (!merged && !pending.source.particles && !pending.bake.captured && !pending.owner_records.is_valid()) {
 				fallbacks.push_back({ i, instance_data });
 			} else {
 				surfaces.persistable = false;
@@ -8292,6 +8303,12 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	if (!_rt_instance_source(p_inst.data->base_type, p_inst.data->base, source)) {
 		return false;
 	}
+	// A mesh part under the base's records (RenderingServer.mesh_set_parts): its source is the part MultiMesh, merged
+	// into one BLAS shared by every owner, entered once per owner record (_add_merged_mm_surface()).
+	const bool under_records = !is_particles && p_inst.assembly_part.is_valid() && (p_inst.assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK);
+	if (under_records && !_rt_multimesh_source(p_inst.assembly_part, source)) {
+		return false;
+	}
 	bool persistable = !is_particles;
 	// The CPU mirror of the records is only read for expanded surfaces (one TLAS entry per record, or a merge that
 	// falls back to them); captured ones (vertex() captured: grass, plants in wind) read the GPU buffer only. It is
@@ -8323,7 +8340,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 
 		PendingMMSurface pending;
 		const bool uses_trails = (mm_surf->flags & SurfaceCache::FLAG_USES_PARTICLE_TRAILS) && source.trail_steps > 1;
-		const bool captured = rt._resolve_captured_mm(mm_surf, captures, pending.capture_entry, pending.capture_action, pending.bake);
+		const bool captured = !under_records && rt._resolve_captured_mm(mm_surf, captures, pending.capture_entry, pending.capture_action, pending.bake);
 		// Trail ribbons are only shaped by the vertex shader, so they can't be traced from mesh vertices.
 		persistable = persistable && !captured && !uses_trails;
 		if (uses_trails && !captured) {
@@ -8337,7 +8354,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		// A surface whose vertex() is captured but has no capture yet (its first one waits for the dynamic budget) is
 		// left out until it has one: its bare mesh can be far from what vertex() makes of it (a grass blade's mesh is a
 		// unit strip that the shader bends into a blade), and a missing surface for a frame is better than a wrong one.
-		if (!captured && !is_particles && RenderRaytracing::is_capture_surface(mm_surf, RenderRaytracing::read_capture_mode())) {
+		if (!captured && !is_particles && !under_records && RenderRaytracing::is_capture_surface(mm_surf, RenderRaytracing::read_capture_mode())) {
 			persistable = false;
 			// rt_vertex_far_rest past the rest distance: its rest mesh is a true stand-in, out of view for good and in
 			// view until its first capture comes (so a plant turning into view never drops out for a frame). In view it
@@ -8366,6 +8383,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, pending.key, pending.material_flags);
 		pending.transparent = transparent;
 		pending.layer_mask = p_inst.layer_mask;
+		pending.owner_records = under_records ? p_inst.data->base : RID();
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
 		pending.instance_alpha = _instance_alpha(p_inst);
 		// Captured positions already include the billboard.
@@ -8390,6 +8408,9 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	}
 	if (needs_cpu_records) {
 		mesh_storage->multimesh_get_local_data_ptr(source.base);
+	}
+	if (under_records) {
+		mesh_storage->multimesh_get_local_data_ptr(p_inst.data->base); // The owner records, read per entry.
 	}
 	return persistable;
 }
@@ -8906,6 +8927,23 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		if (!src.particles && p_pending.bake.billboard_index == UINT32_MAX && (geom.flags & RT_GEOM_FLAG_CAPTURED) == 0 && first_field >= 12 && first_field != UINT32_MAX) {
 			geom.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
 		}
+	}
+	if (p_pending.owner_records.is_valid()) {
+		// A mesh part under MultiMesh records: one entry per owner record over the part's merged BLAS.
+		RTInstanceSource owner;
+		const float *owner_data = _rt_multimesh_source(p_pending.owner_records, owner) ? mesh_storage->multimesh_get_local_data_ptr(owner.base) : nullptr;
+		if (!owner_data) {
+			return true; // Nothing to enter (and nothing to expand: the part is drawn under records only).
+		}
+		for (uint32_t r = 0; r < owner.count; r++) {
+			const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
+			const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
+			const uint32_t facing_flags = _push_tlas_instance(world, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+			_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
+					prev_world != world ? _push_motion_transform(prev_world) : -1);
+		}
+		_record_stats(mark, owner.count, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * owner.count, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
+		return true;
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
