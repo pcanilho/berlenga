@@ -3957,25 +3957,30 @@ void VegetationField3D::_lazy_near_update(const Vector3 &p_camera) {
 		// Instanced shoots (trees.md 9j): the near mesh's leafy twigs as prototype MultiMeshes in the tree's space,
 		// shared by every tree of the variant; each tree draws them under its own transform, with the near cell's
 		// range and crossfade.
-		if (p_mesh->has_meta(SNAME("tree_shoots"))) {
-			const Array parts = p_mesh->get_meta(SNAME("tree_shoots"));
-			for (uint32_t t = 0; t < c.xforms.size(); t++) {
-				for (int k = 0; k + 1 < parts.size(); k += 2) {
-					const Ref<MultiMesh> smm = parts[k + 1];
-					if (smm.is_null()) {
-						continue;
-					}
-					MultiMeshInstance3D *si = memnew(MultiMeshInstance3D);
-					si->set_multimesh(smm);
-					si->set_transform(c.xforms[t]);
-					si->set_lod_bias(_lod_scale(c.xforms));
-					si->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
-					si->set_visibility_range_end(c.range);
-					si->set_visibility_range_end_margin(margin);
-					c.near->add_child(si, false, INTERNAL_MODE_BACK);
-					// The tree's foot for its leaf shader (wind height, tree hashes): one value for all its shoots.
-					si->set_instance_shader_parameter(SNAME("shoot_tree_root"), si->is_inside_tree() ? si->get_global_transform().origin : (c.near->get_transform() * c.xforms[t]).origin);
+		// A mesh's parts (instanced shoots, ArrayMesh.parts): the cell draws its trees from one MultiMesh, and a part
+		// can't hang under a MultiMesh record, so each tree draws them from nodes of its own (plant-assemblies.md, step 4)
+		// with the frame RenderingServer.mesh_set_parts would give them.
+		const Ref<ArrayMesh> am = p_mesh;
+		const TypedArray<MultiMesh> parts = am.is_valid() ? am->get_parts() : TypedArray<MultiMesh>();
+		for (uint32_t t = 0; t < c.xforms.size() && !parts.is_empty(); t++) {
+			for (int k = 0; k < parts.size(); k++) {
+				const Ref<MultiMesh> smm = parts[k];
+				if (smm.is_null()) {
+					continue;
 				}
+				MultiMeshInstance3D *si = memnew(MultiMeshInstance3D);
+				si->set_multimesh(smm);
+				si->set_transform(c.xforms[t]);
+				si->set_lod_bias(_lod_scale(c.xforms));
+				si->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
+				si->set_visibility_range_end(c.range);
+				si->set_visibility_range_end_margin(margin);
+				c.near->add_child(si, false, INTERNAL_MODE_BACK);
+				const Transform3D owner = si->is_inside_tree() ? si->get_global_transform() : c.near->get_transform() * c.xforms[t];
+				si->set_instance_shader_parameter(SNAME("assembly_origin"), owner.origin);
+				si->set_instance_shader_parameter(SNAME("assembly_basis_x"), owner.basis.get_column(0));
+				si->set_instance_shader_parameter(SNAME("assembly_basis_y"), owner.basis.get_column(1));
+				si->set_instance_shader_parameter(SNAME("assembly_basis_z"), owner.basis.get_column(2));
 			}
 		}
 		c.far->set_visibility_range_fade_mode(GeometryInstance3D::VISIBILITY_RANGE_FADE_SELF);
@@ -4636,6 +4641,67 @@ void VegetationField3D::prime_mesh_stats(const Ref<Mesh> &p_mesh, const TypedArr
 	_foot_radius(p_mesh, 1e9f, arrays);
 }
 
+// An image's mean colour (linear) over its opaque texels (alpha at least 0.5), sampled on a 64 x 64 grid; alpha 0
+// where it has none (or no image).
+Color VegetationField3D::_image_opaque_mean(const Ref<Image> &p_image) {
+	if (p_image.is_null() || p_image->is_empty()) {
+		return Color(0, 0, 0, 0);
+	}
+	Ref<Image> img = p_image->duplicate();
+	if (img->is_compressed()) {
+		img->decompress();
+	}
+	img->convert(Image::FORMAT_RGBA8);
+	const int step = MAX(1, MAX(img->get_width(), img->get_height()) / 64);
+	double tr = 0.0, tg = 0.0, tb = 0.0, tw = 0.0;
+	for (int y = 0; y < img->get_height(); y += step) {
+		for (int x = 0; x < img->get_width(); x += step) {
+			const Color px = img->get_pixel(x, y);
+			if (px.a < 0.5f) {
+				continue;
+			}
+			const Color l = px.srgb_to_linear();
+			tr += l.r;
+			tg += l.g;
+			tb += l.b;
+			tw += 1.0;
+		}
+	}
+	if (tw <= 0.0) {
+		return Color(0, 0, 0, 0);
+	}
+	return Color(tr / tw, tg / tw, tb / tw, 1.0f);
+}
+
+// What a texture is, for the albedo memo's key, the same in every launch: its content key where it was made
+// (prime_texture_stats), else its file. Not a built-in texture's path: a set loaded from the world cache holds its
+// textures under a temporary file of that launch ("berlenga_plant_set_<pid>_..res::ImageTexture_x"), so a key on it
+// never matched and every textured plant was read back again at each warm launch (valley log, 14 Dec). Else (a
+// texture made elsewhere, unsaved) the object itself, for this launch.
+uint32_t VegetationField3D::_texture_look(const Ref<Texture2D> &p_texture) {
+	static const StringName key = SNAME("_vegetation_texture_key");
+	if (p_texture->has_meta(key)) {
+		return uint32_t(int64_t(p_texture->get_meta(key)));
+	}
+	const String path = p_texture->get_path();
+	if (path.is_resource_file()) {
+		return path.hash();
+	}
+	return hash_murmur3_one_64(uint64_t(p_texture->get_instance_id()));
+}
+
+void VegetationField3D::prime_texture_stats(const Ref<Texture2D> &p_texture, const Ref<Image> &p_image) {
+	if (p_texture.is_null() || p_image.is_null() || p_image->is_empty()) {
+		return;
+	}
+	const Vector<uint8_t> data = p_image->get_data();
+	uint32_t h = hash_murmur3_buffer(data.ptr(), data.size());
+	h = hash_murmur3_one_32(uint32_t(p_image->get_format()), h);
+	h = hash_murmur3_one_32(uint32_t(p_image->get_width()) * 65536u + uint32_t(p_image->get_height()), h);
+	p_texture->set_meta(SNAME("_vegetation_texture_key"), int64_t(h));
+	p_texture->set_meta(SNAME("_vegetation_texture_mean"), _image_opaque_mean(p_image));
+}
+
 // A plant mesh's mean albedo as the plant shader draws it (linear): base_color times the vertex colour, the worn
 // share (vertex alpha) yellowed and browned as the shader does, by triangle area over every surface. The far shell's
 // colour, so the far stand has the near plants' own hue (a dry sward's gold, not its leaves' green).
@@ -4656,7 +4722,7 @@ Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<
 		looks = hash_murmur3_one_32(sm->get_shader_parameter(SNAME("dead_color")).hash(), looks);
 		const Ref<Texture2D> tex = sm->get_shader_parameter(SNAME("albedo_tex"));
 		if (tex.is_valid()) {
-			looks = hash_murmur3_one_32(tex->get_path().hash(), looks);
+			looks = hash_murmur3_one_32(_texture_look(tex), looks);
 			looks = hash_murmur3_one_32(tex->get_width() * 65536 + tex->get_height(), looks);
 		}
 	}
@@ -4694,35 +4760,22 @@ Color VegetationField3D::_mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArr
 		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(si);
 		if (sm.is_valid() && sm->get_shader_parameter(SNAME("albedo_tex")).get_type() == Variant::OBJECT) {
 			// Textured cards: their colour is the texture's (its mean, where opaque), white without it.
+			// Kept with the texture where it was made (prime_texture_stats), else read back (Texture2D.get_image).
 			const Ref<Texture2D> tex = sm->get_shader_parameter(SNAME("albedo_tex"));
-			Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
-			if (img.is_null() || img->is_empty()) {
+			static const StringName mean_key = SNAME("_vegetation_texture_mean");
+			Color mean(0, 0, 0, 0);
+			if (tex.is_valid() && tex->has_meta(mean_key)) {
+				mean = tex->get_meta(mean_key);
+			} else if (tex.is_valid()) {
+				if (OS::get_singleton()->is_stdout_verbose()) {
+					print_line(vformat("VegetationField3D: read back texture %s (%s).", tex->get_name(), tex->get_path()));
+				}
+				mean = _image_opaque_mean(tex->get_image());
+			}
+			if (mean.a <= 0.0f) {
 				return Color(0, 0, 0, 0); // Unknown: the far colour stands.
 			}
-			img = img->duplicate();
-			if (img->is_compressed()) {
-				img->decompress();
-			}
-			img->convert(Image::FORMAT_RGBA8);
-			const int step = MAX(1, MAX(img->get_width(), img->get_height()) / 64);
-			double tr = 0.0, tg = 0.0, tb = 0.0, tw = 0.0;
-			for (int y = 0; y < img->get_height(); y += step) {
-				for (int x = 0; x < img->get_width(); x += step) {
-					const Color px = img->get_pixel(x, y);
-					if (px.a < 0.5f) {
-						continue;
-					}
-					const Color l = px.srgb_to_linear();
-					tr += l.r;
-					tg += l.g;
-					tb += l.b;
-					tw += 1.0;
-				}
-			}
-			if (tw <= 0.0) {
-				return Color(0, 0, 0, 0);
-			}
-			base = Color(tr / tw, tg / tw, tb / tw);
+			base = Color(mean.r, mean.g, mean.b);
 		} else if (sm.is_valid()) {
 			const Variant bc = sm->get_shader_parameter(SNAME("base_color"));
 			if (bc.get_type() == Variant::COLOR) {

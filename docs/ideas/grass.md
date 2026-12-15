@@ -761,3 +761,34 @@ upright, so the tip hangs), the arch growing with the blade's height (smoothstep
 The wind still sets the lean, so gusts lay the arc over; an arched leaf turns its face up (its width across its
 bending plane). Arc in closed form: x = h (cos b0 - cos b) / db, y = h (sin b - sin b0) / db.
 The bamboo test shot uses it at 0.75 with blades 0.45 to 1.05 m, 11 mm wide, six segments.
+
+## Rest variants (path tracer, 15 Dec)
+
+Grass used to be "never rest" for the path tracer: every blade's shape is built in vertex(), so each tile needed a
+capture of its own, and the meadow held about 970 MB of the 1 GB capture budget. Past the animated radius the blades
+now stand still and trace as instances of a few shared blades (one BLAS each, instanced per blade), the way shipped
+titles trace far foliage (shared BLAS plus instances, Indiana Jones and the Great Circle; rigid past a cutoff,
+NVIDIA HPG 2026).
+
+A blade at rest is fixed by its record: height h (custom x times season_height), width w, the lean, the arch draw,
+and the bitten share of a grazed blade. Its shape is linear in h and w, so a canonical blade at height and width 1
+maps onto any blade by one affine transform in the blade's frame: x = width along its face (square to the lean for
+an arched or face-up blade, else the blade's own x), y = h up, z = h along the lean's way, then the lifts (rut depth,
+hay windrow, terracette step). Only the lean's angle, the arch and the bite change the shape, and those are binned:
+- the lean, 16 bins over 0 to 1.45 rad (off by at most 0.05 rad);
+- the bitten share, on the taper's square in thirds (an unbitten blade exact);
+- with blade_arch, the plain Bezier (a lying cut blade) plus 9 steps of the arch's share.
+That gives 64 variants for a plain sward and 640 for an arched one, each a few dozen triangles.
+
+Interface (render mode `rt_vertex_rest_variants` on the meadow material, the path tracer's side in the meadow work):
+- `IN_RT_REST` (bool, false everywhere but the path tracer's rest passes). With INSTANCE_CUSTOM.x < 0, vertex() draws
+  the canonical variant that `GrassField3D.get_rest_variant_custom()` names (captured once, at identity). On a real
+  record, vertex() draws that blade's own rest pose: every effect the world's maps hold (snow press, ruts, dormancy,
+  storm lodging, deer beds, flood combing, fire, hay, snowmelt mats, grazing, fairy rings, terracettes, climate, burn
+  regrowth), without wind, trampling or view facing. Flattening is in the rest pose by construction, with no map list
+  for the engine to keep in step.
+- vertex() writes `RT_REST_VARIANT` (int, negative: no record, the blade is gone) and `RT_REST_TRANSFORM` (mat4, the
+  record's own frame), so the traced copy is tile transform x record x RT_REST_TRANSFORM over that variant's BLAS. In
+  other passes both are throwaway locals.
+- Check: grass bench `GRASS_REST=ab --wind=0,0 --out=X.png` saves X_rest.png (rest pose) and X_restvar.png (each
+  blade as its variant through its transform); the pair shows the binning's error.

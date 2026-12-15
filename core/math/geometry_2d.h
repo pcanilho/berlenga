@@ -385,33 +385,22 @@ public:
 			return false;
 		}
 		const Vector2 *p = p_polygon.ptr();
-		Vector2 further_away(-1e20, -1e20);
-		Vector2 further_away_opposite(1e20, 1e20);
-
-		for (int i = 0; i < c; i++) {
-			further_away = further_away.max(p[i]);
-			further_away_opposite = further_away_opposite.min(p[i]);
-		}
-
-		// Make point outside that won't intersect with points in segment from p_point.
-		further_away += (further_away - further_away_opposite) * Vector2(1.221313, 1.512312);
-
-		int intersections = 0;
-		for (int i = 0; i < c; i++) {
+		// Even-odd crossings of a ray along +x with the half-open rule (Franklin's PNPOLY; Haines, "Point in Polygon
+		// Strategies", Graphics Gems IV): an edge counts only when one end is above the point and the other at or
+		// below, so a ray through a vertex is counted once, never twice. A ray to a fixed far point counted both
+		// edges at a vertex it passed through and called points far outside the polygon inside.
+		bool inside = false;
+		for (int i = 0, j = c - 1; i < c; j = i++) {
 			const Vector2 &v1 = p[i];
-			const Vector2 &v2 = p[(i + 1) % c];
-
-			Vector2 res;
-			if (segment_intersects_segment(v1, v2, p_point, further_away, &res)) {
-				intersections++;
-				if (res.is_equal_approx(p_point)) {
-					// Point is in one of the polygon edges.
-					return true;
-				}
+			const Vector2 &v2 = p[j];
+			if (get_closest_point_to_segment(p_point, v1, v2).is_equal_approx(p_point)) {
+				return true; // Point is in one of the polygon edges.
+			}
+			if ((v1.y > p_point.y) != (v2.y > p_point.y) && p_point.x < (v2.x - v1.x) * (p_point.y - v1.y) / (v2.y - v1.y) + v1.x) {
+				inside = !inside;
 			}
 		}
-
-		return (intersections & 1);
+		return inside;
 	}
 
 	static bool is_segment_intersecting_polygon(const Vector2 &p_from, const Vector2 &p_to, const Vector<Vector2> &p_polygon) {

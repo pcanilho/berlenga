@@ -416,6 +416,10 @@ public:
 		RID material_overlay;
 
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
+		// Internal instances drawing the base mesh's parts (mesh_set_parts), following this one's state.
+		LocalVector<RID> part_instances;
+		// Instance shader parameters set on it, handed to its parts (which declare their own).
+		HashMap<StringName, Variant> part_shader_parameters;
 
 		Transform3D transform;
 		bool teleported = false;
@@ -727,6 +731,22 @@ public:
 		bool shadow_budget_kept = false; // held a shadow under the budget last frame (hysteresis)
 
 		HashSet<Instance *> geometries;
+		// Rigid shadow reuse (positional_shadow/rigid_motion_reuse): each caster's transform in this light's space,
+		// kept while the pair lasts. A caster moved relative to the light counts among its moving casters for
+		// SHADOW_MOVING_FRAMES after; one that slid along with it stays among the still ones.
+		struct RigidRelation {
+			// As drawn into the still casters' part, or as at its last move relative to the light since.
+			Transform3D relation;
+			// This frame's (a cube's faces and a second camera meet the caster again in the same frame).
+			Transform3D seen;
+			uint64_t moved_frame = UINT64_MAX; // never
+			uint64_t seen_frame = UINT64_MAX;
+			uint64_t seen_pass = 0; // the shadow update that last met it (a cube meets it once per face it is in)
+			bool seen_moving = false;
+		};
+		HashMap<Instance *, RigidRelation> rigid_relations;
+		// Moved since its shadow was last drawn: its matrices are stale, so it is not held back by moving_caster_update.
+		bool moved_since_drawn = false;
 
 		Instance *baked_light = nullptr;
 
@@ -756,6 +776,8 @@ public:
 		bool static_shadow_dirty = true;
 		// The set of moving casters last drawn: when one stops (or starts), the still part changes.
 		uint64_t moving_signature = 0;
+		// The set of still casters last drawn (rigid reuse): a still part is kept while it is the same.
+		uint64_t still_signature = 0;
 		// A directional light's cascades as last drawn, kept for a frame that does not redraw
 		// the far ones: the frame, the camera and the light's direction they were drawn for.
 		// The light's direction last frame, and its turn since (sine of the angle, and the axis), for building
@@ -790,7 +812,7 @@ public:
 			int64_t depth_step = 0;
 			Size2i size;
 			bool reverse_cull = false;
-			// The window's lower corner in texels of the light's plane, and the layer of the two that holds it.
+			// The window's lower corner in texels of the light's plane, and the texture of the light's pool that holds it.
 			int64_t origin_x = 0;
 			int64_t origin_y = 0;
 			int layer = 0;
@@ -1173,7 +1195,35 @@ public:
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
 	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size = 0.0);
-	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature);
+	// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md): one positional light's shadow update, telling its casters
+	// apart by their transform relative to it.
+	struct RigidShadowPass {
+		InstanceLightData *light = nullptr;
+		Transform3D to_light; // world to the light's space (the space its shadow map is drawn in)
+		Vector3 light_origin;
+		real_t texel_per_m = 0.0; // a shadow texel's size per metre from the light
+		real_t z_near = 0.0;
+		uint64_t frame = 0;
+		uint64_t light_moved_frame = 0;
+		uint64_t pass = 0; // this update's number (two cameras may update a light in one frame)
+		uint64_t still_signature = 0;
+	};
+	uint64_t rigid_shadow_passes = 0;
+	// Small moving casters left out of a positional shadow (positional_shadow/moving_caster_min_screen_radius):
+	// the camera this update's shadows are for, set by _light_instance_update_shadow.
+	struct SmallCasterCull {
+		real_t min_radius = 0.0; // of the screen; 0: off
+		Vector3 eye;
+		real_t screen_multiple = 0.0;
+		bool orthogonal = false;
+	} small_caster_cull;
+	bool _small_moving_caster(const Instance *p_instance) const;
+	static bool _rigid_reuse_enabled();
+	bool _rigid_shadow_pass_begin(RigidShadowPass &r_pass, Instance *p_light_instance, const Transform3D &p_light_transform, RID p_shadow_atlas, real_t p_texel_per_uv, real_t p_z_near);
+	static bool _rigid_caster_moving(RigidShadowPass &p_pass, Instance *p_instance, bool &r_first_in_pass);
+	static void _rigid_shadow_pass_end(RigidShadowPass &p_pass, bool p_static_redraw);
+	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature, RigidShadowPass *p_rigid = nullptr);
+	static bool _static_shadow_changed(InstanceLightData *p_light, uint64_t p_moving_signature, const RigidShadowPass *p_rigid);
 	uint32_t max_shadows_used = 0;
 
 	RendererSceneRender::RenderSDFGIData render_sdfgi_data[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
@@ -1246,6 +1296,15 @@ public:
 	virtual Variant instance_geometry_get_shader_parameter_default_value(RID p_instance, const StringName &p_parameter) const;
 
 	virtual void mesh_generate_pipelines(RID p_mesh, bool p_background_compilation);
+
+	/* MESH PARTS */
+
+	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
+	void _instance_update_parts(Instance *p_instance);
+	void _part_set_frame(RID p_part, const Transform3D &p_owner);
+	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
+	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
+	virtual void mesh_parts_free(RID p_mesh);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();
 
@@ -1340,6 +1399,7 @@ public:
 		real_t rt_min_size_ratio = 0.0;
 	} cull;
 
+	static int _cached_cascade_free_layer(const InstanceLightData *p_light, int p_cascade);
 	void _plan_cached_cascade(InstanceLightData *p_light, int p_cascade, const Cull::Shadow::Cascade &p_cascade_data, RID p_light_instance, RID p_light_base, const LocalVector<ShadowStillCaster> &p_still, RendererSceneRender::RenderShadowData &r_shadow_data);
 
 	struct VisibilityCullData {
