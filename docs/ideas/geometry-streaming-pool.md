@@ -424,3 +424,28 @@ non-Nanite path asks for it:
   ~152, still byte-identical to release off; `BERLENGA_MESH_BUFFER_FLIP=200,230` (frames off the page path) restores
   them (0.2 ms) and the still after matches again, also with the vertex path to the end. Path traced: held, never
   released, as intended for now.
+
+## Streaming gate (15 Dec)
+
+`docs/bench/geometry_streaming/run_gate.sh BINARY [OUT]` (about 8 minutes on lavapipe, 1280x720, raster pages): two
+fields of 12 distinct rocks each (320-segment spheres, ~100k triangles, 72-byte vertices) 1.5 km apart; the camera
+settles in field A, teleports to B. Three runs: pool 256 MB ("big"), a quarter of the pages field A needs ("quarter"),
+and the big pool at the pixel error the quarter run scaled to ("scaled").
+
+Pass rule, replacing the plan's "no crop under 45 dB at a quarter of the need": `page_overflows=0` and
+`scaled_differing_px=0`. A short pool must cost exactly what its quality scaling says and nothing else; the scaling's
+own visual cost (`min_crop_db`) is reported, not gated, since at a quarter it is the 85/70 rule running into the
+0.3 floor (UE's `r.Nanite.Streaming.QualityScaling` minimum, 3.33x the error), which no crop threshold can make
+lossless.
+
+Lavapipe, PR 546 + the two fixes below: `page_overflows=0 scaled_differing_px=0 settle_frames=25
+quarter_settle_frames=29 min_crop_db=27.9 quarter_scale=3.333 quarter_pool_mb=6 need_pages=194`.
+
+What it caught:
+- Pool slots were not 128 KB aligned when the pool buffer is suballocated (any pool under ~8 MB on lavapipe; VMA
+  places small buffers at any 256 B offset). Residency words keep the group's index in the low bits of the page
+  address, so the mesh stage read pages at wrong addresses: a segfault in lavapipe's JIT, a device loss on a GPU.
+  The pool now allocates one page more and starts slot 0 at the first aligned address (`slot_base`).
+- With 72-byte vertices the old page layout estimate (16-byte cluster records) overflows a page ("Group 90 needs
+  131088 bytes"); the leaves thread's fix (32-byte records + alignment slack, CLUSTER_DAG_VERSION 3) makes it 0.
+  At 40 or 56 bytes the rocks' groups stay under a page (max 120 KB), which is why the leaves bench found it first.
