@@ -103,6 +103,28 @@ simplification), cut at a 1 px error for a 60 degree, 1080p view, each cut raste
   about twice the triangles of 16 px²; 64 px² lands near dilation alone. The 4090 A/B picks the default (4, 16, 0).
 - At 15 px the bound keeps 4-6% of the triangles of a bamboo clump: that range belongs to the far foliage step.
 
+### Meadow gate (15 Dec, lavapipe, docs/bench/paged_leaves)
+
+The bamboo meadow's species (bamboo near mesh x40, silver grass x400, mugwort x300, paspalum x400) with their own
+plant materials, flagged as the field flags them, from standing height at 960x540; coverage = lit share of the still.
+Reference: vertex path with mesh LOD threshold 0. Main with PR 554.
+
+| Path | Coverage vs reference | PSNR | Worst 256 px crop |
+|---|---|---|---|
+| vertex path, own LODs | -0.2% | 38.9 dB | 36.5 dB |
+| pages, default pixel error, frame 60 | -0.8% | 31.9 dB | 28.4 dB |
+| pages, full detail, frame 75 (settled) | -0.2% | 35.9 dB | 31.9 dB |
+| pages, full detail, frame 40 (pages still loading) | -4.8% | 30.7 dB | 27.7 dB |
+
+- Settled coverage is within 2% on every path. No path reaches 45 dB crops against the reference, the vertex path
+  with its own LODs included: alpha-tested cards differ pixel by pixel (paged plants skip the card reduction by
+  design, IN_CLUSTER_PAGES). Judge crops on the 4090 at 2560x1440 against the same reference, not at 45 dB.
+- While pages load, plants whose finer groups are requested show bare stalks for a few frames, and MultiMesh jobs
+  past their entry room (sized from a readback) drop clusters that frame (PAGE_RASTER_STATS overflows). Both settle
+  by frame 75 here. Repeated paged runs are byte-identical.
+- The meadow floor-walk bench (docs/bench/vegetation --floor) builds no foliage pages: its floor meshes are under
+  rendering/gpu_driven/cluster_culling_min_triangles (4096).
+
 ## API shared with the streaming thread
 
 Unit of residency: the hierarchy's **group** (clodBuild group: contiguous clusters with one own sphere and error and one
