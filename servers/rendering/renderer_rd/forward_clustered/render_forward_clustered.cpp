@@ -3062,6 +3062,9 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || inst->mesh_instance.is_valid() || inst->mirror || inst->dither_fade) {
 			continue;
 		}
+		if (inst->assembly != 0) {
+			continue; // a mesh part: its vertex stage places it by its part records (the resolve's draw call has none)
+		}
 		if (info.uses_lightmap || info.cull_command != 0 || info.cluster_job != 0) {
 			continue;
 		}
