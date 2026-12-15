@@ -78,6 +78,8 @@ Beech stand (`STAND_BEECH`), 1280x720 raster. The ground truth is a 16384 px 32-
 - Beech stand inside view, lavapipe, against the 16384 px ground truth (MultiMesh GPU culling off for the run, see
   below): 62.73 M -> 61.57 M shadow triangles (-1.8%), 25.617 -> 25.615 dB. The stand's trees now draw most twigs
   through instanced shoots (trees.md 9j), whose prototype twigs are not in the bark mesh, so the stand gains less.
+- Same view with MultiMesh GPU culling on (the cull fix PR 554 merged in), ground truth also culled: 49.49 M -> 48.11 M
+  shadow triangles (-2.8%), 25.577 -> 25.574 dB; base vs twigs 45.2 dB.
 - Prototype twigs tried and dropped: a shadow-only two-ring level on the shoot prototypes' twig surface gave
   62.73 M -> 60.83 M (-3.0%) but 24.883 dB, and the camera's visible triangles moved too (36.76 M -> 36.48 M), so a
   negative key on a MultiMesh part's mesh changes more than its shadow. Not shipped; reported to the parts owner.
