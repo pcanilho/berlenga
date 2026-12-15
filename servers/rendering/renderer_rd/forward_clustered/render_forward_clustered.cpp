@@ -1334,8 +1334,11 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 }
 
 void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append) {
+	// BERLENGA_INSTANCE_APPEND_REMAP=1 (tests): every append maps a new buffer, as a list that outgrows its buffer
+	// mid-frame does (the elements already filled must come back unchanged; Precheck's shadow append smoke).
+	static const bool append_remap = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_APPEND_REMAP") == "1";
 	if (p_req_element_count > 0) {
-		if (instance_buffer[p_render_list].get_size(0u) < p_req_element_count * sizeof(SceneState::InstanceData)) {
+		if (instance_buffer[p_render_list].get_size(0u) < p_req_element_count * sizeof(SceneState::InstanceData) || (append_remap && p_append)) {
 			instance_buffer[p_render_list].uninit();
 			uint32_t new_size = Math::nearest_power_of_2_templated(MAX(uint64_t(INSTANCE_DATA_BUFFER_MIN_SIZE), p_req_element_count));
 			instance_buffer[p_render_list].set_storage_size(0u, new_size * sizeof(SceneState::InstanceData));
@@ -1358,11 +1361,21 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 	// If p_offset == 0, grow_instance_buffer resets and increment the buffer.
 	// If this behavior ever changes, _render_shadow_begin may need to change.
 	scene_state.grow_instance_buffer(p_render_list, p_offset + element_total, p_offset != 0u);
+	SceneState::InstanceData *mirror = nullptr;
+	if (p_render_list == RENDER_LIST_SECONDARY) {
+		scene_state.secondary_mirror.resize(p_offset + element_total);
+		mirror = scene_state.secondary_mirror.ptr();
+	}
 	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
-		// The old buffer was replaced for another larger one. We must start copying from scratch.
-		element_total += p_offset;
-		p_offset = 0u;
+		// A new buffer was mapped (a larger one, or the next in the ring): the elements before this fill come back from
+		// the mirror as they were filled, for the view they were filled for.
 		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
+		if (p_offset > 0u && mirror) {
+			memcpy(scene_state.curr_gpu_ptr[p_render_list], mirror, p_offset * sizeof(SceneState::InstanceData));
+		} else {
+			element_total += p_offset; // No mirror (a list only filled whole): fill it from the start again.
+			p_offset = 0u;
+		}
 	}
 
 	if (p_render_info) {
@@ -1446,6 +1459,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		memcpy(&instance_data.compressed_aabb_position[3], &cull_list, sizeof(uint32_t));
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
+		if (mirror) {
+			mirror[i + p_offset] = instance_data;
+		}
 		if (fill_instance_capture && i + p_offset >= fill_instance_capture_from) {
 			(*fill_instance_capture)[i + p_offset - fill_instance_capture_from] = instance_data;
 		}
@@ -3910,11 +3926,14 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	const uint32_t job_views = job.views == 0 ? 1 : ((job.views >> 24) & 0xF);
 	c.element_multi_view = job.views != 0;
 	const uint32_t command = c.commands.size() / 5;
-	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), command + c.command_spill + bands), uint64_t(UINT32_MAX)));
-	if (command + bands > c.command_capacity) {
+	// A forced (multi-view) job's commands were held back when it was forced: its element is the only one that draws it.
+	const uint32_t held = forced ? c.forced_commands - MIN(c.forced_commands, bands) : c.forced_commands;
+	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(command) + c.command_spill + held + bands), uint64_t(UINT32_MAX)));
+	if (uint64_t(command) + held + bands > c.command_capacity) {
 		c.command_spill += bands;
 		return 0;
 	}
+	c.forced_commands = held;
 	for (uint32_t b = 0; b < bands; b++) {
 		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, _mm_band_lod(p_lod_index, band_skip, b)));
 		c.commands.push_back(0); // instance count, from the band's counter
@@ -6806,6 +6825,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	// cascade beside it in CullListViews. The job draws with the first cascade's element; the others' are dropped.
 	static const bool multi_view_jobs = !OS::get_singleton()->has_environment("BERLENGA_SHADOW_VIEW_JOBS") || OS::get_singleton()->get_environment("BERLENGA_SHADOW_VIEW_JOBS") != "0";
 	mm_cull.forced_job.clear();
+	mm_cull.forced_commands = 0;
 	struct ViewGroup {
 		uint32_t mask = 0;
 		uint32_t lods[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
@@ -6829,9 +6849,20 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 				continue; // In one cascade: its own job.
 			}
 			const uint32_t job = _mm_cull_multi_view_job(kv.key, view_culls, kv.value.lods, kv.value.mask);
-			if (job != 0xFFFFFFFF) {
-				mm_cull.forced_job.insert(kv.key, job);
+			if (job == 0xFFFFFFFF) {
+				continue;
 			}
+			// The job draws with one element for every cascade it covers (the others' are dropped below), so its draw
+			// commands must be there when that element is filled: held back now, or the cascades keep their own elements
+			// (an element whose commands ran out draws whole, in its own cascade only).
+			const uint32_t bands = mm_cull.jobs[job].lod_bands;
+			const uint64_t commands = uint64_t(mm_cull.commands.size() / 5) + mm_cull.forced_commands + bands;
+			mm_cull.command_needed = uint32_t(MIN(MAX(uint64_t(mm_cull.command_needed), commands + mm_cull.command_spill), uint64_t(UINT32_MAX)));
+			if (commands > mm_cull.command_capacity) {
+				continue;
+			}
+			mm_cull.forced_commands += bands;
+			mm_cull.forced_job.insert(kv.key, job);
 		}
 	}
 
@@ -6883,6 +6914,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		_mm_cull_clear_view();
 	}
 	mm_cull.forced_job.clear();
+	mm_cull.forced_commands = 0;
 	render_list[RENDER_LIST_SECONDARY].elements.resize(write);
 	render_list[RENDER_LIST_SECONDARY].element_info.resize(write);
 	// Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw, each instance
@@ -6933,6 +6965,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			rl.elements[render_list_from + i] = elements[i];
 			rl.element_info[render_list_from + i] = infos[i];
 			gpu[render_list_from + i] = capture[keys[i].index];
+			scene_state.secondary_mirror[render_list_from + i] = capture[keys[i].index];
 			const bool same = i > 0 && keys[i].mergeable && keys[i - 1].mergeable && keys[i].key1 == keys[i - 1].key1 && keys[i].key2 == keys[i - 1].key2 && keys[i].mirror == keys[i - 1].mirror && i - run_from < RenderElementInfo::MAX_REPEATS;
 			if (!same) {
 				for (uint32_t j = run_from; j < i; j++) {
@@ -6949,9 +6982,10 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			p_views[0].render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += int(draws_after) - int(draws_before);
 		}
 	} else {
-		// As filled (and again if a later view's fill grew the buffer and filled it anew with that view's state).
+		// As filled (the mirror kept each view's elements if a later view's fill mapped a new buffer).
 		for (uint32_t i = 0; i < merged_count; i++) {
 			scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY][render_list_from + i] = capture[i];
+			scene_state.secondary_mirror[render_list_from + i] = capture[i];
 		}
 	}
 	for (uint32_t v = p_count; v < 4; v++) {

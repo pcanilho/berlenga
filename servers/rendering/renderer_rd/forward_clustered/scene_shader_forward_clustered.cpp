@@ -1740,7 +1740,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
 		actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;
 		actions.global_buffer_array_variable = "global_shader_uniforms.data";
-		actions.instance_uniform_index_variable = "instances.data[instance_index_interp].instance_uniforms_ofs";
+		// instance_index_interp carries a GPU-culled MultiMesh record's visibility fade in its top byte (step 4).
+		actions.instance_uniform_index_variable = "instances.data[instance_index_interp & 0xFFFFFFu].instance_uniforms_ofs";
 
 		actions.check_multiview_samplers = true;
 		actions.screen_texture_second_layer = true;
