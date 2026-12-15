@@ -313,9 +313,9 @@ jobs:
           key: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
           restore-keys: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|
 
+      - uses: ./.github/actions/apt-update
       - name: Install build dependencies
         run: |
-          sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
 
       - name: Setup Python and SCons
@@ -413,10 +413,11 @@ jobs:
           key: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
           restore-keys: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|
 
+      - uses: ./.github/actions/apt-update
+        if: matrix.b.platform == 'linuxbsd'
       - name: Install build dependencies
         if: matrix.b.platform == 'linuxbsd'
         run: |
-          sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
 
       - name: Setup Python and SCons
