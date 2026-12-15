@@ -591,7 +591,7 @@ private:
 		LocalVector<Transform3D> xforms;
 	};
 	LocalVector<PartProto> part_protos;
-	bool bamboo_parts = false;
+	bool bamboo_parts = true;
 	struct BambooTwig {
 		Transform3D tb; // Its base frame (z along it).
 		Vector3 side, branch_y;
