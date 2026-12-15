@@ -1550,6 +1550,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_PATH_TRACER"] = "false";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_RT_REST"] = "false"; // The path tracer's rest capture runs vertex() only, never this pass.
 		actions.renames["PI"] = String::num(Math::PI);
 		actions.renames["TAU"] = String::num(Math::TAU);
 		actions.renames["E"] = String::num(Math::E);
