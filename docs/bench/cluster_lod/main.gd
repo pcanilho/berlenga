@@ -11,6 +11,8 @@
 #   --raster          raster instead of path traced
 #   --frames=N        frames before the still (default 240); the last half are timed
 #   --out=PATH        still path (default user://cluster_lod.png)
+#   --tangents        rocks with tangents
+#   --compress        compressed vertex attributes (16-bit positions, axis-angle normal and tangent)
 #   --fly=N           the camera flies 200 m down the rows and back over the first N frames (streaming and level
 #                     pool evictions run), then holds its start position until the still
 # With BERLENGA_CLUSTER_LOD_STATS=1 the engine prints CLUSTER_LOD lines: triangles the cuts trace against full detail
@@ -46,6 +48,12 @@ func _rock(segments: int) -> ArrayMesh:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	st.create_from(mesh, 0)
 	st.generate_normals()
+	if _args.has("tangents"):
+		st.generate_tangents()
+	if _args.has("compress"):
+		var compressed := ArrayMesh.new()
+		compressed.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, st.commit_to_arrays(), [], {}, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
+		return compressed
 	return st.commit()
 
 func _material() -> Material:
