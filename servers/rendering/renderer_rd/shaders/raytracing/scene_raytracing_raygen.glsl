@@ -699,7 +699,7 @@ bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rn
 	r_ps.next_ray_dir = p_dir;
 	path_pack(payload, r_ps);
 	payload_set_cone_width(payload, p_width);
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(r_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(r_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	r_ps = path_unpack(payload);
 	return r_ps.hit_t >= 0.0;
 }
@@ -1329,7 +1329,7 @@ bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_d
 	ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
 	ps.next_ray_dir = sky ? r.dir : normalize(x3 - ro);
 	path_pack(payload, ps);
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ro, 0.001, w1, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ro, 0.001, w1, 10000.0, 0);
 	ps = path_unpack(payload);
 	if (!(ps.hit_t > 0.0) || (ps.packed_bounces_flags & RT_IR_SURFACE_FLAG) == 0u) {
 		return false;
@@ -1472,7 +1472,7 @@ vec3 rt_hgi_trace(uvec2 p_pixel, uint p_frame, vec3 p_origin, vec3 p_dir, uint p
 		ps.hit_t = -1.0;
 		path_pack(payload, ps);
 		payload_set_cone_width(payload, cone_width);
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, rt_sbt_ray_type(ps.packed_bounces_flags), 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
 		ps = path_unpack(payload);
 		if (bounce == 1u) {
 			r_first_hit_t = ps.hit_t;
@@ -2034,7 +2034,7 @@ void main() {
 			for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
 				hitObjectEXT hitObject;
-				hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				hitObjectTraceRayEXT(hitObject, tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 				// surfaces share the default material's, whose shading then branches on the material. Two bits for
 				// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -2053,7 +2053,7 @@ void main() {
 				reorderThreadEXT(hitObject, ser_hint, end_hint ? 3u : 2u);
 				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-				traceRayEXT(tlas, RT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
+				traceRayEXT(tlas, camera_segment ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, 0, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 				if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 					break;
