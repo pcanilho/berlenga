@@ -678,12 +678,19 @@ void MeshStorage::process_cluster_builds() {
 		if (mesh && build->surface < mesh->surface_count && mesh->surfaces[build->surface]->cluster_build == build->id && build->levels.size()) {
 			Mesh::Surface *s = mesh->surfaces[build->surface];
 			s->cluster_levels = memnew_arr(Mesh::Surface::ClusterLevel, build->levels.size());
+			s->cluster_index_16 = build->index_16;
+			// The visibility resolve and the software rasterizer read the clusters' indices by address (where the
+			// surface's own buffers have addresses: ray tracing).
+			BitField<RD::BufferCreationBits> cluster_index_flags = 0;
+			if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+				cluster_index_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			}
 			s->cluster_level_count = build->levels.size();
 			for (uint32_t l = 0; l < build->levels.size(); l++) {
 				const ClusterBuildLevel &level = build->levels[l];
 				const uint32_t index_count = level.indices.size() / (build->index_16 ? 2 : 4);
 				Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
-				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false);
+				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false, cluster_index_flags);
 				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
 				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
 				cl.count = level.count;

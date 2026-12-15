@@ -102,6 +102,28 @@ materials.
 - 4090 line for plan-v25: the valley view, software raster off / on in one launch, prepass and frame GPU ms, lane
   ratio and the SW_RASTER line.
 
+## As built (15 Dec 2026)
+
+- Cluster split in `multimesh_cull.glsl` MODE_CLUSTER (job flag 16): a cluster wholly in front of the near plane, at most
+  32 px in radius on screen, whose estimated mean edge (projected radius x sqrt(2 pi / triangles)) is at most
+  `software_raster_max_edge_px`, is appended to the list at cull set 0 binding 15 instead of counted for a draw.
+  The colour pass's re-cull never appends. Past the list's capacity clusters stay in hardware.
+- Lone meshes drawn by clusters for the resolve (job flag 8, instance flag 17): the fill writes the cluster's first
+  triangle as first instance, the vertex stage takes it back out of the instance index and the IDs carry it plus
+  gl_PrimitiveID, so the resolve indexes the cluster index buffer. The resolve now takes these elements.
+- `software_raster.glsl`: MODE_SEED packs the hardware prepass depth into a 64-bit buffer, MODE_RASTER takes one
+  workgroup per cluster, one thread per triangle: the vertex stage's transform (doubles too), 8 sub-pixel bits rounded
+  to even, top-left rule, clockwise front faces, z / w linear in screen space clipped to [0, 1], atomicMax of
+  depth << 32 | (slot + 1) << 7 | triangle. `software_raster_emit.glsl` writes the won pixels' depth and IDs
+  (y bit 30 set). A normal-roughness resolve variant (MODE_RENDER_DEPTH + MODE_RENDER_NORMAL_ROUGHNESS) fills those
+  pixels' normals before SSAO/SSR read them; the colour pass's resolve shades them. All before the depth pyramid.
+- Scene set 1 bindings 56/57 were not needed: the passes are their own shaders.
+- Lavapipe, 640x360, 54 dense spheres + one near sphere + ground, TAA off, SSAO on, one frame each:
+  cluster LOD on, edge 2 px: 126 clusters in software, 1 pixel differs (1/255) from software raster off.
+  Cluster LOD off, every cluster that fits (BERLENGA_SW_RASTER_ALL=1): 2,641 clusters, 1 pixel differs (1/255).
+- Not built yet: vertices shared through shared memory per cluster (each thread transforms its three corners),
+  MultiMesh records, streamed page pairs (PR 546), a per-cluster longest-edge bound from the build.
+
 ## Sources
 
 - Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021 Advances.

@@ -142,6 +142,7 @@ private:
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
 			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
+			bool cluster_index_16 = false; // the cluster index buffers' format
 			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
 
 			AABB aabb;
@@ -584,6 +585,20 @@ public:
 		r_index_array = s->cluster_levels[p_lod].index_array;
 		r_table = s->cluster_levels[p_lod].table;
 		return s->cluster_levels[p_lod].count;
+	}
+
+	// The index buffer behind mesh_surface_get_clusters()'s index array (device addressable where ray tracing is), and
+	// whether its indices are 16 bit.
+	_FORCE_INLINE_ RID mesh_surface_get_cluster_index_buffer(void *p_surface, uint32_t p_lod, bool &r_index_16) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (s->cluster_dag) {
+			p_lod = 0;
+		}
+		if (p_lod >= s->cluster_level_count) {
+			return RID();
+		}
+		r_index_16 = s->cluster_index_16;
+		return s->cluster_levels[p_lod].index_buffer;
 	}
 
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
