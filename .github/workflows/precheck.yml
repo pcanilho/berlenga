@@ -106,9 +106,9 @@ jobs:
             precheck-linux-editor-v2|
             release-linux-x86_64-editor-single|
 
+      - uses: ./.github/actions/apt-update
       - name: Install build dependencies, lavapipe, SPIR-V tools
         run: |
-          sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin clang mesa-vulkan-drivers xvfb spirv-tools
 
       - name: Setup Python and SCons
