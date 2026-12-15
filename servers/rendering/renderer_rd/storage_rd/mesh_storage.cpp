@@ -878,6 +878,17 @@ static String _mesh_cached_page_file(const RenderingServerTypes::SurfaceData &p_
 	return p_cache.path_join(String::hex_encode_buffer(digest, 16) + ".begf");
 }
 
+// A cached page file this hierarchy can use: present, its tables in bounds and as many groups as the hierarchy has.
+// Anything else (a truncated file, a crash mid-write before the rename existed) is rebuilt and written again.
+static bool _mesh_page_file_readable(const String &p_path, const MeshStorage::ClusterPages &p_pages) {
+	if (!FileAccess::exists(p_path)) {
+		return false;
+	}
+	GeometryPageBuilder::Output tables;
+	LocalVector<GeometryPageFile::PageEntry> entries;
+	return GeometryPageFile::load_tables(p_path, tables, entries) == OK && tables.group_page.size() == p_pages.groups.size();
+}
+
 // Writes the pages to p_path and checks the file reads back; on success the pages leave system memory (r_pages is
 // freed) and the surface streams from the file, else p_path is cleared and the pages stay in memory (stage A).
 static void _mesh_save_page_file(GeometryPageBuilder::Output *&r_pages, String &r_path) {
@@ -897,8 +908,21 @@ static void _mesh_save_page_file(GeometryPageBuilder::Output *&r_pages, String &
 	if (err == OK) {
 		err = GeometryPageFile::load_tables(tmp, check, entries);
 	}
-	if (err == OK && (check.pages.size() != r_pages->pages.size() || check.root_pages.size() != r_pages->root_pages.size())) {
+	if (err == OK && (check.pages.size() != r_pages->pages.size() || check.root_pages.size() != r_pages->root_pages.size() || check.group_page.size() != r_pages->group_page.size())) {
 		err = ERR_FILE_CORRUPT;
+	}
+	// Every page reads back byte for byte before the in-memory copy goes (once per surface and file).
+	for (uint32_t i = 0; err == OK && i < check.root_pages.size(); i++) {
+		if (check.root_pages[i].size() != r_pages->root_pages[i].size() || memcmp(check.root_pages[i].ptr(), r_pages->root_pages[i].ptr(), check.root_pages[i].size()) != 0) {
+			err = ERR_FILE_CORRUPT;
+		}
+	}
+	for (uint32_t i = 0; err == OK && i < r_pages->pages.size(); i++) {
+		Vector<uint8_t> bytes;
+		err = GeometryPageFile::read_page(tmp, entries[i], bytes);
+		if (err == OK && (bytes.size() != r_pages->pages[i].size() || memcmp(bytes.ptr(), r_pages->pages[i].ptr(), bytes.size()) != 0)) {
+			err = ERR_FILE_CORRUPT;
+		}
 	}
 	if (err == OK) {
 		Ref<DirAccess> dir = DirAccess::create_for_path(tmp);
@@ -993,7 +1017,7 @@ void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 			build->dag = true;
 			if (build->stream && !build->cancelled.is_set()) {
 				build->page_file = _mesh_cached_page_file(build->data, *pages, build->page_cache);
-				if (build->page_file.is_empty() || !FileAccess::exists(build->page_file)) {
+				if (build->page_file.is_empty() || !_mesh_page_file_readable(build->page_file, *pages)) {
 					build->page_output = _mesh_build_geometry_pages(build->data, positions, *pages);
 					_mesh_save_page_file(build->page_output, build->page_file);
 				}
