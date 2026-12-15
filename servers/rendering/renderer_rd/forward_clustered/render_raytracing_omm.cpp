@@ -216,7 +216,8 @@ RTOmmEntry *RenderRaytracing::_omm_request(const void *p_surf, uint32_t p_surfac
 
 	RID mesh = surf->owner->data->base;
 	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
-		mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(mesh);
+		// A part under the base's records draws its part MultiMesh's mesh (RenderingServer.mesh_set_parts).
+		mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(surf->owner->assembly_part.is_valid() ? surf->owner->assembly_part : mesh);
 	}
 	if (mesh.is_null()) {
 		return nullptr;
