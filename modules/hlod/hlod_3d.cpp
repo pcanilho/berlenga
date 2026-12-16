@@ -788,7 +788,8 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 	}
 	const Ref<ShaderMaterial> im = m->surface_get_material(0);
 	if (!sways && im.is_valid()) {
-		im->set_shader_parameter(SNAME("stiffness"), 1.0e6);
+		im->set_shader_parameter(SNAME("wind_bend"), 0.0f); // plant_impostor.cpp's lean: no bend, no wind.
+		im->set_shader_parameter(SNAME("wind_lin"), 0.0f);
 	}
 	// Block compression where this build has an encoder (editor builds: BC7 by cvtt): a quarter of RGBA8's memory.
 	// The atlases already carry their mips (the albedo's keep their coverage), which compress() keeps.

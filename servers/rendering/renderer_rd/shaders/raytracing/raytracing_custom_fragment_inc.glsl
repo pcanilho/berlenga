@@ -103,9 +103,17 @@ rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 // A merged MultiMesh: the BLAS holds every instance baked into the node's space, while raster runs vertex() on the
 // mesh with MODEL_MATRIX = node x instance. Give vertex() the same: the hit in the instance's own space, and the
 // instance's transform folded into the model matrices.
+mat4 rt_ixf = mat4(1.0);
+mat3 rt_ixf_inv3 = mat3(1.0);
+// The traced frame in the node's space: a capture restores it as it is after vertex() (only an orthogonal instance
+// transform would bring it back exactly through the instance's space).
+mat3 rt_node_modelview_normal_matrix = rt_modelview_normal_matrix;
+vec3 rt_node_normal = normal;
+vec3 rt_node_tangent = tangent;
+vec3 rt_node_binormal = binormal;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
-	mat4 rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
-	mat3 rt_ixf_inv3 = inverse(mat3(rt_ixf));
+	rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.
 	normal = normalize(transpose(mat3(rt_ixf)) * normal);
@@ -121,9 +129,6 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 // Captured geometry already went through vertex(); re-running it must only produce the varyings.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
 vec3 rt_captured_vertex = vertex;
-vec3 rt_captured_normal = normal;
-vec3 rt_captured_tangent = tangent;
-vec3 rt_captured_binormal = binormal;
 #ifdef RT_HIT_ATTRIBS_DECLARED
 // The hit point is already displaced: give vertex() the rest pose raster gives it, when the capture kept it
 // (shaders whose varyings, UV, UV2 or COLOR outlive vertex()). Otherwise vertex() sees the displaced point.
@@ -135,6 +140,15 @@ if (rt_captured) {
 		normal = rt_rest_tbn.normal;
 		tangent = rt_rest_tbn.tangent;
 		binormal = rt_rest_tbn.binormal;
+		if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
+			// The rest block is in the capture's space, as the positions: a merged MultiMesh's node space, with the
+			// instance's transform applied. vertex() takes its inputs in the instance's own space (the transform is in
+			// MODEL_MATRIX above), as raster gives them: take it back out, as for the hit point.
+			vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
+			normal = normalize(transpose(mat3(rt_ixf)) * normal);
+			tangent = normalize(rt_ixf_inv3 * tangent);
+			binormal = normalize(rt_ixf_inv3 * binormal);
+		}
 	}
 }
 #endif
@@ -144,11 +158,11 @@ if (rt_captured) {
 
 if (rt_captured) {
 	vertex = rt_captured_vertex;
-	normal = rt_captured_normal;
-	tangent = rt_captured_tangent;
-	binormal = rt_captured_binormal;
+	normal = rt_node_normal;
+	tangent = rt_node_tangent;
+	binormal = rt_node_binormal;
 	rt_modelview_matrix = rt_default_modelview_matrix;
-	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
+	rt_modelview_normal_matrix = rt_node_modelview_normal_matrix;
 }
 
 // Post-vertex transform: object-space -> view-space (mirrors rasterizer post-vertex,

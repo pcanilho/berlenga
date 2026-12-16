@@ -158,6 +158,27 @@ Cloud result (bench defaults, 4 cascades, plants sway 0.02 m, 240 frames, means 
 1,730 -> 1,161, primitives 1.23 M -> 0.50 M (uncached 4,059 / 1.86 M). Worst 256 px tile against uncached 45.6 dB
 with and without the bound (the turning sun's margin, unchanged); bound against no bound 61.5 dB.
 
+## Rigged trees: a bound from their bone poses (15 Dec 2026)
+
+TreeWind3D trees sway by their bones: it rewrites their MultiMesh records (bones_per_instance records per tree) every
+frame they are solved, which marked them changed, so every cascade redrew them every frame whatever their texel. UE 5.7
+bounds skinned Nanite foliage from its skinning matrices rather than a worst-case World Position Offset
+(https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage); the same here. TreeGenerator stores
+each bone's reach (`tree_bone_reach`: the furthest vertex skinned to it, from its pivot). For a solved pose a vertex
+v of bone b moves |P_b v - v| <= |P_b c - c| + |M_b - I| |v - c| with c the pivot, |M - I| the spectral norm
+(sqrt(3 - trace) for a rotation); blended vertices move no more than their largest bone. TreeWind3D adds the leaf
+flutter's most (0.32 x flutter_size x flutter_amount), takes the largest tree per MultiMesh and publishes it as
+`vertex_motion_bound` through `VegetationMotionBound::settle()`. The scene cull then treats record writes on a
+MultiMesh with instance bones and a bound as sway (no version bump, no moved frame), so `_shadow_caster_moving()`
+keeps it in cascades whose texel is over four times the bound. Snapped, flattened or thrown trees are damage, not
+sway: left out of the bound, they bump the instance once. The GPU cull grows the trees' boxes by the same bound.
+Checked by CPU skinning the solved records (hazel, oak, birch at 10 and 22 m/s): the move is 0.49-0.98 of the
+published bound, mean 0.8. Shadow bench `--rigged=320` (hazels in 16 MultiMeshes over 1.6 km, 2 km shadow
+distance, lavapipe, 160 frames): shadow primitives 62.1 M -> 44.5 M, draw calls 301 -> 222; frame 150 byte-identical
+with and without the bound (55.5 dB against uncached, the cache's usual sampling). Shadow objects p95 rose (680 ->
+1,191): a bound stepping up redraws the pages its cell covers. Large crowns keep large bounds (an oak's pose moves
+4-9 m from rest at 10 m/s), so they stay moving casters except in the coarsest cascades.
+
 ## Near cascades on grass: different sampling, not a loss (7 Dec 2026)
 
 On the grass bench (dense sub-texel blades, static sun and camera), cached near cascades against uncached give a
