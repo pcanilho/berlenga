@@ -3574,6 +3574,9 @@
 		<member name="rendering/pathtracing/indirect_reuse_variable_rate_budget" type="float" setter="" getter="" default="0.75">
 			The average cost of a pixel that takes the diffuse bounce, in samples, that [member rendering/pathtracing/indirect_reuse_variable_rate] keeps, in steps of 1/16. Pixels without a settled history always trace their bounce, and settled ones at least one frame in 8 on average, so a low budget may not be met.
 		</member>
+		<member name="rendering/pathtracing/inline_shadow_call_batch" type="int" setter="" getter="" default="2">
+			When above [code]0[/code], an inline shadow ray (see [member rendering/pathtracing/inline_shadow_callables]) gathers up to this many surfaces of custom shaders it passes while it walks the acceleration structure, and runs each shader's shadow test once after the walk, for all of its surfaces, instead of once per surface during it. A ray that something opaque blocks runs none. More surfaces than that are tested in batches as the walk goes. The shadows are the same. [code]0[/code] tests each surface as the walk meets it. Changing this setting requires a restart.
+		</member>
 		<member name="rendering/pathtracing/inline_shadow_callables" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], an inline shadow ray (see [member rendering/pathtracing/inline_shadow_rays]) that meets a surface of a custom shader with its own any-hit pass (alpha scissor, transparency, [code]TRANSMISSION[/code] or [code]BACKLIGHT[/code], such as grass and leaves) runs that shader's any-hit code as a callable shader and stays inline. If [code]false[/code], such a ray is traced again through the ray tracing pipeline. The shadows are the same either way. Changing this setting requires a restart.
 		</member>
@@ -3581,6 +3584,10 @@
 			If [code]true[/code], the path tracer's shadow rays are inline ray queries: the shader that shades a point walks the acceleration structure itself, with no any-hit shader launched per candidate and no payload. Every candidate is decided exactly as the traced shadow ray's any-hit decides it (alpha scissor, transparency, transmission, back lighting, a medium's absorption), so the image is the same. A candidate of a custom shader's own hit group runs that shader's any-hit code as a callable shader (see [member rendering/pathtracing/inline_shadow_callables]). A ray that meets a procedural primitive is traced through the pipeline instead, so it runs that shader.
 			If [code]false[/code], every shadow ray is traced through the ray tracing pipeline. Read every frame.
 			[b]Note:[/b] Off by default: with alpha-tested foliage of custom shaders (grass, leaves), each candidate runs a callable shader from inside the hit shader, which costs more than the pipeline's any-hit shaders.
+			[b]Note:[/b] Only has an effect when path tracing is enabled on the active [Environment].
+		</member>
+		<member name="rendering/pathtracing/inline_shadow_rays_auto" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], shadow rays are inline ray queries (as with [member rendering/pathtracing/inline_shadow_rays]) in the frames where they can decide every candidate themselves: no material traced in the last frame needs its own any-hit code for shadows (a custom shader's cut-out that is not its albedo's alpha, transparency, [code]TRANSMISSION[/code] or [code]BACKLIGHT[/code]), and the scene has no procedural primitives or linear swept spheres. Shaders with [code]render_mode rt_opacity_albedo[/code] (such as tree leaf cards) are decided in the query from their albedo alpha. Otherwise the rays are traced through the pipeline. The image is the same either way. Read every frame.
 			[b]Note:[/b] Only has an effect when path tracing is enabled on the active [Environment].
 		</member>
 		<member name="rendering/pathtracing/light_reuse" type="bool" setter="" getter="" default="false">
