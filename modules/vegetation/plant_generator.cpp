@@ -8532,7 +8532,10 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		float rank = fract(custom0.w);
 		float d = max(length((model * vec4(pivot, 1.0)).xyz - cam_w), 0.01);
 		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
-		float sc = card_reduction ? smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep) : 1.0;
+		float sc = 1.0;
+		if (card_reduction) {
+			sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
+		}
 		v = pivot + (v - pivot) * sc;
 		// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
 		// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with

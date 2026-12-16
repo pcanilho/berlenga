@@ -173,6 +173,12 @@ Nanite's Preserve Area is the same idea inside one cluster hierarchy):
 Dropping a row only once every card in it has shrunk to nothing is exact: at full detail, pages and the vertex path
 draw the same leaves.
 
+The plant shader's test is written as an if: as `sc = card_reduction ? ... : 1.0` (a bool uniform as the condition of
+?: with function calls in the branch) the meadow's herbs rendered white on lavapipe on both paths, although the
+generated GLSL was right and the same ?: in a small test shader rendered correctly. `(card_reduction && !false) ?`
+and the if both render as before (94.9 dB against the 15 Dec stills). Not chased further: a driver or glslang
+codegen issue in that shader, to recheck on the 4090.
+
 Also fixed on the way: a MultiMesh job's room was capped at rows x copies, but the traversal asks for every copy's cut
 plus root room for each; leaf-card meshes have many root rows (the cards that never leave), so such jobs overflowed
 every frame and some copies drew only their roots. The cap now counts the roots, and the room is kept per copy (the
