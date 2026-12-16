@@ -61,3 +61,26 @@ thread's far band; merged MultiMesh BLASes stay as opacity-micromaps.md lists th
 Lavapipe has neither extension: the cloud checks the build and that nothing changes without them. On the 4090: the
 willow and bamboo shots with `rendering/pathtracing/opacity_micromaps` on and off (any-hit invocations and trace time
 from the PT timing split), and the 100% crop parity gate.
+
+## Hierarchy levels and streamed pages (16 Dec plan)
+
+Gap: a surface with a micromap never takes the cluster LOD hierarchy (`RTClusters::use()` keeps `p_cluster_lod` off
+when `omm` is set, since level triangles are not the mesh's), so alpha-tested foliage traces whole LOD 0 templates and
+none of the streaming path (5b pages, level BLAS pool, hit streaming). The HPG 2026 foliage paper and The Witcher 4
+(GDC 2026) put clustered LOD and micromaps together; Paulo, 15 Dec: far trees = clustered LOD + OMM.
+
+Plan (off with `rendering/pathtracing/opacity_micromaps` off, and only where cluster LOD already runs):
+1. **A second micromap per surface over the hierarchy's triangles.** The cluster DAG's index buffer holds every level's
+   clusters one after another (full detail first), and the levels read the mesh's own UVs, so the same setup and bake
+   passes run with the DAG index buffer in place of LOD 0's (`RTOmmKey::hierarchy`): one micromap entry per DAG
+   triangle, deduplicated as today. Coarse levels' triangles are larger, so their subdivision level comes out higher
+   from the same UV-area rule; the per-surface byte cap already drops levels when it would overflow.
+2. **DAG templates carry it** as LOD 0 templates do: cluster k's micromap index address = the hierarchy index buffer +
+   first_triangle x 4 (DAG clusters are consecutive triangle ranges). Keyed by the micromap serial, built only from a
+   micromap built an earlier frame; until then the hierarchy traces without it (any-hit decides, same image).
+3. **Static and page-built levels** (5b/5c): instantiated levels inherit from the templates; page-built CLAS
+   (`CLUSTER_OPERATION_BUILD_TRIANGLES`) need micromap fields in `RD::ClusterTriangleRecord` (Vulkan encode and the 5d
+   record layout: the array address per surface, the index address per cluster from its first triangle) and the
+   operation's allow flag.
+4. Checks: cloud = build, shader variants, the 5d self-test with micromap fields (lavapipe has neither extension). 4090:
+   willow/bamboo PT with cluster LOD on, micromaps on vs off (any-hit count, trace time, 100% crops).
