@@ -92,6 +92,8 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
 ## Checks
 
 - Off (`--set=rendering/textures/scans/compress:false`) gives main's frame pixel for pixel.
+- BC5 normals (16 Dec, lavapipe, river valley step 1, 960 TAA 64 frames): 54.5 dB whole, 51.8 worst tile against
+  uncompressed normals; scans on the device 93 MB against ~170 MB.
 - On against off: raster and path traced stills at 100% crops of ground, stones and bark; BC7 of 8-bit JPEG
   scans is expected near 45 dB on the scan itself, below the stills' own noise once lit and filtered.
 - First launch logs the compression seconds; second launch reads every scan from the cache.
