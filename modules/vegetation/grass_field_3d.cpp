@@ -2154,7 +2154,11 @@ void vertex() {
 			if (ring_blade) {
 				soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
 			}
-			NORMAL = normalize(mix(NORMAL, normalize(to_local * ground_n), soft_mix));
+			// On the side the main camera sees. A back face's normal is flipped after the blend (FRONT_FACING), so
+			// blended as drawn a far blade seen from behind turned towards the ground and lost the sun and the slope's
+			// light the front faces take. It blends its own flipped normal instead, stored negated for the flip.
+			float face = dot(NORMAL, to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w) - p) < 0.0 ? -1.0 : 1.0;
+			NORMAL = face * normalize(mix(face * NORMAL, normalize(to_local * ground_n), soft_mix));
 			v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
 		}
 		// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
