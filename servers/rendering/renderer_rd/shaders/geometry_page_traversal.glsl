@@ -23,8 +23,9 @@
 // MultiMesh cull's visible list for the view (multimesh_cull.glsl: frustum, visibility range, thinning already
 // applied), between CLEAR and FINISH:
 //   MODE_RECORDS   one thread per (list slot, job): the record's prefix of rows (rows are sorted by their own group's
-//                  error, largest first, so rows past the prefix are too fine to draw anywhere on the copy) as one
-//                  segment of the segment list; the first thread of the dispatch also clears its count.
+//                  error, largest first, so rows past the prefix are too fine to draw anywhere on the copy) and the
+//                  prefix of its leaf-card rows (farthest reach first) as one segment of the segment list; the first
+//                  thread of the dispatch also clears its count.
 //   MODE_SEGMENTS  one thread: the segment list's indirect workgroup count.
 //   MODE_TRAVERSE_MM  one workgroup per segment (indirect), its lanes over the segment's rows: the same cut as
 //                  MODE_TRAVERSE with the copy's transform. Entries carry the list slot, which the mesh stage reads
@@ -82,7 +83,16 @@ struct Job {
 	uint records_hi;
 	uint records_size; // In vec4s: reads past it are skipped (device addresses have no robust access).
 	uint root_rows; // The table's leading rows whose own group is a root: the coarsest complete cut.
-	uint mm_pad[7];
+	// Leaf-card rows (the table's rows from card_first on; own error: minus the distance, in model units, past which
+	// every card of the group has shrunk to nothing) draw while some card of theirs is still drawn: the plant shader
+	// shrinks cards by their distance from the main camera, in every view (shadows too).
+	float main_eye_x;
+	float main_eye_y;
+	float main_eye_z;
+	uint card_first;
+	uint pad0;
+	uint pad1;
+	uint pad2;
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Tables {
@@ -134,8 +144,8 @@ layout(set = 0, binding = 8, std430) restrict readonly buffer CullCounters {
 }
 cull_counters;
 
-// [0-2] indirect workgroup count of MODE_TRAVERSE_MM, [3] segments appended; then (job, list slot, rows) segments
-// of 4 words.
+// [0-2] indirect workgroup count of MODE_TRAVERSE_MM, [3] segments appended; then (job, list slot, rows, leaf-card
+// rows) segments of 4 words.
 layout(set = 0, binding = 9, std430) restrict buffer Segments {
 	uint data[];
 }
@@ -247,6 +257,18 @@ uvec3 locate(uvec2 p_word, uint p_local_cluster) {
 	return uvec3(base, first_cluster + p_local_cluster);
 }
 
+// Whether a leaf-card row's group (own sphere p_sphere, own error p_error < 0) still holds a card the shader draws:
+// its nearest point is nearer the main camera than the distance its cards are gone at (plant_pose(): a card shrinks
+// to its pivot past floor(len) x 0.001 x 935 / 4 x 1.1 / rank, scaled with the copy). r_ratio: how far inside.
+bool card_wanted(Job p_job, vec4 p_t[3], float p_scale, vec4 p_sphere, float p_error, out float r_ratio) {
+	const vec4 c = vec4(p_sphere.xyz, 1.0);
+	const vec3 center = vec3(dot(p_t[0], c), dot(p_t[1], c), dot(p_t[2], c));
+	const float distance = max(length(center - vec3(p_job.main_eye_x, p_job.main_eye_y, p_job.main_eye_z)) - p_sphere.w * p_scale, 0.0);
+	const float gone = -p_error * max(p_scale, 0.0);
+	r_ratio = gone / max(distance, p_job.z_near);
+	return distance < gone;
+}
+
 // The cut for row p_k of the job's surface, placed by p_t (p_scale): true when the row's cluster draws, that is when its
 // own group is resident and coarse enough and the finer group it came from is not both wanted and resident. With
 // p_effects the wanted, missing finer groups are requested and the drawn page group is touched now and then.
@@ -263,10 +285,29 @@ bool row_draws(Job job, vec4 p_t[3], float p_scale, uint k, bool p_effects) {
 
 	const float threshold = job.camera_threshold.w;
 	const bool full_detail = threshold <= 0.0 || p_scale <= 0.0;
-	if (!all_resident(job, self_first, self_count)) {
+	if (self_error < 0.0) {
+		// A leaf-card row: no finer group, no coarser stand-in (the stems' hierarchy holds no cards); it draws while
+		// its cards do, and its own groups are requested then.
+		float ratio;
+		if (!card_wanted(job, p_t, p_scale, self_sphere, self_error, ratio)) {
+			return false;
+		}
+		if (!all_resident(job, self_first, self_count)) {
+			if (p_effects) {
+				for (uint i = 0; i < self_count; i++) {
+					const uint g = tables.data[job.table + self_first + i];
+					const uint stamp = 2u * (job.words_offset + g);
+					if (word_missing(words.data[job.words_offset + g]) && atomicExchange(stamps.data[stamp], params.frame) != params.frame) {
+						append(job.surface, g, clamp(ratio, 1.0, 1e6), 0u);
+					}
+				}
+			}
+			return false;
+		}
+	} else if (!all_resident(job, self_first, self_count)) {
 		return false; // Not here.
 	}
-	if (!full_detail && !(seen_error(job, p_t, p_scale, self_sphere, self_error) > threshold)) {
+	if (!full_detail && self_error >= 0.0 && !(seen_error(job, p_t, p_scale, self_sphere, self_error) > threshold)) {
 		return false; // A coarser stand-in draws.
 	}
 	if (refined_count > 0u) {
@@ -306,11 +347,16 @@ bool row_settled(Job job, vec4 p_t[3], float p_scale, uint k) {
 	const uint r = job.table + HEADER_WORDS + k * ROW_WORDS;
 	const uint refined_count = tables.data[r + 13];
 	const float threshold = job.camera_threshold.w;
+	const vec4 self_sphere = vec4(uintBitsToFloat(tables.data[r + 0]), uintBitsToFloat(tables.data[r + 1]), uintBitsToFloat(tables.data[r + 2]), uintBitsToFloat(tables.data[r + 3]));
+	const float self_error = uintBitsToFloat(tables.data[r + 4]);
+	if (self_error < 0.0) {
+		float ratio;
+		return card_wanted(job, p_t, p_scale, self_sphere, self_error, ratio);
+	}
 	if (threshold <= 0.0 || p_scale <= 0.0) {
 		return refined_count == 0u;
 	}
-	const vec4 self_sphere = vec4(uintBitsToFloat(tables.data[r + 0]), uintBitsToFloat(tables.data[r + 1]), uintBitsToFloat(tables.data[r + 2]), uintBitsToFloat(tables.data[r + 3]));
-	if (!(seen_error(job, p_t, p_scale, self_sphere, uintBitsToFloat(tables.data[r + 4])) > threshold)) {
+	if (!(seen_error(job, p_t, p_scale, self_sphere, self_error) > threshold)) {
 		return false;
 	}
 	if (refined_count == 0u) {
@@ -347,16 +393,17 @@ void traverse_row(Job job, vec4 p_t[3], float p_scale, uint k, uint p_slot) {
 
 // Rows of the job's surface that can draw on a copy whose nearest point is p_distance away (largest error first: a
 // row draws only while its own group's error, seen from its own sphere, is past the threshold, and no row's sphere is
-// nearer than the surface's bound sphere).
+// nearer than the surface's bound sphere). Leaf-card rows are not among them (card_prefix()).
 uint row_prefix(Job p_job, float p_scale, float p_distance) {
+	const uint pixel_rows = min(p_job.card_first, p_job.row_count);
 	const float threshold = p_job.camera_threshold.w;
 	if (threshold <= 0.0 || p_scale <= 0.0) {
-		return p_job.row_count;
+		return pixel_rows;
 	}
 	// Rows draw while error x scale / distance > threshold.
 	const float limit = (p_job.flags & 1u) != 0u ? threshold / p_scale : threshold * max(p_distance, p_job.z_near) / p_scale;
 	uint lo = 0u;
-	uint hi = p_job.row_count;
+	uint hi = pixel_rows;
 	while (lo < hi) {
 		const uint mid = (lo + hi) >> 1u;
 		const float error = uintBitsToFloat(tables.data[p_job.table + HEADER_WORDS + mid * ROW_WORDS + 4u]);
@@ -367,6 +414,24 @@ uint row_prefix(Job p_job, float p_scale, float p_distance) {
 		}
 	}
 	return lo;
+}
+
+// Leaf-card rows that can draw on a copy whose nearest point is p_distance from the main camera (farthest reach first:
+// a card row draws only while that distance is under its reach, card_wanted()).
+uint card_prefix(Job p_job, float p_scale, float p_distance) {
+	const uint first = min(p_job.card_first, p_job.row_count);
+	uint lo = first;
+	uint hi = p_job.row_count;
+	while (lo < hi) {
+		const uint mid = (lo + hi) >> 1u;
+		const float error = uintBitsToFloat(tables.data[p_job.table + HEADER_WORDS + mid * ROW_WORDS + 4u]);
+		if (-error * p_scale > p_distance) {
+			lo = mid + 1u;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo - first;
 }
 
 void main() {
@@ -401,9 +466,9 @@ void main() {
 			// MultiMesh: the room every copy's own cut needs next to the roots kept for each.
 			const uint need = job.mm_list != 0xFFFFFFFFu ? wanted + min(job.root_rows, job.row_count) * draws.data[job.record + 6] : wanted;
 			if (need > job.capacity) {
-				// A MultiMesh job past its room: the host sizes the surface's next records from this (kind 2). The
-				// copies that did not fit drew their root cut this frame.
-				append(job.surface, need, 0.0, 2u);
+				// A MultiMesh job past its room: the host sizes the surface's next records from this, per copy (kind 2,
+				// the copies in the priority word). The copies that did not fit drew their root cut this frame.
+				append(job.surface, need, float(max(draws.data[job.record + 6], 1u)), 2u);
 			}
 			draws.data[job.record + 3] = count;
 			draws.data[job.record + 0] = (count + 31u) / 32u;
@@ -434,7 +499,8 @@ void main() {
 		const vec4 c = vec4(job.bound.xyz, 1.0);
 		const vec3 center = vec3(dot(t[0], c), dot(t[1], c), dot(t[2], c));
 		const uint rows = row_prefix(job, scale, length(center - job.camera_threshold.xyz) - job.bound.w * scale);
-		if (rows == 0u) {
+		const uint cards = card_prefix(job, scale, max(length(center - vec3(job.main_eye_x, job.main_eye_y, job.main_eye_z)) - job.bound.w * scale, 0.0));
+		if (rows + cards == 0u) {
 			return;
 		}
 		const uint s = atomicAdd(segments.data[3], 1u);
@@ -443,7 +509,7 @@ void main() {
 			segments.data[4u + s * 4u + 0u] = params.first_job + j;
 			segments.data[4u + s * 4u + 1u] = slot;
 			segments.data[4u + s * 4u + 2u] = rows;
-			segments.data[4u + s * 4u + 3u] = record;
+			segments.data[4u + s * 4u + 3u] = cards;
 		}
 		return;
 	}
@@ -463,9 +529,13 @@ void main() {
 		const Job job = jobs.data[segments.data[4u + s * 4u + 0u]];
 		const uint slot = segments.data[4u + s * 4u + 1u];
 		const uint rows = min(segments.data[4u + s * 4u + 2u], job.row_count);
+		// The pixel rows' prefix, then the leaf-card rows' (from card_first): one index range over both.
+		const uint card_first = min(job.card_first, job.row_count);
+		const uint walk = rows + min(segments.data[4u + s * 4u + 3u], job.row_count - card_first);
+		const uint record = cull_lists.data[job.mm_list + slot] & 0xFFFFFFu;
 		vec4 t[3];
 		float scale;
-		if (!copy_transform(job, segments.data[4u + s * 4u + 3u], t, scale)) {
+		if (!copy_transform(job, record, t, scale)) {
 			return;
 		}
 		// A copy's cut takes its room in the record as one block, so a copy draws whole or not at all, and room is
@@ -483,7 +553,8 @@ void main() {
 		barrier();
 		uint mine = 0u;
 		uint settled = 0u;
-		for (uint k = gl_LocalInvocationIndex; k < rows; k += 64u) {
+		for (uint i = gl_LocalInvocationIndex; i < walk; i += 64u) {
+			const uint k = i < rows ? i : card_first + (i - rows);
 			mine += row_draws(job, t, scale, k, false) ? 1u : 0u;
 			settled += row_settled(job, t, scale, k) ? 1u : 0u;
 		}
@@ -517,7 +588,8 @@ void main() {
 		barrier();
 		const bool fits = mm_fits != 0u;
 		const uint base = mm_base;
-		for (uint k = gl_LocalInvocationIndex; k < rows; k += 64u) {
+		for (uint i = gl_LocalInvocationIndex; i < walk; i += 64u) {
+			const uint k = i < rows ? i : card_first + (i - rows);
 			if (row_draws(job, t, scale, k, true) && fits) {
 				write_entry(job, k, slot, base + atomicAdd(mm_written, 1u));
 			}

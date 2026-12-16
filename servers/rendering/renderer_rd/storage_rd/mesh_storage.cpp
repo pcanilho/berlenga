@@ -619,7 +619,7 @@ static void _mesh_cluster_coverage_error(LocalVector<clodBounds> &r_groups, cons
 // only. p_foliage_coverage_error: with p_foliage, the area in square pixels a group may lose at the 1 px cut (0: no
 // bound; rendering/gpu_driven/cluster_foliage_coverage_error). p_vertex_bytes: what a page stores per cluster vertex,
 // to size groups to pages.
-static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, bool p_foliage, float p_foliage_coverage_error, uint32_t p_vertex_bytes, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, MeshStorage::ClusterPages &r_pages) {
+static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, bool p_foliage, float p_foliage_coverage_error, const MeshStorage::ClusterCards &p_cards, uint32_t p_vertex_bytes, const SafeFlag &p_cancelled, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count, MeshStorage::ClusterPages &r_pages) {
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 	const uint32_t index_size = p_index_16 ? 2 : 4;
 	const uint32_t vertex_count = p_positions.size() / 3;
@@ -653,6 +653,48 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 		}
 	}
 
+	// Leaf cards (mesh_set_cluster_foliage_cards()): the mesh's shader shrinks them out by rank and grows the survivors
+	// (SpeedTree's leaf reduction), so the plant keeps its covered area at every distance; simplifying a card's
+	// triangles instead loses that area wherever cards are smaller than a pixel, which no border dilation recovers
+	// (UE 5.7 hands such foliage to voxels). Cards therefore keep their triangles, in clusters of cards that leave at
+	// about the same distance, and a card cluster's row draws until the camera is past the distance at which the
+	// shader has shrunk all of its cards to nothing (its own error: minus that distance). Cards that never leave
+	// (rank at most min_rank) are root rows. Everything else goes through the hierarchy as before.
+	LocalVector<uint32_t> stem_indices; // triangles that are not cards
+	LocalVector<uint32_t> card_triangles; // card triangles (first index)
+	LocalVector<float> card_distance; // per card triangle: where the shader has shrunk it to nothing (FLT_MAX: never)
+	LocalVector<Vector3> card_pivot;
+	const bool cards = p_foliage && p_cards.reach > 0.0f && (p_surface.format & RSE::ARRAY_FORMAT_CUSTOM0) && ((p_surface.format >> RSE::ARRAY_FORMAT_CUSTOM0_SHIFT) & RSE::ARRAY_FORMAT_CUSTOM_MASK) == RSE::ARRAY_CUSTOM_RGBA_FLOAT;
+	if (cards) {
+		const Array arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(p_surface);
+		const PackedFloat32Array custom0 = arrays[RSE::ARRAY_CUSTOM0];
+		if (uint32_t(custom0.size()) == vertex_count * 4) {
+			for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+				bool card = true;
+				float distance = 0.0f;
+				for (uint32_t k = 0; k < 3 && card; k++) {
+					const float w = custom0[indices[t + k] * 4 + 3];
+					card = w >= 1.0f;
+					const float rank = w - Math::floor(w);
+					// The shader's card is gone once keep x 1.1 <= rank, keep = length x 935 / 4 / distance at most.
+					const float d = rank > p_cards.min_rank ? float(Math::floor(w)) * 0.001f * p_cards.reach / rank : FLT_MAX;
+					distance = MAX(distance, d);
+				}
+				if (!card) {
+					stem_indices.push_back(indices[t + 0]);
+					stem_indices.push_back(indices[t + 1]);
+					stem_indices.push_back(indices[t + 2]);
+					continue;
+				}
+				const uint32_t v = indices[t];
+				card_triangles.push_back(t);
+				card_distance.push_back(distance);
+				card_pivot.push_back(Vector3(custom0[v * 4 + 0], custom0[v * 4 + 1], custom0[v * 4 + 2]));
+			}
+		}
+	}
+	const bool card_split = !card_triangles.is_empty();
+
 	// 128-triangle clusters in groups of about 16, so a group fits one 128 KB page: 16 x (128 vertices x 40 B + 128
 	// triangles x 3 B + 16 B) = 88 KB with a plain vertex layout. The partitioner can overshoot its target (by up to a
 	// third), and foliage carries more streams per vertex: such groups are split into page-sized runs below.
@@ -676,8 +718,8 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 	const float *positions = p_foliage ? work.ptr() : p_positions.ptr();
 
 	clodMesh mesh = {};
-	mesh.indices = indices.ptr();
-	mesh.index_count = indices.size();
+	mesh.indices = card_split ? stem_indices.ptr() : indices.ptr();
+	mesh.index_count = card_split ? stem_indices.size() : indices.size();
 	mesh.vertex_count = vertex_count;
 	mesh.vertex_positions = positions;
 	mesh.vertex_positions_stride = sizeof(float) * 3;
@@ -716,7 +758,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 	}
 	// A cancelled build (its surface freed) stops after the group in hand: clodAbort is a Berlenga patch
 	// (thirdparty/meshoptimizer/patches), as clodBuild has no stop of its own and a scanned cliff runs for minutes.
-	clodBuild(config, mesh, [&](clodGroup p_group, const clodCluster *p_clusters, size_t p_cluster_count) -> int {
+	auto on_group = [&](clodGroup p_group, const clodCluster *p_clusters, size_t p_cluster_count) -> int {
 		if (p_cancelled.is_set()) {
 			return clodAbort;
 		}
@@ -802,7 +844,116 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			out.run_group.push_back(group_id);
 		}
 		return group_id;
-	});
+	};
+	if (mesh.index_count > 0) {
+		clodBuild(config, mesh, on_group);
+	}
+	uint32_t card_clusters = 0;
+	const uint32_t first_card_group = out.groups.size();
+	if (card_split && !p_cancelled.is_set()) {
+		// Card clusters: cards sorted by the distance they leave at (in steps of 2^(1/4), farthest first), then along a
+		// Morton curve of their pivots so a cluster's cards are neighbours; a cluster leaves with its last card.
+		AABB pivots;
+		for (uint32_t i = 0; i < card_pivot.size(); i++) {
+			pivots = i == 0 ? AABB(card_pivot[i], Vector3()) : pivots.merge(AABB(card_pivot[i], Vector3()));
+		}
+		const Vector3 extent = pivots.size.max(Vector3(1e-6, 1e-6, 1e-6));
+		auto step_of = [](float p_distance) -> uint32_t {
+			return p_distance == FLT_MAX ? 0xFFFFu : uint32_t(CLAMP(int(Math::floor(Math::log2(MAX(p_distance, 1e-6f)) * 4.0f)) + 0x8000, 0, 0xFFFE));
+		};
+		LocalVector<uint64_t> order;
+		order.resize(card_triangles.size());
+		for (uint32_t i = 0; i < card_triangles.size(); i++) {
+			const Vector3 u = ((card_pivot[i] - pivots.position) / extent).clampf(0.0, 1.0) * 1023.0;
+			const uint32_t q[3] = { uint32_t(u.x), uint32_t(u.y), uint32_t(u.z) };
+			uint64_t morton = 0;
+			for (uint32_t bit = 0; bit < 10; bit++) {
+				for (uint32_t axis = 0; axis < 3; axis++) {
+					morton |= uint64_t((q[axis] >> bit) & 1) << (bit * 3 + axis);
+				}
+			}
+			// Farthest step first, then the curve; the triangle's place in the list (under 2^22 cards) last.
+			ERR_FAIL_COND_V(i >= (1u << 22), false);
+			order[i] = (uint64_t(0xFFFF - step_of(card_distance[i])) << 52) | (morton << 22) | i;
+		}
+		order.sort();
+		const uint32_t max_triangles = uint32_t(config.max_triangles);
+		const uint32_t max_vertices = uint32_t(config.max_vertices);
+		LocalVector<uint32_t> cluster_indices; // the group's clusters' indices, back to back
+		LocalVector<uint32_t> cluster_ends;
+		LocalVector<uint32_t> cluster_vertices;
+		LocalVector<uint32_t> seen; // per mesh vertex: 1 + the cluster it was last counted in
+		seen.resize_initialized(vertex_count);
+		uint32_t cluster_serial = 0;
+		uint32_t i = 0;
+		while (i < order.size() && !p_cancelled.is_set()) {
+			// One group: up to config.partition_size clusters of one distance step.
+			const uint32_t step = step_of(card_distance[order[i] & 0x3FFFFF]);
+			cluster_indices.clear();
+			cluster_ends.clear();
+			cluster_vertices.clear();
+			float group_distance = 0.0f;
+			Vector3 lo(FLT_MAX, FLT_MAX, FLT_MAX);
+			Vector3 hi(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+			while (i < order.size() && cluster_ends.size() < config.partition_size && step_of(card_distance[order[i] & 0x3FFFFF]) == step) {
+				cluster_serial++;
+				uint32_t triangles = 0;
+				uint32_t vertices = 0;
+				while (i < order.size() && triangles < max_triangles && step_of(card_distance[order[i] & 0x3FFFFF]) == step) {
+					const uint32_t c = uint32_t(order[i] & 0x3FFFFF);
+					const uint32_t t = card_triangles[c];
+					uint32_t fresh = 0;
+					for (uint32_t k = 0; k < 3; k++) {
+						fresh += seen[indices[t + k]] != cluster_serial ? 1 : 0;
+					}
+					if (vertices + fresh > max_vertices) {
+						break;
+					}
+					for (uint32_t k = 0; k < 3; k++) {
+						const uint32_t v = indices[t + k];
+						if (seen[v] != cluster_serial) {
+							seen[v] = cluster_serial;
+							vertices++;
+						}
+						cluster_indices.push_back(v);
+						const Vector3 pos(p_positions[v * 3 + 0], p_positions[v * 3 + 1], p_positions[v * 3 + 2]);
+						lo = lo.min(pos);
+						hi = hi.max(pos);
+					}
+					group_distance = MAX(group_distance, card_distance[c]);
+					triangles++;
+					i++;
+				}
+				cluster_ends.push_back(cluster_indices.size());
+				cluster_vertices.push_back(vertices);
+			}
+			clodGroup group = {};
+			group.depth = 0;
+			const Vector3 center = (lo + hi) * 0.5;
+			float radius = 0.0f;
+			for (uint32_t v : cluster_indices) {
+				radius = MAX(radius, float(center.distance_to(Vector3(p_positions[v * 3 + 0], p_positions[v * 3 + 1], p_positions[v * 3 + 2]))));
+			}
+			group.simplified.center[0] = center.x;
+			group.simplified.center[1] = center.y;
+			group.simplified.center[2] = center.z;
+			group.simplified.radius = radius;
+			group.simplified.error = group_distance == FLT_MAX ? FLT_MAX : -group_distance;
+			LocalVector<clodCluster> clusters;
+			clusters.resize(cluster_ends.size());
+			for (uint32_t c = 0; c < cluster_ends.size(); c++) {
+				const uint32_t first = c == 0 ? 0 : cluster_ends[c - 1];
+				clusters[c] = clodCluster();
+				clusters[c].refined = -1;
+				clusters[c].bounds = group.simplified;
+				clusters[c].indices = cluster_indices.ptr() + first;
+				clusters[c].index_count = cluster_ends[c] - first;
+				clusters[c].vertex_count = cluster_vertices[c];
+			}
+			on_group(group, clusters.ptr(), clusters.size());
+			card_clusters += clusters.size();
+		}
+	}
 	const uint32_t count = out.cluster_group.size();
 	if (count == 0 || p_cancelled.is_set()) {
 		return false;
@@ -839,6 +990,33 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			refined_error = refined.error;
 		}
 		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error);
+	}
+
+	// Card groups (from first_card_group on) have no simplification depth: the ones that leave go finest (0), the
+	// ones that never leave sit above every other group's depth, and the leaving ones hang under one of them (or under
+	// a root of the rest, raised to depth 1 when it is the only level), so parents stay coarser and packed earlier.
+	int card_parent = -1;
+	if (first_card_group < out.groups.size()) {
+		int top = 1;
+		for (uint32_t r = 0; r < out.runs.size(); r++) {
+			if (out.run_group[r] < first_card_group) {
+				top = MAX(top, out.runs[r].depth);
+			}
+		}
+		for (uint32_t g = first_card_group; g < out.groups.size() && card_parent < 0; g++) {
+			card_parent = out.groups[g].error == FLT_MAX ? int(g) : -1;
+		}
+		for (uint32_t g = 0; g < first_card_group && card_parent < 0; g++) {
+			card_parent = out.groups[g].error == FLT_MAX ? int(g) : -1;
+		}
+		for (uint32_t r = 0; r < out.runs.size(); r++) {
+			const uint32_t g = out.run_group[r];
+			if (g >= first_card_group) {
+				out.runs[r].depth = out.groups[g].error == FLT_MAX ? top : 0;
+			} else if (int(g) == card_parent) {
+				out.runs[r].depth = MAX(out.runs[r].depth, 1);
+			}
+		}
 	}
 
 	// Packing order (vk_lod_clusters, Nanite): coarse to fine, so root groups come first, then by Morton order of the
@@ -907,6 +1085,17 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			}
 		}
 	}
+	// Card groups (own error < 0) have no coarser group: they hang under a root group's runs (card_parent above), so
+	// they stream like any other group (a group without parents is a root, kept resident).
+	if (card_parent >= 0) {
+		for (uint32_t r = 0; r < run_count; r++) {
+			if (out.groups[out.run_group[r]].error < 0.0f) {
+				for (uint32_t part = group_run_offsets[card_parent]; part < group_run_offsets[card_parent + 1]; part++) {
+					parents[packed_of[r]].push_back(packed_of[part]);
+				}
+			}
+		}
+	}
 	r_pages.group_parent_offsets.resize(run_count + 1);
 	r_pages.group_parents.clear();
 	for (uint32_t i = 0; i < run_count; i++) {
@@ -939,10 +1128,13 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 	r_pages.cluster_count = count;
 	r_pages.cluster_first_index = out.cluster_first;
 	r_pages.cluster_index_count = out.cluster_count;
-	r_pages.cluster_position_first = out.cluster_position_first;
+	if (!out.override_positions.is_empty()) {
+		r_pages.cluster_position_first = out.cluster_position_first; // Else no cluster moved (cards only, say).
+	}
 	r_pages.override_positions = out.override_positions;
 	r_pages.vertex_bytes = vertex_bytes;
 	r_pages.foliage = p_foliage;
+	r_pages.card_clusters = card_clusters;
 	r_count = count;
 	_dump_cluster_pages(r_pages);
 	return true;
@@ -961,7 +1153,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 // streaming pages on disk the same way: built when a mesh is imported, cooked into the shipped package. Looked up in
 // GEOMETRY_PAGES_SHIPPED_DIR first (written by the editor, packed by GeometryPagesExportPlugin), then in
 // rendering/streaming/geometry_page_cache. Returns "" when p_dir is empty.
-static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_surface, bool p_foliage, float p_foliage_coverage_error, const String &p_dir) {
+static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_surface, bool p_foliage, float p_foliage_coverage_error, const MeshStorage::ClusterCards &p_cards, const String &p_dir) {
 	if (p_dir.is_empty()) {
 		return String();
 	}
@@ -978,6 +1170,11 @@ static String _mesh_page_file_name(const RenderingServerTypes::SurfaceData &p_su
 	memcpy(&coverage_bits, &coverage, sizeof(coverage_bits));
 	const uint32_t versions[9] = { GeometryPageFile::VERSION, GeometryPageBuilder::VERSION, MeshStorage::CLUSTER_DAG_VERSION, GeometryPageBuilder::Input().page_size, uint32_t(p_surface.format), uint32_t(p_surface.format >> 32), p_foliage ? 1u : 0u, coverage_bits, _geometry_pages_quantized() ? 1u : 0u };
 	add(versions, sizeof(versions));
+	if (p_foliage && p_cards.reach > 0.0f) {
+		// Leaf cards keep their own rows (mesh_set_cluster_foliage_cards()): a different hierarchy.
+		const float cards[2] = { p_cards.reach, p_cards.min_rank };
+		add(cards, sizeof(cards));
+	}
 	const uint32_t counts[3] = { p_surface.vertex_count, p_surface.index_count, uint32_t(p_surface.primitive) };
 	add(counts, sizeof(counts));
 	add(p_surface.vertex_data.ptr(), p_surface.vertex_data.size());
@@ -1136,17 +1333,17 @@ void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 	if (build->lod || build->pages_only) {
 		ClusterBuildLevel level;
 		ClusterPages *pages = memnew(ClusterPages);
-		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, build->pages_only, build->foliage_coverage_error, build->vertex_bytes, build->cancelled, level.indices, level.table, level.count, *pages)) {
+		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, build->pages_only, build->foliage_coverage_error, build->cards, build->vertex_bytes, build->cancelled, level.indices, level.table, level.count, *pages)) {
 			build->levels.push_back(level);
 			build->pages = pages;
 			build->dag = true;
 			if (build->stream && !build->cancelled.is_set()) {
 				// A shipped file (the export packed it) first; the editor writes its files there itself.
-				const String shipped = Engine::get_singleton()->is_editor_hint() ? String() : _mesh_page_file_name(build->data, build->pages_only, build->foliage_coverage_error, MeshStorage::GEOMETRY_PAGES_SHIPPED_DIR);
+				const String shipped = Engine::get_singleton()->is_editor_hint() ? String() : _mesh_page_file_name(build->data, build->pages_only, build->foliage_coverage_error, build->cards, MeshStorage::GEOMETRY_PAGES_SHIPPED_DIR);
 				if (_mesh_page_file_readable(shipped, pages)) {
 					build->page_file = shipped;
 				} else {
-					build->page_file = _mesh_page_file_name(build->data, build->pages_only, build->foliage_coverage_error, build->page_cache);
+					build->page_file = _mesh_page_file_name(build->data, build->pages_only, build->foliage_coverage_error, build->cards, build->page_cache);
 					if (!_mesh_page_file_readable(build->page_file, pages)) {
 						build->page_output = _mesh_build_geometry_pages(build->data, positions, *pages);
 						_mesh_save_page_file(build->page_output, build->page_file);
@@ -1367,7 +1564,8 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 				continue;
 			}
 			const bool foliage = k == 1;
-			String path = _mesh_page_file_name(data, foliage, foliage_coverage_error, p_dir);
+			const ClusterCards cards = foliage ? mesh->cluster_cards : ClusterCards();
+			String path = _mesh_page_file_name(data, foliage, foliage_coverage_error, cards, p_dir);
 			if (!_mesh_page_file_readable(path, nullptr)) {
 				LocalVector<float> positions;
 				ClusterPages pages;
@@ -1377,7 +1575,7 @@ PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String
 				const SafeFlag not_cancelled; // An export bake runs to the end.
 				const bool index_16 = data.vertex_count <= 65536 && data.vertex_count > 0;
 				const uint32_t vertex_bytes = _mesh_page_vertex_bytes(data.format);
-				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, foliage_coverage_error, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
+				if (!_mesh_cluster_positions(data, positions) || !_mesh_build_cluster_dag(data, positions, index_16, foliage, foliage_coverage_error, cards, vertex_bytes, not_cancelled, level_indices, level_table, level_count, pages)) {
 					continue;
 				}
 				GeometryPageBuilder::Output *output = _mesh_build_geometry_pages(data, positions, pages);
@@ -1408,6 +1606,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	build->pages_only = p_pages_only;
 	static const float foliage_coverage_error = GLOBAL_GET("rendering/gpu_driven/cluster_foliage_coverage_error");
 	build->foliage_coverage_error = foliage_coverage_error;
+	build->cards = p_pages_only ? p_mesh->cluster_cards : ClusterCards();
 	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	build->stream = geometry_streaming_on;
 	// The editor writes page files where an export packs them (GeometryPagesExportPlugin), so a shipped game finds
@@ -2018,6 +2217,23 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			// waits for every frame in flight), as plants are flagged while cells stream in.
 			_foliage_readback_start(mesh, p_mesh, i);
 		}
+	}
+}
+
+void MeshStorage::mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	ClusterCards cards;
+	cards.reach = MAX(p_reach, 0.0f);
+	cards.min_rank = cards.reach > 0.0f ? CLAMP(p_min_rank, 0.0f, 1.0f) : 0.0f;
+	if (cards.reach == mesh->cluster_cards.reach && cards.min_rank == mesh->cluster_cards.min_rank) {
+		return;
+	}
+	mesh->cluster_cards = cards;
+	if (mesh->cluster_foliage) {
+		// Built again with the cards (their pages file name holds them).
+		mesh_set_cluster_foliage(p_mesh, false);
+		mesh_set_cluster_foliage(p_mesh, true);
 	}
 }
 
@@ -4563,8 +4779,9 @@ bool MeshStorage::mesh_surface_get_page_raster_table(void *p_surface, LocalVecto
 		return false;
 	}
 	const uint32_t groups_base = PAGE_RASTER_HEADER_WORDS + count * PAGE_RASTER_ROW_WORDS;
-	// The refined group lists, then the bound sphere of every row's own sphere (4 words, last).
-	r_words.resize(groups_base + pages->refined_groups.size() + 4);
+	// The refined group lists, the first leaf-card row (one word), then the bound sphere of every row's own sphere (4
+	// words, last).
+	r_words.resize(groups_base + pages->refined_groups.size() + 5);
 	uint32_t *w = r_words.ptr();
 	// Header: the surface's fetch layout as the meshlet path's, but positions are the page's float3 stream unless the
 	// mesh is compressed (its own stream then, last); word 14 says which page stream holds what (0xFF: none).
@@ -4581,18 +4798,25 @@ bool MeshStorage::mesh_surface_get_page_raster_table(void *p_surface, LocalVecto
 	w[15] = count;
 	// Rows by their own group's error, largest first (terminal groups first), so a MultiMesh copy walks only the
 	// prefix that can still draw at its distance (geometry_page_traversal.glsl, MODE_RECORDS); the single-instance cut
-	// tests every row and does not care.
+	// tests every row and does not care. Leaf-card rows (own error below 0: minus the distance past which every card of
+	// the group is gone, ClusterCards) follow, farthest first, so a copy walks their prefix too.
 	LocalVector<uint64_t> order;
-	order.resize(count);
+	LocalVector<uint64_t> card_order;
+	order.reserve(count);
 	for (uint32_t i = 0; i < count; i++) {
 		float error;
 		memcpy(&error, pages->table.ptr() + uint64_t(i) * CLUSTER_ROW_SIZE + 24 * sizeof(float), sizeof(float));
 		uint32_t bits;
-		const float key = (error < 1e30f) ? MAX(error, 0.0f) : FLT_MAX;
+		const float key = (error < 1e30f) ? (error < 0.0f ? -error : error) : FLT_MAX;
 		memcpy(&bits, &key, sizeof(bits)); // Non-negative floats order as their bits.
-		order[i] = (uint64_t(~bits) << 32) | i; // Descending error, then cluster order.
+		(error < 0.0f ? card_order : order).push_back((uint64_t(~bits) << 32) | i); // Descending, then cluster order.
 	}
 	order.sort();
+	card_order.sort();
+	const uint32_t card_first = order.size();
+	for (const uint64_t &o : card_order) {
+		order.push_back(o);
+	}
 	for (uint32_t k = 0; k < count; k++) {
 		const uint32_t i = uint32_t(order[k] & 0xFFFFFFFFu);
 		float f[28];
@@ -4639,6 +4863,7 @@ bool MeshStorage::mesh_surface_get_page_raster_table(void *p_surface, LocalVecto
 	}
 	const float bound[4] = { float(center.x), float(center.y), float(center.z), radius * 1.0001f };
 	memcpy(w + r_words.size() - 4, bound, sizeof(bound));
+	w[r_words.size() - 5] = card_first;
 	return true;
 }
 

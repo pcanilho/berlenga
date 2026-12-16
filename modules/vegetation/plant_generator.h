@@ -52,6 +52,9 @@ public:
 	static bool add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size = 256);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
+	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
+	// the simplification and dropped by the card reduction's own rule while the material runs it.
+	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
 	// Single leaves of climbers for TreeGenerator's vines (CLIMBER_* or PRESET_IVY): each lies in
 	// local XZ, its base at the origin, pointing +Z, 1 m long, with the plant ShaderMaterial.

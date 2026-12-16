@@ -65,8 +65,9 @@ The shader-side card reduction and a cluster hierarchy must not both act on one 
   the plant generators) with `simplify_dilate_borders` on: meshoptimizer's foliage setting, the area preservation
   Nanite shipped as "Preserve Area" ("most useful for foliage where leaves tend to become disjoint triangles and
   quads ... scale each leaf up"). Each cluster keeps its own dilated positions in its page.
-- When a card mesh draws from pages, its shader's card reduction turns off for it (a per-surface flag the material's
-  `plant_pose()` reads), so the hierarchy alone chooses detail, in raster and in the path tracer alike.
+- ~~When a card mesh draws from pages, its shader's card reduction turns off for it~~ (15 Dec, IN_CLUSTER_PAGES).
+  Replaced on 16 Dec: the pages keep the cards out of the hierarchy and follow the card reduction instead (below,
+  "Leaf cards in the pages").
 - Gate: PT and raster stills of the bamboo meadow and the trees bench at 100% crop, pages vs today's discrete card
   reduction, no 256 px crop under 45 dB; leaf coverage (alpha-tested pixel share) within 2% at 50, 150 and 400 px.
   Coordinate with the plants thread before changing their opt-out.
@@ -137,6 +138,63 @@ Reference: vertex path with mesh LOD threshold 0. Main with PR 554.
 - Repeated paged runs are byte-identical.
 - The meadow floor-walk bench (docs/bench/vegetation --floor) builds no foliage pages: its floor meshes are under
   rendering/gpu_driven/cluster_culling_min_triangles (4096).
+
+### Leaf cards in the pages (16 Dec)
+
+Whole fields (VegetationField3D, docs/bench/paged_leaves --field) showed what the meadow gate's near stands did not:
+the horizon of a silver grass field went 35% thinner on pages (rows 120-135 of a 480x270 still: lit share 0.291 on the
+vertex path, 0.187 on pages). Not the cut, the occlusion, the record room or instance state: pages at full detail drew
+exactly what the vertex path draws with the card reduction off. The vertex path's card reduction grows the surviving
+far cards up to 2.8x (1 / sqrt(0.125)) to hold the covered area, and the pages (IN_CLUSTER_PAGES) turned that off, so a
+far plant swapping from the vertex path to pages lost area and the swap popped. The coverage-bound hierarchy cannot
+win this back: cards smaller than a pixel lose area to any simplification, which border dilation does not recover
+(the measurements above), and UE 5.7 moved such foliage to voxels for the same reason ([Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage),
+[80.lv on UE 5.7](https://80.lv/articles/get-a-glimpse-of-nanite-foliage-with-voxel-representation-in-ue5-7)). Paulo
+picked clustered LOD for far trees, not voxels.
+
+So the pages follow the card reduction (SpeedTree's leaf reduction: cards drop out in rank order and the survivors grow;
+Nanite's Preserve Area is the same idea inside one cluster hierarchy):
+
+- `RenderingServer.mesh_set_cluster_foliage_cards(mesh, reach, min_rank)` (PlantGenerator.set_cluster_foliage() sets it
+  from plant_pose()'s constants: reach 935 / 4 x 1.1, min_rank 0.125 x 1.1, only while the material runs the card
+  reduction). The foliage build splits the card triangles (CUSTOM0 w >= 1) from the rest; the rest builds its hierarchy
+  as before. Cards keep their own triangles: a card of length L and rank r has shrunk to its pivot past
+  d = L x 0.001 x reach / r (scaled with the copy), never below min_rank. Cards are sorted by that distance (steps of
+  2^(1/4)), then along a Morton curve of their pivots, into clusters of 128 triangles, 16 clusters a group. A card
+  group's own error is minus the distance its last card leaves at; cards that never leave form root groups. Card
+  groups hang under a root group's pages, so they stream like the rest.
+- The raster traversal (geometry_page_traversal.glsl) draws a card row while the group's nearest point is nearer the
+  main camera than that distance (every view, shadows included, as the shader measures from the main camera), asks for
+  its own groups while wanted, and counts it in the settled cut. Card rows sit after the pixel rows, farthest first,
+  so a MultiMesh copy walks the prefix of each (segment words 2 and 3; the record comes from the list slot).
+- The path tracer's cut takes the same test from its camera; static levels keep every card row.
+- The plant shader grows the survivors on pages too (card_reduction no longer reads IN_CLUSTER_PAGES).
+
+Dropping a row only once every card in it has shrunk to nothing is exact: at full detail, pages and the vertex path
+draw the same leaves.
+
+Also fixed on the way: a MultiMesh job's room was capped at rows x copies, but the traversal asks for every copy's cut
+plus root room for each; leaf-card meshes have many root rows (the cards that never leave), so such jobs overflowed
+every frame and some copies drew only their roots. The cap now counts the roots, and the room is kept per copy (the
+need read back over the copies that asked) times the job's list slots, so a change in how many copies are visible no
+longer overflows it again.
+
+Silver grass field, 12 m camera jump at frame 29, 480x270 lavapipe (docs/bench/paged_leaves --field --jump=29:12
+--species=silver); reference: vertex path at mesh LOD threshold 0:
+
+| Path | Frame 29 | Frame 35 | Frame 45 |
+|---|---|---|---|
+| vertex path, own LODs | +2.0% | +0.8% | +4.7% |
+| pages before (no card rule) | -2% | -9% | -11% (horizon -35%) |
+| pages, full detail | 0.0%, 40.4 dB | 0.0%, 40.3 dB | 0.0%, 40.1 dB |
+| pages, default (coverage bound 16 px²) | -3.8% | -3.3% | -3.6% |
+| pages, coverage bound 4 px² | -1.3% | -1.0% | -1.5% |
+
+- 40 dB is this scene's floor between two runs of one path (wind and dithering). The vertex path's own LODs draw more
+  than full detail (their flattened cards cover more).
+- What the default loses is silver's flower-head surface (no leaf cards, so it keeps the coverage-bound hierarchy):
+  16 px² is a large share of a far plume at 480x270. The bound in pixels shrinks in world size as the resolution grows,
+  so the 4090 lines at 2560x1440 pick the default as planned (4, 16, 0).
 
 ## API shared with the streaming thread
 

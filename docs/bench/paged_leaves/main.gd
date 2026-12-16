@@ -13,6 +13,14 @@
 #   --species=LIST    comma list of bamboo, silver, mugwort, paspalum (default all)
 #   --frames=N        frames before the still (default 60); the last half are timed
 #   --out=PATH        still path (default user://paged_leaves.png)
+#   --field           the species as one streamed VegetationField3D (4 m tiles, near/far crossfades, far thinning,
+#                     cell swaps) instead of fixed MultiMesh stands: the field path the game draws
+#   --move=V          with --field: the camera walks forward at V m/s, so cells stream in and swap while it moves
+#   --card-reduction=0  leaf cards keep their size at every distance (the plant shader's card_reduction off, so the
+#                     pages build no card rows): how much of the far cover the card reduction's growth holds
+#   --jump=F:D        with --field: at frame F the camera jumps D m forward, so a band of cells streams in at once (how
+#                     many frames each path takes to draw them: no pop-in means the same frames)
+#   --shots=LIST      comma list of frames to save as well, at PATH_N.png (frame-matched A/Bs while cells stream)
 # Prints PAGED_LEAVES_BENCH frames=.. cpu_ms=.. gpu_ms=.. coverage=.. out=.. at the end (coverage = lit fraction).
 extends Node3D
 
@@ -25,7 +33,7 @@ func _arg(name: String, fallback: String = "") -> String:
 
 func _stand(m: Mesh, count: int, radius: float, seed: int) -> void:
 	RenderingServer.mesh_set_cluster_lod(m.get_rid(), false)
-	RenderingServer.mesh_set_cluster_foliage(m.get_rid(), true)
+	PlantGenerator.set_cluster_foliage(m) # The foliage hierarchy, leaf cards dropped by the card reduction's rule.
 	var tris := 0
 	for s in m.get_surface_count():
 		tris += m.surface_get_array_index_len(s) / 3
@@ -48,6 +56,73 @@ func _stand(m: Mesh, count: int, radius: float, seed: int) -> void:
 	add_child(mmi)
 
 
+# The meadow's species as the field streams them: patches as the bamboo shot's mix sets them (drawn), each species'
+# visibility range from the shot (so near/far crossfades sit in view), over a flat data map.
+func _no_card_reduction(m: Mesh) -> void:
+	for s in m.get_surface_count():
+		var mat := m.surface_get_material(s) as ShaderMaterial
+		if mat:
+			mat.set_shader_parameter("card_reduction", false)
+
+
+func _field(species: PackedStringArray, cam: Camera3D) -> VegetationField3D:
+	var list: Array[PlantSpecies] = []
+	if species.has("bamboo"):
+		var bam: Array = PlantGenerator.make_bamboo(2, false)
+		(bam[0] as PlantSpecies).patch_cover = 0.45
+		list.append(bam[0])
+	var herbs := [["silver", PlantGenerator.PRESET_SILVER_GRASS, 1.0, Vector2(0.33, 0.4), 60.0],
+			["mugwort", PlantGenerator.PRESET_MUGWORT, 0.3, Vector2(0.37, 0.45), 25.0],
+			["paspalum", PlantGenerator.PRESET_PASPALUM, 0.3, Vector2(0.5, 0.7), 25.0]]
+	for h in herbs:
+		if species.has(h[0]):
+			var sp := PlantSpecies.new()
+			var meshes: Array[Mesh] = []
+			var g := PlantGenerator.new()
+			g.preset = h[1]
+			g.textures = false
+			meshes.assign(g.generate_variants(2))
+			if _arg("card-reduction") == "0":
+				for m in meshes:
+					_no_card_reduction(m)
+			sp.meshes = meshes
+			sp.spacing = h[2]
+			sp.footprint = 0.1
+			sp.density = 0.9
+			sp.scale_range = h[3]
+			sp.visibility_range = h[4]
+			list.append(sp)
+	var f := VegetationField3D.new()
+	f.name = "Field"
+	f.far_volume = false
+	f.populate_on_ready = false
+	f.tile_size = 4.0
+	f.streaming = true
+	f.stream_radius = 80.0
+	var b := Biome.new()
+	b.species = list
+	f.biome = b
+	add_child(f)
+	# Flat ground for the map's heights (it reads colliders under it); drawn black, so lit pixels stay the plants'.
+	var ground := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(512, 1, 512)
+	shape.shape = box
+	shape.position.y = -0.5
+	ground.add_child(shape)
+	add_child(ground)
+	var map := TerrainDataMap3D.new()
+	map.name = "Map"
+	map.size = 256.0
+	map.resolution = 128
+	add_child(map)
+	map.bake()
+	f.data_map = f.get_path_to(map)
+	f.stream_target = f.get_path_to(cam)
+	return f
+
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
@@ -68,12 +143,16 @@ func _ready() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-	if species.has("bamboo"):
+	var field := _arg("field") != ""
+	if field:
+		cam.look_at_from_position(Vector3(0, 1.7, 0), Vector3(0, 0.6, -15))
+		_field(species, cam)
+	if not field and species.has("bamboo"):
 		var bamboo: PlantSpecies = PlantGenerator.make_bamboo(2, false)[0]
 		_stand(bamboo.near_meshes[0] if bamboo.near_meshes.size() > 0 else bamboo.meshes[0], 40, 40.0, 3)
 	var herbs := [["silver", PlantGenerator.PRESET_SILVER_GRASS, 400], ["mugwort", PlantGenerator.PRESET_MUGWORT, 300], ["paspalum", PlantGenerator.PRESET_PASPALUM, 400]]
 	for h in herbs:
-		if species.has(h[0]):
+		if not field and species.has(h[0]):
 			var g := PlantGenerator.new()
 			g.preset = h[1]
 			g.textures = false
@@ -85,14 +164,24 @@ func _ready() -> void:
 	var cpu := 0.0
 	var gpu := 0.0
 	var timed := 0
+	var move := float(_arg("move", "0"))
+	var shots := {}
+	for k in _arg("shots").split(",", false):
+		shots[int(k)] = true
+	var out := _arg("out", "user://paged_leaves.png")
+	var jump := _arg("jump", "-1:0").split(":")
 	for f in frames:
 		await get_tree().process_frame
+		cam.position.z -= move / 30.0 # --fixed-fps 30: the same place each frame on both sides of an A/B.
+		if f == int(jump[0]):
+			cam.position.z -= float(jump[1])
+		if shots.has(f):
+			get_viewport().get_texture().get_image().save_png(out.get_basename() + "_%d.png" % f)
 		if f >= frames / 2:
 			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp)
 			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp)
 			timed += 1
 	var image := get_viewport().get_texture().get_image()
-	var out := _arg("out", "user://paged_leaves.png")
 	image.save_png(out)
 	image.convert(Image.FORMAT_RGB8)
 	var data := image.get_data()

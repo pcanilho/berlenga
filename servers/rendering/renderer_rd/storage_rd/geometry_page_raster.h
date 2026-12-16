@@ -72,7 +72,11 @@ public:
 		// Rows of the surface's root groups (the table's first rows): the coarsest complete cut, always resident. A
 		// MultiMesh copy whose own cut does not fit the record draws these instead, so no copy ever goes missing.
 		uint32_t root_rows = 0;
-		uint32_t mm_pad[7] = {};
+		// Leaf-card rows (from card_first on, MeshStorage::ClusterCards) draw while a card of theirs is still drawn at
+		// all: the plant shader shrinks cards by their distance from the main camera, in every view (shadows too).
+		float main_eye[3] = {};
+		uint32_t card_first = 0;
+		uint32_t pad[3] = {};
 	};
 	static_assert(sizeof(Job) == 192);
 
@@ -113,8 +117,12 @@ private:
 		uint32_t offset = 0xFFFFFFFFu; // In words of the table buffer; 0xFFFFFFFF: the surface can't be cut (cached).
 		uint32_t row_count = 0;
 		uint32_t root_rows = 0; // Leading rows whose own group is a root (error past 1e30, terminal).
+		uint32_t card_first = 0; // The first leaf-card row (row_count: none).
 		LocalVector<uint32_t> words; // Host copy, for repacking.
-		uint32_t multimesh_entries = 0; // Entries a MultiMesh job of it needed last (read back), 0: none seen.
+		// Entries a copy of a MultiMesh job of it needed at most (read back: the job's need over its copies), 0: none
+		// seen. Jobs are sized by it times their list slots, so a change in how many copies are visible does not
+		// overflow them again.
+		float multimesh_per_copy = 0.0f;
 		// Warm-up: a surface's jobs run (and request its pages) from its first job on, but add_job() hands them out
 		// only once a few frames have passed with no request read back for it, so its first frames are never coarse
 		// stand-ins for groups still loading: the vertex path draws it until then, as for a spilled job. Latched.
@@ -178,6 +186,7 @@ private:
 		float camera[3] = {};
 		float threshold = 0.0f;
 		float z_near = 0.0f;
+		float main_eye[3] = {};
 		bool orthogonal = false;
 		bool valid = false;
 	} view;
@@ -203,7 +212,8 @@ public:
 	void begin_frame(GeometryStreaming *p_streaming);
 	// The view the next jobs cut for: its camera position (world), the error threshold (0: full detail; else the error
 	// a pixel spans per unit of distance, as RTClusterLodView), orthogonal views compare errors in world units.
-	void set_view(const Vector3 &p_camera, bool p_orthogonal, float p_threshold, float p_z_near);
+	// p_main_eye: the main camera's position, which leaf cards shrink by in every view.
+	void set_view(const Vector3 &p_camera, bool p_orthogonal, float p_threshold, float p_z_near, const Vector3 &p_main_eye);
 	void clear_view() { view.valid = false; }
 	bool has_view() const { return view.valid; }
 	// A job for the mesh surface's instance in the current view: 1 + its index, 0 when it has no pages to draw by (or no

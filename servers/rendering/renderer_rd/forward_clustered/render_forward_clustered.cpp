@@ -3785,13 +3785,13 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.cluster_count_needed = 0;
 }
 
-void RenderForwardClustered::_pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near) {
+void RenderForwardClustered::_pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near, const Vector3 &p_main_eye) {
 	// RTClusterLodView's measure: a group's error may span raster_pixel_error pixels of the view's height (0: full
 	// detail wherever resident). Orthogonal views (directional shadows) compare world-space errors to a texel's size.
 	const float pixel_error = GLOBAL_GET_CACHED(float, "rendering/streaming/raster_pixel_error");
 	const float y_scale = Math::abs(p_projection.columns[1][1]);
 	const float threshold = (pixel_error > 0.0f && p_view_height > 0.0f && y_scale > 0.0f) ? 2.0f * pixel_error / (p_view_height * y_scale) : 0.0f;
-	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), threshold, p_z_near);
+	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), threshold, p_z_near, p_main_eye);
 }
 
 bool RenderForwardClustered::_pages_wanted(GeometryInstanceSurfaceDataCache *p_surface) {
@@ -5544,7 +5544,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (p_render_data->scene_data->view_count == 1) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
 		if (page_raster && p_render_data->render_buffers.is_valid()) {
-			_pages_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, float(p_render_data->render_buffers->get_internal_size().y), p_render_data->scene_data->z_near);
+			_pages_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, float(p_render_data->render_buffers->get_internal_size().y), p_render_data->scene_data->z_near, p_render_data->scene_data->main_cam_transform.origin);
 		}
 	} else if (page_raster && p_render_data->render_buffers.is_valid() && RD::get_singleton()->get_mesh_shader_capabilities().multiview_supported) {
 		// Multiview: one cut for every eye, from the centre camera, against the eye whose projection magnifies most
@@ -5555,7 +5555,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				finest = v;
 			}
 		}
-		_pages_set_view(p_render_data->scene_data->view_projection[finest], p_render_data->scene_data->cam_transform, float(p_render_data->render_buffers->get_internal_size().y), p_render_data->scene_data->z_near);
+		_pages_set_view(p_render_data->scene_data->view_projection[finest], p_render_data->scene_data->cam_transform, float(p_render_data->render_buffers->get_internal_size().y), p_render_data->scene_data->z_near, p_render_data->scene_data->main_cam_transform.origin);
 	}
 	// The opaque list is drawn twice: the prepass (everything in the frustum) and the colour pass, which then only
 	// needs what the prepass's depth does not hide (re-culled in _mm_cull_dispatch_occlusion()).
@@ -6840,7 +6840,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 		if (page_raster) {
 			// The cut in the light's own projection: a group's error against the shadow map's texels (Nanite's
 			// virtual shadow maps cut per shadow view the same way).
-			_pages_set_view(p_projection, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f));
+			_pages_set_view(p_projection, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f), scene_data.main_cam_transform.origin);
 		}
 	} else if (page_raster) {
 		// A dual paraboloid half: (x, y) = v.xy / (1 + |v.z|) over the hemisphere maps a radian to between a quarter
@@ -6848,7 +6848,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 		// unit) is its finest point: the cut never goes coarser than a texel anywhere on the half.
 		Projection rim;
 		rim.set_perspective(90.0, 1.0, MAX(p_projection.get_z_near(), 0.001f), MAX(p_projection.get_z_far(), 0.01f));
-		_pages_set_view(rim, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f));
+		_pages_set_view(rim, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f), scene_data.main_cam_transform.origin);
 	}
 	_fill_instance_data(RENDER_LIST_SECONDARY, p_render_info ? p_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, render_list_from, render_list_size, false);
 	_mm_cull_clear_view();

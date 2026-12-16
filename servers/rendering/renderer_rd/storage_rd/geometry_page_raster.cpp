@@ -176,10 +176,13 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 		for (uint32_t i = 0; i < count; i++) {
 			const uint32_t *e = w + 4 + i * 4;
 			if (e[3] == 2) {
-				// A MultiMesh job that needed e[1] entries (MODE_FINISH): its surface's next jobs get that room.
+				// A MultiMesh job that needed e[1] entries for e[2] copies (a float, MODE_FINISH): its surface's next
+				// jobs get that room per copy.
 				Table *t = tables.getptr(e[0]);
 				if (t) {
-					t->multimesh_entries = MAX(t->multimesh_entries, e[1]);
+					float copies;
+					memcpy(&copies, &e[2], sizeof(copies));
+					t->multimesh_per_copy = MAX(t->multimesh_per_copy, float(e[1]) / MAX(copies, 1.0f));
 				}
 				stats.overflows++;
 				continue;
@@ -251,7 +254,10 @@ void GeometryPageRaster::begin_frame(GeometryStreaming *p_streaming) {
 	view.valid = false;
 }
 
-void GeometryPageRaster::set_view(const Vector3 &p_camera, bool p_orthogonal, float p_threshold, float p_z_near) {
+void GeometryPageRaster::set_view(const Vector3 &p_camera, bool p_orthogonal, float p_threshold, float p_z_near, const Vector3 &p_main_eye) {
+	view.main_eye[0] = p_main_eye.x;
+	view.main_eye[1] = p_main_eye.y;
+	view.main_eye[2] = p_main_eye.z;
 	view.camera[0] = p_camera.x;
 	view.camera[1] = p_camera.y;
 	view.camera[2] = p_camera.z;
@@ -282,6 +288,7 @@ GeometryPageRaster::Table *GeometryPageRaster::_get_table(void *p_mesh_surface, 
 				}
 				table.root_rows++;
 			}
+			table.card_first = MIN(table.words[table.words.size() - 5], table.row_count);
 			table_layout_dirty = true; // Placed at the next frame's begin.
 		} else {
 			table.words.clear(); // Cached: this surface can't be drawn by pages.
@@ -333,8 +340,10 @@ uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_
 			return 0;
 		}
 		slots = p_multimesh->count * MAX(p_multimesh->bands, 1u);
-		const uint64_t most = MIN(uint64_t(t->row_count) * slots, uint64_t(MULTIMESH_MAX_ENTRIES));
-		const uint64_t guess = t->multimesh_entries ? uint64_t(t->multimesh_entries) + t->multimesh_entries / 4 : uint64_t(slots) * 8;
+		// The most a dispatch can ask for (MODE_FINISH): every copy's cut and the root room kept for each. Leaf-card
+		// meshes have many root rows (cards that never leave), so leaving the roots out kept such jobs short.
+		const uint64_t most = MIN(uint64_t(t->row_count + t->root_rows) * slots, uint64_t(MULTIMESH_MAX_ENTRIES));
+		const uint64_t guess = t->multimesh_per_copy > 0.0f ? uint64_t(Math::ceil(t->multimesh_per_copy * 1.25f * float(slots))) : uint64_t(slots) * 8;
 		// At least every copy's root cut: a copy whose own cut does not fit draws its roots (MODE_TRAVERSE_MM).
 		const uint64_t roots = MIN(uint64_t(t->root_rows) * slots, uint64_t(MULTIMESH_MAX_ENTRIES));
 		entries = uint32_t(MAX(roots, MIN(most, MAX(guess, uint64_t(MIN(t->row_count, 4096u))))));
@@ -380,6 +389,8 @@ uint32_t GeometryPageRaster::add_job(void *p_mesh_surface, const Transform3D &p_
 	job.header_hi = uint32_t(header >> 32);
 	job.capacity = entries;
 	memcpy(job.bound, t->words.ptr() + t->words.size() - 4, sizeof(job.bound));
+	memcpy(job.main_eye, view.main_eye, sizeof(job.main_eye));
+	job.card_first = t->card_first;
 	if (p_multimesh) {
 		job.mm_list = p_multimesh->list_offset;
 		job.mm_counter = p_multimesh->counter;

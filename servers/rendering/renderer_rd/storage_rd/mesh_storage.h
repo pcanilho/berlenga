@@ -79,6 +79,14 @@ public:
 	// cluster c's are override_positions[3 * (cluster_position_first[c] + i)] for its i-th local vertex, numbered in
 	// first use by its indices, unless cluster_position_first[c] is INVALID_POSITIONS (or the vector is empty), when it
 	// reads the mesh's positions.
+	// Leaf cards a mesh's shader shrinks out with distance (mesh_set_cluster_foliage_cards()): card triangles carry
+	// CUSTOM0 = (pivot, card length in mm + rank in [0, 1)), and a card is gone where its length x reach / rank is
+	// nearer than the camera; cards of rank min_rank or less never go. reach 0: no cards.
+	struct ClusterCards {
+		float reach = 0.0f;
+		float min_rank = 0.0f;
+	};
+
 	struct ClusterPages {
 		static constexpr uint32_t INVALID_POSITIONS = 0xFFFFFFFFu;
 		Vector<uint8_t> table; // CLUSTER_ROW_SIZE bytes a cluster.
@@ -103,6 +111,9 @@ public:
 		LocalVector<float> override_positions;
 		uint32_t vertex_bytes = 0; // Bytes a page stores per cluster vertex (the surface's vertex streams), as groups were sized.
 		bool foliage = false; // Built for pages only (mesh_set_cluster_foliage()); the resident draw does not use it.
+		// Card rows (mesh_set_cluster_foliage_cards()): clusters of leaf cards whose own error is minus the distance at
+		// which the shader has shrunk every card in them to nothing; no coarser group stands in for them.
+		uint32_t card_clusters = 0;
 	};
 
 
@@ -294,6 +305,7 @@ private:
 		bool cluster_lod_off = false;
 		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
 		bool cluster_foliage = false;
+		ClusterCards cluster_cards; // mesh_set_cluster_foliage_cards()
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -607,6 +619,7 @@ public:
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
+	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
@@ -1142,6 +1155,7 @@ public:
 		bool lod = false;
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
 		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
+		ClusterCards cards; // The mesh's leaf cards (foliage only).
 		uint32_t vertex_bytes = 0;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.

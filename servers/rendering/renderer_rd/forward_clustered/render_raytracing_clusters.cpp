@@ -589,6 +589,16 @@ void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, 
 		const float distance = MAX(center.distance_to(view->camera) - p_sphere[3] * scale, view->z_near);
 		return p_error * scale / distance;
 	};
+	// Leaf-card rows (own error below 0, MeshStorage::ClusterCards): traced while a card of the group is still drawn,
+	// that is while the group's nearest point is nearer the camera than minus that error (the plant shader shrinks cards
+	// to nothing past it). No view: every card row.
+	const auto card_wanted = [&](const float *p_sphere, float p_error) -> bool {
+		if (!view) {
+			return true;
+		}
+		const Vector3 center = p_lod.transform.xform(Vector3(p_sphere[0], p_sphere[1], p_sphere[2]));
+		return center.distance_to(view->camera) - p_sphere[3] * scale < -p_error * scale;
+	};
 	LocalVector<uint32_t> previous = std::move(p_instance->selection);
 	p_instance->selection.clear();
 	p_instance->selection_triangles = 0;
@@ -632,9 +642,25 @@ void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, 
 	// the cut whole (tools/cluster_cut_check.cpp replays this with random demand on dumped hierarchies).
 	const auto demanded = [&](int32_t p_group, float p_error) -> bool { return _rt_demand_open(t, streaming, p_streaming, demand_cache, p_group, p_error); };
 	if (streaming) {
+		// Card rows have no finer group to be requested through: their own groups are asked for while wanted.
+		for (uint32_t k = 0; k < t->lod_rows.size(); k++) {
+			const RTClusterTemplate::LodRow &row = t->lod_rows[k];
+			if (row.self_error < 0.0f && card_wanted(row.self, row.self_error)) {
+				const RTCutRow &cut = t->cut_rows[k];
+				for (uint32_t i = 0; i < cut.self_count; i++) {
+					const uint32_t g = t->cut_groups[cut.self_first + i];
+					if (!streaming->is_group_resident(p_streaming, g)) {
+						streaming->request_group(p_streaming, g, 1.0f);
+					}
+				}
+			}
+		}
 		rt_cluster_cut_resident(
 				t->lod_rows.size(), t->cut_rows.ptr(), t->cut_groups.ptr(),
 				[&](uint32_t k) {
+					if (t->lod_rows[k].self_error < 0.0f) {
+						return card_wanted(t->lod_rows[k].self, t->lod_rows[k].self_error);
+					}
 					const bool coarse = full_detail || seen_error(t->lod_rows[k].self, t->lod_rows[k].self_error) > threshold;
 					return coarse && (!by_hits || full_detail || demanded(t->row_group[k], t->lod_rows[k].self_error));
 				},
@@ -657,7 +683,9 @@ void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, 
 	for (uint32_t k = 0; k < t->lod_rows.size() && !streaming; k++) {
 		const RTClusterTemplate::LodRow &row = t->lod_rows[k];
 		bool draw;
-		if (full_detail) {
+		if (row.self_error < 0.0f) {
+			draw = card_wanted(row.self, row.self_error); // A leaf-card row.
+		} else if (full_detail) {
 			draw = row.refined_error < 0.0f; // Full detail.
 		} else {
 			draw = seen_error(row.self, row.self_error) > threshold && (row.refined_error < 0.0f || seen_error(row.refined, row.refined_error) <= threshold);
@@ -1708,7 +1736,8 @@ RID RTClusters::use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t 
 		level.groups.clear();
 		for (uint32_t k = 0; k < t->lod_rows.size(); k++) {
 			const RTClusterTemplate::LodRow &row = t->lod_rows[k];
-			if (leaves ? row.refined_error < 0.0f : (row.self_error > p_threshold && (row.refined_error < 0.0f || row.refined_error <= p_threshold))) {
+			// Leaf-card rows (own error below 0) are in every level: a level has no camera to drop them by.
+			if (leaves ? row.refined_error < 0.0f : (row.self_error < 0.0f || (row.self_error > p_threshold && (row.refined_error < 0.0f || row.refined_error <= p_threshold)))) {
 				level.clusters.push_back(k);
 				const uint32_t g = s->cluster_group[k];
 				if (level.groups.is_empty() || level.groups[level.groups.size() - 1] != g) {

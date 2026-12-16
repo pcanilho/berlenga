@@ -1507,7 +1507,7 @@ protected:
 	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
 	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.
 	RendererRD::GeometryPageRaster *page_raster = nullptr;
-	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near);
+	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near, const Vector3 &p_main_eye);
 	// Whether the surface will draw from its pages in this view (MultiMesh copies too), before its MultiMesh cull job.
 	// The reach a mesh declares its vertex code moves vertices past the rest box (custom AABB beyond the rest AABB, in
 	// the mesh's units); -1 when it declares no box.
