@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/geometry_page_raster.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
@@ -693,6 +694,7 @@ protected:
 		uint32_t repeat;
 		uint32_t cull_command; // 1 + the culled indirect draw command (MultiMeshCull), 0: drawn directly.
 		uint32_t cluster_job; // 1 + the first cluster job (one per band in cluster_bands, in order), 0: none.
+		uint32_t page_job; // 1 + the GeometryPageRaster job drawing it from streamed pages, 0: none.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -1497,6 +1499,13 @@ protected:
 
 	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
+
+	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
+	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.
+	RendererRD::GeometryPageRaster *page_raster = nullptr;
+	void _pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near);
+	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface);
+	void _pages_dispatch();
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// A shadow view's cull state (_mm_cull_set_view() and the receiver mask), kept for a multi-view job.

@@ -2197,6 +2197,10 @@ const RenderRaytracing::RTDagLevels *RenderRaytracing::get_dag_levels(void *p_me
 	}
 	*levels = RTDagLevels();
 	levels->dag_index_buffer = dag_ib;
+	// Path traced pages (docs/ideas/geometry-streaming-pool.md "Step 5c"): a streamed surface's copies trace its
+	// hierarchy's leaves from pages too, instead of the mesh's own BLAS, and a level still loading falls back to the
+	// nearest coarser one that is built, as streamed LOD does.
+	levels->streamed = RTClusters::path_traced_pages_supported() && mesh_storage->mesh_surface_get_streaming(p_mesh_surface) != GeometryStreaming::INVALID;
 	struct Row {
 		float self_error;
 		float refined_error;
@@ -2273,10 +2277,12 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		uint32_t p_mesh_rid_version,
 		uint32_t p_surface_invalidation_counter,
 		uint32_t p_level,
-		LocalVector<RID> &r_dirty_blas_list) {
+		LocalVector<RID> &r_dirty_blas_list,
+		bool p_fallback,
+		const RTClusterOmm *p_omm) {
 	void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
 	const RTDagLevels *levels = get_dag_levels(mesh_surface, p_cache_key);
-	if (!levels || p_level == 0 || p_level > levels->level_count) {
+	if (!levels || (p_level == 0 && !levels->streamed) || p_level > levels->level_count) {
 		return nullptr;
 	}
 	const uint64_t key = (uint64_t(p_cache_key) << 8) | (p_level & 0xFF);
@@ -2318,21 +2324,41 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		if (entry->cluster_ptr) {
 			RTClusterLod lod;
 			bool pending = false;
+			// Level 0 of a streamed surface: its leaves (threshold 0), in the slot after the coarser levels'.
+			const uint32_t slot = p_level == 0 ? RTClusters::STATIC_LEAF_LEVEL : p_level - 1;
+			const float threshold = p_level == 0 ? 0.0f : levels->threshold[p_level - 1];
 			const RID blas = clusters.use_static_level(mesh_surface, as_geom.geometry.triangles.vertex_buffer, as_geom.geometry.triangles.vertex_offset, as_geom.geometry.triangles.vertex_stride,
-					p_level - 1, levels->threshold[p_level - 1], lod, pending);
+					slot, threshold, lod, pending, !p_fallback, p_omm);
 			if (blas.is_valid() && lod.dag_index_buffer == entry->cluster_dag_index_buffer) {
 				entry->cluster_ptr->blas = blas;
 				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
 				entry->cluster_ptr->geometry.primitive_count = lod.dag_full_triangles;
+				entry->cluster_ptr->geometry.streamed_clusters_address = lod.page_clusters_address;
 				return entry->cluster_ptr;
 			}
 			entry->cluster_ptr->blas = RID();
+			if (p_fallback) {
+				return nullptr; // Only built levels stand in.
+			}
 			if (pending) {
+				if (lod.streamed) {
+					// A streamed level still loading: the nearest coarser level that is built stands in (its pages
+					// are in), as Nanite and vk_lod_clusters draw what is resident.
+					for (uint32_t coarser = p_level + 1; coarser <= levels->level_count; coarser++) {
+						RTSurfaceData *built = process_surface_dag_level(p_surf, p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, coarser, r_dirty_blas_list, true, p_omm);
+						if (built) {
+							return built;
+						}
+					}
+				}
 				return nullptr; // Full detail for the few frames until the pool has it.
 			}
 			_free_dag_level(*entry);
 			entry->cluster_unsupported = true;
 		}
+	}
+	if (p_fallback || p_level == 0) {
+		return nullptr; // A plain BLAS of the leaves is the mesh's own (process_surface_cached()).
 	}
 	if (entry->cache.ptr && entry->cache.ptr->blas.is_valid() && entry->cache.cached_rid_version == p_mesh_rid_version && entry->cache.cached_counter == p_surface_invalidation_counter) {
 		entry->cache.last_used_frame = current_frame;
@@ -2626,7 +2652,14 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		}
 		cluster_lod.view = p_source.cluster_lod_view;
 		cluster_lod.transform = p_source.cluster_lod_transform;
-		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr, p_source.swept_spheres ? nullptr : &cluster_lod);
+		// Template builds read micromaps by address, untracked: only one built in an earlier frame.
+		RTClusterOmm hierarchy_omm;
+		if (p_source.omm_hierarchy && p_source.omm_hierarchy->built_frame < rd->get_frames_drawn()) {
+			hierarchy_omm.serial = p_source.omm_hierarchy->serial;
+			hierarchy_omm.micromap = p_source.omm_hierarchy->micromap;
+			hierarchy_omm.index_buffer = p_source.omm_hierarchy->index_buffer;
+		}
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr, p_source.swept_spheres ? nullptr : &cluster_lod, hierarchy_omm.serial ? &hierarchy_omm : nullptr);
 	}
 	// Hit shading reads the triangles the cluster IDs index: the hierarchy's while the copy traces it.
 	if (cluster_blas.is_valid() && entry.cached_cluster_dag != cluster_lod.dag_index_buffer) {
@@ -2677,6 +2710,13 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		}
 		entry.ptr->blas = cluster_blas;
 		entry.blas_built_once = true;
+		// Hit-based streaming: hits on this copy report their groups (by the index buffer the hit shader reads).
+		if (cluster_lod.hit_template != nullptr && cluster_lod.dag_index_buffer.is_valid()) {
+			entry.ptr->geometry.flags |= RT_GEOM_FLAG_STREAMED_HIERARCHY;
+			clusters.register_streamed_geometry(entry.ptr->geometry.index_buffer_address, cluster_lod);
+		} else {
+			entry.ptr->geometry.flags &= ~uint32_t(RT_GEOM_FLAG_STREAMED_HIERARCHY);
+		}
 	} else if (needs_new_blas) {
 		cache_misses++;
 		if (!entry.ptr) {
@@ -8777,6 +8817,34 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			cluster_lod_view.orthogonal = p_render_data->scene_data->cam_orthogonal;
 			cluster_lod_view.threshold = 2.0f * pixel_error / (height * Math::abs(projection.columns[1][1]));
 			cluster_lod_view.z_near = MAX(p_render_data->scene_data->z_near, 0.001f);
+			// Hit-based streaming's floor (RTClusterLodView::hit_streaming): the camera frustum swept towards each
+			// shadow-casting sun keeps every plane that faces away from all of them (a superset of the casters' reach,
+			// as the raster's directional shadow culling sweeps it).
+			if (RTClusters::hit_streaming_supported()) {
+				RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+				LocalVector<Vector3> to_suns;
+				if (p_render_data->lights) {
+					const PagedArray<RID> &lights = *p_render_data->lights;
+					for (uint32_t li = 0; li < uint32_t(lights.size()); li++) {
+						const RID base = ls->light_instance_get_base_light(lights[li]);
+						if (ls->light_get_type(base) == RSE::LIGHT_DIRECTIONAL && ls->light_has_shadow(base)) {
+							to_suns.push_back(ls->light_instance_get_base_transform(lights[li]).basis.get_column(2).normalized());
+						}
+					}
+				}
+				const Vector<Plane> planes = projection.get_projection_planes(p_render_data->scene_data->cam_transform);
+				cluster_lod_view.hit_streaming = true;
+				cluster_lod_view.floor_plane_count = 0;
+				for (const Plane &plane : planes) {
+					bool faces_away = true;
+					for (const Vector3 &to_sun : to_suns) {
+						faces_away = faces_away && plane.normal.dot(to_sun) <= 0.0f;
+					}
+					if (faces_away && cluster_lod_view.floor_plane_count < 6) {
+						cluster_lod_view.floor_planes[cluster_lod_view.floor_plane_count++] = plane;
+					}
+				}
+			}
 		}
 		dag_static = cluster_lod_view.threshold > 0.0f && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod_static");
 	}
@@ -9780,7 +9848,7 @@ uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface
 			while (level < levels->level_count && levels->threshold[level] * scale <= allowed) {
 				level++;
 			}
-			return level > 0 ? (RenderRaytracing::DAG_LOD_FLAG | level) : 0;
+			return (level > 0 || levels->streamed) ? (RenderRaytracing::DAG_LOD_FLAG | level) : 0;
 		}
 	}
 	// Captures take the level too (its indices over the captured vertices); skinned and blend-shape output does not.
@@ -9842,7 +9910,18 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 		return surf_data;
 	}
 	if (p_lod & RenderRaytracing::DAG_LOD_FLAG) {
-		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list);
+		// Alpha-tested surfaces keep a micromap on their cached levels too: one baked over the hierarchy's triangles,
+		// once built in an earlier frame (template builds read it by address, untracked).
+		RTClusterOmm level_omm;
+		if (rt.omm_enabled) {
+			const RTOmmEntry *omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst), true);
+			if (omm && omm->built_frame < RD::get_singleton()->get_frames_drawn()) {
+				level_omm.serial = omm->serial;
+				level_omm.micromap = omm->micromap;
+				level_omm.index_buffer = omm->index_buffer;
+			}
+		}
+		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list, false, level_omm.serial ? &level_omm : nullptr);
 		if (level) {
 			return level;
 		}
@@ -9872,6 +9951,11 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
 	}
 	if (captured && cluster_lod_view.threshold > 0.0f) {
+		// Its micromap over the hierarchy's triangles, once the surface has a hierarchy and a LOD 0 micromap would be
+		// baked for it (the same material rules).
+		if (rt.omm_enabled && !source.swept_spheres && mesh_storage->mesh_surface_has_cluster_dag(surf->surface) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
+			source.omm_hierarchy = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst), true);
+		}
 		source.cluster_lod_view = &cluster_lod_view;
 		source.cluster_lod_transform = p_inst.transform;
 	}
@@ -12897,6 +12981,16 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 60;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(p_state->path_queue_buffer);
+		uniforms.push_back(u);
+	}
+
+	// Binding 61: geometry hit streaming feedback (RTClusters::HitHeader, rt_geometry_hit_report()), written by the
+	// closest hits. A stand-in while off; the hit shaders only touch it with RT_GEOMETRY_HIT_STREAMING.
+	{
+		RD::Uniform u;
+		u.binding = 61;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(clusters.get_hit_buffer().is_valid() ? clusters.get_hit_buffer() : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
 	}
 
