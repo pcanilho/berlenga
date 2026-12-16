@@ -632,6 +632,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				bool force_lowres_depth = false;
 #endif
 				buffers.depth_texture = (has_reconstructed_depth && !force_lowres_depth) ? rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_RECONSTRUCTED_DEPTH, i, 0) : rb->get_depth_texture(i);
+				// Dynamic resolution: past the upscaler the colour covers the view, the depth only its rendered part.
+				const Size2i render_size = rb->get_render_size();
+				buffers.depth_uv_scale = (use_upscaled_texture && render_size.x > 0 && render_size.y > 0 && render_size != rb->get_internal_size()) ? Vector2(render_size) / Vector2(rb->get_internal_size()) : Vector2(1, 1);
 
 				// In stereo p_render_data->z_near and p_render_data->z_far can be offset for our combined frustum.
 				float z_near = p_render_data->scene_data->view_projection[i].get_z_near();

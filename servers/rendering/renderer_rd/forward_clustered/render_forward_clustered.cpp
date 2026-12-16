@@ -5189,8 +5189,10 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 		reason = "a transparent shader reads the depth texture";
 	} else if (p_render_buffers->get_depth_reconstruct_requested()) {
 		reason = "depth reconstruction";
-	} else if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
-		reason = "depth of field";
+	} else if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes) && !p_render_buffers->has_upscaled_texture()) {
+		// Past a temporal upscaler the blur runs on the upscaled colour, reading the depth's rendered part
+		// (BokehBuffers::depth_uv_scale); without one it would blur the internal colour's stale outside.
+		reason = "depth of field without an upscaler";
 	}
 	for (int t = 0; !reason && t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
 		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
