@@ -95,3 +95,29 @@ held at the target on the meadow and valley, crops at 100% at the floor scale ag
 - **Tests**: `BERLENGA_DYNRES_FORCE="0.8[,0.6...][@frames]"` forces a schedule of scales (32 frames each by default)
   whatever the upscaler and timings, so lavapipe can check the path (the output shows the render size's part in its
   top left when no upscaler runs).
+
+## Phase 2 plan, raster path (started 16 Dec)
+
+Same principle as phase 1 and as Unreal's `View.ViewRect` inside `BufferSizeAndInvViewSize`: nothing reallocates when
+the render size moves; every pass gets the render size for its dispatch or draw region and a UV scale for reading.
+
+1. **Scene shader**: opaque, prepass and transparent draws take the render rect as their region (as phase 1's
+   transparents) and `frag_coord_scale` = internal / render, so the clusters (built once at the internal size) and
+   `SCREEN_UV` (then the view's 0..1) stay right. New `scene_data.buffer_uv_scale` (render / internal): every read of
+   a screen-space buffer by screen UV (SSAO, SSIL, SSR and its mip level, screen and depth textures, the GI buffers)
+   multiplies by it, clamped half a texel inside the rendered part. The shader compiler's `hint_screen_texture` and
+   `hint_depth_texture` reads go through the same scale, so user shaders need no change.
+2. **Screen-space effects** (`ss_effects.cpp`: SSAO, SSIL, SSR, Hi-Z downsample, screen-space shadows): buffers keep
+   `full_screen_size`; each dispatch takes the render size (and its half / quarter for the downsampled passes) as its
+   extent; their temporal parts reproject with last frame's size (phase 1's `rt_prev_pixel()` rule).
+3. **TAA and FSR2 / DLSS SR**: DLSS SR takes the subrect already (phase 1's `sl::Extent` covers SR's tags too); TAA
+   and FSR2 get the render size as input size and the UV scale for their history fetch; FSR2's `renderSize` per
+   dispatch (its API allows it below the context's max).
+4. **Motion vectors and velocity**: written in UV, unaffected; the velocity copy and decode at the render size.
+5. **Fog, sky, volumetric fog**: froxels are UV-based (unchanged); the per-pixel march and the sky draw take the
+   region (phase 1 did it for the traced path).
+6. **Holds lifted** as each lands: screen/depth texture readers (item 1), MSAA (resolve at the render size), DOF and
+   depth reconstruction (UV scale), compositor effects last (they get `render_size` through `RenderSceneBuffersRD`
+   and a note in their docs; held while the effect does not declare support).
+7. **Proof**, as phase 1: forced 0.8 inside the buffers against a native render of that size, per effect on and off
+   (SSAO, SSIL, SSR, TAA, fog, screen texture refraction), byte-identical with the setting off.
