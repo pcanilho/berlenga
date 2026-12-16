@@ -70,6 +70,19 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
 3. **Traced texture streaming: in place for imported textures.** The fork's streamer already takes path tracer
    ray-cone feedback (the Disney talk's design, with the hardware mip instead of a hash table). The scans bypass it;
    bringing them in (load mips on request) is the follow-up if a scene's scans grow past a few hundred MB after BC7.
+   Size after BC7 + BC5 (16 Dec): the whole bench ground set at the 2048 cap is about 600 MB on the device (2.4 GB
+   before), the river valley's 1024 set 93 MB; the 4090 RD memory report (next-batch-stf-bc7.md) gives the S1 view.
+   What bringing them in needs, found 16 Dec: the streamer's feedback is per material and computed from the mesh's
+   UV derivatives (scene_forward_clustered.glsl, `uv_dx`/`uv_dy`), but every scan is sampled at its own world-space
+   tiling (`tm_<layer>_scale`, hex rotations, triplanar on cliffs and walls), so the reported mip would be wrong per
+   scan, and one material holds a dozen scans at different scales. With terrain VT on, the scans are read by the page
+   bake at page texel density, not by the screen. So scans need their own feedback: per scan, the finest page texel
+   footprint the VT bake asked for this frame (the bake knows the page's texel size and each layer's scale and
+   weight), plus the path tracer's ray-cone footprint for faces it reads directly; the CPU footprint report
+   (`TextureStreaming` render-thread report, the Berlenga addition) can carry it. Mips would come from the world
+   cache's compressed blob saved as a streamed texture (StreamedTexture2D::save_image_to_file, as the HLOD impostors
+   do). Build it only if the S1 report shows the scans past a few hundred MB: savings come only from layers absent
+   near the camera, since any layer within a few metres needs mip 0.
 4. **BC5 for the scans' normal maps (built, 16 Dec).** Every reader of a scan normal uses only .xy (the terrain
    layers' hex tiling `tm_hex`, the snow grain, mud, sand and beach globals in material.cpp and snow_surface_3d.cpp,
    the cliff, stone and cave walls, the path tracer's `rt_ground_scan_axes`), so BC5, whose blue reads 0, needs no
