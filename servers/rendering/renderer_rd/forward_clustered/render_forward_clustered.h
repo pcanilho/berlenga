@@ -1638,6 +1638,8 @@ protected:
 		float max_edge = 2.0f;
 		uint32_t jobs = 0;
 		uint32_t clusters = 0; // clusters of this render's jobs (the list's worst case)
+		uint32_t reuse_jobs = 0; // jobs with per-cluster vertex lists (vertex reuse)
+		bool edge_bound = false; // the split tests each cluster's longest edge (cluster job flag 32)
 		RID vis_buffer;
 		Size2i vis_size;
 		bool stats_pending = false;

@@ -137,6 +137,10 @@ private:
 				RID index_buffer;
 				RID index_array;
 				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				// The software rasterizer's per-cluster vertex lists (_mesh_cluster_local_data()), device addressable;
+				// only built while software rasterization is on (none: it transforms each triangle's corners).
+				RID local_buffer;
+				uint32_t local_triangles = 0;
 				uint32_t count = 0;
 			};
 			ClusterLevel *cluster_levels = nullptr;
@@ -601,6 +605,20 @@ public:
 		return s->cluster_levels[p_lod].index_buffer;
 	}
 
+	// The software rasterizer's vertex lists for mesh_surface_get_clusters()'s level (_mesh_cluster_local_data()), and
+	// the level's triangle count (where the lists start). RID() when the level has none.
+	_FORCE_INLINE_ RID mesh_surface_get_cluster_local_buffer(void *p_surface, uint32_t p_lod, uint32_t &r_triangles) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (s->cluster_dag) {
+			p_lod = 0;
+		}
+		if (p_lod >= s->cluster_level_count) {
+			return RID();
+		}
+		r_triangles = s->cluster_levels[p_lod].local_triangles;
+		return s->cluster_levels[p_lod].local_buffer;
+	}
+
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
@@ -932,6 +950,7 @@ public:
 	struct ClusterBuildLevel {
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
+		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
 		uint32_t count = 0;
 	};
 	struct ClusterBuild {
@@ -942,6 +961,7 @@ public:
 		bool index_16 = false;
 		uint32_t min_triangles = 0;
 		bool lod = false;
+		bool local = false; // also the software rasterizer's vertex lists
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
 		// Results.

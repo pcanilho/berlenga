@@ -150,16 +150,44 @@ int64_t edge(i64vec2 p_a, i64vec2 p_b, i64vec2 p_p) {
 	return (p_b.x - p_a.x) * (p_p.y - p_a.y) - (p_b.y - p_a.y) * (p_p.x - p_a.x);
 }
 
+// Vertex reuse (MeshStorage _mesh_cluster_local_data()): the cluster's distinct vertices, transformed once each.
+#define SOFTWARE_RASTER_MAX_VERTICES 128
+shared i64vec2 s_window[SOFTWARE_RASTER_MAX_VERTICES];
+shared float s_depth[SOFTWARE_RASTER_MAX_VERTICES];
+shared uint s_behind[SOFTWARE_RASTER_MAX_VERTICES];
+
+// As the vertex stage: the vertex's position, modelview x position, projection x vertex, then the viewport transform
+// and 8 sub-pixel bits rounded to nearest even (as the hardware snaps). Returns whether it is behind the eye.
+bool transform_vertex(uint p_vertex, uvec2 p_position_address, uint p_position_offset, uint p_stride_format, vec3 p_aabb_position, vec3 p_aabb_size, mat4 p_modelview, mat4 p_projection, vec2 p_half_size, out i64vec2 r_window, out float r_depth) {
+	Words w = Words(p_position_address);
+	uint i = (p_position_offset + p_vertex * (p_stride_format & 0xFFFFu)) >> 2u;
+	vec3 position;
+	if ((p_stride_format >> 16u) == FORMAT_R16G16B16A16_UNORM) {
+		// Compressed attributes (_unpack_vertex_attributes): unorm in the surface's box.
+		uint w0 = w.v[i];
+		uint w1 = w.v[i + 1u];
+		position = vec3(float(w0 & 0xFFFFu), float(w0 >> 16u), float(w1 & 0xFFFFu)) / 65535.0;
+		position = position * p_aabb_size + p_aabb_position;
+	} else {
+		position = vec3(uintBitsToFloat(w.v[i]), uintBitsToFloat(w.v[i + 1u]), uintBitsToFloat(w.v[i + 2u]));
+	}
+	vec3 view_vertex = (p_modelview * vec4(position, 1.0)).xyz;
+	vec4 clip = p_projection * vec4(view_vertex, 1.0);
+	float inv_w = 1.0 / clip.w;
+	vec2 window = clip.xy * inv_w * p_half_size + p_half_size;
+	r_window = i64vec2(roundEven(window * 256.0));
+	r_depth = clip.z * inv_w;
+	return clip.w <= 0.0;
+}
+
 void main() {
 	uint slot = gl_WorkGroupID.x;
 	if (slot >= min(sw_list.header[0], sw_list.header[3])) {
-		return;
+		return; // the whole workgroup
 	}
 	uvec4 entry = sw_list.entries[slot];
 	uint tri = gl_LocalInvocationID.x;
-	if (tri * 3u >= entry.z) {
-		return;
-	}
+	bool live = tri * 3u < entry.z;
 	uint j = entry.x * SOFTWARE_RASTER_JOB_UINTS;
 	uvec2 position_address = uvec2(sw_jobs.data[j + 0u], sw_jobs.data[j + 1u]);
 	uint position_offset = sw_jobs.data[j + 2u];
@@ -168,6 +196,8 @@ void main() {
 	uint index_format = sw_jobs.data[j + 6u];
 	uint element = sw_jobs.data[j + 7u];
 	uint cull = sw_jobs.data[j + 8u];
+	uvec2 local_address = uvec2(sw_jobs.data[j + 9u], sw_jobs.data[j + 10u]);
+	uint local_triangles = sw_jobs.data[j + 11u];
 
 	// As the vertex stage: modelview = view x model, vertex = modelview x position, clip = projection x vertex.
 	SceneData scene_data = scene_data_block.data;
@@ -190,35 +220,47 @@ void main() {
 	i64vec2 v[3];
 	float z[3];
 	bool behind = false;
-	for (uint c = 0u; c < 3u; c++) {
-		uint k = entry.y + tri * 3u + c;
-		uint vertex;
-		if (index_format == 1u) {
-			uint word = Words(index_address).v[k >> 1u];
-			vertex = (k & 1u) != 0u ? (word >> 16u) : (word & 0xFFFFu);
-		} else {
-			vertex = Words(index_address).v[k];
+	// The cluster's list length, the same for every thread (0: no list, or too long for shared memory).
+	uint vertices = 0u;
+	if (local_address != uvec2(0u)) {
+		vertices = Words(local_address).v[entry.y / 3u] >> 24u;
+	}
+	if (vertices != 0u) {
+		Words local = Words(local_address);
+		for (uint lv = tri; lv < vertices; lv += gl_WorkGroupSize.x) {
+			uint vertex = local.v[local_triangles + entry.y + lv];
+			i64vec2 window;
+			float depth;
+			s_behind[lv] = transform_vertex(vertex, position_address, position_offset, stride_format, aabb_position, aabb_size, modelview, scene_data.projection_matrix, half_size, window, depth) ? 1u : 0u;
+			s_window[lv] = window;
+			s_depth[lv] = depth;
 		}
-		Words w = Words(position_address);
-		uint i = (position_offset + vertex * (stride_format & 0xFFFFu)) >> 2u;
-		vec3 position;
-		if ((stride_format >> 16u) == FORMAT_R16G16B16A16_UNORM) {
-			// Compressed attributes (_unpack_vertex_attributes): unorm in the surface's box.
-			uint w0 = w.v[i];
-			uint w1 = w.v[i + 1u];
-			position = vec3(float(w0 & 0xFFFFu), float(w0 >> 16u), float(w1 & 0xFFFFu)) / 65535.0;
-			position = position * aabb_size + aabb_position;
-		} else {
-			position = vec3(uintBitsToFloat(w.v[i]), uintBitsToFloat(w.v[i + 1u]), uintBitsToFloat(w.v[i + 2u]));
+		barrier();
+		if (!live) {
+			return;
 		}
-		vec3 view_vertex = (modelview * vec4(position, 1.0)).xyz;
-		vec4 clip = scene_data.projection_matrix * vec4(view_vertex, 1.0);
-		behind = behind || clip.w <= 0.0;
-		float inv_w = 1.0 / clip.w;
-		// The viewport transform, then 8 sub-pixel bits rounded to nearest even (as the hardware snaps).
-		vec2 window = clip.xy * inv_w * half_size + half_size;
-		v[c] = i64vec2(roundEven(window * 256.0));
-		z[c] = clip.z * inv_w;
+		uint corners = local.v[entry.y / 3u + tri];
+		for (uint c = 0u; c < 3u; c++) {
+			uint at = (corners >> (8u * c)) & 0xFFu;
+			v[c] = s_window[at];
+			z[c] = s_depth[at];
+			behind = behind || s_behind[at] != 0u;
+		}
+	} else {
+		if (!live) {
+			return;
+		}
+		for (uint c = 0u; c < 3u; c++) {
+			uint k = entry.y + tri * 3u + c;
+			uint vertex;
+			if (index_format == 1u) {
+				uint word = Words(index_address).v[k >> 1u];
+				vertex = (k & 1u) != 0u ? (word >> 16u) : (word & 0xFFFFu);
+			} else {
+				vertex = Words(index_address).v[k];
+			}
+			behind = transform_vertex(vertex, position_address, position_offset, stride_format, aabb_position, aabb_size, modelview, scene_data.projection_matrix, half_size, v[c], z[c]) || behind;
+		}
 	}
 	if (behind) {
 		return; // the cull keeps clusters wholly in front of the near plane; a guard all the same

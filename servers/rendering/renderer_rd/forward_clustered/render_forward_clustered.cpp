@@ -3381,6 +3381,7 @@ void RenderForwardClustered::_software_raster_begin(const RenderDataRD *p_render
 	sw.active = false;
 	sw.jobs = 0;
 	sw.clusters = 0;
+	sw.reuse_jobs = 0;
 	visibility_resolve.prepared = false;
 	if (!p_resolve_wanted || p_reverse_cull || !scene_shader.depth_prepass_enabled || get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED || !mm_cull.view_valid) {
 		return;
@@ -3400,6 +3401,10 @@ void RenderForwardClustered::_software_raster_begin(const RenderDataRD *p_render
 	// BERLENGA_SW_RASTER_ALL=1 (tests): every cluster that fits the rasterizer's box, whatever its triangles' size.
 	static const bool all = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER_ALL") == "1";
 	sw.max_edge = all ? 1e9f : float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/software_raster_max_edge_px"));
+	{
+		static const String bound_env = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER_EDGE_BOUND");
+		sw.edge_bound = bound_env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/software_raster_edge_bound") : bound_env == "1";
+	}
 	sw.active = sw.pixel_scale > 0.0f;
 }
 
@@ -3435,6 +3440,9 @@ bool RenderForwardClustered::_software_raster_element(GeometryInstanceSurfaceDat
 	}
 	RSE::CullMode cull_mode = shader->cull_mode;
 	job.flags |= 16;
+	if (sw.edge_bound) {
+		job.flags |= 32;
+	}
 	job.sw_pixel_scale = sw.pixel_scale;
 	job.sw_max_edge = sw.max_edge;
 	if (c.sw_job_data.size() < c.cluster_jobs.size() * SOFTWARE_RASTER_JOB_UINTS) {
@@ -3451,6 +3459,17 @@ bool RenderForwardClustered::_software_raster_element(GeometryInstanceSurfaceDat
 	w[6] = entry[1]; // 1: 16 bit, 2: 32 bit
 	w[7] = p_element; // instance data index
 	w[8] = cull_mode == RSE::CULL_MODE_BACK ? 1 : (cull_mode == RSE::CULL_MODE_FRONT ? 2 : 0);
+	// Vertex reuse: the level's per-cluster vertex lists (MeshStorage _mesh_cluster_local_data()), built while
+	// rendering/gpu_driven/software_raster_vertex_reuse was on; none, and each triangle transforms its corners.
+	uint32_t local_triangles = 0;
+	const RID local_buffer = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_cluster_local_buffer(p_surface->surface, p_surface->sort.lod_index, local_triangles);
+	if (local_buffer.is_valid()) {
+		const uint64_t local_address = RD::get_singleton()->buffer_get_device_address(local_buffer);
+		w[9] = uint32_t(local_address);
+		w[10] = uint32_t(local_address >> 32);
+		w[11] = local_triangles;
+		sw.reuse_jobs++;
+	}
 	sw.jobs++;
 	sw.clusters += job.cluster_count;
 	c.sw_list_needed = uint32_t(MIN(uint64_t(c.sw_list_needed) + job.cluster_count, uint64_t(UINT32_MAX)));
@@ -3560,7 +3579,7 @@ void RenderForwardClustered::_software_raster_stats_print() {
 	sw.stats_pending = false;
 	const Vector<uint8_t> header = RD::get_singleton()->buffer_get_data(mm_cull.sw_list_buffer, 0, 4 * sizeof(uint32_t));
 	const uint32_t *h = reinterpret_cast<const uint32_t *>(header.ptr());
-	print_line(vformat("SW_RASTER jobs=%d clusters=%d listed=%d capacity=%d", sw.jobs, sw.clusters, h[0], h[3]));
+	print_line(vformat("SW_RASTER jobs=%d reuse_jobs=%d clusters=%d listed=%d capacity=%d", sw.jobs, sw.reuse_jobs, sw.clusters, h[0], h[3]));
 }
 
 bool RenderForwardClustered::_visibility_stats_enabled() {

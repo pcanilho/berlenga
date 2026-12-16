@@ -3975,6 +3975,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/cluster_lod", true);
 	GLOBAL_DEF("rendering/gpu_driven/software_raster", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/software_raster_max_edge_px", PROPERTY_HINT_RANGE, "0.25,16,0.05"), 2.0);
+	GLOBAL_DEF_RST("rendering/gpu_driven/software_raster_vertex_reuse", false);
+	GLOBAL_DEF("rendering/gpu_driven/software_raster_edge_bound", false);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
