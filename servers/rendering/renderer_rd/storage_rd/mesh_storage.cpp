@@ -2420,13 +2420,21 @@ bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout
 	if (multimesh == nullptr || !multimesh->buffer.is_valid() || multimesh->mesh.is_null()) {
 		return false;
 	}
+	// Instance bones: the draw skins each instance against its bones' consecutive records (particle_trails, instance
+	// index x bones), so a list entry must name an instance, never a bone. Per-record instance state has no per-instance
+	// meaning there.
+	const uint32_t bones = MAX(multimesh->bones_per_instance, 1u);
+	if (bones > 1 && multimesh->state_buffer.is_valid()) {
+		return false;
+	}
 	r_layout.records = multimesh->buffer;
 	r_layout.mesh = multimesh->mesh;
-	r_layout.count = multimesh->visible_instances >= 0 ? uint32_t(multimesh->visible_instances) : uint32_t(multimesh->instances);
-	r_layout.stride = multimesh->stride_cache / 4;
+	r_layout.count = (multimesh->visible_instances >= 0 ? uint32_t(multimesh->visible_instances) : uint32_t(multimesh->instances)) / bones;
+	const uint32_t record_stride = multimesh->stride_cache / 4;
+	r_layout.stride = record_stride * bones;
 	r_layout.format_2d = multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D;
 	// The half the draw reads (_multimesh_get_motion_vectors_offsets()), in records.
-	r_layout.base = multimesh->motion_vectors_current_offset * r_layout.stride;
+	r_layout.base = multimesh->motion_vectors_current_offset * record_stride;
 	// CULL flags (instance_state()): after the state's header and halves; ~0 with no state.
 	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? 1 + 2 * uint32_t(multimesh->instances) * multimesh->state_per : 0xFFFFFFFF;
 	r_layout.shadow_thin_width = multimesh->shadow_thin_width;
