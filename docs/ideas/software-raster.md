@@ -121,7 +121,7 @@ materials.
 - Lavapipe, 640x360, 54 dense spheres + one near sphere + ground, TAA off, SSAO on, one frame each:
   cluster LOD on, edge 2 px: 126 clusters in software, 1 pixel differs (1/255) from software raster off.
   Cluster LOD off, every cluster that fits (BERLENGA_SW_RASTER_ALL=1): 2,641 clusters, 1 pixel differs (1/255).
-- Not built yet: MultiMesh records, streamed page pairs (PR 546), a per-cluster longest-edge bound from the build.
+- Not built yet: MultiMesh records, streamed page pairs (PR 546).
 
 ## Vertex reuse (16 Dec 2026, off by default)
 
@@ -157,3 +157,17 @@ for at most 128 distinct vertices.
 - Epic Games, "Nanite GPU Driven Materials", GDC 2024.
 - Pineda, "A Parallel Algorithm for Polygon Rasterization", SIGGRAPH 1988.
 - Burns and Hunt, "The Visibility Buffer", JCGT 2013.
+
+## Longest-edge split (16 Dec 2026, off by default)
+
+The split estimated a cluster's mean triangle edge from its projected radius and triangle count (a disc of T
+triangles). Nanite keeps each cluster's edge length from the build (FPackedCluster `LODErrorAndEdgeLength`) and sends a
+cluster to hardware once that edge, projected, passes `r.Nanite.MinPixelsPerEdgeHW` (32 px by default).
+- As built: both cluster builders store the cluster's longest triangle edge (mesh units, float bits) in the table row's
+  `range.z` (0: not stored, the estimate stays). With `rendering/gpu_driven/software_raster_edge_bound` (env
+  `BERLENGA_SW_RASTER_EDGE_BOUND`, cluster job flag 32) the cull projects it at the cluster's nearest depth
+  (`depth - radius`) and compares it with `software_raster_max_edge_px`, which then means the longest edge.
+- Lavapipe, 54-sphere scene, image unchanged either way (1 px 1/255). Cluster LOD off: 2,609 -> 2,580 clusters listed at
+  2 px. Cluster LOD on: at 2 px the longest edges of the hierarchy's clusters are all longer, 126 -> 0 listed; at 4 /
+  8 / 16 px 127 / 158 / 163. The threshold for the longest edge is therefore not the mean-edge 2 px; the 4090 job
+  sweeps 2-32 px on the valley rocks before any default.

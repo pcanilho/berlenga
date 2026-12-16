@@ -382,7 +382,24 @@ static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_s
 // One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, multimesh_cull.glsl's Cluster): culling sphere,
 // normal cone, cone apex, index range, then for cluster LOD the bounds of the cluster's own group and of the group
 // it was simplified from, and their errors (FLT_MAX: never coarse enough; -1: original geometry, nothing finer).
-static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, uint32_t p_first, uint32_t p_count, const float *p_self, const float *p_refined, float p_self_error, float p_refined_error) {
+// The cluster's longest triangle edge in mesh units (Nanite keeps it per cluster, FPackedCluster's
+// LODErrorAndEdgeLength): the software rasterizer's split tests it on screen instead of the mean-edge estimate.
+static float _mesh_cluster_max_edge(const uint32_t *p_indices, uint32_t p_index_count, const float *p_positions) {
+	float longest = 0.0f;
+	for (uint32_t t = 0; t + 2 < p_index_count; t += 3) {
+		for (uint32_t e = 0; e < 3; e++) {
+			const float *a = p_positions + p_indices[t + e] * 3;
+			const float *b = p_positions + p_indices[t + (e + 1) % 3] * 3;
+			const float dx = a[0] - b[0];
+			const float dy = a[1] - b[1];
+			const float dz = a[2] - b[2];
+			longest = MAX(longest, dx * dx + dy * dy + dz * dz);
+		}
+	}
+	return Math::sqrt(longest);
+}
+
+static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, uint32_t p_first, uint32_t p_count, const float *p_self, const float *p_refined, float p_self_error, float p_refined_error, float p_max_edge) {
 	float row[28] = {};
 	row[0] = p_bounds.center[0];
 	row[1] = p_bounds.center[1];
@@ -404,7 +421,9 @@ static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, ui
 	row[24] = p_self_error;
 	row[25] = p_refined_error;
 	memcpy(r_row, row, sizeof(row));
-	const uint32_t range[4] = { p_first, p_count, 0, 0 };
+	uint32_t max_edge_bits;
+	memcpy(&max_edge_bits, &p_max_edge, sizeof(max_edge_bits));
+	const uint32_t range[4] = { p_first, p_count, max_edge_bits, 0 };
 	memcpy(r_row + 48, range, sizeof(range));
 }
 #endif
@@ -463,8 +482,10 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 		}
 		const meshopt_Bounds b = meshopt_computeMeshletBounds(&meshlet_vertices[ml.vertex_offset], flipped, ml.triangle_count, p_positions.ptr(), vertex_count, sizeof(float) * 3);
 		const uint32_t first = at;
+		uint32_t cluster_indices[128 * 3];
 		for (uint32_t t = 0; t < ml.triangle_count * 3; t++) {
 			const uint32_t vi = meshlet_vertices[ml.vertex_offset + meshlet_triangles[ml.triangle_offset + t]];
+			cluster_indices[t] = vi;
 			if (p_index_16) {
 				const uint16_t x = uint16_t(vi);
 				memcpy(iw + at * 2, &x, 2);
@@ -473,7 +494,7 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 			}
 			at++;
 		}
-		_mesh_cluster_row(tw + m * MeshStorage::CLUSTER_ROW_SIZE, b, first, ml.triangle_count * 3, nullptr, nullptr, FLT_MAX, -1.0f);
+		_mesh_cluster_row(tw + m * MeshStorage::CLUSTER_ROW_SIZE, b, first, ml.triangle_count * 3, nullptr, nullptr, FLT_MAX, -1.0f, _mesh_cluster_max_edge(cluster_indices, ml.triangle_count * 3, p_positions.ptr()));
 	}
 	// meshoptimizer leaves out degenerate triangles (two equal indices: no pixels), so the clusters may hold fewer
 	// indices than the surface; the rest of the buffer stays unused.
@@ -614,7 +635,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			refined_sphere[3] = refined.radius;
 			refined_error = refined.error;
 		}
-		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error);
+		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error, _mesh_cluster_max_edge(out.indices.ptr() + out.cluster_first[i], out.cluster_count[i], p_positions.ptr()));
 	}
 	r_count = count;
 	return true;

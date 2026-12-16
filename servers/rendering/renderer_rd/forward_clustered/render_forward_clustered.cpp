@@ -3401,6 +3401,10 @@ void RenderForwardClustered::_software_raster_begin(const RenderDataRD *p_render
 	// BERLENGA_SW_RASTER_ALL=1 (tests): every cluster that fits the rasterizer's box, whatever its triangles' size.
 	static const bool all = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER_ALL") == "1";
 	sw.max_edge = all ? 1e9f : float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/software_raster_max_edge_px"));
+	{
+		static const String bound_env = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER_EDGE_BOUND");
+		sw.edge_bound = bound_env.is_empty() ? GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/software_raster_edge_bound") : bound_env == "1";
+	}
 	sw.active = sw.pixel_scale > 0.0f;
 }
 
@@ -3436,6 +3440,9 @@ bool RenderForwardClustered::_software_raster_element(GeometryInstanceSurfaceDat
 	}
 	RSE::CullMode cull_mode = shader->cull_mode;
 	job.flags |= 16;
+	if (sw.edge_bound) {
+		job.flags |= 32;
+	}
 	job.sw_pixel_scale = sw.pixel_scale;
 	job.sw_max_edge = sw.max_edge;
 	if (c.sw_job_data.size() < c.cluster_jobs.size() * SOFTWARE_RASTER_JOB_UINTS) {
