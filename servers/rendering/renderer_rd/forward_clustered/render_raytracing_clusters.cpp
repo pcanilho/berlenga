@@ -1988,7 +1988,11 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			positions_address = rd->buffer_get_device_address(static_positions);
 		}
 		const bool gpu_records = page_count > 0 && page_records.is_initialized();
-		if (quantized_vertices > 0 && !gpu_records) {
+		// BERLENGA_PAGE_CLAS_RECORDS_VERIFY=1 (needs cluster acceleration structures, so the 4090): the host also encodes
+		// every GPU-written record and decodes every quantized position, then reads the GPU's back (a stall) and counts
+		// differences, the real loads' end-to-end check of step 5d before it becomes the default.
+		const bool verify_records = gpu_records && OS::get_singleton()->has_environment("BERLENGA_PAGE_CLAS_RECORDS_VERIFY");
+		if (quantized_vertices > 0 && (!gpu_records || verify_records)) {
 			page_positions.reserve(quantized_vertices * 3);
 		}
 		uint64_t gpu_position_vertices = 0;
@@ -2044,7 +2048,8 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 					}
 				}
 				page_jobs.push_back(job);
-			} else {
+			}
+			if (!gpu_records || verify_records) {
 				op.records.resize(op.records.size() + uint64_t(n) * record_size);
 			}
 			// The group's table rows: one update when its clusters are consecutive hierarchy clusters (the builder
@@ -2067,7 +2072,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				record.vertex_count = pc.vertex_count();
 				record.index_size = 1;
 				record.index_address = gc.page_address + pc.index_offset;
-				if (gc.header->quantized == 1 && !gpu_records) {
+				if (gc.header->quantized == 1 && (!gpu_records || verify_records)) {
 					const uint32_t cluster_in_page = uint32_t((reinterpret_cast<const uint8_t *>(&pc) - reinterpret_cast<const uint8_t *>(gc.header) - gc.header->clusters_offset) / sizeof(GeometryPageBuilder::PageCluster));
 					ERR_FAIL_COND_V(!GeometryPageBuilder::read_quantized_positions(reinterpret_cast<const uint8_t *>(gc.header), gc.header->size, cluster_in_page, decoded), ERR_BUG);
 					record.vertex_address = positions_address + uint64_t(page_positions.size()) * 4;
@@ -2080,7 +2085,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				}
 				record.vertex_stride = 12;
 				record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
-				if (!gpu_records) {
+				if (!gpu_records || verify_records) {
 					rd->cluster_encode_triangles(record, op.records.ptr() + uint64_t(op.count) * record_size);
 				}
 				op.record_bytes += record_size;
@@ -2102,7 +2107,7 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 				rd->buffer_update(p.surface->page_clusters, 16 + uint64_t(gc.clusters[0].source_cluster) * 16, n * 16, table);
 			}
 		}
-		if (!page_positions.is_empty()) {
+		if (!page_positions.is_empty() && !gpu_records) {
 			// Read by the builds below through their records' addresses: uploaded first, in the same frame.
 			rd->buffer_update(static_positions, 0, uint32_t(page_positions.size() * 4), page_positions.ptr());
 		}
@@ -2132,6 +2137,22 @@ Error RTClusters::_flush_static(uint64_t p_frame) {
 			}
 			if (&op == &ops[1] && gpu_records) {
 				page_records.write(page_jobs, static_records, records_at, quantized_vertices > 0 ? static_positions : RID());
+				if (verify_records) {
+					const Vector<uint8_t> got = rd->buffer_get_data(static_records, uint32_t(records_at), uint32_t(op.records.size()));
+					uint32_t record_mismatches = 0;
+					for (uint32_t r = 0; r < op.count; r++) {
+						const uint64_t at = uint64_t(r) * caps.triangle_record_size;
+						record_mismatches += (got.size() < int64_t(at + caps.triangle_record_size) || memcmp(got.ptr() + at, op.records.ptr() + at, caps.triangle_record_size) != 0) ? 1 : 0;
+					}
+					uint32_t position_mismatches = 0;
+					if (!page_positions.is_empty()) {
+						const Vector<uint8_t> positions = rd->buffer_get_data(static_positions, 0, uint32_t(page_positions.size() * 4));
+						for (uint32_t k = 0; k < page_positions.size(); k++) {
+							position_mismatches += (positions.size() < int64_t(k * 4 + 4) || memcmp(positions.ptr() + k * 4, &page_positions[k], 4) != 0) ? 1 : 0;
+						}
+					}
+					print_line(vformat("PAGE_CLAS_RECORDS_VERIFY frame=%d jobs=%d records=%d record_mismatches=%d positions=%d position_mismatches=%d", p_frame, page_jobs.size(), op.count, record_mismatches, page_positions.size() / 3, position_mismatches));
+				}
 			} else {
 				rd->buffer_update(static_records, records_at, uint32_t(op.records.size()), op.records.ptr());
 			}
