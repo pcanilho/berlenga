@@ -10244,19 +10244,25 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 			const bool still = name.begins_with("PlantsHull");
 			float bound = 0.0f;
 			if (mesh->has_meta(SNAME("impostor_of"))) {
-				// Impostor cells (plant_impostor.cpp): one view-facing quad that leans as a whole, p.xz += sin(angle) * 0.5 * p.y
-				// with angle = min(u x 0.12 / stiffness, 1.1). get_bend_bounds() reads bend weights from UV2, which the quad
-				// has none of, so it gave 0: too small for a moving impostor. Its own lean instead (the cap: 1.1 rad).
+				// Impostor cells (plant_impostor.cpp): one view-facing quad that leans as its source, each point at height y
+				// moved by y sin(angle y / height), angle = min(k U^2, 1.1) (wind_bend k) or min(c U, 1.1) (wind_lin c).
+				// get_bend_bounds() reads bend weights from UV2, which the quad has none of, so it gave 0: too small for a
+				// moving impostor. Its own lean instead (the cap: 1.1 rad), at most top sin(angle).
 				const Ref<ShaderMaterial> mat = mesh->surface_get_material(0);
-				float stiffness = 1.0f;
+				float wind_bend = 0.0021f;
+				float wind_lin = 0.0f;
 				if (mat.is_valid()) {
-					const Variant st = mat->get_shader_parameter(SNAME("stiffness"));
-					if (st.get_type() == Variant::FLOAT || st.get_type() == Variant::INT) {
-						stiffness = st;
+					const Variant wb = mat->get_shader_parameter(SNAME("wind_bend"));
+					if (wb.get_type() == Variant::FLOAT || wb.get_type() == Variant::INT) {
+						wind_bend = wb;
+					}
+					const Variant wl = mat->get_shader_parameter(SNAME("wind_lin"));
+					if (wl.get_type() == Variant::FLOAT || wl.get_type() == Variant::INT) {
+						wind_lin = wl;
 					}
 				}
-				const float angle = speed <= 0.0f ? 1.1f : MIN(speed * 0.12f / MAX(stiffness, 0.05f), 1.1f);
-				bound = Math::sin(angle) * 0.5f * MAX(_rest_aabb(mesh).get_end().y, 0.0f);
+				const float angle = speed <= 0.0f ? 1.1f : MIN(wind_lin > 0.0f ? wind_lin * speed : wind_bend * speed * speed, 1.1f);
+				bound = Math::sin(angle) * MAX(_rest_aabb(mesh).get_end().y, 0.0f);
 			} else if (!still) {
 				bound = PlantGenerator::get_bend_bounds(mesh, speed)["offset"];
 			}
