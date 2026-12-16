@@ -2393,6 +2393,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_get_surface_count", "mesh"), &RenderingServer::mesh_get_surface_count);
 	ClassDB::bind_method(D_METHOD("mesh_set_custom_aabb", "mesh", "aabb"), &RenderingServer::mesh_set_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_lod", "mesh", "enable"), &RenderingServer::mesh_set_cluster_lod);
+	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage", "mesh", "enable"), &RenderingServer::mesh_set_cluster_foliage);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);
 	ClassDB::bind_method(D_METHOD("mesh_clear", "mesh"), &RenderingServer::mesh_clear);
@@ -4056,6 +4057,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_budget_mb", PROPERTY_HINT_RANGE, "0,8192,1,or_greater"), 512);
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
+	GLOBAL_DEF("rendering/pathtracing/cluster_merged_multimesh", false);
+	GLOBAL_DEF("rendering/pathtracing/cluster_lod_static", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_min_size", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:°"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/offscreen_record_cull", true);
@@ -4130,6 +4133,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/parallel_planning", true);
 	// Geometry streaming into a fixed memory pool (docs/ideas/geometry-streaming-pool.md): 0 = auto (video memory / 48,
 	// 256 MB to 2 GB). Read when the pool is created.
+	GLOBAL_DEF_RST("rendering/streaming/geometry_streaming", false);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::STRING, "rendering/streaming/geometry_page_cache", PROPERTY_HINT_DIR), "user://geometry_pages");
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/geometry_pool_mb", PROPERTY_HINT_RANGE, "0,2048,1,suffix:MB"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/max_page_uploads", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streaming/min_page_age_frames", PROPERTY_HINT_RANGE, "1,240,1"), 16);
