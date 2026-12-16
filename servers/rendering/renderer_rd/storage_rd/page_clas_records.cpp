@@ -128,6 +128,8 @@ void PageClasRecords::write(const LocalVector<Job> &p_jobs, RID p_records, uint6
 	push.index_address_word = layout.index_address_offset / 4;
 	push.vertex_address_word = layout.vertex_address_offset / 4;
 	push.records_first_word = uint32_t(p_records_offset / 4);
+	push.omm_address_word = layout.opacity_micromap_address_offset / 4;
+	push.omm_index_address_word = layout.opacity_micromap_index_address_offset / 4;
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, pipeline);
 	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
@@ -193,6 +195,9 @@ bool PageClasRecords::self_test(RenderingDevice *p_rd) {
 	b.cluster_count = 7;
 	b.first_record = 33;
 	b.first_cluster_offset = clusters_offset + 33 * 32;
+	// A surface with a micromap over its hierarchy (fake addresses: only the records are compared).
+	b.opacity_micromap_address = 0x0000123456789A00ull;
+	b.opacity_micromap_index_address = 0x00000020FFFFFF00ull; // Low word carries into the high one.
 	jobs.push_back(b);
 	writer.write(jobs, records, records_offset);
 	const Vector<uint8_t> got = p_rd->buffer_get_data(records);
@@ -209,6 +214,10 @@ bool PageClasRecords::self_test(RenderingDevice *p_rd) {
 		record.vertex_address = page_address + positions_offset + uint64_t(pc[2] & 0xFFFF) * 12;
 		record.vertex_stride = 12;
 		record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
+		if (c >= 33 && writer.layout.opacity_micromap_address_offset != 0) {
+			record.opacity_micromap_address = b.opacity_micromap_address;
+			record.opacity_micromap_index_address = b.opacity_micromap_index_address + uint64_t(record.cluster_id) * 4;
+		}
 		uint8_t want[64] = {};
 		p_rd->cluster_encode_triangles(record, want);
 		if (memcmp(want, got.ptr() + records_offset + c * record_size, record_size) != 0) {

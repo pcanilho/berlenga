@@ -371,7 +371,9 @@ public:
 	// r_pending: RID() for now, but it is on its way (else the surface can't use the pool: trace plain levels).
 	// p_level STATIC_LEAF_LEVEL with p_threshold 0: the leaves (full detail), for surfaces built from pages only.
 	// p_build false: the level only if it is built already (a stand-in), nothing asked for or loaded.
-	RID use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending, bool p_build = true);
+	// p_omm: the micromap over the hierarchy's triangles (RTOmmKey::hierarchy) its CLAS carry; levels with and without
+	// one are separate surfaces (keyed by template).
+	RID use_static_level(void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_offset, uint32_t p_vertex_stride, uint32_t p_level, float p_threshold, RTClusterLod &r_lod, bool &r_pending, bool p_build = true, const RTClusterOmm *p_omm = nullptr);
 	// Whether templates still reference the micromap of p_serial (it must outlive them).
 	bool is_micromap_used(uint64_t p_serial) const;
 	// The micromap of p_serial is going: its templates stop being handed out, and are freed once unused.

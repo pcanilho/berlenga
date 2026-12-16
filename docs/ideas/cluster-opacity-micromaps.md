@@ -84,3 +84,16 @@ Plan (off with `rendering/pathtracing/opacity_micromaps` off, and only where clu
    operation's allow flag.
 4. Checks: cloud = build, shader variants, the 5d self-test with micromap fields (lavapipe has neither extension). 4090:
    willow/bamboo PT with cluster LOD on, micromaps on vs off (any-hit count, trace time, 100% crops).
+
+### As built (16 Dec, PR 546)
+- `RTOmmKey::hierarchy`: `_omm_setup` reads the cluster DAG's index buffer (16 or 32 bit) in place of LOD 0's; the
+  rest of the bake is shared. Requested only for surfaces with a hierarchy while `pathtracing/cluster_lod` is on.
+- Captured copies: `RTClusters::use(..., p_omm_hierarchy)` lets a micromapped surface take the hierarchy once that
+  micromap was built in an earlier frame; until then it keeps LOD 0 templates with the LOD 0 micromap (as before).
+- Cached static levels: `use_static_level(..., p_omm)` builds levels from a DAG template keyed by the micromap's
+  serial (a separate `StaticSurface`); instantiations inherit it. `forget_micromap()` frees those surfaces with it.
+  The static INSTANTIATE operation now sets `allow_opacity_micromaps` like the template builds (they must match).
+- Page-built CLAS: `RD::ClusterTriangleRecord` and the 5d record layout carry the micromap and index addresses (the
+  prototype always says 32-bit indices 4 bytes apart; a 0 address means none); page record jobs grew to 64 bytes with
+  the surface's micromap and index base; host and GPU records both set them. Self-test covers a micromapped job.
+- 4090 line: next-batch-mega-geometry.md "16 Dec: opacity micromaps on cluster LOD levels".

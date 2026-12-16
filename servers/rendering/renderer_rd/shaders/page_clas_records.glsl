@@ -21,12 +21,15 @@
 //                    (docs/ideas/geometry-page-quantization.md) the cluster's positions are decoded here into the
 //                    positions buffer, as GeometryPageBuilder::read_quantized_positions() does on the host, and the
 //                    record points there (CLAS builds take float3).
+//   micromap       = the surface's micromap over its hierarchy's triangles, if any, and its indices from the cluster's
+//                    first triangle (docs/ideas/cluster-opacity-micromaps.md), as its templates carry them.
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
-// Per job (group), three uvec4: (page address lo, hi, cluster count, first record), (table address lo, hi, byte offset
+// Per job (group), four uvec4: (page address lo, hi, cluster count, first record), (table address lo, hi, byte offset
 // of the group's first PageCluster in the page, byte offset of the page's position stream), (positions buffer address
-// lo, hi, the job's first vertex there, 1 when the page is quantized).
+// lo, hi, the job's first vertex there, 1 when the page is quantized), (opacity micromap address lo, hi, its index
+// buffer's address lo, hi; 0 for none).
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
 	uvec4 data[];
 }
@@ -59,9 +62,9 @@ layout(push_constant, std430) uniform Params {
 	uint index_address_word;
 	uint vertex_address_word;
 	uint records_first_word; // Where record 0 starts in the records buffer.
+	uint omm_address_word; // 0: the record format has no micromap fields.
+	uint omm_index_address_word;
 	uint pad0;
-	uint pad1;
-	uint pad2;
 }
 params;
 
@@ -99,9 +102,11 @@ void main() {
 	if (job >= params.job_count) {
 		return;
 	}
-	uvec4 a = jobs.data[job * 3u];
-	uvec4 b = jobs.data[job * 3u + 1u];
-	uvec4 q = jobs.data[job * 3u + 2u];
+	uvec4 a = jobs.data[job * 4u];
+	uvec4 b = jobs.data[job * 4u + 1u];
+	uvec4 q = jobs.data[job * 4u + 2u];
+	uvec4 m = jobs.data[job * 4u + 3u];
+	const bool has_omm = params.omm_address_word != 0u && (m.x | m.y) != 0u;
 	const bool quantized = q.w == 1u;
 	uvec2 page = a.xy;
 	uint cluster_count = a.z;
@@ -162,5 +167,12 @@ void main() {
 		}
 		records.data[at + params.vertex_address_word] = vertex_address.x;
 		records.data[at + params.vertex_address_word + 1u] = vertex_address.y;
+		if (has_omm) {
+			const uvec2 omm_index_address = add_address(m.zw, first_triangle * 4u);
+			records.data[at + params.omm_address_word] = m.x;
+			records.data[at + params.omm_address_word + 1u] = m.y;
+			records.data[at + params.omm_index_address_word] = omm_index_address.x;
+			records.data[at + params.omm_index_address_word + 1u] = omm_index_address.y;
+		}
 	}
 }

@@ -2644,7 +2644,8 @@ private:
 			uint32_t p_surface_invalidation_counter,
 			uint32_t p_level,
 			LocalVector<RID> &r_dirty_blas_list,
-			bool p_fallback = false); // p_fallback: only a level already built, nothing asked for.
+			bool p_fallback = false, // p_fallback: only a level already built, nothing asked for.
+			const RTClusterOmm *p_omm = nullptr); // The hierarchy's micromap its CLAS carry (RTClusters::use_static_level).
 	void _evict_surface_lods(uint32_t p_frame);
 	void _evict_surfaces(uint32_t p_frame);
 	RTCacheEntry *_find_surface_cache_entry(uint32_t p_index) const;
