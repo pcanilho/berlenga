@@ -833,6 +833,8 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_instance_shader_uniforms_offset(instance->instance_uniforms.location());
 				_geometry_instance_set_shadow_casting(geom->geometry_instance, instance);
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
+				geom->geometry_instance->set_rt_rest_variant_set(instance->rt_rest_variant_set);
+				geom->geometry_instance->set_rt_rest_variant_source(instance->rt_rest_variant_source);
 				geom->geometry_instance->set_assembly_part(instance->assembly_part);
 				geom->geometry_instance->set_assembly_single_owner(instance->assembly_single_owner);
 				geom->geometry_instance->set_assembly_group(instance->assembly_group);
@@ -1664,6 +1666,72 @@ void RendererSceneCull::_instance_update_shadow_casting(Instance *p_instance) {
 	}
 
 	_instance_queue_update(p_instance, false, true);
+}
+
+void RendererSceneCull::instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	Vector<RID> variants;
+	variants.resize(p_variants.size());
+	uint64_t key = 0;
+	for (int i = 0; i < p_variants.size(); i++) {
+		const RID rid = p_variants[i];
+		ERR_FAIL_COND_MSG(!instance_owner.owns(rid), "Rest variants must be instance RIDs.");
+		variants.write[i] = rid;
+		key = hash_murmur3_one_64(rid.get_id(), key);
+	}
+	key = variants.is_empty() ? 0 : MAX(key, uint64_t(1));
+	_rt_rest_variant_set_unref(instance->rt_rest_variant_set);
+	if (key != 0) {
+		RTRestVariantSet &set = rt_rest_variant_sets[key];
+		if (set.refs++ == 0) {
+			set.variants = variants;
+		}
+		// Each variant's own geometry is captured once with IN_RT_REST and traced only through the linked copies.
+		for (const RID &rid : variants) {
+			Instance *variant = instance_owner.get_or_null(rid);
+			variant->rt_rest_variant_source = true;
+			if ((1 << variant->base_type) & RSE::INSTANCE_GEOMETRY_MASK && variant->base_data) {
+				static_cast<InstanceGeometryData *>(variant->base_data)->geometry_instance->set_rt_rest_variant_source(true);
+			}
+		}
+	}
+	instance->rt_rest_variant_set = key;
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_rest_variant_set(key);
+	}
+}
+
+void RendererSceneCull::_rt_rest_variant_set_unref(uint64_t p_key) {
+	if (p_key == 0) {
+		return;
+	}
+	RTRestVariantSet *set = rt_rest_variant_sets.getptr(p_key);
+	ERR_FAIL_NULL(set);
+	if (--set->refs == 0) {
+		rt_rest_variant_sets.erase(p_key);
+	}
+}
+
+// The geometry instances of every linked variant set, in order (null where a variant was freed): the path tracer
+// captures them with IN_RT_REST and traces the linked copies over them. Hidden, so the cull never lists them itself.
+void RendererSceneCull::_rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances) {
+	rt_rest_variant_frame_sets.clear();
+	for (const KeyValue<uint64_t, RTRestVariantSet> &E : rt_rest_variant_sets) {
+		LocalVector<RenderGeometryInstance *> &resolved = rt_rest_variant_frame_sets[E.key];
+		resolved.resize(E.value.variants.size());
+		for (int i = 0; i < E.value.variants.size(); i++) {
+			const Instance *variant = instance_owner.get_or_null(E.value.variants[i]);
+			RenderGeometryInstance *geometry = nullptr;
+			if (variant && variant->base_type == RSE::INSTANCE_MULTIMESH && variant->base_data) {
+				geometry = static_cast<const InstanceGeometryData *>(variant->base_data)->geometry_instance;
+			}
+			resolved[i] = geometry;
+			if (geometry) {
+				r_rt_instances.push_back(geometry);
+			}
+		}
+	}
 }
 
 void RendererSceneCull::instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) {
@@ -5400,6 +5468,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	rt_cull.instances = &scene_cull_result.rt_geometry_instances;
 	rt_cull.lights = &scene_cull_result.rt_light_instances;
 	rt_cull.decals = &scene_cull_result.rt_decal_instances;
+	if (!rt_rest_variant_sets.is_empty() && scene_cull_result.rt_geometry_instances.size() > 0) {
+		_rt_resolve_rest_variant_sets(scene_cull_result.rt_geometry_instances);
+		rt_cull.rest_variant_sets = &rt_rest_variant_frame_sets;
+	}
 
 	RENDER_TIMESTAMP("Render 3D Scene");
 	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, &rt_cull, p_viewport);
@@ -6206,6 +6278,8 @@ bool RendererSceneCull::free(RID p_rid) {
 		}
 
 		instance_geometry_set_lightmap(p_rid, RID(), Rect2(), 0);
+		_rt_rest_variant_set_unref(instance->rt_rest_variant_set);
+		instance->rt_rest_variant_set = 0;
 		instance_set_scenario(p_rid, RID());
 		instance_set_base(p_rid, RID());
 		instance_geometry_set_material_override(p_rid, RID());
