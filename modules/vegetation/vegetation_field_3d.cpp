@@ -10237,8 +10237,8 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		}
 		const Ref<MultiMesh> mm = mmi->get_multimesh();
 		const Ref<Mesh> mesh = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
-		if (mesh.is_null()) {
-			continue;
+		if (mesh.is_null() || mm->get_bones_per_instance() > 1) {
+			continue; // Rigged trees: TreeWind3D bounds them from their poses (_publish_motion_bounds()).
 		}
 		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
 		if (!offset) {

@@ -365,7 +365,15 @@ void vertex_shader(vec3 vertex_input,
 #endif
 
 #ifdef MODE_RT_CAPTURE
-	rt_capture_store(vertex, normal, tangent, binormal, rt_rest_vertex, rt_rest_normal, rt_rest_tangent, rt_rest_binormal, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
+	if (rt_capture_records()) {
+#if defined(RT_REST_VARIANT_USED) && defined(RT_REST_TRANSFORM_USED)
+		rt_capture_store_record(rt_rest_variant, rt_rest_transform, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
+#else
+		rt_capture_store_record(-1, mat4(1.0), true);
+#endif
+	} else {
+		rt_capture_store(vertex, normal, tangent, binormal, rt_rest_vertex, rt_rest_normal, rt_rest_tangent, rt_rest_binormal, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
+	}
 #endif
 
 	vertex_interp = vertex;

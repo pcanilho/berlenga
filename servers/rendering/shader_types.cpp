@@ -475,6 +475,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("fixed_size") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex"), { "auto", "dynamic", "static", "frozen" } });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rest") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rigid") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_rest_variants") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });

@@ -32,6 +32,8 @@
 
 #include "core/math/projection.h"
 #include "core/object/message_queue.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "servers/rendering/renderer_geometry_instance.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -379,6 +381,9 @@ public:
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
 		const PagedArray<RID> *lights = nullptr;
 		const PagedArray<RID> *decals = nullptr;
+		// instance_set_rt_rest_variants(): per variant set key (RenderGeometryInstanceBase::rt_rest_variant_set), its
+		// variants' geometry instances in order, null where one was freed. They are also listed in instances.
+		const HashMap<uint64_t, LocalVector<RenderGeometryInstance *>> *rest_variant_sets = nullptr;
 	};
 
 	struct CameraData {

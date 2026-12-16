@@ -5,7 +5,7 @@
     (dict "key" "windows" "label" "Windows" "arch" "x86_64" "re" `-windows-(x86_64-)?[0-9a-f]{8}\.zip$` "dre" `-windows-x86_64-double-`)
     (dict "key" "linux-x64" "label" "Linux" "arch" "x86_64" "re" `-linux-x86_64-[0-9a-f]{8}\.zip$` "dre" `-linux-x86_64-double-`)
     (dict "key" "linux-arm64" "label" "Linux" "arch" "arm64" "re" `-linux-arm64-[0-9a-f]{8}\.zip$` "dre" `-linux-arm64-double-`)
-    (dict "key" "macos" "label" "macOS" "arch" "universal, raster only" "re" `-macos-[0-9a-f]{8}\.zip$` "dre" `-macos-double-`)
+    (dict "key" "macos" "label" "macOS" "arch" "universal, raster only" "re" `-macos-(universal-)?[0-9a-f]{8}\.zip$` "dre" `-macos-double-`)
   ))
   (dict "h" "For your project" "rows" (slice
     (dict "key" "templates" "label" "Export templates" "arch" "Windows, Linux, Web, Android, macOS and iOS" "split" "Windows and Linux, with PhysX" "re" `export-templates-[0-9a-f]{8}\.tpz$` "dre" `export-templates-double-`)
@@ -25,9 +25,10 @@
   {{- range .rows -}}
     {{- $k := . -}}{{- $a := "" -}}{{- $d := "" -}}
     {{- with $r -}}{{- range .assets -}}{{- if findRE $k.re .name -}}{{- $a = . -}}{{- end -}}{{- if findRE $k.dre .name -}}{{- $d = . -}}{{- end -}}{{- end -}}{{- end -}}
+    {{- $fb := "" -}}{{- if not $a -}}{{- with $r -}}{{- with .fallback -}}{{- with index . $k.key -}}{{- $a = . -}}{{- $fb = .tag -}}{{- end -}}{{- end -}}{{- end -}}{{- end -}}
     {{- if or $a (not $k.opt) }}
     <li class="dl-row" data-os="{{ $k.key }}">
-      <span class="dl-name"><b>{{ $k.label }}</b> <span>{{ if and $split $k.split }}{{ $k.split }}{{ else }}{{ $k.arch }}{{ end }}</span></span>
+      <span class="dl-name"><b>{{ $k.label }}</b> <span>{{ if and $split $k.split }}{{ $k.split }}{{ else }}{{ $k.arch }}{{ end }}{{ with $fb }}, from build {{ strings.TrimPrefix "build-" . }}{{ end }}</span></span>
       <a class="dl-get" href="{{ with $a }}{{ .browser_download_url }}{{ else }}{{ $latest }}{{ end }}">Download{{ with $a }}{{ with .size }}<span>&nbsp;· {{ partial "dl-size" $a }}</span>{{ end }}{{ end }}</a>
       {{- with $d }}<a class="dl-alt" href="{{ .browser_download_url }}" title="Double precision, for very large worlds">Double precision</a>{{ else }}<span class="dl-alt"></span>{{ end }}
     </li>
