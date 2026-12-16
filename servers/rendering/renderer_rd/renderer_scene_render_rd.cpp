@@ -397,22 +397,31 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 		texture_name = RB_TEX_BACK_COLOR;
 	}
 
+	// Dynamic resolution: only the rendered part (top left) is copied, and each level's mip of it, which lookups reach
+	// at the part's share of the UVs (multiview_uv(), scene_forward_clustered.glsl).
+	const Size2i rendered = rb->get_render_size();
+	const bool part = can_use_storage && rendered.x > 0 && rendered.y > 0 && rendered != size;
+	const Size2i copy_size = part ? rendered.min(size) : size;
+
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID texture = rb->get_internal_texture(v);
 		int mipmaps = int(rb->get_texture_format(RB_SCOPE_BUFFERS, texture_name).mipmaps);
 		RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, 0);
 
 		if (can_use_storage) {
-			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, copy_size.x, copy_size.y));
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache(dest);
-			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y));
 		}
 
 		for (int i = 1; i < mipmaps; i++) {
 			RID source = dest;
 			dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, i);
 			Size2i msize = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, texture_name, i);
+			if (part) {
+				msize = Size2i(MAX(1, copy_size.x >> i), MAX(1, copy_size.y >> i)).min(msize);
+			}
 
 			if (can_use_storage) {
 				copy_effects->make_mipmap(source, dest, msize);

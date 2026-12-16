@@ -5170,7 +5170,7 @@ bool RenderForwardClustered::_region_is_rendered_part(const RenderDataRD *p_rend
 	return region == Rect2i() || region == Rect2i(Point2i(), p_render_buffers->get_internal_size()) || region == Rect2i(Point2i(), p_render_buffers->get_render_size());
 }
 
-void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason) {
+void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason, bool p_screen_reads_scaled) {
 	// The transparent pass is what reads the screen and depth textures.
 	bool alpha_reads_screen = false;
 	bool alpha_reads_depth = false;
@@ -5183,9 +5183,9 @@ void RenderForwardClustered::_dynamic_render_size_hold(Ref<RenderSceneBuffersRD>
 		reason = "several views";
 	} else if (p_render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
 		reason = "MSAA";
-	} else if (alpha_reads_screen) {
+	} else if (alpha_reads_screen && !p_screen_reads_scaled) {
 		reason = "a transparent shader reads the screen texture";
-	} else if (alpha_reads_depth) {
+	} else if (alpha_reads_depth && !p_screen_reads_scaled) {
 		reason = "a transparent shader reads the depth texture";
 	} else if (p_render_buffers->get_depth_reconstruct_requested()) {
 		reason = "depth reconstruction";
@@ -5741,8 +5741,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			raster_reason = "TAA";
 		} else if (p_render_data->render_region != Rect2i()) {
 			raster_reason = "a render region";
+		} else if (scene_state.used_screen_texture && GLOBAL_GET_CACHED(bool, "rendering/transparency/refraction_second_layer")) {
+			raster_reason = "two-layer refraction";
 		}
-		_dynamic_render_size_hold(rb, p_render_data, raster_reason);
+		// The raster passes read the screen, depth and normal-roughness textures at the rendered part's UVs
+		// (multiview_uv(), scene_forward_clustered.glsl; _render_buffers_copy_screen_texture()).
+		_dynamic_render_size_hold(rb, p_render_data, raster_reason, true);
 		const Size2i render_size = rb->get_render_size();
 		const Size2i prev_render_size = rb->get_prev_render_size();
 		const Vector2 prev_scale = (prev_render_size.x > 0 && prev_render_size.y > 0 && prev_render_size != screen_size) ? Vector2(prev_render_size) / Vector2(screen_size) : Vector2(1, 1);

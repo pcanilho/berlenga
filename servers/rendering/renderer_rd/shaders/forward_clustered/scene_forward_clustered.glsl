@@ -278,7 +278,13 @@ ivec3 multiview_uv(ivec2 uv) {
 FS_IN(11, vec4, combined_projected)
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// A screen, depth or normal-roughness texture lookup's UV: the view's UV, scaled with dynamic resolution to the
+// rendered part's share of the buffers and kept half a texel inside it (dynamic-resolution.md, phase 2).
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv * share, share - 0.5 * scene_data_block.data.screen_pixel_size);
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
