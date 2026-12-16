@@ -22,6 +22,10 @@ extends Node3D
 #                       times it cache them (cached_motion_bound), 0
 #     --mm-move=F       a MultiMesh with a fixed AABB whose instances move once, at frame F (its shadow must follow)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
+#     --rigged=N        rigged hazels (TreeGenerator, TreeWind3D bones) in --rigged-cells=C MultiMeshes over
+#                       --rigged-span=M metres round the start (0, 16, 2000), in a --rigged-wind=U m/s wind (10); their
+#                       pose is solved by bench frame. TreeWind3D sets each MultiMesh's vertex_motion_bound from the poses;
+#                       --tree-bound=0 clears it every frame (always moving casters, as before the bound)
 #   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
 #   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... objects_p95=... objects_max=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
 
@@ -178,10 +182,48 @@ void fragment() { ALBEDO = vec3(0.25, 0.45, 0.2); }
 		mmi.material_override = still_mat
 		add_child(mmi)
 
+	if int(args.get("rigged", "0")) > 0:
+		_build_rigged(rng)
+
 	cam = Camera3D.new()
 	cam.far = 2000.0
 	add_child(cam)
 	_place(0)
+
+
+var tree_wind: TreeWind3D
+var rigged_mmis: Array[MultiMeshInstance3D] = []
+
+func _build_rigged(rng: RandomNumberGenerator) -> void:
+	var g := TreeGenerator.new()
+	g.preset = 5 # hazel
+	g.seed = 1
+	g.rigged = true
+	var mesh := g.generate()
+	var holder := Node3D.new()
+	add_child(holder)
+	var n := int(args.get("rigged", "0"))
+	var cells := maxi(int(args.get("rigged-cells", "16")), 1)
+	var span := float(args.get("rigged-span", "2000"))
+	var side := int(ceil(sqrt(float(cells))))
+	for c in cells:
+		var xs: Array[Transform3D] = []
+		var cx := (float(c % side) + 0.5) / side - 0.5
+		var cz := (float(c / side) + 0.5) / side - 0.5
+		for i in n / cells:
+			var p := Vector3((cx + rng.randf_range(-0.5, 0.5) / side) * span, 0.0, (cz + rng.randf_range(-0.5, 0.5) / side) * span)
+			xs.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0, TAU)), p))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = TreeWind3D.make_multimesh(mesh, xs)
+		holder.add_child(mmi)
+		rigged_mmis.append(mmi)
+	tree_wind = TreeWind3D.new()
+	tree_wind.active = false
+	tree_wind.wind_range = span
+	tree_wind.fallback_wind = Vector2(float(args.get("rigged-wind", "10")), 0.0)
+	add_child(tree_wind)
+	tree_wind.target = tree_wind.get_path_to(holder)
+	tree_wind.rescan()
 
 
 func _place(f: int) -> void:
@@ -194,6 +236,18 @@ func _place(f: int) -> void:
 		sway.set_shader_parameter("bench_time", f / 30.0)
 	for i in movers.size():
 		movers[i].position.x = mover_x[i] + 4.0 * sin(f * 0.05 + i)
+	if tree_wind:
+		tree_wind.time = f / 30.0
+		tree_wind.update(1.0 / 30.0)
+		if args.get("tree-bound", "1") == "0":
+			for m in rigged_mmis:
+				m.vertex_motion_bound = -1.0
+		if f % 30 == 0:
+			var b := PackedFloat32Array()
+			for m in rigged_mmis:
+				b.append(m.vertex_motion_bound)
+			b.sort()
+			_log("frame %d rigged bounds min %.3f median %.3f max %.3f" % [f, b[0], b[b.size() / 2], b[b.size() - 1]])
 	if mm and f == int(args.get("mm-move", "-1")):
 		for i in mm.instance_count:
 			var t: Transform3D = mm.get_instance_transform(i)

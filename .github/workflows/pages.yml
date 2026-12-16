@@ -56,6 +56,11 @@ jobs:
             || echo '{}' > site/data/release.json
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30" \
             | jq '[.[] | {tag_name, published_at, draft}]' > site/data/releases.json || rm -f site/data/releases.json
+          # A release built without Mac runners has no macOS editor or macOS/iOS templates: point those rows at the
+          # newest earlier release that has them (a per-platform .tpz, or a combined one from a build with Mac runners).
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30" > /tmp/all.json \
+            && jq --slurpfile all /tmp/all.json -f site/tools/release_fallback.jq site/data/release.json > /tmp/rel2.json \
+            && mv /tmp/rel2.json site/data/release.json || true
       - name: Settings table
         run: python site/tools/settings.py
       - name: What's new
