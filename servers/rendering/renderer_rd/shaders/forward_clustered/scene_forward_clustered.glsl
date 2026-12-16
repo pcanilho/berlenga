@@ -464,8 +464,9 @@ float peel_layer_depth(vec2 uv) {
 	}
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
-	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), uv, 0);
-	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), uv, 0);
+	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
+	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
+	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
 	float second = max(max(second4.x, second4.y), max(second4.z, second4.w));
 	float front = max(max(front4.x, front4.y), max(front4.z, front4.w));
 	if (second > 0.0 && min(min(second4.x, second4.y), min(second4.z, second4.w)) <= 0.0) {
@@ -489,12 +490,12 @@ float peel_layer_depth(vec2 uv) {
 	if (peel_linear_depth(front) - own_lin <= 0.01 + 0.01 * own_lin) {
 		return 0.0;
 	}
-	vec2 start = FS_FRAG_COORD.xy * scene_data_block.data.screen_pixel_size;
+	vec2 start = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data_block.data.screen_pixel_size; // the view's UV
 	// A jump: a step well beyond the last one (a curved surface's slope grows smoothly, even toward its rim).
 	float prev = own_lin;
 	float prev_step = 0.01 + 0.01 * own_lin;
 	for (int i = 1; i <= 8; i++) {
-		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), mix(start, uv, float(i) * 0.125), 0.0).r;
+		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(mix(start, uv, float(i) * 0.125)), 0.0).r;
 		if (d <= 0.0) {
 			return front;
 		}
