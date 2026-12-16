@@ -297,6 +297,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	if (calculate_motion_vectors) {
 		// Q : Should we make a complete copy or should we define a separate UBO with just the components we need?
 		memcpy(&prev_ubo, &ubo, sizeof(UBO));
+		prev_ubo.buffer_uv_scale[0] = prev_buffer_uv_scale.x;
+		prev_ubo.buffer_uv_scale[1] = prev_buffer_uv_scale.y;
 
 		Projection prev_correction;
 		prev_correction.set_depth_correction(true);

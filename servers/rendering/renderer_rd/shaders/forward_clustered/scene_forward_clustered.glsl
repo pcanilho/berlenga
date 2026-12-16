@@ -1093,7 +1093,7 @@ void fragment_shader(in SceneData scene_data) {
 			scene_data.view_matrix[1],
 			scene_data.view_matrix[2],
 			vec4(0.0, 0.0, 0.0, 1.0)));
-	vec2 read_viewport_size = scene_data.viewport_size;
+	vec2 read_viewport_size = scene_data.viewport_size * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef POINT_COORD_USED
 #ifdef POINT_SIZE_USED

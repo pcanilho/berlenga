@@ -409,7 +409,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 // A change is applied only past a threshold and a settling period; three frames well over the budget drop at once
 // (Unreal's panic). After each change the history restarts and the first samples, rendered before it, are skipped.
 // The render buffers keep their size: only the part rendered to moves, so no history is lost.
-void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_path_traced) {
+void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport) {
 	Ref<RenderSceneBuffers> rb = p_viewport->render_buffers;
 	if (rb.is_null()) {
 		return;
@@ -417,8 +417,8 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_p
 	const Size2i internal = p_viewport->internal_size;
 	Viewport::DynamicResolution &d = p_viewport->dynres;
 
-	// Phase 1 covers the path traced view under a temporal upscaler (DLSS Ray Reconstruction); the raster path
-	// keeps the full size until its screen-space effects take a render size (dynamic-resolution.md, phases).
+	// The path traced view (phase 1) and the Forward+ raster view (phase 2) under DLSS; a frame using a feature that
+	// does not take a render size yet raises the render buffers' hold (is_dynamic_render_size_blocked()).
 	// Tests (BERLENGA_DYNRES_FORCE="scale[,scale...][@frames]"): the render size follows the listed scales of the
 	// internal size, each held for that many frames (32 by default), whatever the timings and the upscaler, so the
 	// path can be checked where no DLSS runs (the output then shows the render size's part in its top left).
@@ -440,7 +440,7 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_p
 	}();
 	// The upscaler must take an input subrect: DLSS (sl::Extent on its inputs, dlss.cpp).
 	const bool wanted = (force || GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) && rb->supports_dynamic_render_size() &&
-			!rb->is_dynamic_render_size_blocked() && p_path_traced && (force || p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) &&
+			!rb->is_dynamic_render_size_blocked() && (force || p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) &&
 			p_viewport->view_count == 1 && internal.x > 0 && internal.y > 0;
 	if (!wanted) {
 		if (d.active) {
@@ -577,7 +577,7 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 			_configure_3d_render_buffers(p_viewport);
 		}
 	}
-	_update_dynamic_resolution(p_viewport, RSG::scene->camera_is_path_traced(p_viewport->camera, p_viewport->scenario));
+	_update_dynamic_resolution(p_viewport);
 	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, &p_viewport->render_info);
 
 	RENDER_TIMESTAMP("< Render 3D Scene");

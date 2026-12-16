@@ -1209,7 +1209,8 @@ public:
 	struct DepthPyramid {
 		RID texture; // all levels; slices via the render buffers
 		Size2i size; // level 0 (power of two per axis)
-		Vector2 screen_texels; // the depth buffer's size / 2: level-0 texels across the screen
+		Vector2 screen_texels; // the drawn depth's size / 2: level-0 texels across the screen (the render size's part with dynamic resolution)
+		Size2i internal_size; // the render buffers' size when built: the texture is theirs only while it matches
 		uint32_t levels = 0;
 		Projection view_projection; // jittered, depth-corrected: clip z / w is the depth the prepass wrote
 		uint64_t frame = 0; // RSG::rasterizer->get_frame_number() of the build; 0: never built
@@ -1596,6 +1597,8 @@ protected:
 	static constexpr uint32_t VISIBILITY_RESOLVE_ELEMENT_UINTS = 48; // 192 bytes
 	bool _visibility_resolve_wanted(const RenderDataRD *p_render_data, bool p_reflection_probe, bool p_voxelgi, Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_resolve_prepare(const RenderDataRD *p_render_data);
+	static bool _region_is_rendered_part(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	void _dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason);
 	void _visibility_resolve_draw(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params);
 
 	struct VisibilityStats {

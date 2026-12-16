@@ -420,43 +420,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// textures read by transparent shaders, compositor effects, MSAA, several views) is given the whole size, at
 	// once, and the controller holds it there while the feature is in use. Set every frame, before the render size
 	// is read below.
-	{
-		// The raster transparent pass is what reads the screen and depth textures here (traced surfaces never do).
-		bool alpha_reads_screen = false;
-		bool alpha_reads_depth = false;
-		for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_ALPHA].elements) {
-			alpha_reads_screen = alpha_reads_screen || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE);
-			alpha_reads_depth = alpha_reads_depth || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE);
-		}
-		const char *reason = nullptr;
-		if (rb->get_view_count() != 1) {
-			reason = "several views";
-		} else if (rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
-			reason = "MSAA";
-		} else if (alpha_reads_screen) {
-			reason = "a transparent shader reads the screen texture";
-		} else if (alpha_reads_depth) {
-			reason = "a transparent shader reads the depth texture";
-		} else if (rb->get_depth_reconstruct_requested()) {
-			reason = "depth reconstruction";
-		} else if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
-			reason = "depth of field";
-		}
-		for (int t = 0; !reason && t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
-			if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
-				reason = "a compositor effect";
-			}
-		}
-		static const char *last_reason = nullptr;
-		if (reason && reason != last_reason && rb->get_render_size() != rb->get_internal_size()) {
-			print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/dynamic-resolution.md, phase 2).", reason));
-			if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || !OS::get_singleton()->get_environment("BERLENGA_DYNRES_FORCE").is_empty()) {
-				print_line(vformat("DYNRES held at the internal size: %s.", reason));
-			}
-		}
-		last_reason = reason;
-		rb->set_dynamic_render_size_blocked(reason != nullptr);
-	}
+	_dynamic_render_size_hold(rb, p_render_data, nullptr);
 
 	const Size2i render_size = rb->get_render_size();
 	const Rect2i render_rect(Point2i(), render_size);
