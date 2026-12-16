@@ -36,10 +36,11 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
-#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
+
+#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 #include "thirdparty/meshoptimizer/meshoptimizer.h"
@@ -96,6 +97,10 @@ MeshStorage *MeshStorage::get_singleton() {
 
 MeshStorage::MeshStorage() {
 	singleton = this;
+
+	// Not on a CPU device unless asked: nothing there draws them (render_forward_clustered.cpp, _mesh_shadows_supported).
+	const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	meshlets_enabled = bool(GLOBAL_GET("rendering/mesh_shading/meshlets")) && RD::get_singleton()->is_mesh_shading_supported() && (!cpu_device || bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices")));
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 	{
@@ -260,6 +265,10 @@ MeshStorage::~MeshStorage() {
 	for (ClusterBuild *build : cluster_builds) {
 		build->cancelled.set();
 	}
+	while (meshlet_pending.size()) {
+		_meshlets_drop(meshlet_pending[meshlet_pending.size() - 1]);
+	}
+
 	for (ClusterBuild *build : cluster_builds) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
 		memdelete(build);
@@ -867,6 +876,11 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
 	}
+	// The mesh shading path fetches the vertices of meshlet surfaces by address (mesh_storage_meshlets.cpp).
+	if (meshlets_enabled && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+		as_storage_flag.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+		requested_storage_flag.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	}
 
 	if (new_surface.vertex_data.size()) {
 		// If we have an uncompressed surface that contains normals, but not tangents, we need to differentiate the array
@@ -1012,6 +1026,8 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->surface_count++;
 	_mesh_name_buffers(mesh, mesh->surface_count - 1);
 
+	_meshlets_request(s, new_surface);
+
 	for (MeshInstance *mi : mesh->instances) {
 		_mesh_instance_add_surface(mi, mesh, mesh->surface_count - 1);
 	}
@@ -1059,6 +1075,8 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 		RD::get_singleton()->free_rid(s.blend_shape_buffer);
 	}
 
+	_meshlets_drop(&s);
+
 	memdelete(p_mesh->surfaces[p_surface]);
 }
 
@@ -1093,6 +1111,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
+	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
 
 	// Moved vertices leave the clusters' bounds behind (step 5): the surface draws whole from now on.
 	_surface_free_clusters(*mesh->surfaces[p_surface]);
@@ -1144,6 +1163,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
+	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
 
 	// Invalidate RT cache for this surface.
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();
@@ -1286,6 +1306,75 @@ AABB MeshStorage::mesh_get_rest_aabb(RID p_mesh) const {
 }
 
 AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
+	AABB box = _mesh_get_own_aabb(p_mesh, p_skeleton);
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	if (mesh == nullptr) {
+		return box;
+	}
+	// Its parts' boxes, each grown by the scale the thinning gives its records at the deepest level they draw at.
+	for (const RID &part : mesh->parts) {
+		if (multimesh_owner.owns(part)) {
+			const AABB part_box = multimesh_get_thinned_aabb(part, mesh->parts_thin_step, -1);
+			box = box == AABB() ? part_box : box.merge(part_box);
+		}
+	}
+	return box;
+}
+
+void MeshStorage::mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->parts.clear();
+	for (const RID &part : p_multimeshes) {
+		mesh->parts.push_back(part);
+	}
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+AABB MeshStorage::multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level) {
+	const AABB box = _multimesh_get_aabb(p_multimesh);
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || p_step == 0 || multimesh->instances == 0 || multimesh->reach <= 0.0f) {
+		return box;
+	}
+	uint32_t level = MAX(p_level, 0);
+	if (p_level < 0) {
+		// The deepest level its mesh's surfaces have (a part draws at its own surface's level of detail), counted past
+		// their shadow-only levels, which thin nothing (parts_thin_level()).
+		const Mesh *part_mesh = mesh_owner.get_or_null(multimesh->mesh);
+		for (uint32_t i = 0; part_mesh && i < part_mesh->surface_count; i++) {
+			level = MAX(level, parts_thin_level(part_mesh->surfaces[i]->lod_count, mesh_surface_get_shadow_only_lod_count(part_mesh->surfaces[i])));
+		}
+	}
+	const uint32_t parts = multimesh->instances;
+	const float scale = Math::sqrt(float(parts) / float(MAX(parts_thinned(parts, p_step, level), 1u)));
+	// A record scaled by s about its origin reaches (s - 1) x its reach further.
+	return box.grow((scale - 1.0f) * multimesh->reach);
+}
+
+void MeshStorage::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	// The nearest of the steps the shaders take (RenderForwardClustered::assembly_thin_parts()).
+	static const float keep[4] = { 1.0f, 0.75f, 0.5f, 0.375f };
+	uint32_t step = 0;
+	for (uint32_t i = 1; i < 4; i++) {
+		if (Math::abs(p_keep_per_level - keep[i]) < Math::abs(p_keep_per_level - keep[step])) {
+			step = i;
+		}
+	}
+	if (mesh->parts_thin_step != step) {
+		mesh->parts_thin_step = step;
+		mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB); // Thinned parts grow (mesh_get_aabb()).
+	}
+}
+
+uint32_t MeshStorage::mesh_get_parts_thin_step(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh ? mesh->parts_thin_step : 0;
+}
+
+AABB MeshStorage::_mesh_get_own_aabb(RID p_mesh, RID p_skeleton) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, AABB());
 
@@ -1852,7 +1941,7 @@ void MeshStorage::update_mesh_instances() {
 	RD::get_singleton()->compute_list_end();
 }
 
-RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
+Vector<RD::VertexAttribute> MeshStorage::_mesh_surface_vertex_attributes(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
 	Vector<RD::VertexAttribute> attributes;
 	uint32_t normal_tangent_stride = 0;
 	uint32_t attribute_stride = 0;
@@ -2041,7 +2130,45 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 		}
 	}
 
-	return RD::get_singleton()->vertex_format_create(attributes);
+	return attributes;
+}
+
+RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
+	return RD::get_singleton()->vertex_format_create(_mesh_surface_vertex_attributes(p_surface_format, p_input_mask, p_instanced_surface, p_input_motion_vectors, p_point_size_emulated, r_position_stride));
+}
+
+// The forward draw's vertex inputs of a surface, location by location (ARRAY_VERTEX to ARRAY_CUSTOM3), for passes that
+// read them from the buffers themselves (the visibility resolve, docs/ideas/visibility-buffer.md). A location the surface
+// lacks gets an invalid buffer: the default buffer's value (mesh_default_rd_buffers).
+void MeshStorage::mesh_surface_get_vertex_fetch(void *p_surface, VertexFetch r_fetch[RSE::ARRAY_CUSTOM3 + 1]) {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	uint32_t position_stride = 0;
+	const Vector<RD::VertexAttribute> attributes = _mesh_surface_vertex_attributes(s->format, (1ULL << (RSE::ARRAY_CUSTOM3 + 1)) - 1, false, false, false, position_stride);
+	for (int i = 0; i <= RSE::ARRAY_CUSTOM3; i++) {
+		r_fetch[i] = VertexFetch();
+	}
+	for (const RD::VertexAttribute &vd : attributes) {
+		const int i = int(vd.location);
+		if (i > RSE::ARRAY_CUSTOM3 || vd.stride == 0 || !(s->format & (1ULL << i))) {
+			continue; // Not supplied: the default buffer.
+		}
+		VertexFetch &f = r_fetch[i];
+		switch (i) {
+			case RSE::ARRAY_VERTEX:
+			case RSE::ARRAY_NORMAL:
+				f.buffer = s->vertex_buffer;
+				f.offset = (i == RSE::ARRAY_NORMAL ? position_stride * s->vertex_count : 0) + vd.offset;
+				break;
+			case RSE::ARRAY_TANGENT:
+				continue; // Packed with the normal; the forward draw binds the default buffer here.
+			default:
+				f.buffer = s->attribute_buffer;
+				f.offset = vd.offset;
+				break;
+		}
+		f.stride = vd.stride;
+		f.format = vd.format;
+	}
 }
 
 void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis, uint32_t p_current_buffer, uint32_t p_previous_buffer) {
@@ -2159,6 +2286,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 		multimesh->buffer = RID();
 		multimesh->uniform_set_2d = RID(); //cleared by dependency
 		multimesh->uniform_set_3d = RID(); //cleared by dependency
+		multimesh->assembly_uniform_sets.clear(); // Cleared by dependency.
 	}
 
 	if (multimesh->data_cache_dirty_regions) {
@@ -2292,13 +2420,21 @@ bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout
 	if (multimesh == nullptr || !multimesh->buffer.is_valid() || multimesh->mesh.is_null()) {
 		return false;
 	}
+	// Instance bones: the draw skins each instance against its bones' consecutive records (particle_trails, instance
+	// index x bones), so a list entry must name an instance, never a bone. Per-record instance state has no per-instance
+	// meaning there.
+	const uint32_t bones = MAX(multimesh->bones_per_instance, 1u);
+	if (bones > 1 && multimesh->state_buffer.is_valid()) {
+		return false;
+	}
 	r_layout.records = multimesh->buffer;
 	r_layout.mesh = multimesh->mesh;
-	r_layout.count = multimesh->visible_instances >= 0 ? uint32_t(multimesh->visible_instances) : uint32_t(multimesh->instances);
-	r_layout.stride = multimesh->stride_cache / 4;
+	r_layout.count = (multimesh->visible_instances >= 0 ? uint32_t(multimesh->visible_instances) : uint32_t(multimesh->instances)) / bones;
+	const uint32_t record_stride = multimesh->stride_cache / 4;
+	r_layout.stride = record_stride * bones;
 	r_layout.format_2d = multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D;
 	// The half the draw reads (_multimesh_get_motion_vectors_offsets()), in records.
-	r_layout.base = multimesh->motion_vectors_current_offset * r_layout.stride;
+	r_layout.base = multimesh->motion_vectors_current_offset * record_stride;
 	// CULL flags (instance_state()): after the state's header and halves; ~0 with no state.
 	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? 1 + 2 * uint32_t(multimesh->instances) * multimesh->state_per : 0xFFFFFFFF;
 	r_layout.shadow_thin_width = multimesh->shadow_thin_width;
@@ -2334,6 +2470,52 @@ RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, u
 	uniforms.push_back(us);
 	multimesh->cull_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 	return multimesh->cull_compute_set;
+}
+
+RID MeshStorage::multimesh_get_3d_assembly_uniform_set(RID p_multimesh, RID p_part, RID p_shader, uint32_t p_set) const {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	const MultiMesh *part = multimesh_owner.get_or_null(p_part);
+	if (multimesh == nullptr || part == nullptr || !multimesh->buffer.is_valid() || !part->buffer.is_valid()) {
+		return RID();
+	}
+	const RID *found = multimesh->assembly_uniform_sets.getptr(p_part);
+	if (found && RD::get_singleton()->uniform_set_is_valid(*found)) {
+		return *found;
+	}
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 0;
+	u.append_id(multimesh->buffer);
+	uniforms.push_back(u);
+	RD::Uniform us;
+	us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	us.binding = 1;
+	us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+	uniforms.push_back(us);
+	RD::Uniform ua;
+	ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	ua.binding = 2;
+	ua.append_id(part->buffer);
+	uniforms.push_back(ua);
+	const RID set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
+	multimesh->assembly_uniform_sets[p_part] = set;
+	return set;
+}
+
+uint32_t MeshStorage::multimesh_get_assembly_word(RID p_part) const {
+	const MultiMesh *part = multimesh_owner.get_or_null(p_part);
+	if (part == nullptr || !part->buffer.is_valid() || part->xform_format != RSE::MULTIMESH_TRANSFORM_3D || part->indirect) {
+		return 0;
+	}
+	// The shaders read the first half of the buffer (static records: a part MultiMesh with motion vectors holds the
+	// same records in both halves once settled).
+	const uint32_t records = multimesh_get_instances_to_draw(p_part);
+	const uint32_t stride = part->stride_cache / 4;
+	if (records == 0 || records >= (1u << 24) || stride > 7) {
+		return 0;
+	}
+	return records | (stride << 24) | (part->uses_colors ? (1u << 27) : 0) | (part->uses_custom_data ? (1u << 28) : 0);
 }
 
 bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const {
@@ -2609,11 +2791,24 @@ void MeshStorage::_multimesh_mark_all_dirty(MultiMesh *multimesh, bool p_data, b
 
 void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p_data, int p_instances) {
 	ERR_FAIL_COND(multimesh->mesh.is_null());
+	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
+	// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
+	// multimesh_get_thinned_aabb()).
+	float reach = 0.0f;
+	if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
+		for (int i = 0; i < p_instances; i++) {
+			const float *data = p_data + multimesh->stride_cache * i;
+			const Basis b(data[0], data[1], data[2], data[4], data[5], data[6], data[8], data[9], data[10]);
+			for (int c = 0; c < 8; c++) {
+				reach = MAX(reach, float(b.xform(mesh_aabb.get_endpoint(c)).length()));
+			}
+		}
+	}
+	multimesh->reach = reach;
 	if (multimesh->custom_aabb != AABB()) {
 		return;
 	}
 	AABB aabb;
-	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
 	for (int i = 0; i < p_instances; i++) {
 		const float *data = p_data + multimesh->stride_cache * i;
 		Transform3D t;

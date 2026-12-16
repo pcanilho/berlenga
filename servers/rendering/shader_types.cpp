@@ -94,6 +94,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["PREV_TIME"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["EXPOSURE"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_SHADOW_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
+	// World size (m) of one texel of the directional shadow cascade being drawn; 0 outside directional shadow passes
+	// (docs/ideas/grass-shadow-lod.md: thin casters smaller than a texel stochastically, Cook et al. 2007).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["SHADOW_TEXEL"] = constt(ShaderLanguage::TYPE_FLOAT);
 	// True while the vertex function runs a second time for last frame's position (motion vectors).
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["PREVIOUS_FRAME"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_PATH_TRACER"] = constt(ShaderLanguage::TYPE_BOOL);
@@ -117,6 +120,9 @@ ShaderTypes::ShaderTypes() {
 	// True only while the path tracer captures a material's rest variant shapes (render mode rt_vertex_rest_variants):
 	// vertex() builds the variant its instance data names, with no wind, contact or view-dependent shaping.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_REST"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Drawn by the cluster page fetch (geometry streaming step 4): the clusters are a paged, coverage-bound cut, so effects
+	// that thin the mesh themselves (the plant shader's card reduction) stay off. False wherever no page fetch draws.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_CLUSTER_PAGES"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["PI"] = constvt(ShaderLanguage::TYPE_FLOAT, { pi_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["TAU"] = constvt(ShaderLanguage::TYPE_FLOAT, { tau_scalar });
 	shader_modes[RSE::SHADER_SPATIAL].functions["constants"].built_ins["E"] = constvt(ShaderLanguage::TYPE_FLOAT, { e_scalar });
@@ -140,6 +146,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_TRANSFORM"] = ShaderLanguage::TYPE_MAT4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
+	// The plant (assembly) a vertex belongs to: a mesh part's owner (RenderingServer.mesh_set_parts), else the instance.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ASSEMBLY_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["VERTEX_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["ROUGHNESS"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["BONE_INDICES"] = constt(ShaderLanguage::TYPE_UVEC4);
@@ -466,6 +475,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("fixed_size") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex"), { "auto", "dynamic", "static", "frozen" } });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rest") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rigid") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_rest_variants") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });

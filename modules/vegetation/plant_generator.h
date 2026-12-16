@@ -591,7 +591,7 @@ private:
 		LocalVector<Transform3D> xforms;
 	};
 	LocalVector<PartProto> part_protos;
-	bool bamboo_parts = false;
+	bool bamboo_parts = true;
 	struct BambooTwig {
 		Transform3D tb; // Its base frame (z along it).
 		Vector3 side, branch_y;
@@ -680,6 +680,7 @@ public:
 	static bool is_plant_mesh(const Ref<Mesh> &p_mesh);
 	static Ref<Shader> shared_parts_shader(const Ref<Shader> &p_loaded); // The live parts shader for a loaded one's code.
 	static Ref<ArrayMesh> flatten_parts(const Ref<Mesh> &p_mesh); // Its instanced parts laid out as plain surfaces.
+	static Ref<ArrayMesh> flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records); // Each part's first records only, area kept.
 	static bool is_mushroom(Preset p_preset) { return (p_preset >= PRESET_FLY_AGARIC && p_preset <= PRESET_HONEY_FUNGUS) || p_preset == PRESET_FAIRY_RING_MUSHROOM; }
 	float get_leaf_wear() const { return leaf_wear; }
 	int get_texture_size() const { return texture_size; }

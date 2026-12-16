@@ -32,6 +32,8 @@
 
 #include "core/math/projection.h"
 #include "core/object/message_queue.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "servers/rendering/renderer_geometry_instance.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -56,6 +58,8 @@ public:
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) = 0;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) = 0;
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
+	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
+	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
 
 	/* Lights matched up to Geometry Instances */
 	virtual uint32_t get_max_lights_total() = 0;
@@ -374,6 +378,9 @@ public:
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
 		const PagedArray<RID> *lights = nullptr;
 		const PagedArray<RID> *decals = nullptr;
+		// instance_set_rt_rest_variants(): per variant set key (RenderGeometryInstanceBase::rt_rest_variant_set), its
+		// variants' geometry instances in order, null where one was freed. They are also listed in instances.
+		const HashMap<uint64_t, LocalVector<RenderGeometryInstance *>> *rest_variant_sets = nullptr;
 	};
 
 	struct CameraData {

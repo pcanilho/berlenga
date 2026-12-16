@@ -4571,6 +4571,10 @@ void main() {
 
 #include "raytracing_custom_fragment_inc.glsl"
 
+	if (rt_rest_frame) {
+		h.geometry_normal = rt_rest_geometry_normal;
+	}
+
 	// Relief drawn without faces shades itself from the sun (SUN_SHADOW with relief_sun_direction()).
 	rt_relief_sun_visibility = clamp(sun_shadow, 0.0, 1.0);
 

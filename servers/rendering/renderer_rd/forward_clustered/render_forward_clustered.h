@@ -45,13 +45,14 @@
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 
 #ifdef METAL_ENABLED
 #include "servers/rendering/renderer_rd/effects/metal_fx.h"
@@ -76,6 +77,21 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend class RTTlasBuilder;
 
 protected:
+	// Push constant assembly word (scene shaders' draw_call.assembly, MeshStorage::multimesh_get_assembly_word()).
+	static constexpr uint32_t ASSEMBLY_PART_COUNT_MASK = 0xFFFFFF;
+	static constexpr uint32_t ASSEMBLY_SINGLE_OWNER = 1u << 29;
+	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
+	// A multi-view job's most views (Job.views, _mm_cull_job_views_add()).
+	static constexpr uint32_t MM_CULL_MAX_JOB_VIEWS = 4;
+
+	// The part records kept at level of detail p_level (RendererRD::MeshStorage::parts_thinned(), from the assembly
+	// word's part count and thinning step; multimesh_cull.glsl and the scene shaders copy it bit for bit).
+	// p_lod is a level of the part mesh surface whose first p_shadow_only_levels levels are shadow-only
+	// (MeshStorage::mesh_surface_get_shadow_only_lod_count()): they don't thin, as camera views skip them.
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return RendererRD::MeshStorage::parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, RendererRD::MeshStorage::parts_thin_level(p_lod, p_shadow_only_levels));
+	}
+
 	enum {
 		SCENE_UNIFORM_SET = 0,
 		RENDER_PASS_UNIFORM_SET = 1,
@@ -229,7 +245,7 @@ protected:
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
-	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false);
+	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, bool p_visibility_resolve = false);
 
 	struct RenderListParameters;
 	struct GeometryInstanceSurfaceDataCache;
@@ -261,6 +277,32 @@ protected:
 	} oit_resolve;
 
 	void _composite_oit(Ref<RenderBufferDataForwardClustered> p_rb_data);
+
+	// Mesh shading occlusion (docs/ideas/raster-mesh-shader-clusters.md, step 5) against the camera's depth pyramid
+	// (DepthPyramid, built by _depth_pyramid_update() and shared with the GPU-driven culling): the colour pass's task
+	// stage skips meshlets behind it.
+	struct MeshHiZ {
+		RID texture; // The pyramid of this frame's prepass, set for the opaque colour and motion passes, else null.
+		bool want_pyramid = false; // This frame's prepass needs the pyramid even with GPU-driven occlusion off.
+
+		// Two-phase occlusion of the camera's depth prepass (Nanite, Granite): phase 1 tests meshlets against last
+		// frame's pyramid and lists those it skips; the pyramid is rebuilt from that depth, and phase 2 re-tests the
+		// listed meshlets against it and draws the ones in view (indirect, one record per draw).
+		int phase = 0; // 1 or 2 while the camera's prepass records, else 0.
+		RID prev_texture; // Last frame's pyramid, bound for phase 1 (the same texture, rebuilt for phase 2).
+		RID recheck_list; // uvec2 (instance offset, meshlet) per skipped meshlet.
+		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count.
+		uint32_t list_capacity = 0;
+		uint32_t slot_capacity = 0;
+		uint32_t list_used = 0;
+		uint32_t slots_used = 0;
+		uint32_t list_wanted = 0; // Grown into at the next prepass when a frame ran out.
+		uint32_t slots_wanted = 0;
+		LocalVector<uint32_t> element_slot; // Per render list element: its draw's record, or UINT32_MAX.
+		LocalVector<uint32_t> element_offset; // Its first list entry.
+	} mesh_hiz;
+
+	void _mesh_hiz_reserve(uint32_t p_entries, uint32_t p_draws);
 
 	enum PassMode {
 		PASS_MODE_COLOR,
@@ -314,6 +356,10 @@ protected:
 		bool use_directional_soft_shadow = false;
 		SceneShaderForwardClustered::ShaderSpecialization base_specialization = {};
 		bool use_material_feedback = false;
+		// Visibility resolve (docs/ideas/visibility-buffer.md, phase 2): per element, its resolve key (0: drawn here). Keyed
+		// elements are left out of the colour pass and resolved after it, in the same draw list.
+		const uint32_t *visibility_resolve_keys = nullptr;
+		RID visibility_resolve_uniform_set; // the render pass set with the IDs and the element table
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -349,6 +395,10 @@ protected:
 
 	// When changing any of these enums, remember to change the corresponding enums in the shader files as well.
 	enum {
+		// Single-pass cascades: the instance's cascade (bits 0-1); a culled MultiMesh's records' cascades in CullListViews
+		// (bit 16, which only particles use for their trail).
+		INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT = 0,
+		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
 		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
@@ -409,6 +459,28 @@ protected:
 			float pt_particle_anisotropy;
 		};
 
+		// Push constant of the mesh shading variant (scene_forward_clustered_inc.glsl, USE_MESH_SHADING).
+		struct MeshPushConstant {
+			uint32_t base_index;
+			uint32_t uv_offset;
+			uint32_t multimesh_motion_vectors_current_offset;
+			uint32_t multimesh_motion_vectors_previous_offset;
+			// As PushConstant's (draw_call.assembly...); then std430 aligns the uvec2 meshlet_address to 8 bytes.
+			uint32_t assembly;
+			uint32_t assembly_band_base;
+			uint32_t assembly_band_parts;
+			uint32_t assembly_pad;
+			uint32_t meshlet_address[2];
+			uint32_t meshlet_first;
+			uint32_t meshlet_count;
+			uint32_t mesh_flags;
+			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
+			uint32_t mesh_recheck_slot;
+			uint32_t mesh_instance_count; // Task lanes walk meshlet_count x mesh_instance_count, meshlet fastest.
+		};
+		// scene_forward_clustered_inc.glsl DrawCall with USE_MESH_SHADING (no UBERSHADER): 7 uints, the uvec2 at 32, 6 uints.
+		static_assert(sizeof(MeshPushConstant) == 64, "MeshPushConstant must match the mesh shading DrawCall push constant");
+
 		struct PushConstantUbershader {
 			SceneShaderForwardClustered::ShaderSpecialization specialization;
 			SceneShaderForwardClustered::UbershaderConstants constants;
@@ -419,6 +491,11 @@ protected:
 			uint32_t uv_offset; //packed
 			uint32_t multimesh_motion_vectors_current_offset;
 			uint32_t multimesh_motion_vectors_previous_offset;
+			uint32_t assembly; // Mesh parts (scene shaders' draw_call.assembly; MeshStorage::multimesh_get_assembly_word()).
+			// A mesh part under records: the draw's first record slot (its LOD band's list start, band x the job's count)
+			// and the part records each record draws there (assembly_thin_parts()).
+			uint32_t assembly_band_base;
+			uint32_t assembly_band_parts;
 			PushConstantUbershader ubershader;
 		};
 
@@ -500,6 +577,13 @@ protected:
 
 		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_MOTION"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY"), MultiUmaBuffer<1u>("RENDER_LIST_OIT") };
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
+		// What _fill_instance_data() wrote to the secondary list (the only one filled in parts: the shadow passes, appended
+		// one after another) since its last fill from 0. When a later append has to map a new
+		// buffer (it grew, or the ring moved on), the elements before it are copied back from here rather than filled
+		// again: a fill depends on the view it ran for (its MultiMesh cull jobs and their draw commands), so a refill under
+		// a later view would cull an earlier view's elements with the wrong one and leave their element infos out of step
+		// with instance data the single-pass cascades kept.
+		LocalVector<InstanceData> secondary_mirror;
 
 		// True when this render can do the WBOIT MRT pass (no MSAA, single view, has buffers).
 		bool oit_pass_available = false;
@@ -544,9 +628,20 @@ protected:
 			Vector3 copy_from_pos;
 			// Only the copy: a cached cascade's layer scrolled into the other one before its pages are drawn.
 			bool copy_only = false;
+			// Single-pass cascades: the ShadowViews buffer (shadow_views_buffers) this pass draws with, -1: none.
+			int shadow_views = -1;
+			// Grouped shadow copies (group_shadow_cache_copies): a lone copy into the atlas goes with the other atlas copies,
+			// and a pass drawn over such copies (single-pass cascades) after them.
+			bool copy_to_atlas = false;
+			bool after_copies = false;
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
+		// Single-pass cascades (docs/ideas/shadow-caching.md): per merged pass this frame, its cascades' clip rects
+		// and scene data; a one-cascade stand-in for every other pass.
+		LocalVector<RID> shadow_views_buffers;
+		uint32_t shadow_views_used = 0;
+		RID shadow_views_dummy;
 
 		void grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append);
 	} scene_state;
@@ -731,6 +826,12 @@ protected:
 		bool in_camera_cutout = true;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
 		RID instance_state_material;
+		// A mesh part drawn under the base MultiMesh's records (RenderingServer.mesh_set_parts): the part MultiMesh, whose
+		// mesh this draws, and the push constant's assembly word (0: not drawn, the part can't be).
+		RID assembly_part;
+		uint32_t assembly = 0;
+		bool assembly_single_owner = false; // set_assembly_single_owner()
+		uint32_t assembly_group = 0; // set_assembly_group()
 		bool dither_fade = false; // fading this frame and drawn opaque, dithered (_fill_render_list)
 
 		// lightmap
@@ -782,6 +883,9 @@ protected:
 		virtual void pair_voxel_gi_instances(const RID *p_voxel_gi_instances, uint32_t p_voxel_gi_instance_count) override;
 
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
+		virtual void set_assembly_part(RID p_part_multimesh) override;
+		virtual void set_assembly_single_owner(bool p_enable) override;
+		virtual void set_assembly_group(uint32_t p_group) override { assembly_group = p_group; }
 
 		void age_out_motion(uint64_t p_frame);
 	};
@@ -985,6 +1089,35 @@ protected:
 	void _render_shadow_begin();
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_reverse_cull_face, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Size2i &p_viewport_size = Size2i(1, 1), const Transform3D &p_main_cam_transform = Transform3D());
 	void _render_shadow_process();
+	// Single-pass cascades: a directional light's cached cascades gathered by _render_shadow_pass() and drawn over
+	// their copied layers in one pass per light when the shadows are processed.
+	struct ShadowViewPending {
+		RID light;
+		RID framebuffer;
+		Rect2i rect; // the cascade's rectangle of the atlas
+		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
+		Projection projection;
+		Transform3D transform;
+		float zfar = 0.0;
+		bool reverse_cull_face = false;
+		bool use_pancake = false;
+		bool flip_y = false;
+		float lod_distance_multiplier = 0.0;
+		float screen_mesh_lod_threshold = 0.0;
+		uint32_t receiver_mask = 0xFFFFFFFF;
+		RenderingServerTypes::RenderInfo *render_info = nullptr;
+		Size2i viewport_size;
+		Transform3D main_cam_transform;
+	};
+	LocalVector<ShadowViewPending> shadow_view_pending;
+	uint32_t fill_instance_flags_or = 0; // OR'd into every instance's flags by _fill_instance_data()
+	RID shadow_views_bind; // the ShadowViews buffer for the render pass uniform set being made
+	// Single-pass cascades: _fill_instance_data() also keeps a copy of each instance's data from this element on.
+	LocalVector<SceneState::InstanceData> *fill_instance_capture = nullptr;
+	uint32_t fill_instance_capture_from = 0;
+	void _render_shadow_flush_views();
+	void _render_shadow_append_views(const ShadowViewPending *p_views, uint32_t p_count);
+	RID _shadow_views_buffer(uint32_t p_index);
 	void _render_shadow_end();
 	static bool shadow_copies_grouped(); // rendering/lights_and_shadows/group_shadow_cache_copies, env RD_SHADOW_COPIES_GROUPED.
 
@@ -1127,8 +1260,12 @@ protected:
 			// view's texel in world metres (MultiMeshCull::view_shadow_texel, 0: not a shadow view), w 0. A record is kept
 			// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 			float shadow_thin[4];
+			// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
+			// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
+			// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
+			uint32_t assembly[4];
 		};
-		static_assert(sizeof(Job) == 320);
+		static_assert(sizeof(Job) == 336); // multimesh_cull.glsl Job, std430
 		// A view of a multi-view job: its planes, LOD band edges (lod_edge[7]: its shadow LOD floor) and receiver mask,
 		// in place of the job's own.
 		struct JobView {
@@ -1142,6 +1279,11 @@ protected:
 		};
 		static_assert(sizeof(JobView) == 160);
 		LocalVector<JobView> job_views;
+		// Single-pass cascades (_render_shadow_append_views()): the multi-view job a surface's element draws in place of
+		// its own, and whether the element just culled drew one (its instance then reads its cascade per record).
+		HashMap<const GeometryInstanceSurfaceDataCache *, uint32_t> forced_job;
+		uint32_t forced_commands = 0; // draw commands the forced jobs' elements still need (held back from the others)
+		bool element_multi_view = false;
 		uint32_t job_view_capacity = 0;
 		uint32_t job_view_needed = 0;
 		uint32_t job_views_uploaded = 0;
@@ -1207,6 +1349,9 @@ protected:
 		RID receiver_shader_version;
 		RID pipeline_receiver_depth;
 		RID pipeline_receiver_boxes;
+		RID pipeline_receiver_fog;
+		RID receiver_column_buffer; // the fog's columns: farthest depth seen through each (receiver_column_capacity uints)
+		uint32_t receiver_column_capacity = 0;
 		RID receiver_mask_buffer; // RECEIVER_MASK_MAX x 80 bytes
 		RID receiver_grid_buffer; // RECEIVER_MASK_MAX x grid x grid uints
 		RID receiver_camera_buffer; // UBO
@@ -1354,8 +1499,51 @@ protected:
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
+	// A shadow view's cull state (_mm_cull_set_view() and the receiver mask), kept for a multi-view job.
+	struct MultiMeshViewCull {
+		Plane planes[6];
+		uint32_t plane_count = 0;
+		Vector3 eye;
+		bool lod = false;
+		float lod_multiplier = 0.0f;
+		float lod_threshold = 0.0f;
+		float lod_floor = 0.0f;
+		bool camera_free = false;
+		uint32_t receiver_mask = 0xFFFFFFFF;
+		float shadow_texel = 0.0f; // MultiMeshCull::view_shadow_texel (JobView.texel.x)
+	};
+	void _mm_cull_view_snapshot(MultiMeshViewCull &r_view) const;
+	// One job for a MultiMesh surface in the cascades of p_mask (at their p_lods), 0xFFFFFFFF when it can't be one.
+	uint32_t _mm_cull_multi_view_job(GeometryInstanceSurfaceDataCache *p_surface, const MultiMeshViewCull *p_views, const uint32_t *p_lods, uint32_t p_mask);
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
+	// Where band p_band's records start in a job's list, from its list offset: band x count x views, as the cull fill
+	// writes them (multimesh_cull.glsl). A mesh part's draws read from there (first instance, assembly_band_base).
+	static _FORCE_INLINE_ uint32_t _mm_job_band_start(const MultiMeshCull::Job &p_job, uint32_t p_band) {
+		const uint32_t views = p_job.views == 0 ? 1 : ((p_job.views >> 24) & 0xF);
+		return p_band * p_job.count * views;
+	}
+	// The MultiMesh cull's visible records of one GPU-culled draw (element cull_command != 0), for a GPU pass that draws
+	// the same records another way (paged MultiMesh copies, docs/ideas/cluster-blas-main.md): the same frustum, range,
+	// thinning and LOD bands as its indirect draws. Band b (0 to bands - 1, at LOD _mm_band_lod(lod_index, band_skip, b))
+	// lists list_buffer[list_offset + b * count * view_count + i] for i < counter_buffer[counter_index + b] (uints): the
+	// record in bits 0-23, its range fade in 24-31. A multi-view job (view_count > 1, single-pass shadow cascades) mixes
+	// its views; each entry's view is list_view_buffer at the same index. The prepass's phase 2 appends after the counts
+	// counter_snapshot_buffer holds at the same index (phase 1's). Written by _mm_cull_begin()'s and the passes' cull
+	// dispatches (multimesh_cull.glsl), so a pass reading it goes after them; valid for this frame.
+	struct MultiMeshVisibleList {
+		RID list_buffer;
+		RID list_view_buffer;
+		RID counter_buffer;
+		RID counter_snapshot_buffer;
+		uint32_t list_offset = 0;
+		uint32_t count = 0; // the MultiMesh's records (the list's stride per band and view)
+		uint32_t view_count = 1;
+		uint32_t bands = 1;
+		uint32_t counter_index = 0;
+		uint32_t job = 0;
+	};
+	bool _mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const;
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_skip);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_skip, uint32_t &r_cluster_bands);
@@ -1382,12 +1570,42 @@ protected:
 
 	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
 	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
+	// Visibility resolve, phase 2 (docs/ideas/visibility-buffer.md, rendering/forward_clustered/visibility_resolve): the
+	// colour pass of static opaque meshes from the prepass's triangle IDs, one full-screen triangle per material.
+	struct VisibilityResolve {
+		struct Batch {
+			SceneShaderForwardClustered::ShaderData *shader = nullptr;
+			RID material_uniform_set;
+			SceneShaderForwardClustered::ShaderSpecialization specialization = {};
+			uint32_t first_element = 0; // its specialization is the batch's (the key holds every element bit that sets one)
+			uint32_t elements = 0;
+			bool full = false; // an element reaches behind the camera: the whole target
+			Rect2i rect; // union of the elements' projected bounds, in pixels, on even coordinates (whole quads)
+		};
+		bool active = false; // this frame's camera render resolves
+		LocalVector<uint32_t> keys; // per opaque element: its batch + 1, 0: drawn forward
+		LocalVector<SceneShaderForwardClustered::ShaderSpecialization> element_specialization; // set by the colour pass
+		LocalVector<Batch> batches;
+		LocalVector<uint32_t> table; // VisibilityResolveElement per opaque element (visibility_resolve_inc.glsl)
+		RID table_buffer;
+		uint32_t table_capacity = 0;
+		uint32_t resolved_elements = 0;
+	} visibility_resolve;
+	static constexpr uint32_t VISIBILITY_RESOLVE_ELEMENT_UINTS = 48; // 192 bytes
+	bool _visibility_resolve_wanted(const RenderDataRD *p_render_data, bool p_reflection_probe, bool p_voxelgi, Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _visibility_resolve_prepare(const RenderDataRD *p_render_data);
+	void _visibility_resolve_draw(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params);
+
 	struct VisibilityStats {
 		VisibilityStatsShaderRD shader;
 		RID shader_version;
 		RID pipeline;
-		RID buffer; // 8 uints (visibility_stats.glsl)
+		RID buffer; // STATS_UINTS uints (visibility_stats.glsl)
+		RID classes; // one uint per opaque element: its class (visibility_stats.glsl, CLASS_*)
+		uint32_t classes_capacity = 0;
+		LocalVector<uint32_t> class_data;
 		bool pending = false;
+		static constexpr uint32_t STATS_UINTS = 14;
 		Size2i size;
 	} visibility_stats;
 	static bool _visibility_stats_enabled();
@@ -1480,6 +1698,7 @@ public:
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
+	virtual bool geometry_instance_supports_assembly_parts() const override { return true; }
 
 	/* PIPELINES */
 

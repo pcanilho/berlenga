@@ -96,6 +96,9 @@ struct Job {
 	// Coverage-preserving shadow thinning (Cook et al. 2007): x blade width, y least keep fraction, z the view's shadow
 	// texel (world metres; 0: none), w 0. Kept when hash(record position) < p = clamp(x / z, y, 1).
 	vec4 shadow_thin;
+	// x: a mesh part's job (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md), the part records each kept
+	// record draws: its commands draw kept x x instances, from first instance x x the band's list start. 0: none.
+	uvec4 assembly;
 };
 
 // A view of a multi-view job: its planes, LOD band edges ([1].w its shadow LOD floor) and receiver mask, in place
@@ -395,6 +398,20 @@ float thin_rank(vec3 p_origin) {
 	return float(h >> 8u) * (1.0 / 16777216.0);
 }
 
+// RenderForwardClustered::assembly_thin_parts(), bit for bit: the part records kept at a level of detail.
+uint assembly_thin_parts(uint word, uint level) {
+	uint parts = word & 0xFFFFFFu;
+	uint step = word >> 30u;
+	if (step == 0u || parts == 0u) {
+		return parts;
+	}
+	uint mul = step == 1u ? 192u : (step == 2u ? 128u : 96u);
+	for (uint i = 0u; i < level && parts > 1u; i++) {
+		parts = (parts * mul + 255u) >> 8u;
+	}
+	return parts;
+}
+
 void main() {
 #ifdef MODE_CULL
 #ifdef MM_CULL_BATCHED
@@ -691,17 +708,23 @@ void main() {
 		return;
 	}
 	uint k = command_counters.data[c];
+	// A mesh part's command draws each kept record's part records (Job.assembly), as many as its band's level keeps.
+	uvec4 assembly = jobs.data[k / 8u].assembly; // a job's counters: job x MM_CULL_MAX_BANDS (8) + band
+	uint band = k % 8u;
+	// Levels count past the surface's shadow-only ones (assembly.w): those thin nothing (MeshStorage::parts_thin_level()).
+	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
+	uint per = max(assembly_thin_parts(assembly.x, lod > assembly.w ? lod - assembly.w : 0u), 1u);
 	if (params.run == RUN_PHASE_2) {
 		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.
 		uint first = phase_one_counters.data[k];
 		uint at = (params.phase_two_commands + c) * 5u;
 		commands.data[at + 0u] = commands.data[c * 5u + 0u];
-		commands.data[at + 1u] = counters.data[k] - first;
+		commands.data[at + 1u] = (counters.data[k] - first) * per;
 		commands.data[at + 2u] = commands.data[c * 5u + 2u];
 		commands.data[at + 3u] = commands.data[c * 5u + 3u];
-		commands.data[at + 4u] = commands.data[c * 5u + 4u] + first;
+		commands.data[at + 4u] = commands.data[c * 5u + 4u] + first * per;
 	} else {
-		commands.data[c * 5u + 1u] = counters.data[k];
+		commands.data[c * 5u + 1u] = counters.data[k] * per;
 	}
 #endif
 }

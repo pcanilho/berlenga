@@ -3322,6 +3322,9 @@ func _checks() -> void:
 			if ch is MultiMeshInstance3D:
 				var mm: MultiMesh = ch.multimesh
 				for i in mm.instance_count:
+					# Slotted draw blocks pad with hidden records (zero basis, VegetationField3D); they carry nothing.
+					if mm.get_instance_transform(i).basis.determinant() == 0.0:
+						continue
 					var cd := mm.get_instance_custom_data(i)
 					var sp: PlantSpecies = cover.biome.species[int(cd.a)]
 					if sp.visibility_range > 0.0:

@@ -24,7 +24,7 @@ uint64_t GeometryPagePool::pool_size_from_settings(uint64_t p_video_memory_budge
 	const uint64_t mb = 1024 * 1024;
 	const int64_t setting = GLOBAL_GET("rendering/streaming/geometry_pool_mb");
 	uint64_t size = setting > 0 ? uint64_t(MIN(setting, int64_t(2048))) * mb : CLAMP(p_video_memory_budget / 48, 256 * mb, 2048 * mb);
-	return MAX(size / PAGE_SIZE, uint64_t(1)) * PAGE_SIZE;
+	return MAX(size / PAGE_BYTES, uint64_t(1)) * PAGE_BYTES;
 }
 
 bool GeometryPagePool::initialize(RenderingDevice *p_rd, PageSource p_source, void *p_userdata, uint64_t p_pool_bytes) {
@@ -34,7 +34,7 @@ bool GeometryPagePool::initialize(RenderingDevice *p_rd, PageSource p_source, vo
 	rd = p_rd;
 	source = p_source;
 	source_userdata = p_userdata;
-	buffer_size = p_pool_bytes > 0 ? MAX(p_pool_bytes / PAGE_SIZE, uint64_t(1)) * PAGE_SIZE : pool_size_from_settings(rd->get_video_memory_budget());
+	buffer_size = p_pool_bytes > 0 ? MAX(p_pool_bytes / PAGE_BYTES, uint64_t(1)) * PAGE_BYTES : pool_size_from_settings(rd->get_video_memory_budget());
 	// Hit shading and the mesh stage read pages by device address; cluster acceleration structures build from them.
 	BitField<RenderingDevice::BufferCreationBits> creation_bits = 0;
 	if (rd->has_feature(RenderingDevice::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
@@ -47,7 +47,7 @@ bool GeometryPagePool::initialize(RenderingDevice *p_rd, PageSource p_source, vo
 	address = creation_bits.has_flag(RenderingDevice::BUFFER_CREATION_DEVICE_ADDRESS_BIT) ? rd->buffer_get_device_address(buffer) : 0;
 
 	GeometryPageResidency::Settings settings;
-	settings.slot_count = uint32_t(buffer_size / PAGE_SIZE);
+	settings.slot_count = uint32_t(buffer_size / PAGE_BYTES);
 	settings.max_loads_per_frame = MAX(int(GLOBAL_GET("rendering/streaming/max_page_uploads")), 1);
 	settings.min_age_frames = MAX(int(GLOBAL_GET("rendering/streaming/min_page_age_frames")), 1);
 	residency.configure(settings);
@@ -74,7 +74,7 @@ GeometryPagePool::Frame GeometryPagePool::process() {
 			frame.deferred.push_back(load);
 			continue;
 		}
-		ERR_CONTINUE(data == nullptr || size > PAGE_SIZE);
+		ERR_CONTINUE(data == nullptr || size > PAGE_BYTES);
 		upload(load.slot, data, size);
 		frame.uploaded_bytes += size;
 	}
@@ -82,7 +82,7 @@ GeometryPagePool::Frame GeometryPagePool::process() {
 }
 
 void GeometryPagePool::upload(uint32_t p_slot, const uint8_t *p_data, uint32_t p_size) {
-	ERR_FAIL_COND(buffer.is_null() || p_size == 0 || p_size > PAGE_SIZE);
-	ERR_FAIL_COND(get_slot_offset(p_slot) + PAGE_SIZE > buffer_size);
+	ERR_FAIL_COND(buffer.is_null() || p_size == 0 || p_size > PAGE_BYTES);
+	ERR_FAIL_COND(get_slot_offset(p_slot) + PAGE_BYTES > buffer_size);
 	rd->buffer_update(buffer, uint32_t(get_slot_offset(p_slot)), p_size, p_data);
 }

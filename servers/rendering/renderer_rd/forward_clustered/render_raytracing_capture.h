@@ -86,6 +86,11 @@ public:
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
 		bool far_rest = false;
+		// rt_vertex_far_rigid: rt_vertex_far_rest, and where the capture budget rests it in view it traces the rest mesh
+		// as rigid instances, with no tetrahedral cage (NVIDIA's massive dynamic foliage, HPG 2026: rigid past the
+		// animation cutoff). For fields of many small copies, such as grass blades, whose cages would cost more than
+		// their sway shows.
+		bool far_rigid = false;
 		// rt_vertex_rest_variants: past the rest distance each copy may be traced as an instance of one of a few shared
 		// rest shapes, captured with IN_RT_REST on from canonical instance data (the material's owner says which:
 		// GrassField3D.get_rest_variant_custom), scaled per copy (docs/ideas/grass.md, "Rest variants").
@@ -184,6 +189,9 @@ public:
 		bool has_normal = false;
 		bool has_tangent = false; // Only stored together with the normal.
 		bool has_rest = false;
+		// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws
+		// (thinned as raster thins them at the capture's level of detail); 0: not such a part.
+		uint32_t assembly_parts = 0;
 
 		constexpr uint64_t point_count() const { return uint64_t(vertex_count) * instance_count; }
 		constexpr uint64_t point_index(uint32_t p_instance, uint32_t p_vertex) const { return uint64_t(p_instance) * vertex_count + p_vertex; }
@@ -214,6 +222,8 @@ public:
 		DRAW_FLAG_NORMAL = 1u << 0,
 		DRAW_FLAG_TANGENT = 1u << 1,
 		DRAW_FLAG_REST = 1u << 2,
+		DRAW_FLAG_IN_REST = 1u << 3, // IN_RT_REST true: rest variant captures and the rest record pass.
+		DRAW_FLAG_RECORDS = 1u << 4, // The rest record pass: 16 words a copy, written by its vertex 0.
 	};
 
 	// Must match RTCaptureDraw in rt_capture_inc.glsl (std430).

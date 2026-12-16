@@ -1235,6 +1235,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
+	actions.usage_flag_pointers["ASSEMBLY_CUSTOM"] = &uses_instance_custom; // The owner record's, read the same way.
 	bool uses_custom_attribs = false;
 	actions.usage_flag_pointers["CUSTOM0"] = &uses_custom_attribs;
 	actions.usage_flag_pointers["CUSTOM1"] = &uses_custom_attribs;
@@ -1677,6 +1678,7 @@ const VertexBuiltinDependency vertex_builtin_dependencies[] = {
 	{ "EYE_OFFSET", RTVertexCapture::DEP_CAMERA },
 	{ "VIEW_INDEX", RTVertexCapture::DEP_CAMERA },
 	{ "MODEL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
+	{ "ASSEMBLY_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "MODEL_NORMAL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_WORLD", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_VIEW", RTVertexCapture::DEP_CAMERA | RTVertexCapture::DEP_MODEL_TRANSFORM },
@@ -3583,6 +3585,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		actions.renames["MODEL_MATRIX"] = "read_model_matrix";
 		actions.renames["MODEL_NORMAL_MATRIX"] = "model_normal_matrix";
+		// A part's TLAS entry is its owner (or the owner's record) over the part's merged records
+		// (RenderingServer.mesh_set_parts): its object-to-world, before a merged record's own transform is folded in.
+		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["VIEW_MATRIX"] = "read_view_matrix";
 		actions.renames["INV_VIEW_MATRIX"] = "inv_view_matrix";
 		actions.renames["PROJECTION_MATRIX"] = "projection_matrix";
@@ -3629,6 +3635,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// shader hides from the camera with it (discard or ALPHA unless IN_SHADOW_PASS) still shadows and
 		// bounces light, as it still casts into the shadow maps in raster.
 		actions.renames["IN_SHADOW_PASS"] = "rt_in_shadow_pass";
+		actions.renames["SHADOW_TEXEL"] = "0.0"; // Traced shadows need no per-texel caster thinning.
 		actions.renames["PREVIOUS_FRAME"] = "false";
 		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
 		for (int i = 0; i < 4; i++) {
@@ -3658,7 +3665,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// texture choice is one more dimension of it. Read once, when the shaders are built.
 		actions.renames["STOCHASTIC_FILTERING"] = bool(GLOBAL_GET("rendering/textures/stochastic_filtering")) ? "true" : "false";
 		actions.renames["STOCHASTIC_RANDOM"] = "rt_stochastic_random"; // raytracing_custom_globals_inc.glsl
-		actions.renames["IN_RT_REST"] = "false"; // Hits run vertex() on the copy's own instance data.
+		actions.renames["IN_RT_REST"] = "rt_in_rest"; // A rested copy's hit runs vertex() on its own record at rest.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";

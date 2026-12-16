@@ -1337,14 +1337,27 @@ Error RenderingServer::mesh_create_surface_data_from_arrays(RenderingServerTypes
 	Vector<RenderingServerTypes::SurfaceData::LOD> lods;
 	if (index_array_len) {
 		LocalVector<Variant> keys = p_lods.get_key_list();
-		keys.sort(); // otherwise lod levels may get skipped
+		// A negative key is a shadow-only level (drawn by shadow passes only, never by the camera) at the key's
+		// absolute error: shadow casters at their own texel's detail, sharing the surface's vertices. Sorted by error;
+		// shadow-only levels must be finer than every camera level, so they come first.
+		struct AbsLess {
+			bool operator()(const Variant &p_a, const Variant &p_b) const { return Math::abs(float(p_a)) < Math::abs(float(p_b)); }
+		};
+		keys.sort_custom<AbsLess>(); // otherwise lod levels may get skipped
+		bool camera_level_seen = false;
 		for (const Variant &E : keys) {
 			float distance = E;
-			ERR_CONTINUE(distance <= 0.0);
+			ERR_CONTINUE(distance == 0.0);
+			if (distance > 0.0) {
+				camera_level_seen = true;
+			}
+			ERR_CONTINUE_MSG(distance < 0.0 && camera_level_seen, "A shadow-only LOD (negative key) must be finer than every camera LOD.");
 			Vector<int> indices = p_lods[E];
 			ERR_CONTINUE(indices.is_empty());
 			uint32_t index_count = indices.size();
-			ERR_CONTINUE(index_count >= (uint32_t)index_array_len); // Should be smaller..
+			// No larger than the surface's own. As large: a level that keeps every triangle, where the level stands for
+			// something else (a mesh part's records thin per level: mesh_set_parts_thinning()).
+			ERR_CONTINUE(index_count > (uint32_t)index_array_len);
 
 			const int *r = indices.ptr();
 
@@ -2396,6 +2409,7 @@ void RenderingServer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("mesh_set_shadow_mesh", "mesh", "shadow_mesh"), &RenderingServer::mesh_set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts", "mesh", "multimeshes"), &RenderingServer::mesh_set_parts);
+	ClassDB::bind_method(D_METHOD("mesh_set_parts_thinning", "mesh", "keep_per_level"), &RenderingServer::mesh_set_parts_thinning);
 	ClassDB::bind_method(D_METHOD("mesh_get_parts", "mesh"), &RenderingServer::mesh_get_parts);
 
 	BIND_ENUM_CONSTANT(RSE::ARRAY_VERTEX);
@@ -3311,6 +3325,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_cast_shadows_setting", "instance", "shadow_casting_setting"), &RenderingServer::instance_geometry_set_cast_shadows_setting);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_shadow_renderers", "instance", "renderers"), &RenderingServer::instance_geometry_set_shadow_renderers);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_rt_blas_update", "instance", "update"), &RenderingServer::instance_geometry_set_rt_blas_update);
+	ClassDB::bind_method(D_METHOD("instance_set_rt_rest_variants", "instance", "variants"), &RenderingServer::instance_set_rt_rest_variants);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_override", "instance", "material"), &RenderingServer::instance_geometry_set_material_override);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_overlay", "instance", "material"), &RenderingServer::instance_geometry_set_material_overlay);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_visibility_range", "instance", "min", "max", "min_margin", "max_margin", "fade_mode"), &RenderingServer::instance_geometry_set_visibility_range);
@@ -3780,9 +3795,13 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels", PROPERTY_HINT_RANGE, "0,4,0.05"), 0.35);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", true);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cached_motion_bound", true);
+	GLOBAL_DEF_RST("rendering/lights_and_shadows/directional_shadow/single_pass_cascades", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames", PROPERTY_HINT_RANGE, "1,16,1"), 4);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps", PROPERTY_HINT_RANGE, "1,8,1"), 5);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters", true);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_gpu_first_cascade", PROPERTY_HINT_RANGE, "0,3,1"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_transmittance_reach", PROPERTY_HINT_RANGE, "0,10,0.01,suffix:m"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/16_bits", true);
@@ -4080,6 +4099,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/tet_cages", false);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_lod", true);
 	GLOBAL_DEF("rendering/pathtracing/tet_cage_async_build", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/tet_cage_upload_budget_mb", PROPERTY_HINT_RANGE, "0,1024,1,suffix:MB"), 8);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05,suffix:px"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_memory_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 0);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);

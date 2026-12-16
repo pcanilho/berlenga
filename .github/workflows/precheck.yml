@@ -106,9 +106,9 @@ jobs:
             precheck-linux-editor-v2|
             release-linux-x86_64-editor-single|
 
+      - uses: ./.github/actions/apt-update
       - name: Install build dependencies, lavapipe, SPIR-V tools
         run: |
-          sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin clang mesa-vulkan-drivers xvfb spirv-tools
 
       - name: Setup Python and SCons
@@ -193,4 +193,94 @@ jobs:
         with:
           path: ${{ env.SCONS_CACHE }}
           key: precheck-windows-editor-v2|${{ github.sha }}
+        continue-on-error: true
+
+  # The Web and Android export templates build with Emscripten and the NDK, whose headers define names the desktop
+  # toolchains don't (PAGE_SIZE broke both on 15 Dec, #522), so a change that builds on Linux and Windows can still
+  # break them. One template each, from the build cache, so only changed objects compile.
+  web:
+    name: web template (emscripten)
+    needs: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      # The version the release workflow's web templates build with.
+      EM_VERSION: 4.0.11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-web|${{ github.sha }}
+          restore-keys: |
+            precheck-web|
+            release-web-web_nothreads-template_release-single|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Emscripten
+        run: |
+          git clone -q --depth 1 --branch "$EM_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EM_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EM_VERSION"
+
+      - name: Build the web template (no threads)
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          scons platform=web target=template_release threads=no optimize=size lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=4
+
+      - name: Save build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-web|${{ github.sha }}
+        continue-on-error: true
+
+  android:
+    name: android template (NDK, arm64)
+    needs: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-android|${{ github.sha }}
+          restore-keys: |
+            precheck-android|
+            release-android-template_release-single|
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Android NDK
+        run: |
+          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+
+      - name: Build the Android template (arm64)
+        run: scons platform=android arch=arm64 target=template_release optimize=speed lto=none debug_symbols=no generate_android_binaries=no cache_path="$SCONS_CACHE" cache_limit=7
+
+      - name: Save build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: precheck-android|${{ github.sha }}
         continue-on-error: true

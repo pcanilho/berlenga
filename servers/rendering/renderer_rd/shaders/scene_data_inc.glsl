@@ -95,4 +95,10 @@ struct SceneData {
 	uint frame_number; // Monotonic, unlike taa_frame_count which wraps with the jitter cycle.
 	float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
 	float fog_height_start; // m along the ray.
+
+	// SHADOW_TEXEL: a directional shadow pass's texel size in world units (m); 0 in every other pass.
+	float shadow_texel;
+	float shadow_texel_pad0;
+	float shadow_texel_pad1;
+	float shadow_texel_pad2;
 };

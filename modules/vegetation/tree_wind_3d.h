@@ -66,6 +66,10 @@ public:
 		Ref<Mesh> snow_caps[3]; // Light, full and heavy cap pads (mesh meta tree_snow_caps), skinned to this rig.
 		PackedFloat32Array cap_sites; // bone, x, y, z per cap (mesh meta tree_snow_cap_sites).
 		PackedFloat32Array colliders; // TreeGenerator.get_collision_capsules().
+		// Per bone: the furthest vertex skinned to it from its pivot (m, tree space; mesh meta tree_bone_reach). Empty
+		// on meshes made before it: their pose bound is unknown (vertex_motion_bound left alone).
+		LocalVector<float> bone_reach;
+		float flutter = 0.0f; // The most the leaf material's flutter moves a vertex (m, tree space; _rig_for()).
 		Ref<Mesh> mesh;
 		// Storms (docs/ideas/trees.md section 5t), from TreeGenerator's storm kit.
 		bool storm = false;
@@ -127,6 +131,13 @@ private:
 		float *write = nullptr; // buffer.ptrw() for the frame's workers.
 		LocalVector<uint8_t> moving; // Per instance: solved last frame (else at rest).
 		LocalVector<uint8_t> slot; // Per instance: its frame within an update period (staggers the load).
+		// Per instance: how far its drawn pose moves any vertex from rest (m, its placement's scale), from the bones'
+		// reach (_pose_reach()). Skipped trees keep their last pose's.
+		LocalVector<float> sway;
+		// The instances' broken, flattened and thrown state last published: a change is no sway (vertex_motion_bound),
+		// it redraws the cached shadow pages (bump_motion_version).
+		uint64_t damage_signature = 0;
+		float max_scale = -1.0f; // The placements' largest scale (_publish_motion_bounds(), once).
 		LocalVector<float> base_char; // Per instance: char at the stem's foot from a fire (m), refreshed now and then.
 		LocalVector<float> snag_age; // Per instance: years since the fire killed it, -1 alive.
 		LocalVector<uint8_t> avalanche_hit; // Per instance: 1 an avalanche took its crown, 2 the whole tree.
@@ -365,6 +376,8 @@ private:
 	const Rig *_rig_for(const Ref<Mesh> &p_mesh);
 	void _gather_waves();
 	void _solve_job(uint32_t p_index, int p_unused);
+	static float _pose_reach(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count, const Touch *p_touch);
+	void _publish_motion_bounds();
 	void _process(double p_delta);
 	void _update_snag(Target &r_target, uint32_t p_instance, const Transform3D &p_tree, const Vector3 &p_at, const class WorldFire *p_fire);
 	void _gather_contacts(double p_delta);

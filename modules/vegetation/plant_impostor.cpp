@@ -818,6 +818,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	const Ref<ShaderMaterial> src = p_mesh->surface_get_material(0);
 	if (src.is_valid()) {
 		const Variant st = src->get_shader_parameter(SNAME("stiffness"));
+		for (const StringName &k : { SNAME("wind_bend"), SNAME("wind_lin") }) {
+			const Variant v = src->get_shader_parameter(k);
+			if (v.get_type() == Variant::FLOAT) {
+				mat->set_shader_parameter(k, v);
+			}
+		}
 		const Variant h = src->get_shader_parameter(SNAME("height"));
 		const Variant r = src->get_shader_parameter(SNAME("roughness"));
 		if (st.get_type() == Variant::FLOAT) {
@@ -889,6 +895,8 @@ uniform float radius = 1.0;
 uniform float roughness = 0.7;
 uniform float stiffness = 1.0;
 uniform float height = 0.3;
+uniform float wind_bend = 0.0021; // The source's measured bend (PlantGenerator's plant shader).
+uniform float wind_lin = 0.0;
 uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it cuts into the ground).
 // A tree's leaves (TreeGenerator): r the sky visibility of the crown's inside (its AO), g the share of the per-tree
 // crown tone the texel takes (leaves, not bark).
@@ -954,7 +962,7 @@ vec3 oct_decode(vec2 e) {
 // far scale, as the plant shader's instance_state(). vertex() works them out itself where nothing wrote a state.
 void instance_state() {
 	vec3 root = MODEL_MATRIX[3].xyz;
-	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height * 0.66, 0.05));
+	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height, 0.05));
 	float far_scale = INSTANCE_CUSTOM.y > 0.0 ? vegetation_far_scale(INSTANCE_CUSTOM, length(root - MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) : 1.0;
 	STATE_0 = vec4(lw, far_scale);
 }
@@ -999,13 +1007,15 @@ void vertex() {
 	v_d1 = d1;
 	v_d2 = d2;
 
-	// The plant's mean lean in the wind, as its mesh leans (stiffer plants less).
-	vec3 wind = st ? INSTANCE_STATE_0.xyz : to_local * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
-	float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
+	// The plant's mean lean in the wind, as its mesh leans: the source's measured bend (PlantGenerator's plant_lean()),
+	// each point turned about the root by the lean times its share of the height, as the mesh's parts are.
+	vec3 wind = st ? INSTANCE_STATE_0.xyz : to_local * plant_wind(MODEL_MATRIX[3].xyz, max(height, 0.05));
 	float ws = length(wind.xz);
 	if (ws > 1e-4) {
-		float ang = min(ws * resp, 1.1);
-		p.xz += wind.xz / ws * sin(ang) * 0.5 * max(p.y, 0.0);
+		float sc = grass_wind.z > 0.0 ? grass_wind.z / 0.12 : 1.0;
+		float ang = min(sc * (wind_lin > 0.0 ? wind_lin * ws : wind_bend * ws * ws), 1.1);
+		float y = max(p.y, 0.0);
+		p.xz += wind.xz / ws * sin(ang * clamp(y / max(height, 0.05), 0.0, 1.0)) * y;
 	}
 	// Far distance, as the plant shader: thinned by rank, the survivors grown a little.
 	v_scale = 1.0;

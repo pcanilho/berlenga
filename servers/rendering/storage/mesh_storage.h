@@ -39,6 +39,31 @@
 
 class RendererMeshStorage {
 public:
+	// Meshlet building for the mesh shading raster path, filled in by the meshoptimizer module
+	// (null when it is disabled). The structs mirror meshopt_Meshlet and meshopt_Bounds.
+	struct MeshletDesc {
+		uint32_t vertex_offset;
+		uint32_t triangle_offset;
+		uint32_t vertex_count;
+		uint32_t triangle_count;
+	};
+	struct MeshletBounds {
+		float center[3];
+		float radius;
+		float cone_apex[3];
+		float cone_axis[3];
+		float cone_cutoff;
+		int8_t cone_axis_s8[3];
+		int8_t cone_cutoff_s8;
+	};
+	struct MeshletFuncs {
+		size_t (*build_bound)(size_t p_index_count, size_t p_max_vertices, size_t p_max_triangles) = nullptr;
+		size_t (*build)(MeshletDesc *r_meshlets, uint32_t *r_meshlet_vertices, uint8_t *r_meshlet_triangles, const uint32_t *p_indices, size_t p_index_count, const float *p_positions, size_t p_vertex_count, size_t p_stride, size_t p_max_vertices, size_t p_max_triangles, float p_cone_weight) = nullptr;
+		void (*optimize)(uint32_t *p_meshlet_vertices, uint8_t *p_meshlet_triangles, size_t p_triangle_count, size_t p_vertex_count) = nullptr;
+		MeshletBounds (*bounds)(const uint32_t *p_meshlet_vertices, const uint8_t *p_meshlet_triangles, size_t p_triangle_count, const float *p_positions, size_t p_vertex_count, size_t p_stride) = nullptr;
+	};
+	static MeshletFuncs meshlet_funcs;
+
 	virtual ~RendererMeshStorage() {}
 
 	/* MESH API */
@@ -78,6 +103,11 @@ public:
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) {} // GPU-driven cluster LOD hierarchy (Forward+ only).
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
+	// The mesh's parts (RenderingServer.mesh_set_parts), whose box in mesh space mesh_get_aabb() includes, grown by
+	// what their thinning can scale them to (mesh_set_parts_thinning()).
+	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) {}
+	// The share of its parts' instances kept per level of detail (RenderingServer.mesh_set_parts_thinning).
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;

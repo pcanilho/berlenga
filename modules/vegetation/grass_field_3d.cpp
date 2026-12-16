@@ -741,6 +741,8 @@ void GrassField3D::_build_material() {
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
 	code += "uniform vec2 fallback_wind;\nuniform float wind_response;\nuniform float view_facing;\nuniform vec4 fade_band;\n";
+	// The sward's mean height (a crop's at heading): the size of its coherent gust structures (grass_wind_fronts()).
+	code += "uniform float canopy_height = 0.5;\n";
 	// The far rings (docs/ideas/grass.md, "Far grass"): their start (where every ring blade is kept), end, end band
 	// and the most a blade widens.
 	code += "uniform vec4 ring_band;\n";
@@ -830,6 +832,39 @@ float grass_salt_burn(vec2 p_xz) {
 	code += BaseMaterial3D::get_snow_functions_code(true);
 	code += get_snow_sward_shader_code();
 	code += R"(
+// Along-wind gusts over the mean (a fraction of it) for a wind of mean speed u with no weather map: four waves spanning
+// the Kaimal spectrum, nS(n) / sigma^2 = 4 x / (1 + 6 x)^(5/3), x = n L / u (Kaimal et al. 1972), L = 56.7 m as the
+// weather's gust waves, each band a factor 3 in frequency from 0.02 Hz holding its share of the variance (sigma^2 F
+// ln 3, a cosine of amplitude sqrt(2 var)), at turbulence intensity sigma / u = 0.3 (canopy top, Finnigan 2000),
+// frozen in the flow and carried at u (Taylor). jitter shifts the phases a little so a clump is not one sheet.
+float vegetation_kaimal_gusts(float along_pos, float u, float time, float jitter) {
+	float g = 0.0;
+	float n = 0.02;
+	for (int i = 0; i < 4; i++) {
+		float x = n * 56.7 / max(u, 0.3);
+		float f = 4.0 * x / pow(1.0 + 6.0 * x, 5.0 / 3.0);
+		g += 0.3 * sqrt(2.0 * f * 1.0986) * cos(6.2832 * n * (along_pos / max(u, 0.3) - time) + float(i) * 2.1 + jitter * 0.5);
+		n *= 3.0;
+	}
+	return g;
+}
+
+// The fronts are not straight lines a sward wide, nor even in strength: a canopy's coherent structures are about a
+// canopy height across (horizontal extent of order h, vertical h / 3: Finnigan 2000, Annu. Rev. Fluid Mech. 32, as
+// Dupont et al. 2010 use it), its honami patches 1 to 4 heights long (Py, de Langre and Moulia 2006, JFM 568: 1 < lambda
+// / h < 4; alfalfa about 1 m at 0.7 m, Py et al. 2005, Agric. For. Meteorol. 130), carried downwind at the convection
+// speed uc (Raupach et al. 1996), so the patches drift with the flow rather than flicker in place. The front is bent
+// across the wind by about a height over one to four heights, and the wave's strength comes and goes, from none to
+// full, over the same sizes. Straight, even fronts read as stripes (docs 20 Nov). Returns the bent along-wind position,
+// patchy the strength (0..1).
+float grass_wind_fronts(float along_pos, float across_pos, float uc, float time, out float patchy) {
+	float hc = max(canopy_height, 0.05);
+	float a = along_pos - uc * time;
+	float bent = along_pos + hc * sin(6.2832 * across_pos / (2.5 * hc) + sin(6.2832 * a / (4.0 * hc))) + 0.5 * hc * sin(6.2832 * (across_pos / hc - a / (2.5 * hc)) + 2.0);
+	patchy = 0.5 + 0.5 * sin(6.2832 * (across_pos / (4.0 * hc) + a / (2.5 * hc))) * sin(6.2832 * (across_pos / (1.5 * hc) - a / (3.0 * hc)) + 1.7);
+	return bent;
+}
+
 // weather_wind() as felt by a blade: a damped oscillator of angular frequency omega0 and damping
 // zeta (Py, de Langre and Moulia 2006). The mean wind and the gust patches are slow and pass as
 // they are; each Kaimal gust wave goes through the oscillator's transfer function (gain capped at
@@ -903,15 +938,10 @@ vec3 grass_weather_wind(vec3 wp, float height, float omega0, float zeta, float j
 	float uc = max(1.8 * profile * f * speed, 0.3);
 	float wa = omega0 * (1.0 - zeta);
 	float wb = omega0 * (1.0 + zeta);
-	// The fronts are not straight lines a sward wide: coherent structures in a canopy are a few
-	// heights across and break up (Finnigan 2000; Py et al. 2006 measured honami patches of a few
-	// metres), so the front is bent by a slow crosswind warp and the wave's strength comes and goes
-	// in patches. Straight, even fronts read as stripes, and in perspective as concentric arcs
-	// (docs 20 Nov).
 	float across_pos = dot(wp.xz, across);
 	float along_pos = dot(wp.xz, along);
-	along_pos += 1.6 * sin(across_pos * 0.43 + 1.3 * sin(along_pos * 0.21)) + 0.9 * sin(across_pos * 1.07 - along_pos * 0.37 + 2.0);
-	float patchy = 0.55 + 0.45 * sin(across_pos * 0.29 + along_pos * 0.17 - time * 0.13) * sin(across_pos * 0.61 - along_pos * 0.23 + 1.7);
+	float patchy;
+	along_pos = grass_wind_fronts(along_pos, across_pos, uc, time, patchy);
 	float res = amp * patchy * (cos(wa * (time - along_pos / uc) + jitter * 2.0) + cos(wb * (time - along_pos / uc) + 2.1 + jitter * 2.0));
 	vec2 hz = (along * g.x + across * g.y) * sigma + along * res;
 	return v + vec3(hz.x, g.z * sigma, hz.y);
@@ -927,12 +957,13 @@ vec3 grass_wind_ambient(vec3 wp, float h, float time, float omega0, float jitter
 		return vec3(0.0);
 	}
 	vec2 d = fallback_wind / s;
-	// Gusts as bent, patchy fronts, not straight bands (see grass_weather_wind()).
+	// No weather map: the along-wind gusts from the Kaimal spectrum (vegetation_kaimal_gusts()) on bent, patchy fronts
+	// (grass_wind_fronts()), as the weather draws them.
 	float al = dot(wp.xz, d);
 	float cr = dot(wp.xz, vec2(-d.y, d.x));
-	al += 1.6 * sin(cr * 0.43 + 1.3 * sin(al * 0.21)) + 0.9 * sin(cr * 1.07 - al * 0.37 + 2.0);
-	float phase = al * 0.12 - time * s * 0.12;
-	float g = 1.0 + 0.45 * sin(phase) * (0.6 + 0.4 * sin(cr * 0.23 + al * 0.11 - time * 0.07)) + 0.2 * sin(phase * 2.7 + cr * 0.2) + 0.12 * (jitter - 0.5);
+	float patchy;
+	al = grass_wind_fronts(al, cr, 1.8 * s, time, patchy);
+	float g = 1.0 + patchy * vegetation_kaimal_gusts(al, s, time, jitter);
 	return vec3(fallback_wind.x, 0.0, fallback_wind.y) * g;
 }
 vec3 grass_wind(vec3 wp, float h, float time, float omega0, float jitter) {
@@ -1080,13 +1111,20 @@ void vertex() {
 	float fire_gone = smoothstep(0.0, 0.85, fire_state_at(base_w.xz).x);
 	h = mix(h, min(h, 0.06 + 0.06 * fract(rnd * 29.3)), fire_gone);
 
-	// Wind: the tiller sways as a cantilever with the ear's mass on top, 1 to 2 Hz (Berry et al.
-	// 2003, wheat stems); the same oscillator and honami as the grass. Stubble barely moves.
-	float omega0 = 6.2832 * (1.1 + 0.4 * rnd) * (cut > 0.0 ? 3.0 : 1.0);
-	vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.8, 0.08), TIME, omega0, rnd);
+	// Wind (Paulo 15 Dec: all vegetation wind from measured data): the tiller sways as a cantilever with the ear's
+	// mass on top, 1 to 2 Hz (Berry et al. 2003, wheat stems), a shorter stem (young, cut to stubble, burnt) faster as
+	// f ~ L^-1/2 (de Langre 2019, J. Exp. Bot. 70:3521); the same oscillator and honami as the grass. It leans as wheat,
+	// k U^2 with U at its top: alfalfa's measured tip motion (Dupont et al. 2010, JFM 652, Table 2) on wheat's measured
+	// stem stiffness, 0.41 N/m against 0.17 (Py, de Langre and Moulia 2006, JFM 568, Table 1), k = 0.00087 (as
+	// PlantGenerator's grasses); a stiffer tiller of the same size and drag less, as 1 / f0^2 (stiffness m f0^2 h,
+	// Dupont et al. 2010, Eq. 2.3). Stubble moves little because the wind near the ground is slow (the profile).
+	float f_full = 1.1 + 0.4 * rnd;
+	float omega0 = 6.2832 * min(f_full * sqrt(H / max(h, 0.05)), 4.0);
+	vec3 wind_l = to_local * grass_wind(base_w, max(h, 0.08), TIME, omega0, rnd);
 	vec2 wl = wind_l.xz;
 	float ws = length(wl);
-	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * clamp(ws * wind_response * (cut > 0.0 ? 0.1 : 0.16) * (0.5 + fract(rnd * 3.3)), 0.0, 0.32);
+	float bend = 0.00087 * (wind_response / 0.12) * ws * ws * (1.3 * 1.3) / (f_full * f_full);
+	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
 	if (trample_rect.z > 0.0) {
 		vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
 		if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
@@ -1659,20 +1697,23 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 	// At rest (IN_RT_REST: the path tracer's rest pose past its animated radius) no wind and no trampling; every
 	// effect the world's maps hold on the blade below still lays it down.
 	if (shape && !IN_RT_REST) {
-		// Wind at two thirds of the blade, in the blade's frame.
+		// Wind at the blade's top, in the blade's frame: the measurements below are against the wind at the canopy top.
 		// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
 		// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
 		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-		vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h * 0.66, 0.05), time, omega0, rnd);
+		vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h, 0.05), time, omega0, rnd);
 		vec2 wl = wind_l.xz;
 		float ws = length(wl);
 		// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
 		// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
 		// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
 		// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
-		// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
+		// per (m/s)^2 for that canopy, alfalfa; across the wind it is half (0.0082 vs 0.0160 m). The blade is wheat's
+		// (its frequency above): the same canopy drag (Cd 0.2, LAI 3 for both, Dupont et al. 2010, Table 1) on wheat's
+		// measured stem stiffness, 0.41 N/m against alfalfa's 0.17 (Py et al. 2006, Table 1), gives k = 0.0021 x 0.17 /
+		// 0.41 = 0.00087 (Paulo 16 Dec, as PlantGenerator's grasses). wind_response scales it (0.12, the default, is the
 		// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
-		float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
+		float bend = 0.00087 * (wind_response / 0.12) * ws * ws;
 		off += (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
 		// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
 		if (trample_rect.z > 0.0) {
@@ -1875,10 +1916,12 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	// view-space thickening), so the field stays full from every side. Always towards the main
 	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
 	// sward would cast about twice the shadow it has.
+	// At rest (IN_RT_REST) from the blade's base, so the widening is one shear of the blade (its rest record's x axis,
+	// RT_REST_TRANSFORM); past the rest distance the base and the vertex see the camera the same way.
 	vec3 cam_l = to_local * (cam_w - base_w);
-	vec2 to_cam = cam_l.xz - p.xz;
+	vec2 to_cam = cam_l.xz - (IN_RT_REST ? vec2(0.0) : p.xz);
 	float cam_d = length(to_cam);
-	if (cam_d > 1e-3 && !IN_RT_REST) {
+	if (cam_d > 1e-3) {
 		to_cam /= cam_d;
 		float edge = 1.0 - abs(to_cam.y);
 		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
@@ -1934,7 +1977,7 @@ void instance_state() {
 		vec2 hay_lay;
 		grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
 		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-		STATE_0 = vec4(to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd), grass_terracette_lift(base_w));
+		STATE_0 = vec4(to_local * grass_wind(base_w, max(h, 0.05), TIME, omega0, rnd), grass_terracette_lift(base_w));
 #endif
 	}
 }
@@ -2042,8 +2085,9 @@ void vertex() {
 				// The path tracer's rest record (docs/ideas/grass.md, "Rest variants"): the shared variant nearest this
 				// blade (its lean, arch and bite binned) and the map onto this blade in its own frame, which carries the
 				// rest exactly: the lean's way (z), the height (y) and the width along its face (x, square to the lean
-				// for an arched or face-up blade, else the blade's own x), the bands' scale and the lifts. A blade
-				// dropped (bitten off, burnt, out of its band) has no record.
+				// for an arched or face-up blade, else the blade's own x, plus the view-facing widening towards the main
+				// camera, seen from the blade's base as grass_blade_point() does at rest), the bands' scale and the lifts.
+				// A blade dropped (bitten off, burnt, out of its band) has no record.
 				float h_r = pose0.z;
 				float w_r = pose0.w;
 				float ang_r = min(length(pose0.xy), 1.45);
@@ -2056,7 +2100,14 @@ void vertex() {
 				if (v_hay >= 0.0) {
 					shift_r += to_local * (vec3(pose2.x, 0.0, pose2.y) + vec3(0.0, pose2.z, 0.0));
 				}
-				RT_REST_TRANSFORM = mat4(vec4(across * w_r * sc_r, 0.0), vec4(0.0, h_r * sc_r, 0.0, 0.0), vec4(vec3(dir_r.x, 0.0, dir_r.y) * h_r * sc_r, 0.0), vec4(shift_r, 1.0));
+				vec3 across_r = across;
+				vec2 cam_r = (to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w)).xz;
+				float cam_dr = length(cam_r);
+				if (cam_dr > 1e-3) {
+					cam_r /= cam_dr;
+					across_r += vec3(-cam_r.y, 0.0, cam_r.x) * sign(cam_r.x + 1e-6) * (1.0 - abs(cam_r.y)) * view_facing;
+				}
+				RT_REST_TRANSFORM = mat4(vec4(across_r * w_r * sc_r, 0.0), vec4(0.0, h_r * sc_r, 0.0, 0.0), vec4(vec3(dir_r.x, 0.0, dir_r.y) * h_r * sc_r, 0.0), vec4(shift_r, 1.0));
 #ifdef GRASS_REST_SELF_TEST
 				// The variant through its transform in place of the blade's own rest pose: shows the binning's error.
 				vec4 vc_r = grass_rest_variant_custom(max(RT_REST_VARIANT, 0), arched_r);
@@ -2348,6 +2399,7 @@ void fragment() {
 	material->set_shader_parameter("color_variation", color_variation);
 	material->set_shader_parameter("fallback_wind", fallback_wind);
 	material->set_shader_parameter("wind_response", wind_response);
+	material->set_shader_parameter("canopy_height", MAX(crop == CROP_NONE ? 0.5f * (blade_height.x + blade_height.y) : crop_canopy_height(crop, 60.0f), 0.05f));
 	material->set_shader_parameter("trample_rect", Vector4());
 	_publish_burn_flush();
 	_publish_graze();
@@ -6262,7 +6314,7 @@ Vector3 GrassField3D::get_terracette_at(const Vector3 &p_global_position, const 
 // Bend bounds (docs/ideas/tetrahedral-cages.md), as PlantGenerator::get_bend_bounds for the plants: how far the blade
 // shader can move a blade from its rest shape, so a cage is sized for this sward. The blade keeps its length and turns
 // its tip by min(|off|, 1.45) (Jahrmann and Wimmer 2017's length-preserving bend); off is the rest lean plus the wind's
-// 0.0021 (wind_response / 0.12) U^2, capped at 1.3 (Dupont et al. 2010 fit, the shader's comment). Any point of a
+// 0.00087 (wind_response / 0.12) U^2, capped at 1.3 (Dupont et al. 2010 fit, the shader's comment). Any point of a
 // blade of height h moves at most h times the change of its tip's angle, and the wind may blow against the lean, so
 // the change is at most the lean plus the wind's turn. An arching leaf (blade_arch) rides on the same turn: its arc
 // turns by the lean's change, so it moves no further.
@@ -6272,7 +6324,7 @@ Dictionary GrassField3D::get_bend_bounds(float p_wind_speed) const {
 	const float rest = MAX(lean, 0.0f);
 	float angle = 1.45f;
 	if (p_wind_speed > 0.0f) {
-		angle = MIN(rest + MIN(0.0021f * (wind_response / 0.12f) * p_wind_speed * p_wind_speed, 1.3f), 1.45f);
+		angle = MIN(rest + MIN(0.00087f * (wind_response / 0.12f) * p_wind_speed * p_wind_speed, 1.3f), 1.45f);
 	}
 	const float turn = MIN(angle + rest, float(Math::PI));
 	Dictionary out;
