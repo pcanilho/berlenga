@@ -1078,11 +1078,24 @@ struct RTCacheEntry {
 	uint64_t size_bytes = 0;
 };
 
+// The owner records of a MultiMesh that keep a capture, split from those that rest (plant-assemblies.md steps 7c, 7e).
+struct RTRecordSplit {
+	LocalVector<uint32_t> captured; // Owner records that keep the capture, ascending.
+	LocalVector<uint8_t> rests; // Per owner record: 1 rests.
+	uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Stamps::records).
+	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
+	LocalVector<float> distance_squared;
+	LocalVector<uint8_t> rests_anyway;
+};
+
 // Vertex capture held by a cache entry; later viewports of `frame` reuse it instead of recapturing.
 struct RTCaptureState {
 	uint32_t frame = UINT32_MAX; // Frame the capture was recorded in.
 	uint64_t stamp = 0; // Unique per recorded capture; 0 before the first one.
 	RTVertexCapture::Stamps inputs; // Inputs of vertex() when the capture was recorded.
+	// The owner records the capture holds when it holds some only (hash 0: all of them). Traced until a capture of
+	// the budget's new set is recorded, the others resting meanwhile, so a change of set never drops a frame.
+	RTRecordSplit records;
 };
 
 // BLAS cache entry for a surface driven by a per-frame-deformed vertex buffer.
@@ -1789,6 +1802,7 @@ class RenderRaytracing {
 		bool merged = false; // `entry` is in merged_mm_pool (MultiMesh or particle surface), else in deformed_pool.
 		uint32_t request = UINT32_MAX; // Capture recorded this view; UINT32_MAX keeps the entry's last capture.
 		bool rebuild = false; // Rebuild the BLAS from the new capture instead of refitting it.
+		bool keeps_capture = false; // A rebuild for another set of owner records only: the last capture is traced until then.
 		RTVertexCapture::Stamps inputs; // Committed to the entry once the request is recorded.
 	};
 	struct CaptureCandidate {
@@ -1816,9 +1830,13 @@ class RenderRaytracing {
 	// Whether p_box, or the shadow it can cast along a directional light down to below its base, is in view.
 	bool _rest_view_sees(const AABB &p_box) const;
 	// The capture memory budget's state for this frame (_update_capture_budget).
+	// The capture budget's hysteresis band: the share of its room that must be free before the captures grow back.
+	static constexpr double CAPTURE_BUDGET_HYSTERESIS = 0.1;
 	struct CaptureBudget {
 		uint32_t frame = UINT32_MAX;
 		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
+		float grow_distance_squared = Math::INF; // Where the captures fit with the hysteresis margin to spare.
+		float held_distance_squared = Math::INF; // Last frame's distance, kept within the hysteresis band.
 		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
 		uint64_t reserved = 0; // Estimated bytes of captures the budget cannot rest (within the rest distance, or not far-rest).
 		uint64_t reserved_near = 0; // Far-rest surfaces within the rest distance: budgeted nearest first, not reserved (printed only).
@@ -1842,17 +1860,15 @@ public:
 	// that keep the capture (wind) and those that rest on the rested levels (7a) and far planes (7d). Built once a
 	// frame with the capture budget, under rendering/pathtracing/mesh_lod, for parts whose shader may rest
 	// (rt_vertex_far_rest), and read by the capture plan, the capture draw and the TLAS builder alike.
-	struct RecordSplit {
-		LocalVector<uint32_t> captured; // Owner records that keep the capture, ascending.
-		LocalVector<uint8_t> rests; // Per owner record: 1 rests.
-		uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Layout::records_hash).
-		// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
-		LocalVector<float> distance_squared;
-		LocalVector<uint8_t> rests_anyway;
-	};
+	using RecordSplit = RTRecordSplit;
 	// The split of the owner records p_owner (a MultiMesh RID), or null: every owner record is captured as before.
 	const RecordSplit *record_split(RID p_owner) const {
 		return record_splits_frame == capture_budget.frame ? record_splits.getptr(p_owner.get_id()) : nullptr;
+	}
+	// The split the captured merged entry p_entry holds, or null: it holds every owner record.
+	const RecordSplit *held_record_split(RID p_entry) const {
+		const RTMergedMMEntry *entry = const_cast<RID_Owner<RTMergedMMEntry> &>(merged_mm_pool).get_or_null(p_entry);
+		return entry && entry->capture.records.hash != 0 ? &entry->capture.records : nullptr;
 	}
 	RID get_capture_records_buffer() const { return capture_records_buffer; }
 
