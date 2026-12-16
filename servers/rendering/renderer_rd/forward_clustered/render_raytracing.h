@@ -53,6 +53,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/rendering_device.h"
@@ -822,7 +823,10 @@ enum {
 	// A merged MultiMesh of N copies of a V-vertex source: the attribute buffer is the source's, read at vertex i % V
 	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
 	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
-	// 4096: RT_GEOM_FLAG_REST_VARIANT (PR 536).
+	// A grass rest variant entry shared by every rested copy of it (render_mode rt_vertex_rest_variants): the cage
+	// record table names the row's tile slot in the rest tile table (RaytracingParams::rt_rest_tiles), which gives the
+	// hit the copy (the tile's live list), its instance data and its RT_REST_TRANSFORM.
+	RT_GEOM_FLAG_REST_VARIANT = 4096u,
 	// A cluster LOD hierarchy copy whose surface streams (rendering/streaming/hit_streaming): closest hits report the
 	// group they hit (RTClusters::register_streamed_geometry(), rt_geometry_hit_report()).
 	RT_GEOM_FLAG_STREAMED_HIERARCHY = 8192u,
@@ -1152,6 +1156,7 @@ struct RTCaptureRequest {
 	bool recorded = false; // Set by the renderer once the capture draw is recorded; unrecorded requests count as pending.
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
 	void *cage_corners = nullptr; // Mesh surface drawn in place of the surface's own: its tetrahedral cage's corners.
+	bool rest_records = false; // The rest record pass of a grass tile (RenderRaytracing::RestTile): 64 bytes a copy.
 };
 
 // The path tracer's mesh LOD of a view (rendering/pathtracing/mesh_lod): threshold 0 = full detail.
@@ -1543,6 +1548,7 @@ struct RTViewportState {
 	// the table giving each of its records' MultiMesh record (RT_GEOM_FLAG_CAGE_RECORD entries read it).
 	uint32_t cage_record_first = 0;
 	uint64_t cage_record_table_address = 0;
+	uint64_t rest_tile_table_address = 0; // This frame's rest tile table (RenderRaytracing::rest_tile_table).
 	RID tlas_transparent;
 	uint32_t tlas_transparent_max_instances = 0;
 
@@ -2078,6 +2084,93 @@ private:
 		RID pipeline;
 	} mm_records_shader;
 	bool _write_mm_records(uint32_t p_key_base, uint32_t p_row_offset);
+	// Grass rest variants (render_mode rt_vertex_rest_variants, RenderingServer.instance_set_rt_rest_variants;
+	// docs/ideas/grass-rest-variants.md). Each variant (a one-copy MultiMesh the cull lists apart) is captured once with
+	// IN_RT_REST; a tile past the rest distance then traces each copy as an instance of its variant's BLAS, through
+	// node x record x RT_REST_TRANSFORM, instead of a capture of its own. The record pass writes each copy's variant and
+	// transform into the tile's rest records, kept until its inputs change; rest_records_compact.glsl then lists the
+	// live copies (those with a variant), and only those get TLAS records.
+	struct RestTile {
+		// The records the TLAS uses: 64 bytes a copy (RT_REST_TRANSFORM's rows, then RT_REST_VARIANT), then the live list,
+		// 4 bytes a copy.
+		RID records;
+		uint64_t address = 0;
+		uint32_t copies = 0; // Copies the records hold.
+		uint32_t capacity = 0; // Copies the buffer holds.
+		uint32_t live = 0; // Copies on the live list, read back from the compaction.
+		// The records of the latest record pass, until its live count is back: then they swap with the ones above, so a
+		// tile keeps tracing while its records are redone.
+		RID next_records;
+		uint32_t next_copies = 0;
+		uint32_t next_capacity = 0;
+		uint32_t generation = 0; // Record passes copied in: a read-back count of an older one is dropped.
+		RTVertexCapture::Stamps inputs; // Of the latest record pass.
+		uint64_t multimesh = 0; // Its MultiMesh's id: a surface cache reused for another starts over.
+		uint64_t set = 0; // Its variant set (RenderGeometryInstanceBase::rt_rest_variant_set) and its size when recorded.
+		uint32_t variant_count = 0;
+		uint32_t frame = 0; // Last frame it was listed.
+		uint32_t recorded_frame = 0; // Frame of the latest record pass: refreshes go oldest first.
+		bool ready = false; // It has records with their live count.
+		bool counting = false; // The latest record pass's live count is on its way back.
+	};
+	HashMap<const void *, RestTile> rest_tiles; // By surface cache.
+	// Per variant set (RenderGeometryInstanceBase::rt_rest_variant_set): every variant captured when the TLAS was last
+	// built. A tile rests on its variants only then (is_rest_surface()).
+	HashMap<uint64_t, bool> rest_sets_ready;
+	// This frame's record passes: request index, arena offset and bytes, per surface cache.
+	struct RestRecordCopy {
+		const void *surf = nullptr;
+		uint32_t request = 0;
+		uint32_t arena_offset = 0;
+		uint32_t copies = 0;
+		uint64_t set = 0;
+		uint32_t variant_count = 0;
+		RTVertexCapture::Stamps inputs;
+	};
+	LocalVector<RestRecordCopy> rest_record_copies;
+	// Live counts of the tiles compacted in one frame, read back a few frames later (_apply_rest_live_counts()).
+	struct RestLivePending {
+		LocalVector<const void *> tiles;
+		LocalVector<uint32_t> generations;
+	};
+	HashMap<uint64_t, RestLivePending> rest_live_pending; // By read-back ticket.
+	struct RestLiveReadback {
+		uint64_t ticket = 0;
+		PackedByteArray data;
+	};
+	LocalVector<RestLiveReadback> rest_live_readbacks;
+	uint64_t rest_live_next_ticket = 0;
+	RID rest_live_count_buffer;
+	uint32_t rest_live_count_capacity = 0;
+	struct RestCompactShader {
+		RestRecordsCompactShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} rest_compact_shader;
+	static void _on_rest_live_counts_read(const PackedByteArray &p_data, uint64_t p_ticket);
+	void _apply_rest_live_counts();
+	// Per variant's geometry instance this frame: its captured entry, the BLAS rested copies trace.
+	struct RestVariantGeometry {
+		RT_GeometryData geometry;
+		RTGeometrySources sources;
+		RID blas;
+	};
+	HashMap<const void *, RestVariantGeometry> rest_variant_geometry;
+	LocalVector<uint32_t> rest_variant_table; // Per variant of a job: entry, mirrored entry, BLAS address (2 words).
+	LocalVector<uint32_t> rest_tile_table; // Per tile slot: instance data address (2), layout, records address (2), 3 pad.
+	RID rest_variant_table_buffer;
+	uint32_t rest_variant_table_capacity = 0;
+	RID rest_tile_table_buffer;
+	uint32_t rest_tile_table_capacity = 0;
+	uint64_t rest_tile_table_address = 0;
+	bool _rests_far(const void *p_surf) const;
+	bool _rest_variants_ready(const void *p_surf) const;
+	bool _rest_variants_waiting(const void *p_surf) const;
+	bool _rest_distance_test(const void *p_surf, bool p_off_view) const;
+	void _collect_rest_records(const RenderDataRD *p_render_data, const RTPlanContext &p_ctx, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
+	void _upload_rest_tables(RTViewportState *p_state);
+	void _free_rest_tiles();
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	bool _write_cage_transforms(RTViewportState *p_state);
@@ -2637,6 +2730,8 @@ public:
 	// Queues the GPU-written records of p_count instanced MultiMesh copies (multimesh_tlas_records.glsl); returns the
 	// first record's index in the cage block.
 	uint32_t add_mm_record_job(const MMRecordJob &p_job, RID p_mm_buffer);
+	// After the capture draws: copies this frame's rest records from the capture arena into their tiles' buffers.
+	void copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests);
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }

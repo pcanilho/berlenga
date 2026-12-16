@@ -242,6 +242,52 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ] && [ -f docs/bench/trees/project.godot ]; then
+	echo "== smoke: GPU-culled MultiMesh raster shadows, every shadow append on a new instance buffer (lavapipe)"
+	# 15 Dec crashes (JIT segfaults in the vertex stage, on lavapipe and the leaves thread's meadow): a shadow append that
+	# outgrew the instance buffer filled the earlier cascades' elements again under the current view (new cull jobs and
+	# commands) while single-pass cascades kept their first instance data, so draws read cull lists nobody wrote; and
+	# instance uniforms (tree parts) read the instance index with a culled record's fade in its top byte.
+	# BERLENGA_INSTANCE_APPEND_REMAP=1 maps a new buffer on every append, so the first case runs every frame.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:'
+	for shot in "grass|--bamboo-shot --weather --wind=0,0 --day=200 --frames=3 --raster" "trees|--stands --plot=0 --inside --raster"; do
+		p=docs/bench/${shot%%|*}; name=smoke_mmshadow_${shot%%|*}
+		bench_snapshot "$p"
+		VK_ICD_FILENAMES=$ICD BERLENGA_INSTANCE_APPEND_REMAP=1 timeout 1500 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+			--resolution 320x180 --fixed-fps 30 -- ${shot#*|} --out="$OUT/$name.png" >"$OUT/$name.log" 2>&1
+		rc=$?
+		bench_restore "$p"
+		hits=$(grep -E "$BAD" "$OUT/$name.log" | sort | uniq -c | sort -rn | head -8)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || [ ! -f "$OUT/$name.png" ]; then
+			echo "$hits"; result FAIL "smoke MultiMesh shadows ${shot%%|*} (rc=$rc; see $OUT/$name.log)"
+		else
+			result PASS "smoke MultiMesh shadows ${shot%%|*} (appends remapped)"
+		fi
+	done
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
+	echo "== smoke: GPU-culled MultiMesh with instance bones against skinned meshes (lavapipe)"
+	# 15 Dec: the cull tested each bone record of a rigged MultiMesh (TreeWind3D trees) as an instance and listed
+	# record indices, so the draw skinned trees past the last one (bones x too many) and lost the kept ones. The camera
+	# stands past the first two rows, so the kept stems start at a later instance; 8.9 dB before the fix.
+	p=docs/bench/instance_bones
+	bench_snapshot "$p"
+	for m in skeleton bones; do
+		VK_ICD_FILENAMES=$ICD timeout 600 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+			--resolution 320x180 -- --mode=$m --grid=6 --raster --cam-z=-3 --out="$OUT/smoke_ibones_$m.png" \
+			$([ $m = bones ] && echo --check-ref="$OUT/smoke_ibones_skeleton.png") >"$OUT/smoke_ibones_$m.log" 2>&1
+		rc=$?
+		[ $rc -ne 0 ] && break
+	done
+	bench_restore "$p"
+	if [ $rc -ne 0 ] || ! grep -q '^IB_MATCH .* PASS' "$OUT/smoke_ibones_bones.log"; then
+		grep '^IB_MATCH' "$OUT/smoke_ibones_bones.log"; result FAIL "smoke MultiMesh instance bones cull (rc=$rc; see $OUT/smoke_ibones_bones.log)"
+	else
+		result PASS "smoke MultiMesh instance bones cull ($(grep -o 'psnr=[0-9.]*' "$OUT/smoke_ibones_bones.log") vs skinned)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
 	echo "== smoke: XR stereo multiview frame (Native mobile interface, lavapipe)"
 	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated
