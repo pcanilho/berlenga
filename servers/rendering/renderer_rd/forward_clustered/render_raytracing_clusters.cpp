@@ -340,7 +340,7 @@ static _FORCE_INLINE_ uint64_t _rt_dag_key(RID p_index_buffer) {
 	return p_index_buffer.get_id() ^ (0x5A17ull << 48) ^ (1ull << 62);
 }
 
-RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create) {
+RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create, const RTClusterOmm *p_omm) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RID index_buffer;
 	uint32_t index_count = 0;
@@ -350,7 +350,7 @@ RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_ve
 	if (count == 0 || !index_buffer.is_valid() || index_count < 3 || uint32_t(table.size()) < count * RendererRD::MeshStorage::CLUSTER_ROW_SIZE) {
 		return nullptr;
 	}
-	const uint64_t key = _rt_dag_key(index_buffer);
+	const uint64_t key = p_omm ? _rt_dag_key(index_buffer) ^ (hash_murmur3_one_64(p_omm->serial) * 0x9E3779B97F4A7C15ull) : _rt_dag_key(index_buffer);
 	if (RTClusterTemplate **found = templates.getptr(key)) {
 		return *found;
 	}
@@ -369,6 +369,12 @@ RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_ve
 	t->key = key;
 	t->dag = true;
 	t->dag_index_buffer = index_buffer;
+	if (p_omm) {
+		// Hierarchy cluster c's micromap indices start at its first triangle, as LOD 0 templates' do.
+		t->omm_serial = p_omm->serial;
+		t->omm_micromap = p_omm->micromap;
+		t->omm_index_buffer = p_omm->index_buffer;
+	}
 	t->vertex_count = p_vertex_count;
 	t->triangle_count = index_count / 3;
 	t->index_32_bit = !index_16;
@@ -908,7 +914,7 @@ Error RTClusters::_build_templates() {
 	return err;
 }
 
-RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm, RTClusterLod *p_cluster_lod) {
+RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm, RTClusterLod *p_cluster_lod, const RTClusterOmm *p_omm_hierarchy) {
 	if (p_cluster_lod) {
 		p_cluster_lod->dag_index_buffer = RID();
 		p_cluster_lod->dag_index_count = 0;
@@ -934,10 +940,11 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 	const RTClusterOmm *omm = (allow_omm && p_lod == 0 && p_omm && p_omm->serial != 0) ? p_omm : nullptr;
 	const uint64_t key = omm ? (index_buffer.get_id() ^ (hash_murmur3_one_64(omm->serial) * 0x9E3779B97F4A7C15ull)) | (1ull << 63) : index_buffer.get_id();
 	RTClusterTemplate *t = nullptr;
-	// The hierarchy's templates, once built; the surface's plain ones until then. Micromaps index the mesh's own
-	// triangle order, so a copy with one keeps it.
-	if (p_cluster_lod && !omm && p_replicas == 1 && p_cluster_lod->view && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
-		RTClusterTemplate *dag = _dag_template(p_mesh_surface, vertex_count, frame, true);
+	// The hierarchy's templates, once built; the surface's plain ones until then. A LOD 0 micromap indexes the mesh's
+	// own triangle order, so a copy with one keeps LOD 0 until the micromap over the hierarchy's triangles is built.
+	const RTClusterOmm *omm_hierarchy = (allow_omm && p_omm_hierarchy && p_omm_hierarchy->serial != 0) ? p_omm_hierarchy : nullptr;
+	if (p_cluster_lod && (!omm || omm_hierarchy) && p_replicas == 1 && p_cluster_lod->view && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
+		RTClusterTemplate *dag = _dag_template(p_mesh_surface, vertex_count, frame, true, omm_hierarchy);
 		if (dag) {
 			dag->last_used_frame = frame;
 			if (dag->state == RTClusterTemplate::STATE_BUILT && dag->vertex_count == vertex_count) {

@@ -266,7 +266,8 @@ class RTClusters {
 
 	static void _on_indices_read(const PackedByteArray &p_data, uint64_t p_ticket);
 	void _request_template(RTClusterTemplate *p_template, RID p_index_buffer, uint32_t p_index_bytes);
-	RTClusterTemplate *_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create);
+	// p_omm: a micromap over the hierarchy's triangles (RTOmmKey::hierarchy); its templates are a set of their own.
+	RTClusterTemplate *_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create, const RTClusterOmm *p_omm = nullptr);
 	bool _partition_dag(RTClusterTemplate *p_template, const uint8_t *p_indices);
 	void _cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod, uint32_t p_streaming);
 	LocalVector<int8_t> demand_scratch; // _cut()'s per hierarchy group demand answers.
@@ -358,7 +359,9 @@ public:
 	// p_cluster_lod: a single copy (p_replicas 1, no micromap) of a surface with a cluster LOD hierarchy traces the cut
 	// of that hierarchy for its view (rendering/pathtracing/cluster_lod) once the hierarchy's templates are built,
 	// and says so in its out fields; p_lod is then ignored.
-	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm = nullptr, RTClusterLod *p_cluster_lod = nullptr);
+	// p_omm_hierarchy: the surface's built micromap over its hierarchy triangles; with it a copy that has a LOD 0
+	// micromap (p_omm) may take the hierarchy too (docs/ideas/cluster-opacity-micromaps.md "Hierarchy").
+	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm = nullptr, RTClusterLod *p_cluster_lod = nullptr, const RTClusterOmm *p_omm_hierarchy = nullptr);
 	// A static copy's cached level (see StaticSurface): the cluster BLAS of the cut of p_mesh_surface's hierarchy at
 	// p_threshold (mesh units: the clusters whose own group's error is past it and whose refined error is not), slot
 	// p_level of at most STATIC_MAX_LEVELS. p_vertices: the mesh's float3 positions (device address, build input) at
