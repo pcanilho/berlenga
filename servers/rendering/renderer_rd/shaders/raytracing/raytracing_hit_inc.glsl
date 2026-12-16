@@ -52,6 +52,15 @@ void assembly_records(GeometryData geom, uint p_record, out GeometryData r_part,
 	r_owner_record = parts == 0u ? 0u : p_record / parts;
 }
 
+// A mesh part under MultiMesh records (FLAG_ASSEMBLY): the growth of each kept part record about its origin in a
+// thinned level (RTAssemblyRecords::part_scale), which its merged BLAS holds and its records' transforms don't.
+float assembly_part_scale(GeometryData geom) {
+	if (geom.instance_data_address == 0ul) {
+		return 1.0;
+	}
+	return uintBitsToFloat(Uint32Buffer(geom.instance_data_address).v[7]);
+}
+
 // The hit instance's own transform in a merged MultiMesh (FLAG_INSTANCE_XFORM): the record's leading 3x4 rows.
 mat4 fetch_instance_transform(GeometryData geom, uint primitive_id) {
 	uint divisor = geom.instance_data_primitive_divisor;
