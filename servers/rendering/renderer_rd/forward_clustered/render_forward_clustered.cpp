@@ -2560,7 +2560,7 @@ void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buf
 	for (uint32_t v = 0; v < p_render_buffers->get_view_count(); v++) {
 		RID internal_texture = p_render_buffers->get_internal_texture(v);
 		RID depth_texture = p_render_buffers->get_depth_texture(v);
-		ss_effects->sub_surface_scattering(p_render_buffers, internal_texture, depth_texture, p_camera, internal_size);
+		ss_effects->sub_surface_scattering(p_render_buffers, internal_texture, depth_texture, p_camera, internal_size, p_render_buffers->get_render_size());
 	}
 }
 
@@ -5735,8 +5735,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			raster_reason = "VoxelGI";
 		} else if (using_rtgi) {
 			raster_reason = "the ray-traced GI tier";
-		} else if (using_sss) {
-			raster_reason = "subsurface scattering";
 		} else if (scale_type != SCALE_3D_NONE && scale_type != SCALE_3D_DLSS) {
 			raster_reason = "an upscaler other than DLSS";
 		} else if (using_taa && scale_type != SCALE_3D_DLSS) {
@@ -6126,7 +6124,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		{
 			//just mix specular back
 			RENDER_TIMESTAMP("Merge Specular");
-			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), !use_msaa ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count);
+			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), !use_msaa ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count, p_render_data->render_region);
 		}
 	}
 

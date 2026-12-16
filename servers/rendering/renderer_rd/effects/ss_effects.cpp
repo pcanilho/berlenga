@@ -1832,7 +1832,7 @@ void SSEffects::sss_set_scale(float p_scale, float p_depth_scale) {
 	sss_depth_scale = p_depth_scale;
 }
 
-void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size) {
+void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size, const Size2i &p_render_size) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -1858,8 +1858,14 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		sss.push_constant.camera_z_near = p_camera.get_z_near();
 		sss.push_constant.orthogonal = p_camera.is_orthogonal();
 		sss.push_constant.unit_size = unit_size;
-		sss.push_constant.screen_size[0] = p_screen_size.x;
-		sss.push_constant.screen_size[1] = p_screen_size.y;
+		// Dynamic resolution: the passes run over the rendered part as if it were the screen, reading the buffers at
+		// its share (the whole screen and 1 without it).
+		const Size2i rendered = _ss_rendered(p_screen_size, p_render_size);
+		sss.push_constant.screen_size[0] = rendered.x;
+		sss.push_constant.screen_size[1] = rendered.y;
+		sss.push_constant.uv_scale[0] = rendered == p_screen_size ? 1.0f : float(rendered.x) / float(p_screen_size.x);
+		sss.push_constant.uv_scale[1] = rendered == p_screen_size ? 1.0f : float(rendered.y) / float(p_screen_size.y);
+		sss.push_constant.pad = 0;
 		sss.push_constant.vertical = false;
 		sss.push_constant.scale = sss_scale;
 		sss.push_constant.depth_scale = sss_depth_scale;
@@ -1881,7 +1887,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_screen_size.width, p_screen_size.height, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.width, rendered.height, 1);
 
 		RD::get_singleton()->compute_list_add_barrier(compute_list);
 
@@ -1894,7 +1900,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		sss.push_constant.vertical = true;
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_screen_size.width, p_screen_size.height, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.width, rendered.height, 1);
 
 		RD::get_singleton()->compute_list_end();
 	}
