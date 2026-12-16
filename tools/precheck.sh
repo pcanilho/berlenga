@@ -292,7 +292,9 @@ if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && 
 	# any category still growing after the scene settles is a cache with no bound.
 	# The shot waits for every pending surface (first captures, tet cages: about 80 frames since 15 Dec, 580 before the
 	# cage upload budget), then runs to --frames: 240 frames sampled every 10 give ~20 samples of the settled scene.
-	# A lavapipe frame takes ~2.8 s, start-up ~250 s: ~15 min. A timeout (rc 124) means the scene never settled.
+	# A lavapipe frame takes ~2.8 s, start-up ~250 s: ~15 min (13-24 min on CI runners). A loaded runner can take twice
+	# that on the first frames (16 Dec: two timeouts, both green on a re-run), so a timeout fails only when the scene never
+	# settled (pending surfaces left) or too few settled samples came: otherwise the samples taken are judged as usual.
 	bench_snapshot docs/bench/grass
 	VK_ICD_FILENAMES=$ICD RD_MEMORY_REPORT=10 RT_MEM_STATS=20 timeout 1800 xvfb-run -a "$GODOT" --path docs/bench/grass --rendering-driver vulkan \
 		--fixed-fps 30 --resolution 160x90 -- --wind=7,0 --spp=1 --frames=240 --out="$OUT/memory_grass.png" >"$OUT/memory_grass.log" 2>&1
@@ -301,8 +303,15 @@ if [ $QUICK = 0 ] && [ $MEMORY = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && 
 	python3 tools/vram_gate.py "$OUT/memory_grass.log" --settle-samples 2 > "$OUT/memory_grass.gate" 2>&1
 	grc=$?
 	cat "$OUT/memory_grass.gate"
-	if [ $rc -eq 124 ]; then
-		result FAIL "memory grass PT (timed out at 1800 s, $(grep -oE 'pending_surfaces=[0-9]+' "$OUT/memory_grass.log" | tail -1 || echo 'no RT_MEM_STATS'); see $OUT/memory_grass.log)"
+	# Settled samples: RD memory reports after the first RT_MEM_STATS line with no pending surface.
+	settled=$(awk '/pending_surfaces=0([^0-9]|$)/{s=1} s && /^RD memory categories/{n++} END{print n+0}' "$OUT/memory_grass.log")
+	last_pending=$(grep -oE 'pending_surfaces=[0-9]+' "$OUT/memory_grass.log" | tail -1)
+	if [ $rc -eq 124 ] && { [ "$last_pending" != "pending_surfaces=0" ] || [ "$settled" -lt 8 ]; }; then
+		result FAIL "memory grass PT (timed out at 1800 s, ${last_pending:-no RT_MEM_STATS}, $settled settled samples; see $OUT/memory_grass.log)"
+	elif [ $rc -eq 124 ] && [ $grc -ne 0 ]; then
+		result FAIL "memory grass PT (slow runner, stopped at 1800 s after $settled settled samples; $(grep -m1 -E 'FAIL|NO SAMPLES' "$OUT/memory_grass.gate"))"
+	elif [ $rc -eq 124 ]; then
+		result PASS "memory grass PT ($(grep -m1 -oE 'projected peak [0-9]+ MB' "$OUT/memory_grass.gate"), no category growing; slow runner, stopped at 1800 s after $settled settled samples)"
 	elif [ $rc -ne 0 ]; then
 		result FAIL "memory grass PT (rc=$rc; see $OUT/memory_grass.log)"
 	elif [ $grc -ne 0 ]; then
