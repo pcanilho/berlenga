@@ -31,6 +31,7 @@
 #include "ss_effects.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
@@ -178,6 +179,12 @@ SSEffects::SSEffects() {
 
 	// Initialize Screen Space Ambient Occlusion (SSAO)
 	ssao_set_quality(RSE::EnvironmentSSAOQuality(int(GLOBAL_GET("rendering/environment/ssao/quality"))), GLOBAL_GET("rendering/environment/ssao/half_size"), GLOBAL_GET("rendering/environment/ssao/adaptive_target"), GLOBAL_GET("rendering/environment/ssao/blur_passes"), GLOBAL_GET("rendering/environment/ssao/fadeout_from"), GLOBAL_GET("rendering/environment/ssao/fadeout_to"));
+	{
+		const String vb_env = OS::get_singleton()->get_environment("BERLENGA_SSAO_BITMASK");
+		ssao_visibility_bitmask = vb_env.is_empty() ? bool(GLOBAL_GET("rendering/environment/ssao/visibility_bitmask")) : vb_env != "0";
+		const String thick_env = OS::get_singleton()->get_environment("BERLENGA_SSAO_THICKNESS");
+		ssao_vb_thickness = thick_env.is_empty() ? float(GLOBAL_GET("rendering/environment/ssao/visibility_bitmask_thickness")) : thick_env.to_float();
+	}
 
 	{
 		RD::SamplerState sampler;
@@ -196,12 +203,13 @@ SSEffects::SSEffects() {
 			ssao_modes.push_back("\n");
 			ssao_modes.push_back("\n#define SSAO_BASE\n");
 			ssao_modes.push_back("\n#define ADAPTIVE\n");
+			ssao_modes.push_back("\n#define VISIBILITY_BITMASK\n");
 
 			ssao.gather_shader.initialize(ssao_modes);
 
 			ssao.gather_shader_version = ssao.gather_shader.version_create();
 
-			for (int i = 0; i <= SSAO_GATHER_ADAPTIVE; i++) {
+			for (int i = 0; i <= SSAO_GATHER_VISIBILITY_BITMASK; i++) {
 				ssao.pipelines[pipeline].create_compute_pipeline(ssao.gather_shader.version_get_shader(ssao.gather_shader_version, i));
 				pipeline++;
 			}
@@ -1056,7 +1064,7 @@ void SSEffects::gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_sl
 	ERR_FAIL_NULL(uniform_set_cache);
 
 	RD::get_singleton()->compute_list_bind_uniform_set(p_compute_list, p_gather_uniform_set, 0);
-	if ((ssao_quality == RSE::ENV_SSAO_QUALITY_ULTRA) && !p_adaptive_base_pass) {
+	if ((ssao_quality == RSE::ENV_SSAO_QUALITY_ULTRA) && !ssao_visibility_bitmask && !p_adaptive_base_pass) {
 		RD::get_singleton()->compute_list_bind_uniform_set(p_compute_list, p_importance_map_uniform_set, 1);
 	}
 
@@ -1249,7 +1257,11 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 			importance_map_uniform_set = uniform_set_cache->get_cache(shader_adaptive, 1, u_pong, u_importance_map, u_load_counter);
 		}
 
-		if (ssao_quality == RSE::ENV_SSAO_QUALITY_ULTRA) {
+		ssao.gather_push_constant.vb_thickness = ssao_vb_thickness;
+		if (ssao_visibility_bitmask) {
+			// One scan per pixel at every quality (no importance map: its sample count is the quality's).
+			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_GATHER_VISIBILITY_BITMASK].get_rid());
+		} else if (ssao_quality == RSE::ENV_SSAO_QUALITY_ULTRA) {
 			RD::get_singleton()->draw_command_begin_label("Generate Importance Map");
 			ssao.importance_map_push_constant.half_screen_pixel_size[0] = 1.0 / p_ssao_buffers.buffer_width;
 			ssao.importance_map_push_constant.half_screen_pixel_size[1] = 1.0 / p_ssao_buffers.buffer_height;

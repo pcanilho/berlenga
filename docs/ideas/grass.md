@@ -758,6 +758,18 @@ Findings (19 Nov):
   the highlight as streaks down their length (mean 40.4), the fibre look. Shipped along the blade, with the fold at the
   mid vein (NORMAL_MAP, flat tilted halves; fades with fwidth(UV.x) and v_soft, so only close blades show it).
 
+Footprint in the path tracer (16 Dec): raster fades the fibre sheen, the mid-vein fold and the veins as a blade drops
+under a few pixels wide (fwidth(UV.x)); hit shaders have no screen derivatives (fwidth is about zero there), so the path
+tracer kept the full sheen at every distance and far grass came out brighter than raster (shadow thread: far +12%, far
+hill +23% with the shading-normal adaptation on). The blade's half width as drawn (its face plus the view-facing
+widening, times its scale) is now packed into the salt varying (the shader is at the 32-varying limit), and a path-traced
+hit takes fw = RAY_PATH_FOOTPRINT / blade width: the ray cone's width on the blade (Akenine-Moller et al. 2021),
+widened after a diffuse bounce, the same measure the terrain's bounce level of detail uses. Grass bench 480x270, sun in
+front, PT 4 spp against raster: with the adaptation on far hill +6.7% to -1.7%, far -0.1% to -3.3%; mid and near drop
+8 and 6 points, since raster's own sheen is fully faded in every band at this size (raster with fibre_shading 0 is the
+same frame within 0.1%). Sun off: unchanged. The cone's width is taken on the surface (over cos to the geometric
+normal), so at grazing views it fades a little earlier than raster.
+
 ## References
 
 - Wohllaib, Procedural Grass in Ghost of Tsushima, GDC 2021.

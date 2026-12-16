@@ -1506,6 +1506,8 @@ void RenderRaytracing::cleanup_caches() {
 	}
 	_free_rid_if_valid(capture_arena);
 	_free_rid_if_valid(capture_params_buffer);
+	_free_rid_if_valid(capture_records_buffer);
+	capture_records_capacity = 0;
 	capture_arena_capacity = 0;
 	capture_arena_used = 0;
 	capture_arena_window_peak = 0;
@@ -2630,7 +2632,7 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 	if (inst->mesh_instance.is_valid()) {
 		stamps.deformation = mesh_storage->mesh_instance_get_last_change(inst->mesh_instance, surf->surface_index);
 	}
-	const uint64_t source[7] = {
+	const uint64_t source[8] = {
 		uint64_t(uintptr_t(surf->surface)),
 		mesh_storage->mesh_surface_get_rt_invalidation_counter(surf->surface),
 		uint64_t(uintptr_t(surf->shader)),
@@ -2638,6 +2640,7 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 		p_layout.vertex_count,
 		p_layout.instance_count,
 		inst->mesh_instance.get_id(),
+		p_layout.records_hash, // Another set of owner records (RecordSplit) is another capture.
 	};
 	stamps.source = _rt_hash_bytes(source, sizeof(source));
 	return stamps;
@@ -2682,6 +2685,17 @@ void RenderRaytracing::set_rest_view(const RenderDataRD *p_render_data) {
 	rest_view.camera = scene_data->cam_transform.origin;
 	rest_view.planes = scene_data->cam_projection.get_projection_planes(scene_data->cam_transform);
 	scene_data->cam_projection.get_endpoints(scene_data->cam_transform, rest_view.points);
+	rest_view.sun_count = 0;
+	if (p_render_data->lights && _rt_lod_view(p_render_data).threshold > 0.0f) {
+		RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+		const PagedArray<RID> &lights = *p_render_data->lights;
+		for (uint32_t i = 0; i < (uint32_t)lights.size() && rest_view.sun_count < 2; i++) {
+			const RID base = ls->light_instance_get_base_light(lights[i]);
+			if (ls->light_get_type(base) == RSE::LIGHT_DIRECTIONAL && ls->light_has_shadow(base)) {
+				rest_view.suns[rest_view.sun_count++] = -ls->light_instance_get_base_transform(lights[i]).basis.get_column(2).normalized();
+			}
+		}
+	}
 	_update_capture_budget(p_render_data);
 }
 
@@ -2738,7 +2752,112 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	if (capture_budget.frame == frame) {
 		return; // Once a frame: every view and pass of it rests the same surfaces.
 	}
+	record_splits.clear();
+	_update_capture_budget_records(p_render_data);
 	capture_budget.frame = frame;
+	// Each split's records that keep the capture: those the budget's distance and their own tests leave captured.
+	for (KeyValue<uint64_t, RecordSplit> &kv : record_splits) {
+		RecordSplit &split = kv.value;
+		split.captured.clear();
+		uint64_t hash = HASH_MURMUR3_SEED;
+		for (uint32_t r = 0; r < split.rests.size(); r++) {
+			const bool rests = split.rests_anyway[r] || split.distance_squared[r] >= capture_budget.distance_squared;
+			split.rests[r] = rests ? 1 : 0;
+			if (!rests) {
+				split.captured.push_back(r);
+				hash = hash_murmur3_one_64(r, hash);
+			}
+		}
+		split.hash = hash_murmur3_one_64(split.captured.size(), hash) | 1u; // Never 0 (0: no split).
+	}
+	record_splits_frame = frame;
+	static const int mem_stats_interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
+	if (mem_stats_interval > 0 && frame % uint32_t(mem_stats_interval) == 0) {
+		uint32_t records = 0;
+		uint32_t captured = 0;
+		for (const KeyValue<uint64_t, RecordSplit> &kv : record_splits) {
+			records += kv.value.rests.size();
+			captured += kv.value.captured.size();
+		}
+		if (records > 0) {
+			print_line(vformat("RT_RECORD_SPLIT owners %d records %d captured %d (budget distance %.1f m)", record_splits.size(), records, captured, Math::sqrt(capture_budget.distance_squared)));
+		}
+	}
+}
+
+// The box in view, or its shadow: the box swept along each shadowing directional light until it is a box height below
+// its own base (the ground it stands on, give or take a slope), at most 16 heights away for a low sun.
+bool RenderRaytracing::_rest_view_sees(const AABB &p_box) const {
+	if (rest_view.planes.is_empty() || p_box.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8)) {
+		return true;
+	}
+	const real_t height = MAX(p_box.size.y, real_t(0.01));
+	for (uint32_t i = 0; i < rest_view.sun_count; i++) {
+		const Vector3 &dir = rest_view.suns[i];
+		const real_t length = dir.y < real_t(-0.125) ? (2 * height) / -dir.y : 16 * height;
+		AABB shadow = p_box;
+		shadow.expand_to(p_box.position + dir * length);
+		shadow.expand_to(p_box.position + p_box.size + dir * length);
+		if (shadow.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// One split per owner MultiMesh: each owner record's squared distance to the camera (its whole plant's box, parts
+// included) and whether it rests whatever the budget: out of view past the rest distance (as a whole instance rests,
+// set_rest_view()), or, where the instance declares how far its material moves a vertex (vertex_motion_bound), once
+// that motion is under the paper's tolerance on screen (MeshStorage::motion_rests(): NVIDIA's massive dynamic foliage
+// turns plants past an animation cutoff into rigid instances, as it merges instances at 4 px of error).
+RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_inst, const RTLodView &p_lod) {
+	// RT_RECORD_SPLIT=0: captured as one block per MultiMesh, as before step 7c (the A/B).
+	static const bool split_on = OS::get_singleton()->get_environment("RT_RECORD_SPLIT") != "0";
+	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	if (!split_on || p_lod.threshold <= 0.0f || p_lod.orthogonal || !inst->assembly_part.is_valid() || (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) == 0 ||
+			inst->data->base_type != RSE::INSTANCE_MULTIMESH) {
+		return nullptr;
+	}
+	const RID owner_records = inst->data->base;
+	RecordSplit *split = record_splits.getptr(owner_records.get_id());
+	if (split) {
+		return split;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	RTInstanceSource owner;
+	const float *owner_data = _rt_multimesh_source(owner_records, owner) ? mesh_storage->multimesh_get_local_data_ptr(owner.base) : nullptr;
+	const RID owner_mesh = owner_data ? mesh_storage->multimesh_get_mesh(owner_records) : RID();
+	if (!owner_mesh.is_valid() || owner.count == 0) {
+		return nullptr;
+	}
+	split = &record_splits.insert(owner_records.get_id(), RecordSplit())->value;
+	split->rests.resize(owner.count);
+	split->rests_anyway.resize(owner.count);
+	split->distance_squared.resize(owner.count);
+	const AABB plant_box = mesh_storage->mesh_get_aabb(owner_mesh);
+	const float rest_distance_squared = rest_view.distance * rest_view.distance;
+	for (uint32_t r = 0; r < owner.count; r++) {
+		const Transform3D record = inst->transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
+		const AABB box = record.xform(plant_box);
+		const Vector3 nearest = rest_view.camera.clamp(box.position, box.position + box.size);
+		const float distance_squared = nearest.distance_squared_to(rest_view.camera);
+		// Out of view past the rest distance, unless its shadow can fall in view (a plant just off frame still casts a
+		// moving shadow into it).
+		bool rests = distance_squared > rest_distance_squared && !_rest_view_sees(box);
+		if (!rests && inst->motion_bound >= 0.0f) {
+			const Vector3 lod_nearest = p_lod.camera.clamp(box.position, box.position + box.size);
+			rests = RendererRD::MeshStorage::motion_rests(inst->motion_bound, inst->lod_bias, lod_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier, p_lod.threshold);
+		}
+		split->distance_squared[r] = distance_squared;
+		split->rests_anyway[r] = rests ? 1 : 0;
+		split->rests[r] = 0;
+	}
+	return split;
+}
+
+void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_render_data) {
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	capture_budget.distance_squared = Math::INF;
 	capture_budget.over = false;
 	capture_budget.budget = 0;
@@ -2795,7 +2914,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		// Off view, far-rest surfaces past the rest distance rest already; those within it are candidates in view or
 		// not (they cast the near shadows). Surfaces that never rest are reserved out of the budget first.
 		const bool near = distance_squared <= rest_distance_squared;
-		const bool in_view = rest_view.planes.is_empty() || aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
+		const bool in_view = _rest_view_sees(aabb);
 		uint32_t copies = 1;
 		if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
 			RTInstanceSource source;
@@ -2809,10 +2928,30 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 				continue;
 			}
 			// A mesh part under the records captures each record's kept part records (_plan_capture_instance()).
-			const uint32_t surface_copies = copies * MAX(assembly_parts(inst, surf, lod), 1u);
+			const uint32_t kept_parts = assembly_parts(inst, surf, lod);
+			const uint32_t surface_copies = copies * MAX(kept_parts, 1u);
 			const bool far_rest = _rests_far(surf);
 			if (far_rest && !near && !in_view) {
 				continue; // Rests already.
+			}
+			// Split by owner record (plant-assemblies.md step 7c): each record a candidate of its own, nearest first.
+			RecordSplit *split = far_rest && kept_parts != 0 ? _record_split_of(inst, lod) : nullptr;
+			if (split) {
+				const uint64_t vertices = mesh_storage->mesh_surface_get_vertex_count(surf->surface);
+				const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surf->surface, 0);
+				const uint64_t triangles = index_count > 0 ? index_count / 3 : vertices / 3;
+				const uint64_t record_bytes = uint64_t(kept_parts) * (vertices * 20 + triangles * 64);
+				for (uint32_t r = 0; r < split->rests_anyway.size(); r++) {
+					if (split->rests_anyway[r]) {
+						continue;
+					}
+					if (split->distance_squared[r] <= rest_distance_squared) {
+						capture_budget.reserved_near += record_bytes;
+					}
+					candidates.push_back(Candidate{ split->distance_squared[r], record_bytes });
+					total += record_bytes;
+				}
+				continue;
 			}
 			// Per copy: float3 position and two packed directions a vertex, and a BLAS of about 64 bytes a triangle
 			// (the size a compacted triangle BLAS takes; NVIDIA's best practices put builds at 50-100 B a triangle).
@@ -2952,9 +3091,9 @@ bool RenderRaytracing::_rest_distance_test(const void *p_surf, bool p_off_view) 
 		// Within the rest distance only the capture budget rests it, in view or not (_update_capture_budget).
 		return distance_squared >= capture_budget.distance_squared;
 	}
-	// Past the capture budget's distance a surface in view rests too (_update_capture_budget).
-	return !p_off_view || distance_squared >= capture_budget.distance_squared || rest_view.planes.is_empty() ||
-			!aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
+	// Past the capture budget's distance a surface in view rests too (_update_capture_budget). In view counts its shadow
+	// under rendering/pathtracing/mesh_lod (_rest_view_sees()).
+	return !p_off_view || distance_squared >= capture_budget.distance_squared || rest_view.planes.is_empty() || !_rest_view_sees(aabb);
 }
 
 bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) const {
@@ -4935,6 +5074,7 @@ static bool _rt_plan_element_equal(const RTPlanSurface &p_a, const RTPlanSurface
 // The entry memo is resolved by apply, so it isn't part of the plan.
 static bool _rt_plan_element_equal(const RTPlanCapture &p_a, const RTPlanCapture &p_b) {
 	return p_a.surf == p_b.surf && p_a.layout.vertex_count == p_b.layout.vertex_count && p_a.layout.instance_count == p_b.layout.instance_count && p_a.layout.assembly_parts == p_b.layout.assembly_parts &&
+			p_a.layout.records_hash == p_b.layout.records_hash &&
 			p_a.layout.has_normal == p_b.layout.has_normal && p_a.layout.has_tangent == p_b.layout.has_tangent && p_a.layout.has_rest == p_b.layout.has_rest &&
 			p_a.dependencies == p_b.dependencies &&
 			p_a.triangle_count == p_b.triangle_count && p_a.surface_key == p_b.surface_key &&
@@ -5164,6 +5304,12 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 		if (merged) {
 			layout.assembly_parts = assembly_parts(inst, surf, p_ctx.lod);
 			layout.instance_count = _rt_drawn_instances(source, surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS).count * MAX(layout.assembly_parts, 1u);
+			// Only the owner records that keep their capture (plant-assemblies.md step 7c); none: the part rests.
+			const RecordSplit *split = layout.assembly_parts != 0 && _rests_far(surf) ? record_split(inst->data->base) : nullptr;
+			if (split) {
+				layout.instance_count = split->captured.size() * layout.assembly_parts;
+				layout.records_hash = split->hash;
+			}
 		}
 		if (layout.point_count() == 0) {
 			continue;
@@ -5260,6 +5406,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	capture_measure_tags.clear();
 	cage_captures.clear();
 	rest_record_copies.clear();
+	capture_record_words.clear();
 	_clear_capture_bindings();
 	capture_candidates.clear();
 	capture_arena_used = 0;
@@ -5324,8 +5471,19 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		r_requests.push_back(request);
 		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
 		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position));
-		if (static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(candidate.surf)->owner->rt_rest_variant_source) {
+		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *candidate_surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(candidate.surf);
+		if (candidate_surf->owner->rt_rest_variant_source) {
 			capture_params[capture_params.size() - 1].flags |= RTVertexCapture::DRAW_FLAG_IN_REST;
+		}
+		if (candidate.layout.records_hash != 0) {
+			// Some owner records only (plant-assemblies.md step 7c): the draw reads their list (rt_capture_record_lists).
+			const RecordSplit *split = record_split(candidate_surf->owner->data->base);
+			if (split && split->hash == candidate.layout.records_hash) {
+				capture_params[capture_params.size() - 1].record_list = capture_record_words.size() + 1;
+				for (uint32_t r : split->captured) {
+					capture_record_words.push_back(r);
+				}
+			}
 		}
 		arena_size += candidate.layout.total_bytes();
 	}
@@ -5337,6 +5495,11 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	}
 
 	_rt_update_or_grow_storage(capture_params_buffer, capture_params_capacity, capture_params.ptr(), capture_params.size() * sizeof(RTVertexCapture::DrawParams), "RT vertex capture params");
+	// Bound with every capture draw, so kept with one word when no draw lists records.
+	if (capture_record_words.is_empty()) {
+		capture_record_words.push_back(0);
+	}
+	_rt_update_or_grow_storage(capture_records_buffer, capture_records_capacity, capture_record_words.ptr(), capture_record_words.size() * sizeof(uint32_t), "RT vertex capture record lists");
 }
 
 // ---------------------------------------------------------------------------
@@ -8154,6 +8317,8 @@ private:
 		// other parts are captured (a capture holds every owner record, so they trace each record already).
 		bool ray_planes = false;
 		uint32_t assembly_group = 0;
+		// A capture of some owner records only (RenderRaytracing::RecordSplit, plant-assemblies.md step 7c); null: all.
+		const RenderRaytracing::RecordSplit *record_split = nullptr;
 		uint32_t instance_uniforms_ofs = 0xFFFFFFFFu;
 		float instance_alpha = 1.0f;
 		uint32_t material_flags = 0;
@@ -8231,7 +8396,7 @@ private:
 	LocalVector<uint8_t> part_level_scratch;
 	// Assemblies whose parts under records are captured this frame (their far planes stay out).
 	HashSet<uint32_t> captured_assemblies;
-	void _push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending);
+	void _push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending, const RenderRaytracing::RecordSplit *p_resting);
 	// A MultiMesh instance's surfaces in pending_mm_surfaces. With persistent slots, an instance whose surfaces all
 	// expand to one TLAS entry per record keeps those entries in its slot while its rt_generation holds.
 	struct MMInstanceSurfaces {
@@ -8628,11 +8793,25 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 
 void RTTlasBuilder::add_multimesh_surfaces() {
 	_upload_merge_billboards();
-	// Far planes of assemblies whose parts are captured: those parts trace every owner record already.
+	// Far planes of assemblies whose parts are captured: those parts trace every owner record they capture already,
+	// every one unless split by owner record (step 7c), where the planes keep the resting records.
 	for (PendingMMSurface &pending : pending_mm_surfaces) {
-		if (pending.ray_planes && captured_assemblies.has(pending.assembly_group)) {
-			pending.owner_count = 0;
+		if (!pending.ray_planes || !captured_assemblies.has(pending.assembly_group)) {
+			continue;
 		}
+		const RenderRaytracing::RecordSplit *split = rt.record_split(pending.owner_records);
+		if (!split || pending.owner_count == UINT32_MAX) {
+			pending.owner_count = 0;
+			continue;
+		}
+		uint32_t kept = 0;
+		for (uint32_t e = 0; e < pending.owner_count; e++) {
+			const uint32_t r = owner_record_lists[pending.owner_first + e];
+			if (r < split->rests.size() && split->rests[r]) {
+				owner_record_lists[pending.owner_first + kept++] = r;
+			}
+		}
+		pending.owner_count = kept;
 	}
 	LocalVector<MergedJob> jobs;
 	_resolve_merged_jobs(jobs);
@@ -8902,14 +9081,18 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.source = _rt_drawn_instances(source, uses_trails);
 		// The parts each record draws in the path tracer: thinned at the part's level of detail (RenderRaytracing::assembly_parts()).
 		const uint32_t kept_parts = under_records ? RenderRaytracing::assembly_parts(&p_inst, mm_surf, ctx.lod) : 0u;
+		// Captured, split by owner record (plant-assemblies.md step 7c): the capture holds the records that keep it,
+		// and the others rest on the rested levels below.
+		const RenderRaytracing::RecordSplit *split = under_records && captured && rt._rests_far(mm_surf) ? rt.record_split(p_inst.data->base) : nullptr;
 		if (under_records && captured) {
 			// The capture's instances: owner record r's kept part record p at r x kept + p. Their colour and custom
 			// data come from the entry's RTAssemblyRecords, not per instance.
 			pending.source = _rt_drawn_instances(owner_source, false);
-			pending.source.count *= kept_parts;
+			pending.source.count = (split ? split->captured.size() : pending.source.count) * kept_parts;
 			pending.source.color_offset = UINT32_MAX;
 			pending.source.custom_offset = UINT32_MAX;
 		}
+		pending.record_split = split;
 		pending.mm_surf = mm_surf;
 		pending.mesh_surface = mm_surf->surface;
 		pending.surface_key = is_particles ? surface_ordinal : mm_surf->surface_index;
@@ -8962,9 +9145,29 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 			needs_cpu_records = true;
 		}
 		if (pending.owner_records.is_valid()) {
-			_push_part_levels(p_inst, pending);
+			_push_part_levels(p_inst, pending, nullptr);
 		} else {
-			pending_mm_surfaces.push_back(pending);
+			if (!split || !split->captured.is_empty()) {
+				pending_mm_surfaces.push_back(pending);
+			}
+			if (split && split->captured.size() < split->rests.size()) {
+				// The owner records that rest: the part's rested levels, as without a capture, over those records only.
+				PendingMMSurface rested = pending;
+				rested.record_split = nullptr;
+				rested.capture_entry = RID();
+				rested.capture_action = RTSchedulerAction();
+				rested.source = _rt_drawn_instances(source, false);
+				rested.owner_records = p_inst.data->base;
+				rested.assembly_parts = assembly_parts;
+				const uint32_t lod = rested.bake.lod;
+				RTOmmEntry *omm = rested.bake.omm;
+				rested.bake = RTMergeBakeInputs();
+				rested.bake.lod = lod;
+				rested.bake.omm = omm;
+				rested.bake.bake_motion = rt_material_can_own_velocity(rested.material_flags, _rt_dominant_layer_alpha()) && source.prev_offset != source.current_offset;
+				needs_cpu_records = true;
+				_push_part_levels(p_inst, rested, split);
+			}
 		}
 	}
 	if (needs_cpu_records) {
@@ -8985,7 +9188,8 @@ static constexpr uint32_t RT_PART_LEVEL_KEYS = 16;
 // first parts_thinned() part records at that mesh LOD, grown by sqrt(parts / kept) about their origins as the vertex
 // shader grows them (assembly_part_rows()): the merged BLAS of that level, shared by every owner record and instance
 // at it, entered once per owner record at it.
-void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending) {
+// p_resting: of a captured part split by owner record (step 7c), only the records it rests.
+void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending, const RenderRaytracing::RecordSplit *p_resting) {
 	RTInstanceSource owner;
 	const float *owner_data = _rt_multimesh_source(p_pending.owner_records, owner) ? mesh_storage->multimesh_get_local_data_ptr(owner.base) : nullptr;
 	// The parts' far planes (mesh_set_parts_ray_planes(), plant-assemblies.md step 7d): an owner record whose planes
@@ -9019,6 +9223,10 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	uint32_t counts[RT_PART_LEVEL_KEYS] = {};
 	part_level_scratch.resize(owner.count);
 	for (uint32_t r = 0; r < owner.count; r++) {
+		if (p_resting && (r >= p_resting->rests.size() || !p_resting->rests[r])) {
+			part_level_scratch[r] = NOT_TRACED; // Its capture traces it.
+			continue;
+		}
 		uint32_t level = first_level;
 		if (per_record || planes_on) {
 			const Transform3D record = _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
@@ -9478,6 +9686,12 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	return source;
 }
 
+// Whole RTAssemblyRecords entries an owner record list of p_records words takes in the records buffer.
+static uint32_t _rt_assembly_list_entries(uint32_t p_records) {
+	constexpr uint32_t words = sizeof(RTAssemblyRecords) / sizeof(uint32_t);
+	return (p_records + words - 1) / words;
+}
+
 // Sizes this frame's RTAssemblyRecords buffer for every entry a mesh part under MultiMesh records can push (one per
 // owner record while rested, one while captured), before any entry takes its address.
 void RTTlasBuilder::_reserve_assembly_records() {
@@ -9486,6 +9700,9 @@ void RTTlasBuilder::_reserve_assembly_records() {
 	for (const PendingMMSurface &pending : pending_mm_surfaces) {
 		if (pending.assembly_parts != 0) {
 			needed += pending.bake.captured ? 1u : (pending.owner_count != UINT32_MAX ? pending.owner_count : pending.assembly_owner.count);
+			if (pending.bake.captured && pending.record_split) {
+				needed += _rt_assembly_list_entries(pending.record_split->captured.size()); // Its owner record list.
+			}
 		}
 	}
 	if (needed == 0 || needed <= state->assembly_records_capacity) {
@@ -9528,8 +9745,23 @@ uint64_t RTTlasBuilder::_push_assembly_records(const PendingMMSurface &p_pending
 	records.parts = p_owner_record == UINT32_MAX ? p_pending.assembly_parts : 0u;
 	records.part_scale = p_pending.bake.record_scale;
 	r_source = state->assembly_records_buffer;
+	const RenderRaytracing::RecordSplit *split = p_owner_record == UINT32_MAX ? p_pending.record_split : nullptr;
+	const uint32_t list_entries = split ? _rt_assembly_list_entries(split->captured.size()) : 0u;
+	if (state->assembly_records.size() + 1 + list_entries > state->assembly_records_capacity) {
+		return 0;
+	}
+	if (split) {
+		// The capture's owner records, in whole entries after its own (a capture of some owner records only, step 7c).
+		records.owner_list_address = state->assembly_records_address + uint64_t(state->assembly_records.size() + 1) * sizeof(RTAssemblyRecords);
+	}
 	const uint64_t address = state->assembly_records_address + uint64_t(state->assembly_records.size()) * sizeof(RTAssemblyRecords);
 	state->assembly_records.push_back(records);
+	if (split) {
+		const uint32_t first = state->assembly_records.size();
+		state->assembly_records.resize(first + list_entries);
+		memset(static_cast<void *>(state->assembly_records.ptr() + first), 0, list_entries * sizeof(RTAssemblyRecords));
+		memcpy(static_cast<void *>(state->assembly_records.ptr() + first), split->captured.ptr(), split->captured.size() * sizeof(uint32_t));
+	}
 	return address;
 }
 

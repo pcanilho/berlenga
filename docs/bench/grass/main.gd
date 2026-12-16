@@ -1268,6 +1268,12 @@ void fragment() {
 	# fsr2: FSR 2 from half scale, so moving plants draw in the motion pass as with any upscaler (the visible-record
 	# filter's lavapipe check, gpu-driven-plants.md 5j).
 	env.ssao_enabled = raster and not OS.get_environment("GRASS_DIAG").contains("nossao")
+	if OS.get_environment("GRASS_SSAO") != "":
+		# GRASS_SSAO=intensity,power: the AO's strength and curve (Environment defaults 2 and 1.5; 1,1 is the plain
+		# visibility a visibility-bitmask scan measures, BERLENGA_SSAO_BITMASK=1).
+		var sp := OS.get_environment("GRASS_SSAO").split(",")
+		env.ssao_intensity = float(sp[0])
+		env.ssao_power = float(sp[1]) if sp.size() > 1 else 1.0
 	if OS.get_environment("GRASS_DIAG").contains("fsr2"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 		get_viewport().scaling_3d_scale = 0.5
