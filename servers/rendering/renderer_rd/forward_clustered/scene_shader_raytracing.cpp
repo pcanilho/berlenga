@@ -3661,7 +3661,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
-		actions.renames["IN_RT_REST"] = "false"; // Hits run vertex() on the copy's own instance data.
+		actions.renames["IN_RT_REST"] = "rt_in_rest"; // A rested copy's hit runs vertex() on its own record at rest.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";

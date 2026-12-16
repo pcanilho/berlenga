@@ -6,6 +6,66 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-a82e46af (2026-12-16)
+
+### Changed
+- `PlantGenerator.bamboo_parts` is on by default: a bamboo culm's leafy twigs are instanced parts, also under MultiMesh records.
+- Geometry streaming: every cluster in a geometry page carries its bounds (a sphere and a normal cone) for culling, page format 2. Cached page files rebuild once.
+- GrassField3D: tiles build their candidate blades about three times faster on the main thread, with the same blades (#441).
+- Path tracing: opacity micromaps are on by default (rendering/pathtracing/opacity_micromaps), so alpha-tested foliage skips most any-hit calls; indirect rays read them two-state.
+- `PIPELINE_STALL_LOG` lines say whether the waited-for pipeline was precompiled or missed, which framebuffer format precompilation assumed, and name generated material shaders by their code.
+- Generated far trees draw their shoots as instanced parts, using far less memory (#537).
+- Path tracing: MultiMesh copies (plants, grass, rocks) trace as instances of their mesh's one shared BLAS by default (`rendering/pathtracing/multimesh_merged_blas_max_triangles` 65536 -> 256), with their top-level records, per-copy level of detail and off-screen cull written on the GPU (`rendering/pathtracing/gpu_tlas_records`, now on).
+- Vulkan: acceleration structures built to be compacted keep their full-size storage in a memory pool of their own, so the space they free doesn't fragment the blocks other data lives in.
+- `RD_MEMORY_REPORT` prints the free space inside allocator blocks as ranges (count, largest, mean).
+- TerrainMaterial3D: the cliff relief's two normals and its ledge shadow each run from one call site, and the layers share their tone and clod terms, about a third less ground fragment shader code in all.
+- Finished tetrahedral cages land under a per-frame upload budget, `rendering/pathtracing/tet_cage_upload_budget_mb` (8 MB), instead of one step a frame each, so a meadow's small grass cages arrive together rather than over hundreds of frames.
+
+### Added
+- Geometry streaming: the persistent CLAS pool on the GPU. Streamed groups' cluster acceleration structures are built into scratch, placed by a device allocator (one block per group, never moved while resident, so BLASes built from them stay valid) and moved into one fixed buffer (`rendering/streaming/clas_pool_mb`, 0 picks VRAM / 48 between 256 MB and 2 GB). The host only loads groups whose blocks are sure to fit. RenderingDevice gains cluster moves (`CLUSTER_OPERATION_MOVE_OBJECTS`) and per-structure built sizes. Memory report category `clas_pool`. Not used by the path tracer yet.
+- Spatial shaders: `IN_CLUSTER_PAGES` built-in (true where the cluster page fetch draws the mesh; false until it lands), and a `card_reduction` switch on the plant shader, which turns its leaf card shrinking off under it.
+- GPU-driven plant rendering: wind and plant state evaluated once per instance per frame in compute (`rendering/gpu_driven/instance_state`) (#441).
+- GPU culling of MultiMesh instances into indirect draws: per-instance frustum, depth-pyramid occlusion, LOD bands and visibility ranges with a dithered crossfade (`rendering/gpu_driven/multimesh_culling`, `occlusion_culling`, `multimesh_lod`, `multimesh_visibility_range`) (#441).
+- Cluster culling and a cluster LOD hierarchy for large meshes (`rendering/gpu_driven/cluster_culling`, `cluster_lod`) (#441).
+- Two-phase occlusion for the depth prepass and colour-pass occlusion (`rendering/gpu_driven/prepass_occlusion`, `color_pass_occlusion`) (#441).
+- Directional shadow casters culled on the GPU to what the camera can see receive their shadow (`rendering/gpu_driven/shadow_receiver_mask`) (#441).
+- Grass and plants declare how far the wind can move them, so cached sun shadow cascades keep swaying vegetation whose motion they cannot resolve; trampling and other presses redraw only what they bend (#441).
+- GrassField3D blades draw into the sun's shadow cascades with fewer rows where a cascade's texel cannot show the difference, about half the shadow triangles in a meadow (`shadow_lods`) (#441).
+- PlantGenerator builds a static stand-in for each plant with leaf cards (a quarter of the leaves, grown to keep their area) for the path tracer's wide secondary rays (`ray_proxies`) (#441).
+- Mesh shading raster path (Forward+, off by default until it is measured on a GPU): static meshes split into meshlets on worker threads (`rendering/mesh_shading/meshlets`), and shadow passes (`shadow_passes`) and the camera's depth prepass and opaque pass (`opaque_passes`) draw them with task and mesh shaders, skipping meshlets outside the view, facing away or, with `occlusion_culling`, behind the depth prepass (two-phase, sharing the GPU-driven culling's depth pyramid). Materials that move vertices and MultiMeshes that GPU culling already reduced keep the vertex path. RenderingDevice gains task and mesh shader stages and mesh task draws.
+- Setting `rendering/lights_and_shadows/positional_shadow/moving_caster_min_screen_radius` (off): moving shadow casters smaller than this share of the screen are left out of positional lights' shadows, as Unreal's `r.Shadow.RadiusThreshold`. Cached still casters are kept.
+- rendering/pathtracing/opacity_micromap_budget_mb (512) caps the scene's micromap memory; surfaces past it keep the exact any-hit test.
+- Mesh parts drawn under MultiMesh records (plant shoots) now move with wind and other vertex animation in the path tracer: each part record is captured as the raster draws it, and hits read the part's and its owner record's data (`ASSEMBLY_CUSTOM`).
+- Mesh parts draw under MultiMesh records, with `ASSEMBLY_MATRIX` and `ASSEMBLY_CUSTOM` in spatial shaders (#537).
+- `ArrayMesh.parts_thinning` and `RenderingServer.mesh_set_parts_thinning()` thin a mesh's part records with distance (#537).
+- `MultiMesh.rt_merged` keeps a part's merged path-traced structure when saved (#537).
+- Path tracing: first-bounce paths the radiance cache can answer end before the hit material runs (setting `rendering/pathtracing/radiance_cache_before_material`, on by default) (#440).
+- Path tracing: `RAY_PATH_FOOTPRINT` fragment built-in, the ray cone footprint widened after a diffuse bounce, for material level of detail on bounce rays (#440).
+- TerrainMaterial3D: `bounce_lod` picks the ground's detail level from the bounce ray footprint in path tracing (on by default) (#440).
+- Path tracing: rendering/pathtracing/path_core 1 traces one dispatch per bounce (camera pass, bounce passes in a raygen variant without the camera's code, finish pass) with each path parked in a buffer between them; same image as the single dispatch, off by default.
+- Single-pass sun cascades (`directional_shadow/single_pass_cascades`) and the hidden-caster cull under volumetric fog (#495).
+- TerrainMaterial3D: runtime virtual texturing (`rendering/terrain/virtual_texture/*`): the ground's layers are blended once into compressed pages around the camera, with side-projected pages for cliffs, GPU page feedback and per-frame `reads` for in-launch A/B.
+- Path tracing: terrain bounces read the virtual texture pages only (`rendering/terrain/virtual_texture/bounce_pages_only`).
+- RenderingServer: `scenario_bake_material_prepare()` compiles the material bake pass's pipelines with each material's others, and `scenario_bake_material_is_ready()` says whether a bake would wait for one; the terrain virtual texture bakes only once they are ready, so the first bakes never stall a frame on a compile.
+- Shadow-only LOD levels (negative keys in `ArrayMesh` LODs) drawn only by shadow passes; trees cast their near-cascade shadows from them (#498).
+- Optional visibility buffer resolve for Forward+: still opaque meshes shade once per pixel from the prepass's triangle IDs instead of in the colour pass (`rendering/forward_clustered/visibility_resolve`, off by default).
+
+### Fixed
+- Mesh shading depth passes compile again with single-pass shadow cascades (clip distances carried into the generated mesh stage).
+- Mesh shading: the mesh stage's push constant carries the mesh part fields (`assembly`, band base and parts) that the shaders' `DrawCall` gained with mesh parts, so mesh-shaded draws read their meshlet buffer and flags at the right offsets again (they were 16 bytes short of what the pipelines require).
+- GPU-culled MultiMesh shadows: a shadow pass that outgrew the instance buffer no longer fills the earlier cascades' draws again under its own view (crashed single-pass cascades, mis-culled the others on that frame); a multi-view MultiMesh job keeps its draw commands for every cascade.
+- Instance uniforms on GPU-culled MultiMesh draws (tree parts) read the right instance while a record fades.
+- Rendering: an instance counts as moved (motion pass, motion vectors) only when its transform changes, and a new instance (a mesh LOD swapped in) starts where it is instead of moving from the origin; setting a global shader texture to the texture it already holds no longer rebuilds every material that reads it. A terrain whose maps were republished each update drew every chunk in the motion pass.
+- Web and Android export templates build again: the geometry page pool's PAGE_SIZE clashed with a macro those platforms define.
+- A mesh whose parts have shadow-only LOD levels no longer grows its bounds as if the parts thinned one more step, which made far trees pick finer levels and draw more.
+- Mesh parts under MultiMesh records no longer thin an extra step per shadow-only LOD level of the part mesh: camera views keep the parts their level of detail calls for.
+- The path tracer's dynamic BLAS scheduler updates or holds a mesh and its parts together, so parts never lag the records they follow.
+- WorkerThreadPool: quitting could hang forever in `exit_languages_threads()` when a pool thread woke for the exit while a task was still queued; it now gets woken again once the queues are empty.
+- Pipelines could crash while being optimized when a shader's entry point had no local variables of its own and called a function that did.
+- Vegetation: `VegetationSetup.make_bamboo_meadow()` no longer crashes with "double free or corruption" when the world cache is on (its plant generator was on the stack).
+- Single-pass shadow cascades no longer read the cascade list out of bounds for draws that are not GPU-culled MultiMeshes (a crash on some Vulkan drivers).
+- XR (multiview): no more uniform set and texture type errors every frame. The scene's render pass set is checked against a multiview shader, the tonemapper gets an array as its default glow, the final blit's set matches its blit mode, the cluster debug view reads one layer, and the two-layer refraction binding gets a plain texture. Precheck now runs an XR smoke frame.
+
 ## build-994bdbec (2026-12-15)
 
 ### Fixed

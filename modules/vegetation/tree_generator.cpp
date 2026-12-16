@@ -18559,6 +18559,127 @@ void TreeGenerator::_cliff_turn(Builder &r_b) const {
 	}
 }
 
+// Shadow-only wood levels (docs/ideas/tree-shadow-levels.md): a tree's camera chain starts at 5 cm, so the near sun
+// cascades (texels 1.5-3 cm) drew its full wood, bark relief and all: a stand beech's 863 thousand bark triangles
+// against 22 thousand at 5 cm. These levels are drawn by shadow passes only (negative keys, the surface's own
+// vertices), at the near cascades' texels: the relief left out (millimetres deep, under a texel) and each piece of
+// wood simplified within a quarter of the level's error and half its radius (the wood shades itself); no wood is dropped at the
+// finer level, only twigs under 3 mm across (as the shrubs' first level) at the coarser. Fortnite's virtual shadow
+// maps draw hidden shadow proxies for its trees (Epic, Virtual Shadow Maps in Fortnite Battle Royale Chapter 4, 2023);
+// these keep the tree's own shape instead.
+// A thin shoot's tube at a shadow level: its rings along the axis simplified within p_tolerance (Douglas and Peucker
+// 1973 on the rings' centres and radii, as _build_tree() simplifies thin shoots against a quarter of their radius),
+// each kept pair of rings joined by the tube's own quads on its own vertices. A twig is narrower than a near cascade's
+// texel, so its shadow is a line: its axis may move by the level's error where its cross-section may not, and
+// meshoptimizer, which only knows the surface, either keeps every ring (error under half the radius) or collapses the
+// tube. Appends to r_indices and returns true when the part is one plain tube (_tube(): rings of p_sides + 1 vertices
+// from its first vertex, two triangles a side between rings, nothing else), else leaves it alone.
+static bool _tube_axis_shadow_level(const PackedVector3Array &p_verts, const PackedInt32Array &p_indices, const Vector4i &p_part, float p_tolerance, PackedInt32Array &r_indices) {
+	const int index_count = p_part.y;
+	const int vertex_count = p_part.w;
+	int sides = 0;
+	int rings = 0;
+	for (int s = 3; s <= 24 && sides == 0; s++) {
+		if (vertex_count % (s + 1) != 0) {
+			continue;
+		}
+		const int r = vertex_count / (s + 1);
+		if (r >= 3 && index_count == 6 * (r - 1) * s) {
+			sides = s;
+			rings = r;
+		}
+	}
+	if (sides == 0) {
+		return false;
+	}
+	const int base = p_part.z;
+	const int32_t *idx = p_indices.ptr() + p_part.x;
+	// The part must be exactly the tube's quads, in _tube()'s order, wound either way (_build_mesh() flips the bark to
+	// Godot's clockwise front faces before the LODs are made).
+	const bool flipped = idx[1] != base + 1;
+	for (int r = 0; r < rings - 1; r++) {
+		for (int s = 0; s < sides; s++) {
+			const int a = base + r * (sides + 1) + s;
+			const int b = a + sides + 1;
+			const int32_t *q = idx + (r * sides + s) * 6;
+			const int e1 = flipped ? b : a + 1, e2 = flipped ? a + 1 : b, e4 = flipped ? b : b + 1, e5 = flipped ? b + 1 : b;
+			if (q[0] != a || q[1] != e1 || q[2] != e2 || q[3] != a + 1 || q[4] != e4 || q[5] != e5) {
+				return false;
+			}
+		}
+	}
+	LocalVector<Vector3> centre;
+	LocalVector<float> radius;
+	centre.resize(rings);
+	radius.resize(rings);
+	for (int r = 0; r < rings; r++) {
+		Vector3 c;
+		for (int s = 0; s < sides; s++) {
+			c += p_verts[base + r * (sides + 1) + s];
+		}
+		c /= float(sides);
+		float rad = 0.0f;
+		for (int s = 0; s < sides; s++) {
+			rad += p_verts[base + r * (sides + 1) + s].distance_to(c);
+		}
+		centre[r] = c;
+		radius[r] = rad / float(sides);
+	}
+	LocalVector<uint8_t> keep;
+	keep.resize(rings);
+	for (int r = 0; r < rings; r++) {
+		keep[r] = 0;
+	}
+	keep[0] = keep[rings - 1] = 1;
+	LocalVector<Vector2i> todo;
+	todo.push_back(Vector2i(0, rings - 1));
+	while (!todo.is_empty()) {
+		const Vector2i span = todo[todo.size() - 1];
+		todo.resize(todo.size() - 1);
+		const Vector3 a = centre[span.x], b = centre[span.y];
+		const float len2 = a.distance_squared_to(b);
+		int worst = -1;
+		float worst_e = 0.0f;
+		for (int i = span.x + 1; i < span.y; i++) {
+			const float t = len2 > 1e-12f ? CLAMP((centre[i] - a).dot(b - a) / len2, 0.0f, 1.0f) : 0.0f;
+			// Each surface point moves by at most the axis' move plus the radius' change.
+			const float e = centre[i].distance_to(a.lerp(b, t)) + Math::abs(radius[i] - Math::lerp(radius[span.x], radius[span.y], t));
+			if (e > worst_e) {
+				worst_e = e;
+				worst = i;
+			}
+		}
+		if (worst >= 0 && worst_e > p_tolerance) {
+			keep[worst] = 1;
+			todo.push_back(Vector2i(span.x, worst));
+			todo.push_back(Vector2i(worst, span.y));
+		}
+	}
+	int prev = 0;
+	for (int r = 1; r < rings; r++) {
+		if (!keep[r]) {
+			continue;
+		}
+		for (int s = 0; s < sides; s++) {
+			const int a = base + prev * (sides + 1) + s;
+			const int b = base + r * (sides + 1) + s;
+			r_indices.push_back(a);
+			r_indices.push_back(flipped ? b : a + 1);
+			r_indices.push_back(flipped ? a + 1 : b);
+			r_indices.push_back(a + 1);
+			r_indices.push_back(flipped ? b : b + 1);
+			r_indices.push_back(flipped ? b + 1 : b);
+		}
+		prev = r;
+	}
+	return true;
+}
+
+static const TreeLod TREE_SHADOW_LODS[] = {
+	{ 0.012f, 1.0f, 0.0f },
+	{ 0.025f, 1.0f, 0.0015f },
+};
+
 Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	struct SpiralGuard {
 		~SpiralGuard() { tube_spiral = 0.0f; }
@@ -23207,6 +23328,28 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	PackedVector3Array bark_profile_verts;
 	PackedColorArray bark_profile_colors;
 	Builder glaze_ice; // The glaze's ice (glaze_mm > 0), built from the finished bark.
+	// Each bone's reach: the furthest vertex skinned to it (any weight), from its pivot, in tree space. TreeWind3D bounds
+	// how far a pose moves the tree's vertices from it (tree_bone_reach), with no read-back of the mesh.
+	PackedFloat32Array bone_reach;
+	if (rigged) {
+		bone_reach.resize(rig.size());
+		bone_reach.fill(0.0f);
+	}
+	auto add_bone_reach = [&](const Builder &p_b) {
+		const int nv = p_b.verts.size();
+		if (bone_reach.is_empty() || p_b.bones.size() != nv * 4 || p_b.weights.size() != nv * 4) {
+			return;
+		}
+		float *reach = bone_reach.ptrw();
+		for (int v = 0; v < nv; v++) {
+			for (int k = 0; k < 4; k++) {
+				const int bone = p_b.bones[v * 4 + k];
+				if (p_b.weights[v * 4 + k] > 0.0f && bone >= 0 && bone < bone_reach.size()) {
+					reach[bone] = MAX(reach[bone], p_b.verts[v].distance_to(rig[bone].pivot));
+				}
+			}
+		}
+	};
 	for (int s = 0; s < 10; s++) {
 		Builder &b = *builders[s];
 		// A far mesh whose leaves are all shoots (parts) still makes the leaf material, for the shoots and the near mesh
@@ -23592,6 +23735,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (rigged) {
 				arrays[Mesh::ARRAY_BONES] = b.bones;
 				arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
+				add_bone_reach(b);
 			}
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
 			if (s == 0 && glaze_mm > 0.0f) {
@@ -23876,6 +24020,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 	}
 	if (!glaze_ice.indices.is_empty()) {
+		add_bone_reach(glaze_ice);
 		_glaze_surface(mesh, glaze_ice, material_source, static_materials);
 	}
 	if (rigged && static_materials.size() == mesh->get_surface_count()) {
@@ -23967,6 +24112,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	}
 	if (rigged) {
 		mesh->set_meta(SNAME("tree_rig"), _rig_data());
+		mesh->set_meta(SNAME("tree_bone_reach"), bone_reach);
 		// The crown's spread (95th percentile of the leaves' reach), for the snow it holds (TreeWind3D; trees.md 5al).
 		mesh->set_meta(SNAME("tree_crown_radius"), crown_radius);
 		const LocalVector<CapSite> merged = _merged_cap_sites();
@@ -24017,18 +24163,6 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	return mesh;
 }
 
-// Shadow-only wood levels (docs/ideas/tree-shadow-levels.md): a tree's camera chain starts at 5 cm, so the near sun
-// cascades (texels 1.5-3 cm) drew its full wood, bark relief and all: a stand beech's 863 thousand bark triangles
-// against 22 thousand at 5 cm. These levels are drawn by shadow passes only (negative keys, the surface's own
-// vertices), at the near cascades' texels: the relief left out (millimetres deep, under a texel) and each piece of
-// wood simplified within a quarter of the level's error and half its radius (the wood shades itself); no wood is dropped at the
-// finer level, only twigs under 3 mm across (as the shrubs' first level) at the coarser. Fortnite's virtual shadow
-// maps draw hidden shadow proxies for its trees (Epic, Virtual Shadow Maps in Fortnite Battle Royale Chapter 4, 2023);
-// these keep the tree's own shape instead.
-static const TreeLod TREE_SHADOW_LODS[] = {
-	{ 0.012f, 1.0f, 0.0f },
-	{ 0.025f, 1.0f, 0.0015f },
-};
 
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
@@ -24090,6 +24224,16 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 				// drawn bark. At the full error the trunks' self-shadow moved (stand bench inside view, 25.61 -> 25.57 dB
 				// against a 16384 px shadow map; at a quarter 25.61, the same as without the levels).
 				const float err = MIN(shadow_only ? 0.25f * level.error : level.error, 0.5f * p_bark.part_size[i]);
+				// Thin shoots (under a centimetre of radius): their rings along the axis within the level's whole error
+				// (_tube_axis_shadow_level()). A twig is thinner than the cascade's texel, so its shadow is a line that may
+				// move by the error; the quarter above is for wood that shades itself (beech stand, 15 Dec: 62.73 M ->
+				// 61.57 M shadow triangles, 25.617 -> 25.615 dB against the ground truth).
+				if (shadow_only && p_bark.part_size[i] < 0.01f) {
+					const bool hit = _tube_axis_shadow_level(p_bark.verts, p_bark.indices, pt, level.error, simplified);
+					if (hit) {
+						continue;
+					}
+				}
 				out.resize(pt.y);
 				float got = 0.0f;
 				size_t n = pt.y;

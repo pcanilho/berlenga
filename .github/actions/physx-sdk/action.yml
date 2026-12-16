@@ -18,6 +18,8 @@ runs:
           ${{ github.workspace }}/../physx-sdk/flow/_build/*/release
         key: physx-sdk|${{ runner.os }}-${{ runner.arch }}|${{ hashFiles('modules/godot_physx/misc/**') }}
 
+    - uses: ./.github/actions/apt-update
+      if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
     - name: Build PhysX, Blast and Flow
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
@@ -27,13 +29,13 @@ runs:
         if [ "$RUNNER_OS" = "Linux" ]; then
           # The presets build with clang; the arm64 runner image may not carry it.
           if ! command -v clang++ >/dev/null || ! command -v cmake >/dev/null; then
-            sudo apt-get update && sudo apt-get install -y clang cmake
+            sudo apt-get install -y clang cmake
           fi
           if [ "$RUNNER_ARCH" = "ARM64" ]; then
             # arm64 builds Blast with build_blast_plain.py, whose fracture authoring needs
             # Boost.Multiprecision headers. If Blast still fails there, the release ships
             # without it (no fracture on arm64) instead of failing.
-            sudo apt-get install -y libboost-dev || { sudo apt-get update && sudo apt-get install -y libboost-dev; }
+            sudo apt-get install -y libboost-dev
             extra="--blast-optional"
           fi
         fi

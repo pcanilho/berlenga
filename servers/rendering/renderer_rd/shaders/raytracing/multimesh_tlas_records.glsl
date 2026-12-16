@@ -4,6 +4,9 @@
 
 #VERSION_DEFINES
 
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // The TLAS records of an instanced MultiMesh's copies, written on the GPU from its record buffer (render_raytracing.cpp,
@@ -13,6 +16,12 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // multimesh_set_rt_offscreen_cull() leaves out written with mask 0. Records follow tet_cage_transforms.glsl's layouts
 // (16 words, or Vulkan's 26-word partitioned write records) in the same appended block, after the cages', and so does
 // the record table that hit shaders read each copy's MultiMesh record from (RT_GEOM_FLAG_CAGE_RECORD entries).
+//
+// A job with level_count 0 writes the live copies of a rested grass tile as instances of its rest variants
+// (render_mode rt_vertex_rest_variants; docs/ideas/grass-rest-variants.md): one thread per entry of the tile's live list
+// (rest_records_compact.glsl), each copy's variant and RT_REST_TRANSFORM from the tile's rest records (the record pass),
+// its BLAS and entries from the variant table, and the record table gets the tile's slot and the copy
+// (RT_GEOM_FLAG_REST_VARIANT entries read both). Dropped blades have no record at all.
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer MultiMeshRecords {
 	float v[]; // Row-major 3x4 transform first, stride floats per record.
@@ -21,6 +30,9 @@ mm;
 
 #define MAX_LEVELS 8
 
+// Rest variant jobs: count the live copies, entries[0] the first word of its variant table, entries[1] the variant count,
+// entries[2] the tile's slot in the rest tile table, entries[3] the live list's first word; blas[0] the address of its
+// rest records (16 words a copy: RT_REST_TRANSFORM's rows, then RT_REST_VARIANT; then the live list).
 struct Job {
 	vec4 node[3]; // Rows of the node transform, trace space.
 	vec4 sphere; // The surface's bounding sphere in mesh space: centre, radius.
@@ -62,6 +74,16 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer Views {
 	View view;
 };
 
+// Per rest variant: its entry not mirrored and mirrored (before row_offset), then its BLAS address as a record holds it.
+layout(set = 0, binding = 5, std430) restrict readonly buffer RestVariants {
+	uint words[];
+}
+rest_variants;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly buffer RestRecords {
+	uint v[];
+};
+
 layout(push_constant, std430) uniform Params {
 	uint job_first;
 	uint key_base; // Partitioned records: instance index of record 0 of the block.
@@ -72,43 +94,56 @@ params;
 
 void main() {
 	Job job = jobs[params.job_first + gl_WorkGroupID.y];
-	uint copy = gl_GlobalInvocationID.x;
-	if (copy >= job.count) {
+	uint index = gl_GlobalInvocationID.x;
+	if (index >= job.count) {
 		return;
 	}
+	bool rest_variant = job.level_count == 0u;
+	RestRecords rest = RestRecords(job.blas[0]);
+	uint copy = rest_variant ? rest.v[job.entries[3] + index] : index;
 	uint d = job.mm_first + copy * job.mm_stride;
 	mat4 record = transpose(mat4(vec4(mm.v[d], mm.v[d + 1u], mm.v[d + 2u], mm.v[d + 3u]),
 			vec4(mm.v[d + 4u], mm.v[d + 5u], mm.v[d + 6u], mm.v[d + 7u]),
 			vec4(mm.v[d + 8u], mm.v[d + 9u], mm.v[d + 10u], mm.v[d + 11u]), vec4(0.0, 0.0, 0.0, 1.0)));
 	mat4 node = transpose(mat4(job.node[0], job.node[1], job.node[2], vec4(0.0, 0.0, 0.0, 1.0)));
 	mat4 world = node * record;
-
-	vec3 centre = (world * vec4(job.sphere.xyz, 1.0)).xyz;
-	float scale = max(length(world[0].xyz), max(length(world[1].xyz), length(world[2].xyz)));
-	float radius = job.sphere.w * scale;
-
-	// Off screen and small: out (_add_expanded_mm_surface's test).
+	uint variant = 0u;
 	bool culled = false;
-	if (job.cull_tan > 0.0) {
-		float outside = -1e30;
-		for (uint p = 0u; p < 4u; p++) {
-			outside = max(outside, dot(view.planes[p].xyz, centre) - view.planes[p].w);
-		}
-		culled = outside > max(10.0 * radius, radius + view.cull_eye.w) && radius < job.cull_tan * distance(centre, view.cull_eye.xyz);
-	}
-
-	// mesh_surface_get_lod(): the coarsest level before the first one whose edge looks too long.
 	uint level = 0u;
-	if (job.level_count > 1u) {
-		float dist = view.lod_camera.w > 0.0 ? max(0.0, distance(centre, view.lod_camera.xyz) - radius) : 1.0;
-		while (level + 1u < job.level_count && dist >= job.switches[level] * scale) {
-			level++;
+	if (rest_variant) {
+		// A live copy (rest_records_compact.glsl): a variant of the tile's, an invertible transform.
+		uint b = copy * 16u;
+		variant = rest.v[b + 12u];
+		mat4 shape = transpose(mat4(uintBitsToFloat(uvec4(rest.v[b], rest.v[b + 1u], rest.v[b + 2u], rest.v[b + 3u])),
+				uintBitsToFloat(uvec4(rest.v[b + 4u], rest.v[b + 5u], rest.v[b + 6u], rest.v[b + 7u])),
+				uintBitsToFloat(uvec4(rest.v[b + 8u], rest.v[b + 9u], rest.v[b + 10u], rest.v[b + 11u])), vec4(0.0, 0.0, 0.0, 1.0)));
+		world = world * shape;
+	} else {
+		vec3 centre = (world * vec4(job.sphere.xyz, 1.0)).xyz;
+		float scale = max(length(world[0].xyz), max(length(world[1].xyz), length(world[2].xyz)));
+		float radius = job.sphere.w * scale;
+
+		// Off screen and small: out (_add_expanded_mm_surface's test).
+		if (job.cull_tan > 0.0) {
+			float outside = -1e30;
+			for (uint p = 0u; p < 4u; p++) {
+				outside = max(outside, dot(view.planes[p].xyz, centre) - view.planes[p].w);
+			}
+			culled = outside > max(10.0 * radius, radius + view.cull_eye.w) && radius < job.cull_tan * distance(centre, view.cull_eye.xyz);
+		}
+
+		// mesh_surface_get_lod(): the coarsest level before the first one whose edge looks too long.
+		if (job.level_count > 1u) {
+			float dist = view.lod_camera.w > 0.0 ? max(0.0, distance(centre, view.lod_camera.xyz) - radius) : 1.0;
+			while (level + 1u < job.level_count && dist >= job.switches[level] * scale) {
+				level++;
+			}
 		}
 	}
 
 	bool mirrored = determinant(mat3(world)) < 0.0;
 	mat4 rows = transpose(world);
-	uint r = job.record_first + copy;
+	uint r = job.record_first + index;
 	uint w = r * params.record_words;
 	for (uint i = 0u; i < 3u; i++) {
 		records.words[w + i * 4u] = floatBitsToUint(rows[i].x);
@@ -116,10 +151,19 @@ void main() {
 		records.words[w + i * 4u + 2u] = floatBitsToUint(rows[i].z);
 		records.words[w + i * 4u + 3u] = floatBitsToUint(rows[i].w);
 	}
-	uint entry = (job.entries[(mirrored ? MAX_LEVELS : 0u) + level] + params.row_offset) & 0x00FFFFFFu;
+	uint entry;
+	uvec2 address;
+	if (rest_variant) {
+		uint t = job.entries[0] + variant * 4u;
+		entry = rest_variants.words[t + (mirrored ? 1u : 0u)];
+		address = uvec2(rest_variants.words[t + 2u], rest_variants.words[t + 3u]);
+	} else {
+		entry = job.entries[(mirrored ? MAX_LEVELS : 0u) + level];
+		address = job.blas[level];
+	}
+	entry = (entry + params.row_offset) & 0x00FFFFFFu;
 	uint sbt_flags = job.sbt_flags_word[mirrored ? 1 : 0];
 	uint mask_word = culled ? 0u : job.mask_word;
-	uvec2 address = job.blas[level];
 	if (params.record_words == 26u) {
 		for (uint b = 12u; b < 18u; b++) {
 			records.words[w + b] = 0u; // explicitAABB: unused (no explicit-box flag).
@@ -138,5 +182,6 @@ void main() {
 		records.words[w + 14u] = address.x;
 		records.words[w + 15u] = address.y;
 	}
-	record_table.mm_records[r] = copy;
+	// A rested row: its tile's slot (the hit finds the copy from the slot's first record and live list).
+	record_table.mm_records[r] = rest_variant ? job.entries[2] : copy;
 }
