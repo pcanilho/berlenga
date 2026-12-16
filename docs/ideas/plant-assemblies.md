@@ -142,6 +142,39 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
      per mesh LOD (a micromap is baked per LOD index buffer). Two-state on indirect rays (Indiana Jones, Valence).
    - 7c. **Rigid past an animation cutoff**: the capture holds only the owner records near enough for wind to show
      (the paper bounds animation error in screen space); farther records take 7a's rested levels.
+     Built (16 Dec). What is captured today: tree parts are not (TreeGenerator's leaf shaders are `rt_vertex_static`,
+     rigged trees keep their leaves as geometry and are captured whole, `rt_vertex_frozen`), so far trees already
+     trace rigid at every distance; the captured parts under records are PlantGenerator's (bamboo twigs,
+     `rt_vertex_far_rest`). Before, such a part was captured or rested as one block per MultiMesh: a stand straddling
+     the capture budget's distance kept every plant's capture, and the planes (7d) stayed out of any captured group.
+     Sources: the paper is unreadable here (ACM fetch fails); summaries give an animation cutoff past which plants
+     become rigid instances, and 1 px edge contraction / 4 px OMM and instance merging tolerances (Jon Peddie,
+     "AMD, Nvidia rework foliage rendering"). Unreal's ray tracing stops evaluating world position offset past a radius
+     (r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius, 120 m default; instanced meshes not at all by default, as
+     each instance would need its own BLAS; Ray Tracing Performance Guide, UE 5.9). Built per owner record:
+     - `RenderRaytracing::RecordSplit`, once a frame with the capture budget (`_update_capture_budget()`), per owner
+       MultiMesh, under `rendering/pathtracing/mesh_lod`, for parts whose shader may rest: a record rests when out of
+       view past `vertex_capture_rest_distance` and its shadow cannot fall in view either (Paulo, 16 Dec: off-screen
+       trees still cast moving shadows; `_rest_view_sees()` sweeps the box along each shadowing directional light to
+       a box height below its base, and whole instances take the same test under mesh_lod), past the budget's distance (records
+       are the budget's candidates one by one, nearest first), or, with a declared `vertex_motion_bound`, once the
+       bound is under 4 x the LOD threshold on screen (`MeshStorage::motion_rests()`, the planes' 4 px): Paulo's rule
+       (16 Dec), the falloff is the sway's size on screen, so trees and tall plants keep it farther than herbs.
+       Bamboo and other VegetationField3D plants declare no bound yet (asked of the vegetation thread, from their
+       measured wind law), so in view they keep their sway at any distance until the budget.
+     - The capture draws the kept records only: `RTCaptureDraw::record_list` points at their list
+       (`rt_capture_record_lists`, set binding 2) and the vertex stage reads record slot r as the r-th listed record. A
+       different set of records is another capture (`Layout::records_hash` in the source stamp: rebuilt, not refit).
+     - Hits read the owner record (ASSEMBLY_CUSTOM) through `RTAssemblyRecords::owner_list_address` (48 bytes now), the
+       list stored in whole entries of the same buffer.
+     - The resting records go through `_push_part_levels()` as an uncaptured part does: per-record levels (7a) and the
+       far planes (7d), which now keep a captured group's resting records instead of leaving the whole group.
+     - Lavapipe, 16 moso bamboo (one MultiMesh, 24 twig parts each) from 8 m to 520 m ahead and 4 behind the camera
+       (20-90 m), wind 6 m/s, `RT_RECORD_SPLIT=0` is the before: capture estimate 246 -> 190 MB and traced
+       primitives 3.01 M -> 2.50 M (the 4 behind rest; 12 keep their capture), frames alike but for a frame of wind.
+       With the shadow test, 13 keep it (2.58 M): the nearest plant behind casts its shadow into the view.
+       Under a 60 MB budget the block could not fit, so before every plant rested, the one at 8 m included; now
+       the budget's distance lands at 14.9 m and that plant keeps its capture.
    - 7d. **Last level, three opacity-micromap planes per plant**: past the coarsest thinned level, a tree becomes
      three perpendicular quads through its crown with a two-state micromap of its coverage and baked shading per
      micro-triangle (the paper's final level, used only when cheaper than the triangles at 4 px of error). Raster

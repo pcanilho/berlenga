@@ -837,8 +837,11 @@ struct RTAssemblyRecords {
 	uint32_t owner_layout = 0;
 	uint32_t parts = 0; // Part records per owner record in the copy index; 0: the owner record is record 0.
 	float part_scale = 1.0f; // Growth of each kept part record about its origin (RTMergeBakeInputs::record_scale).
+	// A capture of some owner records only (RenderRaytracing::RecordSplit): its r-th owner record is word r here; 0: r.
+	uint64_t owner_list_address = 0;
+	uint32_t pad[2] = {};
 };
-static_assert(sizeof(RTAssemblyRecords) == 32, "Must match assembly_records() in raytracing_hit_inc.glsl.");
+static_assert(sizeof(RTAssemblyRecords) == 48, "Must match assembly_records() in raytracing_hit_inc.glsl.");
 
 // Facing state of the path traced triangles of one TLAS instance.
 struct RTTriangleFacing {
@@ -1564,7 +1567,8 @@ struct RTViewportState {
 	RID merge_billboard_buffer;
 	uint32_t merge_billboard_buffer_capacity = 0;
 
-	// This frame's RT_GEOM_FLAG_ASSEMBLY entries' records (mesh parts under MultiMesh records), read by address.
+	// This frame's RT_GEOM_FLAG_ASSEMBLY entries' records (mesh parts under MultiMesh records), read by address. A
+	// capture's owner record list (RTAssemblyRecords::owner_list_address) takes whole entries of it, 12 words each.
 	LocalVector<RTAssemblyRecords> assembly_records;
 	RID assembly_records_buffer;
 	uint32_t assembly_records_capacity = 0; // In entries.
@@ -1804,7 +1808,13 @@ class RenderRaytracing {
 		Vector3 points[8];
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
+		// Directions the shadowing directional lights shine along (two at most), under rendering/pathtracing/mesh_lod:
+		// an out-of-view plant whose shadow can fall in view keeps its sway (_rest_view_sees()).
+		Vector3 suns[2];
+		uint32_t sun_count = 0;
 	} rest_view;
+	// Whether p_box, or the shadow it can cast along a directional light down to below its base, is in view.
+	bool _rest_view_sees(const AABB &p_box) const;
 	// The capture memory budget's state for this frame (_update_capture_budget).
 	struct CaptureBudget {
 		uint32_t frame = UINT32_MAX;
@@ -1824,7 +1834,36 @@ class RenderRaytracing {
 		bool over = false;
 	} capture_budget;
 	void _update_capture_budget(const RenderDataRD *p_render_data);
+	void _update_capture_budget_records(const RenderDataRD *p_render_data);
 	void _measure_capture_memory(uint32_t p_frame);
+
+public:
+	// A captured mesh part under MultiMesh records, split by owner record (plant-assemblies.md step 7c): the records
+	// that keep the capture (wind) and those that rest on the rested levels (7a) and far planes (7d). Built once a
+	// frame with the capture budget, under rendering/pathtracing/mesh_lod, for parts whose shader may rest
+	// (rt_vertex_far_rest), and read by the capture plan, the capture draw and the TLAS builder alike.
+	struct RecordSplit {
+		LocalVector<uint32_t> captured; // Owner records that keep the capture, ascending.
+		LocalVector<uint8_t> rests; // Per owner record: 1 rests.
+		uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Layout::records_hash).
+		// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
+		LocalVector<float> distance_squared;
+		LocalVector<uint8_t> rests_anyway;
+	};
+	// The split of the owner records p_owner (a MultiMesh RID), or null: every owner record is captured as before.
+	const RecordSplit *record_split(RID p_owner) const {
+		return record_splits_frame == capture_budget.frame ? record_splits.getptr(p_owner.get_id()) : nullptr;
+	}
+	RID get_capture_records_buffer() const { return capture_records_buffer; }
+
+private:
+	HashMap<uint64_t, RecordSplit> record_splits; // By owner MultiMesh RID id.
+	uint32_t record_splits_frame = UINT32_MAX;
+	RecordSplit *_record_split_of(const void *p_inst, const RTLodView &p_lod);
+	// The owner record lists the capture draws read (RTCaptureDraw::record_list), per view.
+	LocalVector<uint32_t> capture_record_words;
+	RID capture_records_buffer;
+	uint32_t capture_records_capacity = 0;
 	bool cage_allowed(const void *p_surf) const;
 	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
 	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
