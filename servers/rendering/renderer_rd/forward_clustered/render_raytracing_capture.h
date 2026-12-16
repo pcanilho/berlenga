@@ -192,6 +192,9 @@ public:
 		// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws
 		// (thinned as raster thins them at the capture's level of detail); 0: not such a part.
 		uint32_t assembly_parts = 0;
+		// A capture of some owner records only (RenderRaytracing::RecordSplit, plant-assemblies.md step 7c): the hash
+		// of their list, so a capture of another set of records is rebuilt. 0: every owner record.
+		uint64_t records_hash = 0;
 
 		constexpr uint64_t point_count() const { return uint64_t(vertex_count) * instance_count; }
 		constexpr uint64_t point_index(uint32_t p_instance, uint32_t p_vertex) const { return uint64_t(p_instance) * vertex_count + p_vertex; }
@@ -236,7 +239,10 @@ public:
 		float dead_position[4] = {}; // Where culled instances and non-finite points collapse to.
 		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST.
 		uint32_t rest_tbn_offset = 0; // In words.
-		uint32_t pad[2] = {};
+		// A capture of some owner records only: 1 + the first word of its owner record list in the capture records
+		// buffer (RenderRaytracing::capture_records_buffer); 0: the draw's record slots are the owner records.
+		uint32_t record_list = 0;
+		uint32_t pad = 0;
 	};
 	static_assert(sizeof(DrawParams) == 96, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 

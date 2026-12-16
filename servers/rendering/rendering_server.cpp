@@ -2411,6 +2411,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_shadow_mesh", "mesh", "shadow_mesh"), &RenderingServer::mesh_set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts", "mesh", "multimeshes"), &RenderingServer::mesh_set_parts);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_thinning", "mesh", "keep_per_level"), &RenderingServer::mesh_set_parts_thinning);
+	ClassDB::bind_method(D_METHOD("mesh_set_parts_ray_planes", "mesh", "planes", "error"), &RenderingServer::mesh_set_parts_ray_planes);
 	ClassDB::bind_method(D_METHOD("mesh_get_parts", "mesh"), &RenderingServer::mesh_get_parts);
 
 	BIND_ENUM_CONSTANT(RSE::ARRAY_VERTEX);
@@ -3805,7 +3806,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/16_bits", true);
-	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/screen_space_shadows", false);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/screen_space_shadows", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness", PROPERTY_HINT_RANGE, "0.0005,0.05,0.0005"), 0.005);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
@@ -3896,6 +3897,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssao/blur_passes", PROPERTY_HINT_RANGE, "0,6"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssao/fadeout_from", PROPERTY_HINT_RANGE, "0.0,512,0.1,or_greater"), 50.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssao/fadeout_to", PROPERTY_HINT_RANGE, "64,65536,0.1,or_greater"), 300.0);
+	// Visibility-bitmask AO (Therrien et al. 2023): depth samples as slabs of this thickness, for thin geometry.
+	GLOBAL_DEF("rendering/environment/ssao/visibility_bitmask", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssao/visibility_bitmask_thickness", PROPERTY_HINT_RANGE, "0.01,2.0,0.01,suffix:m"), 0.2);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssil/quality", PROPERTY_HINT_ENUM, "Very Low (Fast),Low (Fast),Medium (Average),High (Slow),Ultra (Custom)"), 2);
 	GLOBAL_DEF("rendering/environment/ssil/half_size", true);
@@ -4041,6 +4045,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod_per_record", true);
+	GLOBAL_DEF("rendering/pathtracing/mesh_lod_ray_planes", true);
 	GLOBAL_DEF("rendering/pathtracing/gpu_tlas_records", true);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);

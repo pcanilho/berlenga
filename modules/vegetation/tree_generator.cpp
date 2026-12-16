@@ -24096,6 +24096,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// (TREE_LODS' keep), the kept ones grown to keep the leaf area (Cook et al. 2007).
 		mesh->set_parts_thinning(far_shoots ? 0.5f : 1.0f);
 		mesh->set_parts(parts);
+		if (far_shoots && ray_planes) {
+			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
+			PlantGenerator::add_ray_planes(mesh);
+		}
 	}
 	shoot_parts = Array();
 	shoot_sites.clear();
@@ -27468,6 +27472,7 @@ Dictionary TreeGenerator::_source_state() const {
 	s["needle_sprays"] = needle_sprays;
 	s["skip_lods"] = skip_lods;
 	s["shoot_instancing"] = shoot_instancing;
+	s["ray_planes"] = ray_planes;
 	s["bark_relief"] = bark_relief;
 	s["rigged"] = rigged;
 	s["decay_class"] = decay_class;
@@ -27599,6 +27604,7 @@ void TreeGenerator::_restore_source_state(const Dictionary &p_state) {
 	needle_sprays = p_state.get("needle_sprays", needle_sprays);
 	skip_lods = p_state.get("skip_lods", skip_lods);
 	shoot_instancing = p_state.get("shoot_instancing", shoot_instancing);
+	ray_planes = p_state.get("ray_planes", ray_planes);
 	bark_relief = p_state.get("bark_relief", bark_relief);
 	rigged = p_state.get("rigged", rigged);
 	decay_class = p_state.get("decay_class", decay_class);
@@ -27750,6 +27756,7 @@ void TreeGenerator::_copy_generation_state(const TreeGenerator &p_from) {
 	needle_sprays = p_from.needle_sprays;
 	skip_lods = p_from.skip_lods;
 	shoot_instancing = p_from.shoot_instancing;
+	ray_planes = p_from.ray_planes;
 	bark_relief = p_from.bark_relief;
 	rigged = p_from.rigged;
 	decay_class = p_from.decay_class;
@@ -31228,6 +31235,8 @@ void TreeGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_near_leaf_detail"), &TreeGenerator::get_near_leaf_detail);
 	ClassDB::bind_method(D_METHOD("set_shoot_instancing", "on"), &TreeGenerator::set_shoot_instancing);
 	ClassDB::bind_method(D_METHOD("get_shoot_instancing"), &TreeGenerator::get_shoot_instancing);
+	ClassDB::bind_method(D_METHOD("set_ray_planes", "on"), &TreeGenerator::set_ray_planes);
+	ClassDB::bind_method(D_METHOD("get_ray_planes"), &TreeGenerator::get_ray_planes);
 	ClassDB::bind_method(D_METHOD("set_far_lod1", "enabled"), &TreeGenerator::set_far_lod1);
 	ClassDB::bind_method(D_METHOD("get_far_lod1"), &TreeGenerator::get_far_lod1);
 	ClassDB::bind_method(D_METHOD("request_near_mesh", "key", "variant"), &TreeGenerator::request_near_mesh);
@@ -31344,6 +31353,7 @@ void TreeGenerator::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "near_leaf_range", PROPERTY_HINT_RANGE, "0,200,0.5,suffix:m"), "set_near_leaf_range", "get_near_leaf_range");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "near_leaf_detail"), "set_near_leaf_detail", "get_near_leaf_detail");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shoot_instancing"), "set_shoot_instancing", "get_shoot_instancing");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_planes"), "set_ray_planes", "get_ray_planes");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_lod1"), "set_far_lod1", "get_far_lod1");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_far_meshes"), "set_light_far_meshes", "get_light_far_meshes");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "forest_spacing", PROPERTY_HINT_RANGE, "1,20,0.1,suffix:m"), "set_forest_spacing", "get_forest_spacing");

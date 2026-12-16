@@ -747,6 +747,13 @@ void vertex_stage_main() {
 		uint rel = parts != 0u ? raw_instance - draw_call.assembly_band_base * parts : raw_instance;
 		uint record_slot = parts != 0u ? draw_call.assembly_band_base + rel / kept : raw_instance;
 		vertex_assembly_part = parts != 0u ? rel % kept : 0u;
+#ifdef MODE_RT_CAPTURE
+		// A capture of some owner records only (plant-assemblies.md step 7c): its slot r is the r-th listed record.
+		uint rt_record_list = rt_capture_params.data[draw_call.instance_index].record_list;
+		if (parts != 0u && rt_record_list != 0u) {
+			record_slot = rt_capture_record_lists.data[rt_record_list - 1u + record_slot];
+		}
+#endif
 		vertex_assembly_scale = parts != 0u ? sqrt(float(parts) / float(kept)) : 1.0;
 		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
 		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : int(record_slot);

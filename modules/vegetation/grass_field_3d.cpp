@@ -1456,11 +1456,25 @@ varying vec2 v_wash; // Under the last flood's mark: x combed flat, y silted.
 varying float v_soft; // Distance softening, 0 near, 1 from 35 m.
 varying float v_wet;
 varying float v_frost;
+// Salt burn (8 bits) with the blade's half width as drawn packed in (the shader is at the 32 varying limit): the path
+// tracer has no screen derivatives, so the fragment filters the blade's detail and sheen by its ray footprint over this
+// width instead of fwidth(UV.x). Both are constant across a blade's width, so the integer part interpolates exactly.
 varying float v_salt;
 varying float v_snow; // under the snow surface: 1
 varying vec3 v_tint;
 varying float v_light;
 varying float v_trod; // Trodden flat on a worn path (its rest lean past any sward's own).
+
+#define GRASS_HALF_MAX 0.1
+float grass_pack_salt_half(float salt, float half_w) {
+	return round(clamp(salt, 0.0, 1.0) * 255.0) + 0.05 + 0.9 * clamp(half_w / GRASS_HALF_MAX, 0.0, 1.0);
+}
+float grass_unpack_salt(float v) {
+	return floor(v) / 255.0;
+}
+float grass_unpack_half(float v) {
+	return clamp((fract(v) - 0.05) / 0.9, 0.0, 1.0) * GRASS_HALF_MAX;
+}
 
 uniform float color_variation;
 uniform float fibre_shading = 0.8;
@@ -1871,7 +1885,7 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 // The blade's points from its pose (grass_blade_pose()): the bend, arch, taper, view-facing widening, fade and the
 // steps under it. For this frame's position and, in the motion pass's one call (step 3g), last frame's from last
 // frame's pose and camera.
-vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, float side, float rnd, mat3 to_local, vec3 base_w, vec3 cam_w, out vec3 r_tangent, out vec3 r_across) {
+vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, float side, float rnd, mat3 to_local, vec3 base_w, vec3 cam_w, out vec3 r_tangent, out vec3 r_across, out float r_half) {
 	vec2 off = pose0.xy;
 	float h = pose0.z;
 	float w = pose0.w;
@@ -1912,6 +1926,7 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	float tl = t * crop;
 	float taper = 1.0 - 0.9 * tl * tl;
 	p += across * side * w * taper;
+	vec3 half_w = across * w * taper; // Half the blade's width across its face, as drawn (for r_half).
 	// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
 	// view-space thickening), so the field stays full from every side. Always towards the main
 	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
@@ -1924,7 +1939,9 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	if (cam_d > 1e-3) {
 		to_cam /= cam_d;
 		float edge = 1.0 - abs(to_cam.y);
-		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+		vec2 widen = vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * w * taper * edge * view_facing;
+		p.xz += widen * side;
+		half_w.xz += widen;
 	}
 	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
 	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
@@ -1939,6 +1956,7 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	p += to_local * vec3(0.0, pose2.w, 0.0);
 	r_tangent = tangent;
 	r_across = across;
+	r_half = length(half_w) * abs(pose1.y);
 	return p;
 }
 
@@ -2044,6 +2062,7 @@ void vertex() {
 		vec3 p = vec3(0.0);
 		vec3 across = vec3(1.0, 0.0, 0.0);
 		vec3 tangent = vec3(0.0, 1.0, 0.0);
+		float blade_half = 0.0;
 		if (shape) {
 			float side_w = side;
 #ifdef GRASS_SHADOW_THIN
@@ -2054,7 +2073,7 @@ void vertex() {
 				side_w = side / clamp(shadow_thin.x / SHADOW_TEXEL, shadow_thin.y, 1.0);
 			}
 #endif
-			p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
+			p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across, blade_half);
 			// Rounded across its width, as a real blade.
 			vec3 n = normalize(cross(across, tangent));
 			// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
@@ -2077,7 +2096,8 @@ void vertex() {
 				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 #endif
 				vec3 q_tangent, q_across;
-				PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across);
+				float q_half;
+				PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across, q_half);
 			}
 			VERTEX = p;
 			NORMAL = normalize(n + across * side * 0.9);
@@ -2123,7 +2143,7 @@ void vertex() {
 		v_dry = rnd;
 		v_wet = 0.0;
 		v_frost = 0.0;
-		v_salt = grass_salt_burn(base_w.xz);
+		v_salt = grass_pack_salt_half(grass_salt_burn(base_w.xz), blade_half);
 		v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
 		v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
 		v_soft = 0.0;
@@ -2154,7 +2174,11 @@ void vertex() {
 			if (ring_blade) {
 				soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
 			}
-			NORMAL = normalize(mix(NORMAL, normalize(to_local * ground_n), soft_mix));
+			// On the side the main camera sees. A back face's normal is flipped after the blend (FRONT_FACING), so
+			// blended as drawn a far blade seen from behind turned towards the ground and lost the sun and the slope's
+			// light the front faces take. It blends its own flipped normal instead, stored negated for the flip.
+			float face = dot(NORMAL, to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w) - p) < 0.0 ? -1.0 : 1.0;
+			NORMAL = face * normalize(mix(face * NORMAL, normalize(to_local * ground_n), soft_mix));
 			v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
 		}
 		// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
@@ -2202,6 +2226,7 @@ void vertex() {
 
 uniform float dryness;
 uniform float sward_lai = 1.0;
+uniform float overstory_lai = 0.0; // The leaf area of a taller field standing over this one (an undercoat's).
 
 void fragment() {
 	float crop_q = floor((v_graze + 0.5) * 0.5);
@@ -2279,7 +2304,14 @@ void fragment() {
 	}
 	// Midrib and parallel veins (monocot leaves), faded out once a blade is under a few pixels wide.
 	float x = abs(UV.x - 0.5) * 2.0;
+	// The blade's width a pixel spans: raster's screen derivative; the path tracer's ray cone at the hit, widened after a
+	// diffuse bounce (RAY_PATH_FOOTPRINT), over the blade's width, so both filter the same detail and sheen at one size.
 	float fw = max(fwidth(UV.x), 1e-4);
+	float blade_half = grass_unpack_half(v_salt);
+	if (RAY_PATH_FOOTPRINT > 0.0 && blade_half > 0.0) {
+		fw = max(RAY_PATH_FOOTPRINT / (2.0 * blade_half), 1e-4);
+	}
+	float salt = grass_unpack_salt(v_salt);
 	float detail = 1.0 - smoothstep(0.08, 0.25, fw);
 	float rib = 1.0 - smoothstep(0.0, 0.12 + fw, x);
 	float veins = 0.5 + 0.5 * cos(x * 6.2832 * 3.5);
@@ -2318,7 +2350,7 @@ void fragment() {
 	vec3 mud_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float mud_c = grass_mud_apply(grass_ground_mud(mud_w.xz), mud_w, v_t * 0.3, c);
 	// Salt burn: the tips first, then down the blade.
-	c = mix(c, vec3(0.3, 0.22, 0.1) * v_tint, v_salt * smoothstep(1.0 - v_salt, 1.2 - 0.5 * v_salt, v_t));
+	c = mix(c, vec3(0.3, 0.22, 0.1) * v_tint, salt * smoothstep(1.0 - salt, 1.2 - 0.5 * salt, v_t));
 	// Hoarfrost rimes the stubs (frozen, they do not look wet).
 	float frost_c = v_frost * mix(0.4, 1.0, v_t);
 	c = mix(c, vec3(0.78, 0.8, 0.84), 0.6 * frost_c);
@@ -2365,8 +2397,10 @@ void fragment() {
 	// scatter on slows that to k sqrt(1 - scattering) (Goudriaan 1977). In AO, so only the
 	// raster's ambient takes it: its shadow maps already darken the sun there, and the path
 	// tracer sees the blades themselves (it used to take this darkening in the albedo too).
+	// L counts every layer above the point (Monsi and Saeki's cumulative leaf area, summed over the
+	// species of a mixed stand): an undercoat's blades stand under the taller field's leaves too.
 	float scatter = clamp(dot(ALBEDO, vec3(0.3, 0.59, 0.11)) * 1.7, 0.0, 0.95);
-	AO = exp(-0.8 * sqrt(1.0 - scatter) * sward_lai * v_cut.x * (1.0 - v_t));
+	AO = exp(-0.8 * sqrt(1.0 - scatter) * (sward_lai * v_cut.x * (1.0 - v_t) + overstory_lai));
 }
 
 )";
@@ -2414,7 +2448,8 @@ void fragment() {
 	material->set_shader_parameter("ground_data_map", ground_data_tex);
 	material->set_shader_parameter("ground_data_rect", ground_data_rect);
 	// One-sided leaf area per ground area: blades per m2 x mean height x width x 0.7 (the taper).
-	material->set_shader_parameter("sward_lai", density * 0.5f * (blade_height.x + blade_height.y) * blade_width * 0.7f);
+	material->set_shader_parameter("sward_lai", _sward_lai());
+	_publish_canopy();
 	if (blade_mesh.is_valid()) {
 		blade_mesh->surface_set_material(0, material);
 	}
@@ -6660,6 +6695,7 @@ void GrassField3D::_update_fade(const Vector2 &p_center) {
 		if (ground_tint_enabled && is_inside_tree() && (!under_owner || under_owner == this || under_owner->radius <= radius)) {
 			under_owner = this;
 			_publish_under();
+			_publish_canopy();
 		}
 		return;
 	}
@@ -6677,6 +6713,7 @@ void GrassField3D::_update_fade(const Vector2 &p_center) {
 		RenderingServer *rs = RenderingServer::get_singleton();
 		rs->global_shader_parameter_set("grass_ground_fade", band);
 		_publish_far();
+		_publish_canopy();
 	}
 }
 
@@ -7280,10 +7317,54 @@ void GrassField3D::_drop_under() {
 		return;
 	}
 	under_owner = nullptr;
+	if (material.is_valid()) {
+		material->set_shader_parameter("overstory_lai", 0.0f);
+	}
 	if (RenderingServer::get_singleton()) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_under", Vector4());
 		RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_under_far", Vector4());
 	}
+	_publish_canopy();
+}
+
+// One-sided leaf area per ground area where the blades stand: blades per m2 x mean height x width x 0.7 (the taper).
+float GrassField3D::_sward_lai() const {
+	return density * 0.5f * (blade_height.x + blade_height.y) * blade_width * 0.7f;
+}
+
+// The field's diffuse sky extinction over its whole ground, k sqrt(1 - s) L (Goudriaan 1977; k 0.8 for upright blades,
+// the leaf-angle integral gives 0.68 to 0.81 for L 0.5 to 1), with L its mean leaf area (the patch cover's share) and s the
+// blades' scattering, from their mid-blade colour as the blade shader takes it from ALBEDO.
+float GrassField3D::_canopy_k() const {
+	const Color mid = base_color.lerp(tip_color, 0.5f).srgb_to_linear();
+	const float s = CLAMP((0.3f * mid.r + 0.59f * mid.g + 0.11f * mid.b) * 1.7f, 0.0f, 0.95f);
+	return 0.8f * Math::sqrt(1.0f - s) * _sward_lai() * _cover_share();
+}
+
+// Sky light under the sward (docs/ideas/grass.md, "Sky light in the gaps"). The undercoat's blades take the main field's
+// leaf area above them (at their mid-height, the share of the taller blades' leaves above it), and the ground under the
+// blades the sky that passes every layer: grass_canopy x the main field's extinction, y the undercoat's, both 0 where no
+// such field is drawn (the ground shader also fades them out with each field's band, so the far ground, which stands
+// for the blades seen from afar, keeps its baked colour).
+void GrassField3D::_publish_canopy() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!rs) {
+		return;
+	}
+	GrassField3D *main = fade_owner && fade_owner->is_inside_tree() ? fade_owner : nullptr;
+	GrassField3D *under = under_owner && under_owner->is_inside_tree() && under_owner != main ? under_owner : nullptr;
+	if (under && under->material.is_valid()) {
+		float over = 0.0f;
+		if (main) {
+			const float h_main = 0.5f * (main->blade_height.x + main->blade_height.y);
+			const float h_under = 0.5f * (under->blade_height.x + under->blade_height.y);
+			if (h_main > 1e-3f) {
+				over = main->_sward_lai() * main->_cover_share() * CLAMP(1.0f - 0.5f * h_under / h_main, 0.0f, 1.0f);
+			}
+		}
+		under->material->set_shader_parameter("overstory_lai", over);
+	}
+	rs->global_shader_parameter_set("grass_canopy", Vector4(main ? main->_canopy_k() : 0.0f, under ? under->_canopy_k() : 0.0f, 0.0f, 0.0f));
 }
 
 Dictionary GrassField3D::get_far_published() const {
@@ -8088,6 +8169,7 @@ global uniform vec4 grass_ground_rect;
 global uniform vec4 grass_ground_color; // rgb: the sward's root colour; a: how much it covers the soil.
 global uniform vec4 grass_ground_dry; // rgb: thatch colour; a: the grass's dryness.
 global uniform vec4 grass_ground_params; // x: colour variation, y: the sward's trample_resistance.
+global uniform vec4 grass_canopy; // x: the main field's sky extinction k sqrt(1 - s) L, y: the undercoat's (GrassField3D._publish_canopy).
 global uniform vec4 grass_ground_fade; // xy: centre of the blades, z: where the last is gone, w: the band they thin over.
 global uniform vec4 grass_ground_far; // rgb: the blades' colour seen from a distance.
 global uniform vec4 grass_ground_far_lobe1; // rgb: its change with cos of the sun's azimuth from the view.
@@ -8145,6 +8227,21 @@ float grass_ground_cover(vec3 world_pos) {
 	vec2 outside = max(half_texel - uv, uv - (1.0 - half_texel));
 	float inside = 1.0 - clamp(max(outside.x, outside.y) / half_texel.x, 0.0, 1.0);
 	return textureLod(grass_ground_map, clamp(uv, half_texel, 1.0 - half_texel), 0.0).r * inside * grass_ground_worn(world_pos.xz, grass_ground_params.y > 0.0 ? grass_ground_params.y : 300.0);
+}
+
+// The sky the ground under the sward still sees (an AO, raster only: the path tracer meets the blades): diffuse light
+// through every layer standing over it, exp(-sum k sqrt(1 - s) L) (Monsi and Saeki 1953, Goudriaan 1977), only where
+// each field's blades are drawn. Past the main band the ground stands for the blades seen from afar (its colour is a bake
+// of them, lit), so it keeps 1 there; worn and bare ground (the cover) has no sward over it.
+float grass_ground_ao(vec3 world_pos) {
+	if (grass_canopy.x <= 0.0 && grass_canopy.y <= 0.0) {
+		return 1.0;
+	}
+	float d = length(world_pos.xz - grass_ground_fade.xy);
+	float in_main = grass_ground_fade.w > 0.0 ? clamp((grass_ground_fade.z - d) / grass_ground_fade.w, 0.0, 1.0) : 0.0;
+	float du = length(world_pos.xz - grass_ground_under.xy);
+	float in_under = grass_ground_under.w > 0.0 ? clamp((grass_ground_under.z - du) / grass_ground_under.w, 0.0, 1.0) : 0.0;
+	return exp(-(grass_canopy.x * in_main + grass_canopy.y * in_under) * grass_ground_cover(world_pos));
 }
 
 // The tread of worn paths (GrassField3D.paths): 1 where walkers have worn the sward away.
@@ -9364,6 +9461,7 @@ GrassField3D::~GrassField3D() {
 			RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_fade", Vector4());
 			RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_sun", Vector4());
 		}
+		_publish_canopy();
 	}
 	// Tile instances are internal children: Node frees them before this runs.
 }

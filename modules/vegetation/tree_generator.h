@@ -642,6 +642,9 @@ private:
 	// Instanced shoots (trees.md 9j, Paulo's pick 14 Dec): a broadleaf near mesh's leafy twigs drawn as a dozen shoot
 	// prototypes placed by transform (the mesh's parts, ArrayMesh.parts), not as each leaf's own vertices. On by default.
 	bool shoot_instancing = true;
+	// Far meshes with instanced shoots carry three crossed opacity-micromap planes of their shoots (ArrayMesh.ray_planes,
+	// PlantGenerator::add_ray_planes()): the path tracer's last level of a far tree (plant-assemblies.md step 7d). On by default.
+	bool ray_planes = true;
 	// Cloud and other memory-bound still shots: far meshes start one LOD level further (the second: 15% of the leaves,
 	// wood from a centimetre, no bark relief), a quarter of the far memory. Off by default: the path tracer shows the
 	// fine shoots' shade in a crown (an olive's lit up without them).
@@ -1327,6 +1330,8 @@ public:
 	float get_near_leaf_range() const { return near_leaf_range; }
 	void set_shoot_instancing(bool p_on) { shoot_instancing = p_on; }
 	bool get_shoot_instancing() const { return shoot_instancing; }
+	void set_ray_planes(bool p_on) { ray_planes = p_on; }
+	bool get_ray_planes() const { return ray_planes; }
 	void set_near_leaf_detail(bool p_on) {
 		near_leaf_detail = p_on;
 		mesh_cache.clear();

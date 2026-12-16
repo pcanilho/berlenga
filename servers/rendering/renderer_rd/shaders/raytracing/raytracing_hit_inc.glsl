@@ -50,6 +50,11 @@ void assembly_records(GeometryData geom, uint p_record, out GeometryData r_part,
 	r_owner.instance_data_layout = h.v[5];
 	r_part_record = parts == 0u ? p_record : p_record % parts;
 	r_owner_record = parts == 0u ? 0u : p_record / parts;
+	// A capture of some owner records only (plant-assemblies.md step 7c): its r-th owner record is the list's word r.
+	uint64_t owner_list = uint64_t(h.v[9]) << 32ul | uint64_t(h.v[8]);
+	if (parts != 0u && owner_list != 0ul) {
+		r_owner_record = Uint32Buffer(owner_list).v[r_owner_record];
+	}
 }
 
 // A mesh part under MultiMesh records (FLAG_ASSEMBLY): the growth of each kept part record about its origin in a

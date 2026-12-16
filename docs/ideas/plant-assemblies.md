@@ -142,10 +142,75 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
      per mesh LOD (a micromap is baked per LOD index buffer). Two-state on indirect rays (Indiana Jones, Valence).
    - 7c. **Rigid past an animation cutoff**: the capture holds only the owner records near enough for wind to show
      (the paper bounds animation error in screen space); farther records take 7a's rested levels.
+     Built (16 Dec). What is captured today: tree parts are not (TreeGenerator's leaf shaders are `rt_vertex_static`,
+     rigged trees keep their leaves as geometry and are captured whole, `rt_vertex_frozen`), so far trees already
+     trace rigid at every distance; the captured parts under records are PlantGenerator's (bamboo twigs,
+     `rt_vertex_far_rest`). Before, such a part was captured or rested as one block per MultiMesh: a stand straddling
+     the capture budget's distance kept every plant's capture, and the planes (7d) stayed out of any captured group.
+     Sources: the paper is unreadable here (ACM fetch fails); summaries give an animation cutoff past which plants
+     become rigid instances, and 1 px edge contraction / 4 px OMM and instance merging tolerances (Jon Peddie,
+     "AMD, Nvidia rework foliage rendering"). Unreal's ray tracing stops evaluating world position offset past a radius
+     (r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius, 120 m default; instanced meshes not at all by default, as
+     each instance would need its own BLAS; Ray Tracing Performance Guide, UE 5.9). Built per owner record:
+     - `RenderRaytracing::RecordSplit`, once a frame with the capture budget (`_update_capture_budget()`), per owner
+       MultiMesh, under `rendering/pathtracing/mesh_lod`, for parts whose shader may rest: a record rests when out of
+       view past `vertex_capture_rest_distance` and its shadow cannot fall in view either (Paulo, 16 Dec: off-screen
+       trees still cast moving shadows; `_rest_view_sees()` sweeps the box along each shadowing directional light to
+       a box height below its base, and whole instances take the same test under mesh_lod), past the budget's distance (records
+       are the budget's candidates one by one, nearest first), or, with a declared `vertex_motion_bound`, once the
+       bound is under 4 x the LOD threshold on screen (`MeshStorage::motion_rests()`, the planes' 4 px): Paulo's rule
+       (16 Dec), the falloff is the sway's size on screen, so trees and tall plants keep it farther than herbs.
+       Bamboo and other VegetationField3D plants declare no bound yet (asked of the vegetation thread, from their
+       measured wind law), so in view they keep their sway at any distance until the budget.
+     - The capture draws the kept records only: `RTCaptureDraw::record_list` points at their list
+       (`rt_capture_record_lists`, set binding 2) and the vertex stage reads record slot r as the r-th listed record. A
+       different set of records is another capture (`Layout::records_hash` in the source stamp: rebuilt, not refit).
+     - Hits read the owner record (ASSEMBLY_CUSTOM) through `RTAssemblyRecords::owner_list_address` (48 bytes now), the
+       list stored in whole entries of the same buffer.
+     - The resting records go through `_push_part_levels()` as an uncaptured part does: per-record levels (7a) and the
+       far planes (7d), which now keep a captured group's resting records instead of leaving the whole group.
+     - Lavapipe, 16 moso bamboo (one MultiMesh, 24 twig parts each) from 8 m to 520 m ahead and 4 behind the camera
+       (20-90 m), wind 6 m/s, `RT_RECORD_SPLIT=0` is the before: capture estimate 246 -> 190 MB and traced
+       primitives 3.01 M -> 2.50 M (the 4 behind rest; 12 keep their capture), frames alike but for a frame of wind.
+       With the shadow test, 13 keep it (2.58 M): the nearest plant behind casts its shadow into the view.
+       Under a 60 MB budget the block could not fit, so before every plant rested, the one at 8 m included; now
+       the budget's distance lands at 14.9 m and that plant keeps its capture.
    - 7d. **Last level, three opacity-micromap planes per plant**: past the coarsest thinned level, a tree becomes
      three perpendicular quads through its crown with a two-state micromap of its coverage and baked shading per
      micro-triangle (the paper's final level, used only when cheaper than the triangles at 4 px of error). Raster
      keeps HLOD impostors there; the planes are the traced form of the same far tree.
+     Paulo's pick (15 Dec 20:18Z, card): the planes, as the paper has them. Built (15 Dec):
+     - Engine: `RenderingServer.mesh_set_parts_ray_planes(mesh, planes_multimesh, error)` / `ArrayMesh.ray_planes`
+       + `ray_planes_error`. The scene cull adds the planes as one more part under records, ray-only (raster's
+       `_fill_render_list` skips it). Per owner record, `MeshStorage::ray_planes_take()` tests the planes' error,
+       scaled by the record, against the gap to the whole plant's box at 4 x the LOD threshold (the paper's 4 px):
+       the planes part enters that record and every other part leaves it out, so exactly one form traces it. Planes
+       stay out for an assembly whose parts are captured (wind; a capture holds every owner record) and without
+       `rendering/pathtracing/mesh_lod`.
+     - Bake: `PlantGenerator.add_ray_planes(mesh, size)`: the parts alone (not the trunk), flattened, rastered
+       orthographically onto planes X, Y, Z through their box centre, 4 x 4 samples a texel. Alpha is the coverage
+       dithered to two states (4 x 4 Bayer), so the runtime opacity micromap bake makes a two-state micromap whose
+       mean opacity is the parts'; albedo, back light and tangent-space normal of the nearest leaf on each side (two
+       atlas rows, the shader picks by FRONT_FACING). Error = the parts' area-weighted mean distance to their nearest
+       plane (a geometric error, as the LOD edge lengths are). Shader keeps the leaf shader's per-tree crown tone
+       (ASSEMBLY_MATRIX hash). Not baked: fire/wear state.
+     - Crown energy (16 Dec, after the first planes came out about a quarter brighter than the shoots on lavapipe,
+       sun and sky alike). Two causes. (1) The bake read the leaf shader's `crown_tint_variation` as 0, since
+       `get_shader_parameter()` is nil for a uniform left at its default: every far tree took the untinted tone
+       (HLOD impostors too). Uniforms now fall back to the shader's default; planes' albedo matches the shoots within
+       1%. (2) The shoots shade each other through the whole crown; three planes only where a ray crosses another
+       plane. As prefiltered occlusion (Lacewell, Burley, Boulos and Shirley 2008), each texel's face scales by the
+       ratio of its leaves' visibility among the shoots (13 sky directions, exact, from 1024 x 1024 depth maps of
+       the parts along each; 512 lit 3-10% more leaves) to the planes' own visibility at the texel (the other two
+       planes' coverage), per side: reflection by the lights on the face's side, back light by those beyond.
+       That ratio alone came out about 15% too dark under the sky: what the shoots intercept they partly scatter on
+       (the path tracer's bounces), so it is taken to the power sqrt(1 - sigma), sigma the leaves' reflectance plus
+       transmittance per channel (Goudriaan 1977's extinction for scattering leaves). Lavapipe, 7 deer-wood beech
+       at 250 m, crown mean sRGB, planes vs shoots: 110/140/90 vs 110/142/84 (shoots launch to launch 1-2 levels);
+       before: 134/155/113 vs 112/141/90. Sun-only checks on lavapipe were unusable (linear output with no sky came
+       out red), so the 4090 A/B judges the sun-lit side.
+     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v15 /
+       plant_variants_v12 (v13/v10 before the fork-bend rigs merged).
    Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
    stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
