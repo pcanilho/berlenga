@@ -611,7 +611,13 @@ void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RI
 
 /* INSTANCING API */
 
-void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies) const {
+void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, bool p_pose) const {
+	// Pose writes alone (bones within the motion bound) leave cached shadows be; anything else queued with them does not.
+	if (!p_pose) {
+		p_instance->update_pose_only = false;
+	} else if (!p_instance->update_item.in_list()) {
+		p_instance->update_pose_only = true;
+	}
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
 	}
@@ -2041,7 +2047,12 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 }
 
 void RendererSceneCull::_update_instance(Instance *p_instance) const {
-	p_instance->version++;
+	// A new pose within the motion bound is sway, as a swaying material's: the caster's version (its cached pages'
+	// signature) and its moved frame stay (_shadow_caster_moving() then decides by the bound and the texel).
+	const bool pose_only = p_instance->update_pose_only && _pose_sway(p_instance);
+	if (!pose_only) {
+		p_instance->version++;
+	}
 
 	// When not using interpolation the transform is used straight.
 	const Transform3D *instance_xform = &p_instance->transform;
@@ -2164,12 +2175,12 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			// still casters' part, which it stays among.
 			const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
 			const bool placing = frame - p_instance->placed_frame <= SHADOW_PLACED_FRAMES;
-			if (!placing) {
+			if (!placing && !pose_only) {
 				p_instance->shadow_moved_frame = frame;
 			}
 			// Its mesh, materials or visibility changed, not (only) its transform: its shadow is not what was drawn,
 			// wherever it stands relative to a light.
-			const bool changed_not_moved = p_instance->update_dependencies || !p_instance->update_aabb;
+			const bool changed_not_moved = !pose_only && (p_instance->update_dependencies || !p_instance->update_aabb);
 			for (const Instance *E : geom->lights) {
 				if (!_casts_into(E->base, p_instance->layer_mask)) {
 					continue;
@@ -3149,7 +3160,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 // A caster into a cached positional shadow: among the moving ones if it changed lately, is
 // skinned or morphed, is particles or has an animated material; else among the still ones.
 // The moving set's signature tells when one starts or stops moving.
-// With a texel size (a cached cascade), a caster animated by its material alone whose vertices stay within
+// With a texel size (a cached cascade), a caster animated by its material alone (or by bone poses, _pose_sway()) whose vertices stay within
 // vertex_motion_bound of rest counts as still when the most it can move between two frames (twice the bound)
 // stays under half a texel: its cached shadow then differs from a redrawn one by less than the map resolves.
 bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size) {
@@ -3157,7 +3168,7 @@ bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64
 	if (p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid()) {
 		return true;
 	}
-	if (!geom->material_is_animated) {
+	if (!geom->material_is_animated && !_pose_sway(p_instance)) {
 		return false;
 	}
 	return !(p_instance->vertex_motion_bound >= 0.0f && p_texel_size > 0.0 && 4.0 * p_instance->vertex_motion_bound < p_texel_size);
@@ -6151,6 +6162,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 			}
 
 			geom->material_is_animated = is_animated;
+			p_instance->pose_records = p_instance->base_type == RSE::INSTANCE_MULTIMESH && RSG::mesh_storage->multimesh_get_bones_per_instance(p_instance->base) > 1;
 
 			if (p_instance->instance_uniforms.materials_finish(p_instance->self)) {
 				geom->geometry_instance->set_instance_shader_uniforms_offset(p_instance->instance_uniforms.location());
@@ -6177,6 +6189,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->teleported = false;
 	p_instance->update_aabb = false;
 	p_instance->update_dependencies = false;
+	p_instance->update_pose_only = false;
 }
 
 void RendererSceneCull::update_dirty_instances() const {
