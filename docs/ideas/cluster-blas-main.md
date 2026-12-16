@@ -173,11 +173,15 @@ Nanite's Preserve Area is the same idea inside one cluster hierarchy):
 Dropping a row only once every card in it has shrunk to nothing is exact: at full detail, pages and the vertex path
 draw the same leaves.
 
-The plant shader's test is written as an if: as `sc = card_reduction ? ... : 1.0` (a bool uniform as the condition of
-?: with function calls in the branch) the meadow's herbs rendered white on lavapipe on both paths, although the
-generated GLSL was right and the same ?: in a small test shader rendered correctly. `(card_reduction && !false) ?`
-and the if both render as before (94.9 dB against the 15 Dec stills). Not chased further: a driver or glslang
-codegen issue in that shader, to recheck on the 4090.
+White meadow grass (16 Dec, lavapipe): three gate runs between 12:53 and 13:23 UTC drew the whole silver grass
+field white (albedo near 1, the same image in each run, every frame from 20 to 50); bamboo, mugwort and paspalum were
+right. An earlier note blamed the card test's `?:` in plant_pose and the branch briefly wrote it as an if. That was
+wrong: the test only scales card vertices in the vertex stage and cannot change a colour, and the same `?:` source
+rendered correctly in 16 later runs (cold and warm world, Godot and Mesa caches, three runs at once under CPU load, and
+the saved 11:49 build of the same line). Also ruled out: uninitialised global shader uniform memory (the buffer
+pre-filled with 1 and 10000 renders the same) and world cache reuse (a filling run and a reusing run match). Not
+reproduced since; the two builds that showed it were overwritten. A repeat must keep its binary and caches so it can be
+bisected; the 4090 batch has a herb colour check. The line is back to the `?:` form.
 
 Also fixed on the way: a MultiMesh job's room was capped at rows x copies, but the traversal asks for every copy's cut
 plus root room for each; leaf-card meshes have many root rows (the cards that never leave), so such jobs overflowed
