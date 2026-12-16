@@ -86,8 +86,13 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    The lowest maps are the noisy grass, moss and forest floor normals in every encoder. etcpak loses 2 dB to betsy, so
    a build without betsy (export templates without betsy_export_templates) keeps the normals uncompressed rather than
    take the weaker encoder. 2048 maps take ~60 ms each on lavapipe. Memory: a quarter of the RGBA8 the device kept.
-5. **Next: BC4 single channels.** Roughness and height are grey but read as .g in one place and .r in another; once
-   every reader reads one channel, BC4 halves them again.
+5. **BC4 for the single channels: not taken (16 Dec, closed by data).** Roughness is read from the green channel by
+   TerrainMaterialLayer's API (glTF ORM textures put it there), and BC4 holds only red, so roughness keeps BC7.
+   Height is read from red, but BC4 keeps 6-8 dB less of it than BC7 on the 22 ground heights (betsy BC4
+   38.1-69.4 dB, BC7 46.2-75.7; grass_001 lowest in both), for half of a byte a texel: about 12 MB on the valley's
+   1024 scans, 64 MB on the full 2048 set. Heights drive the height blend between layers, where an error moves the
+   edge, and Unreal keeps its height and displacement maps uncompressed (TC_Grayscale, TC_Displacementmap) for that
+   reason. Revisit if heights grow past a few hundred MB.
 
 ## Checks
 
