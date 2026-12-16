@@ -463,6 +463,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	const Rect2 render_uv(0, 0, float(render_size.x) / float(MAX(screen_size.x, 1)), float(render_size.y) / float(MAX(screen_size.y, 1)));
 	// gl_FragCoord in the render size's part to the internal size's pixels, which the clusters are built at.
 	const float render_frag_coord_scale = float(screen_size.x) / float(MAX(render_size.x, 1));
+	// Screen-space buffers read by screen UV in the scene shader (scene_data_inc.glsl, buffer_uv_scale).
+	p_render_data->scene_data->buffer_uv_scale = Vector2(render_uv.size);
 
 	// Captured from build_tlas/update_uniform_set so the trace-dispatch block
 	// below can bind without RenderRaytracing keeping hidden "current" state.
