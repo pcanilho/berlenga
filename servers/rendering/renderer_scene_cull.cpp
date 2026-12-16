@@ -4078,7 +4078,12 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 			}
 		}
 
-		jitter = camera_jitter_array[RSG::rasterizer->get_frame_number() % p_jitter_phase_count] / p_viewport_size;
+		// In pixels of the size rendered this frame (dynamic resolution renders part of the buffers).
+		Size2 jitter_size = p_viewport_size;
+		if (p_render_buffers.is_valid() && p_render_buffers->get_render_size().x > 0) {
+			jitter_size = Size2(p_render_buffers->get_render_size());
+		}
+		jitter = camera_jitter_array[RSG::rasterizer->get_frame_number() % p_jitter_phase_count] / jitter_size;
 		taa_frame_count = float(RSG::rasterizer->get_frame_number() % p_jitter_phase_count);
 	}
 

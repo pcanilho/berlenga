@@ -118,4 +118,12 @@ public:
 	virtual void set_texture_mipmap_bias(float p_texture_mipmap_bias) = 0;
 	virtual void set_anisotropic_filtering_level(RSE::ViewportAnisotropicFiltering p_anisotropic_filtering_level) = 0;
 	virtual void set_use_debanding(bool p_use_debanding) = 0;
+
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the part of the internal size this frame renders to.
+	// Renderers that do not support it keep rendering the whole internal size.
+	virtual void set_render_size(const Size2i &p_size) {}
+	virtual Size2i get_render_size() const { return Size2i(); }
+	virtual bool supports_dynamic_render_size() const { return false; }
+	// Whether the last frame used something that still needs the whole internal size (the renderer sets it each frame).
+	virtual bool is_dynamic_render_size_blocked() const { return false; }
 };

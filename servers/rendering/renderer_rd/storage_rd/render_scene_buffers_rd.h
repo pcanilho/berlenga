@@ -87,6 +87,12 @@ private:
 
 	// The internal size of the textures we render 3D to in case we render at a lower resolution and upscale
 	Size2i internal_size = Size2i(0, 0);
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the part of the internal textures this frame renders to,
+	// from their top-left corner, and last frame's. Equal to internal_size unless dynamic resolution moves it; the
+	// textures are never reallocated for it, so histories survive a change.
+	Size2i render_size = Size2i(0, 0);
+	Size2i prev_render_size = Size2i(0, 0);
+	bool dynamic_render_size_blocked = false;
 	RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	bool frame_generation = false;
 	float fsr_sharpness = 0.2f;
@@ -245,6 +251,17 @@ public:
 	_FORCE_INLINE_ RID get_render_target() const { return render_target; }
 	_FORCE_INLINE_ uint32_t get_view_count() const { return view_count; }
 	_FORCE_INLINE_ Size2i get_internal_size() const { return internal_size; }
+	virtual Size2i get_render_size() const override { return render_size; }
+	_FORCE_INLINE_ Size2i get_prev_render_size() const { return prev_render_size; }
+	// Once a frame, before rendering: the new render size becomes current and the old one previous.
+	virtual void set_render_size(const Size2i &p_size) override;
+	// Which paths honour a render size below the internal size; the others are given the full size.
+	virtual bool supports_dynamic_render_size() const override { return true; }
+	// Set by the renderer every frame, before any pass reads the render size: true when the frame uses a feature that
+	// does not take a render size yet (dynamic-resolution.md, phases). The frame is then given the whole internal size
+	// at once (last frame's size stays last frame's), and the controller holds it there while the flag stays up.
+	void set_dynamic_render_size_blocked(bool p_blocked);
+	virtual bool is_dynamic_render_size_blocked() const override { return dynamic_render_size_blocked; }
 	_FORCE_INLINE_ Size2i get_target_size() const { return target_size; }
 	_FORCE_INLINE_ RSE::ViewportScaling3DMode get_scaling_3d_mode() const { return scaling_3d_mode; }
 	_FORCE_INLINE_ float get_fsr_sharpness() const { return fsr_sharpness; }

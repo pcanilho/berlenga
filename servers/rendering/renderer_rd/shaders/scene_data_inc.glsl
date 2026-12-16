@@ -98,7 +98,9 @@ struct SceneData {
 
 	// SHADOW_TEXEL: a directional shadow pass's texel size in world units (m); 0 in every other pass.
 	float shadow_texel;
-	float shadow_texel_pad0;
-	float shadow_texel_pad1;
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the rendered part of the screen-space buffers in UV
+	// (render size / internal size); screen UV (the view's 0..1) times it reads them. 1 without dynamic resolution.
+	float buffer_uv_scale_x;
+	float buffer_uv_scale_y;
 	float shadow_texel_pad2;
 };

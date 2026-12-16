@@ -152,6 +152,18 @@ void RenderSceneBuffersRD::cleanup() {
 #endif
 }
 
+void RenderSceneBuffersRD::set_render_size(const Size2i &p_size) {
+	prev_render_size = render_size;
+	render_size = Size2i(CLAMP(p_size.x, 1, internal_size.x), CLAMP(p_size.y, 1, internal_size.y));
+}
+
+void RenderSceneBuffersRD::set_dynamic_render_size_blocked(bool p_blocked) {
+	dynamic_render_size_blocked = p_blocked;
+	if (p_blocked) {
+		render_size = internal_size;
+	}
+}
+
 void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_config) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
@@ -160,6 +172,8 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	target_size = p_config->get_target_size();
 	internal_size = p_config->get_internal_size();
+	render_size = internal_size;
+	prev_render_size = internal_size;
 	view_count = p_config->get_view_count();
 
 	scaling_3d_mode = p_config->get_scaling_3d_mode();
@@ -226,6 +240,8 @@ void RenderSceneBuffersRD::configure_for_reflections(const Size2i p_reflection_s
 
 	target_size = p_reflection_size;
 	internal_size = p_reflection_size;
+	render_size = p_reflection_size;
+	prev_render_size = p_reflection_size;
 	render_target = RID();
 	scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	fsr_sharpness = 0.0;

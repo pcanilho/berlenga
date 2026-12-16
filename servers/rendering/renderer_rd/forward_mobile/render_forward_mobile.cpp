@@ -829,6 +829,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md) is Forward+ only: this renderer draws the whole size.
+	rb->set_dynamic_render_size_blocked(true);
 
 	Ref<RenderBufferDataForwardMobile> rb_data;
 	if (rb->has_custom_data(RB_SCOPE_MOBILE)) {
