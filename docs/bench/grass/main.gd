@@ -80,7 +80,7 @@ extends Node3D
 #   --ambient=K      the sky light's energy times K
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
-#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa|ssao|fsr2: lighting diagnostics (grass.md, "Light inside the sward")
+#   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa|nossao|fsr2: lighting diagnostics (grass.md, "Light inside the sward")
 #   --flower-drifts=0  meadow flowers without their drifts (VegetationField3D.flower_drifts): the before frame
 #   --cpu-fill       build grass tiles on the CPU instead of the GPU fill (grass.md, stage 3a)
 #   --litter-wind=x,z  downwind lean of the leaf drift (VegetationField3D.litter_wind), e.g. 0.6,0
@@ -1139,6 +1139,7 @@ void fragment() {
 	ALBEDO = a;
 	ROUGHNESS = 0.95;
 	SPECULAR = spec;
+	AO = grass_ground_ao(wp); // The sky through the sward over it (raster only).
 }
 """
 	gm.shader = gs
@@ -1263,10 +1264,16 @@ void fragment() {
 	if OS.get_environment("GRASS_DIAG").contains("ssaa"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		get_viewport().scaling_3d_scale = 2.0
-	# ssao: a normal-roughness prepass, as the game's raster tier has; fsr2: FSR 2 from half scale, so moving plants
-	# draw in the motion pass as with any upscaler (the visible-record filter's lavapipe check, gpu-driven-plants.md 5j).
-	if OS.get_environment("GRASS_DIAG").contains("ssao"):
-		env.ssao_enabled = true
+	# Raster stills run with SSAO, as the game's raster tier does (SSAO and SSR are raster only); nossao: without it.
+	# fsr2: FSR 2 from half scale, so moving plants draw in the motion pass as with any upscaler (the visible-record
+	# filter's lavapipe check, gpu-driven-plants.md 5j).
+	env.ssao_enabled = raster and not OS.get_environment("GRASS_DIAG").contains("nossao")
+	if OS.get_environment("GRASS_SSAO") != "":
+		# GRASS_SSAO=intensity,power: the AO's strength and curve (Environment defaults 2 and 1.5; 1,1 is the plain
+		# visibility a visibility-bitmask scan measures, BERLENGA_SSAO_BITMASK=1).
+		var sp := OS.get_environment("GRASS_SSAO").split(",")
+		env.ssao_intensity = float(sp[0])
+		env.ssao_power = float(sp[1]) if sp.size() > 1 else 1.0
 	if OS.get_environment("GRASS_DIAG").contains("fsr2"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 		get_viewport().scaling_3d_scale = 0.5

@@ -496,6 +496,42 @@ What we found and changed:
   blades (bounces, translucent shadow rays) against the raster's none. A measured fix needs the
   PC (denoised frames, more bounces) before guessing a fill term.
 
+## Sky light in the gaps (raster against the path tracer, 16 Dec 2026)
+
+Asked for: raster grass self-shadowing near the camera to match the path tracer (the reference), no visual loss, far
+bands untouched (the far side is the shadow thread's). Bench meadow stills on lavapipe, 480x270, band means of the right
+half in display space (AgX), + where raster is lighter than the path tracer (4 spp).
+
+What it is not: the sun's shadow map. The sun's depth bias is 0.1% of each cascade's depth range times the blur, about
+6.6 shadow texels in every cascade (10 cm in the first); with none near goes +38% to +29%, capped at one texel (as Unity
+URP sizes it; Unreal's virtual shadow maps keep no constant bias at all) +32%, and with texels 5x finer as well +27%.
+The normal bias changes nothing. With the sun OFF raster was still +58% near and +36% mid, far within 1-5%: the gap is
+sky light, in the gaps between the near blades (near black in the path tracer, mid green in raster: the undercoat, the
+blade feet and the ground under them took almost the whole sky). Tall blades alone (`--layers=0`) show the same +52%,
+and no single leaf-area scale fits it (near wants 5x, mid and far 1.5x): it is the layers and the ground, not the
+per-blade constant (k 0.8 checks against the leaf-angle integral: 0.68 to 0.81 for L 0.5 to 1, vertical to chi 0.5).
+
+What changed (all raster only, as AO; the path tracer meets the blades):
+
+- Cumulative leaf area over every layer (Monsi and Saeki 1953, summed over the species of a mixed stand): the
+  undercoat's blades also sit under the main field's leaves (`overstory_lai`: its leaf area x patch cover x the share
+  above the undercoat's mid-height).
+- The ground under the sward: `grass_ground_ao()` in the ground shader code, exp(-sum k sqrt(1 - s) L) over the fields
+  drawn there (global `grass_canopy`, from `GrassField3D._publish_canopy()`), fading out with each field's band so the
+  far ground, a lit bake of the blades, keeps its colour. TerrainMaterial3D multiplies it into its sky occlusion on the
+  turf; the bench ground uses it.
+- The bench's raster stills run with SSAO (the game's raster tier has it; `GRASS_DIAG=nossao` without).
+
+Results: against the path tracer, old raster -> new: sun in front near +38% -> +30%, mid +21% -> +16%, far
+-1.5% -> -1.9%, far hill +3.6% -> +2.0%; sun off near +62% -> +39%, mid +39% -> +25%, far hill +6.9% -> +0.4%; sun behind
+(`--sun-yaw=-30`, the sky a smaller share) near +25% -> +24%, far unchanged. With the screen-space sun shadows on as
+well (PR 497): near +7%, mid +4% (sun in front), near +7%, mid +6% (behind).
+
+Tried and left: specular occlusion from AO (Lagarde and de Rousiers 2014) moved near 4 points; the sun's bias (above);
+a global leaf-area scale (darkens the far hill 12%). Still open: what the gaps keep. Godot's SSAO assumes thick
+surfaces; visibility-bitmask GTAO (Therrien, Levesque and Gilet 2023, arXiv 2301.11376) treats each sample as a slab of
+given thickness, which suits blades; that is the raster thread's pass.
+
 ## Gusts rolling over meadows (research)
 
 What we have: `WeatherMap3D` already carries the turbulence the grass reads. Kaimal gust waves
