@@ -266,6 +266,28 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	done
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
+	echo "== smoke: GPU-culled MultiMesh with instance bones against skinned meshes (lavapipe)"
+	# 15 Dec: the cull tested each bone record of a rigged MultiMesh (TreeWind3D trees) as an instance and listed
+	# record indices, so the draw skinned trees past the last one (bones x too many) and lost the kept ones. The camera
+	# stands past the first two rows, so the kept stems start at a later instance; 8.9 dB before the fix.
+	p=docs/bench/instance_bones
+	bench_snapshot "$p"
+	for m in skeleton bones; do
+		VK_ICD_FILENAMES=$ICD timeout 600 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+			--resolution 320x180 -- --mode=$m --grid=6 --raster --cam-z=-3 --out="$OUT/smoke_ibones_$m.png" \
+			$([ $m = bones ] && echo --check-ref="$OUT/smoke_ibones_skeleton.png") >"$OUT/smoke_ibones_$m.log" 2>&1
+		rc=$?
+		[ $rc -ne 0 ] && break
+	done
+	bench_restore "$p"
+	if [ $rc -ne 0 ] || ! grep -q '^IB_MATCH .* PASS' "$OUT/smoke_ibones_bones.log"; then
+		grep '^IB_MATCH' "$OUT/smoke_ibones_bones.log"; result FAIL "smoke MultiMesh instance bones cull (rc=$rc; see $OUT/smoke_ibones_bones.log)"
+	else
+		result PASS "smoke MultiMesh instance bones cull ($(grep -o 'psnr=[0-9.]*' "$OUT/smoke_ibones_bones.log") vs skinned)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
 	echo "== smoke: XR stereo multiview frame (Native mobile interface, lavapipe)"
 	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated

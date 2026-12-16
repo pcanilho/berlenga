@@ -1700,6 +1700,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		if (inst->ray_only) {
+			continue; // A plant's far planes (mesh_set_parts_ray_planes()): raster draws its parts or its impostor.
+		}
 
 		if (!cutout_fill) {
 			// (another list: the camera's reach stays)
@@ -3137,6 +3140,9 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		}
 		if ((inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES)) || inst->mesh_instance.is_valid() || inst->mirror || inst->dither_fade) {
 			continue;
+		}
+		if (inst->assembly != 0) {
+			continue; // a mesh part: its vertex stage places it by its part records (the resolve's draw call has none)
 		}
 		if (info.uses_lightmap || info.cull_command != 0 || info.cluster_job != 0) {
 			continue;

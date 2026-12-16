@@ -3548,6 +3548,13 @@ void TreeGenerator::_fit_trunk_allometry() {
 		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f }, // Abies alba, n 534.
 		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f }, // Sorbus aucuparia, n 45.
 		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f }, // Carpinus betulus, n 9011.
+		// Hazel, a multi-stemmed shrub: the thickest stem's base diameter on the shrub's height, from Pajtik et al. 2025
+		// (Forest Ecosystems 13:100316, Table 2, 30 shrubs 1.5-7.9 m): woody mass on height (e^(-1.368 + 2.727 ln h),
+		// lambda 1.132) set equal to woody mass on the thickest stem's base diameter (e^(-6.674 + 2.442 ln d0) in mm,
+		// lambda 1.388) gives ln h = 0.1910 + 0.8955 ln d0 (cm), the mean shrub (6.9 cm at 6.8 m; measured 1.5-10.8 cm).
+		// Measured at the stem base, so at 1.3 m it bounds the stem from above. No crown bound: a shrub's crown rests
+		// on all its stems, not on the thickest.
+		{ PRESET_HAZEL, 0.1910f, 0.8955f, 0.0f, 0.0f },
 		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
 		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
 		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
@@ -3600,7 +3607,7 @@ void TreeGenerator::_fit_trunk_allometry() {
 		}
 	}
 	float r_crown = 0.0f;
-	if (!reach.is_empty()) {
+	if (!reach.is_empty() && row->calpha > 0.0f) {
 		reach.sort();
 		const float cr = reach[MIN(int(reach.size()) - 1, int(0.95f * float(reach.size())))];
 		r_crown = 0.01f * Math::exp((Math::log(MAX(cr, 0.1f)) - row->ca) / row->calpha) * 0.5f;
@@ -17795,6 +17802,7 @@ PackedFloat32Array TreeGenerator::_rig_data() const {
 		o[RIG_DIR_Z] = rb.dir.z;
 		o[RIG_GROUP] = float(b == 0 ? 0 : rb.group);
 		o[RIG_MASS] = float(rb.m0);
+		o[RIG_ATTACH] = rb.attach;
 	}
 	return d;
 }
@@ -18558,6 +18566,127 @@ void TreeGenerator::_cliff_turn(Builder &r_b) const {
 		}
 	}
 }
+
+// Shadow-only wood levels (docs/ideas/tree-shadow-levels.md): a tree's camera chain starts at 5 cm, so the near sun
+// cascades (texels 1.5-3 cm) drew its full wood, bark relief and all: a stand beech's 863 thousand bark triangles
+// against 22 thousand at 5 cm. These levels are drawn by shadow passes only (negative keys, the surface's own
+// vertices), at the near cascades' texels: the relief left out (millimetres deep, under a texel) and each piece of
+// wood simplified within a quarter of the level's error and half its radius (the wood shades itself); no wood is dropped at the
+// finer level, only twigs under 3 mm across (as the shrubs' first level) at the coarser. Fortnite's virtual shadow
+// maps draw hidden shadow proxies for its trees (Epic, Virtual Shadow Maps in Fortnite Battle Royale Chapter 4, 2023);
+// these keep the tree's own shape instead.
+// A thin shoot's tube at a shadow level: its rings along the axis simplified within p_tolerance (Douglas and Peucker
+// 1973 on the rings' centres and radii, as _build_tree() simplifies thin shoots against a quarter of their radius),
+// each kept pair of rings joined by the tube's own quads on its own vertices. A twig is narrower than a near cascade's
+// texel, so its shadow is a line: its axis may move by the level's error where its cross-section may not, and
+// meshoptimizer, which only knows the surface, either keeps every ring (error under half the radius) or collapses the
+// tube. Appends to r_indices and returns true when the part is one plain tube (_tube(): rings of p_sides + 1 vertices
+// from its first vertex, two triangles a side between rings, nothing else), else leaves it alone.
+static bool _tube_axis_shadow_level(const PackedVector3Array &p_verts, const PackedInt32Array &p_indices, const Vector4i &p_part, float p_tolerance, PackedInt32Array &r_indices) {
+	const int index_count = p_part.y;
+	const int vertex_count = p_part.w;
+	int sides = 0;
+	int rings = 0;
+	for (int s = 3; s <= 24 && sides == 0; s++) {
+		if (vertex_count % (s + 1) != 0) {
+			continue;
+		}
+		const int r = vertex_count / (s + 1);
+		if (r >= 3 && index_count == 6 * (r - 1) * s) {
+			sides = s;
+			rings = r;
+		}
+	}
+	if (sides == 0) {
+		return false;
+	}
+	const int base = p_part.z;
+	const int32_t *idx = p_indices.ptr() + p_part.x;
+	// The part must be exactly the tube's quads, in _tube()'s order, wound either way (_build_mesh() flips the bark to
+	// Godot's clockwise front faces before the LODs are made).
+	const bool flipped = idx[1] != base + 1;
+	for (int r = 0; r < rings - 1; r++) {
+		for (int s = 0; s < sides; s++) {
+			const int a = base + r * (sides + 1) + s;
+			const int b = a + sides + 1;
+			const int32_t *q = idx + (r * sides + s) * 6;
+			const int e1 = flipped ? b : a + 1, e2 = flipped ? a + 1 : b, e4 = flipped ? b : b + 1, e5 = flipped ? b + 1 : b;
+			if (q[0] != a || q[1] != e1 || q[2] != e2 || q[3] != a + 1 || q[4] != e4 || q[5] != e5) {
+				return false;
+			}
+		}
+	}
+	LocalVector<Vector3> centre;
+	LocalVector<float> radius;
+	centre.resize(rings);
+	radius.resize(rings);
+	for (int r = 0; r < rings; r++) {
+		Vector3 c;
+		for (int s = 0; s < sides; s++) {
+			c += p_verts[base + r * (sides + 1) + s];
+		}
+		c /= float(sides);
+		float rad = 0.0f;
+		for (int s = 0; s < sides; s++) {
+			rad += p_verts[base + r * (sides + 1) + s].distance_to(c);
+		}
+		centre[r] = c;
+		radius[r] = rad / float(sides);
+	}
+	LocalVector<uint8_t> keep;
+	keep.resize(rings);
+	for (int r = 0; r < rings; r++) {
+		keep[r] = 0;
+	}
+	keep[0] = keep[rings - 1] = 1;
+	LocalVector<Vector2i> todo;
+	todo.push_back(Vector2i(0, rings - 1));
+	while (!todo.is_empty()) {
+		const Vector2i span = todo[todo.size() - 1];
+		todo.resize(todo.size() - 1);
+		const Vector3 a = centre[span.x], b = centre[span.y];
+		const float len2 = a.distance_squared_to(b);
+		int worst = -1;
+		float worst_e = 0.0f;
+		for (int i = span.x + 1; i < span.y; i++) {
+			const float t = len2 > 1e-12f ? CLAMP((centre[i] - a).dot(b - a) / len2, 0.0f, 1.0f) : 0.0f;
+			// Each surface point moves by at most the axis' move plus the radius' change.
+			const float e = centre[i].distance_to(a.lerp(b, t)) + Math::abs(radius[i] - Math::lerp(radius[span.x], radius[span.y], t));
+			if (e > worst_e) {
+				worst_e = e;
+				worst = i;
+			}
+		}
+		if (worst >= 0 && worst_e > p_tolerance) {
+			keep[worst] = 1;
+			todo.push_back(Vector2i(span.x, worst));
+			todo.push_back(Vector2i(worst, span.y));
+		}
+	}
+	int prev = 0;
+	for (int r = 1; r < rings; r++) {
+		if (!keep[r]) {
+			continue;
+		}
+		for (int s = 0; s < sides; s++) {
+			const int a = base + prev * (sides + 1) + s;
+			const int b = base + r * (sides + 1) + s;
+			r_indices.push_back(a);
+			r_indices.push_back(flipped ? b : a + 1);
+			r_indices.push_back(flipped ? a + 1 : b);
+			r_indices.push_back(a + 1);
+			r_indices.push_back(flipped ? b : b + 1);
+			r_indices.push_back(flipped ? b + 1 : b);
+		}
+		prev = r;
+	}
+	return true;
+}
+
+static const TreeLod TREE_SHADOW_LODS[] = {
+	{ 0.012f, 1.0f, 0.0f },
+	{ 0.025f, 1.0f, 0.0015f },
+};
 
 Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	struct SpiralGuard {
@@ -23096,9 +23225,15 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
 				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
 				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
+				rb.bend_profile.push_back(Vector2(axis_offset[q] + nodes[q].length - s0, float(comp)));
 			}
 			if (q0 >= 0 && m_base > 1e-9 && comp > 0.0) {
 				rb.compliance = comp / m_base;
+				for (Vector2 &e : rb.bend_profile) {
+					e.y = float(double(e.y) / comp);
+				}
+			} else {
+				rb.bend_profile.clear();
 			}
 		}
 		// The root plate turns under the stem's foot (trees.md 8k). Detter et al. 2023 (Forests 14:533; 280 trees
@@ -23123,6 +23258,51 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			const double ei = double(WOOD_MODULUS) * Math::PI * double(r) * r * r * r * 0.25;
 			const double stem_c = rb.compliance > 0.0 ? rb.compliance : double(MAX(rb.length, 0.05f)) / (2.0 * ei);
 			rb.compliance = stem_c + 1.0 / k_root;
+			// The plate's tilt carries everything on the stem whole; the stem's own bend grows along it.
+			const double plate = (1.0 / k_root) / rb.compliance;
+			for (Vector2 &e : rb.bend_profile) {
+				e.y = float(plate + (1.0 - plate) * double(e.y));
+			}
+			rb.bend_profile.insert(0, Vector2(0.0f, float(plate)));
+		}
+		// Where each bone forks off its parent, the share of the parent's bend it inherits: a branch rides its parent's
+		// rotation at the fork, not at the parent's tip (Euler-Bernoulli: the slope at s is the integral of M / E I from
+		// the base to s), as beam models of trees join their branches (Kerzenmacher and Gardiner 1998, Sellier and
+		// Fourcaud 2005). Joined at the base joint whole, three stems forking within a metre of each other each took the
+		// others' full bends, and an oak's limb tips moved a metre in a 10 m/s wind while its trunk top moved 16 cm.
+		// A bone with no profile (no axis) is a tapering-free beam under a load at its tip: 2 E I / L is its stiffness,
+		// and its slope at s is (2 s L - s^2) / L^2 of the tip's.
+		for (uint32_t b = 1; b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.parent <= 0) {
+				continue;
+			}
+			const RigBone &pb = rig[rb.parent];
+			const float len = MAX(pb.length, 1e-4f);
+			const float s = CLAMP((rb.pivot - pb.pivot).dot(pb.dir), 0.0f, len);
+			if (s >= len - 1e-3f) {
+				rb.attach = 1.0f;
+				continue;
+			}
+			if (pb.bend_profile.is_empty()) {
+				const float x = s / len;
+				rb.attach = 2.0f * x - x * x;
+				continue;
+			}
+			// Linear between the profile's points (the share at a node's end), from 0 at the pivot.
+			float prev_s = 0.0f;
+			float prev_v = 0.0f;
+			float share = pb.bend_profile[pb.bend_profile.size() - 1].y;
+			for (const Vector2 &e : pb.bend_profile) {
+				if (s <= e.x) {
+					const float t = e.x > prev_s + 1e-6f ? (s - prev_s) / (e.x - prev_s) : 1.0f;
+					share = Math::lerp(prev_v, float(e.y), CLAMP(t, 0.0f, 1.0f));
+					break;
+				}
+				prev_s = e.x;
+				prev_v = e.y;
+			}
+			rb.attach = CLAMP(share, 0.0f, 1.0f);
 		}
 	}
 
@@ -23207,6 +23387,28 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	PackedVector3Array bark_profile_verts;
 	PackedColorArray bark_profile_colors;
 	Builder glaze_ice; // The glaze's ice (glaze_mm > 0), built from the finished bark.
+	// Each bone's reach: the furthest vertex skinned to it (any weight), from its pivot, in tree space. TreeWind3D bounds
+	// how far a pose moves the tree's vertices from it (tree_bone_reach), with no read-back of the mesh.
+	PackedFloat32Array bone_reach;
+	if (rigged) {
+		bone_reach.resize(rig.size());
+		bone_reach.fill(0.0f);
+	}
+	auto add_bone_reach = [&](const Builder &p_b) {
+		const int nv = p_b.verts.size();
+		if (bone_reach.is_empty() || p_b.bones.size() != nv * 4 || p_b.weights.size() != nv * 4) {
+			return;
+		}
+		float *reach = bone_reach.ptrw();
+		for (int v = 0; v < nv; v++) {
+			for (int k = 0; k < 4; k++) {
+				const int bone = p_b.bones[v * 4 + k];
+				if (p_b.weights[v * 4 + k] > 0.0f && bone >= 0 && bone < bone_reach.size()) {
+					reach[bone] = MAX(reach[bone], p_b.verts[v].distance_to(rig[bone].pivot));
+				}
+			}
+		}
+	};
 	for (int s = 0; s < 10; s++) {
 		Builder &b = *builders[s];
 		// A far mesh whose leaves are all shoots (parts) still makes the leaf material, for the shoots and the near mesh
@@ -23592,6 +23794,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (rigged) {
 				arrays[Mesh::ARRAY_BONES] = b.bones;
 				arrays[Mesh::ARRAY_WEIGHTS] = b.weights;
+				add_bone_reach(b);
 			}
 			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, surface_flags);
 			if (s == 0 && glaze_mm > 0.0f) {
@@ -23876,6 +24079,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 	}
 	if (!glaze_ice.indices.is_empty()) {
+		add_bone_reach(glaze_ice);
 		_glaze_surface(mesh, glaze_ice, material_source, static_materials);
 	}
 	if (rigged && static_materials.size() == mesh->get_surface_count()) {
@@ -23892,6 +24096,10 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// (TREE_LODS' keep), the kept ones grown to keep the leaf area (Cook et al. 2007).
 		mesh->set_parts_thinning(far_shoots ? 0.5f : 1.0f);
 		mesh->set_parts(parts);
+		if (far_shoots && ray_planes) {
+			// The path tracer's last level past the thinned shoots: three crossed opacity-micromap planes (step 7d).
+			PlantGenerator::add_ray_planes(mesh);
+		}
 	}
 	shoot_parts = Array();
 	shoot_sites.clear();
@@ -23963,6 +24171,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	}
 	if (rigged) {
 		mesh->set_meta(SNAME("tree_rig"), _rig_data());
+		mesh->set_meta(SNAME("tree_bone_reach"), bone_reach);
 		// The crown's spread (95th percentile of the leaves' reach), for the snow it holds (TreeWind3D; trees.md 5al).
 		mesh->set_meta(SNAME("tree_crown_radius"), crown_radius);
 		const LocalVector<CapSite> merged = _merged_cap_sites();
@@ -24013,18 +24222,6 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	return mesh;
 }
 
-// Shadow-only wood levels (docs/ideas/tree-shadow-levels.md): a tree's camera chain starts at 5 cm, so the near sun
-// cascades (texels 1.5-3 cm) drew its full wood, bark relief and all: a stand beech's 863 thousand bark triangles
-// against 22 thousand at 5 cm. These levels are drawn by shadow passes only (negative keys, the surface's own
-// vertices), at the near cascades' texels: the relief left out (millimetres deep, under a texel) and each piece of
-// wood simplified within a quarter of the level's error and half its radius (the wood shades itself); no wood is dropped at the
-// finer level, only twigs under 3 mm across (as the shrubs' first level) at the coarser. Fortnite's virtual shadow
-// maps draw hidden shadow proxies for its trees (Epic, Virtual Shadow Maps in Fortnite Battle Royale Chapter 4, 2023);
-// these keep the tree's own shape instead.
-static const TreeLod TREE_SHADOW_LODS[] = {
-	{ 0.012f, 1.0f, 0.0f },
-	{ 0.025f, 1.0f, 0.0015f },
-};
 
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
@@ -24086,6 +24283,16 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 				// drawn bark. At the full error the trunks' self-shadow moved (stand bench inside view, 25.61 -> 25.57 dB
 				// against a 16384 px shadow map; at a quarter 25.61, the same as without the levels).
 				const float err = MIN(shadow_only ? 0.25f * level.error : level.error, 0.5f * p_bark.part_size[i]);
+				// Thin shoots (under a centimetre of radius): their rings along the axis within the level's whole error
+				// (_tube_axis_shadow_level()). A twig is thinner than the cascade's texel, so its shadow is a line that may
+				// move by the error; the quarter above is for wood that shades itself (beech stand, 15 Dec: 62.73 M ->
+				// 61.57 M shadow triangles, 25.617 -> 25.615 dB against the ground truth).
+				if (shadow_only && p_bark.part_size[i] < 0.01f) {
+					const bool hit = _tube_axis_shadow_level(p_bark.verts, p_bark.indices, pt, level.error, simplified);
+					if (hit) {
+						continue;
+					}
+				}
 				out.resize(pt.y);
 				float got = 0.0f;
 				size_t n = pt.y;
@@ -27265,6 +27472,7 @@ Dictionary TreeGenerator::_source_state() const {
 	s["needle_sprays"] = needle_sprays;
 	s["skip_lods"] = skip_lods;
 	s["shoot_instancing"] = shoot_instancing;
+	s["ray_planes"] = ray_planes;
 	s["bark_relief"] = bark_relief;
 	s["rigged"] = rigged;
 	s["decay_class"] = decay_class;
@@ -27396,6 +27604,7 @@ void TreeGenerator::_restore_source_state(const Dictionary &p_state) {
 	needle_sprays = p_state.get("needle_sprays", needle_sprays);
 	skip_lods = p_state.get("skip_lods", skip_lods);
 	shoot_instancing = p_state.get("shoot_instancing", shoot_instancing);
+	ray_planes = p_state.get("ray_planes", ray_planes);
 	bark_relief = p_state.get("bark_relief", bark_relief);
 	rigged = p_state.get("rigged", rigged);
 	decay_class = p_state.get("decay_class", decay_class);
@@ -27547,6 +27756,7 @@ void TreeGenerator::_copy_generation_state(const TreeGenerator &p_from) {
 	needle_sprays = p_from.needle_sprays;
 	skip_lods = p_from.skip_lods;
 	shoot_instancing = p_from.shoot_instancing;
+	ray_planes = p_from.ray_planes;
 	bark_relief = p_from.bark_relief;
 	rigged = p_from.rigged;
 	decay_class = p_from.decay_class;
@@ -31025,6 +31235,8 @@ void TreeGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_near_leaf_detail"), &TreeGenerator::get_near_leaf_detail);
 	ClassDB::bind_method(D_METHOD("set_shoot_instancing", "on"), &TreeGenerator::set_shoot_instancing);
 	ClassDB::bind_method(D_METHOD("get_shoot_instancing"), &TreeGenerator::get_shoot_instancing);
+	ClassDB::bind_method(D_METHOD("set_ray_planes", "on"), &TreeGenerator::set_ray_planes);
+	ClassDB::bind_method(D_METHOD("get_ray_planes"), &TreeGenerator::get_ray_planes);
 	ClassDB::bind_method(D_METHOD("set_far_lod1", "enabled"), &TreeGenerator::set_far_lod1);
 	ClassDB::bind_method(D_METHOD("get_far_lod1"), &TreeGenerator::get_far_lod1);
 	ClassDB::bind_method(D_METHOD("request_near_mesh", "key", "variant"), &TreeGenerator::request_near_mesh);
@@ -31141,6 +31353,7 @@ void TreeGenerator::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "near_leaf_range", PROPERTY_HINT_RANGE, "0,200,0.5,suffix:m"), "set_near_leaf_range", "get_near_leaf_range");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "near_leaf_detail"), "set_near_leaf_detail", "get_near_leaf_detail");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shoot_instancing"), "set_shoot_instancing", "get_shoot_instancing");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_planes"), "set_ray_planes", "get_ray_planes");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_lod1"), "set_far_lod1", "get_far_lod1");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_far_meshes"), "set_light_far_meshes", "get_light_far_meshes");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "forest_spacing", PROPERTY_HINT_RANGE, "1,20,0.1,suffix:m"), "set_forest_spacing", "get_forest_spacing");
@@ -31310,6 +31523,7 @@ void TreeGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(RIG_DIR_Z);
 	BIND_ENUM_CONSTANT(RIG_GROUP);
 	BIND_ENUM_CONSTANT(RIG_MASS);
+	BIND_ENUM_CONSTANT(RIG_ATTACH);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_ALTERNATE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_OPPOSITE);
 	BIND_ENUM_CONSTANT(PHYLLOTAXIS_WHORLED);

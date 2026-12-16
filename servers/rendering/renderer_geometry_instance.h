@@ -84,6 +84,8 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) {}
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) {}
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
+	virtual void set_rt_rest_variant_set(uint64_t p_set) {}
+	virtual void set_rt_rest_variant_source(bool p_source) {}
 	// Draw this part MultiMesh's mesh under each record of the base MultiMesh (RenderingServer.mesh_set_parts), each
 	// record drawing every part record; RID(): draw the base. Only when the renderer supports it
 	// (RendererSceneRender::geometry_instance_supports_assembly_parts()).
@@ -91,6 +93,8 @@ public:
 	// A part of a single instance's mesh (RenderingServer.mesh_set_parts): the instance's transform is the assembly's
 	// (the shaders' ASSEMBLY_MATRIX), not its records'.
 	virtual void set_assembly_single_owner(bool p_enable) {}
+	// Drawn by the path tracer only (a plant's far planes, RenderingServer.mesh_set_parts_ray_planes): raster skips it.
+	virtual void set_ray_only(bool p_enable) {}
 	// Nonzero: this instance and others with the same id are one assembly (a mesh and its parts), whose geometry
 	// updates must not be split across frames (the path tracer's dynamic BLAS scheduler holds or updates them together).
 	virtual void set_assembly_group(uint32_t p_group) {}
@@ -123,6 +127,9 @@ public:
 	bool rt_shadows_only = false; // cast_shadows == SHADOW_CASTING_SETTING_SHADOWS_ONLY.
 	bool rt_self_shadowing = false; // cast_shadows == SHADOW_CASTING_SETTING_SELF_SHADOWING.
 	RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO; // AUTO follows the shader's rt_blas render mode.
+	// instance_set_rt_rest_variants(): its variant set's key (RendererSceneRender::RTCullData::rest_variant_sets), 0 for none.
+	uint64_t rt_rest_variant_set = 0;
+	bool rt_rest_variant_source = false; // A rest variant: captured once with IN_RT_REST, never traced on its own.
 
 	bool fade_near = false;
 	float fade_near_begin = 0;
@@ -184,6 +191,8 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) override;
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) override;
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) override;
+	virtual void set_rt_rest_variant_set(uint64_t p_set) override;
+	virtual void set_rt_rest_variant_source(bool p_source) override;
 
 	virtual void reset_motion_vectors() override;
 

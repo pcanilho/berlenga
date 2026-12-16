@@ -96,7 +96,8 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    records' reach (the farthest a record's mesh reaches from its origin, `MultiMesh.reach` in RD storage), with s the
    scale at the job's deepest band (GPU cull) or the part mesh's deepest level (the owner mesh's AABB). A part draw's
    band starts at band x count x views, as the cull fill writes multi-view jobs.
-7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
+7. **Far trees: clustered LOD + opacity micromaps** (Paulo's pick 15 Dec 10:24Z, replacing "voxels next"). The research
+   that led to it, kept below, first read the voxel option: Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
    bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
    stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.
    Research 15 Dec (latest first):
@@ -121,6 +122,64 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    at this scale uses clustered triangle LOD, OMMs and aggregates. A voxel far LOD here would need its own traced form
    (procedural AABB hit groups over bricks, or a triangle/OMM stand-in), or the path tracer and raster would disagree,
    as UE's shadows do.
+   Plan, from the NVIDIA paper's model mapped onto what the fork has (15 Dec, fork main 8f57f5cc):
+   - Where the path tracer is now. A rested part under records is one merged BLAS of all P part records at the
+     instance's level (the level of the MultiMesh's nearest point), entered once per owner record. Far trees trace
+     every shoot at near-tree detail, which raster thins (step 6). A captured (wind) part is one capture of every
+     owner record's thinned parts at that one level. The merged MultiMesh BLASes carry no opacity micromap
+     (opacity-micromaps.md left merged MultiMeshes as a follow-up), so every leaf hit runs the any-hit.
+   - 7a. **Per-record levels in the path tracer** (the paper's clustered LOD at the granularity the fork already
+     has, raster's thinning bands). Each owner record takes the level raster's cull gives it (multimesh_cull.glsl:
+     the gap to the record's box times the LOD multiplier, against the part mesh's switch lengths scaled by the
+     record), never finer than the instance's. A level's merged BLAS holds the first parts_thinned(P, step, level)
+     part records at that mesh LOD, each grown by sqrt(P / kept) about its origin as the vertex shader grows it; it is
+     shared by every owner record and every instance at that level (one entry per part MultiMesh, surface and level).
+     Hits take the growth back when they put the part record's transform back (FLAG_INSTANCE_XFORM), so vertex()
+     sees what raster's MODEL_MATRIX gives. The path tracer then traces what raster draws, at the paper's 1 px rule
+     (Godot's screen-space edge test).
+   - 7b. **Micromaps on merged MultiMesh BLASes**: a copy's triangles are the source's in order, so the merged
+     BLAS's micromap index buffer is the surface micromap's replicated per copy (as the replicated index buffer is),
+     per mesh LOD (a micromap is baked per LOD index buffer). Two-state on indirect rays (Indiana Jones, Valence).
+   - 7c. **Rigid past an animation cutoff**: the capture holds only the owner records near enough for wind to show
+     (the paper bounds animation error in screen space); farther records take 7a's rested levels.
+   - 7d. **Last level, three opacity-micromap planes per plant**: past the coarsest thinned level, a tree becomes
+     three perpendicular quads through its crown with a two-state micromap of its coverage and baked shading per
+     micro-triangle (the paper's final level, used only when cheaper than the triangles at 4 px of error). Raster
+     keeps HLOD impostors there; the planes are the traced form of the same far tree.
+     Paulo's pick (15 Dec 20:18Z, card): the planes, as the paper has them. Built (15 Dec):
+     - Engine: `RenderingServer.mesh_set_parts_ray_planes(mesh, planes_multimesh, error)` / `ArrayMesh.ray_planes`
+       + `ray_planes_error`. The scene cull adds the planes as one more part under records, ray-only (raster's
+       `_fill_render_list` skips it). Per owner record, `MeshStorage::ray_planes_take()` tests the planes' error,
+       scaled by the record, against the gap to the whole plant's box at 4 x the LOD threshold (the paper's 4 px):
+       the planes part enters that record and every other part leaves it out, so exactly one form traces it. Planes
+       stay out for an assembly whose parts are captured (wind; a capture holds every owner record) and without
+       `rendering/pathtracing/mesh_lod`.
+     - Bake: `PlantGenerator.add_ray_planes(mesh, size)`: the parts alone (not the trunk), flattened, rastered
+       orthographically onto planes X, Y, Z through their box centre, 4 x 4 samples a texel. Alpha is the coverage
+       dithered to two states (4 x 4 Bayer), so the runtime opacity micromap bake makes a two-state micromap whose
+       mean opacity is the parts'; albedo, back light and tangent-space normal of the nearest leaf on each side (two
+       atlas rows, the shader picks by FRONT_FACING). Error = the parts' area-weighted mean distance to their nearest
+       plane (a geometric error, as the LOD edge lengths are). Shader keeps the leaf shader's per-tree crown tone
+       (ASSEMBLY_MATRIX hash). Not baked: fire/wear state.
+     - Crown energy (16 Dec, after the first planes came out about a quarter brighter than the shoots on lavapipe,
+       sun and sky alike). Two causes. (1) The bake read the leaf shader's `crown_tint_variation` as 0, since
+       `get_shader_parameter()` is nil for a uniform left at its default: every far tree took the untinted tone
+       (HLOD impostors too). Uniforms now fall back to the shader's default; planes' albedo matches the shoots within
+       1%. (2) The shoots shade each other through the whole crown; three planes only where a ray crosses another
+       plane. As prefiltered occlusion (Lacewell, Burley, Boulos and Shirley 2008), each texel's face scales by the
+       ratio of its leaves' visibility among the shoots (13 sky directions, exact, from 1024 x 1024 depth maps of
+       the parts along each; 512 lit 3-10% more leaves) to the planes' own visibility at the texel (the other two
+       planes' coverage), per side: reflection by the lights on the face's side, back light by those beyond.
+       That ratio alone came out about 15% too dark under the sky: what the shoots intercept they partly scatter on
+       (the path tracer's bounces), so it is taken to the power sqrt(1 - sigma), sigma the leaves' reflectance plus
+       transmittance per channel (Goudriaan 1977's extinction for scattering leaves). Lavapipe, 7 deer-wood beech
+       at 250 m, crown mean sRGB, planes vs shoots: 110/140/90 vs 110/142/84 (shoots launch to launch 1-2 levels);
+       before: 134/155/113 vs 112/141/90. Sun-only checks on lavapipe were unusable (linear output with no sky came
+       out red), so the 4090 A/B judges the sun-lit side.
+     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v15 /
+       plant_variants_v12 (v13/v10 before the fork-bend rigs merged).
+   Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
+   stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
 
 ## Shared steps (modules/vegetation/plant_parts.h)

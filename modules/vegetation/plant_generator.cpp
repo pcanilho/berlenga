@@ -7873,7 +7873,7 @@ float weather_wetness_at(vec3 p_world_pos) {
 	code += BaseMaterial3D::get_frost_sampling_code();
 	code += R"(
 
-global uniform vec4 grass_wind; // xy: fallback wind (m/s, x and z), z: the grass's response (rad per m/s).
+global uniform vec4 grass_wind; // xy: fallback wind (m/s, x and z), z: GrassField3D.wind_response (0.12: the measured bend).
 
 vec3 plant_air_wind(vec3 wp, float h) {
 	if (weather_map_rect.z > 0.0) {
@@ -7885,8 +7885,18 @@ vec3 plant_air_wind(vec3 wp, float h) {
 		return vec3(0.0);
 	}
 	vec2 d = w / s;
-	float phase = dot(wp.xz, d) * 0.12 - TIME * s * 0.12;
-	float g = 1.0 + 0.45 * sin(phase) + 0.2 * sin(phase * 2.7 + dot(wp.xz, vec2(-d.y, d.x)) * 0.2);
+	// No weather map: the along-wind gusts as GrassField3D's vegetation_kaimal_gusts() (the same code): four waves
+	// spanning the Kaimal spectrum (L 56.7 m, as the weather's gust waves) at the canopy top's turbulence intensity 0.3
+	// (Finnigan 2000), frozen in the flow and carried at the mean wind (Taylor).
+	float al = dot(wp.xz, d);
+	float g = 1.0;
+	float n = 0.02;
+	for (int i = 0; i < 4; i++) {
+		float x = n * 56.7 / max(s, 0.3);
+		float f = 4.0 * x / pow(1.0 + 6.0 * x, 5.0 / 3.0);
+		g += 0.3 * sqrt(2.0 * f * 1.0986) * cos(6.2832 * n * (al / max(s, 0.3) - TIME) + float(i) * 2.1);
+		n *= 3.0;
+	}
 	return vec3(w.x, 0.0, w.y) * g;
 }
 
@@ -7916,11 +7926,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v11"; // v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v15"; // v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v8"; // v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v12"; // v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8315,7 +8325,12 @@ uniform vec3 base_color : source_color = vec3(1.0);
 uniform vec3 backlight_color : source_color = vec3(0.0);
 uniform float roughness = 0.7;
 uniform vec3 dead_color : source_color = vec3(0.36, 0.24, 0.11);
-uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as much.
+uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as much (trample and snow; not the wind).
+// The wind's bend (docs/ideas/plant-generator.md, "Wind from measured values"): the lean (rad, tip offset over height) as
+// wind_bend U^2 with U at the plant's top (drag quadratic in the wind), or wind_lin U for a crown that streamlines
+// (wind_lin > 0). PlantGenerator sets both from measurements; the default is the measured herb (alfalfa).
+uniform float wind_bend = 0.0021;
+uniform float wind_lin = 0.0;
 uniform float height = 0.3; // The plant's height, for the wind profile and the flutter.
 uniform float sway_hz = 1.0; // The plant's first natural frequency (PlantGenerator::_sway_of()).
 uniform float sway_damping = 0.15; // Its damping ratio.
@@ -8462,8 +8477,19 @@ vec3 rotate_about(vec3 v, vec3 axis, float a) {
 // grass_weather_wind(): the Kaimal along-wind spectral density at f0 (integral length 56.7 / U, as the weather's gust
 // waves) over the oscillator's band pi f0 / (4 zeta). Turbulence intensity from the weather (0.3 without one:
 // Finnigan 2000, canopy top). Times the plant's response, capped.
+// The lean at wind speed ws (rad) and its slope (rad per m/s, what a gust of 1 m/s adds), scaled by
+// GrassField3D.wind_response over its measured default 0.12.
+float plant_lean(float ws) {
+	float sc = grass_wind.z > 0.0 ? grass_wind.z / 0.12 : 1.0;
+	return sc * (wind_lin > 0.0 ? wind_lin * ws : wind_bend * ws * ws);
+}
+float plant_lean_slope(float ws) {
+	float sc = grass_wind.z > 0.0 ? grass_wind.z / 0.12 : 1.0;
+	return sc * (wind_lin > 0.0 ? wind_lin : 2.0 * wind_bend * ws);
+}
+
 float plant_sway_amp(float ws) {
-	float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
+	float resp = plant_lean_slope(ws);
 	float f0 = sway_hz;
 	float zeta = sway_damping;
 	float ti = weather_map_rect.z > 0.0 && weather_wind_info.z > 0.0 ? weather_wind_info.z : 0.3;
@@ -8471,7 +8497,7 @@ float plant_sway_amp(float ws) {
 	float lu = 56.7 / max(ws, 0.3);
 	float density = sigma * sigma * 4.0 * lu / pow(1.0 + 6.0 * f0 * lu, 5.0 / 3.0);
 	float res = sqrt(density * 3.1416 * f0 / (4.0 * zeta));
-	return min(res * resp, 0.6);
+	return min(res * resp, 0.6); // A guard: a third of the way to flat.
 }
 
 // Once per plant per frame, in compute (docs/ideas/gpu-driven-plants.md): everything vertex() reads at the plant's
@@ -8480,7 +8506,7 @@ float plant_sway_amp(float ws) {
 // state (x, z), the resonant sway's amplitude.
 void instance_state() {
 	vec3 root = MODEL_MATRIX[3].xyz;
-	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height * 0.66, 0.05));
+	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height, 0.05)); // At the top: the measured laws are in U(h).
 	float far_scale = INSTANCE_CUSTOM.y > 0.0 ? vegetation_far_scale(INSTANCE_CUSTOM, length(root - MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) : 1.0;
 	STATE_0 = vec4(lw, far_scale);
 	STATE_1 = vec4(grass_ground_opened(root.xz), snow_press(snow_pack_at(root), stiffness));
@@ -8551,11 +8577,10 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 	vec3 go = st ? s1.xyz : grass_ground_opened(root.xz);
 	float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
 	if (w > 0.0) {
-		float resp = (grass_wind.z > 0.0 ? grass_wind.z : 0.12) / max(stiffness, 0.05);
-		vec3 wind = st ? s0.xyz : to_local * plant_wind(root, max(height * 0.66, 0.05));
+		vec3 wind = st ? s0.xyz : to_local * plant_wind(root, max(height, 0.05));
 		vec2 wl = wind.xz;
 		float ws = length(wl);
-		vec2 off = ws > 1e-4 ? wl / ws * min(ws * resp, 1.1) : vec2(0.0);
+		vec2 off = ws > 1e-4 ? wl / ws * min(plant_lean(ws), 1.1) : vec2(0.0);
 		// Bodies: the trample field lays the plant down along the push, replacing the wind where
 		// it is set. Each basal organ (a frond, a cane, a tiller) turns about its own base, whose
 		// place uv2.y carries; the push's direction comes from the field at that base and at this
@@ -8641,11 +8666,8 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		if (!rigid_sway) {
 			v.y = max(v.y, min(rest_y, 0.01 * w));
 		}
-		// Leaf flutter: a few millimetres along the normal, out of phase across the plant.
-		float ph = dot(rest_world, vec3(7.1, 3.3, 5.7));
-		if (!rigid_sway) {
-			v += n * sin(time * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
-		}
+		// No hand-set flutter on top (it had no measurement behind it): the leaves' own flutter is the cards' measured
+		// torsion above (Tadrist et al. 2015, 2018), the plant's motion the measured bend and sway.
 	}
 	// Far distance (docs/ideas/plant-generator.md, stage 6): VegetationField3D gives each instance
 	// its blue-noise rank among the plants kept there (x) and its species' range (y). The share
@@ -8887,6 +8909,7 @@ void PlantGenerator::free_shaders() {
 	shaders[4].unref();
 	impostor_shader.unref();
 	impostor_shader_filtered.unref();
+	ray_planes_shader.unref();
 }
 
 // Climber leaves for the trees' vines, one leaf per mesh (docs/ideas/plant-generator.md,
@@ -10598,10 +10621,28 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 			mat->set_shader_parameter("sway_hz", CLAMP(hz, 0.3f, 4.0f));
 			mat->set_shader_parameter("sway_damping", damping);
 		}
-		// Stiffer the bigger and woodier: bramble canes and bracken stipes barely lean in the wind. Bamboo from the
-		// culm above: crown drag F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on
-		// about 12 m2 of crown, 35 N at 7 m/s, at 10 m on EI 2.1e4 N m2 tilts the top F L^2 / (2 EI) = 0.084 rad, the
-		// response 0.012 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.012 = 10.
+		// The wind's bend (docs/ideas/plant-generator.md, "Wind from measured values"; Paulo 15 Dec: all vegetation
+		// wind from measured data). A stem's lean is its drag moment over its stiffness (Dupont et al. 2010, JFM 652,
+		// Eq. 2.2): quadratic in the wind at the canopy top.
+		// - Herbs (and every plant with no measurement of its own) as alfalfa, measured: tip motion 0.0232 of the
+		//   height (standard deviation) at 2.9 m/s, the wind's own 0.65 of its mean (Dupont et al. 2010, Table 2,
+		//   against Py et al. 2006's field records): lean = k U^2 with 2 k U (0.65 U) = 0.0232, k = 0.0021.
+		// - Grasses, sedges and rushes as wheat: the same canopy drag (Cd 0.2, LAI 3 for both, Dupont et al. 2010,
+		//   Table 1) on the measured stem stiffness, 0.41 N/m against alfalfa's 0.17 (Py, de Langre and Moulia 2006,
+		//   JFM 568, Table 1): k = 0.0021 x 0.17 / 0.41 = 0.00087.
+		// - Bamboo, a crown that streamlines (drag about linear in U: Vogel exponent about -1, Vogel 1989): crown drag
+		//   F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on about 12 m2 of crown, 35 N
+		//   at 7 m/s, at 10 m on EI 2.1e4 N m2 tilts the top F L^2 / (2 EI) = 0.084 rad: 0.012 rad per m/s.
+		// - Mats on the ground (mosses, crusts, litter, mushrooms, floating leaves, stonecrop): no stem to bend.
+		// Height drops out within a group: the stiffness goes as m f0^2 h (Dupont et al. 2010, Eq. 2.3) with f0 ~ h^-1/2
+		// (de Langre 2019), so k does not change with the plant's size.
+		{
+			const bool mat_plant = preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset);
+			const bool grass_like = preset == PRESET_SEDGE || preset == PRESET_NODDING_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
+			mat->set_shader_parameter("wind_bend", mat_plant ? 0.0f : (grass_like ? 0.0021f * 0.17f / 0.41f : 0.0021f));
+			mat->set_shader_parameter("wind_lin", preset == PRESET_BAMBOO ? 0.012f : 0.0f);
+		}
+		// Trample and snow (not the wind): stiffer the bigger and woodier, bramble canes and bracken stipes.
 		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 	}
@@ -12470,6 +12511,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(CLIMBER_IVY_ADULT);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_impostor", "mesh", "frames", "frame_size"), &PlantGenerator::make_impostor, DEFVAL(8), DEFVAL(64));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("flatten_parts", "mesh"), &PlantGenerator::flatten_parts);
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_planes", "mesh", "size"), &PlantGenerator::add_ray_planes, DEFVAL(256));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_displacement_bound", "mesh"), &PlantGenerator::get_displacement_bound);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_impostors", "species", "range", "frames", "frame_size"), &PlantGenerator::add_impostors, DEFVAL(8), DEFVAL(64));

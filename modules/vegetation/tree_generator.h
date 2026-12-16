@@ -387,6 +387,10 @@ private:
 		int segment = 0; // Segment of a split stem.
 		int group = 0; // First bone of its axis.
 		double compliance = 0.0; // Radians per N m at its base.
+		// Along the bone: the share of its bend reached by each node's end (offset from the pivot, share), from its
+		// compliance profile; a branch off it inherits the share at its fork (RIG_ATTACH).
+		LocalVector<Vector2> bend_profile;
+		float attach = 1.0f;
 		bool stem = false;
 		// Accumulated over everything the bone carries: drag area (and its first moment), mass
 		// (and its first and second moments).
@@ -638,6 +642,9 @@ private:
 	// Instanced shoots (trees.md 9j, Paulo's pick 14 Dec): a broadleaf near mesh's leafy twigs drawn as a dozen shoot
 	// prototypes placed by transform (the mesh's parts, ArrayMesh.parts), not as each leaf's own vertices. On by default.
 	bool shoot_instancing = true;
+	// Far meshes with instanced shoots carry three crossed opacity-micromap planes of their shoots (ArrayMesh.ray_planes,
+	// PlantGenerator::add_ray_planes()): the path tracer's last level of a far tree (plant-assemblies.md step 7d). On by default.
+	bool ray_planes = true;
 	// Cloud and other memory-bound still shots: far meshes start one LOD level further (the second: 15% of the leaves,
 	// wood from a centimetre, no bark relief), a quarter of the far memory. Off by default: the path tracer shows the
 	// fine shoots' shade in a crown (an olive's lit up without them).
@@ -1042,7 +1049,7 @@ public:
 	static constexpr float MOSS_SHELL_MIN_RADIUS = 0.05f;
 	static constexpr float BARK_TILE = 0.4f; // Metres of bark one texture tile covers.
 	static constexpr float LICHEN_TILE = 0.6f; // Metres of bark the lichen layer's tile covers.
-	static constexpr int RIG_STRIDE = 18;
+	static constexpr int RIG_STRIDE = 19;
 	// Rig record layout (Mesh meta "tree_rig", RIG_STRIDE floats per bone).
 	enum RigField {
 		RIG_PARENT,
@@ -1063,6 +1070,9 @@ public:
 		RIG_DIR_Z,
 		RIG_GROUP, // First bone of its stem (segments sway as one mode), else the bone itself.
 		RIG_MASS, // kg carried.
+		// The share of its parent's bend the bone's pivot takes: the parent's rotation where it forks off (Euler-Bernoulli,
+		// the integral of M / E I from the parent's base to the fork), 1 at the parent's tip.
+		RIG_ATTACH,
 	};
 
 private:
@@ -1320,6 +1330,8 @@ public:
 	float get_near_leaf_range() const { return near_leaf_range; }
 	void set_shoot_instancing(bool p_on) { shoot_instancing = p_on; }
 	bool get_shoot_instancing() const { return shoot_instancing; }
+	void set_ray_planes(bool p_on) { ray_planes = p_on; }
+	bool get_ray_planes() const { return ray_planes; }
 	void set_near_leaf_detail(bool p_on) {
 		near_leaf_detail = p_on;
 		mesh_cache.clear();
