@@ -198,6 +198,9 @@ Silver grass field, 12 m camera jump at frame 29, 480x270 lavapipe (docs/bench/p
 
 - 40 dB is this scene's floor between two runs of one path (wind and dithering). The vertex path's own LODs draw more
   than full detail (their flattened cards cover more).
+- Meadow gate (960x540, the 15 Dec bench) on this head: pages at the default bound vs the vertex path +0.1% cover,
+  40 dB at frames 40 and 50 (15 Dec: -0.8%, 31.9 dB against the reference). Whole field walking at 4 m/s, all four
+  species, full detail: cover within 1% of the vertex path at full detail, differences are single alpha-tested pixels.
 - What the default loses is silver's flower-head surface (no leaf cards, so it keeps the coverage-bound hierarchy):
   16 px² is a large share of a far plume at 480x270. The bound in pixels shrinks in world size as the resolution grows,
   so the 4090 lines at 2560x1440 pick the default as planned (4, 16, 0).
