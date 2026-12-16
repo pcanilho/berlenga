@@ -29,6 +29,8 @@
 // compressed scans survive rebuilds. Bump it when the compressor (thirdparty/cvtt, modules/cvtt) or how this file calls
 // it changes, so pieces of the old output are not read.
 static constexpr uint32_t SCAN_BC7_VERSION = 1;
+// The same for the normal maps' BC5 (modules/betsy's BC4 encoder, one block per channel).
+static constexpr uint32_t SCAN_BC5_VERSION = 1;
 
 static Mutex scan_stats_mutex;
 static ScanTextureStats scan_stats;
@@ -40,22 +42,28 @@ ScanTextureStats scan_texture_get_stats() {
 
 void scan_texture_print_stats(const String &p_who) {
 	const ScanTextureStats s = scan_texture_get_stats();
-	print_line(vformat("%s: scans BC7 %d compressed (%.1f s), %d from the world cache, %d uncompressed; %.0f MB as RGBA8 -> %.0f MB.",
+	print_line(vformat("%s: scans BC7/BC5 %d compressed (%.1f s), %d from the world cache, %d uncompressed; %.0f MB as RGBA8 -> %.0f MB.",
 			p_who, s.compressed, s.compress_seconds, s.cached, s.uncompressed, double(s.bytes_before) / 1048576.0, double(s.bytes_after) / 1048576.0));
 }
 
-static bool _scan_bc7_wanted() {
+static bool _scan_compress_wanted(bool p_normal) {
 	if (!bool(GLOBAL_GET("rendering/textures/scans/compress"))) {
 		return false;
 	}
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	// The Compatibility renderer and devices without BC (mobile) keep the scan as it is.
-	return rd != nullptr && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC7_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT) && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC7_SRGB_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT);
+	if (rd == nullptr) {
+		return false;
+	}
+	if (p_normal) {
+		return rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC5_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT);
+	}
+	return rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC7_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT) && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC7_SRGB_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT);
 }
 
-Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
+static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_normal) {
 	ERR_FAIL_COND_V(p_image.is_null() || p_image->is_empty(), Ref<ImageTexture>());
-	if (p_image->is_compressed() || !_scan_bc7_wanted()) {
+	if (p_image->is_compressed() || !_scan_compress_wanted(p_normal)) {
 		MutexLock lock(scan_stats_mutex);
 		scan_stats.uncompressed++;
 		return ImageTexture::create_from_image(p_image);
@@ -71,13 +79,15 @@ Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
 	const int h = img->get_height();
 	// The device stores RGB8 as RGBA8 (no 24-bit sampled format on desktop GPUs).
 	const uint64_t before = Image::get_image_data_size(w, h, Image::FORMAT_RGBA8, mipmaps);
-	const int64_t after = Image::get_image_data_size(w, h, Image::FORMAT_BPTC_RGBA, mipmaps);
+	const Image::Format out_format = p_normal ? Image::FORMAT_RGTC_RG : Image::FORMAT_BPTC_RGBA;
+	const char *stage = p_normal ? "scan_bc5" : "scan_bc7";
+	const int64_t after = Image::get_image_data_size(w, h, out_format, mipmaps);
 
 	const bool cache = WorldCache::is_enabled();
 	String name;
 	if (cache) {
-		WorldCacheKey key("scan_bc7", WorldCacheKey::CODE_KEY_STAGE_VERSION);
-		key.value(SCAN_BC7_VERSION);
+		WorldCacheKey key(stage, WorldCacheKey::CODE_KEY_STAGE_VERSION);
+		key.value(p_normal ? SCAN_BC5_VERSION : SCAN_BC7_VERSION);
 		key.value(int32_t(w));
 		key.value(int32_t(h));
 		key.value(int32_t(img->get_format()));
@@ -86,26 +96,36 @@ Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
 		key.bytes(src.ptr(), src.size());
 		name = key.finish();
 		Vector<uint8_t> data;
-		if (WorldCache::load_any("scan_bc7", name, data) && data.size() == after) {
+		if (WorldCache::load_any(stage, name, data) && data.size() == after) {
 			{
 				MutexLock lock(scan_stats_mutex);
 				scan_stats.cached++;
 				scan_stats.bytes_before += before;
 				scan_stats.bytes_after += after;
 			}
-			return ImageTexture::create_from_image(Image::create_from_data(w, h, mipmaps, Image::FORMAT_BPTC_RGBA, data));
+			return ImageTexture::create_from_image(Image::create_from_data(w, h, mipmaps, out_format, data));
 		}
 	}
-	if (Image::_image_compress_bptc_func == nullptr) {
-		// A build without a BC7 compressor (export templates without cvtt_export_templates) and no cached copy.
+	if (p_normal ? Image::_image_compress_bc_rd_func == nullptr : Image::_image_compress_bptc_func == nullptr) {
+		// A build without the compressor (export templates without cvtt_export_templates or betsy_export_templates)
+		// and no cached copy.
 		MutexLock lock(scan_stats_mutex);
 		scan_stats.uncompressed++;
 		return ImageTexture::create_from_image(p_image);
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	Ref<Image> c = img->duplicate();
-	// Generic source: every channel kept as it is (normal maps keep their z, detail encodings their three channels).
-	if (c->compress(Image::COMPRESS_BPTC, Image::COMPRESS_SOURCE_GENERIC) != OK || c->get_format() != Image::FORMAT_BPTC_RGBA) {
+	Error err = OK;
+	if (p_normal) {
+		// x and y in BC5's two BC4 blocks, z rebuilt by the readers. Only modules/betsy's encoder (on the GPU, the
+		// BC4 search of Betsy): etcpak's, the CPU fallback of Image::compress, keeps 2 dB less of the ground normals
+		// (docs/ideas/texture-memory.md), so without betsy the normals stay uncompressed instead.
+		err = Image::_image_compress_bc_rd_func(c.ptr(), Image::USED_CHANNELS_RG);
+	} else {
+		// Generic source: every channel kept as it is (detail encodings keep their three channels).
+		err = c->compress(Image::COMPRESS_BPTC, Image::COMPRESS_SOURCE_GENERIC);
+	}
+	if (err != OK || c->get_format() != out_format) {
 		MutexLock lock(scan_stats_mutex);
 		scan_stats.uncompressed++;
 		return ImageTexture::create_from_image(p_image);
@@ -113,7 +133,7 @@ Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
 	const double secs = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000000.0;
 	if (cache) {
 		const Vector<uint8_t> out = c->get_data();
-		WorldCache::store("scan_bc7", name, out.ptr(), out.size());
+		WorldCache::store(stage, name, out.ptr(), out.size());
 	}
 	{
 		MutexLock lock(scan_stats_mutex);
@@ -123,4 +143,12 @@ Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
 		scan_stats.bytes_after += after;
 	}
 	return ImageTexture::create_from_image(c);
+}
+
+Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
+	return _scan_texture_create(p_image, false);
+}
+
+Ref<ImageTexture> scan_texture_create_normal(const Ref<Image> &p_image) {
+	return _scan_texture_create(p_image, true);
 }
