@@ -176,8 +176,8 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
        at 250 m, crown mean sRGB, planes vs shoots: 110/140/90 vs 110/142/84 (shoots launch to launch 1-2 levels);
        before: 134/155/113 vs 112/141/90. Sun-only checks on lavapipe were unusable (linear output with no sky came
        out red), so the 4090 A/B judges the sun-lit side.
-     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v13 /
-       plant_variants_v10.
+     - TreeGenerator: far meshes with instanced shoots call it (`ray_planes`, on); stages plant_sets_v15 /
+       plant_variants_v12 (v13/v10 before the fork-bend rigs merged).
    Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
    stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).

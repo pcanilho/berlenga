@@ -788,7 +788,7 @@
 		<constant name="MAX_BONES" value="48">
 			Most bones a rigged tree gets.
 		</constant>
-		<constant name="RIG_STRIDE" value="18">
+		<constant name="RIG_STRIDE" value="19">
 			Floats per bone in the [code]tree_rig[/code] mesh meta.
 		</constant>
 		<constant name="RIG_PARENT" value="0" enum="RigField">
@@ -844,6 +844,9 @@
 		</constant>
 		<constant name="RIG_MASS" value="17" enum="RigField">
 			Green mass the bone carries (kg).
+		</constant>
+		<constant name="RIG_ATTACH" value="18" enum="RigField">
+			The share of its parent's bend the bone's pivot rides: the parent's rotation at the fork (the integral of the bending moment over [code]E I[/code] from the parent's base to the fork, over the whole bone's), 1 at the parent's tip.
 		</constant>
 		<constant name="PHYLLOTAXIS_ALTERNATE" value="0" enum="Phyllotaxis">
 			One lateral bud per node, turned by [member divergence].

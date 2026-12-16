@@ -387,6 +387,10 @@ private:
 		int segment = 0; // Segment of a split stem.
 		int group = 0; // First bone of its axis.
 		double compliance = 0.0; // Radians per N m at its base.
+		// Along the bone: the share of its bend reached by each node's end (offset from the pivot, share), from its
+		// compliance profile; a branch off it inherits the share at its fork (RIG_ATTACH).
+		LocalVector<Vector2> bend_profile;
+		float attach = 1.0f;
 		bool stem = false;
 		// Accumulated over everything the bone carries: drag area (and its first moment), mass
 		// (and its first and second moments).
@@ -1045,7 +1049,7 @@ public:
 	static constexpr float MOSS_SHELL_MIN_RADIUS = 0.05f;
 	static constexpr float BARK_TILE = 0.4f; // Metres of bark one texture tile covers.
 	static constexpr float LICHEN_TILE = 0.6f; // Metres of bark the lichen layer's tile covers.
-	static constexpr int RIG_STRIDE = 18;
+	static constexpr int RIG_STRIDE = 19;
 	// Rig record layout (Mesh meta "tree_rig", RIG_STRIDE floats per bone).
 	enum RigField {
 		RIG_PARENT,
@@ -1066,6 +1070,9 @@ public:
 		RIG_DIR_Z,
 		RIG_GROUP, // First bone of its stem (segments sway as one mode), else the bone itself.
 		RIG_MASS, // kg carried.
+		// The share of its parent's bend the bone's pivot takes: the parent's rotation where it forks off (Euler-Bernoulli,
+		// the integral of M / E I from the parent's base to the fork), 1 at the parent's tip.
+		RIG_ATTACH,
 	};
 
 private:
