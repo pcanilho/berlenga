@@ -1152,8 +1152,10 @@ public:
 	struct MultiMeshCullLayout {
 		RID records;
 		RID mesh;
+		// A MultiMesh with instance bones (multimesh_set_bones_per_instance(), rigged trees) culls per drawn instance:
+		// count those, stride over each one's bone records, and test its first (root) record, which places it.
 		uint32_t count = 0; // visible instances
-		uint32_t stride = 0; // vec4s per record
+		uint32_t stride = 0; // vec4s per drawn instance (one record, or its bones' records)
 		uint32_t base = 0; // vec4 where the records the draw reads start
 		uint32_t cull_flags = 0xFFFFFFFF; // vec4 where the state's CULL flags start
 		bool format_2d = false;
