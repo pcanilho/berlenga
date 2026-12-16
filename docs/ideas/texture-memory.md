@@ -56,7 +56,7 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    | height | 47.4-74.3 dB |
    | normal | 27.6-39.9 dB; 30.0-42.2 with uniform channel weights |
 
-   Normal maps stay uncompressed: noisy grass and soil normals lose too much in BC7. Their format in every engine is
+   Normal maps do not take BC7: noisy grass and soil normals lose too much in it (decision 4). Their format in every engine is
    BC5 (two channels, z rebuilt), which first needs every reader of the scans' normals to rebuild z: the ground
    shader reads only .xy, but the same textures go to the snow, mud and sand shaders as globals. The bark scans'
    detail is an encoding (luminance ratio and two slope channels, normal-like data) and stays uncompressed too.
@@ -70,9 +70,23 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
 3. **Traced texture streaming: in place for imported textures.** The fork's streamer already takes path tracer
    ray-cone feedback (the Disney talk's design, with the hardware mip instead of a hash table). The scans bypass it;
    bringing them in (load mips on request) is the follow-up if a scene's scans grow past a few hundred MB after BC7.
-4. **Next: BC5 normals and BC4 single channels.** Once every reader of a scan's normal rebuilds z from .xy, the
-   normals go to BC5 (a quarter of today's bytes, the normal-map format of every engine); judge with the angle between
-   normalised normals, not PSNR. Roughness and height are grey but read as .g in one place and .r in another; once
+4. **BC5 for the scans' normal maps (built, 16 Dec).** Every reader of a scan normal uses only .xy (the terrain
+   layers' hex tiling `tm_hex`, the snow grain, mud, sand and beach globals in material.cpp and snow_surface_3d.cpp,
+   the cliff, stone and cave walls, the path tracer's `rt_ground_scan_axes`), so BC5, whose blue reads 0, needs no
+   shader change. `scan_texture_create_normal` compresses with modules/betsy (Godot's GPU encoder, the BC4 search of
+   Betsy per channel), world cache stage "scan_bc5". Measured on the 23 ground scans at 2048 against the JPEG scan,
+   x and y only (what the readers use), and the angle against the source normal with z rebuilt from x and y:
+
+   | encoder | x/y PSNR | mean angle | 99th percentile angle |
+   |---|---|---|---|
+   | BC5, betsy (chosen) | 32.7-49.3 dB | 0.42-3.84 deg | 1.5-13.1 deg |
+   | BC5, etcpak (CPU fallback of Image::compress) | 30.6-46.2 dB | 0.66-5.06 deg | 2.0-24.4 deg |
+   | BC7, cvtt | 27.6-43.6 dB | 0.84-6.53 deg | 3.2-24.8 deg |
+
+   The lowest maps are the noisy grass, moss and forest floor normals in every encoder. etcpak loses 2 dB to betsy, so
+   a build without betsy (export templates without betsy_export_templates) keeps the normals uncompressed rather than
+   take the weaker encoder. 2048 maps take ~60 ms each on lavapipe. Memory: a quarter of the RGBA8 the device kept.
+5. **Next: BC4 single channels.** Roughness and height are grey but read as .g in one place and .r in another; once
    every reader reads one channel, BC4 halves them again.
 
 ## Checks
