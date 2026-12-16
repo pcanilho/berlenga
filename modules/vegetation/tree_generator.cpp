@@ -3548,6 +3548,13 @@ void TreeGenerator::_fit_trunk_allometry() {
 		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f }, // Abies alba, n 534.
 		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f }, // Sorbus aucuparia, n 45.
 		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f }, // Carpinus betulus, n 9011.
+		// Hazel, a multi-stemmed shrub: the thickest stem's base diameter on the shrub's height, from Pajtik et al. 2025
+		// (Forest Ecosystems 13:100316, Table 2, 30 shrubs 1.5-7.9 m): woody mass on height (e^(-1.368 + 2.727 ln h),
+		// lambda 1.132) set equal to woody mass on the thickest stem's base diameter (e^(-6.674 + 2.442 ln d0) in mm,
+		// lambda 1.388) gives ln h = 0.1910 + 0.8955 ln d0 (cm), the mean shrub (6.9 cm at 6.8 m; measured 1.5-10.8 cm).
+		// Measured at the stem base, so at 1.3 m it bounds the stem from above. No crown bound: a shrub's crown rests
+		// on all its stems, not on the thickest.
+		{ PRESET_HAZEL, 0.1910f, 0.8955f, 0.0f, 0.0f },
 		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
 		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
 		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
@@ -3600,7 +3607,7 @@ void TreeGenerator::_fit_trunk_allometry() {
 		}
 	}
 	float r_crown = 0.0f;
-	if (!reach.is_empty()) {
+	if (!reach.is_empty() && row->calpha > 0.0f) {
 		reach.sort();
 		const float cr = reach[MIN(int(reach.size()) - 1, int(0.95f * float(reach.size())))];
 		r_crown = 0.01f * Math::exp((Math::log(MAX(cr, 0.1f)) - row->ca) / row->calpha) * 0.5f;
@@ -23289,7 +23296,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			for (const Vector2 &e : pb.bend_profile) {
 				if (s <= e.x) {
 					const float t = e.x > prev_s + 1e-6f ? (s - prev_s) / (e.x - prev_s) : 1.0f;
-					share = Math::lerp(prev_v, e.y, CLAMP(t, 0.0f, 1.0f));
+					share = Math::lerp(prev_v, float(e.y), CLAMP(t, 0.0f, 1.0f));
 					break;
 				}
 				prev_s = e.x;
