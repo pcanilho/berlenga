@@ -110,6 +110,9 @@ public:
 		float normal_rejection = 1.0;
 
 		Size2i full_screen_size;
+		// Dynamic resolution: the part rendered this frame and last frame (SSAOSettings::render_size). Zero: all of it.
+		Size2i render_size;
+		Size2i prev_render_size;
 	};
 
 	void ssil_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSILRenderBuffers &p_ssil_buffers, const SSILSettings &p_settings);
@@ -135,6 +138,9 @@ public:
 		float sharpness = 0.98;
 
 		Size2i full_screen_size;
+		// Dynamic resolution (docs/ideas/dynamic-resolution.md): the top-left part of the buffers rendered this frame;
+		// the buffers keep full_screen_size. Zero: all of it.
+		Size2i render_size;
 	};
 
 	void ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings);
@@ -256,7 +262,7 @@ private:
 		float NDC_to_view_mul[2];
 		float NDC_to_view_add[2];
 
-		float pad2[2];
+		float rendered_size[2]; // Dynamic resolution: the part of the screen rendered this frame (screen_size without it).
 		float z_near;
 		float z_far;
 
@@ -299,6 +305,8 @@ private:
 
 	struct SSILProjectionUniforms {
 		float inv_last_frame_projection_matrix[16];
+		float last_uv_max[2]; // Dynamic resolution: last frame's rendered part ends here (1, 1 without it).
+		float pad[2];
 	};
 
 	struct SSIL {
@@ -466,18 +474,21 @@ private:
 		float depth_tolerance;
 		int32_t orthogonal;
 		uint32_t view_index;
-		int32_t pad[3];
+		int32_t pad;
+		float last_uv_scale[2]; // Dynamic resolution: last frame's part of the last-frame buffer (1, 1 without it).
 	};
 
 	struct ScreenSpaceReflectionFilterPushConstant {
 		int32_t screen_size[2];
 		uint32_t mip_level;
 		int32_t pad;
+		int32_t rendered_size[2]; // Dynamic resolution: this level's rendered texels (0 without it).
+		int32_t source_rendered_size[2]; // Dynamic resolution: the source level's rendered texels.
 	};
 
 	struct ScreenSpaceReflectionResolvePushConstant {
 		int32_t screen_size[2];
-		int32_t pad[2];
+		int32_t rendered_half_size[2]; // Dynamic resolution: the rendered half-size texels (0 without it).
 	};
 
 	struct ScreenSpaceReflection {

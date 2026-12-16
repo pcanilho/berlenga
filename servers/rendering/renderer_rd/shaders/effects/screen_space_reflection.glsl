@@ -29,9 +29,10 @@ layout(push_constant, std430) uniform Params {
 	float depth_tolerance;
 	bool orthogonal;
 	int view_index;
-	int pad1;
-	int pad2;
-	int pad3;
+	int pad;
+	// Dynamic resolution: screen_size is the part rendered this frame; last frame's part covers this share of
+	// source_last_frame (1, 1 without dynamic resolution).
+	vec2 last_uv_scale;
 }
 params;
 
@@ -284,7 +285,12 @@ void main() {
 		validity *= fade * margin_blend;
 
 		if (validity > 0.0) {
-			color = vec4(textureLod(source_last_frame, reprojected_pos.xy, 0).xyz, 1.0) * validity;
+			vec2 last_uv = reprojected_pos.xy;
+			if (any(lessThan(params.last_uv_scale, vec2(1.0)))) {
+				// Into last frame's part of the buffer, and kept half a texel inside it.
+				last_uv = min(last_uv * params.last_uv_scale, params.last_uv_scale - 0.5 / vec2(textureSize(source_last_frame, 0)));
+			}
+			color = vec4(textureLod(source_last_frame, last_uv, 0).xyz, 1.0) * validity;
 
 			// Tone map the SSR color to have smoother roughness filtering across samples with varying luminance.
 			const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);
