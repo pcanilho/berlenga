@@ -4,7 +4,11 @@ extends Node3D
 #
 # godot --gpu-profile --fixed-fps 30 --path docs/bench/cages -- [options]
 #   --mode=M      full: every surface captured each frame; rest: off-view ones frozen (far-rest); cage: off-view
-#                 ones move through their tetrahedral cages (default cage)
+#                 ones move through their tetrahedral cages (default cage); rigid: render_mode rt_vertex_far_rigid, so
+#                 the rested ones are rigid instances of the rest mesh and never caged
+#   --face-grove  the camera looks at the grove, so the budget rests columns in view
+#   --budget=MB   rendering/pathtracing/vertex_capture_memory_budget_mb (default 0, automatic): a small one rests the
+#                 columns in view past the budget's distance too
 #   --mm=N        MultiMesh columns behind the camera (default 300)
 #   --loose=N     MeshInstance3D columns behind the camera (default 60)
 #   --spp=N       path tracing samples (default 1)
@@ -23,6 +27,8 @@ var n_loose := 60
 var spp := 1
 var out := ""
 var async_builds := false
+var budget_mb := 0
+var face_grove := false
 
 
 func _init() -> void:
@@ -34,23 +40,26 @@ func _init() -> void:
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a == "--async-builds": async_builds = true
 		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
+		elif a.begins_with("--budget="): budget_mb = int(a.substr(9))
+		elif a == "--face-grove": face_grove = true
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_mode", 0)
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", mode == "cage")
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", async_builds)
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 0.0 if mode == "full" else 1.0)
+	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", budget_mb)
 
 
 func _ready() -> void:
 	_bench_time(0.0) # TIME starts with the bench, not with the engine's boot frames.
 	var sh := Shader.new()
 	sh.code = """shader_type spatial;
-render_mode rt_vertex_far_rest;
+render_mode %s;
 void vertex() {
 	float h = VERTEX.y + 1.0;
 	VERTEX.x += 0.2 * h * h * sin(TIME * 2.0 + NODE_POSITION_WORLD.x);
 }
 void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
-"""
+""" % ("rt_vertex_far_rigid" if mode == "rigid" else "rt_vertex_far_rest")
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
 	var cyl := CylinderMesh.new()
@@ -91,7 +100,7 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
 	sun.shadow_enabled = true
 	add_child(sun)
 	var cam := Camera3D.new()
-	cam.look_at_from_position(Vector3(0, 1.2, 4.0), Vector3(0, 1.0, 0))
+	cam.look_at_from_position(Vector3(0, 1.2, 4.0), Vector3(0, 1.0, 14.0) if face_grove else Vector3(0, 1.0, 0))
 	add_child(cam)
 	cam.current = true
 	var env := Environment.new()
