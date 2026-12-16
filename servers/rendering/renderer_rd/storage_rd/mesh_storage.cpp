@@ -408,7 +408,24 @@ static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_s
 // One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, multimesh_cull.glsl's Cluster): culling sphere,
 // normal cone, cone apex, index range, then for cluster LOD the bounds of the cluster's own group and of the group
 // it was simplified from, and their errors (FLT_MAX: never coarse enough; -1: original geometry, nothing finer).
-static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, uint32_t p_first, uint32_t p_count, const float *p_self, const float *p_refined, float p_self_error, float p_refined_error) {
+// The cluster's longest triangle edge in mesh units (Nanite keeps it per cluster, FPackedCluster's
+// LODErrorAndEdgeLength): the software rasterizer's split tests it on screen instead of the mean-edge estimate.
+static float _mesh_cluster_max_edge(const uint32_t *p_indices, uint32_t p_index_count, const float *p_positions) {
+	float longest = 0.0f;
+	for (uint32_t t = 0; t + 2 < p_index_count; t += 3) {
+		for (uint32_t e = 0; e < 3; e++) {
+			const float *a = p_positions + p_indices[t + e] * 3;
+			const float *b = p_positions + p_indices[t + (e + 1) % 3] * 3;
+			const float dx = a[0] - b[0];
+			const float dy = a[1] - b[1];
+			const float dz = a[2] - b[2];
+			longest = MAX(longest, dx * dx + dy * dy + dz * dz);
+		}
+	}
+	return Math::sqrt(longest);
+}
+
+static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, uint32_t p_first, uint32_t p_count, const float *p_self, const float *p_refined, float p_self_error, float p_refined_error, float p_max_edge) {
 	float row[28] = {};
 	row[0] = p_bounds.center[0];
 	row[1] = p_bounds.center[1];
@@ -430,7 +447,9 @@ static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, ui
 	row[24] = p_self_error;
 	row[25] = p_refined_error;
 	memcpy(r_row, row, sizeof(row));
-	const uint32_t range[4] = { p_first, p_count, 0, 0 };
+	uint32_t max_edge_bits;
+	memcpy(&max_edge_bits, &p_max_edge, sizeof(max_edge_bits));
+	const uint32_t range[4] = { p_first, p_count, max_edge_bits, 0 };
 	memcpy(r_row + 48, range, sizeof(range));
 }
 #endif
@@ -489,8 +508,10 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 		}
 		const meshopt_Bounds b = meshopt_computeMeshletBounds(&meshlet_vertices[ml.vertex_offset], flipped, ml.triangle_count, p_positions.ptr(), vertex_count, sizeof(float) * 3);
 		const uint32_t first = at;
+		uint32_t cluster_indices[128 * 3];
 		for (uint32_t t = 0; t < ml.triangle_count * 3; t++) {
 			const uint32_t vi = meshlet_vertices[ml.vertex_offset + meshlet_triangles[ml.triangle_offset + t]];
+			cluster_indices[t] = vi;
 			if (p_index_16) {
 				const uint16_t x = uint16_t(vi);
 				memcpy(iw + at * 2, &x, 2);
@@ -499,7 +520,7 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 			}
 			at++;
 		}
-		_mesh_cluster_row(tw + m * MeshStorage::CLUSTER_ROW_SIZE, b, first, ml.triangle_count * 3, nullptr, nullptr, FLT_MAX, -1.0f);
+		_mesh_cluster_row(tw + m * MeshStorage::CLUSTER_ROW_SIZE, b, first, ml.triangle_count * 3, nullptr, nullptr, FLT_MAX, -1.0f, _mesh_cluster_max_edge(cluster_indices, ml.triangle_count * 3, p_positions.ptr()));
 	}
 	// meshoptimizer leaves out degenerate triangles (two equal indices: no pixels), so the clusters may hold fewer
 	// indices than the surface; the rest of the buffer stays unused.
@@ -989,7 +1010,7 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 			refined_sphere[3] = refined.radius;
 			refined_error = refined.error;
 		}
-		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error);
+		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error, _mesh_cluster_max_edge(out.indices.ptr() + out.cluster_first[i], out.cluster_count[i], p_positions.ptr()));
 	}
 
 	// Card groups (from first_card_group on) have no simplification depth: the ones that leave go finest (0), the
@@ -1319,6 +1340,62 @@ void MeshStorage::_cluster_build_task(void *p_build) {
 	}
 }
 
+// The software rasterizer's vertex reuse (docs/ideas/software-raster.md): as Nanite's clusters carry their own vertex
+// lists (Karis et al. 2021) and vk_lod_clusters' compute rasterizer loads them into shared memory, each cluster's
+// distinct vertices in first-use order, so a workgroup transforms each vertex once instead of once per corner. One
+// uint per triangle (the level's triangle t at first index / 3 + t): its corners' places in the cluster's list, 8 bits
+// each, and the list's length in the top 8 bits (0: more than SOFTWARE_RASTER_MAX_VERTICES, the cluster transforms
+// per corner). Then, at triangle count + first index, the cluster's list of vertex indices (a cluster of n triangles
+// has at most 3n distinct vertices, so its index range always holds its list).
+static constexpr uint32_t SOFTWARE_RASTER_MAX_VERTICES = 128;
+static void _mesh_cluster_local_data(const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_table, uint32_t p_count, Vector<uint8_t> &r_local) {
+	const uint32_t index_size = p_index_16 ? 2 : 4;
+	const uint32_t index_count = p_indices.size() / index_size;
+	const uint32_t triangle_count = index_count / 3;
+	r_local.resize((triangle_count + index_count) * sizeof(uint32_t));
+	memset(r_local.ptrw(), 0, r_local.size());
+	uint32_t *w = reinterpret_cast<uint32_t *>(r_local.ptrw());
+	const uint8_t *ir = p_indices.ptr();
+	uint32_t list[SOFTWARE_RASTER_MAX_VERTICES];
+	for (uint32_t c = 0; c < p_count; c++) {
+		uint32_t range[2];
+		memcpy(range, p_table.ptr() + c * MeshStorage::CLUSTER_ROW_SIZE + 48, sizeof(range));
+		const uint32_t first = range[0];
+		const uint32_t corners = range[1];
+		ERR_CONTINUE(first % 3 != 0 || corners % 3 != 0 || first + corners > index_count);
+		uint32_t vertices = 0;
+		bool fits = true;
+		for (uint32_t k = 0; k < corners && fits; k++) {
+			uint32_t vi;
+			if (p_index_16) {
+				uint16_t x;
+				memcpy(&x, ir + (first + k) * 2, 2);
+				vi = x;
+			} else {
+				memcpy(&vi, ir + (first + k) * 4, 4);
+			}
+			uint32_t at = 0;
+			while (at < vertices && list[at] != vi) {
+				at++;
+			}
+			if (at == vertices) {
+				if (vertices == SOFTWARE_RASTER_MAX_VERTICES) {
+					fits = false;
+					break;
+				}
+				list[vertices++] = vi;
+			}
+			w[(first + k) / 3] |= at << (8 * (k % 3));
+		}
+		for (uint32_t t = first / 3; t < (first + corners) / 3; t++) {
+			w[t] = fits ? (w[t] | (vertices << 24)) : 0;
+		}
+		if (fits) {
+			memcpy(w + triangle_count + first, list, vertices * sizeof(uint32_t));
+		}
+	}
+}
+
 void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 	ClusterBuild *build = p_build;
 	if (build->cancelled.is_set()) {
@@ -1334,6 +1411,9 @@ void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 		ClusterBuildLevel level;
 		ClusterPages *pages = memnew(ClusterPages);
 		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, build->pages_only, build->foliage_coverage_error, build->cards, build->vertex_bytes, build->cancelled, level.indices, level.table, level.count, *pages)) {
+			if (build->local) {
+				_mesh_cluster_local_data(level.indices, build->index_16, level.table, level.count, level.local);
+			}
 			build->levels.push_back(level);
 			build->pages = pages;
 			build->dag = true;
@@ -1365,6 +1445,9 @@ void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
 		ClusterBuildLevel level;
 		if (!_mesh_build_clusters(positions, index_data, build->index_16, level.indices, level.table, level.count)) {
 			break;
+		}
+		if (build->local) {
+			_mesh_cluster_local_data(level.indices, build->index_16, level.table, level.count, level.local);
 		}
 		build->levels.push_back(level);
 	}
@@ -1435,6 +1518,13 @@ void MeshStorage::process_cluster_builds() {
 			}
 		} else if (s && s->cluster_build == build->id && build->levels.size()) {
 			s->cluster_levels = memnew_arr(Mesh::Surface::ClusterLevel, build->levels.size());
+			s->cluster_index_16 = build->index_16;
+			// The visibility resolve and the software rasterizer read the clusters' indices by address (where the
+			// surface's own buffers have addresses: ray tracing).
+			BitField<RD::BufferCreationBits> cluster_index_flags = 0;
+			if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+				cluster_index_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			}
 			s->cluster_level_count = build->levels.size();
 			for (uint32_t l = 0; l < build->levels.size(); l++) {
 				const ClusterBuildLevel &level = build->levels[l];
@@ -1442,7 +1532,7 @@ void MeshStorage::process_cluster_builds() {
 				Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
 				// A hierarchy's index buffer is read by ray tracing too (cached levels' hit shading, BLAS builds), as
 				// the mesh's own index buffers are.
-				BitField<RD::BufferCreationBits> index_bits = 0;
+				BitField<RD::BufferCreationBits> index_bits = cluster_index_flags;
 				if (build->dag && l == 0 && (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY))) {
 					index_bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 					index_bits.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
@@ -1451,6 +1541,10 @@ void MeshStorage::process_cluster_builds() {
 				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false, index_bits);
 				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
 				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
+				if (!level.local.is_empty() && cluster_index_flags.has_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
+					cl.local_buffer = RD::get_singleton()->storage_buffer_create(level.local.size(), level.local, 0, cluster_index_flags);
+					cl.local_triangles = index_count / 3;
+				}
 				cl.count = level.count;
 				cl.index_count = index_count;
 				cl.index_16 = build->index_16;
@@ -1501,6 +1595,9 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_f
 	for (uint32_t j = 0; j < r_surface.cluster_level_count; j++) {
 		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].index_buffer); // Its index array goes with it.
 		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].table);
+		if (r_surface.cluster_levels[j].local_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].local_buffer);
+		}
 	}
 	if (r_surface.cluster_levels) {
 		memdelete_arr(r_surface.cluster_levels);
@@ -1614,6 +1711,14 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	static const String geometry_page_cache = Engine::get_singleton()->is_editor_hint() ? ProjectSettings::get_singleton()->globalize_path(GEOMETRY_PAGES_SHIPPED_DIR) : String(GLOBAL_GET("rendering/streaming/geometry_page_cache"));
 	build->page_cache = geometry_page_cache;
 	build->lod = !p_pages_only && cluster_lod && !p_mesh->cluster_lod_off;
+	// The software rasterizer's vertex lists, only while it can run (they cost about 1.3x the cluster indices).
+	static const bool cluster_local = []() {
+		const String env = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER");
+		const bool sw = env == "1" || (env != "0" && bool(GLOBAL_GET("rendering/gpu_driven/software_raster")));
+		const String reuse = OS::get_singleton()->get_environment("BERLENGA_SW_RASTER_VERTEX_REUSE");
+		return sw && (reuse.is_empty() ? bool(GLOBAL_GET("rendering/gpu_driven/software_raster_vertex_reuse")) : reuse == "1");
+	}();
+	build->local = !p_pages_only && cluster_local;
 	build->vertex_bytes = _mesh_page_vertex_bytes(p_data.format);
 	if (p_pages_only) {
 		s->cluster_pages_build = build->id;
