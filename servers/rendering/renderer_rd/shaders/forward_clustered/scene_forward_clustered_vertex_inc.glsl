@@ -748,9 +748,10 @@ void vertex_stage_main() {
 		uint record_slot = parts != 0u ? draw_call.assembly_band_base + rel / kept : raw_instance;
 		vertex_assembly_part = parts != 0u ? rel % kept : 0u;
 #ifdef MODE_RT_CAPTURE
-		// A capture of some owner records only (plant-assemblies.md step 7c): its slot r is the r-th listed record.
+		// A capture of some owner records only (plant-assemblies.md step 7c), or of some rigged plants (step 7e): its
+		// slot r is the r-th listed record.
 		uint rt_record_list = rt_capture_params.data[draw_call.instance_index].record_list;
-		if (parts != 0u && rt_record_list != 0u) {
+		if (rt_record_list != 0u) {
 			record_slot = rt_capture_record_lists.data[rt_record_list - 1u + record_slot];
 		}
 #endif

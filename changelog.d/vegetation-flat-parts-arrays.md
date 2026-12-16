@@ -1,0 +1,1 @@
+- Vegetation: plants with instanced parts (bamboo twigs, shrub shoots) no longer read their flattened surfaces back from the GPU when the field works out their far colour and crown base; a cold bamboo grove load went from 200 read-backs to 11, same numbers.

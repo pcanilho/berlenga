@@ -544,6 +544,19 @@ static RTInstanceSource _rt_drawn_instances(const RTInstanceSource &p_source, bo
 	return source;
 }
 
+// A MultiMesh of rigged plants (MultiMesh instance bones, TreeWind3D's trees): one drawn instance per plant, reading its
+// bones' records in a row, that the path tracer can split by plant (RenderRaytracing::RecordSplit). Not when its plants
+// carry COLOR or INSTANCE_CUSTOM the hit reads by copy (12 bones or fewer, _rt_drawn_instances()): a partial capture
+// would shift them.
+static bool _rt_bone_records(RID p_multimesh) {
+	RTInstanceSource source;
+	if (!_rt_multimesh_source(p_multimesh, source) || source.trail_steps <= 1) {
+		return false;
+	}
+	const RTInstanceSource drawn = _rt_drawn_instances(source, true);
+	return drawn.count > 0 && drawn.color_offset == UINT32_MAX && drawn.custom_offset == UINT32_MAX;
+}
+
 // Triangles of a merged (source, surface) BLAS, or 0 when the merge bake can't handle it. Captured surfaces don't read
 // mesh positions nor instance records, and have no other way to be traced, so neither limits them.
 static uint64_t _rt_merged_triangle_count(const RTInstanceSource &p_source, void *p_mesh_surface, bool p_captured) {
@@ -3055,17 +3068,19 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 	if (inst->mesh_instance.is_valid()) {
 		stamps.deformation = mesh_storage->mesh_instance_get_last_change(inst->mesh_instance, surf->surface_index);
 	}
-	const uint64_t source[8] = {
+	// A capture of some owner records only (RecordSplit) counts all of them here; which it holds is `records`, whose
+	// change keeps the last capture traced until the new one is recorded.
+	const uint64_t source[7] = {
 		uint64_t(uintptr_t(surf->surface)),
 		mesh_storage->mesh_surface_get_rt_invalidation_counter(surf->surface),
 		uint64_t(uintptr_t(surf->shader)),
 		surf->shader->rt_capture.code_version,
 		p_layout.vertex_count,
-		p_layout.instance_count,
+		p_layout.records_hash != 0 ? p_layout.records_total : p_layout.instance_count,
 		inst->mesh_instance.get_id(),
-		p_layout.records_hash, // Another set of owner records (RecordSplit) is another capture.
 	};
 	stamps.source = _rt_hash_bytes(source, sizeof(source));
+	stamps.records = p_layout.records_hash;
 	return stamps;
 }
 
@@ -3177,6 +3192,20 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	}
 	record_splits.clear();
 	_update_capture_budget_records(p_render_data);
+	// Hysteresis: the distance shrinks at once to where the captures fit, and grows back only as far as they fit with
+	// the margin to spare. Without it a capture at the edge flips every few frames: resting it lowers the measured
+	// bytes per estimated byte (each entry's fixed overheads), which lets it back in (a 6 m hazel stand flipped its
+	// sixth plant every 11 frames, each flip a rebuild). LOD selection keeps a band for the same reason (Godot's
+	// visibility range margins, Unreal's LOD screen size hysteresis).
+	if (capture_budget.budget == 0) {
+		capture_budget.held_distance_squared = Math::INF;
+	} else {
+		const float fit = capture_budget.distance_squared;
+		const float held = capture_budget.held_distance_squared;
+		capture_budget.held_distance_squared = fit <= held ? fit : MAX(held, capture_budget.grow_distance_squared);
+		capture_budget.distance_squared = capture_budget.held_distance_squared;
+	}
+	capture_budget.over = capture_budget.distance_squared < Math::INF;
 	capture_budget.frame = frame;
 	// Each split's records that keep the capture: those the budget's distance and their own tests leave captured.
 	for (KeyValue<uint64_t, RecordSplit> &kv : record_splits) {
@@ -3238,8 +3267,11 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 	static const bool split_on = OS::get_singleton()->get_environment("RT_RECORD_SPLIT") != "0";
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
-	if (!split_on || p_lod.threshold <= 0.0f || p_lod.orthogonal || !inst->assembly_part.is_valid() || (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) == 0 ||
-			inst->data->base_type != RSE::INSTANCE_MULTIMESH) {
+	if (!split_on || p_lod.threshold <= 0.0f || p_lod.orthogonal || inst->data->base_type != RSE::INSTANCE_MULTIMESH) {
+		return nullptr;
+	}
+	const bool parts = inst->assembly_part.is_valid() && (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) != 0;
+	if (!parts && !_rt_bone_records(inst->data->base)) {
 		return nullptr;
 	}
 	const RID owner_records = inst->data->base;
@@ -3253,6 +3285,11 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 	const RID owner_mesh = owner_data ? mesh_storage->multimesh_get_mesh(owner_records) : RID();
 	if (!owner_mesh.is_valid() || owner.count == 0) {
 		return nullptr;
+	}
+	if (!parts) {
+		// A MultiMesh of rigged plants (instance bones): its records are the plants, each its bones' records in a row,
+		// and its first bone (the root, near the plant's placement however it sways) places its box.
+		owner = _rt_drawn_instances(owner, true);
 	}
 	split = &record_splits.insert(owner_records.get_id(), RecordSplit())->value;
 	split->rests.resize(owner.count);
@@ -3282,6 +3319,7 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_render_data) {
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
 	capture_budget.distance_squared = Math::INF;
+	capture_budget.grow_distance_squared = Math::INF;
 	capture_budget.over = false;
 	capture_budget.budget = 0;
 	capture_budget.reserved_near = 0;
@@ -3338,32 +3376,36 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 		// not (they cast the near shadows). Surfaces that never rest are reserved out of the budget first.
 		const bool near = distance_squared <= rest_distance_squared;
 		const bool in_view = _rest_view_sees(aabb);
-		uint32_t copies = 1;
-		if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
-			RTInstanceSource source;
-			if (!_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
-				continue;
-			}
-			copies = source.count;
+		RTInstanceSource source;
+		const bool multimesh = inst->data->base_type == RSE::INSTANCE_MULTIMESH;
+		if (multimesh && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+			continue;
 		}
 		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
 			if (!surf->shader || !is_capture_surface(surf, mode)) {
 				continue;
 			}
-			// A mesh part under the records captures each record's kept part records (_plan_capture_instance()).
+			// The copies a capture holds: one a drawn instance (a rigged plant's bones' records are one instance, as
+			// _plan_capture_instance() counts them; counted a record each, a 47-bone tree weighed 47 trees and its
+			// stand alone filled the budget, resting every other plant). A mesh part under the records captures each
+			// record's kept part records.
+			const bool uses_trails = (surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) != 0;
+			const uint32_t copies = multimesh ? _rt_drawn_instances(source, uses_trails).count : 1u;
 			const uint32_t kept_parts = assembly_parts(inst, surf, lod);
 			const uint32_t surface_copies = copies * MAX(kept_parts, 1u);
 			const bool far_rest = _rests_far(surf);
 			if (far_rest && !near && !in_view) {
 				continue; // Rests already.
 			}
-			// Split by owner record (plant-assemblies.md step 7c): each record a candidate of its own, nearest first.
-			RecordSplit *split = far_rest && kept_parts != 0 ? _record_split_of(inst, lod) : nullptr;
+			// Split by owner record (plant-assemblies.md step 7c): each record a candidate of its own, nearest first. A
+			// rigged plant's records (step 7e) split by plant: the plants that rest are traced rigid, in their bind pose.
+			const bool bone_split = multimesh && uses_trails && kept_parts == 0 && _rt_bone_records(inst->data->base);
+			RecordSplit *split = (far_rest && kept_parts != 0) || bone_split ? _record_split_of(inst, lod) : nullptr;
 			if (split) {
 				const uint64_t vertices = mesh_storage->mesh_surface_get_vertex_count(surf->surface);
 				const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surf->surface, 0);
 				const uint64_t triangles = index_count > 0 ? index_count / 3 : vertices / 3;
-				const uint64_t record_bytes = uint64_t(kept_parts) * (vertices * 20 + triangles * 64);
+				const uint64_t record_bytes = uint64_t(MAX(kept_parts, 1u)) * (vertices * 20 + triangles * 64);
 				for (uint32_t r = 0; r < split->rests_anyway.size(); r++) {
 					if (split->rests_anyway[r]) {
 						continue;
@@ -3416,13 +3458,18 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 	// On measured bytes: the estimates times what the resident entries really take per estimated byte.
 	const double ratio = capture_budget.ratio;
 	const double room = double(budget) - double(reserved) * ratio - double(capture_budget.cage_bytes);
-	if (double(total) * ratio <= room) {
+	// The distance the captures may grow back to: where they fit with the hysteresis margin to spare
+	// (_update_capture_budget()).
+	const double grow_room = room * (1.0 - CAPTURE_BUDGET_HYSTERESIS);
+	if (double(total) * ratio <= grow_room) {
 		return;
 	}
-	capture_budget.over = true;
 	candidates.sort();
-	if (OS::get_singleton()->is_stdout_verbose() && frame % 120 == 0) {
+	if (double(total) * ratio > room && OS::get_singleton()->is_stdout_verbose() && frame % 120 == 0) {
 		print_line(vformat("Path tracing: captured plants in view need ~%d MB (estimate x %.2f measured), over the %d MB budget: the farthest rest.", int64_t(double(total) * ratio / (1024 * 1024)), ratio, budget_mb));
+	}
+	if (grow_room <= 0.0) {
+		capture_budget.grow_distance_squared = 0.0f;
 	}
 	if (room <= 0.0) {
 		// The captures that cannot rest fill the budget alone: every far-rest surface rests.
@@ -3432,6 +3479,9 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 	double sum = 0.0;
 	for (const Candidate &c : candidates) {
 		sum += double(c.bytes) * ratio;
+		if (sum > grow_room && capture_budget.grow_distance_squared == Math::INF) {
+			capture_budget.grow_distance_squared = c.distance_squared;
+		}
 		if (sum > room) {
 			capture_budget.distance_squared = c.distance_squared;
 			break;
@@ -5728,10 +5778,13 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 			layout.assembly_parts = assembly_parts(inst, surf, p_ctx.lod);
 			layout.instance_count = _rt_drawn_instances(source, surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS).count * MAX(layout.assembly_parts, 1u);
 			// Only the owner records that keep their capture (plant-assemblies.md step 7c); none: the part rests.
-			const RecordSplit *split = layout.assembly_parts != 0 && _rests_far(surf) ? record_split(inst->data->base) : nullptr;
+			// Or only the rigged plants that keep it (step 7e).
+			const bool bone_split = layout.assembly_parts == 0 && (surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS);
+			const RecordSplit *split = (layout.assembly_parts != 0 && _rests_far(surf)) || bone_split ? record_split(inst->data->base) : nullptr;
 			if (split) {
-				layout.instance_count = split->captured.size() * layout.assembly_parts;
+				layout.instance_count = split->captured.size() * MAX(layout.assembly_parts, 1u);
 				layout.records_hash = split->hash;
+				layout.records_total = split->rests.size() * MAX(layout.assembly_parts, 1u);
 			}
 		}
 		if (layout.point_count() == 0) {
@@ -5804,8 +5857,15 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 			continue;
 		}
 		if (recapture == RTVertexCapture::RECAPTURE_REBUILD) {
-			_reset_capture_entry(binding);
+			// Only another set of owner records (the budget moved, plant-assemblies.md 7c, 7e): the last capture and
+			// the records it holds stay traced until the new one is recorded (RTCaptureState::records).
+			const RTCaptureState &kept = *_capture_state(binding);
+			const bool records_only = kept.stamp != 0 && kept.inputs.mode_version == binding.inputs.mode_version && kept.inputs.source == binding.inputs.source;
+			if (!records_only) {
+				_reset_capture_entry(binding);
+			}
 			binding.rebuild = true;
+			binding.keeps_capture = records_only;
 		}
 
 		RTSchedulerItem item;
@@ -5877,14 +5937,15 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		_apply_capture_instance(ctx, state, rt_instances[i], arena, i);
 	}
 
-	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback).
+	// Held captures keep their last capture; a held first capture leaves the surface unbound (static fallback), and so
+	// does a held rebuild, unless only its set of owner records changed (traced on its last capture until then).
 	_schedule_dynamic_items(p_render_data, state);
 	uint64_t arena_size = 0;
 	for (uint32_t i = 0; i < capture_candidates.size(); i++) {
 		CaptureCandidate &candidate = capture_candidates[i];
 		const bool fits = arena_size + candidate.layout.total_bytes() <= UINT32_MAX;
 		if (dynamic_actions[i] == RT_SCHEDULER_HOLD || !fits) {
-			if (!candidate.binding.rebuild) {
+			if (!candidate.binding.rebuild || candidate.binding.keeps_capture) {
 				_bind_capture(candidate.surf, candidate.binding);
 			}
 			continue;
@@ -6148,6 +6209,18 @@ RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_capture(const void *
 		capture->frame = RSG::rasterizer->get_frame_number();
 		capture->stamp = ++capture_stamp_counter;
 		capture->inputs = binding->inputs;
+		// The owner records it holds, when some only (recorded this frame: the budget's split of this frame).
+		capture->records = RTRecordSplit();
+		if (binding->inputs.records != 0) {
+			const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+					static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+			const RecordSplit *split = record_split(surf->owner->data->base);
+			if (split && split->hash == binding->inputs.records) {
+				capture->records.captured = split->captured;
+				capture->records.rests = split->rests;
+				capture->records.hash = split->hash;
+			}
+		}
 	}
 	return capture->stamp != 0 ? binding : nullptr;
 }
@@ -8842,6 +8915,7 @@ private:
 		uint32_t assembly_group = 0;
 		// A capture of some owner records only (RenderRaytracing::RecordSplit, plant-assemblies.md step 7c); null: all.
 		const RenderRaytracing::RecordSplit *record_split = nullptr;
+		bool rested_records = false; // With record_split: the entry traces the split's resting records only (step 7e).
 		uint32_t instance_uniforms_ofs = 0xFFFFFFFFu;
 		float instance_alpha = 1.0f;
 		uint32_t material_flags = 0;
@@ -8921,7 +8995,7 @@ private:
 	LocalVector<uint32_t> owner_record_lists;
 	LocalVector<uint8_t> part_level_scratch;
 	// Assemblies whose parts under records are captured this frame (their far planes stay out).
-	HashSet<uint32_t> captured_assemblies;
+	HashMap<uint32_t, const RenderRaytracing::RecordSplit *> captured_assemblies; // The owner records their capture holds (null: all).
 	void _push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending, const RenderRaytracing::RecordSplit *p_resting);
 	// A MultiMesh instance's surfaces in pending_mm_surfaces. With persistent slots, an instance whose surfaces all
 	// expand to one TLAS entry per record keeps those entries in its slot while its rt_generation holds.
@@ -9366,10 +9440,12 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	// Far planes of assemblies whose parts are captured: those parts trace every owner record they capture already,
 	// every one unless split by owner record (step 7c), where the planes keep the resting records.
 	for (PendingMMSurface &pending : pending_mm_surfaces) {
-		if (!pending.ray_planes || !captured_assemblies.has(pending.assembly_group)) {
+		const RenderRaytracing::RecordSplit *const *held = pending.ray_planes ? captured_assemblies.getptr(pending.assembly_group) : nullptr;
+		if (!held) {
 			continue;
 		}
-		const RenderRaytracing::RecordSplit *split = rt.record_split(pending.owner_records);
+		// The records the parts' capture holds (a plant's parts are captured in the same frame).
+		const RenderRaytracing::RecordSplit *split = *held;
 		if (!split || pending.owner_count == UINT32_MAX) {
 			pending.owner_count = 0;
 			continue;
@@ -9621,9 +9697,14 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		PendingMMSurface pending;
 		const bool uses_trails = (mm_surf->flags & SurfaceCache::FLAG_USES_PARTICLE_TRAILS) && source.trail_steps > 1;
 		const bool captured = rt._resolve_captured_mm(mm_surf, captures, pending.capture_entry, pending.capture_action, pending.bake);
-		// Trail ribbons are only shaped by the vertex shader, so they can't be traced from mesh vertices.
+		// Trail ribbons are only shaped by the vertex shader, so they can't be traced from mesh vertices. Rigged plants
+		// can, in their bind pose: a MultiMesh of them split by plant (step 7e) whose plants all rest has no capture.
 		persistable = persistable && !captured && !uses_trails;
-		if (uses_trails && !captured) {
+		const RenderRaytracing::RecordSplit *all_rested = uses_trails && !captured && !is_particles && !under_records ? rt.record_split(p_inst.data->base) : nullptr;
+		if (all_rested && !all_rested->captured.is_empty()) {
+			all_rested = nullptr; // Its capture is on its way: pending, as any.
+		}
+		if (uses_trails && !captured && !all_rested) {
 			if (RenderRaytracing::is_capture_surface(mm_surf, RenderRaytracing::read_capture_mode())) {
 				pending_surface_count++;
 			} else {
@@ -9634,7 +9715,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		// A surface whose vertex() is captured but has no capture yet (its first one waits for the dynamic budget) is
 		// left out until it has one: its bare mesh can be far from what vertex() makes of it (a grass blade's mesh is a
 		// unit strip that the shader bends into a blade), and a missing surface for a frame is better than a wrong one.
-		if (!captured && !is_particles && !under_records && RenderRaytracing::is_capture_surface(mm_surf, RenderRaytracing::read_capture_mode())) {
+		if (!captured && !all_rested && !is_particles && !under_records && RenderRaytracing::is_capture_surface(mm_surf, RenderRaytracing::read_capture_mode())) {
 			persistable = false;
 			// rt_vertex_far_rest past the rest distance: its rest mesh is a true stand-in, out of view for good and in
 			// view until its first capture comes (so a plant turning into view never drops out for a frame). In view it
@@ -9653,7 +9734,17 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		const uint32_t kept_parts = under_records ? RenderRaytracing::assembly_parts(&p_inst, mm_surf, ctx.lod) : 0u;
 		// Captured, split by owner record (plant-assemblies.md step 7c): the capture holds the records that keep it,
 		// and the others rest on the rested levels below.
-		const RenderRaytracing::RecordSplit *split = under_records && captured && rt._rests_far(mm_surf) ? rt.record_split(p_inst.data->base) : nullptr;
+		// Or, of a MultiMesh of rigged plants (step 7e), the plants that keep it; the others are traced rigid below.
+		const bool bone_split = !under_records && !is_particles && uses_trails && (captured || all_rested);
+		const RenderRaytracing::RecordSplit *split = (under_records && captured && rt._rests_far(mm_surf)) || bone_split ? rt.record_split(p_inst.data->base) : nullptr;
+		if (split && captured) {
+			// The records its capture holds, which may be last set's until the new set's capture is recorded; null:
+			// it holds them all.
+			split = rt.held_record_split(pending.capture_entry);
+		}
+		if (bone_split && split) {
+			pending.source.count = split->captured.size();
+		}
 		if (under_records && captured) {
 			// The capture's instances: owner record r's kept part record p at r x kept + p. Their colour and custom
 			// data come from the entry's RTAssemblyRecords, not per instance.
@@ -9686,7 +9777,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 			pending.assembly_parts = captured ? kept_parts : assembly_parts;
 			pending.assembly_group = p_inst.assembly_group;
 			if (captured && p_inst.assembly_group != 0) {
-				captured_assemblies.insert(p_inst.assembly_group);
+				captured_assemblies.insert(p_inst.assembly_group, split);
 			}
 		}
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
@@ -9716,6 +9807,29 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		}
 		if (pending.owner_records.is_valid()) {
 			_push_part_levels(p_inst, pending, nullptr);
+		} else if (bone_split && split) {
+			if (captured && !split->captured.is_empty()) {
+				pending_mm_surfaces.push_back(pending);
+			}
+			if (split->captured.size() < split->rests.size()) {
+				// The rigged plants that rest: rigid in their bind pose, one entry each over the surface's own BLAS (at
+				// its level per record, as any expanded MultiMesh), placed by its root bone. NVIDIA's massive dynamic
+				// foliage turns plants past its animation cutoff into rigid instances alike.
+				PendingMMSurface rested = pending;
+				rested.record_split = split;
+				rested.rested_records = true;
+				rested.capture_entry = RID();
+				rested.capture_action = RTSchedulerAction();
+				rested.source = _rt_drawn_instances(source, true);
+				const uint32_t lod = rested.bake.lod;
+				RTOmmEntry *omm = rested.bake.omm;
+				rested.bake = RTMergeBakeInputs();
+				rested.bake.lod = lod;
+				rested.bake.omm = omm;
+				rested.bake.bake_motion = rt_material_can_own_velocity(rested.material_flags, _rt_dominant_layer_alpha()) && source.prev_offset != source.current_offset;
+				needs_cpu_records = true;
+				pending_mm_surfaces.push_back(rested);
+			}
 		} else {
 			if (!split || !split->captured.is_empty()) {
 				pending_mm_surfaces.push_back(pending);
@@ -10402,7 +10516,7 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 	const RTViewFrustum frustum(render_data);
 	for (uint32_t i = 0; i < pending_mm_surfaces.size(); i++) {
 		const PendingMMSurface &pending = pending_mm_surfaces[i];
-		const uint64_t triangles = pending.source.gpu_buffer.is_valid() && pending.owner_count != 0 && !pending.rest_variants ? _rt_merged_triangle_count(pending.source, pending.mesh_surface, pending.bake.captured) : 0;
+		const uint64_t triangles = pending.source.gpu_buffer.is_valid() && pending.owner_count != 0 && !pending.rest_variants && !pending.rested_records ? _rt_merged_triangle_count(pending.source, pending.mesh_surface, pending.bake.captured) : 0;
 		if (triangles == 0) {
 			continue;
 		}
@@ -10548,8 +10662,10 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	}
 
 	const DirtyMark mark = _dirty_mark();
+	// The resting plants of a split (step 7e): those records only, rigid, entered here.
+	const RenderRaytracing::RecordSplit *resting = p_pending.rested_records ? p_pending.record_split : nullptr;
 	RenderRaytracing::RTCageSurface *cage = nullptr;
-	if (p_pending.bake.billboard_index == UINT32_MAX) {
+	if (p_pending.bake.billboard_index == UINT32_MAX && !resting) {
 		bool cage_pending = false;
 		cage = rt.get_cage_surface(p_pending.mm_surf, p_pending.surface_counter, cage_pending);
 		pending_surface_count += cage_pending ? 1 : 0;
@@ -10628,7 +10744,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	// RTXPT 1.9's GPU instance write: copies that don't move this frame are written by multimesh_tlas_records.glsl
 	// from the record buffer, levels and culling included; the CPU adds one job. Moving copies need their own motion
 	// entries, transparent ones the transparent TLAS, emissive ones their NEE candidates: those stay here.
-	if (rt.has_mm_gpu_records() && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.transparent && !p_pending.transform_moved &&
+	if (!resting && rt.has_mm_gpu_records() && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.transparent && !p_pending.transform_moved &&
 			source.prev_offset == source.current_offset && source.gpu_buffer.is_valid() && source.stride >= 12 && !_rt_entry_emits(p_pending.mat_data, p_pending.material_flags)) {
 		if (_add_gpu_mm_records(p_pending, p_instance_data, surf_data, lod_switch, lod_levels, lod_cache_key, lod_mesh_version, cull ? cull_tan : 0.0f, surf_center, surf_radius)) {
 			expanded_on_gpu = true;
@@ -10659,6 +10775,9 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	uint64_t record_prims = 0;
 
 	for (uint32_t mi = 0; mi < source.count; mi++) {
+		if (resting && (mi >= resting->rests.size() || !resting->rests[mi])) {
+			continue;
+		}
 		const float *d = mm_data + (source.current_offset + mi) * source.stride;
 		const float *prev_d = mm_data + (source.prev_offset + mi) * source.stride;
 		Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(d);

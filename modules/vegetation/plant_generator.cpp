@@ -8070,10 +8070,32 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 						sm->set_shader(*live);
 					}
 				}
+				if (p_replace && sm->get_shader().is_valid()) {
+					// Process-wide textures (the trees' bark and moss) as the live ones, not this set's copy.
+					List<PropertyInfo> uniforms;
+					sm->get_shader()->get_shader_uniform_list(&uniforms);
+					for (const PropertyInfo &u : uniforms) {
+						const Ref<Texture2D> tex = sm->get_shader_parameter(u.name);
+						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						if (live.is_valid() && live != tex) {
+							sm->set_shader_parameter(u.name, live);
+						}
+					}
+				}
 				set_share_shaders(sm->get_next_pass(), r_by_code, p_replace, r_seen);
 				return;
 			}
 			if (Material *m = Object::cast_to<Material>(o)) {
+				if (BaseMaterial3D *bm = Object::cast_to<BaseMaterial3D>(o); bm && p_replace) {
+					for (int t = 0; t < BaseMaterial3D::TEXTURE_MAX; t++) {
+						const BaseMaterial3D::TextureParam param = BaseMaterial3D::TextureParam(t);
+						const Ref<Texture2D> tex = bm->get_texture(param);
+						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						if (live.is_valid() && live != tex) {
+							bm->set_texture(param, live);
+						}
+					}
+				}
 				set_share_shaders(m->get_next_pass(), r_by_code, p_replace, r_seen);
 				return;
 			}
@@ -8083,6 +8105,16 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 				}
 				if (ArrayMesh *am = Object::cast_to<ArrayMesh>(o)) {
 					set_share_shaders(am->get_shadow_mesh(), r_by_code, p_replace, r_seen);
+					// The far mesh's ray planes (their shader is one per process, like the plant shaders) and its
+					// instanced parts.
+					set_share_shaders(am->get_ray_planes(), r_by_code, p_replace, r_seen);
+					set_share_shaders(am->get_parts(), r_by_code, p_replace, r_seen);
+				}
+				// Materials kept on the mesh (the far tree's shoot bark, tree_shoot_bark).
+				List<StringName> mesh_metas;
+				mesh->get_meta_list(&mesh_metas);
+				for (const StringName &mn : mesh_metas) {
+					set_share_shaders(mesh->get_meta(mn), r_by_code, p_replace, r_seen);
 				}
 				return;
 			}
@@ -8109,7 +8141,7 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 } // namespace
 
 // The live plant shaders for a set loaded from the cache (one compile per shader code), as make_sets shares them.
-static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], const Ref<Shader> &p_impostor) {
+static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
 	HashMap<String, Ref<Shader>> by_code;
 	for (const Ref<Shader> &sh : p_shaders) {
 		if (sh.is_valid()) {
@@ -8119,6 +8151,7 @@ static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], cons
 	if (p_impostor.is_valid()) {
 		by_code.insert(p_impostor->get_code(), p_impostor);
 	}
+	by_code.insert(p_planes->get_code(), p_planes); // the ray planes' (add_ray_planes)
 	HashSet<ObjectID> seen;
 	set_share_shaders(p_set, by_code, true, seen);
 }
@@ -8134,7 +8167,7 @@ Variant PlantGenerator::_set_cached(const char *p_method, const Array &p_args, V
 		_plant_shader(true);
 		_plant_shader(false, true);
 		_impostor_shader();
-		share_live_shaders(out, shaders, impostor_shader);
+		share_live_shaders(out, shaders, impostor_shader, _ray_planes_shader());
 		return out;
 	}
 	in_set_job = !name.is_empty();
@@ -8272,6 +8305,8 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 		if (impostor_shader.is_valid()) {
 			by_code.insert(impostor_shader->get_code(), impostor_shader);
 		}
+		const Ref<Shader> planes = _ray_planes_shader();
+		by_code.insert(planes->get_code(), planes);
 		HashSet<ObjectID> seen;
 		for (const MakeSetJob &job : jobs) {
 			if (!job.from_cache) {
@@ -11057,7 +11092,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 // p_max_records > 0: each part's first records only, grown about their origin by sqrt(records / kept) so the leaf area
 // stays (the renderer's thinning, mesh_set_parts_thinning(): a tree's shoot records are stored in random order, so the
 // first ones are a fair sample). Part surfaces keep their names ("leaves", "bark"), which the field's numbers read.
-Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records) {
+Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records, TypedArray<Array> *r_arrays) {
 	const Ref<ArrayMesh> am = p_mesh;
 	if (am.is_null() || am->get_parts().is_empty()) {
 		return p_mesh;
@@ -11072,6 +11107,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			a[Mesh::ARRAY_CUSTOM0] = Variant();
 		}
 		out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a, Array(), Dictionary(), c0);
+		if (r_arrays) {
+			r_arrays->push_back(a);
+		}
 		out->surface_set_material(i, p_mesh->surface_get_material(i));
 		out->surface_set_name(i, am->surface_get_name(i));
 	}
@@ -11146,6 +11184,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 				arr[Mesh::ARRAY_CUSTOM0] = c0;
 			}
 			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0);
+			if (r_arrays) {
+				r_arrays->push_back(arr);
+			}
 			out->surface_set_material(out->get_surface_count() - 1, pm->surface_get_material(si));
 			const Ref<ArrayMesh> pam = pm;
 			if (pam.is_valid()) {
@@ -11176,7 +11217,7 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 			_plant_shader(true);
 			_plant_shader(false, true);
 			_impostor_shader();
-			share_live_shaders(loaded, shaders, impostor_shader);
+			share_live_shaders(loaded, shaders, impostor_shader, _ray_planes_shader());
 			TypedArray<ArrayMesh> out;
 			out.assign(Array(loaded));
 			return out;

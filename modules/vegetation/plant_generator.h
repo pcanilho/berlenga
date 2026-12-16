@@ -688,7 +688,9 @@ public:
 	static bool is_plant_mesh(const Ref<Mesh> &p_mesh);
 	static Ref<Shader> shared_parts_shader(const Ref<Shader> &p_loaded); // The live parts shader for a loaded one's code.
 	static Ref<ArrayMesh> flatten_parts(const Ref<Mesh> &p_mesh); // Its instanced parts laid out as plain surfaces.
-	static Ref<ArrayMesh> flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records); // Each part's first records only, area kept.
+	// Each part's first records only, area kept; r_arrays (optional) gets each surface's arrays as built, so a caller can
+	// read them without a read-back from the rendering server.
+	static Ref<ArrayMesh> flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records, TypedArray<Array> *r_arrays = nullptr);
 	static bool is_mushroom(Preset p_preset) { return (p_preset >= PRESET_FLY_AGARIC && p_preset <= PRESET_HONEY_FUNGUS) || p_preset == PRESET_FAIRY_RING_MUSHROOM; }
 	float get_leaf_wear() const { return leaf_wear; }
 	int get_texture_size() const { return texture_size; }

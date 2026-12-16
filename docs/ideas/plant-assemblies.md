@@ -142,10 +142,10 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
      per mesh LOD (a micromap is baked per LOD index buffer). Two-state on indirect rays (Indiana Jones, Valence).
    - 7c. **Rigid past an animation cutoff**: the capture holds only the owner records near enough for wind to show
      (the paper bounds animation error in screen space); farther records take 7a's rested levels.
-     Built (16 Dec). What is captured today: tree parts are not (TreeGenerator's leaf shaders are `rt_vertex_static`,
-     rigged trees keep their leaves as geometry and are captured whole, `rt_vertex_frozen`), so far trees already
-     trace rigid at every distance; the captured parts under records are PlantGenerator's (bamboo twigs,
-     `rt_vertex_far_rest`). Before, such a part was captured or rested as one block per MultiMesh: a stand straddling
+     Built (16 Dec). What is captured today: tree parts are not (TreeGenerator's leaf shaders are `rt_vertex_static`);
+     the captured parts under records are PlantGenerator's (bamboo twigs, `rt_vertex_far_rest`). Rigged trees
+     (TreeWind3D, leaves as geometry, `rt_vertex_frozen`) do sway in the path tracer within the wind range: their
+     MultiMesh was captured whole, every tree or none (corrected 16 Dec; split by tree in 7e). Before, such a part was captured or rested as one block per MultiMesh: a stand straddling
      the capture budget's distance kept every plant's capture, and the planes (7d) stayed out of any captured group.
      Sources: the paper is unreadable here (ACM fetch fails); summaries give an animation cutoff past which plants
      become rigid instances, and 1 px edge contraction / 4 px OMM and instance merging tolerances (Jon Peddie,
@@ -164,7 +164,8 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
        measured wind law), so in view they keep their sway at any distance until the budget.
      - The capture draws the kept records only: `RTCaptureDraw::record_list` points at their list
        (`rt_capture_record_lists`, set binding 2) and the vertex stage reads record slot r as the r-th listed record. A
-       different set of records is another capture (`Layout::records_hash` in the source stamp: rebuilt, not refit).
+       different set of records is another capture (`Stamps::records`: rebuilt, not refit); since 7e the last capture
+       and the set it holds (`RTCaptureState::records`) are traced until the new one is recorded.
      - Hits read the owner record (ASSEMBLY_CUSTOM) through `RTAssemblyRecords::owner_list_address` (48 bytes now), the
        list stored in whole entries of the same buffer.
      - The resting records go through `_push_part_levels()` as an uncaptured part does: per-record levels (7a) and the
@@ -175,6 +176,37 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
        With the shadow test, 13 keep it (2.58 M): the nearest plant behind casts its shadow into the view.
        Under a 60 MB budget the block could not fit, so before every plant rested, the one at 8 m included; now
        the budget's distance lands at 14.9 m and that plant keeps its capture.
+   - 7e. **Rigged trees split by tree** (16 Dec, Paulo: the sway rule is on screen, with a falloff, and trees and
+     anything bigger keep it farther; "otherwise we get a very different scene"). TreeWind3D trees are one
+     MultiMesh whose records are bones (47-48 a tree, read in a row by each drawn instance), captured whole up to the
+     wind range: a 13.5 M vertex beech is about 0.8 GB of capture a tree. Sources, newest first: Unreal 5.9 Nanite
+     Foliage stops animating trees under a screen size (Animation Min Screen Size, default 0.1) and renders them in
+     their bind pose, and notes virtual shadow maps need animation off in the distance; Epic (forum, July 2026)
+     says instanced skinned meshes are not ray traced and per-tree world position offset BLASes are costly, so limit
+     simulated instances (Dynamic Wind caps active instances, 256 by default); NVIDIA's massive dynamic foliage
+     (HPG 2026, summaries) turns plants past an animation cutoff into single rigid instances, close hero trees still
+     skinned. Built:
+     - The split counts trees, not bone records (`_rt_bone_records()`: a MultiMesh of instance bones whose drawn
+       instances carry no per-copy COLOR/CUSTOM the hit would read by copy). A tree's root bone places its box.
+       Records rest by 7c's tests: out of view past the rest distance with its shadow out of view, past the budget's
+       distance, or TreeWind3D's published `vertex_motion_bound` (its largest sway) under 4 px on screen.
+     - The capture draws the kept trees only (the record list remap now applies to any captured MultiMesh, not only
+       to parts). The resting trees trace rigid in their bind pose: one expanded entry over the surface's own BLAS,
+       one TLAS instance each, placed by its root bone (`PendingMMSurface::rested_records`; never merged).
+     - Fixed with it, in the budget: copies were counted as MultiMesh records, so a 47-bone tree weighed 47 trees
+       and a stand alone filled the budget, resting every grass blade and bamboo in view (reserved "never rest"
+       ran to hundreds of GB). Copies are drawn instances now.
+     - Budget hysteresis: the distance shrinks at once to where the captures fit and grows back only with a tenth of
+       the room to spare. Resting a capture lowers the measured bytes per estimated byte (each entry's fixed
+       overhead), which let it back in: 8 hazels flipped their sixth tree every 11 frames.
+     - A change of set no longer drops the surface: a records-only rebuild keeps the entry's last capture bound
+       (`CaptureBinding::keeps_capture`) and gather reads the set it holds, its complement resting, until the
+       scheduler records the new set. Before, every change of set left the surface out for 1-2 frames (grass and
+       bamboo under 7c too). Far planes follow the held set.
+     - Lavapipe, 8 hazels (1.5 M vertices, 6.6 m) at 6-140 m ahead and 2 behind, 1 GB budget: before, all 8
+       captured, measured 1418 MB over the budget; now 5 kept (45 m), 970 MB, settled with no flips, frames alike.
+       Forced alternation of the kept set every 11 frames: no dropped frame. A beech stand does not get ready on
+       lavapipe (0.8 GB a tree); the 4090 run measures it.
    - 7d. **Last level, three opacity-micromap planes per plant**: past the coarsest thinned level, a tree becomes
      three perpendicular quads through its crown with a two-state micromap of its coverage and baked shading per
      micro-triangle (the paper's final level, used only when cheaper than the triangles at 4 px of error). Raster
