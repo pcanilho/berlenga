@@ -219,6 +219,10 @@ struct RTSharedIndicesKey {
 static HashMap<RTSharedIndicesKey, RTSharedReplicatedIndices *> rt_shared_indices;
 
 // The key's buffer holding at least p_copies copies, with one more ref; null if it can't be allocated.
+// RTSharedIndicesKey::lod of an opacity micromap's per-triangle index replicated per copy (surface: the micromap's
+// serial, index_count: its triangles): a storage buffer, as micromap index buffers must be.
+static constexpr uint32_t RT_SHARED_INDICES_OMM = UINT32_MAX;
+
 static RTSharedReplicatedIndices *_rt_acquire_shared_indices(const RTSharedIndicesKey &p_key, uint32_t p_copies) {
 	RTSharedReplicatedIndices **found = rt_shared_indices.getptr(p_key);
 	RTSharedReplicatedIndices *shared = found ? *found : nullptr;
@@ -229,10 +233,12 @@ static RTSharedReplicatedIndices *_rt_acquire_shared_indices(const RTSharedIndic
 		const uint32_t copies = uint32_t(MIN(wanted, max_copies));
 		ERR_FAIL_COND_V(copies < p_copies, nullptr);
 		RD *rd = RD::get_singleton();
-		const RID buffer = rd->index_buffer_create(copies * p_key.index_count, RD::INDEX_BUFFER_FORMAT_UINT32, {}, false,
-				RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		const RID buffer = p_key.lod == RT_SHARED_INDICES_OMM
+				? rd->storage_buffer_create(copies * p_key.index_count * sizeof(int32_t), {}, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT)
+				: rd->index_buffer_create(copies * p_key.index_count, RD::INDEX_BUFFER_FORMAT_UINT32, {}, false,
+						  RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 		ERR_FAIL_COND_V(!buffer.is_valid(), nullptr);
-		rd->set_resource_name(buffer, "RT MM shared replicated idx [" + itos(p_key.vertex_count) + " v, " + itos(copies) + " copies]");
+		rd->set_resource_name(buffer, String(p_key.lod == RT_SHARED_INDICES_OMM ? "RT MM shared replicated micromap idx [" : "RT MM shared replicated idx [") + itos(p_key.vertex_count) + " v, " + itos(copies) + " copies]");
 		if (shared) {
 			shared->retired = true;
 			if (shared->refs == 0) {
@@ -282,6 +288,7 @@ static void _release_merged_mm_entry(RTMergedMMEntry &r_entry) {
 		_free_rid_if_valid(*resource);
 	}
 	_rt_release_shared_indices(r_entry.shared_indices);
+	_rt_release_shared_indices(r_entry.omm_indices);
 }
 
 static void _reset_merged_mm_entry(RTMergedMMEntry &r_entry) {
@@ -7868,8 +7875,23 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			: entry.cached_mm_last_change != mm_last_change || (billboarded && entry.baked_billboard != p_state->merge_billboards[p_inputs.billboard_index]);
 
 	const bool has_rest = p_inputs.captured && p_inputs.has_rest;
+	// The source's opacity micromap (RTMergeBakeInputs::omm), where it indexes this level's triangles.
+	RTOmmEntry *omm = p_inputs.omm;
+	if (omm && (!indexed || omm->primitive_count != prim_count || !omm->micromap.is_valid() || !mesh_storage->mesh_surface_lod_matches_base(p_mesh_surface, lod))) {
+		omm = nullptr;
+	}
+	// RD frees a BLAS with its micromap: a BLAS built with one that went away is gone, and is built anew.
+	if (entry.omm_serial != 0 && entry.blas.is_valid() && !RD::get_singleton()->acceleration_structure_is_valid(entry.blas)) {
+		entry.blas = RID();
+		entry.blas_built_once = false;
+	}
+	// A held entry keeps tracing the BLAS it has: a micromap that lands meanwhile waits for its next build.
+	if (p_action == RT_SCHEDULER_HOLD && entry.blas_built_once) {
+		omm = entry.omm_serial != 0 && omm && omm->serial == entry.omm_serial ? omm : nullptr;
+	}
+	const uint64_t omm_serial = (p_action == RT_SCHEDULER_HOLD && entry.blas_built_once) ? entry.omm_serial : (omm ? omm->serial : 0);
 	bool structure_changed = (entry.last_mm_count != instance_count ||
-			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod);
+			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod || entry.omm_serial != omm_serial);
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
@@ -7895,6 +7917,9 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.last_has_rest = has_rest;
 		entry.last_lod = lod;
 		entry.surface_valid = false;
+		// After the BLAS: freeing a build input frees the BLASes built from it.
+		_rt_release_shared_indices(entry.omm_indices);
+		entry.omm_serial = omm_serial;
 	}
 
 	bool has_normal = surface_format & RSE::ARRAY_FORMAT_NORMAL;
@@ -7949,6 +7974,12 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.shared_indices = _rt_acquire_shared_indices(key, instance_count);
 		ERR_FAIL_NULL_V(entry.shared_indices, false);
 	}
+	if (omm && !entry.omm_indices) {
+		release_blas();
+		const RTSharedIndicesKey key = { omm->serial, 0, RT_SHARED_INDICES_OMM, 0, prim_count };
+		entry.omm_indices = _rt_acquire_shared_indices(key, instance_count);
+		ERR_FAIL_NULL_V(entry.omm_indices, false);
+	}
 
 	// Pre-validate source vertex buffer before opening the compute list.
 	RID vtx_buf = mesh_storage->mesh_surface_get_vertex_buffer(p_mesh_surface);
@@ -7965,9 +7996,13 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 	// Vertex bakes use MODE_NON_INDEXED (positions-only ones, for motion vectors, with TBN off); MODE_INDEXED with
 	// p_indices_only fills the shared replicated index buffer for all its copies.
-	auto dispatch_merge = [&](RID p_dst_vtx, bool p_full, uint32_t p_mm_offset, uint32_t p_billboard_index, bool p_indices_only = false) -> bool {
+	// With p_omm_indices it fills the micromap's per-triangle index for every copy of entry.omm_indices instead: copied
+	// unchanged (no vertex offset), from the micromap's int32 index buffer.
+	auto dispatch_merge = [&](RID p_dst_vtx, bool p_full, uint32_t p_mm_offset, uint32_t p_billboard_index, bool p_indices_only = false, bool p_omm_indices = false) -> bool {
 		const MergeShader::Mode mode = p_indices_only ? MergeShader::MODE_INDEXED : MergeShader::MODE_NON_INDEXED;
-		const uint32_t copies = p_indices_only ? entry.shared_indices->copies : instance_count;
+		RTSharedReplicatedIndices *dst_indices = p_omm_indices ? entry.omm_indices : entry.shared_indices;
+		const uint32_t copies = p_indices_only ? dst_indices->copies : instance_count;
+		const uint32_t src_index_count = p_omm_indices ? prim_count : index_count;
 		Vector<RD::Uniform> uniforms;
 		auto push_buf = [&](uint32_t binding, RID buf) {
 			RD::Uniform u;
@@ -7979,13 +8014,13 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		push_buf(0, p_dst_vtx);
 		push_buf(1, p_source.gpu_buffer);
 		if (mode == MergeShader::MODE_INDEXED) {
-			push_buf(4, entry.shared_indices->buffer);
+			push_buf(4, dst_indices->buffer);
 		}
 		push_buf(5, p_state->merge_billboard_buffer);
 		push_buf(6, p_inputs.captured ? capture_arena : p_source.gpu_buffer); // Unread without BAKE_CAPTURED.
 		push_buf(7, vtx_buf);
 		if (mode == MergeShader::MODE_INDEXED) {
-			push_buf(8, index_buffer);
+			push_buf(8, p_omm_indices ? omm->index_buffer : index_buffer);
 		}
 		RID merge_uniform_set = rd->uniform_set_create(uniforms, mm_merge_shader.version_shader[mode], 0, /*p_linear_pool=*/true);
 		ERR_FAIL_COND_V(!merge_uniform_set.is_valid(), false);
@@ -8004,7 +8039,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			uint32_t dst_tbn_base_words;
 			uint32_t mm_stride, mm_offset;
 			uint32_t bake_flags;
-			uint32_t pad0;
+			float record_scale;
 			uint32_t billboard_index;
 			float dead_position[3];
 		};
@@ -8012,10 +8047,10 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 		MergePC pc = {};
 		if (mode == MergeShader::MODE_INDEXED) {
-			pc.index_count = index_count;
-			pc.src_is_16bit = (vertex_count <= 65536) ? 1u : 0u;
+			pc.index_count = src_index_count;
+			pc.src_is_16bit = (!p_omm_indices && vertex_count <= 65536) ? 1u : 0u;
 		}
-		pc.vertex_count = vertex_count;
+		pc.vertex_count = p_omm_indices ? 0u : vertex_count;
 		pc.instance_count = copies;
 		pc.captured_base_words = p_inputs.captured ? p_inputs.capture_offset / 4 : 0u;
 		pc.src_tbn_base_words = src_tbn_byte_offset / 4;
@@ -8028,6 +8063,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		if (p_indices_only) {
 			pc.bake_flags = MergeShader::BAKE_INDICES_ONLY;
 		}
+		pc.record_scale = p_inputs.record_scale;
 		pc.billboard_index = p_billboard_index;
 		pc.dead_position[0] = p_source.dead_position.x;
 		pc.dead_position[1] = p_source.dead_position.y;
@@ -8040,7 +8076,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		// Single thread count: every thread processes one vertex (idx < N*V)
 		// and -- for MODE_INDEXED -- one output index (idx < N*I) using disjoint
 		// destination buffers, so no in-shader barrier is required.
-		const uint32_t thread_count = p_indices_only ? copies * index_count : instance_count * vertex_count;
+		const uint32_t thread_count = p_indices_only ? copies * src_index_count : instance_count * vertex_count;
 		// One thread per vertex or index of every instance: a large skinned MultiMesh passes the device's X
 		// group limit (65535 on some), so the groups wrap into rows (the shader flattens X and Y back).
 		const uint32_t groups = Math::division_round_up(thread_count, 64u);
@@ -8059,6 +8095,10 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		if (indexed && !entry.shared_indices->filled) {
 			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, true), false);
 			entry.shared_indices->filled = true;
+		}
+		if (omm && !entry.omm_indices->filled) {
+			ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, false, p_source.current_offset, p_inputs.billboard_index, true, true), false);
+			entry.omm_indices->filled = true;
 		}
 	}
 	if (bake_motion) {
@@ -8111,6 +8151,18 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		if (indexed) {
 			as_geom.geometry.triangles.index_buffer = entry.shared_indices->buffer;
 			as_geom.geometry.triangles.index_count = instance_count * index_count;
+		}
+		if (omm) {
+			// The micromap's references, once per copy.
+			as_geom.geometry.triangles.micromap = omm->micromap;
+			as_geom.geometry.triangles.micromap_index_buffer = entry.omm_indices->buffer;
+			as_geom.geometry.triangles.micromap_index_offset = 0;
+			as_geom.geometry.triangles.micromap_usages.resize(omm->index_usages.size());
+			for (uint32_t i = 0; i < omm->index_usages.size(); i++) {
+				RD::MicromapUsage usage = omm->index_usages[i];
+				usage.count *= instance_count;
+				as_geom.geometry.triangles.micromap_usages.write[i] = usage;
+			}
 		}
 
 		// Scheduled entries (particles, captures, camera-dependent billboards) are rebuilt or refitted nearly every frame,
@@ -8528,6 +8580,10 @@ private:
 		RTInstanceSource assembly_owner;
 		RTInstanceSource assembly_part;
 		uint32_t assembly_parts = 0;
+		// A rested part under records split by level (_push_part_levels()): the owner records entered over this level's
+		// BLAS are owner_record_lists[owner_first, owner_first + owner_count); owner_count UINT32_MAX: every one.
+		uint32_t owner_first = 0;
+		uint32_t owner_count = UINT32_MAX;
 		uint32_t instance_uniforms_ofs = 0xFFFFFFFFu;
 		float instance_alpha = 1.0f;
 		uint32_t material_flags = 0;
@@ -8603,6 +8659,10 @@ private:
 
 	LocalVector<InstanceKind> instance_kinds; // Per rt_instances entry.
 	LocalVector<PendingMMSurface> pending_mm_surfaces;
+	// Owner records of the entries _push_part_levels() splits by level, and its per-record scratch.
+	LocalVector<uint32_t> owner_record_lists;
+	LocalVector<uint8_t> part_level_scratch;
+	void _push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending);
 	// A MultiMesh instance's surfaces in pending_mm_surfaces. With persistent slots, an instance whose surfaces all
 	// expand to one TLAS entry per record keeps those entries in its slot while its rt_generation holds.
 	struct MMInstanceSurfaces {
@@ -9339,6 +9399,11 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		}
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
 		pending.instance_alpha = _instance_alpha(p_inst);
+		// A merged MultiMesh carries its source surface's opacity micromap (_build_merged_mm_blas()); one that expands
+		// takes the surface's own micromap BLAS (_add_expanded_mm_surface()).
+		if (rt.omm_enabled && !is_particles) {
+			pending.bake.omm = rt._omm_built(mm_surf, pending.surface_counter, mat_data, pending.material_flags, pending.instance_alpha);
+		}
 		// Captured positions already include the billboard.
 		if (!captured && mm_surf->shader && mm_surf->shader->billboard.is_camera_dependent()) {
 			persistable = false;
@@ -9357,7 +9422,11 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		if (!is_particles && !pending.bake.captured) {
 			needs_cpu_records = true;
 		}
-		pending_mm_surfaces.push_back(pending);
+		if (pending.owner_records.is_valid()) {
+			_push_part_levels(p_inst, pending);
+		} else {
+			pending_mm_surfaces.push_back(pending);
+		}
 	}
 	if (needs_cpu_records) {
 		mesh_storage->multimesh_get_local_data_ptr(source.base);
@@ -9366,6 +9435,73 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		mesh_storage->multimesh_get_local_data_ptr(p_inst.data->base); // The owner records, read per entry.
 	}
 	return persistable;
+}
+
+// Levels a rested mesh part under MultiMesh records keys its merged BLASes by (surface index x this + level).
+static constexpr uint32_t RT_PART_LEVEL_KEYS = 16;
+
+// A rested mesh part under MultiMesh records (plant-assemblies.md step 7a): each owner record takes the level raster's
+// cull gives it (multimesh_cull.glsl: the gap to the record's box times the LOD multiplier, against the part mesh's
+// switch lengths scaled by the record), never finer than the instance's. Each level taken gets one entry over the
+// first parts_thinned() part records at that mesh LOD, grown by sqrt(parts / kept) about their origins as the vertex
+// shader grows them (assembly_part_rows()): the merged BLAS of that level, shared by every owner record and instance
+// at it, entered once per owner record at it.
+void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending) {
+	RTInstanceSource owner;
+	const float *owner_data = _rt_multimesh_source(p_pending.owner_records, owner) ? mesh_storage->multimesh_get_local_data_ptr(owner.base) : nullptr;
+	if (!owner_data || owner.count == 0) {
+		pending_mm_surfaces.push_back(p_pending); // Nothing to enter.
+		return;
+	}
+	const uint32_t parts = p_inst.assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK;
+	const uint32_t thin = p_inst.assembly >> RenderForwardClustered::ASSEMBLY_THIN_SHIFT;
+	void *surface = p_pending.mesh_surface;
+	const uint32_t shadow_only = mesh_storage->mesh_surface_get_shadow_only_lod_count(surface);
+	const uint32_t max_level = MIN(mesh_storage->mesh_surface_get_lod_count(surface), RT_PART_LEVEL_KEYS - 1);
+	const uint32_t first_level = MIN(p_pending.bake.lod, max_level);
+	const bool per_record = lod_threshold > 0.0f && !lod_orthogonal && first_level < max_level && mesh_storage->mesh_surface_has_lod(surface);
+	// The records' box as the cull job's: the part records' bounds grown by the deepest level's thinning.
+	const AABB box = per_record ? mesh_storage->multimesh_get_thinned_aabb(p_inst.assembly_part, thin, -1) : AABB();
+	const float model_scale = p_inst.lod_model_scale * p_inst.lod_bias;
+
+	uint32_t counts[RT_PART_LEVEL_KEYS] = {};
+	part_level_scratch.resize(owner.count);
+	for (uint32_t r = 0; r < owner.count; r++) {
+		uint32_t level = first_level;
+		if (per_record) {
+			const Transform3D record = _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
+			const AABB world_box = (p_pending.instance_transform * record).xform(box);
+			const float gap = Vector3().max(world_box.position - lod_camera).max(lod_camera - (world_box.position + world_box.size)).length();
+			// The record's own scale on the mesh's error, as the instance's scale is (lod_model_scale).
+			const float record_scale = MAX(record.basis.get_column(0).length(), MAX(record.basis.get_column(1).length(), record.basis.get_column(2).length()));
+			uint32_t indices = 0;
+			level = CLAMP(mesh_storage->mesh_surface_get_lod(surface, model_scale * record_scale, gap * lod_distance_multiplier, lod_threshold, indices), first_level, max_level);
+		}
+		part_level_scratch[r] = uint8_t(level);
+		counts[level]++;
+	}
+	for (uint32_t level = first_level; level <= max_level; level++) {
+		if (counts[level] == 0) {
+			continue;
+		}
+		const uint32_t kept = MIN(RendererRD::MeshStorage::parts_thinned(parts, thin, RendererRD::MeshStorage::parts_thin_level(level, shadow_only)), p_pending.source.count);
+		if (kept == 0) {
+			continue;
+		}
+		PendingMMSurface entry = p_pending;
+		entry.source.count = kept;
+		entry.bake.lod = level;
+		entry.bake.record_scale = kept < parts ? Math::sqrt(float(parts) / float(kept)) : 1.0f;
+		entry.surface_key = p_pending.surface_key * RT_PART_LEVEL_KEYS + level;
+		entry.owner_first = owner_record_lists.size();
+		entry.owner_count = counts[level];
+		for (uint32_t r = 0; r < owner.count; r++) {
+			if (part_level_scratch[r] == level) {
+				owner_record_lists.push_back(r);
+			}
+		}
+		pending_mm_surfaces.push_back(entry);
+	}
 }
 
 // TLAS part of record p_index: reused from last frame or planned. True for instances that aren't meshes; false when deferred.
@@ -9833,7 +9969,7 @@ void RTTlasBuilder::_reserve_assembly_records() {
 	uint64_t needed = 0;
 	for (const PendingMMSurface &pending : pending_mm_surfaces) {
 		if (pending.assembly_parts != 0) {
-			needed += pending.bake.captured ? 1u : pending.assembly_owner.count;
+			needed += pending.bake.captured ? 1u : (pending.owner_count != UINT32_MAX ? pending.owner_count : pending.assembly_owner.count);
 		}
 	}
 	if (needed == 0 || needed <= state->assembly_records_capacity) {
@@ -9874,6 +10010,7 @@ uint64_t RTTlasBuilder::_push_assembly_records(const PendingMMSurface &p_pending
 		}
 	}
 	records.parts = p_owner_record == UINT32_MAX ? p_pending.assembly_parts : 0u;
+	records.part_scale = p_pending.bake.record_scale;
 	r_source = state->assembly_records_buffer;
 	const uint64_t address = state->assembly_records_address + uint64_t(state->assembly_records.size()) * sizeof(RTAssemblyRecords);
 	state->assembly_records.push_back(records);
@@ -10004,7 +10141,11 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		}
 		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / MAX(p_pending.source.count, 1u);
 		geom.flags |= RT_GEOM_FLAG_ASSEMBLY;
-		for (uint32_t r = 0; r < owner.count; r++) {
+		// Split by level (_push_part_levels()): only the owner records at this entry's level.
+		const bool listed = p_pending.owner_count != UINT32_MAX;
+		const uint32_t entries = listed ? p_pending.owner_count : owner.count;
+		for (uint32_t e = 0; e < entries; e++) {
+			const uint32_t r = listed ? owner_record_lists[p_pending.owner_first + e] : e;
 			geom.instance_data_address = _push_assembly_records(p_pending, r, sources.instance_data);
 			const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 			const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
@@ -10012,7 +10153,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 					prev_world != world ? _push_motion_transform(prev_world) : -1);
 		}
-		_record_stats(mark, owner.count, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * owner.count, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
+		_record_stats(mark, entries, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
 		return true;
 	}
 	if (p_pending.assembly_parts != 0) {

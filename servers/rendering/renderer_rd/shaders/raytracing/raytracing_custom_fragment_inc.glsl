@@ -57,9 +57,11 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 // A part's colour and INSTANCE_CUSTOM are its part record's.
 GeometryData rt_geom_owner = rt_geom;
 uint rt_owner_record = rt_instance_record;
+float rt_part_scale = 1.0;
 if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
 	GeometryData rt_geom_part;
 	uint rt_part_record;
+	rt_part_scale = assembly_part_scale(rt_geom);
 	assembly_records(rt_geom, rt_instance_record, rt_geom_part, rt_part_record, rt_geom_owner, rt_owner_record);
 	rt_geom.instance_data_address = rt_geom_part.instance_data_address;
 	rt_geom.instance_data_layout = rt_geom_part.instance_data_layout;
@@ -137,6 +139,10 @@ vec3 rt_node_tangent = tangent;
 vec3 rt_node_binormal = binormal;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	rt_ixf = fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	// A thinned part record grows about its origin, as raster's part rows do (assembly_part_rows()).
+	rt_ixf[0].xyz *= rt_part_scale;
+	rt_ixf[1].xyz *= rt_part_scale;
+	rt_ixf[2].xyz *= rt_part_scale;
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.

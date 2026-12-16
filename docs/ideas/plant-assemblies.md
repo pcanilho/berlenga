@@ -96,7 +96,8 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    records' reach (the farthest a record's mesh reaches from its origin, `MultiMesh.reach` in RD storage), with s the
    scale at the job's deepest band (GPU cull) or the part mesh's deepest level (the owner mesh's AABB). A part draw's
    band starts at band x count x views, as the cull fill writes multi-view jobs.
-7. **Voxel far LOD** (next): Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
+7. **Far trees: clustered LOD + opacity micromaps** (Paulo's pick 15 Dec 10:24Z, replacing "voxels next"). The research
+   that led to it, kept below, first read the voxel option: Nanite Voxels in UE 5.9 (experimental docs, read 14 Dec): clusters of at most 128 4x4x4
    bricks, chosen per cluster where their error is below the triangles', per-voxel normal distributions sampled
    stochastically, no billboards; the docs say nothing on ray tracing. Repo start point: vegetation_voxel_lod.cpp.
    Research 15 Dec (latest first):
@@ -121,6 +122,32 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    at this scale uses clustered triangle LOD, OMMs and aggregates. A voxel far LOD here would need its own traced form
    (procedural AABB hit groups over bricks, or a triangle/OMM stand-in), or the path tracer and raster would disagree,
    as UE's shadows do.
+   Plan, from the NVIDIA paper's model mapped onto what the fork has (15 Dec, fork main 8f57f5cc):
+   - Where the path tracer is now. A rested part under records is one merged BLAS of all P part records at the
+     instance's level (the level of the MultiMesh's nearest point), entered once per owner record. Far trees trace
+     every shoot at near-tree detail, which raster thins (step 6). A captured (wind) part is one capture of every
+     owner record's thinned parts at that one level. The merged MultiMesh BLASes carry no opacity micromap
+     (opacity-micromaps.md left merged MultiMeshes as a follow-up), so every leaf hit runs the any-hit.
+   - 7a. **Per-record levels in the path tracer** (the paper's clustered LOD at the granularity the fork already
+     has, raster's thinning bands). Each owner record takes the level raster's cull gives it (multimesh_cull.glsl:
+     the gap to the record's box times the LOD multiplier, against the part mesh's switch lengths scaled by the
+     record), never finer than the instance's. A level's merged BLAS holds the first parts_thinned(P, step, level)
+     part records at that mesh LOD, each grown by sqrt(P / kept) about its origin as the vertex shader grows it; it is
+     shared by every owner record and every instance at that level (one entry per part MultiMesh, surface and level).
+     Hits take the growth back when they put the part record's transform back (FLAG_INSTANCE_XFORM), so vertex()
+     sees what raster's MODEL_MATRIX gives. The path tracer then traces what raster draws, at the paper's 1 px rule
+     (Godot's screen-space edge test).
+   - 7b. **Micromaps on merged MultiMesh BLASes**: a copy's triangles are the source's in order, so the merged
+     BLAS's micromap index buffer is the surface micromap's replicated per copy (as the replicated index buffer is),
+     per mesh LOD (a micromap is baked per LOD index buffer). Two-state on indirect rays (Indiana Jones, Valence).
+   - 7c. **Rigid past an animation cutoff**: the capture holds only the owner records near enough for wind to show
+     (the paper bounds animation error in screen space); farther records take 7a's rested levels.
+   - 7d. **Last level, three opacity-micromap planes per plant**: past the coarsest thinned level, a tree becomes
+     three perpendicular quads through its crown with a two-state micromap of its coverage and baked shading per
+     micro-triangle (the paper's final level, used only when cheaper than the triangles at 4 px of error). Raster
+     keeps HLOD impostors there; the planes are the traced form of the same far tree.
+   Each step: raster and path traced 100% crop against the grown plant, BLAS memory and TLAS counts on the deer wood
+   stand, plant suites.
 8. **Grass and bamboo** (vegetation thread): bamboo twigs as parts on main 2dacd512 (off until step 4).
 
 ## Shared steps (modules/vegetation/plant_parts.h)
