@@ -11373,7 +11373,8 @@ func _shot_setup() -> void:
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster
-	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	# Under --realtime every shot traces 1 spp, as the launch's first shot does (DLSS RR accumulates over frames).
+	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	get_viewport().use_taa = aa or args.has("taa")
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if aa else Viewport.SCREEN_SPACE_AA_DISABLED
 	var cp := cam.global_position
