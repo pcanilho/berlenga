@@ -79,6 +79,14 @@ public:
 	// cluster c's are override_positions[3 * (cluster_position_first[c] + i)] for its i-th local vertex, numbered in
 	// first use by its indices, unless cluster_position_first[c] is INVALID_POSITIONS (or the vector is empty), when it
 	// reads the mesh's positions.
+	// Leaf cards a mesh's shader shrinks out with distance (mesh_set_cluster_foliage_cards()): card triangles carry
+	// CUSTOM0 = (pivot, card length in mm + rank in [0, 1)), and a card is gone where its length x reach / rank is
+	// nearer than the camera; cards of rank min_rank or less never go. reach 0: no cards.
+	struct ClusterCards {
+		float reach = 0.0f;
+		float min_rank = 0.0f;
+	};
+
 	struct ClusterPages {
 		static constexpr uint32_t INVALID_POSITIONS = 0xFFFFFFFFu;
 		Vector<uint8_t> table; // CLUSTER_ROW_SIZE bytes a cluster.
@@ -103,6 +111,9 @@ public:
 		LocalVector<float> override_positions;
 		uint32_t vertex_bytes = 0; // Bytes a page stores per cluster vertex (the surface's vertex streams), as groups were sized.
 		bool foliage = false; // Built for pages only (mesh_set_cluster_foliage()); the resident draw does not use it.
+		// Card rows (mesh_set_cluster_foliage_cards()): clusters of leaf cards whose own error is minus the distance at
+		// which the shader has shrunk every card in them to nothing; no coarser group stands in for them.
+		uint32_t card_clusters = 0;
 	};
 
 
@@ -294,6 +305,7 @@ private:
 		bool cluster_lod_off = false;
 		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
 		bool cluster_foliage = false;
+		ClusterCards cluster_cards; // mesh_set_cluster_foliage_cards()
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -318,6 +330,12 @@ private:
 	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
 	uint64_t buffer_frame = 0; // update_buffer_residency()'s frame.
 	LocalVector<Mesh::Surface *> buffer_surfaces; // Surfaces with a host copy.
+	// The GPU buffers of those surfaces, by RID, and holds taken by RID (mesh_buffer_hold()): a holder that keeps only a
+	// buffer's address (a path tracer geometry row, a cluster build's source) finds its surface, or nothing once the
+	// surface or that buffer is gone, without keeping a pointer to it.
+	HashMap<RID, Mesh::Surface *> buffer_rid_surfaces;
+	HashMap<RID, uint32_t> buffer_rid_holds;
+	void _buffers_map_rids(Mesh::Surface *p_surface, bool p_add);
 	struct BufferStats {
 		uint32_t released = 0; // Surfaces whose buffers are gone now.
 		uint64_t released_bytes = 0;
@@ -334,13 +352,10 @@ private:
 			_buffers_restore(p_surface);
 		}
 	}
-	// The path tracer keeps device addresses of the buffers in rows and caches it doesn't revisit through accessors:
-	// it holds them for good until its caches take and drop holds themselves (agreed with its owner, 15 Dec).
+	// The path tracer's accessors restore and stamp only: what keeps the addresses (geometry rows, cluster build
+	// sources) holds the buffers by RID (mesh_buffer_hold()) or marks them each frame it writes them (mesh_buffer_use()).
 	_FORCE_INLINE_ void _buffers_hold_for_raytracing(Mesh::Surface *p_surface) {
 		_buffers_use(p_surface);
-		if (p_surface->buffer_host && p_surface->buffer_holds == 0) {
-			p_surface->buffer_holds = 1;
-		}
 	}
 
 	/* MESHLETS */
@@ -604,6 +619,7 @@ public:
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
+	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
@@ -830,6 +846,22 @@ public:
 	// Holds: caches that keep the buffers' RIDs or addresses without asking through the accessors every frame.
 	void mesh_surface_hold_buffers(void *p_surface);
 	void mesh_surface_drop_buffers_hold(void *p_surface);
+	// The same by one of the surface's buffers, for holders that keep only its address: a hold on a buffer that is no
+	// mesh surface's releasable buffer (a capture buffer, a pool page) does nothing, and a drop after the surface or
+	// the buffer went does nothing. Every hold is dropped once.
+	void mesh_buffer_hold(RID p_buffer);
+	void mesh_buffer_drop_hold(RID p_buffer);
+	// Marks the buffer's surface asked for this frame (a geometry row written this frame points into it).
+	_FORCE_INLINE_ void mesh_buffer_use(RID p_buffer) {
+		if (buffer_rid_surfaces.is_empty() || p_buffer.is_null()) {
+			return;
+		}
+		Mesh::Surface **s = buffer_rid_surfaces.getptr(p_buffer);
+		if (s) {
+			(*s)->buffer_asked_frame = buffer_frame;
+		}
+	}
+	_FORCE_INLINE_ bool mesh_buffer_residency_active() const { return !buffer_rid_surfaces.is_empty(); }
 	_FORCE_INLINE_ uint32_t mesh_surface_get_buffer_generation(void *p_surface) const { return reinterpret_cast<const Mesh::Surface *>(p_surface)->buffer_generation; }
 	const BufferStats &get_buffer_stats() const { return buffer_stats; }
 
@@ -1128,6 +1160,8 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
+		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
+		ClusterCards cards; // The mesh's leaf cards (foliage only).
 		uint32_t vertex_bytes = 0;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
@@ -1155,6 +1189,18 @@ public:
 	LocalVector<ClusterBuild *> cluster_build_queue;
 	LocalVector<ClusterBuild *> cluster_builds; // submitted to the worker pool
 	uint64_t cluster_build_next = 1;
+	// mesh_set_cluster_foliage() on a mesh that already has surfaces reads their buffers back without stalling (the
+	// RD's asynchronous downloads), then starts the foliage build; keyed by the id the surface waits for
+	// (cluster_pages_build), so a surface freed or switched again meanwhile drops it.
+	struct FoliageReadback {
+		RID mesh;
+		uint32_t surface = 0;
+		RenderingServerTypes::SurfaceData data;
+		uint32_t pending = 0;
+	};
+	HashMap<uint64_t, FoliageReadback> foliage_readbacks;
+	void _foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
+	static void _foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);
 	void _cluster_builds_submit();
@@ -1181,8 +1227,9 @@ public:
 	static void mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words);
 	// The raster traversal's table of a streamed surface (GeometryPageRaster, docs/ideas/geometry-streaming-pool.md
 	// step 4), PAGE_RASTER_* words: the page fetch header, then one row per hierarchy cluster (the cut's bounds and
-	// errors, its groups, the page group holding it and its index there), then the hierarchy-group table the rows
-	// point into. False when the surface has no pages or its hierarchy can't be cut by groups.
+	// errors, its groups, the page group holding it and its index there), sorted by the own group's error, largest
+	// first, then the hierarchy-group table the rows point into, then a sphere holding every row's own sphere (4 words).
+	// False when the surface has no pages or its hierarchy can't be cut by groups.
 	enum {
 		PAGE_RASTER_HEADER_WORDS = 16,
 		PAGE_RASTER_ROW_WORDS = 16,
