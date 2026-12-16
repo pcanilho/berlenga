@@ -9152,6 +9152,38 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	const Vector3 surf_center = Vector3(sg.aabb_pos_x, sg.aabb_pos_y, sg.aabb_pos_z) + Vector3(sg.aabb_size_x, sg.aabb_size_y, sg.aabb_size_z) * 0.5f;
 	const float surf_radius = Vector3(sg.aabb_size_x, sg.aabb_size_y, sg.aabb_size_z).length() * 0.5f;
 	const Vector3 cull_eye = cull ? state->cull_band_camera.origin : Vector3();
+	// The offscreen cull and the level of a record at p_world, as multimesh_tlas_records.glsl has them too.
+	auto record_culled = [&](const Transform3D &p_world) {
+		if (!cull) {
+			return false;
+		}
+		const Vector3 c = p_world.xform(surf_center);
+		const float scale = MAX(p_world.basis.get_column(0).length(), MAX(p_world.basis.get_column(1).length(), p_world.basis.get_column(2).length()));
+		const float r = surf_radius * scale;
+		float out = -Math::INF;
+		for (int p = 0; p < 4; p++) {
+			out = MAX(out, (float)state->cull_band_planes[p].distance_to(c));
+		}
+		return out > MAX(10.0f * r, r + RT_CULL_BAND_MOVE) && r < cull_tan * c.distance_to(cull_eye);
+	};
+	auto record_level = [&](const Transform3D &p_world, float &r_distance, float &r_scale) {
+		uint32_t level = 0;
+		// Distance to the record's bounding sphere and its largest axis scale, as Godot's lod_model_scale.
+		r_scale = MAX(p_world.basis.get_column(0).length(), MAX(p_world.basis.get_column(1).length(), p_world.basis.get_column(2).length()));
+		r_distance = 1.0f;
+		if (lod_by_camera) {
+			r_distance = MAX(0.0f, float(p_world.xform(surf_center).distance_to(lod_camera)) - surf_radius * r_scale);
+		}
+		// mesh_surface_get_lod(): the coarsest level before the first one whose edge looks too long.
+		while (level < lod_levels && r_distance >= lod_switch[level] * r_scale) {
+			level++;
+		}
+		return level;
+	};
+	auto level_prims = [&](uint32_t p_level) {
+		const uint32_t indices = p_level == 0 ? mesh_storage->mesh_surface_get_vertices_drawn_count(p_pending.mesh_surface) : mesh_storage->mesh_surface_get_lod_index_count(p_pending.mesh_surface, p_level);
+		return _rt_indices_to_primitives(p_pending.mm_surf->primitive, indices);
+	};
 
 	// RTXPT 1.9's GPU instance write: copies that don't move this frame are written by multimesh_tlas_records.glsl
 	// from the record buffer, levels and culling included; the CPU adds one job. Moving copies need their own motion
@@ -9161,9 +9193,24 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		if (_add_gpu_mm_records(p_pending, p_instance_data, surf_data, lod_switch, lod_levels, lod_cache_key, lod_mesh_version, cull ? cull_tan : 0.0f, surf_center, surf_radius)) {
 			expanded_on_gpu = true;
 			if (collect_render_info) {
-				const uint32_t vertices = mesh_storage->mesh_surface_get_vertices_drawn_count(p_pending.mesh_surface);
-				const uint32_t prim_count = _rt_indices_to_primitives(p_pending.mm_surf->primitive, vertices);
-				_record_stats(mark, source.count, prim_count * source.count, prim_count);
+				// The primitives the GPU's picks trace: its levels and cull, worked out again here from the CPU's copy of the
+				// records (a culled copy is written with mask 0 and traces nothing). Not read back: a level that has no
+				// BLAS yet, which the GPU traces at full detail, counts at its own level.
+				uint32_t level_counts[RT_RECORD_LOD_MAX + 1] = {};
+				for (uint32_t mi = 0; mi < source.count; mi++) {
+					const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(mm_data + (source.current_offset + mi) * source.stride);
+					if (record_culled(world)) {
+						continue;
+					}
+					float distance = 0.0f;
+					float scale = 1.0f;
+					level_counts[lod_levels > 0 ? record_level(world, distance, scale) : 0]++;
+				}
+				uint64_t prims = 0;
+				for (uint32_t l = 0; l <= lod_levels; l++) {
+					prims += uint64_t(level_counts[l]) * level_prims(l);
+				}
+				_record_stats(mark, source.count, uint32_t(MIN(prims, uint64_t(UINT32_MAX))), level_prims(0));
 			}
 			return true;
 		}
@@ -9175,17 +9222,8 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		const float *d = mm_data + (source.current_offset + mi) * source.stride;
 		const float *prev_d = mm_data + (source.prev_offset + mi) * source.stride;
 		Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(d);
-		if (cull) {
-			const Vector3 c = world.xform(surf_center);
-			const float scale = MAX(world.basis.get_column(0).length(), MAX(world.basis.get_column(1).length(), world.basis.get_column(2).length()));
-			const float r = surf_radius * scale;
-			float out = -Math::INF;
-			for (int p = 0; p < 4; p++) {
-				out = MAX(out, (float)state->cull_band_planes[p].distance_to(c));
-			}
-			if (out > MAX(10.0f * r, r + RT_CULL_BAND_MOVE) && r < cull_tan * c.distance_to(cull_eye)) {
-				continue;
-			}
+		if (record_culled(world)) {
+			continue;
 		}
 		pushed++;
 		Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(prev_d);
@@ -9207,16 +9245,9 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		RTSurfaceData *record_surf = surf_data;
 		uint32_t level = 0;
 		if (lod_levels > 0) {
-			// Distance to the record's bounding sphere and its largest axis scale, as Godot's lod_model_scale.
-			const float scale = MAX(world.basis.get_column(0).length(), MAX(world.basis.get_column(1).length(), world.basis.get_column(2).length()));
 			float distance = 1.0f;
-			if (lod_by_camera) {
-				distance = MAX(0.0f, float(world.xform(surf_center).distance_to(lod_camera)) - surf_radius * scale);
-			}
-			// mesh_surface_get_lod(): the coarsest level before the first one whose edge looks too long.
-			while (level < lod_levels && distance >= lod_switch[level] * scale) {
-				level++;
-			}
+			float scale = 1.0f;
+			level = record_level(world, distance, scale);
 			if (lod_by_camera) {
 				// The distance moves no faster than the camera: the level holds while it moves less than this.
 				for (uint32_t l = 0; l < lod_levels; l++) {

@@ -17,6 +17,9 @@ extends Node3D
 #   --grid=N          N x N stems instead of 5 x 3 (cost runs)
 #   --animate         sway every stem every frame (bones rewritten / bone poses set each frame)
 #   --mode=plain      unskinned MultiMesh of the same stems (cost baseline)
+#   --cam-z=Z         camera at z = Z (default 5.2); past -1.6 the first two rows are behind it, so the GPU cull
+#                     drops their stems and the kept ones start at a later instance
+#   --check-ref=path  compare the last frame with a still (e.g. --mode=skeleton's): prints IB_MATCH psnr=... PASS/FAIL
 # Prints the mean CPU and GPU render time over the last half of the frames.
 
 const HEIGHTS := [0.0, 0.8, 1.6] # Bone pivots along the 2.4 m column.
@@ -36,6 +39,8 @@ var skeletons: Array[Skeleton3D] = []
 var spp := 16
 var frames := 40
 var out := ""
+var cam_z := 5.2
+var check_ref := ""
 var n := 0
 var mm: MultiMesh
 
@@ -52,6 +57,8 @@ func _ready() -> void:
 			COLS = int(a.substr(7))
 			ROWS = COLS
 		elif a == "--animate": animate = true
+		elif a.begins_with("--cam-z="): cam_z = float(a.substr(8))
+		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	get_viewport().use_taa = taa
 	var env := Environment.new()
@@ -79,7 +86,7 @@ func _ready() -> void:
 	ground.mesh = pm
 	add_child(ground)
 	var cam := Camera3D.new()
-	cam.position = Vector3(0, 2.2, 5.2)
+	cam.position = Vector3(0, 2.2, cam_z)
 	cam.rotation_degrees = Vector3(-16, 0, 0)
 	add_child(cam)
 
@@ -137,6 +144,7 @@ func _stem_mesh() -> ArrayMesh:
 				st.set_normal(nrm)
 				_set_weights(st, v.y)
 				st.add_vertex(v)
+	st.index() # Indexed, as the GPU MultiMesh cull requires (it skips unindexed meshes).
 	return st.commit()
 
 func _set_weights(st: SurfaceTool, y: float) -> void:
@@ -241,4 +249,26 @@ func _process(_delta: float) -> void:
 	if not out.is_empty():
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
+	if not check_ref.is_empty():
+		_check_ref()
 	get_tree().quit()
+
+# PSNR of the last frame against a still: the instance-bone draw must match the skinned reference (40 dB: the
+# stems' edges differ by a few pixels of rasterisation; a stem drawn wrong or missing costs far more).
+func _check_ref() -> void:
+	var a := get_viewport().get_texture().get_image()
+	var b := Image.load_from_file(check_ref)
+	if b == null or b.get_size() != a.get_size():
+		print("IB_MATCH FAIL no reference ", check_ref)
+		return
+	a.convert(Image.FORMAT_RGB8)
+	b.convert(Image.FORMAT_RGB8)
+	var da := a.get_data()
+	var db := b.get_data()
+	var se := 0.0
+	for i in da.size():
+		var d := float(da[i]) - float(db[i])
+		se += d * d
+	var mse := se / float(da.size()) / (255.0 * 255.0)
+	var p := 99.0 if mse <= 0.0 else 10.0 * log(1.0 / mse) / log(10.0)
+	print("IB_MATCH psnr=%.2f %s" % [p, "PASS" if p >= 40.0 else "FAIL"])
