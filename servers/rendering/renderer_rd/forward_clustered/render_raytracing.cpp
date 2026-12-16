@@ -1548,6 +1548,7 @@ void RenderRaytracing::cleanup_caches() {
 	custom_material_slots.reset();
 	custom_material_slots_prev.reset();
 	shadow_callable_slots.clear();
+	shadow_callable_clear_frames = 0;
 
 	_free_decal_box_blas();
 	decal_cache.reset();
@@ -6444,7 +6445,11 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		it = next;
 	}
 	const uint32_t callable_materials = shadow_callable_slots.size();
-	SceneShaderRaytracing::shadow_callable_materials.set(material_frame_count++ < 2 ? UINT32_MAX : callable_materials);
+	// Inline only after 30 refreshes in a row with none: at start-up the first materials traced are often plain ones
+	// (ground, sky) and the grass arrives frames later, and each switch builds another pipeline variant (minutes on a
+	// software device, a hitch on any). Back to traced at once when one appears.
+	shadow_callable_clear_frames = callable_materials == 0 ? shadow_callable_clear_frames + 1 : 0;
+	SceneShaderRaytracing::shadow_callable_materials.set(material_frame_count++ < 2 || (callable_materials == 0 && shadow_callable_clear_frames < 30u) ? UINT32_MAX : callable_materials);
 	{
 		// Logged when the choice changes, so a run shows which shadow rays it timed.
 		static int last_inline = -1;
