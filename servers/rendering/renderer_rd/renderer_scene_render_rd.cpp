@@ -681,10 +681,11 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			const float high = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/histogram_high_percent") * 0.01f;
 			const float dark_luminance = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/dark_scene_luminance");
 			const float dark_strength = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/dark_scene_strength");
-			metered = luminance->luminance_histogram_metering(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, low, high, dark_luminance, dark_strength, set_immediate);
+			metered = luminance->luminance_histogram_metering(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, low, high, dark_luminance, dark_strength, set_immediate);
 		}
 		if (!metered) {
-			luminance->luminance_reduction(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, set_immediate);
+			// Dynamic resolution: only the part rendered this frame (the whole internal size otherwise).
+			luminance->luminance_reduction(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, set_immediate);
 		}
 
 		// Swap final reduce with prev luminance.
@@ -694,7 +695,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		const float local_highlight = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/local_highlight_contrast");
 		const float local_shadow = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/local_shadow_contrast");
 		if ((local_highlight != 1.0f || local_shadow != 1.0f) && rb->get_view_count() == 1) {
-			local_exposure_grid = luminance->local_exposure_grid(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers);
+			local_exposure_grid = luminance->local_exposure_grid(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers);
 		}
 
 		RenderingServerDefault::redraw_request(); // Redraw all the time if auto exposure rendering is on.

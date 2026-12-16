@@ -2120,6 +2120,7 @@ void RenderForwardClustered::_update_volumetric_fog(Ref<RenderSceneBuffersRD> p_
 
 		RendererRD::Fog::VolumetricFogSettings settings;
 		settings.rb_size = size;
+		settings.render_size = p_render_buffers->get_render_size();
 		settings.time = time;
 		settings.is_using_radiance_octmap_array = is_using_radiance_octmap_array();
 		settings.max_cluster_elements = RendererRD::LightStorage::get_singleton()->get_max_cluster_elements();
@@ -2647,10 +2648,12 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 			real_t fov = p_render_data->scene_data->cam_projection.get_fov();
 			real_t aspect = p_render_data->scene_data->cam_projection.get_aspect();
 			real_t fovy = p_render_data->scene_data->cam_projection.get_fovy(fov, aspect);
-			Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
+			// In pixels of the part rendered this frame (dynamic resolution; the whole internal size otherwise).
+			Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_render_size()) * 0.5f;
 			RendererRD::DLSSContext::Parameters params;
 			params.context = rb_data->get_dlss_context();
 			params.internal_size = rb->get_internal_size();
+			params.render_size = rb->get_render_size();
 			params.sharpness = CLAMP((rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
 			params.color = rb->get_internal_texture(v);
 			params.depth = rb->get_depth_texture(v);

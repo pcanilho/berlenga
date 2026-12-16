@@ -106,6 +106,21 @@ public:
 		uint64_t time_gpu_begin;
 		uint64_t time_gpu_end;
 
+		// Dynamic resolution (docs/ideas/dynamic-resolution.md, RendererViewport::_update_dynamic_resolution).
+		struct DynamicResolution {
+			static constexpr uint32_t HISTORY = 16; // frames averaged (r.DynamicRes.HistorySize)
+			float gpu_ms[HISTORY] = {};
+			uint32_t samples = 0; // valid entries in gpu_ms, up to HISTORY
+			uint32_t next = 0;
+			uint64_t last_gpu_end = 0; // the end timestamp last read: a new one is a new sample
+			uint32_t frames_since_change = 0;
+			uint32_t over_budget_frames = 0;
+			uint32_t skip = 0; // samples still to drop after a change
+			float last_ms = 0.0f;
+			float scale = 1.0f; // of the internal size, per axis
+			bool active = false;
+		} dynres;
+
 		RID shadow_atlas;
 		int shadow_atlas_size = 2048;
 		bool shadow_atlas_16_bits = true;
@@ -217,6 +232,7 @@ private:
 	void _viewport_set_force_motion_vectors(Viewport *p_viewport, bool p_force_motion_vectors);
 	void _snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced);
 	void _configure_3d_render_buffers(Viewport *p_viewport);
+	void _update_dynamic_resolution(Viewport *p_viewport, bool p_path_traced);
 	void _draw_3d(Viewport *p_viewport);
 	void _draw_viewport(Viewport *p_viewport);
 	DisplayServerEnums::WindowID _get_containing_window(Viewport *p_viewport);

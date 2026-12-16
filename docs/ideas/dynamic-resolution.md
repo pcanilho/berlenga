@@ -1,0 +1,97 @@
+# Dynamic resolution (16 Dec 2026)
+
+Hold a frame-rate target by changing the render size frame to frame under the temporal upscaler, inside buffers
+allocated once at the largest size. Paulo picked it on 16 Dec (card "All three", thread "Find performance techniques
+we're missing"); it is the one standard tool every engine below ships that the fork lacked
+(missing-techniques-dec2026.md, item 1). Opt-in: off unless a target is set; settled frames under the budget render
+at the user's scale exactly as today.
+
+## Sources, newest first
+
+- **Unreal Engine 5.x, "Dynamic Resolution"** (Epic docs, read 16 Dec 2026). A heuristic sets the *primary* screen
+  percentage from the previous frames' GPU time: `r.DynamicRes.FrameTimeBudget`, `TargetedGPUHeadRoomPercentage`
+  (budget share kept free), `HistorySize` (frames averaged: short is noisy, long lags), `ChangePercentageThreshold`
+  (no resize below it), `MinResolutionChangePeriod` (frames between changes: noise, temporal jitter, anti-aliasing
+  divergence), `MaxConsecutiveOverbudgetGPUFrameCount` (panic: drop at once and reset the history), Min/Max screen
+  percentage 50/100, `CPUBoundScreenPercentage`. Render targets are sized for the upper bound; GPU pixel cost is taken
+  as proportional to the screen percentage squared. The secondary (upscale) percentage never changes: the temporal
+  history keeps the output size. PC DX12 and Vulkan supported; operation mode off by default.
+- **DOOM: The Dark Ages (id Tech 8, 2025)**, PC settings: "Resolution Scaling Mode: Dynamic" with "Resolution Scaling
+  Target FPS" 60 by default; path tracing update keeps it.
+- **NVIDIA DLSS Programming Guide 310.5.0** (Dec 2025), section 3.2.2: the optimal-settings query returns min and max
+  render sizes per mode, inclusive; each evaluate may pass `InRenderSubrectDimensions` (with a subrect base), which
+  "can vary from frame to frame"; only an output-size change needs re-creation; update the texture mip bias with the
+  render size; keep the render aspect ratio. Streamline's `DLSSOptimalSettings` and `DLSSDOptimalSettings` (Ray
+  Reconstruction) carry the same `renderWidthMin/Max` (fork: thirdparty/streamline/include/sl_dlss.h, sl_dlss_d.h);
+  Streamline takes the subrect as the `sl::Extent` of each tagged resource.
+- Background: Binks, "Dynamic Resolution Rendering" (Intel, GDC 2011), the max-size buffer + viewport technique;
+  every console generation since.
+
+## Design here
+
+1. **Buffers stay at the user's size.** `RenderSceneBuffersRD` keeps `internal_size` (from `scaling_3d_scale`, as
+   today) and gains a per-frame `render_size` <= `internal_size`, same aspect. Nothing is reallocated when it moves,
+   so no history is lost and no uniform set is rebuilt.
+2. **Controller** (RendererViewport, per viewport), Unreal's heuristic with its defaults where they exist:
+   GPU time of the viewport from its timestamps (the measured render time, turned on while dynamic resolution is);
+   budget = 1000 / target fps x (1 - headroom 5%); mean of the last 16 frames; pixel cost proportional to area, so
+   the new scale = old x sqrt(budget / mean); clamp to [min_scale, 1] of the user's size and to DLSS's min/max for the
+   current mode; apply only past a 2% change and 8 frames after the last change; 3 frames over budget by more than
+   10% drop at once (panic) and restart the history. Upscaler off: dynamic resolution stays off (nothing would
+   restore the output size).
+3. **Consumers read `render_size`, not `internal_size`,** for dispatch sizes, viewports and pixel/UV mapping; textures
+   keep their full size. A pixel's UV in a buffer is `pixel / render_size` for projection, `pixel / internal_size`
+   for sampling. Reprojection to the previous frame uses the previous frame's render size (kept beside it).
+4. **Upscaler**: DLSS SR and RR get the subrect (`sl::Extent{0, 0, w, h}`) on every input tag, the mip bias follows
+   `log2(render / output)`, the jitter phase count follows the render size. Output size unchanged.
+5. **Settings** (project, viewport): `rendering/scaling_3d/dynamic_resolution` (off), `dynamic_resolution_target_fps`
+   (60), `dynamic_resolution_min_scale` (0.5 of the user's scale, Unreal's 50%). Bench flag `--dynres=FPS[,MIN]`.
+   Log line `DYNRES scale=... gpu_ms=...` each change.
+
+## Phases
+
+1. Path-traced product path: trace launch (RT_LAUNCH_SIZE already abstracts the launch), ReSTIR and the radiance
+   cache's pixel buffers, sky after trace, the depth copy, transparency on top, volumetric fog pixel pass, DLSS RR.
+2. Raster path: framebuffer viewports, screen-space effects (SSAO, SSIL, SSR, fog), TAA/DLSS SR. Larger: every
+   effect reconstructs positions from a UV that assumes the full buffer (Unreal's ScreenPositionScaleBias problem).
+3. PC: meadow PT with a 60 target vs fixed scale (frame times, 100% crops at the floor), valley spikes.
+
+## Proof
+
+Cloud (lavapipe, no DLSS): render_size forced to a fixed fraction must give the same image as a buffer of that size
+(byte-identical before the upscaler), and the controller's response logged on a synthetic GPU time. 4090: frame time
+held at the target on the meadow and valley, crops at 100% at the floor scale against the fixed scale.
+
+## Built, phase 1 (16 Dec)
+
+- **Controller**: `RendererViewport::_update_dynamic_resolution()`, called before each 3D render. Viewport GPU time from
+  its `vp_begin`/`vp_end` timestamps (taken while dynamic resolution is active), Unreal's heuristic above. Floor: the
+  setting's `dynamic_resolution_min_scale` and DLSS's own minimum for the mode in use
+  (`StreamlineContext::dlss_min_render_size()`, Ray Reconstruction's settings on the traced path). Log line
+  `DYNRES scale a -> b gpu_ms .. budget ..` with `BERLENGA_DYNRES_LOG=1` or `--verbose`. Settings
+  `rendering/scaling_3d/dynamic_resolution` (off), `_target_fps` (60), `_min_scale` (0.5), `_headroom` (0.05).
+- **Only under DLSS**: the input subrect is DLSS's (`sl::Extent` on every input tag). Other upscalers keep the full size.
+- **Buffers**: `RenderSceneBuffersRD::render_size` / `prev_render_size`, set once a frame; textures stay at the
+  internal size and are never reallocated for it.
+- **Trace**: launched at the render size. `RTLaunchBand` grows two words (`reuse_grid`, `prev_size`). The reservoirs
+  that outlive the frame (light reuse, indirect reuse: reservoirs, records, pair visibility) are laid out on the
+  internal size's grid (`rt_reuse_grid()`, `rt_reuse_index()`), so last frame's are where they were after a size
+  change; reprojection goes through `rt_prev_pixel()` (same UV at last frame's size) and `rt_prev_inside()`. With the
+  render size equal to the internal size every index and reprojection is the one before (exact branch). Per-frame
+  buffers (path queue, ORCA map, caustics) take the launch size as before.
+- **Texture levels**: the RT scene data keeps the internal size, so the ray cones' pixel and the samplers' bias stay
+  those of the internal size; together they land on the output's level, which is what DLSS's mip bias
+  `log2(render / display)` is for. Nothing is re-created per change.
+- **After the trace**, all in the render size's part: the sky before and after the trace (draw list region), the sky
+  mask and the depth copy (`copy_r32f_to_depth_fb()` with a source UV section), the sky composite and the output copy
+  (dispatch at the render size), the fog volumes' per-pixel march (`VolumetricFogSettings::render_size`), the raster
+  transparent pass (region, `frag_coord_scale` = internal / render so the clusters built at the internal size still
+  match), the transparency layer composite (`layer_uv_scale`), the traced depth brought to the output size (UV
+  section), exposure metering and the local exposure grid.
+- **Held at the full size** (the frame is given the internal size at once, the controller waits):
+  `RenderSceneBuffersRD::set_dynamic_render_size_blocked()`, set by the traced renderer each frame when it uses
+  transparent shaders that read the screen or depth texture, any compositor effect, MSAA, several views, depth of
+  field, or depth reconstruction. Each needs a UV mapping of its own (phase 2).
+- **Tests**: `BERLENGA_DYNRES_FORCE="0.8[,0.6...][@frames]"` forces a schedule of scales (32 frames each by default)
+  whatever the upscaler and timings, so lavapipe can check the path (the output shows the render size's part in its
+  top left when no upscaler runs).
