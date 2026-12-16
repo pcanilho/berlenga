@@ -11493,6 +11493,30 @@ func _shot_dlss(p_shot: Dictionary) -> void:
 		print("DLSS_PRESET --%s=%s" % [kv[0], v])
 
 
+# --time-ci=TOL: a timed window that never set its frame count (--time-frames on the command line or the shot line)
+# stops once its median is known to TOL (0.01 = 1%): from 64 frames, every 16, it stops when the median's 95%
+# distribution-free interval (order statistics n/2 -+ 0.98 sqrt(n)) is within TOL of the median and the two halves'
+# medians agree within 2 TOL (no trend left). The default window stays the maximum. Between-repeat drift in one launch
+# (meadow 14 Dec: 9.7% across five "on" repeats) is far larger than what the frames past that point add (under 3%), so
+# the time is better spent on interleaved repeats (Kalibera and Jones, "Rigorous Benchmarking in Reasonable Time",
+# ISMM 2013: repeat at the level with the most variance). Spikes and p95 reads must keep a fixed --time-frames.
+static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
+	var n := p_ms.size()
+	if p_tol <= 0.0 or n < 64 or n % 16 != 0:
+		return false
+	var s := p_ms.duplicate()
+	s.sort()
+	var m := s[n / 2]
+	var h := 0.98 * sqrt(float(n))
+	var lo := s[maxi(0, int(n / 2.0 - h))]
+	var hi := s[mini(n - 1, int(ceil(n / 2.0 + h)))]
+	var a := p_ms.slice(0, n / 2)
+	var b := p_ms.slice(n / 2)
+	a.sort()
+	b.sort()
+	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
+
+
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
 func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
@@ -11514,6 +11538,9 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
+			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
+			break
 	var parts := PackedStringArray()
 	for k in split:
 		var v: PackedFloat64Array = split[k].duplicate()
