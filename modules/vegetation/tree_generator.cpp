@@ -6341,6 +6341,7 @@ float TreeGenerator::bark_height(BarkKind p_kind, float p_around, float p_along,
 
 TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[BARK_MAX + 1];
 Mutex TreeGenerator::shared_bark_mutex;
+Ref<Texture2D> TreeGenerator::loaded_bark_textures[(TreeGenerator::BARK_MAX + 1) * 3];
 
 bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
@@ -6351,11 +6352,46 @@ bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	return true;
 }
 
-void TreeGenerator::_shared_bark_put(int p_slot, const BarkSet &p_set) {
+// The first set built for a slot is the process's; a generator that built one at the same time takes it instead, so
+// every set made in the process, on the workers or one after another, holds the same textures. Textures from a set
+// loaded earlier in the process (shared_texture_for_loaded) stand in for the built ones, so loaded and built sets
+// share them too. Each texture carries its slot and channel (_tree_bark_texture), which survive the world cache.
+void TreeGenerator::_shared_bark_put(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
-	if (shared_bark_sets[p_slot].albedo.is_null()) {
-		shared_bark_sets[p_slot] = p_set;
+	if (shared_bark_sets[p_slot].albedo.is_valid()) {
+		r_set = shared_bark_sets[p_slot];
+		return;
 	}
+	Ref<Texture2D> *tex[3] = { &r_set.albedo, &r_set.normal, &r_set.roughness };
+	for (int k = 0; k < 3; k++) {
+		const Ref<Texture2D> &loaded = loaded_bark_textures[p_slot * 3 + k];
+		if (loaded.is_valid()) {
+			*tex[k] = loaded;
+		} else if (tex[k]->is_valid()) {
+			(*tex[k])->set_meta(SNAME("_tree_bark_texture"), p_slot * 3 + k);
+		}
+	}
+	shared_bark_sets[p_slot] = r_set;
+}
+
+Ref<Texture2D> TreeGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_loaded) {
+	if (p_loaded.is_null() || !p_loaded->has_meta(SNAME("_tree_bark_texture"))) {
+		return Ref<Texture2D>();
+	}
+	const int key = p_loaded->get_meta(SNAME("_tree_bark_texture"));
+	if (key < 0 || key >= (BARK_MAX + 1) * 3) {
+		return Ref<Texture2D>();
+	}
+	MutexLock lock(shared_bark_mutex);
+	const BarkSet &live = shared_bark_sets[key / 3];
+	const Ref<Texture2D> built = key % 3 == 0 ? live.albedo : (key % 3 == 1 ? live.normal : live.roughness);
+	if (built.is_valid()) {
+		return built;
+	}
+	if (loaded_bark_textures[key].is_null()) {
+		loaded_bark_textures[key] = p_loaded;
+	}
+	return loaded_bark_textures[key];
 }
 
 const TreeGenerator::BarkSet &TreeGenerator::_bark_set(BarkKind p_kind) {
