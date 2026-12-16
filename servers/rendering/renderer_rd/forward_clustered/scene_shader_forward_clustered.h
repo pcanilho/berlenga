@@ -434,6 +434,8 @@ public:
 		bool visibility_resolve_compile();
 		void _free_visibility_resolve();
 		RID get_visibility_resolve_pipeline(RD::FramebufferFormatID p_framebuffer_format, bool p_separate_specular, bool p_motion_vectors, const ShaderSpecialization &p_specialization);
+		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.
+		RID get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
@@ -599,6 +601,7 @@ public:
 		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR,
 		VISIBILITY_RESOLVE_VARIANT_MOTION_VECTORS,
 		VISIBILITY_RESOLVE_VARIANT_SEPARATE_SPECULAR_MOTION_VECTORS,
+		VISIBILITY_RESOLVE_VARIANT_NORMAL_ROUGHNESS, // the software rasterizer's pixels' normal and roughness (prepass outputs)
 		VISIBILITY_RESOLVE_VARIANT_MAX,
 	};
 	SceneForwardClusteredShaderRD visibility_resolve_shader;
