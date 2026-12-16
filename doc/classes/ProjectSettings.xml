@@ -3235,6 +3235,9 @@
 		<member name="rendering/gpu_driven/software_raster_max_edge_px" type="float" setter="" getter="" default="2.0">
 			The longest mean triangle edge, in pixels, of a cluster that [member rendering/gpu_driven/software_raster] rasterizes in compute; larger clusters are drawn by the hardware rasterizer. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/software_raster_vertex_reuse" type="bool" setter="" getter="" default="false">
+			If [code]true[/code] (with [member rendering/gpu_driven/software_raster] on when meshes load), each mesh cluster also gets a list of its distinct vertices, and the software rasterizer transforms each of them once into shared memory instead of once per triangle corner, as Nanite does. The lists take about 1.3 times the memory of the clusters' indices. The image is the same. Override with the [code]BERLENGA_SW_RASTER_VERTEX_REUSE[/code] environment variable ([code]0[/code] or [code]1[/code]). Changing this setting requires a restart.
+		</member>
 		<member name="rendering/gpu_driven/visible_record_filter" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/gpu_driven/multimesh_culling] on), the camera's depth pre-pass also writes triangle IDs, and the opaque and motion vector color passes draw only the GPU-culled [MultiMesh] instances that kept at least one pixel of the pre-pass. The others would fail the depth test in every pixel, so the picture does not change. Used only when the pre-pass already writes normals and roughness (SSAO, SSIL, SSR, SDFGI or a shader reading the normal buffer), and not with MSAA, VoxelGI, in reflection probes or with several views. Read every frame.
 		</member>
