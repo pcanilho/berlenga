@@ -121,3 +121,34 @@ the render size moves; every pass gets the render size for its dispatch or draw 
    and a note in their docs; held while the effect does not declare support).
 7. **Proof**, as phase 1: forced 0.8 inside the buffers against a native render of that size, per effect on and off
    (SSAO, SSIL, SSR, TAA, fog, screen texture refraction), byte-identical with the setting off.
+
+## Built, phase 2 (16 Dec, PR 581)
+
+The Forward+ raster view now takes the render size under DLSS (the controller no longer asks for a path traced
+view). Commits on PR 581: 2b4f046b (SSAO, SSIL, SSR), db47950f (draws, GPU culling, Bend shadows, fog, VIEWPORT_SIZE),
+a42c43fd (subsurface scattering, specular merge), 23544406 (screen, depth, normal-roughness reads), c953f2df (DOF
+under DLSS), 34eb839d (two-layer refraction).
+
+- **Region**: after the render lists are filled, `_dynamic_render_size_hold()` decides; otherwise the frame sets
+  `render_region` = the render size at the origin, `buffer_uv_scale` and `frag_coord_scale`, and sets the prepass UBO
+  up again. `_region_is_rendered_part()` tells the GPU-driven passes that this region is the whole frame.
+- **GPU culling kept**: the depth pyramid is built from the drawn depth (its texture still sized from the internal
+  size; texels past the part hold 0, nothing occludes there), `screen_texels` = part / 2, two-phase culling compares
+  the buffers' size (`DepthPyramid::internal_size`); mesh-shader occlusion scales `viewport_size` by this and last
+  frame's `buffer_uv_scale` (the previous-frame UBO now carries last frame's); visibility resolve rects and NDC follow
+  the part.
+- **Screen-space effects**: SSAO/SSIL gather, importance, blur and interleave over the part's deinterleaved texels,
+  view reconstruction divided by the share, taps clamped to the part; SSIL reprojects into last frame's part; SSR
+  downsample, Hi-Z (odd modes from the part's size), march, filter and resolve treat the part as the screen. SSS runs
+  over the part with UVs and steps scaled. Bend screen-space shadows and per-pixel fog volumes march the part.
+- **Screen reads**: `multiview_uv()` maps every screen, depth and normal-roughness lookup's view UV to the buffers'
+  UV (clamped half a texel inside); the screen copy and the peeled copy copy and mip the part only.
+- **Still held** (log line `DYNRES held at the internal size: <reason>`): SDFGI, VoxelGI, the RT GI tier, TAA or an
+  upscaler other than DLSS, a render target region, MSAA, several views, compositor effects, depth reconstruction,
+  DOF without an upscaler. The mobile renderer always holds.
+- **Proof** (lavapipe, forced 0.8 at 400x225 against native 320x180, cold shader caches): async lighting bench (fog,
+  SSAO, SSIL, SSR, Bend shadows) max diff 2/255, PSNR 62.6; with SSS on every material max 2; with a rough refracting
+  slab max 6 (coarse screen mips); refraction_peel at mip 0 max 1. Off is byte-identical to e0672bab in each. Screen
+  mips of a part round down per axis (225 rows -> 112 hold 90 of the part), so mip >= 1 lookups land up to half a
+  texel off, the same truncation native odd sizes have. Byte compares need cold shader caches on both sides: with a
+  warm cache any edit to the scene shader text (a comment) moves about 6% of pixels by 1 on lavapipe.
