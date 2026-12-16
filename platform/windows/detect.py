@@ -573,6 +573,15 @@ def configure_msvc(env: "SConsEnvironment"):
     if env["lto"] == "auto":  # No LTO by default for MSVC, doesn't help.
         env["lto"] = "none"
 
+    # Profile-guided optimization works on whole-program code (/GL + /LTCG), so it turns full LTO on.
+    # The /GENPROFILE and /USEPROFILE link flags go on the main program only (platform/windows/SCsub).
+    if env["pgo"] != "none":
+        if env["use_llvm"]:
+            print("pgo=generate/use is implemented for MSVC only.")
+            sys.exit(255)
+        if env["lto"] == "none":
+            env["lto"] = "full"
+
     if env["lto"] != "none":
         if env["lto"] == "thin":
             if not env["use_llvm"]:
@@ -770,6 +779,10 @@ def configure_mingw(env: "SConsEnvironment"):
     env["STRIP"] = get_detected(env, "strip")
 
     ## LTO
+
+    if env["pgo"] != "none":
+        print("pgo=generate/use is implemented for MSVC only.")
+        sys.exit(255)
 
     if env["lto"] == "auto":  # Enable LTO for production with MinGW.
         env["lto"] = "thin" if env["use_llvm"] else "full"

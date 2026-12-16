@@ -747,8 +747,9 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			Projection correction;
 			correction.set_depth_correction(true);
 			RendererRD::MaterialStorage::store_camera((correction * p_cam_projection).inverse(), params.inv_projection);
-			params.screen_size[0] = p_settings.rb_size.x;
-			params.screen_size[1] = p_settings.rb_size.y;
+			const Vector2i pixel_size = p_settings.render_size.x > 0 && p_settings.render_size.y > 0 ? p_settings.render_size : p_settings.rb_size;
+			params.screen_size[0] = pixel_size.x;
+			params.screen_size[1] = pixel_size.y;
 			params.frame = RSG::rasterizer->get_frame_number();
 			params.pad = 0;
 		}

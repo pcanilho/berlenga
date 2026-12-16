@@ -25,7 +25,10 @@ layout(push_constant, std430) uniform Params {
 
 	float blur_size_near;
 	float blur_size_far;
-	uint pad[2];
+	// Dynamic resolution: the depth buffer's rendered part, which the (upscaled) colour's view covers (1, 1 without
+	// it; the raster variant keeps 0, as only the compute path takes a render size).
+	float depth_uv_scale_x;
+	float depth_uv_scale_y;
 }
 params;
 

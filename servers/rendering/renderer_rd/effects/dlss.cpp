@@ -329,6 +329,11 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_depth_texture), 1);
 
 		auto texture_format = RD::get_singleton()->texture_get_format(p_params.velocity);
+		if (p_params.render_size.x > 0 && p_params.render_size.y > 0) {
+			// Only the part rendered this frame holds this frame's vectors.
+			texture_format.width = MIN(texture_format.width, uint32_t(p_params.render_size.x));
+			texture_format.height = MIN(texture_format.height, uint32_t(p_params.render_size.y));
+		}
 
 		float push_constants[20];
 		push_constants[0] = texture_format.width;
@@ -386,8 +391,14 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 
 	void *nativeCmdlist = RD::get_singleton()->get_device_driver()->command_buffer_get_native_handle(cmdid);
 
+	// Dynamic resolution: every input is read from its top-left render_size part (sl::Extent, copied into the tag).
+	sl::Extent input_extent{};
+	if (p_params.render_size.x > 0 && p_params.render_size.y > 0 && p_params.render_size != p_params.internal_size) {
+		input_extent = sl::Extent{ 0, 0, uint32_t(p_params.render_size.x), uint32_t(p_params.render_size.y) };
+	}
+
 	// Helper function for tagging resources.
-	auto assignResource = [context](sl::Resource *resources, sl::ResourceTag *resourceTags, int &numResources, RID textureRID, sl::BufferType bufferType, sl::ResourceLifecycle lifecycle) {
+	auto assignResource = [context, &input_extent](sl::Resource *resources, sl::ResourceTag *resourceTags, int &numResources, RID textureRID, sl::BufferType bufferType, sl::ResourceLifecycle lifecycle) {
 		if (!textureRID.is_valid() || textureRID.is_null()) {
 			return;
 		}
@@ -422,7 +433,8 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		destinationResource.mipLevels = texture_format.mipmaps;
 		destinationResource.usage = texture_usage_flags;
 
-		resourceTags[numResources] = sl::ResourceTag(resources + numResources, bufferType, lifecycle, nullptr);
+		const bool is_input = bufferType != sl::kBufferTypeScalingOutputColor;
+		resourceTags[numResources] = sl::ResourceTag(resources + numResources, bufferType, lifecycle, (is_input && input_extent) ? &input_extent : nullptr);
 		++numResources;
 	};
 

@@ -149,9 +149,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.fog_height_falloff = 0.0f;
 	ubo.fog_height_start = 0.0f;
 	ubo.shadow_texel = shadow_pass ? shadow_texel : 0.0f;
-	ubo.shadow_texel_pad[0] = 0.0f;
-	ubo.shadow_texel_pad[1] = 0.0f;
-	ubo.shadow_texel_pad[2] = 0.0f;
+	ubo.buffer_uv_scale[0] = buffer_uv_scale.x;
+	ubo.buffer_uv_scale[1] = buffer_uv_scale.y;
+	ubo.shadow_texel_pad = 0.0f;
 
 	ubo.shadow_atlas_pixel_size[0] = shadow_atlas_pixel_size.x;
 	ubo.shadow_atlas_pixel_size[1] = shadow_atlas_pixel_size.y;
@@ -297,6 +297,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	if (calculate_motion_vectors) {
 		// Q : Should we make a complete copy or should we define a separate UBO with just the components we need?
 		memcpy(&prev_ubo, &ubo, sizeof(UBO));
+		prev_ubo.buffer_uv_scale[0] = prev_buffer_uv_scale.x;
+		prev_ubo.buffer_uv_scale[1] = prev_buffer_uv_scale.y;
 
 		Projection prev_correction;
 		prev_correction.set_depth_correction(true);
