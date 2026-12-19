@@ -3969,6 +3969,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/volume_depth", PROPERTY_HINT_RANGE, "16,512,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/use_filter", PROPERTY_HINT_ENUM, "No (Faster),Yes (Higher Quality)"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/sampling", PROPERTY_HINT_ENUM, "Trilinear (Fastest),Bicubic B-Spline (Smoothest),Temporal Dither (Requires TAA or Upscaler),FAST Noise (Requires TAA or Upscaler)"), 0);
+	// The Mobile renderer's froxel fog (docs/ideas/mobile-volumetric-fog.md): off by default; the sizes cap the volume.
+	GLOBAL_DEF_RST("rendering/environment/volumetric_fog/mobile/enabled", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/mobile/volume_size", PROPERTY_HINT_RANGE, "16,512,1"), 48);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/mobile/volume_depth", PROPERTY_HINT_RANGE, "16,512,1"), 32);
 
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/update_iterations_per_frame", PROPERTY_HINT_RANGE, "0,1024,1"), 10);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/threaded_cull_minimum_instances", PROPERTY_HINT_RANGE, "32,65536,1"), 1000);

@@ -37,6 +37,9 @@
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 
+class ClusterBuilderRD;
+class ClusterBuilderSharedDataRD;
+
 namespace RendererSceneRenderImplementation {
 
 class RenderForwardMobile : public RendererSceneRenderRD {
@@ -92,6 +95,10 @@ private:
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 
 		RID get_motion_vectors_fb();
+
+		// The froxel fog's light clusters (lights only); made the first time this viewport draws volumetric fog.
+		ClusterBuilderRD *fog_cluster_builder = nullptr;
+		~RenderBufferDataForwardMobile();
 
 	private:
 		RenderSceneBuffersRD *render_buffers = nullptr;
@@ -172,6 +179,17 @@ private:
 
 	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_use_directional_shadow_atlas = false, uint32_t p_pass_offset = 0u);
 	void _pre_opaque_render(RenderDataRD *p_render_data);
+
+	/* Volumetric fog (docs/ideas/mobile-volumetric-fog.md): the Forward+ froxel fog, lit through light clusters built
+	 * for the fog alone. */
+	bool volumetric_fog_supported = false; // rendering/environment/volumetric_fog/mobile/enabled, read at startup.
+	ClusterBuilderSharedDataRD *fog_cluster_shared = nullptr;
+	ClusterBuilderRD *current_fog_cluster_builder = nullptr; // Set while this frame's light buffers are filled.
+	uint32_t fog_positional_light_count = 0; // This frame's omni + spot + area lights, for the fog's light loop.
+	bool _volumetric_fog_wanted(const RenderDataRD *p_render_data) const;
+	void _volumetric_fog_prepare(RenderDataRD *p_render_data);
+	void _volumetric_fog_update(RenderDataRD *p_render_data);
+	Vector3i _volumetric_fog_size(const Size2i &p_internal_size) const;
 
 	uint64_t lightmap_texture_array_version = 0xFFFFFFFF;
 
@@ -742,6 +760,7 @@ public:
 
 	virtual bool is_dynamic_gi_supported() const override;
 	virtual bool is_volumetric_supported() const override;
+	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) override;
 	virtual uint32_t get_max_elements() const override;
 
 	RenderForwardMobile();

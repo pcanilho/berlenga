@@ -149,9 +149,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.fog_height_falloff = 0.0f;
 	ubo.fog_height_start = 0.0f;
 	ubo.shadow_texel = shadow_pass ? shadow_texel : 0.0f;
-	ubo.shadow_texel_pad[0] = 0.0f;
-	ubo.shadow_texel_pad[1] = 0.0f;
-	ubo.shadow_texel_pad[2] = 0.0f;
+	ubo.volumetric_fog_inv_length = volumetric_fog_inv_length;
+	ubo.volumetric_fog_detail_spread = volumetric_fog_detail_spread;
+	ubo.volumetric_fog_sampling = volumetric_fog_sampling;
 
 	ubo.shadow_atlas_pixel_size[0] = shadow_atlas_pixel_size.x;
 	ubo.shadow_atlas_pixel_size[1] = shadow_atlas_pixel_size.y;

@@ -1168,6 +1168,24 @@ layout(location = 0) out vec4 frag_color;
 	Only supporting normal fog here.
 */
 
+#if !defined(MODE_RENDER_DEPTH) && !defined(FOG_DISABLED) && !defined(CUSTOM_FOG_USED)
+
+#include "../volumetric_fog_sampling_inc.glsl"
+
+// As Forward+ looks up the froxel volume; returns premultiplied in-scattering and transmittance.
+vec4 volumetric_fog_process(vec2 screen_uv, float z) {
+	vec3 fog_pos = vec3(screen_uv, z * scene_data_block.data.volumetric_fog_inv_length);
+	if (fog_pos.z < 0.0) {
+		return vec4(0.0, 0.0, 0.0, 1.0);
+	} else if (fog_pos.z < 1.0) {
+		fog_pos.z = pow(fog_pos.z, scene_data_block.data.volumetric_fog_detail_spread);
+	}
+
+	return volumetric_fog_sample(volumetric_fog_texture, volumetric_fog_noise, SAMPLER_LINEAR_CLAMP, fog_pos, scene_data_block.data.volumetric_fog_sampling & 0xFFu, uvec2(gl_FragCoord.xy), scene_data_block.data.frame_number);
+}
+
+#endif
+
 hvec4 fog_process(vec3 vertex) {
 	vec3 fog_color = scene_data_block.data.fog_light_color;
 
@@ -1664,6 +1682,31 @@ void main() {
 
 	if (!sc_disable_fog() && bool(scene_data.flags & SCENE_DATA_FLAGS_USE_FOG)) {
 		fog = fog_process(vertex);
+	}
+
+	if (!sc_disable_fog() && sc_use_volumetric_fog()) {
+#ifdef USE_MULTIVIEW
+		// The combined frustum's UV, as Forward+ reads the volume under multiview.
+		vec4 combined_projected = scene_data.projection_matrix * vec4(vertex, 1.0);
+		vec2 fog_uv = (combined_projected.xy / combined_projected.w) * 0.5 + 0.5;
+#else
+		vec2 fog_uv = screen_uv;
+#endif
+		vec4 volumetric_fog = volumetric_fog_process(fog_uv, -vertex.z);
+		// Forward+'s blend in premultiplied colour and transmittance; no fixed fog is (0, 1).
+		vec4 fixed_fog = vec4(vec3(fog.rgb) * float(fog.a), 1.0 - float(fog.a));
+		vec4 res;
+		if ((scene_data_block.data.volumetric_fog_sampling & 0x100u) != 0u) {
+			// rendering/environment/fog/use_legacy_blending
+			res.a = fixed_fog.a * volumetric_fog.a;
+			res.rgb = mix(volumetric_fog.rgb, fixed_fog.rgb, volumetric_fog.a);
+		} else {
+			res.a = fixed_fog.a * volumetric_fog.a;
+			res.rgb = fixed_fog.rgb * volumetric_fog.a + volumetric_fog.rgb;
+		}
+		// Back to Mobile's colour and opacity, applied as mix(colour, fog.rgb, fog.a).
+		float opacity = 1.0 - res.a;
+		fog = hvec4(hvec3(opacity > 1e-4 ? res.rgb / opacity : vec3(0.0)), half(opacity));
 	}
 
 #endif //!CUSTOM_FOG_USED

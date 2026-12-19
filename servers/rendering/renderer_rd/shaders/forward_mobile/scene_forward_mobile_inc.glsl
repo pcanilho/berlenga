@@ -221,6 +221,11 @@ bool sc_directional_light_blend_split(uint i) {
 	return ((sc_packed_1() >> (23 + i)) & 1U) != 0;
 }
 
+// The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
+bool sc_use_volumetric_fog() {
+	return ((sc_packed_1() >> 31) & 1U) != 0;
+}
+
 half sc_luminance_multiplier() {
 	return half(sc_packed_2());
 }
@@ -428,6 +433,10 @@ layout(set = 1, binding = 25, std430) buffer restrict MaterialFeedbackBuffer {
 }
 material_feedback;
 #endif
+
+// Froxel volumetric fog (premultiplied in-scattering, transmittance), as Forward+ reads it.
+layout(set = 1, binding = 26) uniform texture3D volumetric_fog_texture;
+layout(set = 1, binding = 27) uniform texture2DArray volumetric_fog_noise;
 
 /* Set 2 Skeleton & Instancing (can change per item) */
 

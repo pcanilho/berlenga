@@ -31,6 +31,8 @@
 #include "render_forward_mobile.h"
 
 #include "core/config/project_settings.h"
+#include "servers/rendering/renderer_rd/cluster_builder_rd.h"
+#include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -177,9 +179,20 @@ void RenderForwardMobile::fill_push_constant_instance_indices(SceneState::Instan
 /* Render buffer */
 
 void RenderForwardMobile::RenderBufferDataForwardMobile::free_data() {
+	if (fog_cluster_builder) {
+		memdelete(fog_cluster_builder);
+		fog_cluster_builder = nullptr;
+	}
 	// this should already be done but JIC..
 	if (render_buffers) {
 		render_buffers->clear_context(RB_SCOPE_MOBILE);
+	}
+}
+
+RenderForwardMobile::RenderBufferDataForwardMobile::~RenderBufferDataForwardMobile() {
+	if (fog_cluster_builder) {
+		memdelete(fog_cluster_builder);
+		fog_cluster_builder = nullptr;
 	}
 }
 
@@ -717,6 +730,29 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 	}
 #endif // MODULE_TEXTURE_STREAMING_ENABLED
 
+	{
+		RD::Uniform u;
+		u.binding = 26;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		RID vfog;
+		Ref<RendererRD::Fog::VolumetricFog> fog = (rb.is_valid() && p_render_data) ? RendererRD::Fog::get_active(rb.ptr(), p_render_data->environment) : Ref<RendererRD::Fog::VolumetricFog>();
+		if (fog.is_valid()) {
+			vfog = fog->fog_map;
+		}
+		if (vfog.is_null()) {
+			vfog = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
+		}
+		u.append_id(vfog);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 27;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.append_id(volumetric_fog_noise_get_texture());
+		uniforms.push_back(u);
+	}
+
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 }
 
@@ -821,6 +857,123 @@ void RenderForwardMobile::_pre_opaque_render(RenderDataRD *p_render_data) {
 	}
 }
 
+/* Volumetric fog (docs/ideas/mobile-volumetric-fog.md) */
+
+void RenderForwardMobile::setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) {
+	// Mobile pairs lights per object; only the fog reads clusters, and only lights.
+	if (current_fog_cluster_builder == nullptr) {
+		return;
+	}
+	ClusterBuilderRD::LightType type;
+	if (p_type == RSE::LIGHT_SPOT) {
+		type = ClusterBuilderRD::LIGHT_TYPE_SPOT;
+	} else if (p_type == RSE::LIGHT_OMNI) {
+		type = ClusterBuilderRD::LIGHT_TYPE_OMNI;
+	} else {
+		type = ClusterBuilderRD::LIGHT_TYPE_AREA;
+	}
+	current_fog_cluster_builder->add_light(type, p_transform, p_radius, p_spot_aperture, p_area_size);
+}
+
+bool RenderForwardMobile::_volumetric_fog_wanted(const RenderDataRD *p_render_data) const {
+	return volumetric_fog_supported && p_render_data->render_buffers.is_valid() && p_render_data->reflection_probe.is_null() &&
+			p_render_data->render_buffers->has_custom_data(RB_SCOPE_MOBILE) && is_environment(p_render_data->environment) &&
+			environment_get_volumetric_fog_enabled(p_render_data->environment);
+}
+
+Vector3i RenderForwardMobile::_volumetric_fog_size(const Size2i &p_internal_size) const {
+	// As Forward+ sizes it (RenderForwardClustered::_update_volumetric_fog()), under Mobile's caps.
+	const uint32_t size = MIN(get_volumetric_fog_size(), uint32_t(MAX(int(GLOBAL_GET_CACHED(int, "rendering/environment/volumetric_fog/mobile/volume_size")), 16)));
+	const uint32_t depth = MIN(get_volumetric_fog_depth(), uint32_t(MAX(int(GLOBAL_GET_CACHED(int, "rendering/environment/volumetric_fog/mobile/volume_depth")), 16)));
+	const float ratio = float(p_internal_size.x) / float((p_internal_size.x + p_internal_size.y) / 2);
+	return Vector3i(int32_t(float(size) * ratio), int32_t(float(size) / ratio), int32_t(depth));
+}
+
+// Before the light buffers are filled: the fog's volume exists before the sky reads it, and its light clusters
+// collect the lights as LightStorage adds them.
+void RenderForwardMobile::_volumetric_fog_prepare(RenderDataRD *p_render_data) {
+	current_fog_cluster_builder = nullptr;
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_null()) {
+		return;
+	}
+	const bool wanted = _volumetric_fog_wanted(p_render_data);
+	if (rb->has_custom_data(RB_SCOPE_FOG)) {
+		Ref<RendererRD::Fog::VolumetricFog> fog = rb->get_custom_data(RB_SCOPE_FOG);
+		const Vector3i size = _volumetric_fog_size(rb->get_internal_size());
+		if (!wanted || fog->width != uint32_t(size.x) || fog->height != uint32_t(size.y) || fog->depth != uint32_t(size.z)) {
+			rb->set_custom_data(RB_SCOPE_FOG, Ref<RenderBufferCustomDataRD>());
+		}
+	}
+	if (!wanted) {
+		return;
+	}
+	if (!rb->has_custom_data(RB_SCOPE_FOG)) {
+		Ref<RendererRD::Fog::VolumetricFog> fog;
+		fog.instantiate();
+		fog->init(_volumetric_fog_size(rb->get_internal_size()), sky.sky_shader.default_shader_rd);
+		rb->set_custom_data(RB_SCOPE_FOG, fog);
+	}
+
+	Ref<RenderBufferDataForwardMobile> rb_data = rb->get_custom_data(RB_SCOPE_MOBILE);
+	if (rb_data->fog_cluster_builder == nullptr) {
+		rb_data->fog_cluster_builder = memnew(ClusterBuilderRD);
+		rb_data->fog_cluster_builder->set_shared(fog_cluster_shared);
+	}
+	ClusterBuilderRD *cluster_builder = rb_data->fog_cluster_builder;
+	const Size2i internal_size = rb->get_internal_size();
+	const uint32_t max_elements = RendererRD::LightStorage::get_singleton()->get_max_cluster_elements();
+	if (cluster_builder->get_screen_size() != internal_size || cluster_builder->get_max_cluster_elements() != max_elements) {
+		// No depth or colour buffer: the clusters are only read, never drawn as a debug view.
+		cluster_builder->setup(internal_size, max_elements, RID(), RID(), RID());
+	}
+	// The combined frustum under multiview, as Forward+ builds its clusters.
+	cluster_builder->begin(p_render_data->scene_data->cam_transform, p_render_data->scene_data->cam_projection, true);
+	current_fog_cluster_builder = cluster_builder;
+}
+
+// After the shadow maps, before the opaque pass reads the fog.
+void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_null() || !rb->has_custom_data(RB_SCOPE_FOG) || !_volumetric_fog_wanted(p_render_data)) {
+		return;
+	}
+	Ref<RenderBufferDataForwardMobile> rb_data = rb->get_custom_data(RB_SCOPE_MOBILE);
+	ERR_FAIL_NULL(rb_data->fog_cluster_builder);
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+
+	RENDER_TIMESTAMP("Update Volumetric Fog");
+	RD::get_singleton()->draw_command_begin_label("Volumetric Fog");
+
+	RendererRD::Fog::VolumetricFogSettings settings;
+	settings.rb_size = rb->get_internal_size();
+	settings.time = time;
+	settings.is_using_radiance_octmap_array = is_using_radiance_octmap_array();
+	settings.max_cluster_elements = light_storage->get_max_cluster_elements();
+	settings.volumetric_fog_filter_active = get_volumetric_fog_filter_active();
+	settings.shadow_sampler = scene_shader.shadow_sampler;
+	settings.shadow_atlas_depth = light_storage->owns_shadow_atlas(p_render_data->shadow_atlas) ? light_storage->shadow_atlas_get_texture(p_render_data->shadow_atlas) : RID();
+	settings.voxel_gi_buffer = RID(); // No RenderBuffersGI on Mobile: the fog binds an empty VoxelGI list.
+	settings.omni_light_buffer = light_storage->get_omni_light_buffer();
+	settings.spot_light_buffer = light_storage->get_spot_light_buffer();
+	settings.area_light_buffer = light_storage->get_area_light_buffer();
+	settings.area_light_atlas = RendererRD::TextureStorage::get_singleton()->area_light_atlas_get_texture();
+	settings.directional_shadow_depth = light_storage->directional_shadow_get_texture();
+	settings.directional_light_buffer = light_storage->get_directional_light_buffer();
+	settings.vfog = rb->get_custom_data(RB_SCOPE_FOG);
+	settings.cluster_builder = rb_data->fog_cluster_builder;
+	settings.env = p_render_data->environment;
+	settings.sky = &sky;
+	settings.gi = &gi;
+
+	const uint32_t directional_light_count = p_render_data->directional_light_count;
+	const bool directional_shadows = light_storage->has_directional_shadows(directional_light_count);
+	const uint32_t positional_light_count = fog_positional_light_count;
+	RendererRD::Fog::get_singleton()->volumetric_fog_update(settings, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, p_render_data->scene_data->prev_cam_transform.affine_inverse(), p_render_data->shadow_atlas, directional_light_count, directional_shadows, positional_light_count, 0, *p_render_data->fog_volumes);
+
+	RD::get_singleton()->draw_command_end_label();
+}
+
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
@@ -917,13 +1070,21 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		light_storage->update_reflection_probe_buffer(p_render_data, *p_render_data->reflection_probes, p_render_data->scene_data->cam_transform.affine_inverse(), p_render_data->environment);
 	}
 
+	// The froxel fog's volume and light clusters: the clusters collect lights as the light buffers are filled.
+	_volumetric_fog_prepare(p_render_data);
+
 	// Update light and decal buffer first so we know what lights and decals are safe to pair with.
 	uint32_t directional_light_count = 0;
 	uint32_t positional_light_count = 0;
 	light_storage->update_light_buffers(p_render_data, *p_render_data->lights, p_render_data->scene_data->cam_transform, p_render_data->shadow_atlas, using_shadows, directional_light_count, positional_light_count, p_render_data->directional_light_soft_shadows);
+	if (current_fog_cluster_builder) {
+		current_fog_cluster_builder->bake_cluster();
+		current_fog_cluster_builder = nullptr;
+	}
 	texture_storage->update_decal_buffer(*p_render_data->decals, p_render_data->scene_data->cam_transform);
 
 	p_render_data->directional_light_count = directional_light_count;
+	fog_positional_light_count = positional_light_count;
 
 	// Lightmaps need to be set up before _fill_render_list as it depends on them.
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
@@ -1157,6 +1318,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	_pre_opaque_render(p_render_data);
 
+	_volumetric_fog_update(p_render_data);
+
 	SceneShaderForwardMobile::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 
 	{
@@ -1177,6 +1340,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			base_specialization.use_fog_height_density = std::abs(environment_get_fog_height_density(p_render_data->environment)) >= 0.0001;
 			base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
 		}
+		base_specialization.use_volumetric_fog = rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_FOG) && _volumetric_fog_wanted(p_render_data);
 
 		base_specialization.scene_use_ambient_cubemap = use_ambient_cubemap;
 		base_specialization.scene_use_reflection_cubemap = use_reflection_cubemap;
@@ -2381,6 +2545,21 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 
 	float luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
 
+	// The froxel fog's lookup, as Forward+ fills its implementation data; zero when there is no volume.
+	RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	scene_data->volumetric_fog_inv_length = 0.0;
+	scene_data->volumetric_fog_detail_spread = 0.0;
+	scene_data->volumetric_fog_sampling = 0;
+	if (!p_no_fog && p_render_data->render_buffers.is_valid()) {
+		Ref<RendererRD::Fog::VolumetricFog> fog = RendererRD::Fog::get_active(p_render_data->render_buffers.ptr(), p_render_data->environment);
+		if (fog.is_valid()) {
+			scene_data->volumetric_fog_inv_length = fog->length > 0.0 ? 1.0 / fog->length : 1.0;
+			scene_data->volumetric_fog_detail_spread = fog->spread > 0.0 ? 1.0 / fog->spread : 1.0; // Reverse lookup.
+			// Low byte: the sampling mode. Bit 8: legacy fog blending.
+			scene_data->volumetric_fog_sampling = (uint32_t(volumetric_fog_sampling_get()) & 0xFFu) | (fog_use_legacy_blending_get() ? 0x100u : 0u);
+		}
+	}
+
 	// Start a new setup.
 	scene_state.uniform_buffers.prepare_for_upload();
 	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, false);
@@ -3535,7 +3714,7 @@ bool RenderForwardMobile::is_dynamic_gi_supported() const {
 }
 
 bool RenderForwardMobile::is_volumetric_supported() const {
-	return false;
+	return volumetric_fog_supported;
 }
 
 uint32_t RenderForwardMobile::get_max_elements() const {
@@ -3634,6 +3813,11 @@ RenderForwardMobile::RenderForwardMobile() {
 
 	scene_shader.init(defines);
 
+	volumetric_fog_supported = GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled");
+	if (volumetric_fog_supported) {
+		fog_cluster_shared = memnew(ClusterBuilderSharedDataRD);
+	}
+
 	_update_shader_quality_settings();
 	_update_global_pipeline_data_requirements_from_project();
 
@@ -3645,6 +3829,11 @@ RenderForwardMobile::RenderForwardMobile() {
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
+
+	if (fog_cluster_shared) {
+		memdelete(fog_cluster_shared);
+		fog_cluster_shared = nullptr;
+	}
 
 	if (ltc.lut1_texture.is_valid()) {
 		RS::get_singleton()->free_rid(ltc.lut1_texture);
