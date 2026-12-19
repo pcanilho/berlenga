@@ -16,7 +16,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 
 **Rendering**
 
-- **[Lighting](https://berlenga.dev/features/lighting/)**: thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse.
+- **[Lighting](https://berlenga.dev/features/lighting/)**: thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse; SDFGI bounced light on Mobile too.
 - **[Materials](https://berlenga.dev/features/materials/)**: clearcoat, back lighting, thin-glass transmission, subsurface scattering; textures filter like raster.
 - **[Exposure](https://berlenga.dev/features/exposure/)**: histogram metering, dark-scene key, local exposure.
 - **[DLSS Ray Reconstruction](https://berlenga.dev/features/dlss-ray-reconstruction/)**: DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off; DLSS frame generation, 2x to 4x, with the UI kept out of generated frames (setting, off by default).

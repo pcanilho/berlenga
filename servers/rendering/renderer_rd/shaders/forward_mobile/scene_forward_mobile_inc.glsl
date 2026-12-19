@@ -22,6 +22,7 @@ layout(push_constant, std430) uniform DrawCall {
 	uint sc_packed_0;
 	uint sc_packed_1;
 	float sc_packed_2;
+	uint sc_packed_3;
 	uint uc_packed_0;
 #endif
 }
@@ -48,6 +49,10 @@ float sc_packed_2() {
 	return draw_call.sc_packed_2;
 }
 
+uint sc_packed_3() {
+	return draw_call.sc_packed_3;
+}
+
 uint uc_cull_mode() {
 	return (draw_call.uc_packed_0 >> 0) & 3U;
 }
@@ -58,6 +63,7 @@ uint uc_cull_mode() {
 layout(constant_id = 0) const uint pso_sc_packed_0 = 0;
 layout(constant_id = 1) const uint pso_sc_packed_1 = 0;
 layout(constant_id = 2) const float pso_sc_packed_2 = 2.0;
+layout(constant_id = 4) const uint pso_sc_packed_3 = 0;
 
 uint sc_packed_0() {
 	return pso_sc_packed_0;
@@ -69,6 +75,10 @@ uint sc_packed_1() {
 
 float sc_packed_2() {
 	return pso_sc_packed_2;
+}
+
+uint sc_packed_3() {
+	return pso_sc_packed_3;
 }
 
 #endif
@@ -219,6 +229,11 @@ uint sc_decals(uint bound) {
 
 bool sc_directional_light_blend_split(uint i) {
 	return ((sc_packed_1() >> (23 + i)) & 1U) != 0;
+}
+
+// SDFGI probes (rendering/global_illumination/sdfgi/mobile/enabled).
+bool sc_use_sdfgi() {
+	return (sc_packed_3() & 1U) != 0;
 }
 
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
@@ -453,6 +468,14 @@ sdf_region;
 // Froxel volumetric fog (premultiplied in-scattering, transmittance), as Forward+ reads it.
 layout(set = 1, binding = 26) uniform texture3D volumetric_fog_texture;
 layout(set = 1, binding = 27) uniform texture2DArray volumetric_fog_noise;
+
+// SDFGI probes (rendering/global_illumination/sdfgi/mobile/enabled), as Forward+ binds them.
+#define SDFGI_MAX_CASCADES 8
+#define SDFGI_DATA_SET 0
+#define SDFGI_DATA_BINDING 18
+#include "../scene_forward_sdfgi_data_inc.glsl"
+layout(set = 1, binding = 34) uniform texture2DArray sdfgi_lightprobe_texture;
+layout(set = 1, binding = 35) uniform texture3D sdfgi_occlusion_cascades;
 
 /* Set 2 Skeleton & Instancing (can change per item) */
 

@@ -188,6 +188,7 @@ private:
 		uint32_t pad1;
 	};
 	RID sdfgi_region_ubo;
+	RID sdfgi_empty_ubo; // Bound when GI is not initialised (Mobile SDFGI off).
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 	void _pre_opaque_render(RenderDataRD *p_render_data);
 

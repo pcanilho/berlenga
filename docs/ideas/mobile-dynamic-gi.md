@@ -55,3 +55,22 @@ Same approach as the fog: reuse the Forward+ system at a mobile size instead of 
 
 - Whether the voxelisation raster pass fits Mobile's subpass layout or needs its own render pass.
 - Memory at cascade 64 x 4 (estimate before building, lesson 1/26).
+
+## Status (19 Dec)
+
+Built (steps 1, 2, 4, 5 without the probe budget): `rendering/global_illumination/sdfgi/mobile/enabled` and
+`mobile/cascade_size` (64 or 128). Mobile voxelises with its own `MODE_RENDER_SDF` depth variant (compiled only once
+a scene asks for SDFGI), runs SDFGI's cascade, light and probe updates as Forward+ does, stores the probes before
+drawing, and every surface reads the probe grid (`scene_forward_sdfgi_inc.glsl`, shared with Forward+). Spec bit:
+Mobile `packed_3` bit 0 (`constant_id` 4). Bindings: SDFGI UBO set 0 binding 18, probes set 1 binding 34, occlusion
+35, voxel targets 28-31 and region UBO 32 (SDF variant only).
+
+Lavapipe checks: the room shows the emitter's and the red wall's bounce; setting off is byte-identical to main on
+Mobile, and Forward+ SDFGI is byte-identical to main.
+
+Lavapipe artefact: with the setting on, llvmpipe's optimised build darkens the sun's shadow test on Mobile surfaces
+(floor 13 vs 107). It needs only the occlusion weight's UBO math present in the shader, does not depend on the
+values, and disappears with `GALLIVM_PERF=nopt` (LLVM optimisation off), which renders the same scene correctly.
+Use `GALLIVM_PERF=nopt` for Mobile SDFGI stills in the cloud; confirm on a phone GPU.
+
+Still open: Mobile-DDGI probe budget (step 3) if phone timing needs it; phone timing.

@@ -753,6 +753,18 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 		uniforms.push_back(u);
 	}
 
+	{
+		// SDFGI probes (scene_forward_mobile_inc.glsl, bindings 34-35); defaults when this view has no SDFGI.
+		Ref<RendererRD::GI::SDFGI> sdfgi;
+		if (sdfgi_supported && rb.is_valid() && rb->has_custom_data(RB_SCOPE_SDFGI) && p_render_data && p_render_data->reflection_probe.is_null()) {
+			sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+		}
+		RD::Uniform u_probes(RD::UNIFORM_TYPE_TEXTURE, 34, sdfgi.is_valid() ? sdfgi->lightprobe_texture : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK));
+		uniforms.push_back(u_probes);
+		RD::Uniform u_occlusion(RD::UNIFORM_TYPE_TEXTURE, 35, sdfgi.is_valid() ? sdfgi->occlusion_texture : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE));
+		uniforms.push_back(u_occlusion);
+	}
+
 	if (p_sdfgi_targets) {
 		// The SDF variant's voxel targets (scene_forward_mobile_inc.glsl, MODE_RENDER_SDF).
 		for (uint32_t i = 0; i < 4; i++) {
@@ -913,6 +925,8 @@ void RenderForwardMobile::_sdfgi_prepare(RenderDataRD *p_render_data) {
 		}
 	}
 
+	// Last frame's integrated probes into the lookup texture, as Forward+ stores them before its shadows.
+	sdfgi->store_probes();
 	sdfgi->update_cascades();
 	sdfgi->pre_process_gi(p_render_data->scene_data->cam_transform, p_render_data);
 	sdfgi->update_light();
@@ -1394,6 +1408,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
 		}
 		base_specialization.use_volumetric_fog = rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_FOG) && _volumetric_fog_wanted(p_render_data);
+		base_specialization.use_sdfgi = sdfgi_supported && rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_SDFGI) && p_render_data->reflection_probe.is_null();
 
 		base_specialization.scene_use_ambient_cubemap = use_ambient_cubemap;
 		base_specialization.scene_use_reflection_cubemap = use_reflection_cubemap;
@@ -2395,6 +2410,17 @@ void RenderForwardMobile::_update_render_base_uniform_set() {
 			RID decal_atlas = RendererRD::TextureStorage::get_singleton()->area_light_atlas_get_texture();
 			u.append_id(decal_atlas);
 			uniforms.push_back(u);
+		}
+		{
+			// The SDFGI uniform block, as Forward+ binds it in its base set (gi.sdfgi_ubo exists once GI is initialised).
+			RID sdfgi_data = gi.sdfgi_ubo;
+			if (sdfgi_data.is_null()) {
+				if (sdfgi_empty_ubo.is_null()) {
+					sdfgi_empty_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(RendererRD::GI::SDFGIData));
+				}
+				sdfgi_data = sdfgi_empty_ubo;
+			}
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 18, sdfgi_data));
 		}
 
 		render_base_uniform_set = UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, SCENE_UNIFORM_SET, uniforms);
@@ -3959,7 +3985,7 @@ RenderForwardMobile::RenderForwardMobile() {
 	if (is_using_radiance_octmap_array()) {
 		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
 	}
-	// defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
+	defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
 	bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
@@ -4025,6 +4051,9 @@ RenderForwardMobile::~RenderForwardMobile() {
 
 	if (sdfgi_region_ubo.is_valid()) {
 		RD::get_singleton()->free_rid(sdfgi_region_ubo);
+	}
+	if (sdfgi_empty_ubo.is_valid()) {
+		RD::get_singleton()->free_rid(sdfgi_empty_ubo);
 	}
 	for (const KeyValue<Size2i, RID> &E : sdfgi_framebuffer_size_cache) {
 		RD::get_singleton()->free_rid(E.value);

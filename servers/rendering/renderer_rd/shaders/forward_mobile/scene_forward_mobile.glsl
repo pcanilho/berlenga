@@ -1168,6 +1168,10 @@ layout(location = 0) out vec4 frag_color;
 	Only supporting normal fog here.
 */
 
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(USE_LIGHTMAP)
+#include "../scene_forward_sdfgi_inc.glsl"
+#endif
+
 #if !defined(MODE_RENDER_DEPTH) && !defined(FOG_DISABLED) && !defined(CUSTOM_FOG_USED)
 
 #include "../volumetric_fog_sampling_inc.glsl"
@@ -2019,6 +2023,62 @@ void main() {
 	}
 
 	// No GI nor non low end mode...
+
+#else // !USE_LIGHTMAP
+
+	// SDFGI probes (rendering/global_illumination/sdfgi/mobile/enabled): every surface reads the probes, as Forward+
+	// reads them for dynamic objects (scene_forward_clustered.glsl, sc_use_forward_gi()); Mobile has no screen-space
+	// gather pass. Energy as Forward+'s gather applies it (environment/gi.glsl).
+	if (sc_use_sdfgi()) {
+		// World orientation, still relative to the camera.
+		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
+		vec3 cam_normal = mat3(inv_view_matrix) * vec3(indirect_normal);
+		vec3 cam_reflection = mat3(inv_view_matrix) * reflect(-vec3(view), vec3(indirect_normal));
+
+		cam_pos.y *= sdfgi.y_mult;
+		cam_normal.y *= sdfgi.y_mult;
+		cam_normal = normalize(cam_normal);
+		cam_reflection.y *= sdfgi.y_mult;
+		cam_reflection = normalize(cam_reflection);
+
+		uint cascade = 0xFFFFFFFF;
+		vec3 cascade_pos;
+		for (uint i = 0; i < sdfgi.max_cascades; i++) {
+			cascade_pos = (cam_pos - sdfgi.cascades[i].position) * sdfgi.cascades[i].to_probe;
+			if (any(lessThan(cascade_pos, vec3(0.0))) || any(greaterThanEqual(cascade_pos, sdfgi.cascade_probe_size))) {
+				continue;
+			}
+			cascade = i;
+			break;
+		}
+
+		if (cascade < SDFGI_MAX_CASCADES) {
+			bool use_specular = true;
+			float blend;
+			vec3 diffuse, specular;
+			sdfgi_process(cascade, cascade_pos, cam_pos, cam_normal, cam_reflection, use_specular, float(roughness), diffuse, specular, blend);
+			diffuse *= sdfgi.energy;
+			specular *= sdfgi.energy;
+
+			if (blend > 0.0) {
+				if (cascade == sdfgi.max_cascades - 1) {
+					// Past the last cascade: fade to the environment's ambient and reflection.
+					diffuse = mix(diffuse, vec3(ambient_light), blend);
+					specular = mix(specular, vec3(indirect_specular_light), blend);
+				} else {
+					vec3 diffuse2, specular2;
+					float blend2;
+					cascade_pos = (cam_pos - sdfgi.cascades[cascade + 1].position) * sdfgi.cascades[cascade + 1].to_probe;
+					sdfgi_process(cascade + 1, cascade_pos, cam_pos, cam_normal, cam_reflection, use_specular, float(roughness), diffuse2, specular2, blend2);
+					diffuse = mix(diffuse, diffuse2 * sdfgi.energy, blend);
+					specular = mix(specular, specular2 * sdfgi.energy, blend);
+				}
+			}
+
+			ambient_light = hvec3(diffuse);
+			indirect_specular_light = hvec3(specular);
+		}
+	}
 
 #endif // USE_LIGHTMAP
 
