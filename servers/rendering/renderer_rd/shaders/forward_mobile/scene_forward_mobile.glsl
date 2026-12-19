@@ -1684,7 +1684,8 @@ void main() {
 		fog = fog_process(vertex);
 	}
 
-	if (!sc_disable_fog() && sc_use_volumetric_fog()) {
+	// Not gated by sc_disable_fog(), which only says the environment's fixed fog is off.
+	if (sc_use_volumetric_fog()) {
 #ifdef USE_MULTIVIEW
 		// The combined frustum's UV, as Forward+ reads the volume under multiview.
 		vec4 combined_projected = scene_data.projection_matrix * vec4(vertex, 1.0);
