@@ -123,7 +123,7 @@ private:
 		// PASS_MODE_DEPTH_NORMAL_ROUGHNESS,
 		// PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI,
 		PASS_MODE_DEPTH_MATERIAL,
-		// PASS_MODE_SDF,
+		PASS_MODE_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 		PASS_MODE_MOTION_VECTORS,
 	};
 
@@ -177,7 +177,18 @@ private:
 
 	/* Render Scene */
 
-	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_use_directional_shadow_atlas = false, uint32_t p_pass_offset = 0u);
+	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_use_directional_shadow_atlas = false, uint32_t p_pass_offset = 0u, const RID *p_sdfgi_targets = nullptr);
+
+	// SDFGI voxelisation targets (albedo, emission, emission aniso, geometry facing) and the region it fills.
+	struct SDFGIRegionUBO {
+		float to_bounds[16];
+		int32_t offset[3];
+		uint32_t pad0;
+		int32_t size[3];
+		uint32_t pad1;
+	};
+	RID sdfgi_region_ubo;
+	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 	void _pre_opaque_render(RenderDataRD *p_render_data);
 
 	/* Volumetric fog (docs/ideas/mobile-volumetric-fog.md): the Forward+ froxel fog, lit through light clusters built
@@ -185,7 +196,9 @@ private:
 	bool volumetric_fog_supported = false; // rendering/environment/volumetric_fog/mobile/enabled, read at startup.
 	ClusterBuilderSharedDataRD *fog_cluster_shared = nullptr;
 	ClusterBuilderRD *current_fog_cluster_builder = nullptr; // Set while this frame's light buffers are filled.
+	bool sdfgi_supported = false; // rendering/global_illumination/sdfgi/mobile/enabled, read at startup.
 	uint32_t fog_positional_light_count = 0; // This frame's omni + spot + area lights, for the fog's light loop.
+	void _sdfgi_prepare(RenderDataRD *p_render_data);
 	bool _volumetric_fog_wanted(const RenderDataRD *p_render_data) const;
 	void _volumetric_fog_prepare(RenderDataRD *p_render_data);
 	void _volumetric_fog_update(RenderDataRD *p_render_data);
@@ -661,10 +674,7 @@ public:
 
 	/* SDFGI UPDATE */
 
-	virtual void sdfgi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Vector3 &p_world_position) override {}
-	virtual int sdfgi_get_pending_region_count(const Ref<RenderSceneBuffers> &p_render_buffers) const override { return 0; }
-	virtual AABB sdfgi_get_pending_region_bounds(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const override { return AABB(); }
-	virtual uint32_t sdfgi_get_pending_region_cascade(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const override { return 0; }
+	virtual void sdfgi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Vector3 &p_world_position) override;
 
 	/* GEOMETRY INSTANCE */
 
@@ -759,6 +769,7 @@ public:
 	virtual void base_uniforms_changed() override;
 
 	virtual bool is_dynamic_gi_supported() const override;
+	virtual bool is_sdfgi_supported() const override;
 	virtual bool is_volumetric_supported() const override;
 	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) override;
 	virtual uint32_t get_max_elements() const override;

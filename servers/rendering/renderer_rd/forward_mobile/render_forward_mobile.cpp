@@ -484,7 +484,7 @@ bool RenderForwardMobile::_render_buffers_can_be_storage() {
 	return false;
 }
 
-RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_use_directional_shadow_atlas, uint32_t p_pass_offset) {
+RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_use_directional_shadow_atlas, uint32_t p_pass_offset, const RID *p_sdfgi_targets) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
@@ -753,6 +753,23 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 		uniforms.push_back(u);
 	}
 
+	if (p_sdfgi_targets) {
+		// The SDF variant's voxel targets (scene_forward_mobile_inc.glsl, MODE_RENDER_SDF).
+		for (uint32_t i = 0; i < 4; i++) {
+			RD::Uniform u;
+			u.binding = 28 + i;
+			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			u.append_id(p_sdfgi_targets[i]);
+			uniforms.push_back(u);
+		}
+		RD::Uniform u;
+		u.binding = 32;
+		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		u.append_id(sdfgi_region_ubo);
+		uniforms.push_back(u);
+		return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_sdfgi_rd, RENDER_PASS_UNIFORM_SET, uniforms);
+	}
+
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 }
 
@@ -873,6 +890,32 @@ void RenderForwardMobile::setup_added_light(const RSE::LightType p_type, const T
 		type = ClusterBuilderRD::LIGHT_TYPE_AREA;
 	}
 	current_fog_cluster_builder->add_light(type, p_transform, p_radius, p_spot_aperture, p_area_size);
+}
+
+void RenderForwardMobile::_sdfgi_prepare(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!sdfgi_supported || rb.is_null() || !rb->has_custom_data(RB_SCOPE_SDFGI) || p_render_data->reflection_probe.is_valid()) {
+		return;
+	}
+	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+
+	if (p_render_data->sdfgi_update_data != nullptr) {
+		RENDER_TIMESTAMP("Render SDFGI");
+		float exposure_normalization = 1.0;
+		if (p_render_data->camera_attributes.is_valid()) {
+			exposure_normalization = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
+		}
+		for (int i = 0; i < p_render_data->render_sdfgi_region_count; i++) {
+			sdfgi->render_region(rb, p_render_data->render_sdfgi_regions[i].region, p_render_data->render_sdfgi_regions[i].instances, exposure_normalization);
+		}
+		if (p_render_data->sdfgi_update_data->update_static) {
+			sdfgi->render_static_lights(p_render_data, rb, p_render_data->sdfgi_update_data->static_cascade_count, p_render_data->sdfgi_update_data->static_cascade_indices, p_render_data->sdfgi_update_data->static_positional_lights);
+		}
+	}
+
+	sdfgi->update_cascades();
+	sdfgi->pre_process_gi(p_render_data->scene_data->cam_transform, p_render_data);
+	sdfgi->update_light();
 }
 
 bool RenderForwardMobile::_volumetric_fog_wanted(const RenderDataRD *p_render_data) const {
@@ -1069,6 +1112,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		//do not render reflections when rendering a reflection probe
 		light_storage->update_reflection_probe_buffer(p_render_data, *p_render_data->reflection_probes, p_render_data->scene_data->cam_transform.affine_inverse(), p_render_data->environment);
 	}
+
+	// SDFGI (rendering/global_illumination/sdfgi/mobile/enabled), in Forward+'s order: voxelise the dirty regions and
+	// bake static lights, then scroll the cascades and light them.
+	_sdfgi_prepare(p_render_data);
 
 	// The froxel fog's volume and light clusters: the clusters collect lights as the light buffers are filled.
 	_volumetric_fog_prepare(p_render_data);
@@ -1318,6 +1365,11 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data);
 
 	_pre_opaque_render(p_render_data);
+
+	// After the shadow maps, as Forward+ does after its prepass: the probes integrate this frame's light.
+	if (p_render_data->render_buffers.is_valid() && p_render_data->render_buffers->has_custom_data(RB_SCOPE_SDFGI) && p_render_data->reflection_probe.is_null()) {
+		_post_prepass_render(p_render_data, true);
+	}
 
 	_volumetric_fog_update(p_render_data);
 
@@ -1994,8 +2046,135 @@ void RenderForwardMobile::_render_uv2(const PagedArray<RenderGeometryInstance *>
 	RD::get_singleton()->draw_command_end_label();
 }
 
+// As RenderForwardClustered::_render_sdfgi(): the region is drawn once along each axis with an orthogonal camera into an
+// empty framebuffer, and the fragment shader writes albedo, emission and facing into the cascade's voxel images.
 void RenderForwardMobile::_render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) {
-	// we don't do SDFGI in low end..
+	ERR_FAIL_COND_MSG(!sdfgi_supported, "SDFGI is not enabled for the Mobile renderer (rendering/global_illumination/sdfgi/mobile/enabled).");
+	RENDER_TIMESTAMP("Render SDFGI");
+
+	RD::get_singleton()->draw_command_begin_label("Render SDFGI Voxel");
+
+	_update_render_base_uniform_set();
+
+	RenderSceneDataRD scene_data;
+	scene_data.time = time;
+	scene_data.time_step = time_step;
+
+	RenderDataRD render_data;
+	render_data.scene_data = &scene_data;
+	render_data.instances = &p_instances;
+
+	PassMode pass_mode = PASS_MODE_SDF;
+	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode);
+	render_list[RENDER_LIST_SECONDARY].sort_by_key();
+	_fill_instance_data(RENDER_LIST_SECONDARY);
+
+	if (sdfgi_region_ubo.is_null()) {
+		sdfgi_region_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(SDFGIRegionUBO));
+	}
+
+	const RID targets[4] = { p_albedo_texture, p_emission_texture, p_emission_aniso_texture, p_geom_facing_texture };
+	const Vector3 half_size = p_bounds.size * 0.5;
+	const Vector3 center = p_bounds.position + half_size;
+
+	for (int i = 0; i < 3; i++) {
+		Vector3 axis;
+		axis[i] = 1.0;
+		Vector3 up, right;
+		const int right_axis = (i + 1) % 3;
+		const int up_axis = (i + 2) % 3;
+		up[up_axis] = 1.0;
+		right[right_axis] = 1.0;
+
+		const Size2i fb_size(p_size[right_axis], p_size[up_axis]);
+
+		scene_data.cam_transform.origin = center + axis * half_size;
+		scene_data.cam_transform.basis.set_column(0, right);
+		scene_data.cam_transform.basis.set_column(1, up);
+		scene_data.cam_transform.basis.set_column(2, axis);
+		scene_data.cam_projection.set_orthogonal(-half_size[right_axis], half_size[right_axis], -half_size[up_axis], half_size[up_axis], 0, half_size[i] * 2.0);
+		scene_data.emissive_exposure_normalization = p_exposure_normalization;
+
+		Transform3D to_bounds;
+		to_bounds.origin = p_bounds.position;
+		to_bounds.basis.scale(p_bounds.size);
+
+		SDFGIRegionUBO region = {};
+		RendererRD::MaterialStorage::store_transform(to_bounds.affine_inverse() * scene_data.cam_transform, region.to_bounds);
+		for (int j = 0; j < 3; j++) {
+			region.offset[j] = p_from[j];
+			region.size[j] = p_size[j];
+		}
+		// Recorded in order with the draws: each axis reads its own values.
+		RD::get_singleton()->buffer_update(sdfgi_region_ubo, 0, sizeof(SDFGIRegionUBO), &region);
+
+		_setup_environment(&render_data, true, fb_size, fb_size, Color());
+		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), false, 0u, targets);
+
+		HashMap<Size2i, RID>::Iterator E = sdfgi_framebuffer_size_cache.find(fb_size);
+		if (!E) {
+			RID fb = RD::get_singleton()->framebuffer_create_empty(fb_size);
+			E = sdfgi_framebuffer_size_cache.insert(fb_size, fb);
+		}
+
+		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, rp_uniform_set, scene_shader.default_specialization, false);
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(E->value, RD::DRAW_DEFAULT_ALL);
+		_render_list(draw_list, RD::get_singleton()->framebuffer_get_format(E->value), &render_list_params, 0, render_list_params.element_count);
+		RD::get_singleton()->draw_list_end();
+	}
+
+	RD::get_singleton()->draw_command_end_label();
+}
+
+// As RenderForwardClustered::sdfgi_update(), with Mobile's cascade size (rendering/global_illumination/sdfgi/mobile/cascade_size).
+void RenderForwardMobile::sdfgi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Vector3 &p_world_position) {
+	if (!sdfgi_supported) {
+		return;
+	}
+	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	ERR_FAIL_COND(rb.is_null());
+	Ref<RendererRD::GI::SDFGI> sdfgi;
+	if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
+		sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+	}
+
+	const bool needs_sdfgi = p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment);
+	const bool needs_reset = sdfgi.is_valid() ? sdfgi->version != gi.sdfgi_current_version : false;
+
+	if (!needs_sdfgi || needs_reset) {
+		if (sdfgi.is_valid()) {
+			sdfgi.unref();
+			rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
+		}
+		if (!needs_sdfgi) {
+			return;
+		}
+	}
+
+	// The voxelisation variant is only compiled once a scene asks for SDFGI.
+	if (scene_shader.default_shader_sdfgi_rd.is_null()) {
+		scene_shader.enable_sdf_shader_group();
+		ERR_FAIL_NULL(scene_shader.default_material_shader_ptr);
+		scene_shader.default_shader_sdfgi_rd = scene_shader.default_material_shader_ptr->get_shader_variant(SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_SDF, false);
+		ERR_FAIL_COND(scene_shader.default_shader_sdfgi_rd.is_null());
+	}
+
+	static const uint32_t history_frames_to_converge[RSE::ENV_SDFGI_CONVERGE_MAX] = { 5, 10, 15, 20, 25, 30 };
+	const uint32_t requested_history_size = history_frames_to_converge[gi.sdfgi_frames_to_converge];
+	const uint32_t cascade_size = GLOBAL_GET_CACHED(int, "rendering/global_illumination/sdfgi/mobile/cascade_size") == 128 ? 128 : 64;
+
+	if (sdfgi.is_valid() && (sdfgi->num_cascades != environment_get_sdfgi_cascades(p_environment) || sdfgi->min_cell_size != environment_get_sdfgi_min_cell_size(p_environment) || requested_history_size != sdfgi->history_size || sdfgi->uses_occlusion != environment_get_sdfgi_use_occlusion(p_environment) || sdfgi->y_scale_mode != environment_get_sdfgi_y_scale(p_environment) || sdfgi->cascade_size != cascade_size)) {
+		// Configuration changed: rebuild.
+		sdfgi.unref();
+		rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
+	}
+
+	if (sdfgi.is_null()) {
+		sdfgi = gi.create_sdfgi(p_environment, p_world_position, requested_history_size, cascade_size);
+		rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
+	} else {
+		sdfgi->update(p_environment, p_world_position);
+	}
 }
 
 void RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) {
@@ -2587,6 +2766,9 @@ void RenderForwardMobile::_render_list(RenderingDevice::DrawListID p_draw_list, 
 		case PASS_MODE_DEPTH_MATERIAL: {
 			_render_list_template<PASS_MODE_DEPTH_MATERIAL>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
 		} break;
+		case PASS_MODE_SDF: {
+			_render_list_template<PASS_MODE_SDF>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
+		} break;
 		case PASS_MODE_MOTION_VECTORS: {
 			_render_list_template<PASS_MODE_MOTION_VECTORS>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
 		}
@@ -2705,7 +2887,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		//find cull variant
 		SceneShaderForwardMobile::ShaderData::CullVariant cull_variant;
 
-		if (p_params->pass_mode == PASS_MODE_DEPTH_MATERIAL || ((p_params->pass_mode == PASS_MODE_SHADOW || p_params->pass_mode == PASS_MODE_SHADOW_DP) && surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) {
+		if (p_params->pass_mode == PASS_MODE_DEPTH_MATERIAL || p_params->pass_mode == PASS_MODE_SDF || ((p_params->pass_mode == PASS_MODE_SHADOW || p_params->pass_mode == PASS_MODE_SHADOW_DP) && surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) {
 			cull_variant = SceneShaderForwardMobile::ShaderData::CULL_VARIANT_DOUBLE_SIDED;
 		} else {
 			bool mirror = surf->owner->mirror;
@@ -2737,6 +2919,11 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			case PASS_MODE_DEPTH_MATERIAL: {
 				ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for material pass");
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL;
+			} break;
+			case PASS_MODE_SDF: {
+				// Prepared in world space: never a multiview buffer.
+				ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for SDF pass");
+				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_SDF;
 			} break;
 			case PASS_MODE_MOTION_VECTORS: {
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS_MULTIVIEW;
@@ -3714,6 +3901,10 @@ bool RenderForwardMobile::is_dynamic_gi_supported() const {
 	return false;
 }
 
+bool RenderForwardMobile::is_sdfgi_supported() const {
+	return sdfgi_supported;
+}
+
 bool RenderForwardMobile::is_volumetric_supported() const {
 	return volumetric_fog_supported;
 }
@@ -3818,6 +4009,7 @@ RenderForwardMobile::RenderForwardMobile() {
 	if (volumetric_fog_supported) {
 		fog_cluster_shared = memnew(ClusterBuilderSharedDataRD);
 	}
+	sdfgi_supported = GLOBAL_GET("rendering/global_illumination/sdfgi/mobile/enabled");
 
 	_update_shader_quality_settings();
 	_update_global_pipeline_data_requirements_from_project();
@@ -3830,6 +4022,13 @@ RenderForwardMobile::RenderForwardMobile() {
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
+
+	if (sdfgi_region_ubo.is_valid()) {
+		RD::get_singleton()->free_rid(sdfgi_region_ubo);
+	}
+	for (const KeyValue<Size2i, RID> &E : sdfgi_framebuffer_size_cache) {
+		RD::get_singleton()->free_rid(E.value);
+	}
 
 	if (fog_cluster_shared) {
 		memdelete(fog_cluster_shared);

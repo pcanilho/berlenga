@@ -5,7 +5,7 @@
 #include "../oct_inc.glsl"
 #include "../scene_data_inc.glsl"
 
-#if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
+#if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(MODE_RENDER_SDF) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
 #ifndef NORMAL_USED
 #define NORMAL_USED
 #endif
@@ -432,6 +432,22 @@ layout(set = 1, binding = 25, std430) buffer restrict MaterialFeedbackBuffer {
 	uint data[];
 }
 material_feedback;
+#endif
+
+#ifdef MODE_RENDER_SDF
+// SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled): as Forward+'s MODE_RENDER_SDF.
+layout(r16ui, set = 1, binding = 28) uniform restrict writeonly uimage3D albedo_volume_grid;
+layout(r32ui, set = 1, binding = 29) uniform restrict writeonly uimage3D emission_grid;
+layout(r32ui, set = 1, binding = 30) uniform restrict writeonly uimage3D emission_aniso_grid;
+layout(r32ui, set = 1, binding = 31) uniform restrict uimage3D geom_facing_grid;
+layout(set = 1, binding = 32, std140) uniform SDFRegion {
+	mat4 sdf_to_bounds;
+	ivec3 sdf_offset;
+	uint sdf_pad0;
+	ivec3 sdf_size;
+	uint sdf_pad1;
+}
+sdf_region;
 #endif
 
 // Froxel volumetric fog (premultiplied in-scattering, transmittance), as Forward+ reads it.

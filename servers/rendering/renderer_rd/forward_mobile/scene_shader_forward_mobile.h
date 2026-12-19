@@ -55,6 +55,8 @@ public:
 		SHADER_VERSION_SHADOW_PASS_MULTIVIEW,
 		SHADER_VERSION_MOTION_VECTORS_MULTIVIEW,
 
+		SHADER_VERSION_DEPTH_PASS_WITH_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
+
 		SHADER_VERSION_MAX
 	};
 
@@ -79,6 +81,8 @@ public:
 		SHADER_GROUP_FP32_MULTIVIEW,
 		SHADER_GROUP_FP16,
 		SHADER_GROUP_FP16_MULTIVIEW,
+		SHADER_GROUP_FP32_SDF,
+		SHADER_GROUP_FP16_SDF,
 	};
 
 	struct ShaderSpecialization {
@@ -360,6 +364,7 @@ public:
 	RID debug_shadow_splits_material_shader;
 	RID debug_shadow_splits_material;
 	RID default_shader_rd;
+	RID default_shader_sdfgi_rd; // The default material's SDF variant, once the SDF group is enabled.
 
 	RID default_vec4_xform_buffer;
 	RID default_vec4_xform_uniform_set;
@@ -389,6 +394,7 @@ public:
 	void enable_fp32_shader_group();
 	void enable_fp16_shader_group();
 	void enable_multiview_shader_group();
+	void enable_sdf_shader_group();
 	bool is_multiview_shader_group_enabled() const;
 };
 

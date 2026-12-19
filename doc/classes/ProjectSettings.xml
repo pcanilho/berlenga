@@ -3176,6 +3176,12 @@
 			[b]Note:[/b] This only affects [Light3D] nodes whose [member Light3D.light_bake_mode] is [constant Light3D.BAKE_DYNAMIC] (which is the default). Consider making non-moving lights use the [constant Light3D.BAKE_STATIC] bake mode to improve performance.
 			[b]Note:[/b] This property is only read when the project starts. To control SDFGI light update speed at runtime, call [method RenderingServer.environment_set_sdfgi_frames_to_update_light] instead.
 		</member>
+		<member name="rendering/global_illumination/sdfgi/mobile/cascade_size" type="int" setter="" getter="" default="64">
+			Voxels along each side of an SDFGI cascade on the Mobile renderer. [code]64[/code] uses an eighth of the memory and voxelisation work of Forward+'s [code]128[/code], with the same number of probes per cascade, so each cascade covers half the distance at the same [member Environment.sdfgi_min_cell_size].
+		</member>
+		<member name="rendering/global_illumination/sdfgi/mobile/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer runs SDFGI (signed distance field global illumination) when the [Environment] enables it, lighting surfaces from its probes. When [code]false[/code], the Mobile renderer ignores SDFGI, as in upstream Godot. Requires a restart.
+		</member>
 		<member name="rendering/global_illumination/sdfgi/probe_ray_count" type="int" setter="" getter="" default="1">
 			The number of rays to throw per frame when computing signed distance field global illumination. Higher values lead to a less noisy result, at the cost of performance. See also [member rendering/global_illumination/sdfgi/frames_to_converge] and [member rendering/global_illumination/sdfgi/frames_to_update_lights].
 			[b]Note:[/b] This property is only read when the project starts. To control SDFGI quality at runtime, call [method RenderingServer.environment_set_sdfgi_ray_count] instead.
