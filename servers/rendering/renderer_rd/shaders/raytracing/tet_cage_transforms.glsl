@@ -44,7 +44,7 @@ struct Job {
 	uint record_count; // Its level's tet count.
 	uint fine_corners; // L0's corners come first.
 	uint level; // Picked on the CPU from earlier frames' errors.
-	uint pad;
+	uint partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
 };
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer Jobs {
@@ -180,7 +180,7 @@ void main() {
 			records.words[w + 20u] = job.sbt_flags_word & 0x00FFFFFFu;
 			records.words[w + 21u] = (job.sbt_flags_word >> 24u) & 0xFu;
 			records.words[w + 22u] = params.key_base + record;
-			records.words[w + 23u] = 0xFFFFFFFFu; // VK_PARTITIONED_ACCELERATION_STRUCTURE_PARTITION_INDEX_GLOBAL_NV
+			records.words[w + 23u] = job.partition;
 			records.words[w + 24u] = address.x;
 			records.words[w + 25u] = address.y;
 		} else {

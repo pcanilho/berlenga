@@ -4519,7 +4519,36 @@ void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_ra
 
 // Writes this view's cage block (tet_cage_transforms.glsl): the TLAS records of its animated tets and the cage record
 // table, for the TLAS build to append. False, with the block emptied, when it can't.
-bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base) {
+void RenderRaytracing::_place_gpu_record_jobs(RID p_tlas) {
+	thread_local LocalVector<Vector3> centers;
+	thread_local LocalVector<uint32_t> counts;
+	thread_local LocalVector<uint32_t> partitions;
+	centers.clear();
+	counts.clear();
+	// Trace space, as the records' transforms are.
+	for (const CageJob &job : cage_jobs) {
+		centers.push_back(Vector3(job.o[3], job.o[7], job.o[11]));
+		counts.push_back(job.record_count);
+	}
+	for (const MMRecordJob &job : mm_record_jobs) {
+		const Vector3 c(job.sphere[0], job.sphere[1], job.sphere[2]);
+		centers.push_back(Vector3(job.node[0] * c.x + job.node[1] * c.y + job.node[2] * c.z + job.node[3],
+				job.node[4] * c.x + job.node[5] * c.y + job.node[6] * c.z + job.node[7],
+				job.node[8] * c.x + job.node[9] * c.y + job.node[10] * c.z + job.node[11]));
+		counts.push_back(job.count);
+	}
+	partitions.resize(centers.size());
+	RD::get_singleton()->acceleration_structure_tlas_place_gpu_records(p_tlas, trace_origin, Span<Vector3>(centers.ptr(), centers.size()), Span<uint32_t>(counts.ptr(), counts.size()), partitions.ptr());
+	uint32_t i = 0;
+	for (CageJob &job : cage_jobs) {
+		job.partition = partitions[i++];
+	}
+	for (MMRecordJob &job : mm_record_jobs) {
+		job.partition = partitions[i++];
+	}
+}
+
+bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base, RID p_tlas) {
 	p_state->cage_record_first = 0;
 	p_state->cage_record_table_address = 0;
 	p_state->rest_tile_table_address = 0;
@@ -4535,6 +4564,9 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		return !lost;
 	}
 	RD *rd = RD::get_singleton();
+	if (rd->acceleration_structure_is_partitioned() && p_tlas.is_valid()) {
+		_place_gpu_record_jobs(p_tlas);
+	}
 	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
 	if (cage_record_count > cage_records_capacity || record_size != cage_records_size) {
 		_free_rid_if_valid(cage_records_buffer);
@@ -7541,7 +7573,7 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// once the CPU's keys are known.
 	RENDER_TIMESTAMP("RT Cage Transforms");
 	const bool partitioned = RD::get_singleton()->acceleration_structure_is_partitioned();
-	if (!_write_cage_transforms(p_state, partitioned ? tlas_builds[0].instances.size() : 0)) {
+	if (!_write_cage_transforms(p_state, partitioned ? tlas_builds[0].instances.size() : 0, tlas_builds[0].tlas)) {
 		// Their entries index records that won't be there.
 		cage_record_count = 0;
 		return ERR_CANT_CREATE;
@@ -10459,8 +10491,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 	// One variant table per set and what its entries take from the tile: material, layers, instance uniforms, facing.
 	const uint64_t key = hash_murmur3_one_64(inst->rt_rest_variant_set,
 			hash_murmur3_one_64(uint64_t(uintptr_t(p_pending.mat_data)),
-					hash_murmur3_one_32(p_pending.layer_mask, hash_murmur3_one_32(p_pending.instance_uniforms_ofs,
-																	  hash_murmur3_one_32(p_pending.material_flags, hash_murmur3_one_32(uint32_t(p_pending.raster_mirror) | (uint32_t(p_pending.key.cull_mode) << 1) | (uint32_t(p_pending.key.tlas_mask) << 8)))))));
+					hash_murmur3_one_32(p_pending.layer_mask, hash_murmur3_one_32(p_pending.instance_uniforms_ofs, hash_murmur3_one_32(p_pending.material_flags, hash_murmur3_one_32(uint32_t(p_pending.raster_mirror) | (uint32_t(p_pending.key.cull_mode) << 1) | (uint32_t(p_pending.key.tlas_mask) << 8)))))));
 	uint32_t *first = rest_variant_tables.getptr(key);
 	if (!first) {
 		const uint32_t table_first = rt.rest_variant_table.size();

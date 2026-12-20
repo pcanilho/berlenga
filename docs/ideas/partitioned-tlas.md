@@ -55,10 +55,11 @@ the descriptor layouts change). Off or without the extension, nothing changes.
    removed keys with a null BLAS. A non-keyed build writes every instance at its record position (the same index a
    regular TLAS gives it) and disables the positions the previous build used past the new count. Appended GPU records
    (tetrahedral cages) are partitioned write records since 6 Dec (see "Cages" below).
-3. **Partitions are world cells.** An instance's partition comes from its position: a square cell of
-   `rendering/pathtracing/partitioned_tlas_cell_size` metres (default 128) on the ground plane, a partition index
-   handed out per occupied cell. Spatially disjoint partitions keep traversal close to a single TLAS (the overlap
-   warning in the proposal). Cells past the partition limit share the global partition.
+3. **Partitions are ground zones sized by count** (20 Dec, see "Zones" below; was fixed 128 m cells). A sparse
+   quadtree over the ground plane, leaves of `rendering/pathtracing/partitioned_tlas_zone_size` metres (default 16):
+   a zone gets a partition when it holds no more than `partitioned_tlas_partition_instances` (default 1024) and its
+   parent holds more, as in NVIDIA's forest demo. Spatially disjoint partitions keep traversal close to a single TLAS
+   (the overlap warning in the proposal). Zones past the partition limit share the global partition.
 4. **Movers go global.** A key written in two consecutive builds moves to the global partition, so a swaying plant's
    per-frame write does not rebuild its whole cell; after 60 builds without a write it moves back to its cell
    (vk_partitioned_tlas's "move dynamic to global" policy with hysteresis).
@@ -91,6 +92,8 @@ the descriptor layouts change). Off or without the extension, nothing changes.
 - Cage records in the partitioned layout.
 
 ## Streaming cells and BLAS prewarm (6 Dec)
+
+On the stack branch only: main has no streaming cells, so the 20 Dec port to main left this part out.
 
 Sources: DirectX CLAS/PTLAS preview (Microsoft, Oct 2026): group spatially coherent instances so an untouched group
 keeps its build; movers in the global partition; overlapping partition bounds hurt traversal. Unreal's ray tracing
@@ -136,9 +139,40 @@ CPU instance per tet at rest: more instances than far-rest and no sway. Now:
   lets go of CPU keys the block now covers, and disables keys the last block held that nothing writes now
   (`PTLASState::gpu_first/gpu_count`). While a block exists the global partition follows the build origin exactly
   (rebase distance 0), so the GPU's origin-relative transforms need no translation of their own.
-- Cage tets move every frame, so they live in the global partition, as the movers do.
+- Cage tets move every frame, so they lived in the global partition, as the movers do (20 Dec: their own zones, see "Zones").
 - `acceleration_structure_instance_encode()` writes a partitioned record in this mode (the cage table reads the BLAS
   address from the record's last 8 bytes in both layouts).
 - Unverified on hardware (lavapipe lacks the extension; the regular path is unchanged there, cage stills equal within
   run-to-run noise). 4090 check: cages bench with PTLAS on, mode cage vs full, frame diff and time.
 
+
+## Zones (20 Dec, after NVIDIA's forest demo)
+
+Source: nvpro-samples/vk_forest_ray_tracing (2c1831f8, Apache 2.0), `forest_3_register_plants.comp.glsl` and
+`scene_shaderio.h` (`ZONES_*`), with the forest blog (NVIDIA-RTX/Whitepapers `blogs_demos/forest_blog`, 17 Dec 2026).
+The demo sorts 60 million plants into a quadtree of zones (10 levels, 512 x 512 leaves) every frame on the GPU: a zone
+gets a partition when it holds at most 1024 instances (or is a leaf) and its parent holds more. Partition sizes then
+follow density: a dense meadow gets small partitions, so one change rebuilds ~1000 instances; empty hills get one large
+one, so the top level stays small. Fixed cells do neither: a 128 m cell of grass rows held tens of thousands (past
+the partition limit into the global partition), a 128 m cell of one rock a partition of one.
+
+- `servers/rendering/rendering_device_ptlas_zones.h` (`PTLASZones`): sparse hashed quadtree (12 levels), counts per
+  node, owners (the zones holding partitions) cut the tree. The demo rebuilds its zones every frame and rewrites every
+  record anyway; the fork's CPU instances stay put between builds and a partition change rewrites its instances, so
+  owners change with hysteresis: new owners take the demo's rule (highest zone at most the target, holding no other
+  owner), an owner splits past twice the target, owners merge into a parent once it holds at most half. A split or
+  merge rewrites the instances of the partitions it let go, nothing else (`PTLASState::last_moved`).
+- Movers still go to the global partition (the demo has no CPU movers to compare with; vk_partitioned_tlas
+  recommends it). A full partition leaves the rest of its zone in the global partition, counted, retried when quiet.
+- GPU-written records (cages, instanced MultiMesh copies, grass rest tiles) no longer all sit in the global
+  partition: before the record passes, `RD::acceleration_structure_tlas_place_gpu_records()` places each job (its
+  centre and record count) by the demo's rule, every frame, and the job writes its partition into its records
+  (`Job.partition`, the old pad word). Zones keep their partition from frame to frame. Their partitions follow the
+  build origin (records stay relative to it), so they need no re-base.
+- Checks: doctest `[PTLASZones]` (the cut stays whole under random moves, split and merge counts, hysteresis, the
+  demo rule); `BERLENGA_PTLAS_VALIDATE=1` in dev builds checks every build's key lists and zones. Lavapipe has no
+  PTLAS: off-path stills only. 4090 lines: fork/pc-jobs/next-batch-ptlas.md.
+
+Next (phase B): the GPU records still go out every frame, so their partitions rebuild every frame. Persistent keys
+per job and a GPU pass that writes only the rows that changed (the demo writes only plants whose state changed) would
+leave still grass partitions alone. Needs the GPU to write the build's write count (indirect build).

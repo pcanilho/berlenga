@@ -45,6 +45,7 @@
 #include "servers/rendering/rendering_device_driver.h"
 #include "servers/rendering/rendering_device_enums.h"
 #include "servers/rendering/rendering_device_graph.h"
+#include "servers/rendering/rendering_device_ptlas_zones.h"
 #include "servers/rendering/rendering_device_rt_scratch_sizer.h"
 
 class RDTextureFormat;
@@ -1388,14 +1389,13 @@ private:
 
 		uint32_t partition_count = 0;
 		uint32_t max_per_partition = 0;
-		real_t cell_size = 128;
 		bool built = false; // The structure holds a build to start from.
 		uint32_t builds = 0;
 		uint64_t relocation_serial = 0;
 		uint64_t rebuilt_cursor = 0; // Of RenderingDevice::ptlas_rebuilt.
 		uint32_t key_count = 0; // Instances of the last build: keys past it are dead.
-		// Records the GPU wrote (TLASBuild::appended_records) in the last build: keys [gpu_first, gpu_first + gpu_count),
-		// in the global partition. The CPU never links them; a later build disables the ones it doesn't write again.
+		// Records the GPU wrote (TLASBuild::appended_records) in the last build: keys [gpu_first, gpu_first + gpu_count).
+		// The CPU never links them; a later build disables the ones it doesn't write again.
 		uint32_t gpu_first = 0;
 		uint32_t gpu_count = 0;
 
@@ -1403,30 +1403,39 @@ private:
 		LocalVector<uint8_t> records; // Last write record (a disabled one when dead).
 		LocalVector<RID> blases; // Invalid when dead.
 		LocalVector<uint32_t> partition; // GLOBAL when dead.
+		LocalVector<uint32_t> position; // In its partition's key list (or `global`), NONE when in none.
+		LocalVector<uint64_t> leaf; // Zone leaf it is counted in (PTLASZones), NO_NODE when not counted.
 		LocalVector<uint32_t> last_op; // Build of the last record sent.
 		LocalVector<uint8_t> streak; // Consecutive builds with a record sent.
 		LocalVector<uint32_t> stamp; // Build that queued it.
 		LocalVector<uint8_t> forced; // Its BLAS changed in place: write even when the record is the same.
+		LocalVector<uint8_t> action; // This build's decision (rendering_device_ptlas.cpp, PTLASAction).
 		LocalVector<uint32_t> user_next; // Instances sharing its BLAS.
 		LocalVector<uint32_t> user_prev;
-		LocalVector<uint32_t> global_position; // In `global`, NONE when not there.
 
 		HashMap<RID, uint32_t> users; // First instance using each BLAS.
-		HashMap<uint64_t, uint32_t> cells; // Partition of each occupied cell.
-		LocalVector<uint64_t> partition_cells;
-		LocalVector<int32_t> partition_groups; // The group a partition holds, -1 for a ground cell.
+		// Zones of the CPU's instances: owners hold partitions. Instances that move every build and the ones a full
+		// partition can't take stay in the global partition, uncounted or counted.
+		PTLASZones zones;
+		// By partition.
+		LocalVector<LocalVector<uint32_t>> partition_keys; // The CPU's live instances in it.
+		LocalVector<uint64_t> partition_owner; // Its zone, NO_NODE when free.
+		LocalVector<uint8_t> partition_gpu; // Holds records the GPU writes (acceleration_structure_tlas_place_gpu_records()).
+		LocalVector<uint32_t> free_partitions;
+		// GPU-written records' partitions: their zone -> partition, from the last placement. Placed again before every
+		// build that has such records; a build without a placement lets them go.
+		HashMap<uint64_t, uint32_t> gpu_zones;
+		bool gpu_placed = false;
 		// Partition translation (PartitionedTLASCapabilities::translation_record_size): records hold transforms
-		// relative to their partition's origin (a ground cell's corner, the global partition's last re-base), and each
-		// partition is placed by origin - the build's origin. A new build origin rewrites translations only.
+		// relative to their partition's origin (its zone's corner; the build origin for the GPU's partitions; the global
+		// partition's last re-base), and each partition is placed by origin - the build's origin. A new build origin
+		// rewrites translations only.
 		LocalVector<Vector3> partition_origins;
 		LocalVector<Vector3> partition_translations; // Last sent.
 		LocalVector<uint8_t> partition_translation_sent;
 		Vector3 global_origin;
 		Vector3 global_translation;
 		bool global_translation_sent = false;
-		LocalVector<uint32_t> partition_sizes;
-		LocalVector<uint32_t> free_partitions;
-		uint32_t partitions_used = 0;
 		LocalVector<uint32_t> global; // Live instances in the global partition.
 
 		LocalVector<uint32_t> queue; // This build's candidates.
@@ -1434,6 +1443,13 @@ private:
 		// Last build, for reports.
 		uint32_t last_writes = 0;
 		uint32_t last_updates = 0;
+		uint32_t last_moved = 0; // Of the writes, the ones a zone split or merge moved.
+
+		// A free partition for p_owner (a zone), GLOBAL when none is left; its records are relative to p_origin. A
+		// partition given back this build may still hold instances: they are all queued, and go again.
+		uint32_t take_partition(uint64_t p_owner, bool p_gpu, const Vector3 &p_origin);
+		void give_back_partition(uint32_t p_partition);
+		void give_back_gpu_partitions();
 	};
 
 	struct AccelerationStructure {
@@ -1812,8 +1828,9 @@ public:
 		// and writes their addresses again when acceleration_structure_get_relocation_serial() changes (the records of
 		// the build where it changed still point at the old storage, which lives until that frame is done).
 		// Partitioned TLASes take write records (acceleration_structure_instance_encode() writes one): appended_first is
-		// then instances.size(), record i has instance index appended_first + i, sits in the global partition, and its
-		// transform is relative to `origin` (the global partition follows the origin while a build has such records).
+		// then instances.size(), record i has instance index appended_first + i, sits in the partition that
+		// acceleration_structure_tlas_place_gpu_records() gave its group (or the global partition), and its transform is
+		// relative to `origin` (those partitions, and the global partition while a build has such records, follow it).
 		RID appended_records;
 		uint32_t appended_count = 0;
 		uint32_t appended_first = 0;
@@ -1827,6 +1844,13 @@ public:
 	// Every TLAS is partitioned (rendering/pathtracing/partitioned_tlas on a device that has the extension): records
 	// written on the GPU are then partitioned write records.
 	bool acceleration_structure_is_partitioned() const { return _ptlas_enabled(); }
+	// Partitioned TLASes: the partitions of the records the GPU writes in p_tlas's next build (TLASBuild::appended_records),
+	// so they don't all go to the global partition. They come in groups (a MultiMesh's copies, a cage's tets), each with
+	// its center (relative to the build's origin, as their transforms are) and record count; r_partitions[i] gets
+	// group i's partition, to write into its records. Groups share partitions by NVIDIA's zone rule (as many records
+	// as a partition should hold: rendering_device_ptlas_zones.h); a group the partitions can't take gets the global
+	// partition. Call before every build with such records; their transforms stay relative to the build's origin.
+	void acceleration_structure_tlas_place_gpu_records(RID p_tlas, const Vector3 &p_origin, Span<Vector3> p_centers, Span<uint32_t> p_counts, uint32_t *r_partitions);
 	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;

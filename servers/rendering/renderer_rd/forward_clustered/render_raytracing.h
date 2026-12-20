@@ -41,21 +41,21 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
-#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
-#include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_server_types.h"
 
 #define RB_TEX_RAYTRACING SNAME("raytracing")
 #define RB_TEX_RT_DEPTH SNAME("rt_depth")
@@ -1986,7 +1986,8 @@ private:
 		uint32_t record_count = 0; // Its level's tet count.
 		uint32_t fine_corners = 0;
 		uint32_t level = 0; // Picked on the CPU from read-back errors (docs/ideas/cage-lod.md).
-		uint32_t pad = 0;
+		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
+		uint32_t partition = UINT32_MAX;
 	};
 	static_assert(sizeof(CageJob) == 96, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
@@ -2083,7 +2084,9 @@ private:
 		uint32_t blas[2 * MM_RECORD_LEVELS] = {}; // Per level, the BLAS address words as a record holds them.
 		float switches[MM_RECORD_LEVELS] = {};
 		float cull_tan = 0.0f;
-		uint32_t pad[3] = {};
+		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
+		uint32_t partition = UINT32_MAX;
+		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(MMRecordJob) == 272, "Must match Job in multimesh_tlas_records.glsl.");
 	struct MMRecordView {
@@ -2194,7 +2197,9 @@ private:
 	void _free_rest_tiles();
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
-	bool _write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base);
+	bool _write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base, RID p_tlas);
+	// Partitioned TLASes: each GPU record job's partition in p_tlas's next build, by where it stands.
+	void _place_gpu_record_jobs(RID p_tlas);
 	// The sky's importance map for its light sample (sky_importance.glsl). Variant 1 reads an array radiance map.
 	struct SkyImportanceShader {
 		SkyImportanceShaderRD shader;
