@@ -99,6 +99,16 @@ public:
 	uint64_t dice_stats_frame = 0;
 	uint64_t dice_desired_current = 0; // Capacities wanted by this frame's jobs so far.
 	uint64_t dice_desired_previous = 0; // The last frame's total.
+	// Rate controller (NVIDIA vk_forest_ray_tracing, TerrainVk::applyTessellationRateAdaptation): the dice rate is
+	// displacement_dice_rate times dice_rate_scale, which holds while the triangles the dicing needs stay within 60-90%
+	// of displacement_triangle_budget and settles back to 70-80% at most 1% a frame once they leave it (x1.3 past 95%).
+	float dice_rate_scale = 1.0f;
+	bool dice_rate_settling = false;
+	uint64_t dice_stats_needed = UINT64_MAX; // Total the last read-back held; UINT64_MAX until one comes back.
+	float dice_stats_scale = 1.0f; // dice_rate_scale of the frame that read-back counted.
+	float dice_request_scale = 1.0f; // dice_rate_scale of the frame whose needs the pending read-back holds.
+	bool dice_rate_log = false; // BERLENGA_DICE_RATE_STATS: one line per rate change.
+	void _dice_update_rate();
 	static void _on_dice_stats_read(const PackedByteArray &p_data);
 	uint32_t dice_table_vertex_base = 0;
 	uint32_t dice_table_triangle_base = 0;
@@ -136,7 +146,7 @@ public:
 	// Frees the jobs of surfaces not diced for a while.
 	void _dice_prune();
 	static float _dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal);
-	static float _dice_rate();
+	float _dice_rate() const; // displacement_dice_rate times the controller's scale.
 
 	// Dices the dice meshes of p_requests (surf, dice_record and dice_surface read) for p_render_data's view. Call
 	// outside any draw list, before the draws that read them.

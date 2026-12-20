@@ -208,3 +208,25 @@ same operations in the same order: 228 VGPRs, 0 scratch, 0 spills, 8182 instruct
 alone still spilled 143 VGPRs; re-reading the base points per vertex was worse (16k instructions). Parity:
 BERLENGA_DICE_HASH=1 prints an order-independent hash of each dice mesh (split records reserve slots with atomics, so
 raw buffers differ run to run); dice bench plane, --compressed and --mm hashes equal before and after.
+
+## On main, and the forest demo's rate controller (20 Dec)
+
+Re-cut onto main as step 3 of the NVIDIA forest demo port (docs/ideas/mega-geometry-forest.md): the dicer, splits,
+`DISPLACEMENT_SPACING`, sizing, MultiMesh copies, raster dicing and dice-only cluster templates (main has the RD
+cluster API but not RTClusters). Dice skip lists share the capture record word lists (binding 2); dice items run
+every frame in the scheduler.
+
+Bug found on the way: a dice mesh is added zero-filled, so past `cluster_culling_min_triangles` main queued a raster
+cluster build of it (22 s on a 4-core cloud box) that held the only low-priority worker the capture pipeline's
+compile waits on; dense displacing meshes (over ~4k diced triangles) never captured and traced flat. Dice meshes are
+now marked `MeshStorage::mesh_set_no_clusters()`. Lavapipe, docs/bench/dice PT: 32-, 4050- and 8192-triangle planes
+all trace the relief.
+
+Rate controller: NVIDIA's vk_forest_ray_tracing (2c1831f8, Apache-2.0) `TerrainVk::applyTessellationRateAdaptation`
+keeps the terrain's generated vertices near a target with one global pixels-per-segment rate: it holds while usage is
+within 60-90% (every change re-tessellates everything, which shows as shimmer), settles to 70-80% at most 1% a frame
+(usage ~ 1/rate^2), x1.3 past 95% or on a pool overflow, bounded to 1-256 px. Here the same law runs on
+`displacement_triangle_budget` with the dice read-back's total (every 8 frames; between read-backs the last total is
+carried to the current rate by the square law), bounded below by `displacement_dice_rate` (never finer than the
+quality asked for) and above by 256 px. The per-surface share and the dice shader's own coarsening stay as the
+overflow guard (the demo leaves holes there; we coarsen). `BERLENGA_DICE_RATE_STATS=1` logs each change.

@@ -183,6 +183,7 @@ void RTDisplacementDicer::_dice_initialize() {
 	// lists, read back and rebuilt from the templates' indices against the dice mesh (_dice_check_clusters()).
 	cluster_check = OS::get_singleton()->has_environment("BERLENGA_DICE_CLUSTER_CHECK");
 	output_hash = OS::get_singleton()->has_environment("BERLENGA_DICE_HASH");
+	dice_rate_log = OS::get_singleton()->has_environment("BERLENGA_DICE_RATE_STATS");
 }
 
 void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
@@ -444,8 +445,44 @@ float RTDisplacementDicer::_dice_pixels_per_unit(const RenderDataRD *p_render_da
 	return 0.5f * height * float(scene_data->cam_projection.columns[1][1]);
 }
 
-float RTDisplacementDicer::_dice_rate() {
-	return MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f);
+float RTDisplacementDicer::_dice_rate() const {
+	return MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f) * dice_rate_scale;
+}
+
+// The rate controller of NVIDIA's forest demo (vk_forest_ray_tracing, TerrainVk::applyTessellationRateAdaptation), on
+// the dicing's triangle budget: every rate change re-dices every displacing surface, so the rate holds while the
+// triangles needed stay within 60-90% of the budget; once they leave that band it settles back to 70-80% in steps of
+// at most 1% a frame (needs scale as 1 / rate^2), and past 95% it coarsens x1.3 at once. The needs are read back
+// every few frames: between read-backs the last one is carried to the current rate by that square law. The rate never
+// goes finer than displacement_dice_rate (the quality asked for), nor coarser than 256 pixels a segment (the demo's
+// bound). The per-surface coarsening of the dice shader (MODE_SCALE) still catches a surface over its own capacity.
+void RTDisplacementDicer::_dice_update_rate() {
+	if (dice_stats_needed == UINT64_MAX) {
+		return;
+	}
+	const uint64_t budget = uint64_t(MAX(int(GLOBAL_GET("rendering/pathtracing/displacement_triangle_budget")), 0));
+	if (budget == 0) {
+		return;
+	}
+	const float base_rate = MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f);
+	const float coarsest = MAX(256.0f / base_rate, 1.0f);
+	const float carried = dice_stats_scale / dice_rate_scale;
+	const float usage = float(double(dice_stats_needed) / double(budget)) * carried * carried;
+	const float previous = dice_rate_scale;
+	if (usage > 0.95f) {
+		dice_rate_scale = MIN(dice_rate_scale * 1.3f, coarsest);
+	} else if (dice_rate_settling || usage > 0.9f || usage < 0.6f) {
+		dice_rate_settling = usage > 0.8f || usage < 0.7f;
+		if (dice_rate_settling) {
+			dice_rate_scale = CLAMP(dice_rate_scale * CLAMP(Math::sqrt(usage / 0.75f), 0.99f, 1.01f), 1.0f, coarsest);
+		}
+		if (dice_rate_scale == 1.0f && usage < 0.7f) {
+			dice_rate_settling = false; // At the rate asked for with room to spare: nothing to settle towards.
+		}
+	}
+	if (dice_rate_log && dice_rate_scale != previous) {
+		print_line(vformat("DICE_RATE frame %d usage %.3f scale %.4f -> %.4f (%.3f px a segment)", int64_t(RSG::rasterizer->get_frame_number()), usage, previous, dice_rate_scale, base_rate * dice_rate_scale));
+	}
 }
 
 void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_requests) {
@@ -455,6 +492,7 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	_dice_update_rate();
 	const float dice_rate = _dice_rate();
 	bool orthogonal = false;
 	const float px = _dice_pixels_per_unit(p_render_data, orthogonal);
@@ -542,6 +580,7 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 	if (!dice_stats_pending && RSG::rasterizer->get_frame_number() - dice_stats_frame >= DICE_STATS_INTERVAL) {
 		if (rd->buffer_get_data_async(dice_stats, callable_mp_static(&RTDisplacementDicer::_on_dice_stats_read)) == OK) {
 			dice_stats_pending = true;
+			dice_request_scale = dice_rate_scale;
 			dice_stats_frame = RSG::rasterizer->get_frame_number();
 		}
 	}
@@ -556,11 +595,15 @@ void RTDisplacementDicer::_on_dice_stats_read(const PackedByteArray &p_data) {
 	dice_owner->dice_stats_pending = false;
 	const uint32_t *needed = reinterpret_cast<const uint32_t *>(p_data.ptr());
 	const uint32_t slots = uint32_t(p_data.size() / sizeof(uint32_t));
+	uint64_t total = 0;
 	for (KeyValue<DiceKey, DiceJob> &kv : dice_owner->dice_jobs) {
 		if (kv.value.stats_slot < slots && kv.value.surface) {
 			kv.value.needed = needed[kv.value.stats_slot];
+			total += kv.value.needed;
 		}
 	}
+	dice_owner->dice_stats_needed = total;
+	dice_owner->dice_stats_scale = dice_owner->dice_request_scale;
 }
 
 bool RTDisplacementDicer::get_dice_draw_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const {

@@ -5780,7 +5780,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		if (request.dice_surface) {
 			// DISPLACEMENT_SPACING: the dice rate's footprint, what the dicing aims each segment at.
 			bool orthogonal = false;
-			const float spacing = RTDisplacementDicer::_dice_rate() / MAX(RTDisplacementDicer::_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
+			const float spacing = dicer->_dice_rate() / MAX(RTDisplacementDicer::_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
 			(orthogonal ? params.dice_spacing : params.dice_spacing_per_metre) = spacing;
 		}
 		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
