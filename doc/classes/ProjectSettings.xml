@@ -3068,6 +3068,15 @@
 			Scales the distance over which samples are taken for subsurface scattering effect. Changing this does not impact performance, but higher values will result in significant artifacts as the samples will become obviously spread out. A lower value results in a smaller spread of scattered light. See also [member rendering/environment/subsurface_scattering/subsurface_scattering_depth_scale].
 			[b]Note:[/b] This property is only read when the project starts. To set the subsurface scattering scale at runtime, call [method RenderingServer.sub_surface_scattering_set_scale] instead.
 		</member>
+		<member name="rendering/environment/volumetric_fog/mobile/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer draws [member Environment.volumetric_fog_enabled] and [FogVolume]s with the same froxel fog as Forward+, at a smaller volume (see [member rendering/environment/volumetric_fog/mobile/volume_size] and [member rendering/environment/volumetric_fog/mobile/volume_depth]). The sun with its shadow, omni, spot and area lights with their shadows, and fog materials light it as in Forward+; [VoxelGI] does not reach it. If [code]false[/code], the Mobile renderer has no volumetric fog, as in Godot. Needs a restart. Has no effect in Forward+ or Compatibility.
+		</member>
+		<member name="rendering/environment/volumetric_fog/mobile/volume_depth" type="int" setter="" getter="" default="32">
+			The Mobile renderer's cap on [member rendering/environment/volumetric_fog/volume_depth] (froxel slices along the view), when [member rendering/environment/volumetric_fog/mobile/enabled] is [code]true[/code].
+		</member>
+		<member name="rendering/environment/volumetric_fog/mobile/volume_size" type="int" setter="" getter="" default="48">
+			The Mobile renderer's cap on [member rendering/environment/volumetric_fog/volume_size] (froxels across the screen, scaled by its aspect ratio), when [member rendering/environment/volumetric_fog/mobile/enabled] is [code]true[/code]. 48 is about 61 x 34 froxels at 16:9.
+		</member>
 		<member name="rendering/environment/volumetric_fog/sampling" type="int" setter="" getter="" default="0">
 			Filter used when the scene, sky and path tracer read the volumetric fog froxel buffer. [b]Trilinear[/b] is the fastest, but bright, low-resolution fog can show blocky creases at froxel borders. [b]Bicubic B-Spline[/b] smooths those creases across the screen at the cost of 4 texture reads per lookup. [b]Temporal Dither[/b] jitters each pixel's lookup by up to half a froxel across the screen and in depth with a 4x4 Bayer pattern, which also hides the banding between depth slices; it needs TAA, FSR2, DLSS or another temporal resolve to average the pattern out. [b]FAST Noise[/b] does the same with filter-adapted spatiotemporal noise, optimized for how temporal resolves blend history, and converges with less residual noise. Both patterns are laid out over render pixels, so every neighborhood the upscaler sees holds the full range, and are shifted along a low-discrepancy sequence that never repeats with the camera jitter, so they average out at any render scale. Both read 2 mirrored taps per lookup, which cancels most of the per-frame noise.
 			[b]Note:[/b] Changes apply on the next frame, including when set at runtime with [method set_setting]. Switching recompiles the scene shaders, which can cause a brief stutter. [method RenderingServer.environment_set_volumetric_fog_sampling] overrides this setting until it changes again.
@@ -3166,6 +3175,12 @@
 			The number of frames over which dynamic lights should be updated in signed distance field global illumination. Higher values take more time to update indirect lighting coming from dynamic lights, but result in better performance when many dynamic lights are present. See also [member rendering/global_illumination/sdfgi/frames_to_converge] and [member rendering/global_illumination/sdfgi/probe_ray_count].
 			[b]Note:[/b] This only affects [Light3D] nodes whose [member Light3D.light_bake_mode] is [constant Light3D.BAKE_DYNAMIC] (which is the default). Consider making non-moving lights use the [constant Light3D.BAKE_STATIC] bake mode to improve performance.
 			[b]Note:[/b] This property is only read when the project starts. To control SDFGI light update speed at runtime, call [method RenderingServer.environment_set_sdfgi_frames_to_update_light] instead.
+		</member>
+		<member name="rendering/global_illumination/sdfgi/mobile/cascade_size" type="int" setter="" getter="" default="64">
+			Voxels along each side of an SDFGI cascade on the Mobile renderer. [code]64[/code] uses an eighth of the memory and voxelisation work of Forward+'s [code]128[/code], with the same number of probes per cascade, so each cascade covers half the distance at the same [member Environment.sdfgi_min_cell_size].
+		</member>
+		<member name="rendering/global_illumination/sdfgi/mobile/enabled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer runs SDFGI (signed distance field global illumination) when the [Environment] enables it, lighting surfaces from its probes. When [code]false[/code], the Mobile renderer ignores SDFGI, as in upstream Godot. Requires a restart.
 		</member>
 		<member name="rendering/global_illumination/sdfgi/probe_ray_count" type="int" setter="" getter="" default="1">
 			The number of rays to throw per frame when computing signed distance field global illumination. Higher values lead to a less noisy result, at the cost of performance. See also [member rendering/global_illumination/sdfgi/frames_to_converge] and [member rendering/global_illumination/sdfgi/frames_to_update_lights].
