@@ -101,4 +101,11 @@ struct SceneData {
 	float volumetric_fog_inv_length;
 	float volumetric_fog_detail_spread;
 	uint volumetric_fog_sampling;
+
+	// DISPLACEMENT_SPACING on raster dice draws (INSTANCE_FLAGS_DICED): metres per metre of distance from the main
+	// camera, plus a flat term for orthogonal views; 0 when nothing is diced.
+	float dice_spacing_per_metre;
+	float dice_spacing;
+	float dice_pad0;
+	float dice_pad1;
 };

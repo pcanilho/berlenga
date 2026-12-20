@@ -400,6 +400,9 @@ protected:
 		// (bit 16, which only particles use for their trail).
 		INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT = 0,
 		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
+		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Never on particles, whose
+		// trail bits these share (as SHADOW_VIEW_FROM_CULL).
+		INSTANCE_DATA_FLAG_DICED = 1 << 18, // 17: CLUSTER_TRIANGLE_BASE (PR 564)
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
 		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
@@ -950,6 +953,10 @@ public:
 	void age_out_moved_instances(uint64_t p_frame);
 
 protected:
+	// The main view's dice spacing (RenderSceneDataRD::dice_spacing_per_metre / dice_spacing), for the shadow views,
+	// which draw the camera's dice meshes. Set by RenderForwardClusteredPT::_prepare_raster_dicing().
+	float raster_dice_spacing_per_metre = 0.0f;
+	float raster_dice_spacing = 0.0f;
 	uint32_t geometry_instance_rt_index_count = 0;
 	uint64_t geometry_instance_rt_surfaces_version = 0;
 	PagedAllocator<GeometryInstanceLightmapSH> geometry_instance_lightmap_sh;

@@ -38,6 +38,8 @@ class TerrainMaterialLayer : public Resource {
 	float normal_strength = 1.0f;
 	float tile_size = 4.0f;
 	float porosity = 0.7f;
+	float displacement = 0.0f; // metres of relief over the height map's range
+	float displacement_midlevel = 0.5f; // the height map's value at the undisplaced surface
 	bool detail_only = true;
 	mutable Color albedo_mean;
 	mutable bool albedo_mean_valid = false;
@@ -72,6 +74,12 @@ public:
 	float get_tile_size() const { return tile_size; }
 	void set_porosity(float p_porosity);
 	float get_porosity() const { return porosity; }
+	// The scan's relief in metres over its height map's range and the map's value at the undisplaced surface: the scan
+	// author's own values (Poly Haven reference materials' Displacement node: offset = (height - midlevel) * scale).
+	void set_displacement(float p_metres);
+	float get_displacement() const { return displacement; }
+	void set_displacement_midlevel(float p_midlevel);
+	float get_displacement_midlevel() const { return displacement_midlevel; }
 };
 
 // A ground material that writes its own shader: layers chosen by the TerrainGenerator3D's geology (or by slope and
@@ -125,6 +133,9 @@ private:
 	bool grass_tint_enabled = true;
 	bool vt_driven = false; // a Landscape3D drives a virtual texture with this material (TM_VT_ANY may drop the blend)
 	bool rock_detail_enabled = true;
+	// The layers' scanned relief as real displacement on dice draws (tessellated displacement), from the virtual
+	// texture's pages.
+	bool relief_displacement = true;
 	float rock_detail_scale = 1.0f;
 	float scree_blocks_distance = 0.0f;
 	Ref<Texture2D> cover_near, cover_far;
@@ -229,6 +240,8 @@ public:
 	bool is_grass_tint_enabled() const { return grass_tint_enabled; }
 	void set_rock_detail_enabled(bool p_enabled);
 	bool is_rock_detail_enabled() const { return rock_detail_enabled; }
+	void set_relief_displacement(bool p_enabled);
+	bool is_relief_displacement() const { return relief_displacement; }
 	void set_rock_detail_scale(float p_scale);
 	float get_rock_detail_scale() const { return rock_detail_scale; }
 	void set_scree_blocks_distance(float p_value);

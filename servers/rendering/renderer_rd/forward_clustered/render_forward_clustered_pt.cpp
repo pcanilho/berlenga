@@ -2003,6 +2003,12 @@ RTDisplacementDicer *RenderForwardClusteredPT::_get_dicer() {
 // tessellation, dicing follows the camera; shadow views draw the camera's dice.
 void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_render_data) {
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
+	raster_dice_spacing_per_metre = 0.0f;
+	raster_dice_spacing = 0.0f;
+	if (p_render_data && p_render_data->scene_data) {
+		p_render_data->scene_data->dice_spacing_per_metre = 0.0f;
+		p_render_data->scene_data->dice_spacing = 0.0f;
+	}
 	if (!enabled || !p_render_data || !p_render_data->instances || !p_render_data->scene_data || p_render_data->reflection_probe.is_valid()) {
 		return;
 	}
@@ -2026,6 +2032,12 @@ void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_rend
 					return;
 				}
 				d->set_view(p_render_data);
+				// DISPLACEMENT_SPACING on the dice draws (INSTANCE_DATA_FLAG_DICED), as the capture's.
+				float spacing = 0.0f;
+				const bool orthogonal = d->get_view_spacing(spacing);
+				(orthogonal ? p_render_data->scene_data->dice_spacing : p_render_data->scene_data->dice_spacing_per_metre) = spacing;
+				raster_dice_spacing_per_metre = p_render_data->scene_data->dice_spacing_per_metre;
+				raster_dice_spacing = p_render_data->scene_data->dice_spacing;
 			}
 			if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
 				_prepare_raster_dice_copies(d, inst, surf, frame);

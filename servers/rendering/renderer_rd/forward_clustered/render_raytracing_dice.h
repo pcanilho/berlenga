@@ -99,6 +99,7 @@ public:
 	uint64_t dice_stats_frame = 0;
 	uint64_t dice_desired_current = 0; // Capacities wanted by this frame's jobs so far.
 	uint64_t dice_desired_previous = 0; // The last frame's total.
+	uint64_t dice_capacity_current = 0; // Extra triangles this frame's jobs hold so far (bounded by the budget).
 	// Rate controller (NVIDIA vk_forest_ray_tracing, TerrainVk::applyTessellationRateAdaptation): the dice rate is
 	// displacement_dice_rate times dice_rate_scale, which holds while the triangles the dicing needs stay within 60-90%
 	// of displacement_triangle_budget and settles back to 70-80% at most 1% a frame once they leave it (x1.3 past 95%).
@@ -163,6 +164,9 @@ public:
 	// cluster BLASes. Call with no list active.
 	Error flush_clusters();
 	// The view _dice_select_records measures against.
+	// Metres between dice points for the view of the last set_view(): per metre of distance (false), or flat for an
+	// orthogonal view (true).
+	bool get_view_spacing(float &r_spacing) const;
 	void set_view(const RenderDataRD *p_render_data);
 	bool is_available() {
 		_dice_initialize();

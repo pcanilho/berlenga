@@ -298,11 +298,16 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	}
 	dice_desired_current += desired;
 	const uint64_t bucket = MIN(uint64_t(Math::next_power_of_2(uint32_t(MAX(desired, uint64_t(DICE_MIN_EXTRA))))), MAX(most, uint64_t(DICE_MIN_EXTRA)));
-	uint32_t extra = uint32_t(bucket);
+	// A new or growing capacity takes at most the budget's room left this frame: before any need is read back, every
+	// surface's first guess would otherwise be allocated at once (a terrain's many chunks took several times the
+	// budget on the first frames). A surface left short coarsens its rate until its need arrives.
+	const uint64_t room = budget > dice_capacity_current ? budget - dice_capacity_current : 0;
+	uint32_t extra = uint32_t(MIN(bucket, MAX(room, uint64_t(DICE_MIN_EXTRA))));
 	if (existing && existing->surface) {
 		const uint64_t current = existing->extra_vertices;
 		if (bucket > current) {
 			existing->small_frames = 0;
+			extra = uint32_t(MAX(uint64_t(extra), current)); // short of room: keep what it holds, never shrink here
 		} else if (bucket * 4 <= current && ++existing->small_frames > DICE_SHRINK_FRAMES) {
 			existing->small_frames = 0;
 		} else {
@@ -312,6 +317,7 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 			extra = uint32_t(current);
 		}
 	}
+	dice_capacity_current += extra;
 	// An even triangle count keeps 16-bit index buffers a whole number of words, which buffer_clear needs.
 	const uint32_t extra_triangles = extra + ((base + extra) & 1u);
 	const uint64_t vertex_capacity = uint64_t(base) * 3 + extra;
@@ -577,6 +583,7 @@ void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, con
 	}
 	dice_desired_previous = dice_desired_current;
 	dice_desired_current = 0;
+	dice_capacity_current = 0;
 	if (!dice_stats_pending && RSG::rasterizer->get_frame_number() - dice_stats_frame >= DICE_STATS_INTERVAL) {
 		if (rd->buffer_get_data_async(dice_stats, callable_mp_static(&RTDisplacementDicer::_on_dice_stats_read)) == OK) {
 			dice_stats_pending = true;
@@ -683,6 +690,11 @@ bool RTDisplacementDicer::get_dice_indexed_args(const void *p_surf, uint32_t p_r
 void RTDisplacementDicer::set_view(const RenderDataRD *p_render_data) {
 	dice_view_px = _dice_pixels_per_unit(p_render_data, dice_view_orthogonal);
 	dice_view_camera = p_render_data->scene_data->cam_transform.origin;
+}
+
+bool RTDisplacementDicer::get_view_spacing(float &r_spacing) const {
+	r_spacing = _dice_rate() / MAX(dice_view_px, 1e-6f);
+	return dice_view_orthogonal;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

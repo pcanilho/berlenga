@@ -255,6 +255,8 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
 #define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
+// A raster dice mesh's draw (never particles, as bit 16; 17 is PR 564's CLUSTER_TRIANGLE_BASE): DISPLACEMENT_SPACING from the scene's dice spacing.
+#define INSTANCE_FLAGS_DICED (1 << 18)
 #define INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT 16
 #define INSTANCE_FLAGS_FADE_SHIFT 24
 //3 bits of stride

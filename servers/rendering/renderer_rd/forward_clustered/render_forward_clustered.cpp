@@ -1505,6 +1505,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		instance_data.set_compressed_aabb(surface_aabb);
 		instance_data.material_feedback_index = material_feedback_index;
+		if (raster_diced) {
+			instance_data.flags |= INSTANCE_DATA_FLAG_DICED;
+		}
 		instance_data.set_uv_scale(uv_scale);
 
 		// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): the pad holds 1 + the job's index list offset, which
@@ -6655,6 +6658,8 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_main_cam_transform;
 	scene_data.shadow_pass = true;
+	scene_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
+	scene_data.dice_spacing = raster_dice_spacing;
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -6843,6 +6848,8 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 			r_data.time_step = time_step;
 			r_data.main_cam_transform = view.main_cam_transform;
 			r_data.shadow_pass = true;
+			r_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
+			r_data.dice_spacing = raster_dice_spacing;
 		};
 		RenderSceneDataRD &scene_data = scene_datas[v];
 		fill_scene_data(scene_data, view.projection);

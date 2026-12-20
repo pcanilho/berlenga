@@ -230,3 +230,48 @@ within 60-90% (every change re-tessellates everything, which shows as shimmer), 
 carried to the current rate by the square law), bounded below by `displacement_dice_rate` (never finer than the
 quality asked for) and above by 256 px. The per-surface share and the dice shader's own coarsening stay as the
 overflow guard (the demo leaves holes there; we coarsen). `BERLENGA_DICE_RATE_STATS=1` logs each change.
+
+## Terrain displacement (forest demo port step 3c, design 20 Dec)
+
+What the demo does (vk_forest_ray_tracing `terrain_tessellation.h`, `terrainSampleTriplanarDisplacementMultiForGeometry`):
+each material corner's zero-mean displacement map (normalised once on the GPU, `normalize_displacement.comp.glsl`)
+is read triplanar at three fixed octaves with a mip from the footprint `distance / tessRate` (the on-screen vertex
+spacing, so a rate change resamples a smooth surface instead of making detail crawl), plus a rock-only macro octave,
+blended bilinearly between the four material-map corners, at one fixed base scale for every material.
+
+What we have that the demo lacks: real ranges. The scan manifest (art-src terrain/layers/scans.cfg) gives each scan's
+`displacement` (metres over the height map's range) and `midlevel` (the height map's value at the undisplaced
+surface), read on 13 Dec from each scan's Poly Haven reference .blend (its Displacement node). dark_rock_02 0.175 m
+at 0.64, rocks_ground_02 0.2 at 0.4, forest_ground_06 0.05 at 0.45, gravelly_sand 0.08, sand_03 0.02, rock_face_03
+0.15, dry_ground_01 0.1, and so on. The engine does not read these keys yet.
+
+Design:
+1. `TerrainMaterialLayer.displacement` / `displacement_midlevel`, read by `load_scan_set` from those keys (0 = none:
+   grass_001 has no reference).
+2. The layer blend's own displacement in metres, sum b_i (h_i - mid_i) D_i / total, with the same height-blend
+   weights the colour uses (overlay scans mixed by their masks as their heights are). Computing the blend in vertex()
+   would duplicate the whole fragment blend; it is already computed once per texel by the virtual texture's bake.
+   So the bake writes it to a fifth output (`BAKE_OUTPUT4`), stored in an eighth atlas (BC4 compressed, R8 raw;
+   +0.5 byte a texel, ~20 MB at the default 24 x 24 pages), encoded over +-0.25 m (2 mm steps).
+3. vertex() reads that atlas at the vertex with the footprint of `DISPLACEMENT_SPACING` (the dice rate's spacing,
+   so the page level is the band limit, as the demo's footprint mip), and writes `DISPLACEMENT` along the
+   heightfield normal. Raster and path tracer dice the same points (raster dicing). Where no page is baked the
+   coarser level's value serves (the coarsest is always baked), so detail fades in, never pops from flat.
+   Faces past the pages' max slope keep the cliff relief they already have (no layer displacement there yet).
+4. `NORMAL` stays the undisplaced one: the scans' normal maps already shade this relief (as Nanite displacement keeps
+   the material's normal map); the geometry adds silhouette, contact, occlusion and shadow.
+5. Check: rocks bench close-up, raster vs PT at 100% crop, on vs `tessellated_displacement=false`; cost on the 4090.
+
+As built (20 Dec, lavapipe, rocks bench `--world --world-size=512 --view=scree --no-rocks --overlay-scans=0`):
+- The bake's relief on scree pages spans about -4 to +5 cm (rocks_ground_02: 0.2 m at midlevel 0.4, height-blended
+  with its neighbours), so at a standing eye (1.7 m, 5 m off) on vs off differ in 274 of 130k pixels. From a low,
+  grazing eye (0.35 m, 2 m off, 640x360) the skyline's silhouette carries the gravel's bumps, raster and path traced
+  alike; the rest of the frame matches (PT mean 76.5 vs 77.0: the relief's own self-shadowing, 4 spp noise aside).
+- Bug found on the way: until the first read-back of the needs, every displacing surface took its first-guess
+  capacity (16 x its triangles, up to budget / 8) at once, unbounded in sum. A terrain of many chunks went several
+  times past `displacement_triangle_budget` and ran the cloud box out of memory (15 GB, killed at the first PT
+  frames; off peaked at 11 GB). Now a new or growing capacity takes at most the budget's room left in the frame
+  (the proportional share-out from the last frame's total still applies on top); a surface left short coarsens its
+  rate until its need arrives. On after the fix peaked at 10.9 GB, the rate controller then settling as before
+  (frame 10 usage 1.17 -> x1.3).
+- Cost on the 4090: pc-jobs next-batch-ptlas.md section 3.
