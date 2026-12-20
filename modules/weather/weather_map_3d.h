@@ -1402,8 +1402,8 @@ public:
 	// A travelling gust front (docs/ideas/gust-fronts.md): from p_origin along p_direction (x, z) at p_speed m/s, adding
 	// p_peak m/s along it where it has reached, rising over p_rise s and dying away over p_decay s, fading across its path
 	// (p_half_width m, a Gaussian), over the last 40% of p_reach m, and with height (Wood et al. 2001, p_depth m). Returns
-	// its id; it ends by itself once spent.
-	int add_gust_front(const Vector3 &p_origin, const Vector2 &p_direction, float p_peak, float p_half_width = 2000.0f, float p_reach = 10000.0f, float p_speed = 15.0f, float p_rise = 60.0f, float p_decay = 130.0f, float p_depth = 400.0f);
+	// its id; it ends by itself once spent. p_age starts it that many seconds along (as add_storm's age).
+	int add_gust_front(const Vector3 &p_origin, const Vector2 &p_direction, float p_peak, float p_half_width = 2000.0f, float p_reach = 10000.0f, float p_speed = 15.0f, float p_rise = 60.0f, float p_decay = 130.0f, float p_depth = 400.0f, float p_age = 0.0f);
 	void remove_gust_front(int p_id);
 	void clear_gust_fronts();
 	int get_gust_front_count() const { return gust_fronts.size(); }

@@ -2242,6 +2242,15 @@ void fragment() {
 	for i in 60:
 		await get_tree().physics_frame
 	check.call(m.get_gust_front_count() == 0, "a spent front ends by itself, remove_gust_front removes one")
+	# A front started 5 s along: its leading edge already 5 x speed from the origin (a front 10 m/s fast, 2 s rise).
+	var aged: int = m.add_gust_front(Vector3.ZERO, Vector2(1, 0), 8.0, 50.0, 3000.0, 10.0, 2.0, 5.0, 400.0, 5.0)
+	get_tree().paused = true
+	var w30: Vector3 = m.get_gust_front_wind_at(Vector3(20, 0, 0), 10.0) # reached 3 s ago: 1 s past the rise
+	var w49: Vector3 = m.get_gust_front_wind_at(Vector3(49, 0, 0), 10.0)
+	var w52: Vector3 = m.get_gust_front_wind_at(Vector3(52, 0, 0), 10.0)
+	get_tree().paused = false
+	check(w52.length() == 0.0 and w49.x > 0.0 and absf(w30.x - 8.0 * exp(-1.0 / 5.0)) < 0.3, "age starts a front along its way (edge at 50 m, %.2f m/s 30 m behind it)" % w30.x)
+	m.remove_gust_front(aged)
 	print("gust fronts: %d passed, %d failed" % [tally[0], tally[1]])
 	m.queue_free()
 	await get_tree().physics_frame

@@ -2237,7 +2237,7 @@ Vector3 WeatherMap3D::get_gust_front_wind_at(const Vector3 &p_position, float p_
 	return _gust_front_wind_at(p_position, p_height_above_ground);
 }
 
-int WeatherMap3D::add_gust_front(const Vector3 &p_origin, const Vector2 &p_direction, float p_peak, float p_half_width, float p_reach, float p_speed, float p_rise, float p_decay, float p_depth) {
+int WeatherMap3D::add_gust_front(const Vector3 &p_origin, const Vector2 &p_direction, float p_peak, float p_half_width, float p_reach, float p_speed, float p_rise, float p_decay, float p_depth, float p_age) {
 	GustFront f;
 	f.id = next_gust_front_id++;
 	f.origin = p_origin;
@@ -2249,7 +2249,7 @@ int WeatherMap3D::add_gust_front(const Vector3 &p_origin, const Vector2 &p_direc
 	f.rise = MAX(p_rise, 0.01f);
 	f.decay = MAX(p_decay, 0.01f);
 	f.depth = MAX(p_depth, 0.1f);
-	f.t0 = gust_front_clock;
+	f.t0 = gust_front_clock - double(MAX(p_age, 0.0f));
 	gust_fronts.push_back(f);
 	_publish_gust_fronts();
 	return f.id;
@@ -6488,7 +6488,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_vortex", "id", "position", "radius", "swirl", "updraft"), &WeatherMap3D::set_vortex);
 	ClassDB::bind_method(D_METHOD("remove_vortex", "id"), &WeatherMap3D::remove_vortex);
 	ClassDB::bind_method(D_METHOD("get_vortex_count"), &WeatherMap3D::get_vortex_count);
-	ClassDB::bind_method(D_METHOD("add_gust_front", "origin", "direction", "peak", "half_width", "reach", "speed", "rise", "decay", "depth"), &WeatherMap3D::add_gust_front, DEFVAL(2000.0f), DEFVAL(10000.0f), DEFVAL(15.0f), DEFVAL(60.0f), DEFVAL(130.0f), DEFVAL(400.0f));
+	ClassDB::bind_method(D_METHOD("add_gust_front", "origin", "direction", "peak", "half_width", "reach", "speed", "rise", "decay", "depth", "age"), &WeatherMap3D::add_gust_front, DEFVAL(2000.0f), DEFVAL(10000.0f), DEFVAL(15.0f), DEFVAL(60.0f), DEFVAL(130.0f), DEFVAL(400.0f), DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("remove_gust_front", "id"), &WeatherMap3D::remove_gust_front);
 	ClassDB::bind_method(D_METHOD("clear_gust_fronts"), &WeatherMap3D::clear_gust_fronts);
 	ClassDB::bind_method(D_METHOD("get_gust_front_count"), &WeatherMap3D::get_gust_front_count);
