@@ -56,7 +56,7 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
    | height | 47.4-74.3 dB |
    | normal | 27.6-39.9 dB; 30.0-42.2 with uniform channel weights |
 
-   Normal maps stay uncompressed: noisy grass and soil normals lose too much in BC7. Their format in every engine is
+   Normal maps do not take BC7: noisy grass and soil normals lose too much in it (decision 4). Their format in every engine is
    BC5 (two channels, z rebuilt), which first needs every reader of the scans' normals to rebuild z: the ground
    shader reads only .xy, but the same textures go to the snow, mud and sand shaders as globals. The bark scans'
    detail is an encoding (luminance ratio and two slope channels, normal-like data) and stays uncompressed too.
@@ -70,14 +70,48 @@ RTX Neural Texture Compression, traced texture streaming"). Latest sources first
 3. **Traced texture streaming: in place for imported textures.** The fork's streamer already takes path tracer
    ray-cone feedback (the Disney talk's design, with the hardware mip instead of a hash table). The scans bypass it;
    bringing them in (load mips on request) is the follow-up if a scene's scans grow past a few hundred MB after BC7.
-4. **Next: BC5 normals and BC4 single channels.** Once every reader of a scan's normal rebuilds z from .xy, the
-   normals go to BC5 (a quarter of today's bytes, the normal-map format of every engine); judge with the angle between
-   normalised normals, not PSNR. Roughness and height are grey but read as .g in one place and .r in another; once
-   every reader reads one channel, BC4 halves them again.
+   Size after BC7 + BC5 (16 Dec): the whole bench ground set at the 2048 cap is about 600 MB on the device (2.4 GB
+   before), the river valley's 1024 set 93 MB; the 4090 RD memory report (next-batch-stf-bc7.md) gives the S1 view.
+   What bringing them in needs, found 16 Dec: the streamer's feedback is per material and computed from the mesh's
+   UV derivatives (scene_forward_clustered.glsl, `uv_dx`/`uv_dy`), but every scan is sampled at its own world-space
+   tiling (`tm_<layer>_scale`, hex rotations, triplanar on cliffs and walls), so the reported mip would be wrong per
+   scan, and one material holds a dozen scans at different scales. With terrain VT on, the scans are read by the page
+   bake at page texel density, not by the screen. So scans need their own feedback: per scan, the finest page texel
+   footprint the VT bake asked for this frame (the bake knows the page's texel size and each layer's scale and
+   weight), plus the path tracer's ray-cone footprint for faces it reads directly; the CPU footprint report
+   (`TextureStreaming` render-thread report, the Berlenga addition) can carry it. Mips would come from the world
+   cache's compressed blob saved as a streamed texture (StreamedTexture2D::save_image_to_file, as the HLOD impostors
+   do). Build it only if the S1 report shows the scans past a few hundred MB: savings come only from layers absent
+   near the camera, since any layer within a few metres needs mip 0.
+4. **BC5 for the scans' normal maps (built, 16 Dec).** Every reader of a scan normal uses only .xy (the terrain
+   layers' hex tiling `tm_hex`, the snow grain, mud, sand and beach globals in material.cpp and snow_surface_3d.cpp,
+   the cliff, stone and cave walls, the path tracer's `rt_ground_scan_axes`), so BC5, whose blue reads 0, needs no
+   shader change. `scan_texture_create_normal` compresses with modules/betsy (Godot's GPU encoder, the BC4 search of
+   Betsy per channel), world cache stage "scan_bc5". Measured on the 23 ground scans at 2048 against the JPEG scan,
+   x and y only (what the readers use), and the angle against the source normal with z rebuilt from x and y:
+
+   | encoder | x/y PSNR | mean angle | 99th percentile angle |
+   |---|---|---|---|
+   | BC5, betsy (chosen) | 32.7-49.3 dB | 0.42-3.84 deg | 1.5-13.1 deg |
+   | BC5, etcpak (CPU fallback of Image::compress) | 30.6-46.2 dB | 0.66-5.06 deg | 2.0-24.4 deg |
+   | BC7, cvtt | 27.6-43.6 dB | 0.84-6.53 deg | 3.2-24.8 deg |
+
+   The lowest maps are the noisy grass, moss and forest floor normals in every encoder. etcpak loses 2 dB to betsy, so
+   a build without betsy (export templates without betsy_export_templates) keeps the normals uncompressed rather than
+   take the weaker encoder. 2048 maps take ~60 ms each on lavapipe. Memory: a quarter of the RGBA8 the device kept.
+5. **BC4 for the single channels: not taken (16 Dec, closed by data).** Roughness is read from the green channel by
+   TerrainMaterialLayer's API (glTF ORM textures put it there), and BC4 holds only red, so roughness keeps BC7.
+   Height is read from red, but BC4 keeps 6-8 dB less of it than BC7 on the 22 ground heights (betsy BC4
+   38.1-69.4 dB, BC7 46.2-75.7; grass_001 lowest in both), for half of a byte a texel: about 12 MB on the valley's
+   1024 scans, 64 MB on the full 2048 set. Heights drive the height blend between layers, where an error moves the
+   edge, and Unreal keeps its height and displacement maps uncompressed (TC_Grayscale, TC_Displacementmap) for that
+   reason. Revisit if heights grow past a few hundred MB.
 
 ## Checks
 
 - Off (`--set=rendering/textures/scans/compress:false`) gives main's frame pixel for pixel.
+- BC5 normals (16 Dec, lavapipe, river valley step 1, 960 TAA 64 frames): 54.5 dB whole, 51.8 worst tile against
+  uncompressed normals; scans on the device 93 MB against ~170 MB.
 - On against off: raster and path traced stills at 100% crops of ground, stones and bark; BC7 of 8-bit JPEG
   scans is expected near 45 dB on the scan itself, below the stills' own noise once lit and filtered.
 - First launch logs the compression seconds; second launch reads every scan from the cache.

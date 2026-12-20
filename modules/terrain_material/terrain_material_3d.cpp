@@ -4314,8 +4314,8 @@ static Ref<Texture2D> _tm_scan_texture(const String &p_path, bool p_normal, bool
 		}
 	}
 	img->generate_mipmaps(p_normal);
-	// BC7 as an import would (scan_texture_bc7.h); normal maps stay uncompressed (BC7 keeps 30-42 dB of them).
-	return p_normal ? ImageTexture::create_from_image(img) : scan_texture_create(img);
+	// Block compressed as an import would (scan_texture_bc7.h): BC5 for the normal map, BC7 for the rest.
+	return p_normal ? scan_texture_create_normal(img) : scan_texture_create(img);
 }
 
 int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArray &p_slots, const String &p_maps) {
