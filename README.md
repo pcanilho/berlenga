@@ -16,7 +16,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 
 **Rendering**
 
-- **[Lighting](https://berlenga.dev/features/lighting/)**: thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse.
+- **[Lighting](https://berlenga.dev/features/lighting/)**: thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse; SDFGI bounced light on Mobile too.
 - **[Materials](https://berlenga.dev/features/materials/)**: clearcoat, back lighting, thin-glass transmission, subsurface scattering; textures filter like raster.
 - **[Exposure](https://berlenga.dev/features/exposure/)**: histogram metering, dark-scene key, local exposure.
 - **[DLSS Ray Reconstruction](https://berlenga.dev/features/dlss-ray-reconstruction/)**: DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off; DLSS frame generation, 2x to 4x, with the UI kept out of generated frames (setting, off by default).
@@ -35,7 +35,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 - **[Plant species](https://berlenga.dev/features/plant-species/)**: every tree, shrub, plant, moss and fungus the generators grow, by habitat.
 - **[Habitats](https://berlenga.dev/features/habitats/)**: the forests, open ground, water, sky and weather the world systems make.
 - **[Snow](https://berlenga.dev/features/snow/)**: a snowpack from the weather that falls, settles, melts, slides and drifts, with tracks and cornices.
-- **[Weather](https://berlenga.dev/features/weather/)**: one weather map for wind, storms, rain, wet surfaces and puddles, driving water, cloth and hair.
+- **[Weather](https://berlenga.dev/features/weather/)**: one weather map for wind, storms, rain, wet surfaces and puddles, driving water, cloth and hair; volumetric fog on Mobile too.
 - **[Sky and clouds](https://berlenga.dev/features/sky-and-clouds/)**: sun, moon and stars by date and place, a scattering atmosphere, and clouds from the weather map.
 
 **Simulation**
