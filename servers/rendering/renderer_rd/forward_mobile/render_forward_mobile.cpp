@@ -31,6 +31,8 @@
 #include "render_forward_mobile.h"
 
 #include "core/config/project_settings.h"
+#include "servers/rendering/renderer_rd/cluster_builder_rd.h"
+#include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -177,9 +179,20 @@ void RenderForwardMobile::fill_push_constant_instance_indices(SceneState::Instan
 /* Render buffer */
 
 void RenderForwardMobile::RenderBufferDataForwardMobile::free_data() {
+	if (fog_cluster_builder) {
+		memdelete(fog_cluster_builder);
+		fog_cluster_builder = nullptr;
+	}
 	// this should already be done but JIC..
 	if (render_buffers) {
 		render_buffers->clear_context(RB_SCOPE_MOBILE);
+	}
+}
+
+RenderForwardMobile::RenderBufferDataForwardMobile::~RenderBufferDataForwardMobile() {
+	if (fog_cluster_builder) {
+		memdelete(fog_cluster_builder);
+		fog_cluster_builder = nullptr;
 	}
 }
 
@@ -471,7 +484,7 @@ bool RenderForwardMobile::_render_buffers_can_be_storage() {
 	return false;
 }
 
-RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_use_directional_shadow_atlas, uint32_t p_pass_offset) {
+RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_use_directional_shadow_atlas, uint32_t p_pass_offset, const RID *p_sdfgi_targets) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
@@ -717,6 +730,58 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 	}
 #endif // MODULE_TEXTURE_STREAMING_ENABLED
 
+	{
+		RD::Uniform u;
+		u.binding = 26;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		RID vfog;
+		Ref<RendererRD::Fog::VolumetricFog> fog = (rb.is_valid() && p_render_data) ? RendererRD::Fog::get_active(rb.ptr(), p_render_data->environment) : Ref<RendererRD::Fog::VolumetricFog>();
+		if (fog.is_valid()) {
+			vfog = fog->fog_map;
+		}
+		if (vfog.is_null()) {
+			vfog = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
+		}
+		u.append_id(vfog);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 27;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.append_id(volumetric_fog_noise_get_texture());
+		uniforms.push_back(u);
+	}
+
+	{
+		// SDFGI probes (scene_forward_mobile_inc.glsl, bindings 34-35); defaults when this view has no SDFGI.
+		Ref<RendererRD::GI::SDFGI> sdfgi;
+		if (sdfgi_supported && rb.is_valid() && rb->has_custom_data(RB_SCOPE_SDFGI) && p_render_data && p_render_data->reflection_probe.is_null()) {
+			sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+		}
+		RD::Uniform u_probes(RD::UNIFORM_TYPE_TEXTURE, 34, sdfgi.is_valid() ? sdfgi->lightprobe_texture : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK));
+		uniforms.push_back(u_probes);
+		RD::Uniform u_occlusion(RD::UNIFORM_TYPE_TEXTURE, 35, sdfgi.is_valid() ? sdfgi->occlusion_texture : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE));
+		uniforms.push_back(u_occlusion);
+	}
+
+	if (p_sdfgi_targets) {
+		// The SDF variant's voxel targets (scene_forward_mobile_inc.glsl, MODE_RENDER_SDF).
+		for (uint32_t i = 0; i < 4; i++) {
+			RD::Uniform u;
+			u.binding = 28 + i;
+			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			u.append_id(p_sdfgi_targets[i]);
+			uniforms.push_back(u);
+		}
+		RD::Uniform u;
+		u.binding = 32;
+		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		u.append_id(sdfgi_region_ubo);
+		uniforms.push_back(u);
+		return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_sdfgi_rd, RENDER_PASS_UNIFORM_SET, uniforms);
+	}
+
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 }
 
@@ -821,6 +886,151 @@ void RenderForwardMobile::_pre_opaque_render(RenderDataRD *p_render_data) {
 	}
 }
 
+/* Volumetric fog (docs/ideas/mobile-volumetric-fog.md) */
+
+void RenderForwardMobile::setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) {
+	// Mobile pairs lights per object; only the fog reads clusters, and only lights.
+	if (current_fog_cluster_builder == nullptr) {
+		return;
+	}
+	ClusterBuilderRD::LightType type;
+	if (p_type == RSE::LIGHT_SPOT) {
+		type = ClusterBuilderRD::LIGHT_TYPE_SPOT;
+	} else if (p_type == RSE::LIGHT_OMNI) {
+		type = ClusterBuilderRD::LIGHT_TYPE_OMNI;
+	} else {
+		type = ClusterBuilderRD::LIGHT_TYPE_AREA;
+	}
+	current_fog_cluster_builder->add_light(type, p_transform, p_radius, p_spot_aperture, p_area_size);
+}
+
+void RenderForwardMobile::_sdfgi_prepare(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!sdfgi_supported || rb.is_null() || !rb->has_custom_data(RB_SCOPE_SDFGI) || p_render_data->reflection_probe.is_valid()) {
+		return;
+	}
+	Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+
+	if (p_render_data->sdfgi_update_data != nullptr) {
+		RENDER_TIMESTAMP("Render SDFGI");
+		float exposure_normalization = 1.0;
+		if (p_render_data->camera_attributes.is_valid()) {
+			exposure_normalization = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
+		}
+		for (int i = 0; i < p_render_data->render_sdfgi_region_count; i++) {
+			sdfgi->render_region(rb, p_render_data->render_sdfgi_regions[i].region, p_render_data->render_sdfgi_regions[i].instances, exposure_normalization);
+		}
+		if (p_render_data->sdfgi_update_data->update_static) {
+			sdfgi->render_static_lights(p_render_data, rb, p_render_data->sdfgi_update_data->static_cascade_count, p_render_data->sdfgi_update_data->static_cascade_indices, p_render_data->sdfgi_update_data->static_positional_lights);
+		}
+	}
+
+	// Last frame's integrated probes into the lookup texture, as Forward+ stores them before its shadows.
+	sdfgi->store_probes();
+	sdfgi->update_cascades();
+	sdfgi->pre_process_gi(p_render_data->scene_data->cam_transform, p_render_data);
+	sdfgi->update_light();
+}
+
+bool RenderForwardMobile::_volumetric_fog_wanted(const RenderDataRD *p_render_data) const {
+	return volumetric_fog_supported && p_render_data->render_buffers.is_valid() && p_render_data->reflection_probe.is_null() &&
+			p_render_data->render_buffers->has_custom_data(RB_SCOPE_MOBILE) && is_environment(p_render_data->environment) &&
+			environment_get_volumetric_fog_enabled(p_render_data->environment);
+}
+
+Vector3i RenderForwardMobile::_volumetric_fog_size(const Size2i &p_internal_size) const {
+	// As Forward+ sizes it (RenderForwardClustered::_update_volumetric_fog()), under Mobile's caps.
+	const uint32_t size = MIN(get_volumetric_fog_size(), uint32_t(MAX(int(GLOBAL_GET_CACHED(int, "rendering/environment/volumetric_fog/mobile/volume_size")), 16)));
+	const uint32_t depth = MIN(get_volumetric_fog_depth(), uint32_t(MAX(int(GLOBAL_GET_CACHED(int, "rendering/environment/volumetric_fog/mobile/volume_depth")), 16)));
+	const float ratio = float(p_internal_size.x) / float((p_internal_size.x + p_internal_size.y) / 2);
+	return Vector3i(int32_t(float(size) * ratio), int32_t(float(size) / ratio), int32_t(depth));
+}
+
+// Before the light buffers are filled: the fog's volume exists before the sky reads it, and its light clusters
+// collect the lights as LightStorage adds them.
+void RenderForwardMobile::_volumetric_fog_prepare(RenderDataRD *p_render_data) {
+	current_fog_cluster_builder = nullptr;
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_null()) {
+		return;
+	}
+	const bool wanted = _volumetric_fog_wanted(p_render_data);
+	if (rb->has_custom_data(RB_SCOPE_FOG)) {
+		Ref<RendererRD::Fog::VolumetricFog> fog = rb->get_custom_data(RB_SCOPE_FOG);
+		const Vector3i size = _volumetric_fog_size(rb->get_internal_size());
+		if (!wanted || fog->width != uint32_t(size.x) || fog->height != uint32_t(size.y) || fog->depth != uint32_t(size.z)) {
+			rb->set_custom_data(RB_SCOPE_FOG, Ref<RenderBufferCustomDataRD>());
+		}
+	}
+	if (!wanted) {
+		return;
+	}
+	if (!rb->has_custom_data(RB_SCOPE_FOG)) {
+		Ref<RendererRD::Fog::VolumetricFog> fog;
+		fog.instantiate();
+		fog->init(_volumetric_fog_size(rb->get_internal_size()), sky.sky_shader.default_shader_rd);
+		rb->set_custom_data(RB_SCOPE_FOG, fog);
+	}
+
+	Ref<RenderBufferDataForwardMobile> rb_data = rb->get_custom_data(RB_SCOPE_MOBILE);
+	if (rb_data->fog_cluster_builder == nullptr) {
+		rb_data->fog_cluster_builder = memnew(ClusterBuilderRD);
+		rb_data->fog_cluster_builder->set_shared(fog_cluster_shared);
+	}
+	ClusterBuilderRD *cluster_builder = rb_data->fog_cluster_builder;
+	const Size2i internal_size = rb->get_internal_size();
+	const uint32_t max_elements = RendererRD::LightStorage::get_singleton()->get_max_cluster_elements();
+	if (cluster_builder->get_screen_size() != internal_size || cluster_builder->get_max_cluster_elements() != max_elements) {
+		// No depth or colour buffer: the clusters are only read, never drawn as a debug view.
+		cluster_builder->setup(internal_size, max_elements, RID(), RID(), RID());
+	}
+	// The combined frustum under multiview, as Forward+ builds its clusters.
+	cluster_builder->begin(p_render_data->scene_data->cam_transform, p_render_data->scene_data->cam_projection, true);
+	current_fog_cluster_builder = cluster_builder;
+}
+
+// After the shadow maps, before the opaque pass reads the fog.
+void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_null() || !rb->has_custom_data(RB_SCOPE_FOG) || !_volumetric_fog_wanted(p_render_data)) {
+		return;
+	}
+	Ref<RenderBufferDataForwardMobile> rb_data = rb->get_custom_data(RB_SCOPE_MOBILE);
+	ERR_FAIL_NULL(rb_data->fog_cluster_builder);
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+
+	RENDER_TIMESTAMP("Update Volumetric Fog");
+	RD::get_singleton()->draw_command_begin_label("Volumetric Fog");
+
+	RendererRD::Fog::VolumetricFogSettings settings;
+	settings.rb_size = rb->get_internal_size();
+	settings.time = time;
+	settings.is_using_radiance_octmap_array = is_using_radiance_octmap_array();
+	settings.max_cluster_elements = light_storage->get_max_cluster_elements();
+	settings.volumetric_fog_filter_active = get_volumetric_fog_filter_active();
+	settings.shadow_sampler = scene_shader.shadow_sampler;
+	settings.shadow_atlas_depth = light_storage->owns_shadow_atlas(p_render_data->shadow_atlas) ? light_storage->shadow_atlas_get_texture(p_render_data->shadow_atlas) : RID();
+	settings.voxel_gi_buffer = RID(); // No RenderBuffersGI on Mobile: the fog binds an empty VoxelGI list.
+	settings.omni_light_buffer = light_storage->get_omni_light_buffer();
+	settings.spot_light_buffer = light_storage->get_spot_light_buffer();
+	settings.area_light_buffer = light_storage->get_area_light_buffer();
+	settings.area_light_atlas = RendererRD::TextureStorage::get_singleton()->area_light_atlas_get_texture();
+	settings.directional_shadow_depth = light_storage->directional_shadow_get_texture();
+	settings.directional_light_buffer = light_storage->get_directional_light_buffer();
+	settings.vfog = rb->get_custom_data(RB_SCOPE_FOG);
+	settings.cluster_builder = rb_data->fog_cluster_builder;
+	settings.env = p_render_data->environment;
+	settings.sky = &sky;
+	settings.gi = &gi;
+
+	const uint32_t directional_light_count = p_render_data->directional_light_count;
+	const bool directional_shadows = light_storage->has_directional_shadows(directional_light_count);
+	const uint32_t positional_light_count = fog_positional_light_count;
+	RendererRD::Fog::get_singleton()->volumetric_fog_update(settings, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, p_render_data->scene_data->prev_cam_transform.affine_inverse(), p_render_data->shadow_atlas, directional_light_count, directional_shadows, positional_light_count, 0, *p_render_data->fog_volumes);
+
+	RD::get_singleton()->draw_command_end_label();
+}
+
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
@@ -917,13 +1127,25 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		light_storage->update_reflection_probe_buffer(p_render_data, *p_render_data->reflection_probes, p_render_data->scene_data->cam_transform.affine_inverse(), p_render_data->environment);
 	}
 
+	// SDFGI (rendering/global_illumination/sdfgi/mobile/enabled), in Forward+'s order: voxelise the dirty regions and
+	// bake static lights, then scroll the cascades and light them.
+	_sdfgi_prepare(p_render_data);
+
+	// The froxel fog's volume and light clusters: the clusters collect lights as the light buffers are filled.
+	_volumetric_fog_prepare(p_render_data);
+
 	// Update light and decal buffer first so we know what lights and decals are safe to pair with.
 	uint32_t directional_light_count = 0;
 	uint32_t positional_light_count = 0;
 	light_storage->update_light_buffers(p_render_data, *p_render_data->lights, p_render_data->scene_data->cam_transform, p_render_data->shadow_atlas, using_shadows, directional_light_count, positional_light_count, p_render_data->directional_light_soft_shadows);
+	if (current_fog_cluster_builder) {
+		current_fog_cluster_builder->bake_cluster();
+		current_fog_cluster_builder = nullptr;
+	}
 	texture_storage->update_decal_buffer(*p_render_data->decals, p_render_data->scene_data->cam_transform);
 
 	p_render_data->directional_light_count = directional_light_count;
+	fog_positional_light_count = positional_light_count;
 
 	// Lightmaps need to be set up before _fill_render_list as it depends on them.
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
@@ -1091,7 +1313,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			case RSE::ENV_BG_COLOR: {
 				clear_color = bg_mode == RSE::ENV_BG_CLEAR_COLOR ? p_default_bg_color : environment_get_bg_color(p_render_data->environment);
 
-				if (!p_render_data->transparent_bg && environment_get_fog_enabled(p_render_data->environment)) {
+				// As Forward+: the volumetric fog also covers a plain background.
+				if (!p_render_data->transparent_bg && ((rb.is_valid() && RendererRD::Fog::get_active(rb.ptr(), p_render_data->environment).is_valid()) || environment_get_fog_enabled(p_render_data->environment))) {
 					draw_sky_fog_only = true;
 					RendererRD::MaterialStorage::get_singleton()->material_set_param(sky.sky_scene_state.fog_material, "clear_color", Variant(clear_color));
 				}
@@ -1157,6 +1380,13 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	_pre_opaque_render(p_render_data);
 
+	// After the shadow maps, as Forward+ does after its prepass: the probes integrate this frame's light.
+	if (p_render_data->render_buffers.is_valid() && p_render_data->render_buffers->has_custom_data(RB_SCOPE_SDFGI) && p_render_data->reflection_probe.is_null()) {
+		_post_prepass_render(p_render_data, true);
+	}
+
+	_volumetric_fog_update(p_render_data);
+
 	SceneShaderForwardMobile::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 
 	{
@@ -1177,6 +1407,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			base_specialization.use_fog_height_density = std::abs(environment_get_fog_height_density(p_render_data->environment)) >= 0.0001;
 			base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
 		}
+		base_specialization.use_volumetric_fog = rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_FOG) && _volumetric_fog_wanted(p_render_data);
+		base_specialization.use_sdfgi = sdfgi_supported && rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_SDFGI) && p_render_data->reflection_probe.is_null();
 
 		base_specialization.scene_use_ambient_cubemap = use_ambient_cubemap;
 		base_specialization.scene_use_reflection_cubemap = use_reflection_cubemap;
@@ -1829,8 +2061,135 @@ void RenderForwardMobile::_render_uv2(const PagedArray<RenderGeometryInstance *>
 	RD::get_singleton()->draw_command_end_label();
 }
 
+// As RenderForwardClustered::_render_sdfgi(): the region is drawn once along each axis with an orthogonal camera into an
+// empty framebuffer, and the fragment shader writes albedo, emission and facing into the cascade's voxel images.
 void RenderForwardMobile::_render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) {
-	// we don't do SDFGI in low end..
+	ERR_FAIL_COND_MSG(!sdfgi_supported, "SDFGI is not enabled for the Mobile renderer (rendering/global_illumination/sdfgi/mobile/enabled).");
+	RENDER_TIMESTAMP("Render SDFGI");
+
+	RD::get_singleton()->draw_command_begin_label("Render SDFGI Voxel");
+
+	_update_render_base_uniform_set();
+
+	RenderSceneDataRD scene_data;
+	scene_data.time = time;
+	scene_data.time_step = time_step;
+
+	RenderDataRD render_data;
+	render_data.scene_data = &scene_data;
+	render_data.instances = &p_instances;
+
+	PassMode pass_mode = PASS_MODE_SDF;
+	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode);
+	render_list[RENDER_LIST_SECONDARY].sort_by_key();
+	_fill_instance_data(RENDER_LIST_SECONDARY);
+
+	if (sdfgi_region_ubo.is_null()) {
+		sdfgi_region_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(SDFGIRegionUBO));
+	}
+
+	const RID targets[4] = { p_albedo_texture, p_emission_texture, p_emission_aniso_texture, p_geom_facing_texture };
+	const Vector3 half_size = p_bounds.size * 0.5;
+	const Vector3 center = p_bounds.position + half_size;
+
+	for (int i = 0; i < 3; i++) {
+		Vector3 axis;
+		axis[i] = 1.0;
+		Vector3 up, right;
+		const int right_axis = (i + 1) % 3;
+		const int up_axis = (i + 2) % 3;
+		up[up_axis] = 1.0;
+		right[right_axis] = 1.0;
+
+		const Size2i fb_size(p_size[right_axis], p_size[up_axis]);
+
+		scene_data.cam_transform.origin = center + axis * half_size;
+		scene_data.cam_transform.basis.set_column(0, right);
+		scene_data.cam_transform.basis.set_column(1, up);
+		scene_data.cam_transform.basis.set_column(2, axis);
+		scene_data.cam_projection.set_orthogonal(-half_size[right_axis], half_size[right_axis], -half_size[up_axis], half_size[up_axis], 0, half_size[i] * 2.0);
+		scene_data.emissive_exposure_normalization = p_exposure_normalization;
+
+		Transform3D to_bounds;
+		to_bounds.origin = p_bounds.position;
+		to_bounds.basis.scale(p_bounds.size);
+
+		SDFGIRegionUBO region = {};
+		RendererRD::MaterialStorage::store_transform(to_bounds.affine_inverse() * scene_data.cam_transform, region.to_bounds);
+		for (int j = 0; j < 3; j++) {
+			region.offset[j] = p_from[j];
+			region.size[j] = p_size[j];
+		}
+		// Recorded in order with the draws: each axis reads its own values.
+		RD::get_singleton()->buffer_update(sdfgi_region_ubo, 0, sizeof(SDFGIRegionUBO), &region);
+
+		_setup_environment(&render_data, true, fb_size, fb_size, Color());
+		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), false, 0u, targets);
+
+		HashMap<Size2i, RID>::Iterator E = sdfgi_framebuffer_size_cache.find(fb_size);
+		if (!E) {
+			RID fb = RD::get_singleton()->framebuffer_create_empty(fb_size);
+			E = sdfgi_framebuffer_size_cache.insert(fb_size, fb);
+		}
+
+		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, rp_uniform_set, scene_shader.default_specialization, false);
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(E->value, RD::DRAW_DEFAULT_ALL);
+		_render_list(draw_list, RD::get_singleton()->framebuffer_get_format(E->value), &render_list_params, 0, render_list_params.element_count);
+		RD::get_singleton()->draw_list_end();
+	}
+
+	RD::get_singleton()->draw_command_end_label();
+}
+
+// As RenderForwardClustered::sdfgi_update(), with Mobile's cascade size (rendering/global_illumination/sdfgi/mobile/cascade_size).
+void RenderForwardMobile::sdfgi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Vector3 &p_world_position) {
+	if (!sdfgi_supported) {
+		return;
+	}
+	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	ERR_FAIL_COND(rb.is_null());
+	Ref<RendererRD::GI::SDFGI> sdfgi;
+	if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
+		sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
+	}
+
+	const bool needs_sdfgi = p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment);
+	const bool needs_reset = sdfgi.is_valid() ? sdfgi->version != gi.sdfgi_current_version : false;
+
+	if (!needs_sdfgi || needs_reset) {
+		if (sdfgi.is_valid()) {
+			sdfgi.unref();
+			rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
+		}
+		if (!needs_sdfgi) {
+			return;
+		}
+	}
+
+	// The voxelisation variant is only compiled once a scene asks for SDFGI.
+	if (scene_shader.default_shader_sdfgi_rd.is_null()) {
+		scene_shader.enable_sdf_shader_group();
+		ERR_FAIL_NULL(scene_shader.default_material_shader_ptr);
+		scene_shader.default_shader_sdfgi_rd = scene_shader.default_material_shader_ptr->get_shader_variant(SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_SDF, false);
+		ERR_FAIL_COND(scene_shader.default_shader_sdfgi_rd.is_null());
+	}
+
+	static const uint32_t history_frames_to_converge[RSE::ENV_SDFGI_CONVERGE_MAX] = { 5, 10, 15, 20, 25, 30 };
+	const uint32_t requested_history_size = history_frames_to_converge[gi.sdfgi_frames_to_converge];
+	const uint32_t cascade_size = GLOBAL_GET_CACHED(int, "rendering/global_illumination/sdfgi/mobile/cascade_size") == 128 ? 128 : 64;
+
+	if (sdfgi.is_valid() && (sdfgi->num_cascades != environment_get_sdfgi_cascades(p_environment) || sdfgi->min_cell_size != environment_get_sdfgi_min_cell_size(p_environment) || requested_history_size != sdfgi->history_size || sdfgi->uses_occlusion != environment_get_sdfgi_use_occlusion(p_environment) || sdfgi->y_scale_mode != environment_get_sdfgi_y_scale(p_environment) || sdfgi->cascade_size != cascade_size)) {
+		// Configuration changed: rebuild.
+		sdfgi.unref();
+		rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
+	}
+
+	if (sdfgi.is_null()) {
+		sdfgi = gi.create_sdfgi(p_environment, p_world_position, requested_history_size, cascade_size);
+		rb->set_custom_data(RB_SCOPE_SDFGI, sdfgi);
+	} else {
+		sdfgi->update(p_environment, p_world_position);
+	}
 }
 
 void RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) {
@@ -2051,6 +2410,17 @@ void RenderForwardMobile::_update_render_base_uniform_set() {
 			RID decal_atlas = RendererRD::TextureStorage::get_singleton()->area_light_atlas_get_texture();
 			u.append_id(decal_atlas);
 			uniforms.push_back(u);
+		}
+		{
+			// The SDFGI uniform block, as Forward+ binds it in its base set (gi.sdfgi_ubo exists once GI is initialised).
+			RID sdfgi_data = gi.sdfgi_ubo;
+			if (sdfgi_data.is_null()) {
+				if (sdfgi_empty_ubo.is_null()) {
+					sdfgi_empty_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(RendererRD::GI::SDFGIData));
+				}
+				sdfgi_data = sdfgi_empty_ubo;
+			}
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 18, sdfgi_data));
 		}
 
 		render_base_uniform_set = UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, SCENE_UNIFORM_SET, uniforms);
@@ -2381,6 +2751,21 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 
 	float luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
 
+	// The froxel fog's lookup, as Forward+ fills its implementation data; zero when there is no volume.
+	RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	scene_data->volumetric_fog_inv_length = 0.0;
+	scene_data->volumetric_fog_detail_spread = 0.0;
+	scene_data->volumetric_fog_sampling = 0;
+	if (!p_no_fog && p_render_data->render_buffers.is_valid()) {
+		Ref<RendererRD::Fog::VolumetricFog> fog = RendererRD::Fog::get_active(p_render_data->render_buffers.ptr(), p_render_data->environment);
+		if (fog.is_valid()) {
+			scene_data->volumetric_fog_inv_length = fog->length > 0.0 ? 1.0 / fog->length : 1.0;
+			scene_data->volumetric_fog_detail_spread = fog->spread > 0.0 ? 1.0 / fog->spread : 1.0; // Reverse lookup.
+			// Low byte: the sampling mode. Bit 8: legacy fog blending.
+			scene_data->volumetric_fog_sampling = (uint32_t(volumetric_fog_sampling_get()) & 0xFFu) | (fog_use_legacy_blending_get() ? 0x100u : 0u);
+		}
+	}
+
 	// Start a new setup.
 	scene_state.uniform_buffers.prepare_for_upload();
 	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, false);
@@ -2406,6 +2791,9 @@ void RenderForwardMobile::_render_list(RenderingDevice::DrawListID p_draw_list, 
 		} break;
 		case PASS_MODE_DEPTH_MATERIAL: {
 			_render_list_template<PASS_MODE_DEPTH_MATERIAL>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
+		} break;
+		case PASS_MODE_SDF: {
+			_render_list_template<PASS_MODE_SDF>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
 		} break;
 		case PASS_MODE_MOTION_VECTORS: {
 			_render_list_template<PASS_MODE_MOTION_VECTORS>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
@@ -2525,7 +2913,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		//find cull variant
 		SceneShaderForwardMobile::ShaderData::CullVariant cull_variant;
 
-		if (p_params->pass_mode == PASS_MODE_DEPTH_MATERIAL || ((p_params->pass_mode == PASS_MODE_SHADOW || p_params->pass_mode == PASS_MODE_SHADOW_DP) && surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) {
+		if (p_params->pass_mode == PASS_MODE_DEPTH_MATERIAL || p_params->pass_mode == PASS_MODE_SDF || ((p_params->pass_mode == PASS_MODE_SHADOW || p_params->pass_mode == PASS_MODE_SHADOW_DP) && surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) {
 			cull_variant = SceneShaderForwardMobile::ShaderData::CULL_VARIANT_DOUBLE_SIDED;
 		} else {
 			bool mirror = surf->owner->mirror;
@@ -2557,6 +2945,11 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			case PASS_MODE_DEPTH_MATERIAL: {
 				ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for material pass");
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL;
+			} break;
+			case PASS_MODE_SDF: {
+				// Prepared in world space: never a multiview buffer.
+				ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for SDF pass");
+				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_SDF;
 			} break;
 			case PASS_MODE_MOTION_VECTORS: {
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS_MULTIVIEW;
@@ -3534,8 +3927,12 @@ bool RenderForwardMobile::is_dynamic_gi_supported() const {
 	return false;
 }
 
+bool RenderForwardMobile::is_sdfgi_supported() const {
+	return sdfgi_supported;
+}
+
 bool RenderForwardMobile::is_volumetric_supported() const {
-	return false;
+	return volumetric_fog_supported;
 }
 
 uint32_t RenderForwardMobile::get_max_elements() const {
@@ -3588,7 +3985,7 @@ RenderForwardMobile::RenderForwardMobile() {
 	if (is_using_radiance_octmap_array()) {
 		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
 	}
-	// defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
+	defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
 	bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
@@ -3634,6 +4031,12 @@ RenderForwardMobile::RenderForwardMobile() {
 
 	scene_shader.init(defines);
 
+	volumetric_fog_supported = GLOBAL_GET("rendering/environment/volumetric_fog/mobile/enabled");
+	if (volumetric_fog_supported) {
+		fog_cluster_shared = memnew(ClusterBuilderSharedDataRD);
+	}
+	sdfgi_supported = GLOBAL_GET("rendering/global_illumination/sdfgi/mobile/enabled");
+
 	_update_shader_quality_settings();
 	_update_global_pipeline_data_requirements_from_project();
 
@@ -3645,6 +4048,21 @@ RenderForwardMobile::RenderForwardMobile() {
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
+
+	if (sdfgi_region_ubo.is_valid()) {
+		RD::get_singleton()->free_rid(sdfgi_region_ubo);
+	}
+	if (sdfgi_empty_ubo.is_valid()) {
+		RD::get_singleton()->free_rid(sdfgi_empty_ubo);
+	}
+	for (const KeyValue<Size2i, RID> &E : sdfgi_framebuffer_size_cache) {
+		RD::get_singleton()->free_rid(E.value);
+	}
+
+	if (fog_cluster_shared) {
+		memdelete(fog_cluster_shared);
+		fog_cluster_shared = nullptr;
+	}
 
 	if (ltc.lut1_texture.is_valid()) {
 		RS::get_singleton()->free_rid(ltc.lut1_texture);

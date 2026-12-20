@@ -1,0 +1,1 @@
+- Grass: path-traced blades fade their fibre sheen, fold and veins by the ray-cone footprint over the blade's width, as raster does by its pixel size, so far grass no longer comes out brighter under path tracing.
