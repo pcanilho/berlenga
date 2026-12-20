@@ -3637,6 +3637,9 @@
 		<member name="rendering/pathtracing/mesh_lod_per_record" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, each instance of a [MultiMesh] traced with its own top-level entry (see [member rendering/pathtracing/multimesh_merged_blas_max_triangles]) traces the level of detail the rasterizer would draw that instance at on its own, from its bounds and scale, so the far copies of a wide field of plants or rocks trace their coarser levels while the near ones keep full detail. Each level is built once and shared. Such a MultiMesh keeps its persistent instances (see [member rendering/pathtracing/persistent_instances]) until the camera has moved far enough for one of its instances to change level. If [code]false[/code], those instances trace full detail. Read every frame.
 		</member>
+		<member name="rendering/pathtracing/mesh_lod_plane_aggregates" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/mesh_lod_ray_planes] is on, the far planes of a [MultiMesh]'s plants are grouped by ground cells of 128 meters, and a whole group far enough for every plant in it to take its planes is traced as one merged acceleration structure instead of one instance per plant, as NVIDIA's RTX Mega Geometry forest demo does with its plant groups. Traced images are the same. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/mesh_lod_ray_planes" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/mesh_lod] is on, far instances of a [MultiMesh] whose mesh has [member ArrayMesh.ray_planes] trace those planes in place of the mesh's parts (see [method RenderingServer.mesh_set_parts_ray_planes]). If [code]false[/code], they trace their parts at every distance. Read every frame.
 		</member>

@@ -1872,7 +1872,41 @@ public:
 	}
 	RID get_capture_records_buffer() const { return capture_records_buffer; }
 
+	// Far aggregates of a mesh part's far planes under MultiMesh records (plant-assemblies.md step 7f, after NVIDIA's
+	// forest demo groups): the owner records binned by ground cell of their origin (node space), fixed while the
+	// records don't change. A group past its planes' distance traces one MultiMesh the renderer keeps for it (records:
+	// owner record x part record, merged into one BLAS) in place of one TLAS row per plant.
+	static constexpr float PLANE_AGGREGATE_CELL = 128.0f; // Meters (node units), the demo's group cell.
+	struct PlaneAggregateGroup {
+		AABB box; // The group's plants' boxes, node space.
+		float max_scale = 0.0f; // The largest record scale in it.
+		uint32_t list_first = 0; // Its owner records: PlaneAggregates::records[list_first, + list_count).
+		uint32_t list_count = 0;
+		RID multimesh; // Its aggregate, made when first taken; RID() before.
+		uint32_t multimesh_parts = 0; // Part records per owner record the aggregate was made with.
+	};
+	struct PlaneAggregates {
+		uint64_t owner_change = 0;
+		uint64_t part_change = 0;
+		uint32_t owner_count = 0;
+		AABB plant_box;
+		LocalVector<PlaneAggregateGroup> groups;
+		LocalVector<uint32_t> records;
+		uint32_t last_used_frame = 0;
+	};
+	// The groups of the owner records p_owner (a MultiMesh) for its part p_part's far planes; rebuilt when either's
+	// records or the plant's box change. Null when the owner's records can't be read.
+	PlaneAggregates *plane_aggregates(RID p_owner, RID p_part, const AABB &p_plant_box);
+	// Group p_group's aggregate MultiMesh with p_parts part records per owner record, made on first use.
+	RID plane_aggregate_multimesh(PlaneAggregates &p_aggregates, uint32_t p_group, RID p_owner, RID p_part, uint32_t p_parts);
+	// This frame's aggregates taken and the plants they trace, for BERLENGA_PLANE_AGGREGATE_STATS=N (a line every N frames).
+	uint32_t plane_aggregates_taken = 0;
+	uint32_t plane_aggregate_plants = 0;
+
 private:
+	HashMap<uint64_t, PlaneAggregates> plane_aggregate_cache; // By owner and part MultiMesh RID ids.
+	void _free_plane_aggregates(PlaneAggregates &p_aggregates);
+	void _sweep_plane_aggregates(uint32_t p_frame);
 	HashMap<uint64_t, RecordSplit> record_splits; // By owner MultiMesh RID id.
 	uint32_t record_splits_frame = UINT32_MAX;
 	RecordSplit *_record_split_of(const void *p_inst, const RTLodView &p_lod);
