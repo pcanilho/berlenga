@@ -669,7 +669,7 @@ protected:
 
 	// Two-layer refraction (depth peeling): draws the screen-reading surfaces behind the front ones into the scene
 	// and into a second screen copy beside the opaque one, so the transparent pass's refraction (water, glass) shows them.
-	void _render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color);
+	void _render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color, float p_frag_coord_scale = 1.0f);
 	uint32_t _setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers = false, bool p_apply_alpha_multiplier = false, bool p_pancake_shadows = false, float p_frag_coord_scale = 1.0f);
 	void _setup_voxelgis(const PagedArray<RID> &p_voxelgis);
 	void _setup_lightmaps(const RenderDataRD *p_render_data, const PagedArray<RID> &p_lightmaps, const Transform3D &p_cam_transform);
@@ -1209,7 +1209,8 @@ public:
 	struct DepthPyramid {
 		RID texture; // all levels; slices via the render buffers
 		Size2i size; // level 0 (power of two per axis)
-		Vector2 screen_texels; // the depth buffer's size / 2: level-0 texels across the screen
+		Vector2 screen_texels; // the drawn depth's size / 2: level-0 texels across the screen (the render size's part with dynamic resolution)
+		Size2i internal_size; // the render buffers' size when built: the texture is theirs only while it matches
 		uint32_t levels = 0;
 		Projection view_projection; // jittered, depth-corrected: clip z / w is the depth the prepass wrote
 		uint64_t frame = 0; // RSG::rasterizer->get_frame_number() of the build; 0: never built
@@ -1596,6 +1597,8 @@ protected:
 	static constexpr uint32_t VISIBILITY_RESOLVE_ELEMENT_UINTS = 48; // 192 bytes
 	bool _visibility_resolve_wanted(const RenderDataRD *p_render_data, bool p_reflection_probe, bool p_voxelgi, Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_resolve_prepare(const RenderDataRD *p_render_data);
+	static bool _region_is_rendered_part(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	void _dynamic_render_size_hold(Ref<RenderSceneBuffersRD> p_render_buffers, const RenderDataRD *p_render_data, const char *p_reason, bool p_screen_reads_scaled = false);
 	void _visibility_resolve_draw(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params);
 
 	struct VisibilityStats {

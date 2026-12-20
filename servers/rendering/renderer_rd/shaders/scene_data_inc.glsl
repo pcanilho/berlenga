@@ -101,4 +101,11 @@ struct SceneData {
 	float volumetric_fog_inv_length;
 	float volumetric_fog_detail_spread;
 	uint volumetric_fog_sampling;
+
+	// Dynamic resolution (docs/ideas/dynamic-resolution.md): the rendered part of the screen-space buffers in UV
+	// (render size / internal size); screen UV (the view's 0..1) times it reads them. 1 without dynamic resolution.
+	float buffer_uv_scale_x;
+	float buffer_uv_scale_y;
+	float buffer_uv_scale_pad0;
+	float buffer_uv_scale_pad1;
 };

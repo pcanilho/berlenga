@@ -4170,6 +4170,18 @@
 			A larger number is more efficient up to a limit, after that it will only waste RAM (maximum efficiency is achieved when there is no more than 1 pool per frame). A small number could end up with one pool per descriptor, which negatively impacts performance.
 			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a path-traced view upscaled by DLSS lowers and raises the size it renders at, frame to frame, to hold [member rendering/scaling_3d/dynamic_resolution_target_fps]. The render buffers keep the size [member rendering/scaling_3d/scale] gives them; each frame renders into part of them, so no history is lost when the size moves. Frames that use a feature that needs the whole size (transparent shaders reading the screen or depth texture, compositor effects, MSAA, depth of field) render at the whole size.
+		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution_headroom" type="float" setter="" getter="" default="0.05">
+			The share of the frame time budget kept free by [member rendering/scaling_3d/dynamic_resolution].
+		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution_min_scale" type="float" setter="" getter="" default="0.5">
+			The smallest render size [member rendering/scaling_3d/dynamic_resolution] goes down to, as a share of the render buffers' size. DLSS's own minimum for its mode also applies.
+		</member>
+		<member name="rendering/scaling_3d/dynamic_resolution_target_fps" type="float" setter="" getter="" default="60.0">
+			The frame rate [member rendering/scaling_3d/dynamic_resolution] holds, from the GPU time of the view.
+		</member>
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
 		</member>

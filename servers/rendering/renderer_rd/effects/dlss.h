@@ -40,6 +40,9 @@ public:
 	struct Parameters {
 		DLSSContext *context;
 		Size2i internal_size;
+		// Dynamic resolution: the top-left part of the inputs rendered this frame (DLSS guide 3.2.2, subrect);
+		// zero or the internal size means the whole textures.
+		Size2i render_size;
 		RID color;
 		RID depth;
 		RID velocity;

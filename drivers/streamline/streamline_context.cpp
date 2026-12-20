@@ -222,6 +222,66 @@ void StreamlineContext::init_device_d3d12(void *d3d12_device) {
 	if (!is_game) \
 		return;
 
+Vector2i StreamlineContext::dlss_min_render_size(int p_target_width, int p_target_height, int p_render_width, int p_render_height, bool p_path_traced) {
+	// The query is cheap but runs per frame under dynamic resolution: keep the last answer.
+	static Vector4i last_key;
+	static bool last_pt = false;
+	static Vector2i last_min;
+	const Vector4i key(p_target_width, p_target_height, p_render_width, p_render_height);
+	if (key == last_key && p_path_traced == last_pt) {
+		return last_min;
+	}
+	const sl::DLSSMode modes[] = { sl::DLSSMode::eDLAA, sl::DLSSMode::eMaxQuality, sl::DLSSMode::eBalanced, sl::DLSSMode::eMaxPerformance, sl::DLSSMode::eUltraPerformance };
+	const bool rr = p_path_traced && slDLSSDGetOptimalSettings != nullptr && streamline_capabilities.dlss_rr_available;
+	if (!rr && (slDLSSGetOptimalSettings == nullptr || !streamline_capabilities.dlss_available)) {
+		return Vector2i();
+	}
+	// As DLSSContextInner::find_optimal_mode: of the modes whose range holds the size, the one whose optimal size is
+	// nearest.
+	Vector2i best;
+	float best_distance = 1e30f;
+	for (sl::DLSSMode mode : modes) {
+		uint32_t min_w = 0, min_h = 0, max_w = 0, max_h = 0, opt_w = 0, opt_h = 0;
+		if (rr) {
+			sl::DLSSDOptions options = {};
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			options.mode = mode;
+			sl::DLSSDOptimalSettings s;
+			if (slDLSSDGetOptimalSettings(options, s) != sl::Result::eOk) {
+				continue;
+			}
+			min_w = s.renderWidthMin, min_h = s.renderHeightMin, max_w = s.renderWidthMax, max_h = s.renderHeightMax;
+			opt_w = s.optimalRenderWidth, opt_h = s.optimalRenderHeight;
+		} else {
+			sl::DLSSOptions options = {};
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			options.mode = mode;
+			sl::DLSSOptimalSettings s;
+			if (slDLSSGetOptimalSettings(options, s) != sl::Result::eOk) {
+				continue;
+			}
+			min_w = s.renderWidthMin, min_h = s.renderHeightMin, max_w = s.renderWidthMax, max_h = s.renderHeightMax;
+			opt_w = s.optimalRenderWidth, opt_h = s.optimalRenderHeight;
+		}
+		if (uint32_t(p_render_width) < min_w || uint32_t(p_render_width) > max_w || uint32_t(p_render_height) < min_h || uint32_t(p_render_height) > max_h) {
+			continue;
+		}
+		const float dx = float(opt_w) - float(p_render_width);
+		const float dy = float(opt_h) - float(p_render_height);
+		const float distance = dx * dx + dy * dy;
+		if (distance < best_distance) {
+			best_distance = distance;
+			best = Vector2i(min_w, min_h);
+		}
+	}
+	last_key = key;
+	last_pt = p_path_traced;
+	last_min = best;
+	return best;
+}
+
 bool StreamlineContext::dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced) {
 	if (slDLSSGetOptimalSettings == nullptr || !streamline_capabilities.dlss_available) {
 		return false;
