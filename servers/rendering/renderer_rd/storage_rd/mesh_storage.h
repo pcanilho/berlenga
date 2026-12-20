@@ -204,6 +204,8 @@ private:
 		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
 		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
 		bool cluster_lod_off = false;
+		// No clusters at all for surfaces added from now on (mesh_set_no_clusters()).
+		bool clusters_off = false;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -482,6 +484,9 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
+	// Renderer-internal meshes the GPU writes (a path tracer dice mesh): their arrays are zeros when added, so a
+	// cluster build would cluster nothing, and on a small CPU it holds the low-priority workers pipeline compiles wait on.
+	void mesh_set_no_clusters(RID p_mesh);
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	// Its parts' box (RenderingServer.mesh_set_parts) in mesh space, merged into mesh_get_aabb().

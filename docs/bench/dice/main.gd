@@ -8,6 +8,7 @@
 # Arguments (after --):
 #   --pt              path traced (else raster)
 #   --coarse          32 triangles a plane instead of 8192
+#   --sub=N           N subdivisions a side instead of 63 (2 (N + 1)^2 triangles)
 #   --compressed      the plane's arrays with ARRAY_FLAG_COMPRESS_ATTRIBUTES
 #   --mm[=N]          an N x N MultiMesh field of the plane (default 4), relief in world space
 #   --spacing         adds a 2 cm ripple gated on DISPLACEMENT_SPACING
@@ -29,7 +30,7 @@ func _ready() -> void:
 	var pt := _args.has("pt")
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(4, 4)
-	var sub := 3 if _args.has("coarse") else 63
+	var sub := 3 if _args.has("coarse") else int(_arg("sub", "63"))
 	pm.subdivide_width = sub
 	pm.subdivide_depth = sub
 	var mesh: Mesh = pm

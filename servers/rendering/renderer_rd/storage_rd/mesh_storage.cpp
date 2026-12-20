@@ -946,7 +946,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
 		static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
-		if (clusters && !use_as_storage && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
+		if (clusters && !mesh->clusters_off && !use_as_storage && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
 			ClusterBuild *build = memnew(ClusterBuild);
 			build->mesh = p_mesh;
 			build->surface = mesh->surface_count;
@@ -1276,6 +1276,12 @@ void MeshStorage::mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) {
 	mesh->custom_aabb = p_aabb;
 
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+void MeshStorage::mesh_set_no_clusters(RID p_mesh) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->clusters_off = true;
 }
 
 void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {

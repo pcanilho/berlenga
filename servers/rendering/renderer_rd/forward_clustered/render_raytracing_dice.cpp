@@ -360,6 +360,7 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	data.aabb = mesh_storage->mesh_surface_get_aabb(source);
 	job.mesh = mesh_storage->mesh_allocate();
 	mesh_storage->mesh_initialize(job.mesh);
+	mesh_storage->mesh_set_no_clusters(job.mesh);
 	mesh_storage->mesh_add_surface(job.mesh, data);
 	job.surface = mesh_storage->mesh_get_surface(job.mesh, 0u);
 	if (!job.surface) {
