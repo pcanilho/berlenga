@@ -135,6 +135,10 @@ private:
 		// Per instance: how far its drawn pose moves any vertex from rest (m, its placement's scale), from the bones'
 		// reach (_pose_reach()). Skipped trees keep their last pose's.
 		LocalVector<float> sway;
+		// Per instance: how wide a joint of its drawn pose opens when the path tracer traces it as rigid bone parts
+		// (m, its placement's scale; _pose_joint_gap()), leaf flutter included.
+		LocalVector<float> joint_gap;
+		float published_part_error = -2.0f; // Last multimesh_set_rt_bone_part_error() value.
 		// The instances' broken, flattened and thrown state last published: a change is no sway (vertex_motion_bound),
 		// it redraws the cached shadow pages (bump_motion_version).
 		uint64_t damage_signature = 0;
@@ -378,6 +382,7 @@ private:
 	void _gather_waves();
 	void _solve_job(uint32_t p_index, int p_unused);
 	static float _pose_reach(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count, const Touch *p_touch);
+	static float _pose_joint_gap(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count);
 	void _publish_motion_bounds();
 	void _process(double p_delta);
 	void _update_snag(Target &r_target, uint32_t p_instance, const Transform3D &p_tree, const Vector3 &p_at, const class WorldFire *p_fire);

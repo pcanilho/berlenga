@@ -3438,6 +3438,12 @@ bool MeshStorage::_multimesh_is_rt_merged(RID p_multimesh) const {
 	return multimesh->rt_merged;
 }
 
+void MeshStorage::multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	multimesh->rt_bone_part_error = p_metres < 0.0f ? -1.0f : p_metres;
+}
+
 void MeshStorage::_multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);

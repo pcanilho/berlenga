@@ -1090,6 +1090,9 @@ struct RTRecordSplit {
 	// (mesh_set_rt_bone_parts()), is traced as rigid parts at its bones' poses instead of rigid whole in its bind
 	// pose: it keeps swaying without a capture (rigid-part-trees.md).
 	LocalVector<uint8_t> bone_parts;
+	// Per owner record: 1 when its joints would open under half a pixel as bone parts (multimesh_set_rt_bone_part_error()),
+	// so it is posed as parts rather than captured, whatever the budget.
+	LocalVector<uint8_t> posed_anyway;
 	uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Stamps::records).
 	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
 	LocalVector<float> distance_squared;

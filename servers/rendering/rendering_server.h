@@ -306,6 +306,7 @@ public:
 	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged) = 0;
 	virtual bool multimesh_is_rt_merged(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees) = 0;
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) = 0;
 	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const = 0;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const = 0;
 

@@ -200,6 +200,8 @@ public:
 	virtual void multimesh_set_rt_merged(RID p_multimesh, bool p_merged);
 	virtual bool multimesh_is_rt_merged(RID p_multimesh) const;
 	virtual void multimesh_set_rt_offscreen_cull(RID p_multimesh, float p_min_degrees);
+	// The widest a joint of its plants opens traced as rigid bone parts (RenderingServer.multimesh_set_rt_bone_part_error).
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) {}
 	virtual float multimesh_get_rt_offscreen_cull(RID p_multimesh) const;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const;
 

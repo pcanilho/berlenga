@@ -3258,6 +3258,14 @@
 				If [code]true[/code], the path tracer bakes all instances of [param multimesh] into one structure even above [member ProjectSettings.rendering/pathtracing/multimesh_merged_blas_max_triangles], and every node drawing the multimesh shares it as one top-level entry. Use it for a multimesh of many parts that make up one object drawn many times, such as the leafy shoots of a tree variant: as separate entries, each copy of the object would add every part. [method multimesh_set_rt_instanced] takes precedence.
 			</description>
 		</method>
+		<method name="multimesh_set_rt_bone_part_error">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="metres" type="float" />
+			<description>
+				Sets how wide, in metres, a joint of the multimesh's plants opens at most in their current poses when the path tracer traces them as rigid bone parts (see [method mesh_set_rt_bone_parts]): a bone's wood radius times its turn from its parent's, plus whatever its material moves a vertex that the parts do not carry. A plant whose opening looks under half a pixel is traced as posed parts instead of a per-plant capture. A negative value (the default) means unknown: only plants that rest for the capture budget are posed.
+			</description>
+		</method>
 		<method name="multimesh_set_rt_offscreen_cull">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />

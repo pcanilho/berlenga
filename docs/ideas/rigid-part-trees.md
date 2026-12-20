@@ -94,3 +94,19 @@ Source: nvpro-samples/vk_forest_ray_tracing 2c1831f8 (Apache 2.0).
 - One lavapipe segfault in the first run (no split active there: mesh LOD off) did not repeat in six runs since,
   under gdb or not.
 - Next: the half-pixel joint rule (step 3), so near plants past it stop being captured.
+
+## As built, step 3: the half-pixel joint rule (20 Dec)
+
+- TreeWind3D `_pose_joint_gap()`: per tree, over a stem's consecutive segment bones only (the joints raster blends,
+  `_skin_stem`; a branch starts on its own bone, so where it leaves its parent raster parts as the bone parts do),
+  the pivot's mismatch plus the wood radius times the turn between the two bones, plus the leaf flutter (parts trace
+  the bind pose without the material's vertex motion). Published per stand as
+  `RS.multimesh_set_rt_bone_part_error()` (on growth or a tenth's shrink); `_record_split_of()` poses a plant as parts
+  instead of capturing it where that opening is under 0.5 px (`MeshStorage::bone_parts_take`, the motion test's model).
+- Hazel (trees bench preset 5), lavapipe: 25 m/s gives 0.12 m (a segment turning 0.4 rad on its parent, attach 0.93
+  moving its pivot 7 cm); 8 m/s gives 7.5 cm, 3.2 cm of it flutter. Counting the branch forks too gave 0.65 m (a twig
+  at attach 0.07): wrong, since raster parts there the same way.
+- Finding: for this shrub the opening never gets under half a pixel before the 4 px motion rule already rests the
+  plant (the opening is about a quarter of the sway, the threshold an eighth). So the no-loss rule changes nothing
+  here; big trees in light wind are where it can act. The demo accepts 4.5 px of animation error. Whether a looser
+  joint tolerance is acceptable is a look call for the 4090 crops (section 4's C launch, every plant posed).

@@ -315,6 +315,7 @@ private:
 		bool rt_instanced = false; // Path tracing: one TLAS entry per record even under the merged BLAS triangle cap.
 		bool rt_merged = false; // Path tracing: one merged BLAS of all records even over the cap (multimesh_set_rt_merged).
 		float rt_offscreen_cull = 0.0f; // Path tracing, rt_instanced: records outside the view under this angle (degrees) are left out; 0 off.
+		float rt_bone_part_error = -1.0f; // multimesh_set_rt_bone_part_error(): metres, -1 unknown.
 		uint64_t records_version = 0; // Bumped with every DEPENDENCY_CHANGED_MULTIMESH_DATA, motion vectors or not.
 		// multimesh_mark_buffer_rd_changed(): one GPU->CPU copy of the records in flight at a time.
 		uint32_t rd_readback_ticket = 0; // Bumped by every allocation and every readback issued.
@@ -552,6 +553,13 @@ public:
 	// tolerance, as the far planes and the paper's instance merging (NVIDIA, massive dynamic foliage, HPG 2026).
 	static _FORCE_INLINE_ bool motion_rests(float p_bound, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
 		return p_bound >= 0.0f && p_mesh_lod_threshold > 0.0f && p_bound * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	// Whether a plant whose joints open at most p_error metres as rigid bone parts (multimesh_set_rt_bone_part_error())
+	// is posed as parts rather than captured: the opening under half a pixel, the motion test's screen model
+	// (docs/ideas/rigid-part-trees.md).
+	static constexpr float BONE_PARTS_PIXELS = 0.5f;
+	static _FORCE_INLINE_ bool bone_parts_take(float p_error, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_error >= 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * BONE_PARTS_PIXELS;
 	}
 	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
@@ -1121,6 +1129,14 @@ public:
 	_FORCE_INLINE_ uint32_t multimesh_bones_per_instance(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm ? mm->bones_per_instance : 1;
+	}
+
+	virtual void multimesh_set_rt_bone_part_error(RID p_multimesh, float p_metres) override;
+	// The widest a joint of its plants opens when traced as rigid bone parts (multimesh_set_rt_bone_part_error()); -1
+	// unknown.
+	_FORCE_INLINE_ float multimesh_rt_bone_part_error(RID p_multimesh) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm ? mm->rt_bone_part_error : -1.0f;
 	}
 
 	_FORCE_INLINE_ float multimesh_rt_offscreen_cull(RID p_multimesh) const {

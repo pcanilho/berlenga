@@ -2936,7 +2936,8 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		for (uint32_t r = 0; r < split.rests.size(); r++) {
 			const bool rests = split.rests_anyway[r] || bone_parts_all || split.distance_squared[r] >= capture_budget.distance_squared;
 			split.rests[r] = rests ? 1 : 0;
-			split.bone_parts[r] = bone_parts_on && rests && !split.rests_anyway[r] ? 1 : 0;
+			const bool posed_anyway = r < split.posed_anyway.size() && split.posed_anyway[r];
+			split.bone_parts[r] = bone_parts_on && rests && (!split.rests_anyway[r] || posed_anyway) ? 1 : 0;
 			if (!rests) {
 				split.captured.push_back(r);
 				hash = hash_murmur3_one_64(r, hash);
@@ -3017,6 +3018,16 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 	split->rests.resize(owner.count);
 	split->rests_anyway.resize(owner.count);
 	split->distance_squared.resize(owner.count);
+	split->posed_anyway.resize(owner.count);
+	// Rigged plants whose joints open under half a pixel as bone parts are posed so rather than captured.
+	float part_error = -1.0f;
+	if (!parts && mesh_storage->mesh_get_surface_count(owner_mesh) > 0) {
+		const Vector3i *bone_parts = nullptr;
+		uint32_t bone_part_count = 0;
+		if (mesh_storage->mesh_surface_get_rt_bone_parts(mesh_storage->mesh_get_surface(owner_mesh, 0u), bone_parts, bone_part_count).is_valid()) {
+			part_error = mesh_storage->multimesh_rt_bone_part_error(owner_records);
+		}
+	}
 	const AABB plant_box = mesh_storage->mesh_get_aabb(owner_mesh);
 	const float rest_distance_squared = rest_view.distance * rest_view.distance;
 	for (uint32_t r = 0; r < owner.count; r++) {
@@ -3031,8 +3042,15 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 			const Vector3 lod_nearest = p_lod.camera.clamp(box.position, box.position + box.size);
 			rests = RendererRD::MeshStorage::motion_rests(inst->motion_bound, inst->lod_bias, lod_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier, p_lod.threshold);
 		}
+		bool posed = false;
+		static const bool posed_on = OS::get_singleton()->get_environment("RT_BONE_PARTS") != "0"; // The A/B, as below.
+		if (!rests && posed_on && part_error >= 0.0f) {
+			const Vector3 part_nearest = p_lod.camera.clamp(box.position, box.position + box.size);
+			posed = RendererRD::MeshStorage::bone_parts_take(part_error, inst->lod_bias, part_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier, p_lod.threshold);
+		}
+		split->posed_anyway[r] = posed ? 1 : 0;
 		split->distance_squared[r] = distance_squared;
-		split->rests_anyway[r] = rests ? 1 : 0;
+		split->rests_anyway[r] = rests || posed ? 1 : 0;
 		split->rests[r] = 0;
 	}
 	return split;
