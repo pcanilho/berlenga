@@ -121,6 +121,9 @@ public:
 		uint64_t deformation = 0; // Compared for every shader.
 		uint64_t instances = 0; // Compared for every shader.
 		uint64_t source = 0; // Any change rebuilds.
+		// The owner records a capture of some only holds (plant-assemblies.md 7c, 7e): a change rebuilds, the last
+		// capture traced until then (RTCaptureState::records).
+		uint64_t records = 0;
 		uint32_t mode_version = 0; // Any change rebuilds.
 	};
 
@@ -140,7 +143,7 @@ public:
 	}
 
 	static constexpr Recapture needs_recapture(bool p_has_capture, const Stamps &p_previous, const Stamps &p_current, uint32_t p_dependencies) {
-		if (!p_has_capture || p_previous.mode_version != p_current.mode_version || p_previous.source != p_current.source) {
+		if (!p_has_capture || p_previous.mode_version != p_current.mode_version || p_previous.source != p_current.source || p_previous.records != p_current.records) {
 			return RECAPTURE_REBUILD;
 		}
 		if ((changed_dependencies(p_previous, p_current) & p_dependencies) != 0 || p_previous.deformation != p_current.deformation ||
@@ -195,6 +198,7 @@ public:
 		// A capture of some owner records only (RenderRaytracing::RecordSplit, plant-assemblies.md step 7c): the hash
 		// of their list, so a capture of another set of records is rebuilt. 0: every owner record.
 		uint64_t records_hash = 0;
+		uint32_t records_total = 0; // With records_hash: the copies all owner records would take.
 
 		constexpr uint64_t point_count() const { return uint64_t(vertex_count) * instance_count; }
 		constexpr uint64_t point_index(uint32_t p_instance, uint32_t p_vertex) const { return uint64_t(p_instance) * vertex_count + p_vertex; }

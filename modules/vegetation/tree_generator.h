@@ -608,6 +608,9 @@ public:
 		for (BarkSet &b : shared_bark_sets) {
 			b = BarkSet();
 		}
+		for (Ref<Texture2D> &t : loaded_bark_textures) {
+			t.unref();
+		}
 		MutexLock lock(shared_shader_mutex);
 		shared_shaders.clear();
 	}
@@ -811,6 +814,9 @@ public:
 	// The live shared shader for a tree shader loaded from the world cache (its meta _tree_shader_key holds the code it
 	// was shared under): one Shader object per code across cached and grown trees, and its fire code when a fire publishes.
 	static Ref<Shader> shared_shader_for_loaded(const Ref<Shader> &p_loaded);
+	// The live bark or moss texture (shared by every generator in the process) for one in a set loaded from the
+	// world cache, by its _tree_bark_texture key; the first loaded copy stands for it until a generator builds it.
+	static Ref<Texture2D> shared_texture_for_loaded(const Ref<Texture2D> &p_loaded);
 	// The share of a crown's lobes kept with p_leaves of its leaves on (Beer's law over leaves and wood, trees.md 8h);
 	// the crown hull and VegetationField3D's far trees thin by it alike.
 	static float crown_cover_share(float p_leaves);
@@ -1189,8 +1195,9 @@ private:
 	// every generator (each new generator rebuilt them, about half a second a kind).
 	static BarkSet shared_bark_sets[BARK_MAX + 1]; // BARK_MAX: the moss set.
 	static Mutex shared_bark_mutex;
+	static Ref<Texture2D> loaded_bark_textures[(BARK_MAX + 1) * 3]; // Copies from loaded sets, by _tree_bark_texture.
 	static bool _shared_bark_get(int p_slot, BarkSet &r_set);
-	static void _shared_bark_put(int p_slot, const BarkSet &p_set);
+	static void _shared_bark_put(int p_slot, BarkSet &r_set);
 	const BarkSet &_moss_set();
 	static BarkKind _bark_kind(Preset p_preset);
 	static float _bark_tile_of(BarkKind p_kind) { return p_kind == BARK_CORK ? 1.2f : (p_kind == BARK_PINASTER ? 1.8f : BARK_TILE); } // Metres one tile of this family covers.

@@ -3826,9 +3826,12 @@ void GI::free() {
 	}
 }
 
-Ref<GI::SDFGI> GI::create_sdfgi(RID p_env, const Vector3 &p_world_position, uint32_t p_requested_history_size) {
+Ref<GI::SDFGI> GI::create_sdfgi(RID p_env, const Vector3 &p_world_position, uint32_t p_requested_history_size, uint32_t p_cascade_size) {
 	Ref<SDFGI> sdfgi;
 	sdfgi.instantiate();
+	// Probes stay PROBE_DIVISOR + 1 per axis, so a smaller cascade keeps them PROBE_DIVISOR voxels apart or less.
+	ERR_FAIL_COND_V(p_cascade_size < uint32_t(SDFGI::PROBE_DIVISOR) * 2 || !Math::is_power_of_2(p_cascade_size), Ref<SDFGI>());
+	sdfgi->cascade_size = p_cascade_size;
 
 	sdfgi->create(p_env, p_world_position, p_requested_history_size, this);
 
