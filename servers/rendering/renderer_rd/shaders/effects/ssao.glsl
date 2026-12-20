@@ -184,12 +184,24 @@ float calculate_pixel_obscurance(vec3 p_pixel_normal, vec3 p_hit_delta, float p_
 	return max(0, NdotD - params.horizon_angle_threshold) * falloff_mult;
 }
 
+// Dynamic resolution: screen_size is the part of the screen rendered this frame (the whole screen without it).
+// Keeps a sample inside that part's deinterleaved texels, so it never reads depth left over from a larger frame.
+vec2 rendered_sample_uv(vec2 p_uv) {
+	const int texel_div = 2 * params.size_multiplier;
+	const vec2 rendered = vec2((params.screen_size + texel_div - 1) / texel_div);
+	if (all(greaterThan(rendered, 1.0 / params.half_screen_pixel_size - 0.5))) {
+		return p_uv;
+	}
+	return min(p_uv, (rendered - 0.5) * params.half_screen_pixel_size);
+}
+
 void SSAO_tap_inner(const int p_quality_level, inout float r_obscurance_sum, inout float r_weight_sum, const vec2 p_sampling_uv, const float p_mip_level, const vec3 p_pix_center_pos, vec3 p_pixel_normal, const float p_fallof_sq, const float p_weight_mod) {
+	const vec2 sampling_uv = rendered_sample_uv(p_sampling_uv);
 	// get depth at sample
-	float viewspace_sample_z = textureLod(source_depth_mipmaps, vec3(p_sampling_uv, params.pass), p_mip_level).x;
+	float viewspace_sample_z = textureLod(source_depth_mipmaps, vec3(sampling_uv, params.pass), p_mip_level).x;
 
 	// convert to viewspace
-	vec3 hit_pos = NDC_to_view_space(p_sampling_uv.xy, viewspace_sample_z).xyz;
+	vec3 hit_pos = NDC_to_view_space(sampling_uv.xy, viewspace_sample_z).xyz;
 	vec3 hit_delta = hit_pos - p_pix_center_pos;
 
 	float obscurance = calculate_pixel_obscurance(p_pixel_normal, hit_delta, p_fallof_sq);
@@ -312,7 +324,7 @@ float vb_visibility(int p_quality_level, const vec2 p_screen_pos, const vec3 p_p
 				if (dot(offset, offset) < 0.25) {
 					continue;
 				}
-				vec2 sample_uv = p_screen_pos + offset * params.half_screen_pixel_size;
+				vec2 sample_uv = rendered_sample_uv(p_screen_pos + offset * params.half_screen_pixel_size);
 				float mip = (p_quality_level < SSAO_DEPTH_MIPS_ENABLE_AT_QUALITY_PRESET) ? 0.0 : max(0.0, log2(length(offset)) + p_mip_offset);
 				float sample_z = textureLod(source_depth_mipmaps, vec3(sample_uv, params.pass), mip).x;
 				vec3 front = NDC_to_view_space(sample_uv, sample_z) - p_pos;

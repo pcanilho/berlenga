@@ -397,22 +397,31 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 		texture_name = RB_TEX_BACK_COLOR;
 	}
 
+	// Dynamic resolution: only the rendered part (top left) is copied, and each level's mip of it, which lookups reach
+	// at the part's share of the UVs (multiview_uv(), scene_forward_clustered.glsl).
+	const Size2i rendered = rb->get_render_size();
+	const bool part = can_use_storage && rendered.x > 0 && rendered.y > 0 && rendered != size;
+	const Size2i copy_size = part ? rendered.min(size) : size;
+
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID texture = rb->get_internal_texture(v);
 		int mipmaps = int(rb->get_texture_format(RB_SCOPE_BUFFERS, texture_name).mipmaps);
 		RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, 0);
 
 		if (can_use_storage) {
-			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, copy_size.x, copy_size.y));
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache(dest);
-			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y));
 		}
 
 		for (int i = 1; i < mipmaps; i++) {
 			RID source = dest;
 			dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, i);
 			Size2i msize = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, texture_name, i);
+			if (part) {
+				msize = Size2i(MAX(1, copy_size.x >> i), MAX(1, copy_size.y >> i)).min(msize);
+			}
 
 			if (can_use_storage) {
 				copy_effects->make_mipmap(source, dest, msize);
@@ -623,6 +632,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				bool force_lowres_depth = false;
 #endif
 				buffers.depth_texture = (has_reconstructed_depth && !force_lowres_depth) ? rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_RECONSTRUCTED_DEPTH, i, 0) : rb->get_depth_texture(i);
+				// Dynamic resolution: past the upscaler the colour covers the view, the depth only its rendered part.
+				const Size2i render_size = rb->get_render_size();
+				buffers.depth_uv_scale = (use_upscaled_texture && render_size.x > 0 && render_size.y > 0 && render_size != rb->get_internal_size()) ? Vector2(render_size) / Vector2(rb->get_internal_size()) : Vector2(1, 1);
 
 				// In stereo p_render_data->z_near and p_render_data->z_far can be offset for our combined frustum.
 				float z_near = p_render_data->scene_data->view_projection[i].get_z_near();
@@ -681,10 +693,11 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			const float high = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/histogram_high_percent") * 0.01f;
 			const float dark_luminance = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/dark_scene_luminance");
 			const float dark_strength = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/dark_scene_strength");
-			metered = luminance->luminance_histogram_metering(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, low, high, dark_luminance, dark_strength, set_immediate);
+			metered = luminance->luminance_histogram_metering(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, low, high, dark_luminance, dark_strength, set_immediate);
 		}
 		if (!metered) {
-			luminance->luminance_reduction(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, set_immediate);
+			// Dynamic resolution: only the part rendered this frame (the whole internal size otherwise).
+			luminance->luminance_reduction(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, set_immediate);
 		}
 
 		// Swap final reduce with prev luminance.
@@ -694,7 +707,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		const float local_highlight = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/local_highlight_contrast");
 		const float local_shadow = GLOBAL_GET_CACHED(float, "rendering/camera/auto_exposure/local_shadow_contrast");
 		if ((local_highlight != 1.0f || local_shadow != 1.0f) && rb->get_view_count() == 1) {
-			local_exposure_grid = luminance->local_exposure_grid(rb->get_internal_texture(), rb->get_internal_size(), luminance_buffers);
+			local_exposure_grid = luminance->local_exposure_grid(rb->get_internal_texture(), rb->get_render_size(), luminance_buffers);
 		}
 
 		RenderingServerDefault::redraw_request(); // Redraw all the time if auto exposure rendering is on.
