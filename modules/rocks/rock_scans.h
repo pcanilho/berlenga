@@ -64,8 +64,8 @@ inline Ref<Texture2D> rock_scan_texture(const String &p_path, bool p_normal, Vec
 		*r_mean = r_mean->max(Vector3(0.001, 0.001, 0.001));
 	}
 	img->generate_mipmaps(p_normal);
-	// BC7 as an import would (scan_texture_bc7.h); normal maps stay uncompressed (BC7 keeps 30-42 dB of them).
-	return p_normal ? ImageTexture::create_from_image(img) : scan_texture_create(img);
+	// Block compressed as an import would (scan_texture_bc7.h): BC5 for the normal map, BC7 for the rest.
+	return p_normal ? scan_texture_create_normal(img) : scan_texture_create(img);
 }
 
 // One section of <dir>/scans.cfg (scan = folder and file prefix, tile = metres, normal = strength).
