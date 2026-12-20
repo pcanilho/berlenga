@@ -13,7 +13,8 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // the 3x4 row-major transform, custom index (24 bits) and mask, hit group offset (24 bits) and flags, the BLAS address.
 // With partitioned TLASes, as Vulkan's partitioned write records (26 words, VK_NV_partitioned_acceleration_structure):
 // the transform, an unused explicit box, id, mask, hit group offset, flags, instance index (params.key_base + record),
-// partition (global) and the BLAS address. One workgroup per job: a cage of one drawn instance, at the level the CPU picked (docs/ideas/cage-lod.md) from the
+// partition (acceleration_structure_tlas_place_gpu_records()) and the BLAS address. One workgroup per job: a cage of
+// one drawn instance, at the level the CPU picked (docs/ideas/cage-lod.md) from the
 // errors this pass writes: per coarser level, how far its motion strays from L0's at L0's corners.
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Arena {
@@ -44,7 +45,7 @@ struct Job {
 	uint record_count; // Its level's tet count.
 	uint fine_corners; // L0's corners come first.
 	uint level; // Picked on the CPU from earlier frames' errors.
-	uint partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
+	uint ptlas_partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
 };
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer Jobs {
@@ -180,7 +181,7 @@ void main() {
 			records.words[w + 20u] = job.sbt_flags_word & 0x00FFFFFFu;
 			records.words[w + 21u] = (job.sbt_flags_word >> 24u) & 0xFu;
 			records.words[w + 22u] = params.key_base + record;
-			records.words[w + 23u] = job.partition;
+			records.words[w + 23u] = job.ptlas_partition;
 			records.words[w + 24u] = address.x;
 			records.words[w + 25u] = address.y;
 		} else {

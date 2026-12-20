@@ -47,7 +47,7 @@ struct Job {
 	uvec2 blas[MAX_LEVELS]; // Per level, its BLAS as a record holds it.
 	float switches[MAX_LEVELS]; // Level l + 1 from switches[l] * record scale on (mesh space distance per scale).
 	float cull_tan; // Offscreen cull: tangent of the angle, 0 when the copies aren't culled.
-	uint partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
+	uint ptlas_partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
 	uint pad[2];
 };
 
@@ -174,7 +174,7 @@ void main() {
 		records.words[w + 20u] = sbt_flags & 0x00FFFFFFu;
 		records.words[w + 21u] = (sbt_flags >> 24u) & 0xFu;
 		records.words[w + 22u] = params.key_base + r;
-		records.words[w + 23u] = job.partition;
+		records.words[w + 23u] = job.ptlas_partition;
 		records.words[w + 24u] = address.x;
 		records.words[w + 25u] = address.y;
 	} else {
