@@ -378,6 +378,12 @@ public:
 
 	virtual bool is_vrs_supported() const;
 	virtual bool is_dynamic_gi_supported() const;
+	// SDFGI alone: true wherever dynamic GI is, and on Mobile when rendering/global_illumination/sdfgi/mobile/enabled is on.
+	virtual bool is_sdfgi_supported() const;
+
+	virtual int sdfgi_get_pending_region_count(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
+	virtual AABB sdfgi_get_pending_region_bounds(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const override;
+	virtual uint32_t sdfgi_get_pending_region_cascade(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const override;
 	virtual bool is_volumetric_supported() const;
 	virtual uint32_t get_max_elements() const;
 
