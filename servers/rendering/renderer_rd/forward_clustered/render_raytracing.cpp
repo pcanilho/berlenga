@@ -812,6 +812,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		sky_composite_shader.pipeline = RD::get_singleton()->compute_pipeline_create(sky_composite_shader.version_shader);
 	}
 
+	// RR diffuse albedo guide fade (forest demo item 17).
+	{
+		Vector<String> flatten_modes;
+		flatten_modes.push_back("\n");
+		guide_flatten_shader.shader.initialize(flatten_modes);
+		guide_flatten_shader.version = guide_flatten_shader.shader.version_create();
+		guide_flatten_shader.version_shader = guide_flatten_shader.shader.version_get_shader(guide_flatten_shader.version, 0);
+		guide_flatten_shader.pipeline = RD::get_singleton()->compute_pipeline_create(guide_flatten_shader.version_shader);
+	}
+
 	// TLAS records of instanced MultiMesh copies.
 	{
 		Vector<String> modes;
@@ -893,6 +903,9 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	if (sky_composite_shader.version.is_valid()) {
 		sky_composite_shader.shader.version_free(sky_composite_shader.version);
+	}
+	if (guide_flatten_shader.version.is_valid()) {
+		guide_flatten_shader.shader.version_free(guide_flatten_shader.version);
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
@@ -1268,6 +1281,59 @@ void RenderRaytracing::sky_after_trace_composite(RenderSceneBuffersRD *p_render_
 
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, sky_composite_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+	rd->compute_list_end();
+}
+
+void RenderRaytracing::dlss_rr_flatten_albedo_guide(RenderSceneBuffersRD *p_render_buffers, const Projection &p_projection) {
+	ERR_FAIL_NULL(p_render_buffers);
+	const float strength = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/rr_albedo_guide_flatten"), 0.0f, 1.0f);
+	if (strength <= 0.0f || !guide_flatten_shader.pipeline.is_valid() || !dlss_rr_has_buffers(p_render_buffers) ||
+			!rt_has_depth_texture(p_render_buffers) || p_render_buffers->get_view_count() != 1) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const Size2i size = p_render_buffers->get_internal_size();
+
+	thread_local LocalVector<RD::Uniform> uniforms;
+	uniforms.clear();
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 0;
+	u.append_id(dlss_rr_get_diffuse_albedo(p_render_buffers));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 1;
+	u.append_id(rt_get_depth_texture(p_render_buffers));
+	uniforms.push_back(u);
+	RID set = UniformSetCacheRD::get_singleton()->get_cache_vec(guide_flatten_shader.version_shader, 0, uniforms);
+
+	// A pixel's world footprint at view distance d: d x 2 tan(fovy / 2) / height for a perspective camera
+	// (columns[1][1] = 1 / tan(fovy / 2)), a constant 2 / (columns[1][1] x height) for an orthogonal one.
+	const bool orthogonal = p_projection.columns[3][3] != 0.0;
+	const float footprint = 2.0f / (float(Math::abs(p_projection.columns[1][1])) * float(MAX(size.y, 1)));
+	struct {
+		float inv_projection[16];
+		int32_t size[2];
+		float strength;
+		float pixel_angle;
+		float pixel_width;
+		float pad[3];
+	} push;
+	static_assert(sizeof(push) == 96);
+	RendererRD::MaterialStorage::store_camera(p_projection.inverse(), push.inv_projection);
+	push.size[0] = size.x;
+	push.size[1] = size.y;
+	push.strength = strength;
+	push.pixel_angle = orthogonal ? 0.0f : footprint;
+	push.pixel_width = orthogonal ? footprint : 0.0f;
+	push.pad[0] = push.pad[1] = push.pad[2] = 0.0f;
+
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, guide_flatten_shader.pipeline);
 	rd->compute_list_bind_uniform_set(list, set, 0);
 	rd->compute_list_set_push_constant(list, &push, sizeof(push));
 	rd->compute_list_dispatch_threads(list, size.x, size.y, 1);

@@ -1167,6 +1167,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			dlss_rr_guides.specular_albedo = raytracing->dlss_rr_get_specular_albedo(rb.ptr());
 			dlss_rr_guides.normal_roughness = raytracing->dlss_rr_get_normal_roughness(rb.ptr());
 			dlss_rr_guides.specular_motion_vectors = raytracing->dlss_rr_get_specular_motion_vectors(rb.ptr());
+			if (scale_type == SCALE_3D_DLSS) {
+				RENDER_TIMESTAMP("PT RR Albedo Guide Fade");
+				raytracing->dlss_rr_flatten_albedo_guide(rb.ptr(), p_render_data->scene_data->get_cam_projection());
+			}
 		}
 		_render_3d_upscaling(p_render_data, scale_type, using_taa, time_step, dlss_rr_guides);
 		if (transparency_layer) {

@@ -48,6 +48,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_rr_guide_flatten.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
@@ -2122,6 +2123,12 @@ private:
 		RID version_shader;
 		RID pipeline;
 	} sky_composite_shader;
+	struct GuideFlattenShader {
+		RaytracingRrGuideFlattenShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} guide_flatten_shader;
 	// Instanced MultiMesh copies whose TLAS records the GPU writes from their record buffer
 	// (rendering/pathtracing/gpu_tlas_records, multimesh_tlas_records.glsl; docs/ideas/gpu-tlas-records.md). Their
 	// records sit in the cage block (record_first counts on from cage_record_count) and share one entry per level and
@@ -2923,6 +2930,9 @@ public:
 	RID dlss_rr_get_specular_albedo(RenderSceneBuffersRD *p_render_buffers) const;
 	RID dlss_rr_get_normal_roughness(RenderSceneBuffersRD *p_render_buffers) const;
 	RID dlss_rr_get_specular_motion_vectors(RenderSceneBuffersRD *p_render_buffers) const;
+	// Fades the diffuse albedo guide toward grey where a pixel covers more than a leaf, before RR reads it
+	// (rendering/pathtracing/rr_albedo_guide_flatten; forest demo item 17). p_projection is the trace's.
+	void dlss_rr_flatten_albedo_guide(RenderSceneBuffersRD *p_render_buffers, const Projection &p_projection);
 
 	BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() const;
 

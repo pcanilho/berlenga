@@ -169,11 +169,21 @@ worth porting), **skip** (not worth it here, with the reason).
     pixel), the diffuse albedo guide fades toward grey: RR divides the beauty by that guide, and a guide that lands on
     a different leaf each frame makes RR blotch in shaded canopy. Costs some canopy micro-contrast, ramped so near
     foliage keeps the true guide.
-    Fork: **gap, small**. The fork writes the true albedo at any distance. Candidate for the far canopy crawl, judged
-    by a 4090 A/B (it trades contrast, so the no-visual-loss rule decides).
+    Fork: **ported (step 5a, off until the 4090 A/B)**. The demo applies it to every primary hit, not only foliage
+    (raytrace_beauty_gi.rgen.glsl, `dlssGuideFlattenMax * smoothstep(0.02, 0.15, hitT * pixelAngle)`), on by
+    default at 0.5 (`RendererSettings::kDlssGuideFlattenMax`; "the stability gain flattens out above ~0.75"). The
+    fork runs it as a small compute pass after the trace and before RR (raytracing_rr_guide_flatten.glsl), so
+    every path that writes the guide (hits, peels, mirror replacement, raster first hits) is covered by one rule;
+    setting `rendering/pathtracing/rr_albedo_guide_flatten` (default 0 = true guide; the demo's value is 0.5). It
+    trades far micro-contrast, so the no-visual-loss rule waits for the 4090 crops.
 18. **Guide cleanup before RR.** Depth snapped to log-spaced levels (foliage fragments share a depth), 3x3 weighted
     normal median across depth edges only, roughness and specular albedo clamps, motion vectors dilated from the
-    nearest fragment in 3x3 (thin geometry). Fork: **gap, small** (motionVectorsDilated is false; no filtering).
+    nearest fragment in 3x3 (thin geometry). Fork: **not ported**. The demo ships the pass switched off
+    (`GuideCleanup::enabled{false}` in src/postprocess/guide_cleanup.hpp, an ImGui checkbox only; no scene config
+    turns it on), with roughness and specular clamps off even when enabled. Its motion vector dilation duplicates
+    what DLSS does itself when Streamline's `motionVectorsDilated` is false (the fork's setting, dlss.cpp), and the
+    depth snap and normal median alter guides the fork's no-visual-loss rule protects. Revisit only if the 4090
+    crops show RR history loss on needles that item 17 does not fix.
 19. **Aerial perspective after RR.** The fog is marched after the surface trace at reduced resolution; its
     transmittance rides through DLSS in the colour alpha (alpha upscaling averages it), and the haze is composited
     after the resolve. Fork: to check against the fork's fog order under RR.
