@@ -114,9 +114,16 @@ worth porting), **skip** (not worth it here, with the reason).
     instanced at all: a bake traces each group top-down and stores its height and material as a delta map, XORed into
     the live stamp map when the group enters or leaves that state (XOR undoes itself, no bookkeeping). The terrain
     tessellator reads the stamp map, so the far canopy of herbs is relief and colour of the ground.
-    Fork: **partial**. Far ground takes plant cover colour in the material (terrain-material.md, 11 Nov) and the far
-    grass gap work (PR 571) matches raster and PT tone, but far grass keeps its instances in PT. Stamps need a terrain
-    whose ray geometry changes cheaply (item 11).
+    Fork: **have** (re-checked 20 Dec, step 3). The demo stamps a small plant (type below medium) once its height is
+    under 4 px at 1080p and 60 degrees (`terrainStampingDisplacementErrorInPixels`, plant_lod_bake.cpp; height x
+    234), and not before the stamp map's texel is under 4 px (2.5 m texels at its 0.4 texel/m: past about 585 m).
+    For a 0.4 m sward that is about 94 m. The fork's grass ends sooner (meadow radius 50 m, blades thinned per blade
+    from 60% of it), and small plants stop at `detail_pixels` 3 px. Past them the fork already has the stamp's
+    content: `far_shell` (GrassField3D and VegetationField3D, default on, to 500 m) drapes one surface over the
+    ground at the cover's expected height in its far colour, from each cell's rules, so there is no per-plant
+    instance left in the range where the demo stamps, and nothing to measure against an aggregate for grass. The
+    XOR delta maps are the demo's bookkeeping for groups that switch state; the shell is rebuilt from rules
+    instead. Not ported.
 
 ### Terrain geometry
 
@@ -181,7 +188,8 @@ worth porting), **skip** (not worth it here, with the reason).
 1. **Partitioned TLAS on main** with count-driven quadtree partitions and GPU-written writes (items 1-2). The
    measured -25%, and the base for 3, 4 and 5. Starts from the Mega branch code, re-cut on current main.
 2. **Far aggregation** (item 9): rested trees' planes merged per cell; grass far field measured both ways
-   (aggregate vs stamps) before choosing.
+   (aggregate vs stamps) before choosing. Measured 20 Dec: no grass instances lie where the demo would stamp
+   (item 10), the far shell already covers it.
 3. **Terrain: adaptive tessellated displacement into cluster templates** for Landscape3D (items 11-12), from the
    Mega branch's dicing and templates, with the demo's coarse/fine/split tiling and rate controller; stamps
    (item 10) ride on it.
