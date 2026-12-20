@@ -2287,7 +2287,7 @@ private:
 	// True when _commit_capture would return a binding for p_surf, without committing.
 	bool _peek_captured(const void *p_surf, const LocalVector<RTCaptureRequest> &p_captures) const;
 	CaptureBinding *_commit_capture(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded);
-	CaptureBinding *_commit_binding(CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded);
+	CaptureBinding *_commit_binding(const void *p_surf, CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded);
 	void _fill_captured_source(const void *p_surf, CaptureBinding &p_binding, const RTCaptureRequest *p_recorded, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_source(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_mm(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RID &r_entry, RTSchedulerAction &r_action, RTMergeBakeInputs &r_bake);

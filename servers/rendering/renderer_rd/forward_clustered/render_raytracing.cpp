@@ -6047,10 +6047,10 @@ void RenderRaytracing::_reserve_capture_arena(uint64_t p_size) {
 // surface has no capture to trace. r_recorded is the request recorded this view; null when the entry keeps its last capture.
 RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_capture(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded) {
 	r_recorded = nullptr;
-	return _commit_binding(_capture_binding(p_surf), r_captures, r_recorded);
+	return _commit_binding(p_surf, _capture_binding(p_surf), r_captures, r_recorded);
 }
 
-RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_binding(CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded) {
+RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_binding(const void *p_surf, CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded) {
 	r_recorded = nullptr;
 	CaptureBinding *binding = p_binding;
 	if (!binding) {
@@ -6117,7 +6117,7 @@ void RenderRaytracing::get_dice_record_sources(const void *p_surf, LocalVector<R
 	for (uint32_t b = first ? *first : UINT32_MAX; b != UINT32_MAX; b = dice_record_bindings[b].next_record) {
 		CaptureBinding &binding = dice_record_bindings[b];
 		RTCaptureRequest *recorded = nullptr;
-		if (!_commit_binding(&binding, r_captures, recorded) || !recorded) {
+		if (!_commit_binding(p_surf, &binding, r_captures, recorded) || !recorded) {
 			continue;
 		}
 		RTDeformedGeometrySource source;
@@ -7795,12 +7795,6 @@ static void _rt_keyed_changes(LocalVector<uint32_t> &r_changed, uint32_t p_end, 
 Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, const LocalVector<RID> &p_dirty_blas_list, const LocalVector<RID> &p_dirty_blas_update_list) {
 	RENDER_TIMESTAMP("Acceleration Structure Build");
 
-	// Every cluster BLAS this frame's TLAS references, after the captures and merges that wrote their positions.
-	if (clusters.is_enabled()) {
-		RENDER_TIMESTAMP("Cluster Acceleration Structures");
-		const Error cluster_err = clusters.flush();
-		ERR_FAIL_COND_V_MSG(cluster_err != OK, cluster_err, "Cluster acceleration structure build failed; skipping path tracing for this frame.");
-	}
 	// Diced surfaces' cluster BLASes (tessellation pattern templates), after the copies of their captured points.
 	if (dicer) {
 		const Error dice_err = dicer->flush_clusters();
