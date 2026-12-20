@@ -119,6 +119,12 @@ private:
 			RID index_array;
 			uint32_t index_count = 0;
 
+			// mesh_set_rt_bone_parts(): the surface's triangles grouped by the bone that carries most of their weight,
+			// for the path tracer's rigid bone parts (docs/ideas/rigid-part-trees.md). The index buffer holds the same
+			// indices, in the index buffer's format, reordered part by part; each part is (bone, first index, count).
+			RID rt_bone_part_index_buffer;
+			LocalVector<Vector3i> rt_bone_parts;
+
 			struct LOD {
 				float edge_length = 0.0;
 				uint32_t index_count = 0;
@@ -206,6 +212,8 @@ private:
 		bool cluster_lod_off = false;
 		// No clusters at all for surfaces added from now on (mesh_set_no_clusters()).
 		bool clusters_off = false;
+		// Bone parts for the path tracer on every skinned surface (mesh_set_rt_bone_parts()).
+		bool rt_bone_parts = false;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -487,6 +495,19 @@ public:
 	// Renderer-internal meshes the GPU writes (a path tracer dice mesh): their arrays are zeros when added, so a
 	// cluster build would cluster nothing, and on a small CPU it holds the low-priority workers pipeline compiles wait on.
 	void mesh_set_no_clusters(RID p_mesh);
+	// The path tracer may trace this mesh's skinned surfaces as rigid bone parts, one shared BLAS per part posed by its
+	// bone (docs/ideas/rigid-part-trees.md): each triangle goes to the bone with the largest summed weight over its
+	// vertices. Existing surfaces are grouped from a read-back of their buffers, surfaces added later as they come.
+	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) override;
+	// The surface's bone parts (mesh_set_rt_bone_parts()): the reordered index buffer and its parts (bone, first
+	// index, index count); RID() and no parts when it has none.
+	_FORCE_INLINE_ RID mesh_surface_get_rt_bone_parts(void *p_surface, const Vector3i *&r_parts, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		r_parts = s->rt_bone_parts.ptr();
+		r_count = s->rt_bone_parts.size();
+		return s->rt_bone_part_index_buffer;
+	}
+	static void group_rt_bone_parts(const uint8_t *p_skin, uint32_t p_skin_stride, bool p_eight_weights, const uint8_t *p_indices, uint32_t p_index_count, bool p_index_16, Vector<uint8_t> &r_indices, LocalVector<Vector3i> &r_parts);
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
 	// Its parts' box (RenderingServer.mesh_set_parts) in mesh space, merged into mesh_get_aabb().

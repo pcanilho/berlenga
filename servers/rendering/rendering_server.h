@@ -248,6 +248,7 @@ public:
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) = 0;
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) = 0;
+	virtual void mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;

@@ -924,6 +924,14 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		s->index_buffer_size = new_surface.index_data.size();
 		s->index_count = new_surface.index_count;
 		s->index_array = RD::get_singleton()->index_array_create(s->index_buffer, 0, s->index_count);
+		if (mesh->rt_bone_parts && new_surface.skin_data.size() && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES) {
+			const bool eight = new_surface.format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS;
+			Vector<uint8_t> parted;
+			group_rt_bone_parts(new_surface.skin_data.ptr(), new_surface.skin_data.size() / new_surface.vertex_count, eight, new_surface.index_data.ptr(), new_surface.index_count, is_index_16, parted, s->rt_bone_parts);
+			if (!s->rt_bone_parts.is_empty()) {
+				s->rt_bone_part_index_buffer = RD::get_singleton()->index_buffer_create(new_surface.index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, parted, false, requested_storage_flag);
+			}
+		}
 		if (new_surface.lods.size()) {
 			s->lods = memnew_arr(Mesh::Surface::LOD, new_surface.lods.size());
 			s->lod_count = new_surface.lods.size();
@@ -1055,6 +1063,9 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	}
 	if (s.skin_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.skin_buffer);
+	}
+	if (s.rt_bone_part_index_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(s.rt_bone_part_index_buffer);
 	}
 	if (s.versions) {
 		memfree(s.versions); // reallocs, so free with memfree.
@@ -1282,6 +1293,120 @@ void MeshStorage::mesh_set_no_clusters(RID p_mesh) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	mesh->clusters_off = true;
+}
+
+void MeshStorage::group_rt_bone_parts(const uint8_t *p_skin, uint32_t p_skin_stride, bool p_eight_weights, const uint8_t *p_indices, uint32_t p_index_count, bool p_index_16, Vector<uint8_t> &r_indices, LocalVector<Vector3i> &r_parts) {
+	r_parts.clear();
+	r_indices.clear();
+	const uint32_t weights = p_eight_weights ? 8 : 4;
+	const uint32_t triangles = p_index_count / 3;
+	if (triangles == 0 || p_skin_stride < weights * 4) {
+		return;
+	}
+	auto index = [&](uint32_t p_i) -> uint32_t {
+		return p_index_16 ? uint32_t(reinterpret_cast<const uint16_t *>(p_indices)[p_i]) : reinterpret_cast<const uint32_t *>(p_indices)[p_i];
+	};
+	// Bones then weights per vertex, uint16 each (weights unorm), as RenderingServer packs the skin array.
+	LocalVector<uint32_t> bone_of;
+	bone_of.resize(triangles);
+	uint32_t max_bone = 0;
+	for (uint32_t t = 0; t < triangles; t++) {
+		uint32_t bones[24];
+		uint32_t sums[24];
+		uint32_t n = 0;
+		for (uint32_t c = 0; c < 3; c++) {
+			const uint16_t *v = reinterpret_cast<const uint16_t *>(p_skin + size_t(index(t * 3 + c)) * p_skin_stride);
+			for (uint32_t k = 0; k < weights; k++) {
+				const uint32_t w = v[weights + k];
+				if (w == 0) {
+					continue;
+				}
+				uint32_t j = 0;
+				while (j < n && bones[j] != v[k]) {
+					j++;
+				}
+				if (j == n) {
+					bones[n] = v[k];
+					sums[n++] = 0;
+				}
+				sums[j] += w;
+			}
+		}
+		uint32_t best = 0;
+		for (uint32_t j = 1; j < n; j++) {
+			// The heavier bone, the lower index on a tie (the parent side of a joint blend), so the split is stable.
+			if (sums[j] > sums[best] || (sums[j] == sums[best] && bones[j] < bones[best])) {
+				best = j;
+			}
+		}
+		bone_of[t] = n > 0 ? bones[best] : 0;
+		max_bone = MAX(max_bone, bone_of[t]);
+	}
+	// A counting sort by bone keeps each part's triangles in their original order.
+	LocalVector<uint32_t> start;
+	start.resize(max_bone + 2);
+	for (uint32_t &v : start) {
+		v = 0;
+	}
+	for (uint32_t t = 0; t < triangles; t++) {
+		start[bone_of[t] + 1]++;
+	}
+	for (uint32_t b = 0; b <= max_bone; b++) {
+		if (start[b + 1] > 0) {
+			r_parts.push_back(Vector3i(int(b), int(start[b] * 3), int(start[b + 1] * 3)));
+		}
+		start[b + 1] += start[b];
+	}
+	const uint32_t index_size = p_index_16 ? 2 : 4;
+	r_indices.resize(triangles * 3 * index_size);
+	uint8_t *w = r_indices.ptrw();
+	LocalVector<uint32_t> cursor;
+	cursor.resize(start.size());
+	for (uint32_t b = 0; b < start.size(); b++) {
+		cursor[b] = start[b];
+	}
+	for (uint32_t t = 0; t < triangles; t++) {
+		const uint32_t to = cursor[bone_of[t]]++;
+		memcpy(w + size_t(to) * 3 * index_size, p_indices + size_t(t) * 3 * index_size, 3 * index_size);
+	}
+}
+
+void MeshStorage::mesh_set_rt_bone_parts(RID p_mesh, bool p_enable) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	if (mesh->rt_bone_parts == p_enable) {
+		return;
+	}
+	mesh->rt_bone_parts = p_enable;
+	RD *rd = RD::get_singleton();
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		Mesh::Surface *s = mesh->surfaces[i];
+		if (s->rt_bone_part_index_buffer.is_valid()) {
+			rd->free_rid(s->rt_bone_part_index_buffer);
+			s->rt_bone_part_index_buffer = RID();
+		}
+		s->rt_bone_parts.clear();
+		if (!p_enable || !s->skin_buffer.is_valid() || !s->index_buffer.is_valid() || s->vertex_count == 0 || s->primitive != RSE::PRIMITIVE_TRIANGLES) {
+			continue;
+		}
+		// Once per mesh, at set-up: read the skin and indices back (the storage keeps no CPU copy).
+		const Vector<uint8_t> skin = rd->buffer_get_data(s->skin_buffer);
+		const Vector<uint8_t> indices = rd->buffer_get_data(s->index_buffer);
+		const bool index_16 = s->vertex_count <= 65536;
+		Vector<uint8_t> parted;
+		group_rt_bone_parts(skin.ptr(), skin.size() / s->vertex_count, s->format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS, indices.ptr(), s->index_count, index_16, parted, s->rt_bone_parts);
+		if (s->rt_bone_parts.is_empty()) {
+			continue;
+		}
+		BitField<RD::BufferCreationBits> flags = 0;
+		if (rd->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || rd->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+			flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			flags.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+			flags.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
+		}
+		s->rt_bone_part_index_buffer = rd->index_buffer_create(s->index_count, index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, parted, false, flags);
+	}
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 }
 
 void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {

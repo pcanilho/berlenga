@@ -344,6 +344,9 @@ const TreeWind3D::Rig *TreeWind3D::_rig_for(const Ref<Mesh> &p_mesh) {
 			}
 		}
 		rig.mesh = p_mesh;
+		// The path tracer may trace the trees the capture budget rests as rigid bone parts at these poses
+		// (docs/ideas/rigid-part-trees.md), so they keep swaying without a capture.
+		RS::get_singleton()->mesh_set_rt_bone_parts(p_mesh->get_rid(), true);
 		rigs[id] = rig;
 	}
 	return &rigs[id];

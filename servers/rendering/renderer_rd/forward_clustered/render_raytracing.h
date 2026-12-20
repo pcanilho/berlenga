@@ -1086,6 +1086,10 @@ struct RTCacheEntry {
 struct RTRecordSplit {
 	LocalVector<uint32_t> captured; // Owner records that keep the capture, ascending.
 	LocalVector<uint8_t> rests; // Per owner record: 1 rests.
+	// Per owner record: 1 when it rests only for the capture budget, and so, where its mesh has bone parts
+	// (mesh_set_rt_bone_parts()), is traced as rigid parts at its bones' poses instead of rigid whole in its bind
+	// pose: it keeps swaying without a capture (rigid-part-trees.md).
+	LocalVector<uint8_t> bone_parts;
 	uint64_t hash = 0; // Of `captured`: a capture of another set is rebuilt (RTVertexCapture::Stamps::records).
 	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
 	LocalVector<float> distance_squared;
@@ -2718,6 +2722,16 @@ private:
 			uint32_t p_mesh_rid_version,
 			uint32_t p_surface_invalidation_counter,
 			uint32_t p_lod,
+			LocalVector<RID> &r_dirty_blas_list);
+	// One bone part of a skinned surface (MeshStorage::mesh_set_rt_bone_parts(); docs/ideas/rigid-part-trees.md): its
+	// triangles in the bind pose from the reordered index buffer, shared by every instance posing it. In the level
+	// cache, under its own keys.
+	RTSurfaceData *process_surface_bone_part(
+			const void *p_surf,
+			uint32_t p_cache_key,
+			uint32_t p_mesh_rid_version,
+			uint32_t p_surface_invalidation_counter,
+			uint32_t p_part,
 			LocalVector<RID> &r_dirty_blas_list);
 	void _evict_surface_lods(uint32_t p_frame);
 	void _evict_surfaces(uint32_t p_frame);

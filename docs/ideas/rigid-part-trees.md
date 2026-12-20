@@ -70,3 +70,27 @@ Source: nvpro-samples/vk_forest_ray_tracing 2c1831f8 (Apache 2.0).
 2. Record job kind + pose read; RecordSplit sends the trees inside the rule to parts instead of capture.
 3. The half-pixel rule, from TreeWind3D's per-tree bound.
 4. A/B on lavapipe, then the 4090 lines (pc-jobs next-batch-ptlas.md section 4).
+
+## As built, steps 1-2 (20 Dec)
+
+- `RS.mesh_set_rt_bone_parts(mesh, true)` (MeshStorage::group_rt_bone_parts): triangles go to their heaviest bone
+  (summed over the three vertices; ties to the lower bone index, the parent side of a joint blend), counting sort by
+  bone so each part keeps its triangles' order, reordered index buffer per surface plus (bone, first index, count).
+  Existing surfaces are grouped from a one-time read-back of their skin and index buffers. TreeWind3D sets it on
+  every rig it parses. Hazel (trees bench preset 5): 4, 38, 46 and 47 parts over its four surfaces (48 bones).
+- `process_surface_bone_part()`: one BLAS per part over the surface's vertices and the part's index range (as the
+  tet cage pieces), cached with the LOD levels (bit 63 keys).
+- RecordSplit.bone_parts: plants that rest only for the capture budget (not off view, not under the 4 px motion rule)
+  are entered as one TLAS row per part, at node x their record of that bone (a plant's bones' records sit in a row),
+  with their own motion entries. CPU-written rows (they move every frame). No OMM on parts yet (alpha leaves take the
+  any-hit path), no LOD.
+- Needs `rendering/pathtracing/mesh_lod` (the per-record split only exists with it; default off until the 4090).
+- A/B: `RT_BONE_PARTS=0` (rested whole, as before), `RT_BONE_PARTS=all` (every plant that would be captured is posed
+  as parts instead: the cost and look of parts against the capture). Stats `BERLENGA_BONE_PARTS_STATS=N`.
+- Lavapipe, trees bench `--wind --pt --presets=5 --frames=12 --speed=25 --cam=0,1.6,4.5 --look=0,1.4,0`
+  (override.cfg mesh_lod=true): RT_BONE_PARTS=all against the capture, frame 5 and 11 mean abs 0.98 and 0.98 at a
+  quarter resolution, the same as two captures' 4 spp noise (1.02); the swayed branches and their shadow match.
+  The bench's `--still` mode poses nothing (`update(0.0)`): every bone at the root, so stills cannot test this.
+- One lavapipe segfault in the first run (no split active there: mesh LOD off) did not repeat in six runs since,
+  under gdb or not.
+- Next: the half-pixel joint rule (step 3), so near plants past it stop being captured.
