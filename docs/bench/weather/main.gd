@@ -296,7 +296,6 @@ func _ready() -> void:
 	if test:
 		if only_shelter:
 			await _shelter_tests()
-	await _gust_front_tests()
 		elif only_terrain:
 			await _terrain_tests()
 		elif only_leaves:
@@ -487,6 +486,7 @@ func _run_tests() -> void:
 	await _cloud_tests()
 	await _cloud_evolution_tests()
 	await _shelter_tests()
+	await _gust_front_tests()
 
 
 func _cloud_tests() -> void:
@@ -2154,11 +2154,11 @@ func _gust_front_tests() -> void:
 	var check := func(cond: bool, what: String) -> void:
 		print(("PASS " if cond else "FAIL ") + what)
 		tally[0 if cond else 1] += 1
-	# A front 100 m/s fast (so a few frames carry it far), rise 1 s, decay 2 s, peak 12 m/s, 400 m deep.
+	# A front 100 m/s fast, rise 1 s, decay 2 s, peak 12 m/s, 400 m deep, added 6 s along its way (its edge some 600 m on).
 	var speed := 100.0
 	var rise := 1.0
 	var decay := 2.0
-	var id: int = m.add_gust_front(Vector3(0, 0, 0), Vector2(1, 0), 12.0, 50.0, 3000.0, speed, rise, decay, 400.0)
+	var id: int = m.add_gust_front(Vector3(0, 0, 0), Vector2(1, 0), 12.0, 50.0, 3000.0, speed, rise, decay, 400.0, 6.0) # started 6 s along
 	check.call(m.get_gust_front_count() == 1 and id > 0, "add_gust_front returns an id and counts one front")
 	for i in 30:
 		await get_tree().physics_frame
@@ -2170,7 +2170,7 @@ func _gust_front_tests() -> void:
 			edge = float(s)
 	var age := edge / speed
 	var ahead: Vector3 = m.get_gust_front_wind_at(Vector3(edge + 5.0, 0, 0), 10.0)
-	check.call(ahead.length() == 0.0 and edge > 100.0, "nothing ahead of the leading edge (edge %.0f m, the front's age %.2f s)" % [edge, age])
+	check.call(ahead.length() == 0.0 and edge > 590.0, "nothing ahead of the leading edge (edge %.0f m, the front's age %.2f s)" % [edge, age])
 	var at_peak: Vector3 = m.get_gust_front_wind_at(Vector3(edge - rise * speed, 0, 0), 10.0)
 	check.call(absf(at_peak.x - 12.0) < 0.6 and absf(at_peak.z) < 1e-4, "the peak (12 m/s at 10 m) rise x speed behind the edge: %.2f m/s, along the front" % at_peak.x)
 	var half_rise: Vector3 = m.get_gust_front_wind_at(Vector3(edge - 0.5 * rise * speed, 0, 0), 10.0)
@@ -2249,7 +2249,7 @@ void fragment() {
 	var w49: Vector3 = m.get_gust_front_wind_at(Vector3(49, 0, 0), 10.0)
 	var w52: Vector3 = m.get_gust_front_wind_at(Vector3(52, 0, 0), 10.0)
 	get_tree().paused = false
-	check(w52.length() == 0.0 and w49.x > 0.0 and absf(w30.x - 8.0 * exp(-1.0 / 5.0)) < 0.3, "age starts a front along its way (edge at 50 m, %.2f m/s 30 m behind it)" % w30.x)
+	check.call(w52.length() == 0.0 and w49.x > 0.0 and absf(w30.x - 8.0 * exp(-1.0 / 5.0)) < 0.3, "age starts a front along its way (edge at 50 m, %.2f m/s 30 m behind it)" % w30.x)
 	m.remove_gust_front(aged)
 	print("gust fronts: %d passed, %d failed" % [tally[0], tally[1]])
 	m.queue_free()
