@@ -213,10 +213,30 @@ RendererCompositorRD::BlitPipelines RendererCompositorRD::_get_blit_pipelines_fo
 	return pipelines;
 }
 
+// Keep in sync with REC709_TO_REC2020 and linear_to_pq() in blit.glsl (ITU-R BT.2087-0, BT.2100-2).
+Color RendererCompositorRD::_rec709_linear_to_rec2020_pq(const Color &p_color) {
+	const float r = 0.627403896f * p_color.r + 0.329283039f * p_color.g + 0.043313066f * p_color.b;
+	const float g = 0.069097289f * p_color.r + 0.919540395f * p_color.g + 0.011362316f * p_color.b;
+	const float b = 0.016391439f * p_color.r + 0.088013308f * p_color.g + 0.895595253f * p_color.b;
+	auto pq = [](float y) {
+		const float m1 = 2610.0f / 16384.0f;
+		const float m2 = 2523.0f / 4096.0f * 128.0f;
+		const float c1 = 3424.0f / 4096.0f;
+		const float c2 = 2413.0f / 4096.0f * 32.0f;
+		const float c3 = 2392.0f / 4096.0f * 32.0f;
+		const float ym = Math::pow(MAX(y, 0.0f), m1);
+		return Math::pow((c1 + c2 * ym) / (1.0f + c3 * ym), m2);
+	};
+	return Color(pq(r), pq(g), pq(b), p_color.a);
+}
+
 float RendererCompositorRD::_compute_reference_multiplier(RD::ColorSpace p_color_space, const float p_reference_luminance, const float p_linear_luminance_scale) {
 	switch (p_color_space) {
 		case RD::COLOR_SPACE_REC709_LINEAR:
 			return p_reference_luminance / p_linear_luminance_scale;
+		case RD::COLOR_SPACE_REC2020_NONLINEAR_ST2084:
+			// PQ code values are absolute: 1.0 in the source is reference white, and PQ's unit is 10000 cd/m2.
+			return p_reference_luminance / 10000.0f;
 		default:
 			return 1.0f;
 	}
@@ -277,6 +297,11 @@ void RendererCompositorRD::set_boot_image_with_stretch(const Ref<Image> &p_image
 		clear_color.r *= reference_multiplier;
 		clear_color.g *= reference_multiplier;
 		clear_color.b *= reference_multiplier;
+
+		if (color_space == RD::COLOR_SPACE_REC2020_NONLINEAR_ST2084) {
+			// The clear writes code values straight into the 10-bit target: encode like blit.glsl does.
+			clear_color = _rec709_linear_to_rec2020_pq(clear_color);
+		}
 	}
 
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin_for_screen(DisplayServerEnums::MAIN_WINDOW_ID, clear_color);

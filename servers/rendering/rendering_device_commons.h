@@ -319,6 +319,9 @@ public:
 	enum ColorSpace {
 		COLOR_SPACE_REC709_LINEAR,
 		COLOR_SPACE_REC709_NONLINEAR_SRGB,
+		// HDR10: BT.2100 PQ (SMPTE ST 2084) over Rec. 2020 primaries, 10-bit UNORM. Needed by DLSS Frame Generation
+		// (no scRGB FP16 support) and by Android HDR surfaces (no linear Rec. 709).
+		COLOR_SPACE_REC2020_NONLINEAR_ST2084,
 		COLOR_SPACE_MAX,
 	};
 

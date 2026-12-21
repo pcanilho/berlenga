@@ -1934,6 +1934,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 			device_functions.GetRayTracingShaderGroupStackSizeKHR = PFN_vkGetRayTracingShaderGroupStackSizeKHR(functions.GetDeviceProcAddr(vk_device, "vkGetRayTracingShaderGroupStackSizeKHR"));
 		}
 
+		if (enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+			device_functions.CmdDrawMeshTasksEXT = PFN_vkCmdDrawMeshTasksEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksEXT"));
+			device_functions.CmdDrawMeshTasksIndirectEXT = PFN_vkCmdDrawMeshTasksIndirectEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksIndirectEXT"));
+			device_functions.CmdDrawMeshTasksIndirectCountEXT = PFN_vkCmdDrawMeshTasksIndirectCountEXT(functions.GetDeviceProcAddr(vk_device, "vkCmdDrawMeshTasksIndirectCountEXT"));
+		}
+
 		if (enabled_device_extension_names.has(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
 			device_functions.GetPipelineExecutablePropertiesKHR = PFN_vkGetPipelineExecutablePropertiesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetPipelineExecutablePropertiesKHR"));
 			device_functions.GetPipelineExecutableStatisticsKHR = PFN_vkGetPipelineExecutableStatisticsKHR(functions.GetDeviceProcAddr(vk_device, "vkGetPipelineExecutableStatisticsKHR"));
@@ -4070,6 +4076,34 @@ struct FormatCandidate {
 	RDD::ColorSpace rdd_colorspace;
 };
 
+// HDR10 (BT.2100 PQ, Rec. 2020, 10-bit) swap chain candidates. Both packings are listed because drivers expose
+// one or the other (NVIDIA on Windows: A2B10G10R10; Android: A2B10G10R10; some AMD/Mesa: A2R10G10B10).
+static void _push_hdr10_candidates(FixedVector<FormatCandidate, 8> &r_candidates) {
+	r_candidates.push_back({ VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, RDD::COLOR_SPACE_REC2020_NONLINEAR_ST2084 });
+	r_candidates.push_back({ VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, RDD::COLOR_SPACE_REC2020_NONLINEAR_ST2084 });
+}
+
+// Which HDR encoding the swap chain asks for first (display/window/hdr/output_encoding). Auto picks HDR10 when
+// DLSS Frame Generation can run on this device, since DLSS-G does not take scRGB FP16 back buffers (Streamline
+// DLSS-G programming guide, section 11.0), and on Android, whose HDR surfaces offer no linear Rec. 709.
+// Otherwise scRGB FP16 stays first: it keeps more precision and is what the Windows compositor blends in.
+static bool _hdr_output_prefers_hdr10() {
+	const int encoding = GLOBAL_GET_CACHED(int, "display/window/hdr/output_encoding");
+	if (encoding == 1) {
+		return false;
+	}
+	if (encoding == 2) {
+		return true;
+	}
+#ifdef ANDROID_ENABLED
+	return true;
+#elif defined(STREAMLINE_ENABLED)
+	return !Engine::get_singleton()->is_editor_hint() && Streamline::get_singleton() && Streamline::get_singleton()->get_capability(STREAMLINE_CAPABILITY_DLSS_G);
+#else
+	return false;
+#endif
+}
+
 bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space) {
 	DEV_ASSERT(p_surface != 0);
 
@@ -4105,8 +4139,13 @@ bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextD
 	bool hdr_output_requested = context_driver->surface_get_hdr_output_enabled(p_surface);
 
 	// Determine which formats to prefer based on the requested capabilities.
-	FixedVector<FormatCandidate, 6> preferred_formats;
+	FixedVector<FormatCandidate, 8> preferred_formats;
 	if (hdr_output_requested) {
+		// Not where the window system manages the colour space (Wayland): it is told scRGB, not PQ.
+		const bool prefer_hdr10 = colorspace_supported && !context_driver->is_colorspace_externally_managed() && _hdr_output_prefers_hdr10();
+		if (prefer_hdr10) {
+			_push_hdr10_candidates(preferred_formats);
+		}
 		// Our preferred HDR format is 16-bit float + extended linear.
 		if (context_driver->is_colorspace_externally_managed()) {
 			// When the colorspace is managed externally to the driver we need to disable its color management.
@@ -4639,6 +4678,10 @@ RDD::DataFormat RenderingDeviceDriverVulkan::swap_chain_get_format(SwapChainID p
 			return DATA_FORMAT_R8G8B8A8_UNORM;
 		case VK_FORMAT_R16G16B16A16_SFLOAT:
 			return DATA_FORMAT_R16G16B16A16_SFLOAT;
+		case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+			return DATA_FORMAT_A2R10G10B10_UNORM_PACK32;
+		case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+			return DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
 		default:
 			DEV_ASSERT(false && "Unknown swap chain format.");
 			return DATA_FORMAT_MAX;
@@ -4685,8 +4728,12 @@ bool RenderingDeviceDriverVulkan::swap_chain_get_hdr_output_supported(SwapChainI
 	bool colorspace_supported = context_driver->is_colorspace_supported();
 
 	// Determine which formats to prefer based on the requested capabilities.
-	// Our preferred HDR format is 16-bit float + extended linear.
-	FixedVector<FormatCandidate, 2> hdr_formats;
+	// Our preferred HDR format is 16-bit float + extended linear; HDR10 counts too (frame generation, Android).
+	FixedVector<FormatCandidate, 8> hdr_formats;
+	// Not where the window system manages the colour space (Wayland): it is told scRGB, not PQ.
+	if (colorspace_supported && !context_driver->is_colorspace_externally_managed()) {
+		_push_hdr10_candidates(hdr_formats);
+	}
 	if (context_driver->is_colorspace_externally_managed()) {
 		// When the colorspace is managed externally to the driver we need to disable its color management.
 		// The colorspace which disables color management is VK_COLOR_SPACE_PASS_THROUGH_EXT.
@@ -6542,20 +6589,20 @@ void RenderingDeviceDriverVulkan::command_render_draw_indirect_count(CommandBuff
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
-	vkCmdDrawMeshTasksEXT(command_buffer->vk_command_buffer, p_x, p_y, p_z);
+	device_functions.CmdDrawMeshTasksEXT(command_buffer->vk_command_buffer, p_x, p_y, p_z);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
-	vkCmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	vkCmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 const RDD::MeshShaderCapabilities &RenderingDeviceDriverVulkan::get_mesh_shader_capabilities() {

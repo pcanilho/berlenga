@@ -1011,6 +1011,16 @@
 			The default screen orientation to use on mobile devices. See [enum DisplayServer.ScreenOrientation] for possible values.
 			[b]Note:[/b] When set to a portrait orientation, this project setting does not flip the project resolution's width and height automatically. Instead, you have to set [member display/window/size/viewport_width] and [member display/window/size/viewport_height] accordingly.
 		</member>
+		<member name="display/window/hdr/max_output_value" type="float" setter="" getter="" default="0.0">
+			Maximum value for HDR output in multiples of the reference luminance. If [code]0.0[/code], the screen's maximum brightness will be used.
+			[b]Note:[/b] This setting is only implemented on Android. On other platforms, the display's maximum brightness is always used for HDR output, and this setting is ignored.
+		</member>
+		<member name="display/window/hdr/max_output_value.android" type="float" setter="" getter="" default="4.0">
+			Android override for [member display/window/hdr/max_output_value]. Lower values may help conserve battery life on mobile devices.
+		</member>
+		<member name="display/window/hdr/output_encoding" type="int" setter="" getter="" default="0">
+			How the swap chain encodes HDR output on Vulkan. [b]Auto[/b] uses HDR10 (BT.2100 PQ, Rec. 2020, 10-bit) when DLSS Frame Generation can run on the device and on Android, and scRGB (16-bit float, linear Rec. 709) otherwise. [b]scRGB[/b] and [b]HDR10[/b] force that encoding first and fall back to the other when the screen does not offer it. DLSS Frame Generation does not accept scRGB back buffers. Direct3D 12, Metal and Wayland always use scRGB.
+		</member>
 		<member name="display/window/hdr/request_hdr_output" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], HDR output is requested for the main window and the editor. The main window and editor will automatically switch between HDR and SDR if it is moved between screens, screen capabilities change, or system settings are modified. This will internally force [member Viewport.use_hdr_2d] to be enabled on the main [Viewport]. All other [SubViewport] of the [Window] must have their [member Viewport.use_hdr_2d] property enabled to produce HDR output.
 			[b]Note:[/b] This property is only read when the project starts. To change this property at runtime, set [member Window.hdr_output_requested].
