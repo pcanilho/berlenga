@@ -148,6 +148,9 @@ struct VisibilityResolveDrawCall {
 	uint uv_offset;
 	uint multimesh_motion_vectors_current_offset;
 	uint multimesh_motion_vectors_previous_offset;
+	uint assembly; // resolved surfaces are never mesh parts: 0
+	uint assembly_band_base;
+	uint assembly_band_parts;
 };
 VisibilityResolveDrawCall visibility_resolve_draw_call;
 #define draw_call visibility_resolve_draw_call
@@ -171,6 +174,9 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 	visibility_resolve_draw_call.uv_offset = element.uv_offset;
 	visibility_resolve_draw_call.multimesh_motion_vectors_current_offset = 0u;
 	visibility_resolve_draw_call.multimesh_motion_vectors_previous_offset = 0u;
+	visibility_resolve_draw_call.assembly = 0u;
+	visibility_resolve_draw_call.assembly_band_base = 0u;
+	visibility_resolve_draw_call.assembly_band_parts = 0u;
 
 	vec4 clip[3];
 	vec3 c_vertex[3];
@@ -265,7 +271,8 @@ void visibility_resolve_triangle(uint p_instance, uint p_primitive, vec2 p_frag_
 	// Perspective-correct barycentrics of the pixel centre from the corners' clip positions (homogeneous 2D
 	// rasterization, Olano and Greer 1997): solve sum(b_i * (x_i, y_i, w_i)) ~ (ndc.x, ndc.y, 1). Valid when a corner
 	// is behind the eye, as clipping would leave it.
-	vec2 ndc = p_frag_xy * scene_data_block.data.screen_pixel_size * 2.0 - 1.0;
+	// frag_coord_scale: 1, or with dynamic resolution the render size's part to the view (the scene shader's screen_uv).
+	vec2 ndc = p_frag_xy * implementation_data.frag_coord_scale * scene_data_block.data.screen_pixel_size * 2.0 - 1.0;
 	mat3 m = mat3(clip[0].xyw, clip[1].xyw, clip[2].xyw);
 	vec3 l = inverse(m) * vec3(ndc, 1.0);
 	vec3 b = l / (l.x + l.y + l.z);

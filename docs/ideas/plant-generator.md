@@ -479,7 +479,12 @@ Every wind parameter of the plant shader comes from a measurement, or from beam 
 | Herb first mode | 1.05 Hz at 0.69 m, f ~ L^-1/2 | Alfalfa, Py et al. 2006 |
 | Damping | grasses 0.15, herbs 0.30, woody 0.10, bamboo 0.086 | Giant reed in leaf (Speck and Spatz 2004); alfalfa (Doare et al. 2004); trees (Watt et al. 2005; Jackson et al. 2019, JRSI 16:20190116) |
 | Bamboo culm | 0.5 Hz | Measured in the reference footage (median of the grove's motion spectrum); hollow-culm cantilever 0.55 Hz bare |
-| Bamboo lean | 0.022 rad per m/s | Crown drag with Cd 0.1 on 5 m2, F L^2 / (2 EI), EI 1190 N m2 |
+| Bamboo lean | 0.012 rad per m/s (`wind_lin`) | Crown drag with Cd 0.1 (Kerzenmacher and Gardiner 1998) on about 12 m2, F L^2 / (2 EI), EI 2.1e4 N m2; linear in U for a streamlining crown (Vogel 1989) |
+| Herb lean | 0.0021 U^2 (`wind_bend`, tip offset over height, U at the plant's top) | Alfalfa tip motion, standard deviation 0.0232 h at 2.9 m/s, wind's own 0.65 of its mean (Dupont et al. 2010, JFM 652, Table 2, against Py et al. 2006's field records) |
+| Grass-like lean | 0.00087 U^2 | The same canopy drag (Cd 0.2, LAI 3: Dupont et al. 2010, Table 1) on wheat's measured stem stiffness 0.41 N/m against alfalfa's 0.17 (Py et al. 2006, Table 1) |
+| Ground mats | no lean | Mosses, crusts, litter, mushrooms, floating leaves, stonecrop: no stem to bend |
+| Size | k the same at any height in a group | Stiffness m f0^2 h (Dupont et al. 2010, Eq. 2.3) with f0 ~ h^-1/2 (de Langre 2019) |
+| Gusts without a weather map | Kaimal spectrum, L 56.7 m, turbulence intensity 0.3, four bands | Kaimal et al. 1972; Finnigan 2000 (canopy top); Taylor's frozen turbulence |
 | Sway amplitude | Davenport resonant part: Kaimal density at f0 over the band pi f0 / (4 zeta) | Same model as GrassField3D; turbulence intensity from the weather, 0.3 without (Finnigan 2000) |
 | Branch level | 0.8 to 1.3 Hz, 0.1 rad at 6 m/s, ~ U^(11/6) | Cherry branches, Tadrist et al. 2018 (JRSI 15:20180010) |
 | Leaf flutter | 6 to 10 Hz torsion, onset 1.35 m/s, saturating 30% above at pi/4, damping 5% | Tadrist et al. 2018 (cherry 6 Hz, onset); Tadrist et al. 2015 (JFS 56; Ficus 8 to 14 Hz, pi/4 at 5 m/s) |
@@ -515,7 +520,32 @@ hand-set flutter on top, and the meadow moved 3 to 4 times as much as the refere
 wind (drag), scaled to the measured tip motion of a 0.69 m canopy: standard deviation 0.0232 of the height at 2.9 m/s
 at the canopy top (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al.'s field records), so
 k = 0.0021 per (m/s)^2 of tip offset over height. The flutter is gone. wind_response (default 0.12) still scales it;
-the plants' shader also reads it as their response (rad per m/s), which is still a hand value to replace.
+the plants' shader reads it as a scale over that default (15 Dec, below).
+
+### Wind audit (15 Dec 2026)
+
+Paulo: every vegetation sway from measured data. Each hand-set wind value in the grass, crop and plant shaders was
+replaced:
+
+- Plants' lean was `ws * 0.12 / stiffness` rad (linear, hand-set per species: bramble 4, bracken 2.5, default 1.5). Now
+  the measured bend in the table above (`wind_bend`, `wind_lin`); `stiffness` is left for trample and snow only. The
+  wind is read at the plant's top, as the measurements were (U(h)), not at two thirds of it. The resonant sway's
+  amplitude goes through the same law's slope (2 k U per m/s of gust).
+- Plants' hand-set flutter (4 mm along the normal at 6 to 9 Hz) is gone: the cards' measured branch and torsion levels
+  (Tadrist et al.) stay. Impostors lean by the source's law, each point turned by its share of the height as the mesh.
+- Crops leaned `ws * 0.16 * (0.5..1.5)` capped at 0.32 rad, stubble 3x faster and 0.1 the lean. Now wheat's law
+  (0.00087 U^2 at the top, less for stiffer tillers as 1 / f0^2), stubble faster as f ~ L^-1/2, stubble's small lean from
+  the slow wind near the ground.
+- Gust fronts were bent and made patchy over fixed lengths of 6 to 37 m with a hand time rate. Now over one to four
+  canopy heights (Finnigan 2000; Py et al. 2006: 1 < lambda / h < 4), carried downwind at the convection speed.
+- No weather map: the hand-set gust (0.45 and 0.2 of the wind on fixed wavelengths) is now four waves from the Kaimal
+  spectrum at turbulence intensity 0.3.
+
+Grass blades (16 Dec, Paulo's pick): wheat's law too, 0.00087 U^2 with the wind at the blade's top (was alfalfa's 0.0021
+at two thirds of the height), as the blade's frequency is wheat's.
+
+No field measurement of shrub or bamboo culm sway was found (searched 15 Dec); those keep the class law and beam
+physics, as the table says.
 
 LeafFall3D looked for the fields' crowns every 2 s. The fields stream their crowns in over the first frames, so a
 short clip could end before the first leaf tore off (the impostors only made the first look land earlier, on an empty

@@ -442,6 +442,7 @@ void VegetationField3D::_clear_generated() {
 		memdelete(mmi);
 	}
 	generated.clear();
+	placed_blocks.clear();
 	for (KeyValue<ObjectID, LazyNear> &kv : lazy_near) {
 		kv.value.far = nullptr;
 		_lazy_near_free(kv.value);
@@ -4310,7 +4311,11 @@ bool VegetationField3D::_draw_block_records(const MultiMeshInstance3D *p_node, L
 	}
 	r_xforms.clear();
 	r_customs.clear();
-	const DrawBlock *blk = draw_blocks.getptr(Vector4i(p_node->get_meta(SNAME("draw_block"))));
+	const Vector4i key = p_node->get_meta(SNAME("draw_block"));
+	const DrawBlock *blk = draw_blocks.getptr(key);
+	if (!blk) {
+		blk = placed_blocks.getptr(key); // populate()'s
+	}
 	if (!blk) {
 		return true;
 	}
@@ -5499,19 +5504,22 @@ Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<
 }
 
 // A mesh with instanced parts (a tree's shoots, ArrayMesh.parts) and no arrays given is read laid out flat: each part's
-// first 4096 records (a fair sample, shoot records being stored in random order) grown to keep the leaf area.
-static Ref<Mesh> _parts_flat(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
+// first 4096 records (a fair sample, shoot records being stored in random order) grown to keep the leaf area. The flat
+// mesh's arrays come with it (r_arrays): reading them back from the rendering server cost a GPU wait per surface, about
+// 200 in a cold bamboo grove launch (16 Dec).
+static Ref<Mesh> _parts_flat(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays, TypedArray<Array> &r_arrays) {
 	const Ref<ArrayMesh> am = p_mesh;
 	if (p_arrays || am.is_null() || am->get_parts().is_empty()) {
 		return Ref<Mesh>();
 	}
-	return PlantGenerator::flatten_parts_sampled(p_mesh, 4096);
+	return PlantGenerator::flatten_parts_sampled(p_mesh, 4096, &r_arrays);
 }
 
 Color VegetationField3D::_mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
-	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays);
+	TypedArray<Array> flat_arrays;
+	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays, flat_arrays);
 	if (flat.is_valid() && flat != p_mesh) {
-		return _mesh_albedo_of(flat, nullptr);
+		return _mesh_albedo_of(flat, &flat_arrays);
 	}
 	double r = 0.0, g = 0.0, b = 0.0, area = 0.0;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
@@ -7854,6 +7862,15 @@ Error VegetationField3D::populate() {
 		for (MultiMeshInstance3D *mmi : kv.value.nodes) {
 			generated.push_back(mmi);
 		}
+		// The members stay readable for queries (get_instances_near(), the trunks, the setups' checks): the slotted
+		// nodes keep no CPU copy of their records. Only what the queries read: no nodes, no packed records.
+		DrawBlock &kept = placed_blocks.insert(kv.key, DrawBlock())->value;
+		kept.draw_mesh = kv.value.draw_mesh;
+		kept.members = kv.value.members;
+		for (KeyValue<uint32_t, DrawBlock::Member> &m : kept.members) {
+			m.value.packed = Vector<float>();
+			m.value.overflow = nullptr;
+		}
 	}
 	draw_blocks.clear();
 	LocalVector<const LocalVector<Deadwood> *> deadwood_lists;
@@ -7906,9 +7923,10 @@ float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh, const TypedArray<A
 	if (p_mesh->has_meta(key)) {
 		return p_mesh->get_meta(key);
 	}
-	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays);
+	TypedArray<Array> flat_arrays;
+	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays, flat_arrays);
 	if (flat.is_valid() && flat != p_mesh) {
-		const float flat_base = _crown_base(flat, nullptr);
+		const float flat_base = _crown_base(flat, &flat_arrays);
 		p_mesh->set_meta(key, flat_base);
 		return flat_base;
 	}
@@ -10219,8 +10237,8 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		}
 		const Ref<MultiMesh> mm = mmi->get_multimesh();
 		const Ref<Mesh> mesh = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
-		if (mesh.is_null()) {
-			continue;
+		if (mesh.is_null() || mm->get_bones_per_instance() > 1) {
+			continue; // Rigged trees: TreeWind3D bounds them from their poses (_publish_motion_bounds()).
 		}
 		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
 		if (!offset) {
@@ -10230,19 +10248,25 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 			const bool still = name.begins_with("PlantsHull");
 			float bound = 0.0f;
 			if (mesh->has_meta(SNAME("impostor_of"))) {
-				// Impostor cells (plant_impostor.cpp): one view-facing quad that leans as a whole, p.xz += sin(angle) * 0.5 * p.y
-				// with angle = min(u x 0.12 / stiffness, 1.1). get_bend_bounds() reads bend weights from UV2, which the quad
-				// has none of, so it gave 0: too small for a moving impostor. Its own lean instead (the cap: 1.1 rad).
+				// Impostor cells (plant_impostor.cpp): one view-facing quad that leans as its source, each point at height y
+				// moved by y sin(angle y / height), angle = min(k U^2, 1.1) (wind_bend k) or min(c U, 1.1) (wind_lin c).
+				// get_bend_bounds() reads bend weights from UV2, which the quad has none of, so it gave 0: too small for a
+				// moving impostor. Its own lean instead (the cap: 1.1 rad), at most top sin(angle).
 				const Ref<ShaderMaterial> mat = mesh->surface_get_material(0);
-				float stiffness = 1.0f;
+				float wind_bend = 0.0021f;
+				float wind_lin = 0.0f;
 				if (mat.is_valid()) {
-					const Variant st = mat->get_shader_parameter(SNAME("stiffness"));
-					if (st.get_type() == Variant::FLOAT || st.get_type() == Variant::INT) {
-						stiffness = st;
+					const Variant wb = mat->get_shader_parameter(SNAME("wind_bend"));
+					if (wb.get_type() == Variant::FLOAT || wb.get_type() == Variant::INT) {
+						wind_bend = wb;
+					}
+					const Variant wl = mat->get_shader_parameter(SNAME("wind_lin"));
+					if (wl.get_type() == Variant::FLOAT || wl.get_type() == Variant::INT) {
+						wind_lin = wl;
 					}
 				}
-				const float angle = speed <= 0.0f ? 1.1f : MIN(speed * 0.12f / MAX(stiffness, 0.05f), 1.1f);
-				bound = Math::sin(angle) * 0.5f * MAX(_rest_aabb(mesh).get_end().y, 0.0f);
+				const float angle = speed <= 0.0f ? 1.1f : MIN(wind_lin > 0.0f ? wind_lin * speed : wind_bend * speed * speed, 1.1f);
+				bound = Math::sin(angle) * MAX(_rest_aabb(mesh).get_end().y, 0.0f);
 			} else if (!still) {
 				bound = PlantGenerator::get_bend_bounds(mesh, speed)["offset"];
 			}

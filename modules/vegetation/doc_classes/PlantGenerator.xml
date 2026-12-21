@@ -27,6 +27,14 @@
 				Gives a [PlantSpecies] impostors of its meshes ([method make_impostor]): its meshes move to [member PlantSpecies.near_meshes] and are drawn up to [param range] metres, the impostors beyond, with a dithered crossfade. Raster only: under path tracing [VegetationField3D] draws the meshes at every distance, so path tracing keeps the plants' depth and shadows. The species must not have near meshes yet.
 			</description>
 		</method>
+		<method name="add_ray_planes" qualifiers="static">
+			<return type="bool" />
+			<param index="0" name="mesh" type="ArrayMesh" />
+			<param index="1" name="size" type="int" default="256" />
+			<description>
+				Bakes the parts of [param mesh] ([member ArrayMesh.parts]) onto three crossed planes through their bounds, [param size] texels square each, and sets them as its [member ArrayMesh.ray_planes]: the path tracer's last level of the plant, where opacity micromaps do the alpha test. Each texel is solid with the probability of the parts' coverage there and carries the albedo, back light and normal of the nearest leaf. [member ArrayMesh.ray_planes_error] becomes the parts' area-weighted mean distance to their nearest plane. Returns [code]false[/code] when the mesh has no parts or their materials can't be read.
+			</description>
+		</method>
 		<method name="apply_preset_colors">
 			<return type="void" />
 			<description>
@@ -489,8 +497,8 @@
 		</method>
 	</methods>
 	<members>
-		<member name="bamboo_parts" type="bool" setter="set_bamboo_parts" getter="get_bamboo_parts" default="false">
-			If [code]true[/code], a bamboo culm's leafy twigs are grown once as a few prototypes and placed by transform (instanced parts): the mesh carries them as its [member ArrayMesh.parts], a [MultiMesh] a part with its placements in the plant's space (drawn with the mesh, see [method RenderingServer.mesh_set_parts]; not yet when the mesh is drawn through a [MultiMesh]). The culm, its branches and the twigs' stems stay in the mesh.
+		<member name="bamboo_parts" type="bool" setter="set_bamboo_parts" getter="get_bamboo_parts" default="true">
+			If [code]true[/code], a bamboo culm's leafy twigs are grown once as a few prototypes and placed by transform (instanced parts): the mesh carries them as its [member ArrayMesh.parts], a [MultiMesh] a part with its placements in the plant's space (drawn with the mesh, see [method RenderingServer.mesh_set_parts], also under each record of a [MultiMesh] of the mesh). The culm, its branches and the twigs' stems stay in the mesh.
 		</member>
 		<member name="bank_face" type="float" setter="set_bank_face" getter="get_bank_face" default="1.3">
 			[constant PRESET_BANK_ROOTS] and [constant PRESET_BANK_ROOTS_WOODY]: the angle of the bank face the roots are grown on, in radians from level.

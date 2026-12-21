@@ -183,6 +183,15 @@ opts.Add(
         "lto", "Link-time optimization (production builds)", "none", ["none", "auto", "thin", "full"], ignorecase=2
     )
 )
+opts.Add(
+    EnumVariable(
+        "pgo",
+        "Profile-guided optimization (MSVC): 'generate' builds an instrumented binary, 'use' links with its trained .pgd",
+        "none",
+        ["none", "generate", "use"],
+        ignorecase=2,
+    )
+)
 opts.Add(BoolVariable("production", "Set defaults to build Godot for use in production", False))
 opts.Add(BoolVariable("threads", "Enable threading support", True))
 

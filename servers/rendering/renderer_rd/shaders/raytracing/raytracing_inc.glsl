@@ -610,6 +610,12 @@ const uint FLAG_INSTANCE_XFORM = 512u;
 const uint FLAG_CAGE_RECORD = 1024u;
 // A merged MultiMesh of N copies of a V-vertex source whose attribute buffer is the source's (rt_attribute_vertex()).
 const uint FLAG_SHARED_ATTRIBUTES = 2048u;
+// A grass rest variant entry shared by every rested copy of it: the cage record table names the row's tile slot (rest
+// tile table, rt_rest_tiles), which gives the copy (its live list from the slot's first record), the copy's instance
+// data and its RT_REST_TRANSFORM.
+const uint FLAG_REST_VARIANT = 4096u;
+// A mesh part under MultiMesh records: instance_data_address is its RTAssemblyRecords (assembly_records()).
+const uint FLAG_ASSEMBLY = 16384u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

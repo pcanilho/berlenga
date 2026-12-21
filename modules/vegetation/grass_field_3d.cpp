@@ -741,6 +741,8 @@ void GrassField3D::_build_material() {
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
 	code += "uniform vec2 fallback_wind;\nuniform float wind_response;\nuniform float view_facing;\nuniform vec4 fade_band;\n";
+	// The sward's mean height (a crop's at heading): the size of its coherent gust structures (grass_wind_fronts()).
+	code += "uniform float canopy_height = 0.5;\n";
 	// The far rings (docs/ideas/grass.md, "Far grass"): their start (where every ring blade is kept), end, end band
 	// and the most a blade widens.
 	code += "uniform vec4 ring_band;\n";
@@ -830,6 +832,39 @@ float grass_salt_burn(vec2 p_xz) {
 	code += BaseMaterial3D::get_snow_functions_code(true);
 	code += get_snow_sward_shader_code();
 	code += R"(
+// Along-wind gusts over the mean (a fraction of it) for a wind of mean speed u with no weather map: four waves spanning
+// the Kaimal spectrum, nS(n) / sigma^2 = 4 x / (1 + 6 x)^(5/3), x = n L / u (Kaimal et al. 1972), L = 56.7 m as the
+// weather's gust waves, each band a factor 3 in frequency from 0.02 Hz holding its share of the variance (sigma^2 F
+// ln 3, a cosine of amplitude sqrt(2 var)), at turbulence intensity sigma / u = 0.3 (canopy top, Finnigan 2000),
+// frozen in the flow and carried at u (Taylor). jitter shifts the phases a little so a clump is not one sheet.
+float vegetation_kaimal_gusts(float along_pos, float u, float time, float jitter) {
+	float g = 0.0;
+	float n = 0.02;
+	for (int i = 0; i < 4; i++) {
+		float x = n * 56.7 / max(u, 0.3);
+		float f = 4.0 * x / pow(1.0 + 6.0 * x, 5.0 / 3.0);
+		g += 0.3 * sqrt(2.0 * f * 1.0986) * cos(6.2832 * n * (along_pos / max(u, 0.3) - time) + float(i) * 2.1 + jitter * 0.5);
+		n *= 3.0;
+	}
+	return g;
+}
+
+// The fronts are not straight lines a sward wide, nor even in strength: a canopy's coherent structures are about a
+// canopy height across (horizontal extent of order h, vertical h / 3: Finnigan 2000, Annu. Rev. Fluid Mech. 32, as
+// Dupont et al. 2010 use it), its honami patches 1 to 4 heights long (Py, de Langre and Moulia 2006, JFM 568: 1 < lambda
+// / h < 4; alfalfa about 1 m at 0.7 m, Py et al. 2005, Agric. For. Meteorol. 130), carried downwind at the convection
+// speed uc (Raupach et al. 1996), so the patches drift with the flow rather than flicker in place. The front is bent
+// across the wind by about a height over one to four heights, and the wave's strength comes and goes, from none to
+// full, over the same sizes. Straight, even fronts read as stripes (docs 20 Nov). Returns the bent along-wind position,
+// patchy the strength (0..1).
+float grass_wind_fronts(float along_pos, float across_pos, float uc, float time, out float patchy) {
+	float hc = max(canopy_height, 0.05);
+	float a = along_pos - uc * time;
+	float bent = along_pos + hc * sin(6.2832 * across_pos / (2.5 * hc) + sin(6.2832 * a / (4.0 * hc))) + 0.5 * hc * sin(6.2832 * (across_pos / hc - a / (2.5 * hc)) + 2.0);
+	patchy = 0.5 + 0.5 * sin(6.2832 * (across_pos / (4.0 * hc) + a / (2.5 * hc))) * sin(6.2832 * (across_pos / (1.5 * hc) - a / (3.0 * hc)) + 1.7);
+	return bent;
+}
+
 // weather_wind() as felt by a blade: a damped oscillator of angular frequency omega0 and damping
 // zeta (Py, de Langre and Moulia 2006). The mean wind and the gust patches are slow and pass as
 // they are; each Kaimal gust wave goes through the oscillator's transfer function (gain capped at
@@ -903,15 +938,10 @@ vec3 grass_weather_wind(vec3 wp, float height, float omega0, float zeta, float j
 	float uc = max(1.8 * profile * f * speed, 0.3);
 	float wa = omega0 * (1.0 - zeta);
 	float wb = omega0 * (1.0 + zeta);
-	// The fronts are not straight lines a sward wide: coherent structures in a canopy are a few
-	// heights across and break up (Finnigan 2000; Py et al. 2006 measured honami patches of a few
-	// metres), so the front is bent by a slow crosswind warp and the wave's strength comes and goes
-	// in patches. Straight, even fronts read as stripes, and in perspective as concentric arcs
-	// (docs 20 Nov).
 	float across_pos = dot(wp.xz, across);
 	float along_pos = dot(wp.xz, along);
-	along_pos += 1.6 * sin(across_pos * 0.43 + 1.3 * sin(along_pos * 0.21)) + 0.9 * sin(across_pos * 1.07 - along_pos * 0.37 + 2.0);
-	float patchy = 0.55 + 0.45 * sin(across_pos * 0.29 + along_pos * 0.17 - time * 0.13) * sin(across_pos * 0.61 - along_pos * 0.23 + 1.7);
+	float patchy;
+	along_pos = grass_wind_fronts(along_pos, across_pos, uc, time, patchy);
 	float res = amp * patchy * (cos(wa * (time - along_pos / uc) + jitter * 2.0) + cos(wb * (time - along_pos / uc) + 2.1 + jitter * 2.0));
 	vec2 hz = (along * g.x + across * g.y) * sigma + along * res;
 	return v + vec3(hz.x, g.z * sigma, hz.y);
@@ -927,12 +957,13 @@ vec3 grass_wind_ambient(vec3 wp, float h, float time, float omega0, float jitter
 		return vec3(0.0);
 	}
 	vec2 d = fallback_wind / s;
-	// Gusts as bent, patchy fronts, not straight bands (see grass_weather_wind()).
+	// No weather map: the along-wind gusts from the Kaimal spectrum (vegetation_kaimal_gusts()) on bent, patchy fronts
+	// (grass_wind_fronts()), as the weather draws them.
 	float al = dot(wp.xz, d);
 	float cr = dot(wp.xz, vec2(-d.y, d.x));
-	al += 1.6 * sin(cr * 0.43 + 1.3 * sin(al * 0.21)) + 0.9 * sin(cr * 1.07 - al * 0.37 + 2.0);
-	float phase = al * 0.12 - time * s * 0.12;
-	float g = 1.0 + 0.45 * sin(phase) * (0.6 + 0.4 * sin(cr * 0.23 + al * 0.11 - time * 0.07)) + 0.2 * sin(phase * 2.7 + cr * 0.2) + 0.12 * (jitter - 0.5);
+	float patchy;
+	al = grass_wind_fronts(al, cr, 1.8 * s, time, patchy);
+	float g = 1.0 + patchy * vegetation_kaimal_gusts(al, s, time, jitter);
 	return vec3(fallback_wind.x, 0.0, fallback_wind.y) * g;
 }
 vec3 grass_wind(vec3 wp, float h, float time, float omega0, float jitter) {
@@ -1080,13 +1111,20 @@ void vertex() {
 	float fire_gone = smoothstep(0.0, 0.85, fire_state_at(base_w.xz).x);
 	h = mix(h, min(h, 0.06 + 0.06 * fract(rnd * 29.3)), fire_gone);
 
-	// Wind: the tiller sways as a cantilever with the ear's mass on top, 1 to 2 Hz (Berry et al.
-	// 2003, wheat stems); the same oscillator and honami as the grass. Stubble barely moves.
-	float omega0 = 6.2832 * (1.1 + 0.4 * rnd) * (cut > 0.0 ? 3.0 : 1.0);
-	vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.8, 0.08), TIME, omega0, rnd);
+	// Wind (Paulo 15 Dec: all vegetation wind from measured data): the tiller sways as a cantilever with the ear's
+	// mass on top, 1 to 2 Hz (Berry et al. 2003, wheat stems), a shorter stem (young, cut to stubble, burnt) faster as
+	// f ~ L^-1/2 (de Langre 2019, J. Exp. Bot. 70:3521); the same oscillator and honami as the grass. It leans as wheat,
+	// k U^2 with U at its top: alfalfa's measured tip motion (Dupont et al. 2010, JFM 652, Table 2) on wheat's measured
+	// stem stiffness, 0.41 N/m against 0.17 (Py, de Langre and Moulia 2006, JFM 568, Table 1), k = 0.00087 (as
+	// PlantGenerator's grasses); a stiffer tiller of the same size and drag less, as 1 / f0^2 (stiffness m f0^2 h,
+	// Dupont et al. 2010, Eq. 2.3). Stubble moves little because the wind near the ground is slow (the profile).
+	float f_full = 1.1 + 0.4 * rnd;
+	float omega0 = 6.2832 * min(f_full * sqrt(H / max(h, 0.05)), 4.0);
+	vec3 wind_l = to_local * grass_wind(base_w, max(h, 0.08), TIME, omega0, rnd);
 	vec2 wl = wind_l.xz;
 	float ws = length(wl);
-	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * clamp(ws * wind_response * (cut > 0.0 ? 0.1 : 0.16) * (0.5 + fract(rnd * 3.3)), 0.0, 0.32);
+	float bend = 0.00087 * (wind_response / 0.12) * ws * ws * (1.3 * 1.3) / (f_full * f_full);
+	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
 	if (trample_rect.z > 0.0) {
 		vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;
 		if (all(greaterThan(tuv, vec2(0.0))) && all(lessThan(tuv, vec2(1.0)))) {
@@ -1418,11 +1456,25 @@ varying vec2 v_wash; // Under the last flood's mark: x combed flat, y silted.
 varying float v_soft; // Distance softening, 0 near, 1 from 35 m.
 varying float v_wet;
 varying float v_frost;
+// Salt burn (8 bits) with the blade's half width as drawn packed in (the shader is at the 32 varying limit): the path
+// tracer has no screen derivatives, so the fragment filters the blade's detail and sheen by its ray footprint over this
+// width instead of fwidth(UV.x). Both are constant across a blade's width, so the integer part interpolates exactly.
 varying float v_salt;
 varying float v_snow; // under the snow surface: 1
 varying vec3 v_tint;
 varying float v_light;
 varying float v_trod; // Trodden flat on a worn path (its rest lean past any sward's own).
+
+#define GRASS_HALF_MAX 0.1
+float grass_pack_salt_half(float salt, float half_w) {
+	return round(clamp(salt, 0.0, 1.0) * 255.0) + 0.05 + 0.9 * clamp(half_w / GRASS_HALF_MAX, 0.0, 1.0);
+}
+float grass_unpack_salt(float v) {
+	return floor(v) / 255.0;
+}
+float grass_unpack_half(float v) {
+	return clamp((fract(v) - 0.05) / 0.9, 0.0, 1.0) * GRASS_HALF_MAX;
+}
 
 uniform float color_variation;
 uniform float fibre_shading = 0.8;
@@ -1659,20 +1711,23 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 	// At rest (IN_RT_REST: the path tracer's rest pose past its animated radius) no wind and no trampling; every
 	// effect the world's maps hold on the blade below still lays it down.
 	if (shape && !IN_RT_REST) {
-		// Wind at two thirds of the blade, in the blade's frame.
+		// Wind at the blade's top, in the blade's frame: the measurements below are against the wind at the canopy top.
 		// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
 		// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
 		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-		vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h * 0.66, 0.05), time, omega0, rnd);
+		vec3 wind_l = wind_given ? wind_lift.xyz : to_local * grass_wind(base_w, max(h, 0.05), time, omega0, rnd);
 		vec2 wl = wind_l.xz;
 		float ws = length(wl);
 		// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
 		// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
 		// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
 		// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
-		// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
+		// per (m/s)^2 for that canopy, alfalfa; across the wind it is half (0.0082 vs 0.0160 m). The blade is wheat's
+		// (its frequency above): the same canopy drag (Cd 0.2, LAI 3 for both, Dupont et al. 2010, Table 1) on wheat's
+		// measured stem stiffness, 0.41 N/m against alfalfa's 0.17 (Py et al. 2006, Table 1), gives k = 0.0021 x 0.17 /
+		// 0.41 = 0.00087 (Paulo 16 Dec, as PlantGenerator's grasses). wind_response scales it (0.12, the default, is the
 		// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
-		float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
+		float bend = 0.00087 * (wind_response / 0.12) * ws * ws;
 		off += (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
 		// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
 		if (trample_rect.z > 0.0) {
@@ -1830,7 +1885,7 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 // The blade's points from its pose (grass_blade_pose()): the bend, arch, taper, view-facing widening, fade and the
 // steps under it. For this frame's position and, in the motion pass's one call (step 3g), last frame's from last
 // frame's pose and camera.
-vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, float side, float rnd, mat3 to_local, vec3 base_w, vec3 cam_w, out vec3 r_tangent, out vec3 r_across) {
+vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, float side, float rnd, mat3 to_local, vec3 base_w, vec3 cam_w, out vec3 r_tangent, out vec3 r_across, out float r_half) {
 	vec2 off = pose0.xy;
 	float h = pose0.z;
 	float w = pose0.w;
@@ -1871,6 +1926,7 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	float tl = t * crop;
 	float taper = 1.0 - 0.9 * tl * tl;
 	p += across * side * w * taper;
+	vec3 half_w = across * w * taper; // Half the blade's width across its face, as drawn (for r_half).
 	// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
 	// view-space thickening), so the field stays full from every side. Always towards the main
 	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
@@ -1883,7 +1939,9 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	if (cam_d > 1e-3) {
 		to_cam /= cam_d;
 		float edge = 1.0 - abs(to_cam.y);
-		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+		vec2 widen = vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * w * taper * edge * view_facing;
+		p.xz += widen * side;
+		half_w.xz += widen;
 	}
 	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
 	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
@@ -1898,6 +1956,7 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	p += to_local * vec3(0.0, pose2.w, 0.0);
 	r_tangent = tangent;
 	r_across = across;
+	r_half = length(half_w) * abs(pose1.y);
 	return p;
 }
 
@@ -1936,7 +1995,7 @@ void instance_state() {
 		vec2 hay_lay;
 		grass_blade_stand(base_w, to_local, rnd, h, w, graze, crop, hay, cut, hay_shift, hay_lift, hay_lay, fairy, fairy_dead);
 		float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
-		STATE_0 = vec4(to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd), grass_terracette_lift(base_w));
+		STATE_0 = vec4(to_local * grass_wind(base_w, max(h, 0.05), TIME, omega0, rnd), grass_terracette_lift(base_w));
 #endif
 	}
 }
@@ -2003,6 +2062,7 @@ void vertex() {
 		vec3 p = vec3(0.0);
 		vec3 across = vec3(1.0, 0.0, 0.0);
 		vec3 tangent = vec3(0.0, 1.0, 0.0);
+		float blade_half = 0.0;
 		if (shape) {
 			float side_w = side;
 #ifdef GRASS_SHADOW_THIN
@@ -2013,7 +2073,7 @@ void vertex() {
 				side_w = side / clamp(shadow_thin.x / SHADOW_TEXEL, shadow_thin.y, 1.0);
 			}
 #endif
-			p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
+			p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across, blade_half);
 			// Rounded across its width, as a real blade.
 			vec3 n = normalize(cross(across, tangent));
 			// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
@@ -2036,7 +2096,8 @@ void vertex() {
 				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 #endif
 				vec3 q_tangent, q_across;
-				PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across);
+				float q_half;
+				PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across, q_half);
 			}
 			VERTEX = p;
 			NORMAL = normalize(n + across * side * 0.9);
@@ -2082,7 +2143,7 @@ void vertex() {
 		v_dry = rnd;
 		v_wet = 0.0;
 		v_frost = 0.0;
-		v_salt = grass_salt_burn(base_w.xz);
+		v_salt = grass_pack_salt_half(grass_salt_burn(base_w.xz), blade_half);
 		v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
 		v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
 		v_soft = 0.0;
@@ -2113,7 +2174,11 @@ void vertex() {
 			if (ring_blade) {
 				soft_mix = mix(0.55, 0.85, smoothstep(ring_band.x, mix(ring_band.x, ring_band.y, 0.5), soft_d));
 			}
-			NORMAL = normalize(mix(NORMAL, normalize(to_local * ground_n), soft_mix));
+			// On the side the main camera sees. A back face's normal is flipped after the blend (FRONT_FACING), so
+			// blended as drawn a far blade seen from behind turned towards the ground and lost the sun and the slope's
+			// light the front faces take. It blends its own flipped normal instead, stored negated for the flip.
+			float face = dot(NORMAL, to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w) - p) < 0.0 ? -1.0 : 1.0;
+			NORMAL = face * normalize(mix(face * NORMAL, normalize(to_local * ground_n), soft_mix));
 			v_tint = mix(v_tint, grass_patch_tint(base_w.xz, 0.5, 0.5, color_variation), 0.5 * soft);
 		}
 		// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
@@ -2161,6 +2226,7 @@ void vertex() {
 
 uniform float dryness;
 uniform float sward_lai = 1.0;
+uniform float overstory_lai = 0.0; // The leaf area of a taller field standing over this one (an undercoat's).
 
 void fragment() {
 	float crop_q = floor((v_graze + 0.5) * 0.5);
@@ -2238,7 +2304,14 @@ void fragment() {
 	}
 	// Midrib and parallel veins (monocot leaves), faded out once a blade is under a few pixels wide.
 	float x = abs(UV.x - 0.5) * 2.0;
+	// The blade's width a pixel spans: raster's screen derivative; the path tracer's ray cone at the hit, widened after a
+	// diffuse bounce (RAY_PATH_FOOTPRINT), over the blade's width, so both filter the same detail and sheen at one size.
 	float fw = max(fwidth(UV.x), 1e-4);
+	float blade_half = grass_unpack_half(v_salt);
+	if (RAY_PATH_FOOTPRINT > 0.0 && blade_half > 0.0) {
+		fw = max(RAY_PATH_FOOTPRINT / (2.0 * blade_half), 1e-4);
+	}
+	float salt = grass_unpack_salt(v_salt);
 	float detail = 1.0 - smoothstep(0.08, 0.25, fw);
 	float rib = 1.0 - smoothstep(0.0, 0.12 + fw, x);
 	float veins = 0.5 + 0.5 * cos(x * 6.2832 * 3.5);
@@ -2277,7 +2350,7 @@ void fragment() {
 	vec3 mud_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float mud_c = grass_mud_apply(grass_ground_mud(mud_w.xz), mud_w, v_t * 0.3, c);
 	// Salt burn: the tips first, then down the blade.
-	c = mix(c, vec3(0.3, 0.22, 0.1) * v_tint, v_salt * smoothstep(1.0 - v_salt, 1.2 - 0.5 * v_salt, v_t));
+	c = mix(c, vec3(0.3, 0.22, 0.1) * v_tint, salt * smoothstep(1.0 - salt, 1.2 - 0.5 * salt, v_t));
 	// Hoarfrost rimes the stubs (frozen, they do not look wet).
 	float frost_c = v_frost * mix(0.4, 1.0, v_t);
 	c = mix(c, vec3(0.78, 0.8, 0.84), 0.6 * frost_c);
@@ -2324,8 +2397,10 @@ void fragment() {
 	// scatter on slows that to k sqrt(1 - scattering) (Goudriaan 1977). In AO, so only the
 	// raster's ambient takes it: its shadow maps already darken the sun there, and the path
 	// tracer sees the blades themselves (it used to take this darkening in the albedo too).
+	// L counts every layer above the point (Monsi and Saeki's cumulative leaf area, summed over the
+	// species of a mixed stand): an undercoat's blades stand under the taller field's leaves too.
 	float scatter = clamp(dot(ALBEDO, vec3(0.3, 0.59, 0.11)) * 1.7, 0.0, 0.95);
-	AO = exp(-0.8 * sqrt(1.0 - scatter) * sward_lai * v_cut.x * (1.0 - v_t));
+	AO = exp(-0.8 * sqrt(1.0 - scatter) * (sward_lai * v_cut.x * (1.0 - v_t) + overstory_lai));
 }
 
 )";
@@ -2358,6 +2433,7 @@ void fragment() {
 	material->set_shader_parameter("color_variation", color_variation);
 	material->set_shader_parameter("fallback_wind", fallback_wind);
 	material->set_shader_parameter("wind_response", wind_response);
+	material->set_shader_parameter("canopy_height", MAX(crop == CROP_NONE ? 0.5f * (blade_height.x + blade_height.y) : crop_canopy_height(crop, 60.0f), 0.05f));
 	material->set_shader_parameter("trample_rect", Vector4());
 	_publish_burn_flush();
 	_publish_graze();
@@ -2372,7 +2448,8 @@ void fragment() {
 	material->set_shader_parameter("ground_data_map", ground_data_tex);
 	material->set_shader_parameter("ground_data_rect", ground_data_rect);
 	// One-sided leaf area per ground area: blades per m2 x mean height x width x 0.7 (the taper).
-	material->set_shader_parameter("sward_lai", density * 0.5f * (blade_height.x + blade_height.y) * blade_width * 0.7f);
+	material->set_shader_parameter("sward_lai", _sward_lai());
+	_publish_canopy();
 	if (blade_mesh.is_valid()) {
 		blade_mesh->surface_set_material(0, material);
 	}
@@ -6272,7 +6349,7 @@ Vector3 GrassField3D::get_terracette_at(const Vector3 &p_global_position, const 
 // Bend bounds (docs/ideas/tetrahedral-cages.md), as PlantGenerator::get_bend_bounds for the plants: how far the blade
 // shader can move a blade from its rest shape, so a cage is sized for this sward. The blade keeps its length and turns
 // its tip by min(|off|, 1.45) (Jahrmann and Wimmer 2017's length-preserving bend); off is the rest lean plus the wind's
-// 0.0021 (wind_response / 0.12) U^2, capped at 1.3 (Dupont et al. 2010 fit, the shader's comment). Any point of a
+// 0.00087 (wind_response / 0.12) U^2, capped at 1.3 (Dupont et al. 2010 fit, the shader's comment). Any point of a
 // blade of height h moves at most h times the change of its tip's angle, and the wind may blow against the lean, so
 // the change is at most the lean plus the wind's turn. An arching leaf (blade_arch) rides on the same turn: its arc
 // turns by the lean's change, so it moves no further.
@@ -6282,7 +6359,7 @@ Dictionary GrassField3D::get_bend_bounds(float p_wind_speed) const {
 	const float rest = MAX(lean, 0.0f);
 	float angle = 1.45f;
 	if (p_wind_speed > 0.0f) {
-		angle = MIN(rest + MIN(0.0021f * (wind_response / 0.12f) * p_wind_speed * p_wind_speed, 1.3f), 1.45f);
+		angle = MIN(rest + MIN(0.00087f * (wind_response / 0.12f) * p_wind_speed * p_wind_speed, 1.3f), 1.45f);
 	}
 	const float turn = MIN(angle + rest, float(Math::PI));
 	Dictionary out;
@@ -6618,6 +6695,7 @@ void GrassField3D::_update_fade(const Vector2 &p_center) {
 		if (ground_tint_enabled && is_inside_tree() && (!under_owner || under_owner == this || under_owner->radius <= radius)) {
 			under_owner = this;
 			_publish_under();
+			_publish_canopy();
 		}
 		return;
 	}
@@ -6635,6 +6713,7 @@ void GrassField3D::_update_fade(const Vector2 &p_center) {
 		RenderingServer *rs = RenderingServer::get_singleton();
 		rs->global_shader_parameter_set("grass_ground_fade", band);
 		_publish_far();
+		_publish_canopy();
 	}
 }
 
@@ -7238,10 +7317,54 @@ void GrassField3D::_drop_under() {
 		return;
 	}
 	under_owner = nullptr;
+	if (material.is_valid()) {
+		material->set_shader_parameter("overstory_lai", 0.0f);
+	}
 	if (RenderingServer::get_singleton()) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_under", Vector4());
 		RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_under_far", Vector4());
 	}
+	_publish_canopy();
+}
+
+// One-sided leaf area per ground area where the blades stand: blades per m2 x mean height x width x 0.7 (the taper).
+float GrassField3D::_sward_lai() const {
+	return density * 0.5f * (blade_height.x + blade_height.y) * blade_width * 0.7f;
+}
+
+// The field's diffuse sky extinction over its whole ground, k sqrt(1 - s) L (Goudriaan 1977; k 0.8 for upright blades,
+// the leaf-angle integral gives 0.68 to 0.81 for L 0.5 to 1), with L its mean leaf area (the patch cover's share) and s the
+// blades' scattering, from their mid-blade colour as the blade shader takes it from ALBEDO.
+float GrassField3D::_canopy_k() const {
+	const Color mid = base_color.lerp(tip_color, 0.5f).srgb_to_linear();
+	const float s = CLAMP((0.3f * mid.r + 0.59f * mid.g + 0.11f * mid.b) * 1.7f, 0.0f, 0.95f);
+	return 0.8f * Math::sqrt(1.0f - s) * _sward_lai() * _cover_share();
+}
+
+// Sky light under the sward (docs/ideas/grass.md, "Sky light in the gaps"). The undercoat's blades take the main field's
+// leaf area above them (at their mid-height, the share of the taller blades' leaves above it), and the ground under the
+// blades the sky that passes every layer: grass_canopy x the main field's extinction, y the undercoat's, both 0 where no
+// such field is drawn (the ground shader also fades them out with each field's band, so the far ground, which stands
+// for the blades seen from afar, keeps its baked colour).
+void GrassField3D::_publish_canopy() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!rs) {
+		return;
+	}
+	GrassField3D *main = fade_owner && fade_owner->is_inside_tree() ? fade_owner : nullptr;
+	GrassField3D *under = under_owner && under_owner->is_inside_tree() && under_owner != main ? under_owner : nullptr;
+	if (under && under->material.is_valid()) {
+		float over = 0.0f;
+		if (main) {
+			const float h_main = 0.5f * (main->blade_height.x + main->blade_height.y);
+			const float h_under = 0.5f * (under->blade_height.x + under->blade_height.y);
+			if (h_main > 1e-3f) {
+				over = main->_sward_lai() * main->_cover_share() * CLAMP(1.0f - 0.5f * h_under / h_main, 0.0f, 1.0f);
+			}
+		}
+		under->material->set_shader_parameter("overstory_lai", over);
+	}
+	rs->global_shader_parameter_set("grass_canopy", Vector4(main ? main->_canopy_k() : 0.0f, under ? under->_canopy_k() : 0.0f, 0.0f, 0.0f));
 }
 
 Dictionary GrassField3D::get_far_published() const {
@@ -8046,6 +8169,7 @@ global uniform vec4 grass_ground_rect;
 global uniform vec4 grass_ground_color; // rgb: the sward's root colour; a: how much it covers the soil.
 global uniform vec4 grass_ground_dry; // rgb: thatch colour; a: the grass's dryness.
 global uniform vec4 grass_ground_params; // x: colour variation, y: the sward's trample_resistance.
+global uniform vec4 grass_canopy; // x: the main field's sky extinction k sqrt(1 - s) L, y: the undercoat's (GrassField3D._publish_canopy).
 global uniform vec4 grass_ground_fade; // xy: centre of the blades, z: where the last is gone, w: the band they thin over.
 global uniform vec4 grass_ground_far; // rgb: the blades' colour seen from a distance.
 global uniform vec4 grass_ground_far_lobe1; // rgb: its change with cos of the sun's azimuth from the view.
@@ -8103,6 +8227,21 @@ float grass_ground_cover(vec3 world_pos) {
 	vec2 outside = max(half_texel - uv, uv - (1.0 - half_texel));
 	float inside = 1.0 - clamp(max(outside.x, outside.y) / half_texel.x, 0.0, 1.0);
 	return textureLod(grass_ground_map, clamp(uv, half_texel, 1.0 - half_texel), 0.0).r * inside * grass_ground_worn(world_pos.xz, grass_ground_params.y > 0.0 ? grass_ground_params.y : 300.0);
+}
+
+// The sky the ground under the sward still sees (an AO, raster only: the path tracer meets the blades): diffuse light
+// through every layer standing over it, exp(-sum k sqrt(1 - s) L) (Monsi and Saeki 1953, Goudriaan 1977), only where
+// each field's blades are drawn. Past the main band the ground stands for the blades seen from afar (its colour is a bake
+// of them, lit), so it keeps 1 there; worn and bare ground (the cover) has no sward over it.
+float grass_ground_ao(vec3 world_pos) {
+	if (grass_canopy.x <= 0.0 && grass_canopy.y <= 0.0) {
+		return 1.0;
+	}
+	float d = length(world_pos.xz - grass_ground_fade.xy);
+	float in_main = grass_ground_fade.w > 0.0 ? clamp((grass_ground_fade.z - d) / grass_ground_fade.w, 0.0, 1.0) : 0.0;
+	float du = length(world_pos.xz - grass_ground_under.xy);
+	float in_under = grass_ground_under.w > 0.0 ? clamp((grass_ground_under.z - du) / grass_ground_under.w, 0.0, 1.0) : 0.0;
+	return exp(-(grass_canopy.x * in_main + grass_canopy.y * in_under) * grass_ground_cover(world_pos));
 }
 
 // The tread of worn paths (GrassField3D.paths): 1 where walkers have worn the sward away.
@@ -9322,6 +9461,7 @@ GrassField3D::~GrassField3D() {
 			RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_fade", Vector4());
 			RenderingServer::get_singleton()->global_shader_parameter_set("grass_ground_sun", Vector4());
 		}
+		_publish_canopy();
 	}
 	// Tile instances are internal children: Node frees them before this runs.
 }
