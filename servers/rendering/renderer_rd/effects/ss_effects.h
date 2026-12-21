@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_hiz.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ss_effects_downsample.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/ss_normal_from_depth.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao_blur.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssao_importance_map.glsl.gen.h"
@@ -55,6 +56,7 @@
 
 #define RB_LINEAR_DEPTH SNAME("linear_depth")
 #define RB_FINAL SNAME("final")
+#define RB_NORMAL_FROM_DEPTH SNAME("normal_from_depth")
 #define RB_LAST_FRAME SNAME("last_frame")
 #define RB_DEINTERLEAVED SNAME("deinterleaved")
 #define RB_DEINTERLEAVED_PONG SNAME("deinterleaved_pong")
@@ -91,6 +93,11 @@ public:
 	/* SS Downsampler */
 
 	void downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection);
+
+	// View-space normals rebuilt from the depth buffer, in the layout of Forward+'s normal buffer, for renderers that draw
+	// none (Mobile's SSAO). p_projection is the view's projection as drawn (Vulkan depth correction applied). Returns the
+	// view's slice of the RGBA8 normal texture.
+	RID normal_from_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection);
 
 	/* SSIL */
 	void ssil_set_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to);
@@ -405,6 +412,18 @@ private:
 		uint32_t size_modifier;
 		float pixel_size[2];
 	};
+
+	struct NormalFromDepthPushConstant {
+		float inv_projection[16];
+		int32_t size[2];
+		uint32_t pad[2];
+	};
+
+	struct NormalFromDepth {
+		SsNormalFromDepthShaderRD shader;
+		RID shader_version;
+		PipelineDeferredRD pipeline;
+	} normal_from_depth_data;
 
 	struct SSAO {
 		SSAOGatherPushConstant gather_push_constant;

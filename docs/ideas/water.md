@@ -315,7 +315,7 @@ ch. 30) extend it to oceans. The setting is `rendering/pathtracing/caustics_casc
 
 ### What the fork already has (PhysX module, #113)
 
-Missed in the first pass of this note: `modules/godot_physx/water/` already holds most of an
+Missed in the first pass of this note: `modules/water/` already holds most of an
 ocean (one FFT domain, no extra cascades yet), so the ocean is not a new build.
 
 - `PhysXWaterSurface3D`: Tessendorf FFT ocean (fetch-limited JONSWAP, choppiness, whitecap foam
@@ -1923,7 +1923,7 @@ fork can.
 
 ### As built
 
-- `PhysXWaterfalls3D` (modules/godot_physx/water) reads `get_waterfalls()` from its `source` (TerrainGenerator3D)
+- `PhysXWaterfalls3D` (modules/water) reads `get_waterfalls()` from its `source` (TerrainGenerator3D)
   and drapes a sheet down every fall that is not a free plunge (`type` cascade, horsetail or tiered).
 - The sheet covers the wet part of the lip only: the brink points no higher than 1.5 critical depths over the
   lowest one (a gorge's lip line runs up its walls). Each column follows the ground under it, sampled every

@@ -236,6 +236,11 @@ bool sc_use_sdfgi() {
 	return (sc_packed_3() & 1U) != 0;
 }
 
+// Screen-space ambient occlusion (Environment.ssao_enabled), from the depth prepass.
+bool sc_use_ssao() {
+	return (sc_packed_3() & 2U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -423,6 +428,13 @@ layout(set = 1, binding = 9) uniform texture2D depth_buffer;
 layout(set = 1, binding = 10) uniform texture2D color_buffer;
 #define multiviewSampler sampler2D
 #endif // USE_MULTIVIEW
+
+// Screen-space ambient occlusion (Environment.ssao_enabled; docs/ideas/mobile-ssao-water.md), from the depth prepass.
+#ifdef USE_MULTIVIEW
+layout(set = 1, binding = 33) uniform texture2DArray ao_buffer;
+#else
+layout(set = 1, binding = 33) uniform texture2D ao_buffer;
+#endif
 
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 
