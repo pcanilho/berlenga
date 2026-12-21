@@ -51,6 +51,8 @@ static SafeNumeric<uint64_t> mesh_stat_groups;
 static SafeNumeric<uint64_t> mesh_stat_pairs;
 static SafeNumeric<uint64_t> mesh_stat_uncullable;
 static SafeNumeric<uint64_t> mesh_stat_groups_per_copy; // What one workgroup row per copy (before 8 Dec) launched.
+static SafeNumeric<uint64_t> mesh_stat_page_draws; // Draws from streamed pages (step 4).
+static SafeNumeric<uint64_t> mesh_stat_released_skips; // Draws skipped: buffers released, no page draw (step 5c).
 static uint64_t mesh_stat_take(SafeNumeric<uint64_t> &r_counter) {
 	const uint64_t value = r_counter.get();
 	r_counter.sub(value);
@@ -97,6 +99,19 @@ static bool _mesh_shadows_supported() {
 		RendererRD::MeshStorage *ms = RendererRD::MeshStorage::get_singleton();
 		const RDD::MeshShaderCapabilities &caps = RD::get_singleton()->get_mesh_shader_capabilities();
 		return ms->meshlets_is_enabled() && caps.supported && caps.task_supported && caps.max_output_vertices >= 64 && caps.max_output_primitives >= 124 && caps.max_task_payload_size >= 132 && caps.max_task_work_group_invocations >= 32 && caps.max_mesh_work_group_invocations >= 32 && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+	}();
+	return supported;
+}
+
+// Streamed pages (geometry-streaming-pool.md, step 4) draw through the mesh shading page variant: 128-vertex,
+// 128-triangle clusters; no meshlets needed. CPU devices as above.
+static bool _mesh_pages_supported() {
+	static const bool supported = []() {
+		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices"))) {
+			return false;
+		}
+		const RDD::MeshShaderCapabilities &caps = RD::get_singleton()->get_mesh_shader_capabilities();
+		return caps.supported && caps.task_supported && caps.max_output_vertices >= 128 && caps.max_output_primitives >= 128 && caps.max_task_payload_size >= 36 && caps.max_task_work_group_invocations >= 32 && caps.max_mesh_work_group_invocations >= 32 && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
 	}();
 	return supported;
 }
@@ -754,7 +769,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
 
-		if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || p_pass_mode == PASS_MODE_COLOR) {
+		if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || p_pass_mode == PASS_MODE_COLOR) {
 			// Mesh shading: meshlets culled in the task stage (docs/ideas/raster-mesh-shader-clusters.md). Static
 			// triangle surfaces only; anything else, or a pipeline still compiling, takes the vertex path below. A
 			// material that moves its vertices can't have its meshlets culled (mesh_cull_safe), and a mesh path that
@@ -772,13 +787,34 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			// A mesh part under MultiMesh records (draw_call.assembly) stays on the vertex path: the mesh stage does not decode
 			// records x part records.
 			const bool mesh_pass_on = shadow_pass ? GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/shadow_passes") : GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes");
-			if (_mesh_shadows_supported() && mesh_pass_on && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1])) {
-				if (!scene_shader.shader.is_group_enabled(SceneShaderForwardClustered::SHADER_GROUP_MESH)) {
-					scene_shader.shader.enable_group(SceneShaderForwardClustered::SHADER_GROUP_MESH);
+			// A streamed surface with a page job draws from its resident pages (geometry-streaming-pool.md, step 4),
+			// whatever the meshlet path's switches: its record holds the clusters the view's traversal picked. A
+			// material that moves vertices still draws them (wind on paged leaves), only unculled.
+			// Multiview passes draw pages where the mesh stages may run in them (multiviewMeshShader); dual paraboloid
+			// shadow halves have their own page version.
+			const bool page_draw = element_info.page_job != 0 && page_raster && page_raster->is_job_ready(element_info.page_job) && (p_params->view_count == 1 || mesh_caps.multiview_supported) &&
+					SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags, true) != 0 && !emulate_point_size && !shader->uses_point_size;
+			if (page_draw) {
+				meshlet_address = page_raster->get_job_record_address(element_info.page_job);
+				meshlet_first = 0;
+				meshlet_count = 1;
+			} else if (surf->owner->mesh_instance.is_null() && !mesh_storage->mesh_surface_buffers_resident(mesh_surface)) {
+				// Its buffers were released (step 5c) and the page draw can't run (its pipeline still compiling, say):
+				// nothing to draw it from in this list, so it asks for them for the next frame. No buffer is made in a
+				// draw list.
+				mesh_storage->mesh_surface_request_buffers(mesh_surface);
+				mesh_stat_released_skips.increment();
+				i += element_info.repeat - 1;
+				continue;
+			}
+			if (page_draw || (_mesh_shadows_supported() && mesh_pass_on && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1]))) {
+				const SceneShaderForwardClustered::ShaderGroup mesh_group = page_draw ? (p_params->view_count > 1 ? SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES_MULTIVIEW : SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES) : SceneShaderForwardClustered::SHADER_GROUP_MESH;
+				if (!scene_shader.shader.is_group_enabled(mesh_group)) {
+					scene_shader.shader.enable_group(mesh_group);
 				}
-				if (shader->version.is_valid() && scene_shader.shader.version_is_group_compiled(shader->version, SceneShaderForwardClustered::SHADER_GROUP_MESH)) {
+				if (shader->version.is_valid() && scene_shader.shader.version_is_group_compiled(shader->version, mesh_group)) {
 					SceneShaderForwardClustered::ShaderData::PipelineKey mesh_key = pipeline_key;
-					mesh_key.mesh_shading = true;
+					mesh_key.mesh_shading = page_draw ? 2 : 1;
 					mesh_key.vertex_format_id = RD::INVALID_ID;
 					mesh_key.framebuffer_format_id = framebuffer_format;
 					mesh_key.wireframe = p_params->force_wireframe;
@@ -813,8 +849,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						mesh_push.meshlet_address[1] = uint32_t(meshlet_address >> 32);
 						mesh_push.meshlet_first = meshlet_first;
 						mesh_push.meshlet_count = meshlet_count;
-						mesh_push.mesh_instance_count = mesh_instances;
-						{
+						mesh_push.mesh_instance_count = page_draw ? 1 : mesh_instances;
+						// Culling needs the vertices where the vertex code leaves them (a page draw of a material that
+						// moves vertices draws every listed cluster).
+						if (!page_draw || shader->mesh_cull_safe) {
 							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
 							// Normal cones skip meshlets that face only the culled way (shadow passes cull front faces).
 							// A counter-clockwise front face swaps which side the culled face is.
@@ -830,7 +868,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 							}
 							if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
 								if (mesh_hiz.phase == 1 && shader->mesh_hiz_safe && i < mesh_hiz.element_slot.size()) {
-									const uint32_t entries = meshlet_count * mesh_instances;
+									const uint32_t entries = page_draw ? page_raster->get_job_capacity(element_info.page_job) : meshlet_count * mesh_instances;
 									mesh_hiz.list_wanted += entries;
 									mesh_hiz.slots_wanted++;
 									if (mesh_hiz.slots_used < mesh_hiz.slot_capacity && mesh_hiz.list_used + entries <= mesh_hiz.list_capacity) {
@@ -852,6 +890,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &mesh_push, sizeof(SceneState::MeshPushConstant));
 						if (mesh_push.mesh_flags & 32) {
 							RD::get_singleton()->draw_list_draw_mesh_tasks_indirect(draw_list, mesh_hiz.recheck_args, mesh_push.mesh_recheck_slot * 16, 1, 16);
+						} else if (page_draw) {
+							// The traversal wrote the task workgroup count (32 entries each) into the record.
+							RD::get_singleton()->draw_list_draw_mesh_tasks_indirect(draw_list, page_raster->get_draw_buffer(), page_raster->get_job_args_offset(element_info.page_job), 1, 16);
+							mesh_stat_page_draws.increment();
 						} else {
 							// Task lanes walk the draw's (copy, meshlet) pairs, 32 a workgroup; rows past the x limit go to y.
 							const uint64_t groups = (uint64_t(meshlet_count) * mesh_instances + 31) / 32;
@@ -1495,7 +1537,14 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		mm_cull.element_multi_view = false;
 		// Step 5: a big mesh at full detail draws by the clusters that survive (a MultiMesh's from its band 0 list).
 		uint32_t cluster_bands = 0;
-		const uint32_t cluster_job = (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cull_command ? cull_band_skip : 0, cluster_bands) : 0;
+		// Step 4 of geometry streaming: a streamed surface draws from its pages instead (its own cluster LOD).
+		const uint32_t page_job = cull_command ? 0 : _pages_element(surface);
+		if (!page_job) {
+			// Mesh buffer residency (geometry-streaming-pool.md "Step 5c"): a surface off the page path draws from its
+			// buffers, made again here (before any draw list) if they were released.
+			RendererRD::MeshStorage::get_singleton()->mesh_surface_use_buffers(surface->surface);
+		}
+		const uint32_t cluster_job = !page_job && (cull_command || !(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) ? _mm_cluster_element(surface, surface->sort.lod_index, cull_command ? cull_job : 0xFFFFFFFF, cull_command ? cull_bands : 1, cull_command ? cull_band_skip : 0, cluster_bands) : 0;
 		const uint32_t cull_list = cull_command ? cull_list_offset + 1 : 0;
 		_mm_visible_note(surface, cull_command, cull_job, cluster_job);
 		memcpy(&instance_data.compressed_aabb_position[3], &cull_list, sizeof(uint32_t));
@@ -1508,7 +1557,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 			(*fill_instance_capture)[i + p_offset - fill_instance_capture_from] = instance_data;
 		}
 
-		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || cluster_job != 0;
+		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || cluster_job != 0 || page_job != 0;
 
 		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
@@ -1530,6 +1579,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF);
 		element_info.cull_command = cull_command;
 		element_info.cluster_job = cluster_job;
+		element_info.page_job = page_job;
 		element_info.cull_bands = cull_command ? cull_bands : 1;
 		element_info.cluster_bands = cluster_bands;
 		element_info.cull_band_skip = cull_command ? cull_band_skip : 0;
@@ -1557,7 +1607,7 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
-void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_alpha_only) {
+void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_alpha_only, bool p_screen_overlays_only) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
 	if (p_render_list == RENDER_LIST_OPAQUE) {
@@ -1651,6 +1701,20 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			const float d = (q - cutout_axis * rel).length();
 			inst->in_camera_cutout = d < cutout_radius + s && rel - s < -0.5f && ab.get_end().y + 0.5f > cutout_floor;
 			cutout_out_of_reach += inst->in_camera_cutout ? 0 : 1;
+		}
+
+		if (p_screen_overlays_only) {
+			// Path-traced transparency: everything but the screen overlays is in the TLAS (render_forward_clustered_pt.cpp).
+			bool has_overlay = false;
+			for (const GeometryInstanceSurfaceDataCache *s = inst->surface_caches; s; s = s->next) {
+				if (s->shader && s->shader->is_screen_overlay()) {
+					has_overlay = true;
+					break;
+				}
+			}
+			if (!has_overlay) {
+				continue;
+			}
 		}
 
 		Vector3 center = inst->transform.origin;
@@ -3459,6 +3523,10 @@ bool RenderForwardClustered::_mm_cull_stats_enabled() {
 
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	RendererRD::MeshStorage::get_singleton()->process_cluster_builds(); // Clusters the workers finished (step 5).
+	page_raster = _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
+	if (page_raster) {
+		page_raster->begin_frame(RendererRD::MeshStorage::get_singleton()->get_geometry_streaming());
+	}
 	_visibility_stats_print(); // the last render's measurement (a read back: benches only)
 	MultiMeshCull &c = mm_cull;
 	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
@@ -3724,6 +3792,45 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.cluster_job_needed = 0;
 	c.cluster_command_needed = 0;
 	c.cluster_count_needed = 0;
+}
+
+void RenderForwardClustered::_pages_set_view(const Projection &p_projection, const Transform3D &p_transform, float p_view_height, float p_z_near) {
+	// RTClusterLodView's measure: a group's error may span raster_pixel_error pixels of the view's height (0: full
+	// detail wherever resident). Orthogonal views (directional shadows) compare world-space errors to a texel's size.
+	const float pixel_error = GLOBAL_GET_CACHED(float, "rendering/streaming/raster_pixel_error");
+	const float y_scale = Math::abs(p_projection.columns[1][1]);
+	const float threshold = (pixel_error > 0.0f && p_view_height > 0.0f && y_scale > 0.0f) ? 2.0f * pixel_error / (p_view_height * y_scale) : 0.0f;
+	page_raster->set_view(p_transform.origin, p_projection.is_orthogonal(), threshold, p_z_near);
+}
+
+uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface) {
+	if (!page_raster || !page_raster->has_view()) {
+		return 0;
+	}
+	// BERLENGA_MESH_BUFFER_FLIP=A,B: frames [A, B) draw off the page path, so released mesh buffers come back (step 5c
+	// restore check: the still after them must match one that never released).
+	static const Vector<String> flip = OS::get_singleton()->get_environment("BERLENGA_MESH_BUFFER_FLIP").split(",", false);
+	if (flip.size() == 2) {
+		const uint64_t frame = RSG::rasterizer->get_frame_number();
+		if (frame >= uint64_t(flip[0].to_int()) && frame < uint64_t(flip[1].to_int())) {
+			return 0;
+		}
+	}
+	const GeometryInstanceForwardClustered *inst = p_surface->owner;
+	// Static triangle surfaces of a single instance (a MultiMesh's copies, skinned and particle surfaces keep the
+	// vertex path; the traversal cuts for one transform).
+	if (p_surface->primitive != RSE::PRIMITIVE_TRIANGLES || inst->mesh_instance.is_valid() || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || (inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) ||
+			(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) || (p_surface->shader && p_surface->shader->uses_point_size)) {
+		return 0;
+	}
+	return page_raster->add_job(p_surface->surface, inst->transform);
+}
+
+void RenderForwardClustered::_pages_dispatch() {
+	if (page_raster) {
+		page_raster->clear_view();
+		page_raster->dispatch(RendererRD::MeshStorage::get_singleton()->get_geometry_streaming());
+	}
 }
 
 void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data) {
@@ -5230,6 +5337,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			const uint64_t pairs = mesh_stat_take(mesh_stat_pairs);
 			const uint64_t groups_per_copy = mesh_stat_take(mesh_stat_groups_per_copy);
 			print_line(vformat("MESH_STATS draws=%d task_groups=%d meshlet_pairs=%d lane_use=%.3f per_copy_groups=%d per_copy_lane_use=%.3f vertex_path_uncullable=%d", mesh_stat_take(mesh_stat_draws), groups, pairs, groups ? double(pairs) / double(groups * 32) : 0.0, groups_per_copy, groups_per_copy ? double(pairs) / double(groups_per_copy * 32) : 0.0, mesh_stat_take(mesh_stat_uncullable)));
+			if (page_raster) {
+				const RendererRD::GeometryPageRaster::Stats &ps = page_raster->get_last_stats();
+				print_line(vformat("PAGE_RASTER_STATS page_draws=%d jobs=%d rows=%d spilled=%d requests=%d touches=%d released_skips=%d", mesh_stat_take(mesh_stat_page_draws), ps.jobs, ps.rows, ps.spilled, ps.requests, ps.touches, mesh_stat_take(mesh_stat_released_skips)));
+			}
 		}
 	}
 	scene_state.used_uniform_buffer_count = 0;
@@ -5462,6 +5573,19 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 	if (p_render_data->scene_data->view_count == 1) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
+		if (page_raster && p_render_data->render_buffers.is_valid()) {
+			_pages_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, float(p_render_data->render_buffers->get_internal_size().y), p_render_data->scene_data->z_near);
+		}
+	} else if (page_raster && p_render_data->render_buffers.is_valid() && RD::get_singleton()->get_mesh_shader_capabilities().multiview_supported) {
+		// Multiview: one cut for every eye, from the centre camera, against the eye whose projection magnifies most
+		// (the eyes sit centimetres from it; the combined projection is wider than either eye's and would cut coarser).
+		uint32_t finest = 0;
+		for (uint32_t v = 1; v < p_render_data->scene_data->view_count; v++) {
+			if (Math::abs(p_render_data->scene_data->view_projection[v].columns[1][1]) > Math::abs(p_render_data->scene_data->view_projection[finest].columns[1][1])) {
+				finest = v;
+			}
+		}
+		_pages_set_view(p_render_data->scene_data->view_projection[finest], p_render_data->scene_data->cam_transform, float(p_render_data->render_buffers->get_internal_size().y), p_render_data->scene_data->z_near);
 	}
 	// The opaque list is drawn twice: the prepass (everything in the frustum) and the colour pass, which then only
 	// needs what the prepass's depth does not hide (re-culled in _mm_cull_dispatch_occlusion()).
@@ -5505,6 +5629,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	_fill_instance_data(RENDER_LIST_OIT, render_info);
 	_mm_cull_clear_view();
 	_mm_cull_dispatch();
+	_pages_dispatch();
 	mm_cull.visible_filter_view = false;
 	mm_cull.two_phase = false;
 
@@ -6780,9 +6905,24 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
 	if (!p_use_dp) {
 		_mm_cull_set_view(p_projection, p_transform, true, &scene_data);
+		if (page_raster) {
+			// The cut in the light's own projection: a group's error against the shadow map's texels (Nanite's
+			// virtual shadow maps cut per shadow view the same way).
+			_pages_set_view(p_projection, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f));
+		}
+	} else if (page_raster) {
+		// A dual paraboloid half: (x, y) = v.xy / (1 + |v.z|) over the hemisphere maps a radian to between a quarter
+		// (straight ahead) and half (at the rim) of the half's size, so a perspective of y scale 1 (half the size per
+		// unit) is its finest point: the cut never goes coarser than a texel anywhere on the half.
+		Projection rim;
+		rim.set_perspective(90.0, 1.0, MAX(p_projection.get_z_near(), 0.001f), MAX(p_projection.get_z_far(), 0.01f));
+		_pages_set_view(rim, p_transform, float(p_rect.size.y), MAX(p_projection.get_z_near(), 0.001f));
 	}
 	_fill_instance_data(RENDER_LIST_SECONDARY, p_render_info ? p_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, render_list_from, render_list_size, false);
 	_mm_cull_clear_view();
+	if (page_raster) {
+		page_raster->clear_view();
+	}
 
 	{
 		//regular forward for now
@@ -6818,6 +6958,7 @@ void RenderForwardClustered::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	_render_shadow_flush_views(); // Single-pass cascades: their passes, before the cull jobs and instances are sent.
 	_mm_cull_dispatch(true); // Every shadow view's MultiMesh jobs, before any shadow draws.
+	_pages_dispatch(); // And their page jobs.
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}

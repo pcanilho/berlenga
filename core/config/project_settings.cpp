@@ -1838,6 +1838,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
+	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);
@@ -1853,6 +1854,11 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromaps", true);
 	// Read by the Vulkan driver too: whether to ask for VK_NV_ray_tracing_linear_swept_spheres.
 	GLOBAL_DEF_RST("rendering/pathtracing/linear_swept_spheres", false);
+	// Read by the Vulkan driver too: whether to ask for VK_NV_cluster_acceleration_structure (RTX Mega Geometry).
+	GLOBAL_DEF("rendering/pathtracing/cluster_acceleration_structures", false);
+	GLOBAL_DEF("rendering/pathtracing/cluster_lod", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cluster_lod_pixel_error", PROPERTY_HINT_RANGE, "0.1,8.0,0.05"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cluster_lod_budget_mb", PROPERTY_HINT_RANGE, "0,16384,1,suffix:MiB"), 2048.0);
 	// Meshlets for the mesh shading raster path, built on worker threads as static meshes are added.
 	GLOBAL_DEF_RST("rendering/mesh_shading/meshlets", false); // Off until a 4090 A/B.
 	// Shadow passes draw meshlet surfaces with task-shader culling; read every frame (for A/B runs).

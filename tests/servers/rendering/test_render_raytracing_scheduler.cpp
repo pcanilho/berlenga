@@ -97,6 +97,28 @@ static uint32_t count_actions(const LocalVector<RTSchedulerAction> &p_actions, R
 	return count;
 }
 
+TEST_CASE("[RTDynamicScheduler] Every-frame items update each frame outside the budgets, once per frame") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 1;
+	budgets.build_triangles = 10;
+	budgets.update_triangles = 10;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items = make_items(8, 1000);
+	for (RTSchedulerItem &item : items) {
+		item.every_frame = true;
+	}
+	h.estimator.held.insert(3); // Out of view: still updated.
+	CHECK(count_actions(h.frame(items), RT_SCHEDULER_REBUILD) == 8);
+	for (int f = 0; f < 40; f++) {
+		CHECK(count_actions(h.frame(items), RT_SCHEDULER_REFIT) == 8);
+		CHECK(h.scheduler.get_stats().get_updated() == 0);
+		CHECK(h.scheduler.get_stats().every_frame == 8);
+		// A second viewport sharing the entries leaves them to the first.
+		CHECK(count_actions(h.run(items, 1), RT_SCHEDULER_HOLD) == 8);
+	}
+}
+
 TEST_CASE("[RTDynamicScheduler] New items build, then one in every rebuild_interval_frames updates is a rebuild") {
 	Harness h;
 	RTSchedulerBudgets budgets;

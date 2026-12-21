@@ -49,6 +49,13 @@ void initialize_water_module(ModuleInitializationLevel p_level) {
 	// The ocean FFT: each line's whole transform in shared memory, two dispatches a step (water_fft_rows.glsl);
 	// off = one dispatch per butterfly stage (water_fft.glsl). The same field either way.
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/shared_memory_fft"), false); // on once timed on a GPU
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_thread"), true);
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_gpu"), false); // on once the 4090 judges it
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/water/breakers_gpu_samples", PROPERTY_HINT_RANGE, "2,32,1"), 8);
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_gpu_root"), false); // with breakers_gpu; on once judged
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/breakers_gpu_splash"), false); // with breakers_gpu; on once judged
+	// Metres between the lips' cross-sections along a crest (finer: smoother lips, more rings to build).
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/water/breakers_crest_spacing", PROPERTY_HINT_RANGE, "0.05,0.5,0.01"), 0.2);
 	// PhysXLiveWater3D solves its pipes on the GPU (live_water.glsl) and reads the water back a tick behind; off =
 	// on the CPU. The same water either way. Streaming areas stay on the CPU.
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/water/live_water_gpu"), false); // on once timed on a GPU

@@ -4168,6 +4168,88 @@ Hulst 1980; Wyman, Patterson and Bigio 1989, the same reduction water_sediment.h
 check (sea view, 320x180, 4 spp, cap 1): the open water comes out about 9% darker than the full walk, as the lost
 multiple scattering predicts. Paulo judges it on PC frames against a 1024 spp reference before it can be a default.
 
+### Scattering past the cap: the similar medium (13 Dec)
+
+The cap above dropped the multiple scattering: past it the water only absorbed, with sigma_a + sigma_s (1 - g) as
+its extinction. The forward light was kept, the rest was lost, and the open sea came out about 9% darker. The sea's
+water is a strong scatterer in blue: sigma_a (0.202, 0.058, 0.026) /m, sigma_s (0.092, 0.102, 0.124) /m, g 0.90.
+That gives a single-scattering albedo of 0.31, 0.64 and 0.83, so in blue most of the light the walk carries has
+scattered several times.
+
+Technique: the first-order similarity relation used as a medium to walk, not as an extinction. Water and the
+similar medium (scattering sigma_s (1 - g), isotropic phase, the same absorption) share their diffusion-limit
+transport: the same reduced scattering and absorption. So their multiple scattering agrees, while the similar
+medium needs about 1 / (1 - g) fewer events: ten times fewer for g = 0.9. Sources: van de Hulst 1980 and Wyman,
+Patterson and Bigio 1989. Zhao, Wu, Ramamoorthi and Bala ("High-Order Similarity Relations in Radiative Transfer",
+SIGGRAPH 2014) use these relations to speed up Monte Carlo rendering, with first-order speed-ups of 3x to 8x. They
+also note where first order fails: optically thin regions and regions near a boundary, where the low orders carry
+the look (section 4.2). In the sea those orders are the first events under the surface, so the hybrid keeps them
+exact:
+- The first N events (rendering/pathtracing/medium_max_scatter_events) take the water's own phase function. This
+  keeps the sun's shafts, the glow round the refracted sun and Snell's window.
+- Past them the path walks the similar medium. It draws its free flights with the reduced extinction, scatters
+  isotropically, and does both light samples at each event (the sun's shadow ray and the sky through the surface)
+  with g = 0.
+- A shadow ray that leaves the water from such an event is dimmed by the similar medium's extinction.
+  SHADOW_SIMILAR_MEDIUM_FLAG (bit 30 of a shadow ray's input) tells the any-hit to use sigma_a + sigma_s (1 - g).
+  Without the flag, the sun reaching a point 10 m down would be counted with the full extinction: exp(-1.5) instead
+  of exp(-0.38) in blue, the forward-scattered sunlight lost again.
+- Cap 0 walks the similar medium from the first event: the cheapest setting, and the one that loses the shafts.
+
+No newer source: neither the 2024-26 shipped path tracers nor the talks give a cheaper estimator for water's own
+scattering. RTX Remix's translucent materials only absorb with distance. Monzon, Gutierrez, Akkaynak and Muñoz
+("Real-Time Underwater Spectral Rendering", Eurographics 2024) split the light the same way: exact single scattering
+with shadows, and an analytic multiple-scattering term from the diffuse attenuation Kd (Preisendorfer, Mobley) with
+no shadows, checked against a spectral path tracer. Their analytic term assumes a horizontally even sea and a flat
+bed. The similar walk keeps the real geometry (shading, the bed, rocks), so it is the one built here; theirs is the
+fallback should the walk's remaining events still cost too much.
+
+Still off by default (-1). Judge it against the full walk's high-sample reference, as the cap was meant to be.
+Cloud check (lavapipe, below) first, then the 4090 lines.
+
+Tried and dropped (14 Dec): the bed reached through the similar medium lighting itself through it too (its sun
+shadow rays with SHADOW_SIMILAR_MEDIUM_FLAG, carried to the hit by a payload bit). Lavapipe sea view, 320x180, 16 spp
+x 4 frames, mean of the water rows against the uncapped walk (R, G, B): cap 1 went from 0.969 0.947 0.948 to 1.000
+1.025 1.035, cap 0 from 0.978 0.963 0.980 to 1.039 1.085 1.100. It overshoots: the bed's direct sun is the unscattered
+beam, which the full extinction counts right; the similar medium's extinction only stands for the diffuse light. So
+the bed keeps the full extinction, and the cap's few-percent darkening is not its shadow. Left for the 4090 judge
+against the 256 spp reference, where cap 2 (0.989 0.980 0.976 here) is the likely pick.
+
+### An opaque open sea per ray type (13 Dec)
+
+The cut-out is not the only reason the sea runs its any-hit everywhere. The water writes TRANSMISSION, so its
+entry has RT_MAT_FLAG_CUSTOM_TRANSMITTANCE, and _rt_geometry_opaque() leaves any such surface non-opaque for every
+ray: shadow rays need the any-hit to pass the sun through the surface (Fresnel, then the water's extinction on the
+way out). Making the open sea opaque is therefore a per-ray-type question:
+- Camera and bounce rays (and the medium probes): on deep triangles the any-hit only accepts. These rays can take
+  the sea as opaque.
+- Light shadow rays from under the water: every crossing needs the any-hit. These rays must keep it.
+
+Geometry flags, instance flags and opacity micromap states are per geometry or per instance, not per ray. The ray
+flags that act per ray (OpaqueKHR, NoOpaqueKHR, ForceOpacityMicromap2StateEXT) apply to every instance a ray meets
+(Vulkan spec, "Ray Opacity Culling"; the instance and micromap overrides come before them). The design that fits the
+Vulkan rules:
+- One BLAS with an opacity micromap of special indices only. VkAccelerationStructureTrianglesOpacityMicromapEXT
+  allows micromap = VK_NULL_HANDLE when every index is a VkOpacityMicromapSpecialIndexEXT. The indices are FULLY_OPAQUE
+  on triangles deeper than the shoreline test can reach (the any-hit's own early-out bound, made conservative over
+  the triangle by a min-depth pyramid) and FULLY_UNKNOWN_OPAQUE elsewhere. They are written by a compute pass each
+  frame, since the mesh follows the camera. NVIDIA's best practices: flag geometry opaque wherever possible, and
+  split opaque and non-opaque triangles, which may stay in one BLAS.
+- Two TLAS instances of it. The radiance instance has mask RT_VIS_MASK alone, so camera and bounce rays meet it with
+  its micromap. The shadow twin has DISABLE_OPACITY_MICROMAPS, so the geometry's non-opaque flag rules and the
+  any-hit runs as today. Its mask is the one bit that camera, bounce and shadow rays all leave out of the main TLAS
+  (bit 1, the transparent camera lane, which only the transparent TLAS and the reflection motion-vector query read),
+  and light shadow rays add that bit.
+- Build flags: ALLOW_DISABLE_OPACITY_MICROMAPS, needed for the twin. Either ALLOW_OPACITY_MICROMAP_UPDATE, so a
+  refit takes the new indices, or a rebuild every frame.
+- Needs rendering/pathtracing/opacity_micromaps (off on main) and a device with VK_EXT_opacity_micromap. Lavapipe
+  has none, so nothing of it can be checked in the cloud. Without micromaps the sea traces as today.
+
+Measured first, by the profile-first rule. BERLENGA_RT_RADIANCE_OPAQUE=1 (env, timing only) traces camera and
+bounce rays with gl_RayFlagsOpaqueEXT, so they run no any-hit at all. That is a tight ceiling for the design above:
+only the shore band's few triangles would keep theirs. The sea bench has no other alpha-tested casters, and its cut-out
+is drawn solid. The micromap build follows only if the 4090 shows the ceiling is worth it.
+
 ## Water in the editor
 
 The editor runs no solver (PhysXWaterSurface3D builds no wave textures there), so a lake or sea shows as still
@@ -4250,3 +4332,71 @@ specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_H
   29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
   waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
   32 dB with either setting (the simulation is not bit-repeatable).
+
+## The plunging lips' CPU cost (14 Dec, audit item 8; Paulo: "own thread now, GPU if the 4090 says")
+
+### Where the time goes
+
+Surf bench (`docs/bench/water_surface --view=lip --raster --breakers`), per tick, cloud CPU. Under lavapipe
+(contended): crest search 2.7 ms, rings 1.6, mesh packing 1.5, spray 0.5. Headless: search 2.6 ms, of which
+1.75 ms fills the wave state at about 24,000 candidate nodes (n = 160: almost the whole grid on this beach), and
+0.8 ms walks the cells for crests. The search costs that much with no lip alive. The lips are small: 2,000-20,000
+vertices (about 4,000-26,000 triangles), 18-vertex rings every 20 cm of crest.
+
+### How others do it
+
+No shipped game builds breaker geometry on the CPU each tick. Horizon Forbidden West (Malan, SIGGRAPH 2022) plays
+one authored breaking cross-section along wavefront curves in the vertex shader. 2XKO's rolling shore waves
+(Unreal Fest, March 2026) are a procedural vertex-shader displacement. Unreal's Water plugin draws its waves in
+the material and has no plunging lip. Crest and HDRP run the whole sea on the GPU. NVIDIA's ray tracing best
+practices (updated) for geometry whose topology changes: rebuild the BLAS rather than refit, or keep a fixed
+topology with inactive (NaN) triangles.
+
+### Step 1 (built): the lips on their own thread
+
+`physics/physx_3d/water/breakers_thread` (on): the tick that built the lips now starts `_breakers_compute()` on
+the surface's own thread (not the worker pool, whose queue stalled the tick for 95-160 ms on 9 Dec) and goes on.
+The compute also packs the mesh into the renderer's layout (`RenderingServer::mesh_create_surface_data_from_arrays()`,
+what `ArrayMesh::add_surface_from_arrays()` runs on the caller's thread). The node's internal process, later in
+the same frame, waits for it and hands over the mesh and the spray, so the frame that is drawn is the one the
+tick built, as before. Everything that rebuilds a grid the compute reads (shore waves and ground, seabed, readback
+caches, wave obstacles, the next tick) waits for it first. Wakes are read through their own locked caches, and
+nodes are freed only after process. Off, the tick builds and hands over in place, as before.
+
+### Step 2 (built 14 Dec, `breakers_gpu`, off until the 4090): the lips bent on the GPU
+
+The lips are already drawn with the water shader (`BREAKER_LIP`), which has the whole surface height (cascades,
+wakes, reflections, shore waves) and the shore wave field (`shore_wave_tex_*`). So the lip can be a fixed mesh of
+ring slots whose vertex() builds each ring from a small per-crest table (`add_ring()` in GLSL), as Horizon plays its
+cross-section along curves: the CPU keeps only the crest search, a table of a few hundred crest pieces a tick. The
+path tracer already re-runs vertex() on captured meshes. Unused slots collapse to NaN (NVIDIA's inactive
+triangles). The winding per triangle (now picked on the CPU) becomes a fixed winding plus the shader turning the
+ring's order where the sheet folds. The 4090 timing of step 1 decides it.
+
+As built: the breaker thread writes one 16-float record per ring (crest, travel, jet speed u, flight tau_max, crest
+height, sink, thickness, growth, face width and sharpness, splash age and thickness) into an RGBA32F texture, 256
+records a row. The template mesh is ring slots of 2 (samples + 1) vertices whose UV2 is (slot, vertex); the shader
+rebuilds `add_ring()`'s cross-section, and a gap record between segments gives NaN so its quads drop out. One fixed
+winding is enough: the CPU's winding test reduces to the crest direction's sign, which the mesh is rebuilt for.
+Under path tracing the lip is `rt_vertex_dynamic` (captured each frame). Lavapipe, curl view, frame 60: CPU and GPU
+lips match (the remaining pixel differences are spray particles, which differ run to run).
+
+### The GPU lips' look options (14 Dec, Paulo: "room for improvement whilst we revamp it?"), all off until judged
+
+- Denser curl: `breakers_gpu_samples` (8 = the CPU's; 16-24 cost only vertices).
+- Root on the drawn surface (`breakers_gpu_root`): the crest height from `surface_offset()` this frame instead of
+  the CPU readback, as Horizon and Guerrilla's 2024 rolling waves get for free by bending the ocean mesh itself. On
+  lavapipe at 30 fps no visible change: the readback heights already sit on the drawn surface there.
+- Splash-up (`breakers_gpu_splash`): a second tube per slot. Data: the first splash-up "can rise as high as the
+  original plunging crest elevation" and later ones decay (Bonmarin 1989, JFM 202); jet tip 1.90-2.01 m/s vs crest
+  1.31 m/s at impact, about 28 degrees below horizontal, splash toe 1.64-1.80 m/s (Erinin, Liu, Wang and Duncan 2023,
+  Plunging breakers Part 1, tables 2-3); droplets over 0.29-0.40 of a period (Part 2). Model: parcels leave the
+  touchdown point (which travels with the crest) with vertical speed g tau_hit (back up to the crest's height) and a
+  lead over the crest of 0.6 u (toe lead 0.25-0.37 c over jet lead 0.45-0.53 c); the sheet is where the parcels
+  launched over the time since touchdown are now, thinning over 0.29-0.40 T. Time since touchdown comes from the
+  stage at the lip's own rate (tau_hit over 0.45 of stage), an approximation. Not modelled: second and later
+  splash-ups, the splash thrown backward. Tang, Adcock and Mostert (arXiv 2510.02486, Oct 2025) model the splash's
+  drops as two colliding rims (ligament and end-pinch breakup, rim speed alpha times the phase speed), for spray
+  rates, not shape; a lead for the spray if it ever follows the splash sheet.
+- Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
+
