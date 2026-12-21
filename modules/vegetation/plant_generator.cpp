@@ -12930,7 +12930,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_impostor", "mesh", "frames", "frame_size"), &PlantGenerator::make_impostor, DEFVAL(8), DEFVAL(64));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("flatten_parts", "mesh"), &PlantGenerator::flatten_parts);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_planes", "mesh", "size"), &PlantGenerator::add_ray_planes, DEFVAL(256));
-	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_cards", "mesh", "error", "atlas_size"), &PlantGenerator::add_ray_cards, DEFVAL(1024));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_ray_cards", "mesh", "error", "atlas_size"), &PlantGenerator::add_ray_cards, DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_displacement_bound", "mesh"), &PlantGenerator::get_displacement_bound);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_impostors", "species", "range", "frames", "frame_size"), &PlantGenerator::add_impostors, DEFVAL(8), DEFVAL(64));

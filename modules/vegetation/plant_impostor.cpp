@@ -1386,9 +1386,22 @@ void light() {
 // the coverage into each plane's micromap. The error the planes are switched at (ArrayMesh.ray_planes_error) is the
 // area-weighted mean distance of the parts' triangles to their nearest plane. False when the mesh has no parts or the
 // bake can't read their materials.
-// add_ray_planes()' and add_ray_cards()' material: the atlases (RGBA8, the faces seen from +n over those seen from -n)
+// add_ray_planes()' and add_ray_cards()' material: the atlases (BC7 where the build can encode it, else RGBA8; the
+// faces seen from +n over those seen from -n)
 // on _ray_planes_shader(), with the leaves' own roughness and crown tone.
 Ref<ShaderMaterial> PlantGenerator::_ray_proxy_material(const Ref<Mesh> &p_leaves, float p_tint, bool p_back, int p_width, int p_height, const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_normal, const Vector<uint8_t> &p_back_data) {
+	// Block compression where this build has an encoder (editor builds: BC7 by cvtt), as Hlod3D compresses its
+	// impostor atlases: a quarter of RGBA8's memory, mips (the albedo's with their coverage kept) included. BC7 keeps
+	// the dithered two-state alpha the opacity micromap bake reads (each 4 x 4 block's alpha endpoints 0 and 255).
+	auto compressed = [](const Ref<Image> &p_img, bool p_srgb) {
+		if (Image::_image_compress_bptc_func) {
+			Ref<Image> c = p_img->duplicate();
+			if (c->compress(Image::COMPRESS_BPTC, p_srgb ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK) {
+				return c;
+			}
+		}
+		return p_img;
+	};
 	Ref<Image> albedo_img = Image::create_from_data(p_width, p_height, false, Image::FORMAT_RGBA8, p_albedo);
 	albedo_img->generate_mipmaps();
 	keep_coverage(albedo_img, 0.5f);
@@ -1397,12 +1410,12 @@ Ref<ShaderMaterial> PlantGenerator::_ray_proxy_material(const Ref<Mesh> &p_leave
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
 	mat->set_shader(_ray_planes_shader());
-	mat->set_shader_parameter("texture_albedo", ImageTexture::create_from_image(albedo_img));
-	mat->set_shader_parameter("texture_normal", ImageTexture::create_from_image(normal_img));
+	mat->set_shader_parameter("texture_albedo", ImageTexture::create_from_image(compressed(albedo_img, true)));
+	mat->set_shader_parameter("texture_normal", ImageTexture::create_from_image(compressed(normal_img, false)));
 	if (p_back) {
 		Ref<Image> back_img = Image::create_from_data(p_width, p_height, false, Image::FORMAT_RGBA8, p_back_data);
 		back_img->generate_mipmaps();
-		mat->set_shader_parameter("texture_backlight", ImageTexture::create_from_image(back_img));
+		mat->set_shader_parameter("texture_backlight", ImageTexture::create_from_image(compressed(back_img, true)));
 		mat->set_shader_parameter("has_backlight", true);
 	}
 	// The leaves' own roughness and per-tree crown tone (TreeGenerator's leaf shader, or a BaseMaterial3D's roughness).
@@ -1833,7 +1846,9 @@ bool PlantGenerator::add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, 
 	LocalVector<BakeSurface> surfaces;
 	gather_bake_surfaces(flat, surfaces);
 	ERR_FAIL_COND_V(surfaces.is_empty(), false);
-	const int atlas_w = CLAMP(p_atlas_size, 64, 8192);
+	// 0: 2048 where this build can block-compress the atlases (_ray_proxy_material(): BC7 is a quarter of RGBA8, so
+	// 2048 costs what 1024 did uncompressed and halves the texel), else 1024.
+	const int atlas_w = CLAMP(p_atlas_size > 0 ? p_atlas_size : (Image::_image_compress_bptc_func ? 2048 : 1024), 64, 8192);
 
 	// The shoots: each flat surface is one part's surface repeated at every record (flatten_parts()), unit_tris
 	// triangles a record.

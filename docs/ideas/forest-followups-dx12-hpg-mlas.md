@@ -149,3 +149,40 @@ far stems and flowers carried 29,356 triangles against 3,061.
   gave 64.9 and 65.6 dB (shadows off), at about the old chain's triangle total. So the levels follow the engine's
   1 px contract as they are.
 - The path tracer traces LOD 0, so it does not change (`rendering/pathtracing/mesh_lod` off by default). Checked: yarrow patch at 25 m, 4 spp, new against old chain 107.8 dB.
+
+## As built: proposals 3 to 7 (21 Dec)
+
+**3. Sharper far cards: compressed 2048 textures first.** Shading records store one UV sample per opaque
+micro-triangle (8 B each in the DX12 bake). At the same memory that is about three times the texel density of an
+RGBA8 atlas, not a continuous texture, and it needs a storage buffer per proxy and a new hit-shader path. BC7 gives
+four times the texels for the same memory with no new path, so it went first (card asked; recommended option):
+
+- `PlantGenerator.add_ray_cards(atlas_size = 0)`: 0 picks 2048 where the build can encode BC7, else 1024.
+- `_ray_proxy_material` compresses albedo and backlight (sRGB) and normal (linear) to BC7 after the mipmaps and the
+  coverage-keeping alpha. Planes and cards share it, as HLOD atlases already do (`hlod_3d.cpp`).
+- Dithered two-state alpha survives BC7: 0 of 262,144 texels flipped (probe `/tmp/bc7p`).
+- Beech: card atlas 2048x1192 BC7 at the memory of the old 1024 RGBA8 one; card error 0.76 -> 0.39 m, so cards hold
+  to half the distance they did. Rebake 10.8 s with compression.
+- Export templates have no BC7 encoder (`cvtt_export_templates` off), so games that bake plants at run time keep
+  1024 RGBA8 until the plant cache ships baked sets. Editor and cached sets get 2048 BC7.
+
+**4. Cost-aware proxy pick: measured, not worth building.** The paper keeps a leaf's triangles where they cost less
+memory than its card share. On the beech the 1,339 card boxes hold 7.02 M source triangles, about 5,245 each. A
+box's card share is about 2 KB of BC7 texels against about 100 B per traced triangle (BLAS plus vertex data), so
+triangles win only below roughly 20 to 40 per box. No tree box comes near that, and herbs have no cards (their
+levels are triangle levels, proposal 1). The per-species LOD set is already chosen by error with a 3/4 triangle
+step, which is the paper's memory rule in practice.
+
+**5. GPU tet cage A/B: not a valid line.** The fork's cages capture their corners through `vertex()`; skinned and
+bone-driven surfaces keep far-rest because their deformation runs before `vertex()`. Rigged trees are bone-driven,
+so cages cannot carry them, and step 4's posed bone parts are the fork's answer to the same problem (rigid pieces
+moved by transform instead of a rebuilt BLAS). Cage records are already GPU-written, and PTLAS section 1 already
+measures them. Revisit only if step 4's 4090 numbers disappoint, with bone-weighted cage corners (design in
+[tetrahedral-cages.md](tetrahedral-cages.md)).
+
+**6. SER hint: one GPU line, no new code.** `rendering/pathtracing/ser_coherence_hints` (default on) sorts by
+material branch; the demo sorts by hit depth because every plant there shares one shader. A depth variant would need
+a new material feature bit. The 4090 line first checks whether hints matter at all on a foliage stand
+(next-batch-ptlas.md section 8); only a clear gain from hints there would justify trying depth.
+
+**7. RT-MLAS:** design note above; no NVIDIA driver exposes it.

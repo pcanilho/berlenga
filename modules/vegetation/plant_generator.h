@@ -54,7 +54,7 @@ public:
 	// (NVIDIA ommlod, as the RTX Mega Geometry forest demo cuts its plants) whose leaves, about five times p_error
 	// across, are each baked onto three crossed planes; sets ArrayMesh.ray_cards and ray_cards_error. False when it has
 	// no parts, they can't be read, or the cards would not trace under half of the parts' triangles.
-	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 1024);
+	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 0);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
