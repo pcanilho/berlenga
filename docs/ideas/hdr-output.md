@@ -51,3 +51,10 @@ capability API offers no linear Rec.709; `Display.isHdr()` for detection on API 
 3. **Android HDR** from #101977's approach on top of item 1 (Java `Display.isHdr()`, HDR/SDR ratio listener).
 4. **Settings:** HDR toggle + paper white/peak in the menu (game side), HDR calibration screen.
 5. **4090 checks:** Windows Vulkan HDR detection, PT/raster at 100% crop SDR vs HDR, FG status `eOk` in HDR10.
+
+## Built (PR #592, 21 Dec)
+
+Items 1 to 3 are on the branch: `RD::COLOR_SPACE_REC2020_NONLINEAR_ST2084` (upstream's name from #101977),
+`display/window/hdr/output_encoding` (Auto, scRGB, HDR10), the PQ blit, PQ-encoded frame generation UI buffers, and
+the Android port of #101977 (capabilities read on API 34+ only). Item 4 is the game's Options rows (game PR #129).
+Item 5 waits for the 4090.
