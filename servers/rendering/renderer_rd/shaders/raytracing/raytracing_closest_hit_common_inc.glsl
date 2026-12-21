@@ -289,6 +289,43 @@ void rt_geometry_hit_report(in GeometryData geom, uint p_primitive, float p_worl
 	atomicMax(rt_geometry_hits.data[entries + entry * 2u + 1u], packed);
 }
 #endif
+// Primary-hit coverage per plant record (NVIDIA's forest demo, updatePixelCounter(); docs/ideas/mega-geometry-forest.md
+// item 8): a camera ray's first hit, or its first bounce's (a plant seen in a reflection or lighting what is seen), on
+// an entry the CPU counts (RenderRaytracing::coverage_register()) adds four pixels to its record's slot, on a quarter
+// pixel grid, as the demo counts both. Read back, it rests plants in view that are hidden. Header: the first
+// counted geometry row, the entry count, the slot count, a pad word, per entry its first slot (0xFFFFFFFF: none) and
+// copy divisor, then the counters. The stand-in holds no entries.
+layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
+	uint data[];
+}
+rt_coverage;
+
+void rt_count_primary_coverage(uint p_geometry_idx, uint p_primitive) {
+	if (rt_hit_bounces(payload.packed_bounces_flags) > 1u || !is_sample_zero(payload.packed_bounces_flags) ||
+			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || ((RT_LAUNCH_ID.x | RT_LAUNCH_ID.y) & 1u) != 0u) {
+		return;
+	}
+	const uint first = rt_coverage.data[0];
+	const uint entries = rt_coverage.data[1];
+	if (p_geometry_idx < first || p_geometry_idx - first >= entries) {
+		return;
+	}
+	const uint e = 4u + (p_geometry_idx - first) * 2u;
+	const uint base = rt_coverage.data[e];
+	if (base == 0xFFFFFFFFu) {
+		return;
+	}
+	const uint divisor = rt_coverage.data[e + 1u];
+	const uint slot = base + instance_record(geometries[p_geometry_idx], p_primitive) / max(divisor, 1u);
+	const uint slots = rt_coverage.data[2];
+	if (slot >= slots) {
+		return;
+	}
+	const uint counter = 4u + entries * 2u + slot;
+	if (rt_coverage.data[counter] < 0xFFFFu) {
+		atomicAdd(rt_coverage.data[counter], 4u);
+	}
+}
 
 // Fetch vertex attributes and transform to world space.
 // Requires hitAttributeEXT HitAttribs and GeometryBuffer/MaterialBuffer bindings.
@@ -484,7 +521,7 @@ void rt_store_velocity(vec3 hit_pos) {
 // Write motion vectors for primary ray hits (bounce 0, sample 0 only).
 // Peel rays defer to the dominant-layer logic in shade_and_bounce.
 void write_primary_hit_velocity(vec3 hit_pos) {
-	if (rt_hit_bounces(payload.packed_bounces_flags) != 0u || !is_sample_zero(payload.packed_bounces_flags) ||
+	if (rt_hit_bounces(payload.packed_bounces_flags) > 1u || !is_sample_zero(payload.packed_bounces_flags) ||
 			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u) {
 		return;
 	}

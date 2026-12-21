@@ -156,6 +156,10 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.buffer_uv_scale[1] = buffer_uv_scale.y;
 	ubo.buffer_uv_scale_pad[0] = 0.0f;
 	ubo.buffer_uv_scale_pad[1] = 0.0f;
+	ubo.dice_spacing_per_metre = dice_spacing_per_metre;
+	ubo.dice_spacing = dice_spacing;
+	ubo.dice_pad[0] = 0.0f;
+	ubo.dice_pad[1] = 0.0f;
 
 	ubo.shadow_atlas_pixel_size[0] = shadow_atlas_pixel_size.x;
 	ubo.shadow_atlas_pixel_size[1] = shadow_atlas_pixel_size.y;

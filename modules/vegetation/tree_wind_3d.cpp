@@ -344,6 +344,9 @@ const TreeWind3D::Rig *TreeWind3D::_rig_for(const Ref<Mesh> &p_mesh) {
 			}
 		}
 		rig.mesh = p_mesh;
+		// The path tracer may trace the trees the capture budget rests as rigid bone parts at these poses
+		// (docs/ideas/rigid-part-trees.md), so they keep swaying without a capture.
+		RS::get_singleton()->mesh_set_rt_bone_parts(p_mesh->get_rid(), true);
 		rigs[id] = rig;
 	}
 	return &rigs[id];
@@ -649,6 +652,11 @@ void TreeWind3D::_solve_job(uint32_t p_index, int p_unused) {
 		const float scale = MAX(pb.get_column(0).length(), MAX(pb.get_column(1).length(), pb.get_column(2).length()));
 		t.sway[job.instance] = (_pose_reach(*t.rig, bones, MIN(uint32_t(t.bones), t.rig->bones.size()), tc) + t.rig->flutter) * scale;
 	}
+	{
+		const Basis &pb = placement.basis;
+		const float scale = MAX(pb.get_column(0).length(), MAX(pb.get_column(1).length(), pb.get_column(2).length()));
+		t.joint_gap[job.instance] = (_pose_joint_gap(*t.rig, bones, MIN(uint32_t(t.bones), t.rig->bones.size())) + t.rig->flutter) * scale;
+	}
 	for (int b = 0; b < t.bones; b++) {
 		const Transform3D r = placement * bones[b];
 		float *f = w + b * RECORD_FLOATS;
@@ -698,6 +706,45 @@ float TreeWind3D::_pose_reach(const Rig &p_rig, const Transform3D *p_bones, uint
 	return most;
 }
 
+// How wide a joint of a pose opens when each bone's triangles are traced rigid at that bone alone (the path tracer's
+// bone parts, docs/ideas/rigid-part-trees.md) where raster blends two bones over the joint (_skin_stem): the surface
+// at a stem's segment joint, a wood radius r off the bone's axis, moves with the bone on one side and its parent on the other, so
+// the two sides part by at most the pivot's own mismatch plus r times the turn between them (|R_b - R_p| <=
+// sqrt(3 - trace(R_p^T R_b)) for rotations, Frobenius otherwise, as _pose_reach()). Snapped bones count too: their
+// gap is real.
+float TreeWind3D::_pose_joint_gap(const Rig &p_rig, const Transform3D *p_bones, uint32_t p_count) {
+	float most = 0.0f;
+	for (uint32_t b = 1; b < p_count; b++) {
+		const Bone &bone = p_rig.bones[b];
+		const int p = bone.parent;
+		if (p < 0 || uint32_t(p) >= p_count || uint32_t(p) == b) {
+			continue;
+		}
+		// Only a stem's consecutive segments blend over their joint (_skin_stem); a branch starts on its own bone, so
+		// where it leaves its parent (attach under 1: its pivot rides part of the parent's bend) raster parts the
+		// same way the bone parts do.
+		if (b >= p_rig.groups.size() || uint32_t(p) >= p_rig.groups.size() || p_rig.groups[b] != p_rig.groups[p]) {
+			continue;
+		}
+		const Transform3D &pose = p_bones[b];
+		const Transform3D &parent = p_bones[p];
+		const Basis rel = parent.basis.transposed() * pose.basis;
+		const Basis gram = rel.transposed() * rel - Basis();
+		float ortho2 = 0.0f;
+		float frob2 = 0.0f;
+		const Basis d = pose.basis - parent.basis;
+		for (int i = 0; i < 3; i++) {
+			ortho2 += gram.rows[i].length_squared();
+			frob2 += d.rows[i].length_squared();
+		}
+		const float trace = rel.rows[0][0] + rel.rows[1][1] + rel.rows[2][2];
+		const float turn = (ortho2 < 1e-6f && rel.determinant() > 0.0f) ? Math::sqrt(MAX(3.0f - trace, 0.0f)) : Math::sqrt(frob2);
+		const float pivot = (pose.xform(bone.pivot) - parent.xform(bone.pivot)).length();
+		most = MAX(most, pivot + turn * MAX(bone.radius, p_rig.bones[p].radius));
+	}
+	return most;
+}
+
 // Each target's vertex_motion_bound from its trees' poses (TreeWind3D owns it on rigged MultiMeshes; VegetationField3D
 // leaves them out): the GPU cull grows the trees' boxes by it, and a cached cascade whose texel is over four times it
 // keeps their shadow instead of redrawing it every frame (renderer_scene_cull: pose updates within the bound are sway).
@@ -730,6 +777,22 @@ void TreeWind3D::_publish_motion_bounds() {
 			return; // a build without the motion bound API
 		}
 		VegetationMotionBound::set_bound(mmi, VegetationMotionBound::settle(current, most));
+		// The path tracer poses the trees as bone parts where this opening looks under half a pixel.
+		if (t.multimesh.is_valid()) {
+			float gap = t.rig->flutter * t.max_scale;
+			for (float g : t.joint_gap) {
+				gap = MAX(gap, g);
+			}
+			if (mmi->is_inside_tree()) {
+				const Basis wb = mmi->get_global_transform().basis;
+				gap *= MAX(wb.get_column(0).length(), MAX(wb.get_column(1).length(), wb.get_column(2).length()));
+			}
+			// Republished when it grows, or shrinks by a tenth: no RenderingServer call a frame for noise.
+			if (gap > t.published_part_error || gap < t.published_part_error * 0.9f) {
+				t.published_part_error = gap;
+				RS::get_singleton()->multimesh_set_rt_bone_part_error(t.multimesh->get_rid(), gap);
+			}
+		}
 		uint64_t damage = 0;
 		for (const KeyValue<int, Touch> &kv : t.touch) {
 			uint32_t parts = 0;
@@ -841,6 +904,7 @@ void TreeWind3D::_scan_node(Node *p_node) {
 				t.moving.resize(n);
 				t.slot.resize(n);
 				t.sway.resize_initialized(n);
+				t.joint_gap.resize_initialized(n);
 				t.base_char.resize(n);
 				t.snag_age.resize(n);
 				t.avalanche_hit.resize(n);
@@ -1085,6 +1149,7 @@ void TreeWind3D::update(double p_delta) {
 				}
 				t.moving[i] = 0;
 				t.sway[i] = 0.0f;
+				t.joint_gap[i] = 0.0f;
 				any = true;
 			}
 		}

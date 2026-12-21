@@ -924,6 +924,38 @@ Patches:
 - `0001-remove-unused-save-features.patch` ([GH-113965](https://github.com/godotengine/godot/issues/113965))
 
 
+## nv_tessellation_table
+
+- Upstream: https://github.com/nvpro-samples/vk_tessellated_clusters
+- Version: git (6cebbf78b5d3cca1c5e0889a61a038bf293a3340, 2026)
+- License: Apache-2.0
+
+Files extracted from upstream repository:
+
+- `LICENSE` as `LICENSE.txt`
+- `src/tessellation_table_nv_raw.hpp`
+
+
+## ommlod
+
+- Upstream: https://github.com/nvpro-samples/vk_forest_ray_tracing (`libs/ommlod`)
+- Version: git (2c1831f8f028f0319bb611658e59bcf6bd31ee90, 2026)
+- License: Apache-2.0
+
+Files extracted from upstream repository:
+
+- `libs/ommlod/LICENSE` as `LICENSE.txt`
+- `libs/ommlod/include/ommlod.h`, `libs/ommlod/include/ommlod_gpu_types.h`
+- `libs/ommlod/src/ommlod_omm.cpp`, `libs/ommlod/src/ommlod_internal.h`, `libs/ommlod/src/ommlod_math.h`
+
+Patches:
+
+- `0001-no-eigen.patch` (Berlenga): the OBB fit's 3x3 symmetric eigen decomposition by Jacobi rotations instead of
+  Eigen, its only use of Eigen.
+- `0002-no-exceptions.patch` (Berlenga): builds without C++ exceptions, as Godot does (the entry points' catch of
+  `std::bad_alloc` is left out then).
+
+
 ## openxr
 
 - Upstream: https://github.com/KhronosGroup/OpenXR-SDK

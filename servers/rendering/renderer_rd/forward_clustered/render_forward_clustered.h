@@ -77,6 +77,7 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
 	friend SceneShaderRaytracing;
 	friend class RenderRaytracing;
+	friend class RTDisplacementDicer;
 	friend class RTTlasBuilder;
 
 protected:
@@ -407,6 +408,9 @@ protected:
 		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
 		// A lone mesh's cluster draws carry their first triangle as their first instance (INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
 		INSTANCE_DATA_FLAG_CLUSTER_TRIANGLE_BASE = 1 << 17,
+		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Never on particles, whose
+		// trail bits these share (as SHADOW_VIEW_FROM_CULL).
+		INSTANCE_DATA_FLAG_DICED = 1 << 18, // 17: CLUSTER_TRIANGLE_BASE (PR 564)
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
 		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
@@ -727,6 +731,23 @@ protected:
 	};
 
 	// Cached data for drawing surfaces
+	// The diced copies of a MultiMesh surface in raster: indexed indirect draws of the undiced ranges of copies (per
+	// mesh surface drawn, the surface then its shadow surface, per LOD level), then each diced copy's dice mesh.
+	struct RasterDiceCopies {
+		uint64_t frame = UINT64_MAX;
+		RID range_args;
+		uint32_t range_args_bytes = 0;
+		uint32_t range_count = 0;
+		uint32_t lod_levels = 0; // LOD levels of the surface (its own level 0 included).
+		uint32_t shadow_levels = 0; // LOD levels of the shadow surface, when it is another surface; else 0.
+		struct Copy {
+			void *dice_surface = nullptr;
+			RID args;
+			uint32_t args_offset = 0;
+		};
+		LocalVector<Copy> copies;
+	};
+
 	struct GeometryInstanceSurfaceDataCache {
 		enum {
 			FLAG_PASS_DEPTH = 1,
@@ -802,6 +823,17 @@ protected:
 		// Index into RenderRaytracing::capture_bindings, valid while rt_capture_view is that view's number.
 		mutable uint32_t rt_capture_binding = 0;
 		mutable uint64_t rt_capture_view = 0;
+		// Tessellated displacement in raster: the dice mesh drawn in place of the surface (indexed indirect draw from
+		// raster_dice_args), valid while raster_dice_frame is the frame number. Set by RenderForwardClusteredPT.
+		void *raster_dice_surface = nullptr;
+		RID raster_dice_args;
+		uint32_t raster_dice_args_offset = 0;
+		uint64_t raster_dice_frame = UINT64_MAX;
+		bool is_raster_diced() const;
+		// A MultiMesh surface whose nearest copies are diced (RenderForwardClusteredPT::_prepare_raster_dicing): the
+		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
+		RasterDiceCopies *raster_dice_copies = nullptr;
+		uint64_t raster_dice_copies_frame = UINT64_MAX; // raster_dice_copies is only read while this is the frame.
 
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardClustered *owner = nullptr;
@@ -932,6 +964,10 @@ public:
 	void age_out_moved_instances(uint64_t p_frame);
 
 protected:
+	// The main view's dice spacing (RenderSceneDataRD::dice_spacing_per_metre / dice_spacing), for the shadow views,
+	// which draw the camera's dice meshes. Set by RenderForwardClusteredPT::_prepare_raster_dicing().
+	float raster_dice_spacing_per_metre = 0.0f;
+	float raster_dice_spacing = 0.0f;
 	uint32_t geometry_instance_rt_index_count = 0;
 	uint64_t geometry_instance_rt_surfaces_version = 0;
 	PagedAllocator<GeometryInstanceLightmapSH> geometry_instance_lightmap_sh;

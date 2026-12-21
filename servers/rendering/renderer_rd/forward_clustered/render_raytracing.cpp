@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "render_raytracing_dice.h"
 #include "render_raytracing_persistent.h"
 #include "render_raytracing_tet_cage.h"
 #include "render_raytracing_volumes.h"
@@ -167,6 +168,10 @@ static void _release_deformed_entry(RTDeformedCacheEntry &r_entry) {
 		}
 		RTClusters::release_static(r_entry.cluster_instance);
 	}
+	if (r_entry.dice_cluster && r_entry.ptr) {
+		r_entry.ptr->blas = RID(); // The dicer's.
+	}
+	r_entry.dice_cluster = false;
 	if (r_entry.ptr) {
 		if (r_entry.ptr->blas.is_valid() && !RD::get_singleton()->acceleration_structure_is_valid(r_entry.ptr->blas)) {
 			r_entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
@@ -820,6 +825,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		sky_composite_shader.pipeline = RD::get_singleton()->compute_pipeline_create(sky_composite_shader.version_shader);
 	}
 
+	// RR diffuse albedo guide fade (forest demo item 17).
+	{
+		Vector<String> flatten_modes;
+		flatten_modes.push_back("\n");
+		guide_flatten_shader.shader.initialize(flatten_modes);
+		guide_flatten_shader.version = guide_flatten_shader.shader.version_create();
+		guide_flatten_shader.version_shader = guide_flatten_shader.shader.version_get_shader(guide_flatten_shader.version, 0);
+		guide_flatten_shader.pipeline = RD::get_singleton()->compute_pipeline_create(guide_flatten_shader.version_shader);
+	}
+
 	// TLAS records of instanced MultiMesh copies.
 	{
 		Vector<String> modes;
@@ -846,8 +861,13 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 
 // The renderer that queued the rest live count read-backs (_on_rest_live_counts_read).
 static RenderRaytracing *_rt_rest_owner = nullptr;
+// The renderer that queued the coverage read-backs (_on_coverage_read).
+static RenderRaytracing *_rt_coverage_owner = nullptr;
 
 RenderRaytracing::~RenderRaytracing() {
+	if (_rt_coverage_owner == this) {
+		_rt_coverage_owner = nullptr;
+	}
 	for (KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
 		_free_viewport_state_internal(kv.value);
 	}
@@ -904,6 +924,9 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	if (sky_composite_shader.version.is_valid()) {
 		sky_composite_shader.shader.version_free(sky_composite_shader.version);
+	}
+	if (guide_flatten_shader.version.is_valid()) {
+		guide_flatten_shader.shader.version_free(guide_flatten_shader.version);
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
@@ -999,6 +1022,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	}
 	if (p_state->path_queue_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->path_queue_buffer);
+	}
+	if (p_state->coverage_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->coverage_buffer);
 	}
 	if (p_state->caustics_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->caustics_buffer);
@@ -1285,6 +1311,59 @@ void RenderRaytracing::sky_after_trace_composite(RenderSceneBuffersRD *p_render_
 	rd->compute_list_end();
 }
 
+void RenderRaytracing::dlss_rr_flatten_albedo_guide(RenderSceneBuffersRD *p_render_buffers, const Projection &p_projection) {
+	ERR_FAIL_NULL(p_render_buffers);
+	const float strength = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/rr_albedo_guide_flatten"), 0.0f, 1.0f);
+	if (strength <= 0.0f || !guide_flatten_shader.pipeline.is_valid() || !dlss_rr_has_buffers(p_render_buffers) ||
+			!rt_has_depth_texture(p_render_buffers) || p_render_buffers->get_view_count() != 1) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const Size2i size = p_render_buffers->get_internal_size();
+
+	thread_local LocalVector<RD::Uniform> uniforms;
+	uniforms.clear();
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 0;
+	u.append_id(dlss_rr_get_diffuse_albedo(p_render_buffers));
+	uniforms.push_back(u);
+	u = RD::Uniform();
+	u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u.binding = 1;
+	u.append_id(rt_get_depth_texture(p_render_buffers));
+	uniforms.push_back(u);
+	RID set = UniformSetCacheRD::get_singleton()->get_cache_vec(guide_flatten_shader.version_shader, 0, uniforms);
+
+	// A pixel's world footprint at view distance d: d x 2 tan(fovy / 2) / height for a perspective camera
+	// (columns[1][1] = 1 / tan(fovy / 2)), a constant 2 / (columns[1][1] x height) for an orthogonal one.
+	const bool orthogonal = p_projection.columns[3][3] != 0.0;
+	const float footprint = 2.0f / (float(Math::abs(p_projection.columns[1][1])) * float(MAX(size.y, 1)));
+	struct {
+		float inv_projection[16];
+		int32_t size[2];
+		float strength;
+		float pixel_angle;
+		float pixel_width;
+		float pad[3];
+	} push;
+	static_assert(sizeof(push) == 96);
+	RendererRD::MaterialStorage::store_camera(p_projection.inverse(), push.inv_projection);
+	push.size[0] = size.x;
+	push.size[1] = size.y;
+	push.strength = strength;
+	push.pixel_angle = orthogonal ? 0.0f : footprint;
+	push.pixel_width = orthogonal ? footprint : 0.0f;
+	push.pad[0] = push.pad[1] = push.pad[2] = 0.0f;
+
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, guide_flatten_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+	rd->compute_list_end();
+}
+
 RID RenderRaytracing::rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buffers) const {
 	ERR_FAIL_NULL_V(p_render_buffers, RID());
 	if (!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_RT_SKY)) {
@@ -1549,6 +1628,11 @@ void RenderRaytracing::cleanup_caches() {
 	capture_params.reset();
 	_clear_capture_bindings();
 	capture_candidates.reset();
+
+	for (KeyValue<uint64_t, PlaneAggregates> &kv : plane_aggregate_cache) {
+		_free_plane_aggregates(kv.value);
+	}
+	plane_aggregate_cache.clear();
 
 	// Free all merged MultiMesh BLAS data.
 	{
@@ -2030,6 +2114,9 @@ void RenderRaytracing::prepare_frame() {
 	tlas_instances.clear();
 	tlas_transparent_instances.clear();
 	geometry_data.clear();
+	coverage_entry_words.clear();
+	coverage_first_entry = UINT32_MAX;
+	coverage_slots.clear();
 	emissive_candidates.clear();
 	motion_indices.clear();
 	geometry_material_slots.clear();
@@ -2061,6 +2148,23 @@ void RenderRaytracing::prepare_frame() {
 		}
 	});
 	_evict_merged_mm_over_budget(current_frame);
+	if ((current_frame & 63) == 0) {
+		_sweep_plane_aggregates(current_frame);
+	}
+	static const int aggregate_stats = OS::get_singleton()->get_environment("BERLENGA_PLANE_AGGREGATE_STATS").to_int();
+	if (aggregate_stats > 0 && current_frame % uint32_t(aggregate_stats) == 0) {
+		uint32_t groups = 0;
+		uint32_t made = 0;
+		for (const KeyValue<uint64_t, PlaneAggregates> &kv : plane_aggregate_cache) {
+			groups += kv.value.groups.size();
+			for (const PlaneAggregateGroup &group : kv.value.groups) {
+				made += group.multimesh.is_valid();
+			}
+		}
+		print_line(vformat("RT plane aggregates frame %d: %d taken, %d plants in them, %d groups (%d made) over %d MultiMesh parts", current_frame, plane_aggregates_taken, plane_aggregate_plants, groups, made, plane_aggregate_cache.size()));
+	}
+	plane_aggregates_taken = 0;
+	plane_aggregate_plants = 0;
 	_rt_prune_handle_map(particle_mm_entries, particle_mm_prune, merged_mm_pool);
 	_rt_prune_handle_map(shared_captured_mm_entries, shared_captured_mm_prune, merged_mm_pool);
 
@@ -2492,6 +2596,60 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 	return surf_data;
 }
 
+RTSurfaceData *RenderRaytracing::process_surface_bone_part(
+		const void *p_surf,
+		uint32_t p_cache_key,
+		uint32_t p_mesh_rid_version,
+		uint32_t p_surface_invalidation_counter,
+		uint32_t p_part,
+		LocalVector<RID> &r_dirty_blas_list) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
+	const Vector3i *parts = nullptr;
+	uint32_t part_count = 0;
+	const RID indices = mesh_storage->mesh_surface_get_rt_bone_parts(mesh_surface, parts, part_count);
+	ERR_FAIL_COND_V(!indices.is_valid() || p_part >= part_count, nullptr);
+	// Level keys are (cache key << 8) | level: bit 63 sets the parts apart.
+	const uint64_t key = (uint64_t(1) << 63) | (uint64_t(p_cache_key) << 16) | (p_part & 0xFFFFu);
+	RTCacheEntry *entry = surface_lod_cache.getptr(key);
+	if (!entry) {
+		entry = &surface_lod_cache.insert(key, RTCacheEntry())->value;
+	}
+	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
+	if (entry->ptr && entry->ptr->blas.is_valid() && entry->cached_rid_version == p_mesh_rid_version && entry->cached_counter == p_surface_invalidation_counter) {
+		entry->last_used_frame = current_frame;
+		return entry->ptr;
+	}
+	if (!entry->ptr) {
+		entry->ptr = memnew(RTSurfaceData);
+	} else {
+		_free_blas_resources(blas_transform_pool, entry->ptr->blas, &entry->ptr->blas_transform, 1);
+	}
+	entry->cached_counter = p_surface_invalidation_counter;
+	entry->cached_rid_version = p_mesh_rid_version;
+	entry->last_used_frame = current_frame;
+	RTSurfaceData *surf_data = entry->ptr;
+	blas_transform_pool.release(surf_data->blas_transform);
+	RD::AccelerationStructureGeometry as_geom;
+	if (!_fill_surface_blas_geometry(mesh_surface, RID(), indices, false, surf_data, as_geom, 0) || surf_data->geometry.index_format == RT_INDEX_FORMAT_NONE) {
+		return surf_data; // No BLAS: the caller traces the whole surface instead.
+	}
+	// The part's range of the reordered indices, as the tet cage pieces take theirs (_build_cage_level_pieces).
+	const uint32_t index_size = surf_data->geometry.index_format == RT_INDEX_FORMAT_UINT16 ? 2u : 4u;
+	const uint32_t first = uint32_t(parts[p_part].y);
+	const uint32_t count = uint32_t(parts[p_part].z);
+	as_geom.geometry.triangles.index_offset += first * index_size;
+	as_geom.geometry.triangles.index_count = count;
+	surf_data->geometry.index_buffer_address += uint64_t(first) * index_size;
+	surf_data->geometry.primitive_count = count / 3;
+	_assign_compression_transforms(blas_transform_pool, &surf_data->geometry, &as_geom, &surf_data->blas_transform, 1);
+	surf_data->blas = _create_blas({ &as_geom, 1 }, false, false, "RT BLAS [" + itos(p_cache_key) + " bone part " + itos(parts[p_part].x) + "]", r_dirty_blas_list);
+	if (!surf_data->blas.is_valid()) {
+		_free_blas_resources(blas_transform_pool, surf_data->blas, &surf_data->blas_transform, 1);
+	}
+	return surf_data;
+}
+
 // Frees the static surfaces no instance traced for a while (a captured surface's bare mesh once its capture lands,
 // a mesh that left the view, a freed mesh), a few chunks a frame. A surface traced again is rebuilt from the same
 // mesh, so it traces the same. Persistent slots keep tracing a BLAS without touching its entry, so those stay.
@@ -2648,8 +2806,8 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	}
 	// Reallocate owned storage if the surface grew.
 	if (entry.owned_vb_full_capacity < full_size) {
-		if (entry.ptr && entry.cluster_instance) {
-			entry.ptr->blas = RID(); // The cluster BLAS's view; its next use() reads the new copy.
+		if (entry.ptr && (entry.cluster_instance || entry.dice_cluster)) {
+			entry.ptr->blas = RID(); // A cluster BLAS's view (RTClusters' or the dicer's); its next use reads the new copy.
 			entry.blas_built_once = false;
 		} else if (entry.ptr && entry.ptr->blas.is_valid()) {
 			_free_rid_if_valid(entry.ptr->blas);
@@ -2686,6 +2844,14 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		rd->buffer_copy(p_source.current_vb, entry.owned_vb_full, p_source.current_vb_offset, 0, full_size);
 		entry.prev_pos_current = false;
 	}
+	if (p_source.dice_surface && data_changed) {
+		// A dice mesh's points are new every capture: no point has a previous position of its own, so the surface
+		// moves with its instance only. Its indices are new too.
+		entry.prev_pos_seeded = false;
+		if (!needs_new_blas && entry.owned_ib.is_valid()) {
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
+		}
+	}
 	if (!entry.prev_pos_seeded) {
 		// Seed prev = current so motion vectors are zero on the first frame.
 		rd->buffer_copy(entry.owned_vb_full, entry.prev_pos_vb, 0, 0, pos_size);
@@ -2693,12 +2859,19 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.prev_pos_current = true;
 	}
 
-	// Clusters (RTClusters): rebuilt from owned_vb_full every frame by the flush before the TLAS build, so no BLAS
-	// build or refit is queued and nothing waits for the update budget.
+	// Cluster BLASes made anew every frame, so no BLAS build or refit is queued and nothing waits for the update
+	// budget: a dice mesh's (RTDisplacementDicer::get_cluster_blas(), instantiated from the tessellation patterns'
+	// templates over owned_vb_full by the dicer), else RTClusters' (rebuilt from owned_vb_full by the flush before the
+	// TLAS build).
 	const bool was_cluster = entry.cluster_instance != nullptr;
+	const bool was_dice_cluster = entry.dice_cluster;
 	RID cluster_blas;
 	RTClusterLod cluster_lod;
-	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled)) {
+	RID dice_blas;
+	if (p_source.dice_surface && dicer && !is_2d) {
+		dice_blas = dicer->get_cluster_blas(p_mesh_surface, entry.owned_vb_full);
+	}
+	if (!dice_blas.is_valid() && clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled)) {
 		RTClusterOmm cluster_omm;
 		if (omm && omm->built_frame < rd->get_frames_drawn()) {
 			cluster_omm.serial = omm->serial;
@@ -2729,12 +2902,27 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.blas_built_once = false;
 		needs_new_blas = true;
 	}
+	if (was_dice_cluster && !dice_blas.is_valid()) {
+		// Back from the dicer's cluster BLAS.
+		if (entry.ptr) {
+			entry.ptr->blas = RID();
+		}
+		entry.blas_built_once = false;
+		needs_new_blas = true;
+	}
+	entry.dice_cluster = dice_blas.is_valid();
+	if (dice_blas.is_valid()) {
+		if (was_cluster) {
+			needs_new_blas = true; // From RTClusters' BLAS (released above) to the dicer's.
+		}
+		cluster_blas = dice_blas;
+	}
 
 	if (cluster_blas.is_valid()) {
 		if (!entry.ptr) {
 			entry.ptr = memnew(RTSurfaceData);
 		}
-		if (!was_cluster) {
+		if (!was_cluster && !was_dice_cluster) {
 			if (entry.ptr->blas.is_valid() && !rd->acceleration_structure_is_valid(entry.ptr->blas)) {
 				entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
 			}
@@ -3211,10 +3399,18 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	for (KeyValue<uint64_t, RecordSplit> &kv : record_splits) {
 		RecordSplit &split = kv.value;
 		split.captured.clear();
+		// RT_BONE_PARTS=0: budget-rested plants rest whole in their bind pose, as before (the A/B); =all: every plant
+		// that would be captured is posed as bone parts instead (the other A/B: parts against the capture).
+		static const String bone_parts_env = OS::get_singleton()->get_environment("RT_BONE_PARTS");
+		static const bool bone_parts_on = bone_parts_env != "0";
+		static const bool bone_parts_all = bone_parts_env == "all";
+		split.bone_parts.resize(split.rests.size());
 		uint64_t hash = HASH_MURMUR3_SEED;
 		for (uint32_t r = 0; r < split.rests.size(); r++) {
-			const bool rests = split.rests_anyway[r] || split.distance_squared[r] >= capture_budget.distance_squared;
+			const bool rests = split.rests_anyway[r] || bone_parts_all || split.distance_squared[r] >= capture_budget.distance_squared;
 			split.rests[r] = rests ? 1 : 0;
+			const bool posed_anyway = r < split.posed_anyway.size() && split.posed_anyway[r];
+			split.bone_parts[r] = bone_parts_on && rests && (!split.rests_anyway[r] || posed_anyway) ? 1 : 0;
 			if (!rests) {
 				split.captured.push_back(r);
 				hash = hash_murmur3_one_64(r, hash);
@@ -3223,6 +3419,19 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		split.hash = hash_murmur3_one_64(split.captured.size(), hash) | 1u; // Never 0 (0: no split).
 	}
 	record_splits_frame = frame;
+	// BERLENGA_COVERAGE_STATS=N: every N frames, the plants resting for their primary-hit coverage and the slots counted.
+	static const int coverage_stats_interval = OS::get_singleton()->get_environment("BERLENGA_COVERAGE_STATS").to_int();
+	if (coverage_stats_interval > 0 && frame % uint32_t(coverage_stats_interval) == 0) {
+		uint32_t measured = 0;
+		uint32_t hidden = 0;
+		for (const KeyValue<uint64_t, PlantCoverage> &kv : plant_coverage) {
+			for (uint16_t px : kv.value.pixels) {
+				measured += px != UINT16_MAX ? 1 : 0;
+				hidden += px < COVERAGE_REST_PIXELS ? 1 : 0;
+			}
+		}
+		print_line(vformat("RT coverage: %d plants rest hidden, %d measured (%d under %d px), %d owners, %d slots last frame", coverage_stats_rested, measured, hidden, COVERAGE_REST_PIXELS, plant_coverage.size(), coverage_slots.size()));
+	}
 	static const int mem_stats_interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
 	if (mem_stats_interval > 0 && frame % uint32_t(mem_stats_interval) == 0) {
 		uint32_t records = 0;
@@ -3255,6 +3464,145 @@ bool RenderRaytracing::_rest_view_sees(const AABB &p_box) const {
 		}
 	}
 	return false;
+}
+
+bool RenderRaytracing::coverage_wanted() {
+	static const bool env_on = OS::get_singleton()->get_environment("RT_COVERAGE_REST") != "0"; // The A/B.
+	return env_on && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/coverage_rest");
+}
+
+void RenderRaytracing::coverage_register(uint32_t p_entry, uint64_t p_owner, const uint32_t *p_records, uint32_t p_count, uint32_t p_copy_divisor) {
+	if (p_count == 0) {
+		return;
+	}
+	if (coverage_first_entry == UINT32_MAX) {
+		coverage_first_entry = p_entry;
+	}
+	ERR_FAIL_COND(p_entry < coverage_first_entry); // Entries are registered as they are pushed, in order.
+	const uint32_t local = p_entry - coverage_first_entry;
+	if (coverage_entry_words.size() < (local + 1) * 2) {
+		const uint32_t old = coverage_entry_words.size();
+		coverage_entry_words.resize((local + 1) * 2);
+		for (uint32_t i = old; i < coverage_entry_words.size(); i++) {
+			coverage_entry_words[i] = UINT32_MAX;
+		}
+	}
+	coverage_entry_words[local * 2] = coverage_slots.size();
+	coverage_entry_words[local * 2 + 1] = p_copy_divisor;
+	for (uint32_t i = 0; i < p_count; i++) {
+		coverage_slots.push_back(CoverageSlot{ p_owner, p_records[i] });
+	}
+}
+
+// Header (raytracing_closest_hit_common_inc.glsl, rt_count_primary_coverage()): the first counted entry's geometry row,
+// the entry count, the slot count, a pad word, then per entry its first slot and copy divisor, then the counters.
+void RenderRaytracing::_upload_coverage(RTViewportState *p_state) {
+	p_state->coverage_live = false;
+	p_state->coverage_slot_count = 0;
+	if (coverage_slots.is_empty() || !coverage_wanted()) {
+		return;
+	}
+	// Per-frame geometry rows follow the persistent ones (finalize_buffers()).
+	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
+	const uint32_t entries = coverage_entry_words.size() / 2;
+	thread_local LocalVector<uint32_t> words;
+	words.resize(4 + entries * 2 + coverage_slots.size());
+	words[0] = row_offset + coverage_first_entry;
+	words[1] = entries;
+	words[2] = coverage_slots.size();
+	words[3] = 0;
+	memcpy(words.ptr() + 4, coverage_entry_words.ptr(), entries * 2 * sizeof(uint32_t));
+	memset(words.ptr() + 4 + entries * 2, 0, coverage_slots.size() * sizeof(uint32_t));
+	_rt_update_or_grow_storage(p_state->coverage_buffer, p_state->coverage_buffer_capacity, words.ptr(), words.size() * sizeof(uint32_t), "RT Coverage");
+	p_state->coverage_live = true;
+	p_state->coverage_counter_offset = (4 + entries * 2) * sizeof(uint32_t);
+	p_state->coverage_slot_count = coverage_slots.size();
+}
+
+void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
+	RTViewportState *state = _get_viewport_state(p_render_data);
+	if (!state || !state->coverage_live || state->coverage_slot_count != coverage_slots.size()) {
+		return;
+	}
+	const uint64_t ticket = coverage_next_ticket++;
+	if (RD::get_singleton()->buffer_get_data_async(state->coverage_buffer, callable_mp_static(&RenderRaytracing::_on_coverage_read).bind(ticket),
+				state->coverage_counter_offset, state->coverage_slot_count * sizeof(uint32_t)) == OK) {
+		_rt_coverage_owner = this;
+		coverage_pending.insert(ticket, coverage_slots);
+	}
+}
+
+// Called by RenderingDevice as it begins a later frame: applied before the next TLAS build.
+void RenderRaytracing::_on_coverage_read(const PackedByteArray &p_data, uint64_t p_ticket) {
+	if (_rt_coverage_owner == nullptr) {
+		return;
+	}
+	CoverageReadback readback;
+	readback.ticket = p_ticket;
+	readback.data = p_data;
+	_rt_coverage_owner->coverage_readbacks.push_back(readback);
+}
+
+// Each counted owner's records: the pixels their entries took (four a hit on the quarter grid), summed over the entries
+// of a record (parts, levels); records with no entry that frame are unmeasured.
+void RenderRaytracing::_apply_coverage_readbacks() {
+	if (coverage_readbacks.is_empty()) {
+		return;
+	}
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	for (const CoverageReadback &readback : coverage_readbacks) {
+		LocalVector<CoverageSlot> *slots = coverage_pending.getptr(readback.ticket);
+		if (!slots) {
+			continue;
+		}
+		const uint32_t count = MIN(slots->size(), uint32_t(readback.data.size() / 4));
+		const uint32_t *counts = reinterpret_cast<const uint32_t *>(readback.data.ptr());
+		HashSet<uint64_t> reset;
+		for (uint32_t i = 0; i < count; i++) {
+			const CoverageSlot &slot = (*slots)[i];
+			PlantCoverage *coverage = plant_coverage.getptr(slot.owner);
+			if (!coverage) {
+				coverage = &plant_coverage.insert(slot.owner, PlantCoverage())->value;
+			}
+			if (!reset.has(slot.owner)) {
+				reset.insert(slot.owner);
+				RTInstanceSource owner;
+				RID owner_rid = RID::from_uint64(slot.owner);
+				uint32_t records = 0;
+				if (RendererRD::MeshStorage::get_singleton()->owns_multimesh(owner_rid) && _rt_multimesh_source(owner_rid, owner)) {
+					records = _rt_bone_records(owner_rid) ? _rt_drawn_instances(owner, true).count : owner.count;
+				}
+				coverage->pixels.resize(records);
+				coverage->resting.resize(records);
+				for (uint32_t r = 0; r < records; r++) {
+					coverage->pixels[r] = UINT16_MAX;
+				}
+				if (coverage->frame == 0) {
+					for (uint32_t r = 0; r < records; r++) {
+						coverage->resting[r] = 0;
+					}
+				}
+				coverage->frame = frame;
+			}
+			if (slot.record < coverage->pixels.size()) {
+				uint16_t &px = coverage->pixels[slot.record];
+				const uint32_t sum = (px == UINT16_MAX ? 0u : uint32_t(px)) + counts[i];
+				px = uint16_t(MIN(sum, uint32_t(UINT16_MAX - 1)));
+			}
+		}
+		coverage_pending.erase(readback.ticket);
+	}
+	coverage_readbacks.clear();
+	// Owners not counted for a while (freed, or no longer split): dropped.
+	LocalVector<uint64_t> stale;
+	for (const KeyValue<uint64_t, PlantCoverage> &kv : plant_coverage) {
+		if (frame - kv.value.frame > 120) {
+			stale.push_back(kv.key);
+		}
+	}
+	for (uint64_t owner : stale) {
+		plant_coverage.erase(owner);
+	}
 }
 
 // One split per owner MultiMesh: each owner record's squared distance to the camera (its whole plant's box, parts
@@ -3292,11 +3640,27 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 		owner = _rt_drawn_instances(owner, true);
 	}
 	split = &record_splits.insert(owner_records.get_id(), RecordSplit())->value;
+	split->owner = owner_records.get_id();
 	split->rests.resize(owner.count);
 	split->rests_anyway.resize(owner.count);
 	split->distance_squared.resize(owner.count);
+	split->posed_anyway.resize(owner.count);
+	// Rigged plants whose joints open under half a pixel as bone parts are posed so rather than captured.
+	float part_error = -1.0f;
+	if (!parts && mesh_storage->mesh_get_surface_count(owner_mesh) > 0) {
+		const Vector3i *bone_parts = nullptr;
+		uint32_t bone_part_count = 0;
+		if (mesh_storage->mesh_surface_get_rt_bone_parts(mesh_storage->mesh_get_surface(owner_mesh, 0u), bone_parts, bone_part_count).is_valid()) {
+			part_error = mesh_storage->multimesh_rt_bone_part_error(owner_records);
+		}
+	}
 	const AABB plant_box = mesh_storage->mesh_get_aabb(owner_mesh);
 	const float rest_distance_squared = rest_view.distance * rest_view.distance;
+	// Its records' primary-hit coverage, when read back for this many records (coverage_register()).
+	PlantCoverage *coverage = coverage_wanted() ? plant_coverage.getptr(split->owner) : nullptr;
+	if (coverage && coverage->pixels.size() != owner.count) {
+		coverage = nullptr;
+	}
 	for (uint32_t r = 0; r < owner.count; r++) {
 		const Transform3D record = inst->transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 		const AABB box = record.xform(plant_box);
@@ -3309,8 +3673,25 @@ RenderRaytracing::RecordSplit *RenderRaytracing::_record_split_of(const void *p_
 			const Vector3 lod_nearest = p_lod.camera.clamp(box.position, box.position + box.size);
 			rests = RendererRD::MeshStorage::motion_rests(inst->motion_bound, inst->lod_bias, lod_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier, p_lod.threshold);
 		}
+		if (!rests && coverage && coverage->pixels[r] != UINT16_MAX && !rest_view.planes.is_empty() &&
+				box.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8)) {
+			// In view, yet it took under two pixels of last traced frame's primary hits: hidden behind other plants or the
+			// ground, its sway can't show (NVIDIA's forest demo stops such a plant's animation the same way). Out of view,
+			// its shadow may still sway in view, which the rule above keeps.
+			const bool was = coverage->resting[r] != 0;
+			rests = coverage->pixels[r] < (was ? COVERAGE_WAKE_PIXELS : COVERAGE_REST_PIXELS);
+			coverage->resting[r] = rests ? 1 : 0;
+			coverage_stats_rested += rests ? 1 : 0;
+		}
+		bool posed = false;
+		static const bool posed_on = OS::get_singleton()->get_environment("RT_BONE_PARTS") != "0"; // The A/B, as below.
+		if (!rests && posed_on && part_error >= 0.0f) {
+			const Vector3 part_nearest = p_lod.camera.clamp(box.position, box.position + box.size);
+			posed = RendererRD::MeshStorage::bone_parts_take(part_error, inst->lod_bias, part_nearest.distance_to(p_lod.camera) * p_lod.distance_multiplier, p_lod.threshold);
+		}
+		split->posed_anyway[r] = posed ? 1 : 0;
 		split->distance_squared[r] = distance_squared;
-		split->rests_anyway[r] = rests ? 1 : 0;
+		split->rests_anyway[r] = rests || posed ? 1 : 0;
 		split->rests[r] = 0;
 	}
 	return split;
@@ -4739,10 +5120,18 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	instance.mask = p_mask;
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
-	uint32_t words[16] = {};
-	RD::get_singleton()->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-	job.mask_word = words[12] & 0xFF000000u;
-	job.sbt_flags_word = words[13];
+	uint32_t words[32] = {};
+	RD *rd = RD::get_singleton();
+	rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
+	if (rd->acceleration_structure_is_partitioned()) {
+		// Vulkan's partitioned write record: id, mask, hit group offset and flags in words 18 to 21. Packed as the
+		// regular record packs them; tet_cage_transforms.glsl unpacks them.
+		job.mask_word = words[19] << 24;
+		job.sbt_flags_word = (words[20] & 0x00FFFFFFu) | (words[21] << 24);
+	} else {
+		job.mask_word = words[12] & 0xFF000000u;
+		job.sbt_flags_word = words[13];
+	}
 	job.mm_record = p_mm_record;
 	cage_jobs.push_back(job);
 	cage_job_keys.push_back(key);
@@ -4754,10 +5143,12 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 // BLAS moves.
 void RenderRaytracing::_update_cage_table() {
 	RD *rd = RD::get_singleton();
-	cage_gpu_records = cage_shader.pipeline.is_valid() && rd->acceleration_structure_get_instance_size() == 64 &&
-			(rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12");
-	mm_gpu_records = mm_records_shader.pipeline.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/gpu_tlas_records") &&
-			rd->acceleration_structure_get_instance_size() == 64 && (rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12");
+	// 64-byte instance records (Vulkan, D3D12), or Vulkan's 104-byte partitioned write records.
+	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
+	const bool record_layout = (record_size == 64 && (rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12")) ||
+			(record_size == 104 && rd->acceleration_structure_is_partitioned() && rd->get_device_api_name() == "Vulkan");
+	cage_gpu_records = cage_shader.pipeline.is_valid() && record_layout;
+	mm_gpu_records = mm_records_shader.pipeline.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/gpu_tlas_records") && record_layout;
 	const uint64_t relocation = rd->acceleration_structure_get_relocation_serial();
 	if (cage_table_version == cage_version && cage_table_relocation == relocation) {
 		return;
@@ -4771,7 +5162,9 @@ void RenderRaytracing::_update_cage_table() {
 	cage_table_interp.clear();
 	RD::AccelerationStructureInstance instance;
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
-	uint32_t words[16] = {};
+	// Both layouts end with the BLAS reference.
+	uint32_t words[32] = {};
+	const uint32_t address_word = MIN(record_size, uint32_t(sizeof(words))) / 4 - 2;
 	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		RTCageSurface &cage = *kv.value;
 		if (!cage.built) {
@@ -4804,12 +5197,12 @@ void RenderRaytracing::_update_cage_table() {
 		}
 		for (const RID &tet_blas : cage.tet_blas) {
 			instance.blas = tet_blas;
-			words[14] = words[15] = 0;
+			words[address_word] = words[address_word + 1] = 0;
 			if (cage_gpu_records) {
 				rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
 			}
-			cage_table_blas.push_back(words[14]);
-			cage_table_blas.push_back(words[15]);
+			cage_table_blas.push_back(words[address_word]);
+			cage_table_blas.push_back(words[address_word + 1]);
 		}
 	}
 	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
@@ -4930,7 +5323,36 @@ void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_ra
 
 // Writes this view's cage block (tet_cage_transforms.glsl): the TLAS records of its animated tets and the cage record
 // table, for the TLAS build to append. False, with the block emptied, when it can't.
-bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
+void RenderRaytracing::_place_gpu_record_jobs(RID p_tlas) {
+	thread_local LocalVector<Vector3> centers;
+	thread_local LocalVector<uint32_t> counts;
+	thread_local LocalVector<uint32_t> partitions;
+	centers.clear();
+	counts.clear();
+	// Trace space, as the records' transforms are.
+	for (const CageJob &job : cage_jobs) {
+		centers.push_back(Vector3(job.o[3], job.o[7], job.o[11]));
+		counts.push_back(job.record_count);
+	}
+	for (const MMRecordJob &job : mm_record_jobs) {
+		const Vector3 c(job.sphere[0], job.sphere[1], job.sphere[2]);
+		centers.push_back(Vector3(job.node[0] * c.x + job.node[1] * c.y + job.node[2] * c.z + job.node[3],
+				job.node[4] * c.x + job.node[5] * c.y + job.node[6] * c.z + job.node[7],
+				job.node[8] * c.x + job.node[9] * c.y + job.node[10] * c.z + job.node[11]));
+		counts.push_back(job.count);
+	}
+	partitions.resize(centers.size());
+	RD::get_singleton()->acceleration_structure_tlas_place_gpu_records(p_tlas, trace_origin, Span<Vector3>(centers.ptr(), centers.size()), Span<uint32_t>(counts.ptr(), counts.size()), partitions.ptr());
+	uint32_t i = 0;
+	for (CageJob &job : cage_jobs) {
+		job.partition = partitions[i++];
+	}
+	for (MMRecordJob &job : mm_record_jobs) {
+		job.partition = partitions[i++];
+	}
+}
+
+bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base, RID p_tlas) {
 	p_state->cage_record_first = 0;
 	p_state->cage_record_table_address = 0;
 	p_state->rest_tile_table_address = 0;
@@ -4946,11 +5368,16 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		return !lost;
 	}
 	RD *rd = RD::get_singleton();
-	if (cage_record_count > cage_records_capacity) {
+	if (rd->acceleration_structure_is_partitioned() && p_tlas.is_valid()) {
+		_place_gpu_record_jobs(p_tlas);
+	}
+	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
+	if (cage_record_count > cage_records_capacity || record_size != cage_records_size) {
 		_free_rid_if_valid(cage_records_buffer);
 		_free_rid_if_valid(cage_record_table_buffer);
 		cage_records_capacity = cage_record_count + cage_record_count / 2;
-		cage_records_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 64);
+		cage_records_size = record_size;
+		cage_records_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * record_size);
 		rd->set_resource_name(cage_records_buffer, "RT cage records");
 		cage_record_table_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 4, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		rd->set_resource_name(cage_record_table_buffer, "RT cage record table");
@@ -4959,7 +5386,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 	// Their entries are per-frame rows, which follow the persistent ones.
 	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	_upload_rest_tables(p_state);
-	if (!mm_record_jobs.is_empty() && !_write_mm_records(0, row_offset)) {
+	if (!mm_record_jobs.is_empty() && !_write_mm_records(p_key_base, row_offset)) {
 		cage_jobs.clear();
 		cage_job_keys.clear();
 		cage_record_count = 0;
@@ -4990,6 +5417,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
+	// Partitioned write records carry their instance index: they follow the CPU's keys.
 	const struct {
 		uint32_t job_count;
 		float growth;
@@ -4997,7 +5425,11 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		float lod_tolerance;
 		float camera[3];
 		uint32_t row_offset;
-	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset };
+		uint32_t key_base;
+		uint32_t record_words;
+		uint32_t pad2;
+		uint32_t pad3;
+	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset, p_key_base, record_size / 4, 0, 0 };
 	const uint32_t groups_x = MIN(jobs, 65535u);
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
@@ -5217,10 +5649,22 @@ void RenderRaytracing::_reset_capture_entry(const CaptureBinding &p_binding) {
 // Bumping the view number orphans every surface's binding index, so stale indices are never followed.
 void RenderRaytracing::_clear_capture_bindings() {
 	capture_bindings.clear();
+	dice_record_bindings.clear();
+	dice_record_first.clear();
+	dice_skips.clear();
 	capture_view++;
 }
 
 void RenderRaytracing::_bind_capture(const void *p_surf, const CaptureBinding &p_binding) {
+	if (p_binding.dice_record != UINT32_MAX) {
+		// A record diced on its own: chained under its surface, apart from the surface's own (merged) binding.
+		const uint32_t *first = dice_record_first.getptr(p_surf);
+		CaptureBinding binding = p_binding;
+		binding.next_record = first ? *first : UINT32_MAX;
+		dice_record_first[p_surf] = dice_record_bindings.size();
+		dice_record_bindings.push_back(binding);
+		return;
+	}
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	surf->rt_capture_view = capture_view;
@@ -5840,6 +6284,22 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		CaptureBinding binding;
 		binding.entry = handle;
 		binding.merged = merged;
+		// A displacing MultiMesh surface's records near the camera are diced on their own; its merged capture is taken
+		// again whenever that set changes, to collapse them.
+		bool records_changed = false;
+		if (merged) {
+			records_changed = _apply_dice_records(p_ctx, p_state, inst, source, capture, key, capture_transform, r_arena.capture_aabbs[index]);
+		}
+		// A displacing mesh surface is captured from its dice mesh, whose points and topology follow the camera:
+		// recaptured and rebuilt every frame.
+		void *dice_surface = merged || !dicer ? nullptr : dicer->_dice_prepare(capture.surf, capture_transform);
+		binding.dice_surface = dice_surface;
+		if (dice_surface) {
+			const bool has_rest = capture.layout.has_rest;
+			capture.layout = _rt_capture_layout(dice_surface);
+			capture.layout.has_rest = has_rest;
+			capture.triangle_count = uint32_t(MIN(uint64_t(p_ctx.mesh_storage->mesh_surface_get_index_count(dice_surface) / 3), uint64_t(UINT32_MAX)));
+		}
 		RTVertexCapture::Recapture recapture;
 		if ((capture.flags & RT_PLAN_CAPTURE_EVALUATED) && handle == evaluated_entry) {
 			const RTPlanCaptureEval &eval = r_arena.capture_evals[index];
@@ -5851,6 +6311,9 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 			recapture = kept.frame == p_ctx.view_stamps.frame
 					? RTVertexCapture::RECAPTURE_NONE
 					: RTVertexCapture::needs_recapture(kept.stamp != 0, kept.inputs, binding.inputs, capture.dependencies);
+		}
+		if ((dice_surface || records_changed) && recapture == RTVertexCapture::RECAPTURE_NONE) {
+			recapture = RTVertexCapture::RECAPTURE_UPDATE;
 		}
 		if (recapture == RTVertexCapture::RECAPTURE_NONE) {
 			_bind_capture(capture.surf, binding);
@@ -5867,6 +6330,8 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 			binding.rebuild = true;
 			binding.keeps_capture = records_only;
 		}
+		// New topology: the BLAS is rebuilt in place over the entry's kept buffers, never refitted.
+		binding.rebuild = binding.rebuild || dice_surface;
 
 		RTSchedulerItem item;
 		item.slot = _rt_scheduler_slot(handle, merged ? RT_SCHEDULER_POOL_CAPTURED_MM : RT_SCHEDULER_POOL_CAPTURE);
@@ -5883,9 +6348,82 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		const bool cluster_capture = !merged || GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_merged_multimesh");
 		item.every_frame = (cluster_capture && clusters.is_ready(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->surface));
 		item.group = inst->assembly_group; // A plant's parts update in the same frame as the records they follow.
+		// A dice mesh is made anew every frame: capture it every frame too.
+		item.every_frame = dice_surface != nullptr;
 		dynamic_items.push_back(item);
 		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, capture_transform, source.dead_position });
 	}
+}
+
+// Queues the dice captures of p_capture's MultiMesh records near enough to dice on their own: each its own capture
+// entry, rebuilt every frame like a mesh surface's dice mesh. True when the set differs from the one the merged capture
+// last collapsed.
+bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewportState *p_state, const void *p_inst, const RTInstanceSource &p_source, const RTPlanCapture &p_capture,
+		const RTMMSurfaceKey &p_key, const Transform3D &p_capture_transform, const AABB &p_aabb) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	LocalVector<uint32_t> records;
+	if (dicer && !p_source.particles && p_source.world_space == false) {
+		dicer->_dice_select_records(p_capture.surf, p_source, inst->transform, records);
+	}
+	uint64_t hash = records.size();
+	for (uint32_t record : records) {
+		hash = hash_murmur3_one_64(record, hash);
+	}
+	DiceRecordSet *set = dice_record_sets.getptr(p_capture.surf);
+	if (!set) {
+		if (records.is_empty()) {
+			return false;
+		}
+		set = &dice_record_sets.insert(p_capture.surf, DiceRecordSet())->value;
+	}
+	set->last_frame = p_ctx.view_stamps.frame;
+	const bool changed = set->hash != hash;
+	set->hash = hash;
+
+	const float *mm_data = records.is_empty() ? nullptr : RendererRD::MeshStorage::get_singleton()->multimesh_get_local_data_ptr(p_source.base);
+	for (uint32_t i = 0; mm_data && i < records.size(); i++) {
+		const uint32_t record = records[i];
+		const Transform3D record_transform = inst->transform * _rt_mm_record_transform(mm_data + (p_source.current_offset + record) * p_source.stride);
+		void *dice_surface = dicer->_dice_prepare(p_capture.surf, record_transform, record);
+		if (!dice_surface) {
+			continue;
+		}
+		RTPlanCapture capture = p_capture;
+		capture.flags &= ~RT_PLAN_CAPTURE_MERGED;
+		capture.entry = RID();
+		RTMMSurfaceKey key = p_key;
+		key.instance_id ^= uint64_t(record + 1) << 48;
+		const RID handle = _resolve_capture_entry(p_state, key, capture);
+		if (handle.is_null()) {
+			continue;
+		}
+		CaptureBinding binding;
+		binding.entry = handle;
+		binding.dice_surface = dice_surface;
+		binding.dice_record = record;
+		binding.rebuild = true; // New topology every frame: rebuilt in place, never refitted.
+		const bool has_rest = capture.layout.has_rest;
+		capture.layout = _rt_capture_layout(dice_surface);
+		capture.layout.has_rest = has_rest;
+		capture.triangle_count = uint32_t(MIN(uint64_t(p_ctx.mesh_storage->mesh_surface_get_index_count(dice_surface) / 3), uint64_t(UINT32_MAX)));
+		const RTCaptureState &kept = *_capture_state(binding);
+		binding.inputs = _capture_inputs(plan_workspace.serial, capture.surf, capture.dependencies, p_ctx.view_stamps, kept.inputs, capture.layout, p_source.last_change);
+
+		RTSchedulerItem item;
+		item.slot = _rt_scheduler_slot(handle, RT_SCHEDULER_POOL_CAPTURE);
+		item.gen = _rt_entry_generation(handle);
+		item.needs_build = true;
+		item.in_frustum = capture.flags & RT_PLAN_CAPTURE_IN_FRUSTUM;
+		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
+				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
+		item.aabb = p_aabb;
+		item.triangle_count = capture.triangle_count;
+		item.every_frame = true;
+		dynamic_items.push_back(item);
+		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, p_capture_transform, p_source.dead_position });
+	}
+	return changed;
 }
 
 void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_requests) {
@@ -5915,6 +6453,9 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const RTViewFrustum frustum(p_render_data);
 	set_rest_view(p_render_data);
+	if (dicer) {
+		dicer->set_view(p_render_data);
+	}
 	RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, nullptr);
 	ctx.frustum = &frustum;
 	RTPlanArena &arena = _open_plan_arena(state, p_render_data, ctx);
@@ -5954,12 +6495,28 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		request.surf = candidate.surf;
 		request.layout = candidate.layout;
 		request.arena_offset = uint32_t(arena_size);
+		request.dice_surface = candidate.binding.dice_surface;
+		request.dice_record = candidate.binding.dice_record;
 		candidate.binding.request = r_requests.size();
 		candidate.binding.rebuild = candidate.binding.rebuild || dynamic_actions[i] == RT_SCHEDULER_REBUILD;
 		_bind_capture(candidate.surf, candidate.binding);
 		r_requests.push_back(request);
+		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position);
+		if (request.dice_surface) {
+			// DISPLACEMENT_SPACING: the dice rate's footprint, what the dicing aims each segment at.
+			bool orthogonal = false;
+			const float spacing = dicer->_dice_rate() / MAX(RTDisplacementDicer::_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
+			(orthogonal ? params.dice_spacing : params.dice_spacing_per_metre) = spacing;
+		}
 		capture_measure_tags.push_back(dynamic_scheduler.get_measure_tag(dynamic_items[i], dynamic_actions[i]));
-		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position));
+		if (request.dice_record != UINT32_MAX) {
+			// One record, drawn as its own instance: its points start at the block's start.
+			params.vertex_count = 0;
+			dice_skips[candidate.surf].count++;
+		} else if (candidate.binding.merged && dice_record_sets.has(candidate.surf)) {
+			dice_skips[candidate.surf].request = capture_params.size();
+		}
+		capture_params.push_back(params);
 		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *candidate_surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(candidate.surf);
 		if (candidate_surf->owner->rt_rest_variant_source) {
 			capture_params[capture_params.size() - 1].flags |= RTVertexCapture::DRAW_FLAG_IN_REST;
@@ -5975,6 +6532,24 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			}
 		}
 		arena_size += candidate.layout.total_bytes();
+	}
+	// Merged captures collapse the records recorded on their own this view (_apply_dice_records), listed in the
+	// capture record words as the owner record lists are.
+	for (KeyValue<const void *, DiceSkip> &kv : dice_skips) {
+		DiceSkip &skip = kv.value;
+		skip.first = capture_record_words.size();
+		skip.count = 0;
+		const uint32_t *first = dice_record_first.getptr(kv.key);
+		for (uint32_t b = first ? *first : UINT32_MAX; b != UINT32_MAX; b = dice_record_bindings[b].next_record) {
+			if (dice_record_bindings[b].request != UINT32_MAX) {
+				capture_record_words.push_back(dice_record_bindings[b].dice_record);
+				skip.count++;
+			}
+		}
+		if (skip.request != UINT32_MAX) {
+			capture_params[skip.request].skip_first = skip.first;
+			capture_params[skip.request].skip_count = skip.count;
+		}
 	}
 	_collect_cage_captures(p_render_data, mode, r_requests, arena_size);
 	_collect_rest_records(p_render_data, ctx, r_requests, arena_size);
@@ -6197,7 +6772,12 @@ void RenderRaytracing::_reserve_capture_arena(uint64_t p_size) {
 // surface has no capture to trace. r_recorded is the request recorded this view; null when the entry keeps its last capture.
 RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_capture(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded) {
 	r_recorded = nullptr;
-	CaptureBinding *binding = _capture_binding(p_surf);
+	return _commit_binding(p_surf, _capture_binding(p_surf), r_captures, r_recorded);
+}
+
+RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_binding(const void *p_surf, CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded) {
+	r_recorded = nullptr;
+	CaptureBinding *binding = p_binding;
 	if (!binding) {
 		return nullptr;
 	}
@@ -6219,10 +6799,27 @@ RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_capture(const void *
 				capture->records.captured = split->captured;
 				capture->records.rests = split->rests;
 				capture->records.hash = split->hash;
+				capture->records.owner = split->owner;
 			}
 		}
 	}
 	return capture->stamp != 0 ? binding : nullptr;
+}
+
+void RenderRaytracing::_fill_captured_source(const void *p_surf, CaptureBinding &p_binding, const RTCaptureRequest *p_recorded, RTDeformedGeometrySource &r_source) {
+	r_source = RTDeformedGeometrySource();
+	r_source.cache_handle = &p_binding.entry;
+	if (p_recorded) {
+		r_source.current_vb = capture_arena;
+		r_source.current_vb_offset = p_recorded->arena_offset;
+	}
+	r_source.captured = true;
+	r_source.has_rest = RTVertexCapture::needs_rest(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
+	r_source.force_rebuild = p_recorded && p_binding.rebuild;
+	r_source.change_stamp = _capture_state(p_binding)->stamp;
+	// A record's entry is its own: the record in the key's top bits, above any pointer.
+	r_source.cache_key = uint64_t(uintptr_t(p_surf)) ^ (p_binding.dice_record != UINT32_MAX ? uint64_t(p_binding.dice_record + 1) << 48 : 0);
+	r_source.dice_surface = p_binding.dice_surface;
 }
 
 // Fills r_source with the mesh surface's captured geometry: the capture recorded for this view, or the one its entry
@@ -6233,18 +6830,27 @@ bool RenderRaytracing::_resolve_captured_source(const void *p_surf, LocalVector<
 	if (!binding) {
 		return false;
 	}
-	r_source = RTDeformedGeometrySource();
-	r_source.cache_handle = &binding->entry;
-	if (recorded) {
-		r_source.current_vb = capture_arena;
-		r_source.current_vb_offset = recorded->arena_offset;
-	}
-	r_source.captured = true;
-	r_source.has_rest = RTVertexCapture::needs_rest(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
-	r_source.force_rebuild = recorded && binding->rebuild;
-	r_source.change_stamp = _capture_state(*binding)->stamp;
-	r_source.cache_key = uint64_t(uintptr_t(p_surf));
+	_fill_captured_source(p_surf, *binding, recorded, r_source);
 	return true;
+}
+
+// Each record diced on its own is traced only with a capture recorded this view: the merged capture collapsed exactly
+// the records recorded this view, so an older dice mesh would double or miss a record.
+void RenderRaytracing::get_dice_record_sources(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, LocalVector<RTDeformedGeometrySource> &r_sources, LocalVector<uint32_t> &r_records) {
+	r_sources.clear();
+	r_records.clear();
+	const uint32_t *first = dice_record_first.getptr(p_surf);
+	for (uint32_t b = first ? *first : UINT32_MAX; b != UINT32_MAX; b = dice_record_bindings[b].next_record) {
+		CaptureBinding &binding = dice_record_bindings[b];
+		RTCaptureRequest *recorded = nullptr;
+		if (!_commit_binding(p_surf, &binding, r_captures, recorded) || !recorded) {
+			continue;
+		}
+		RTDeformedGeometrySource source;
+		_fill_captured_source(p_surf, binding, recorded, source);
+		r_sources.push_back(source);
+		r_records.push_back(binding.dice_record);
+	}
 }
 
 // Resolves a captured MultiMesh or particle surface to its merged entry: a capture recorded this view rebakes it,
@@ -7766,7 +8372,6 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	key = hash_murmur3_one_64(p_ctx.versions.mesh_version, key);
 	key = hash_murmur3_one_64(p_ctx.camera_visible_layers, key);
 	key = hash_murmur3_one_64(uint64_t(lod) | (uint64_t(RenderForwardClustered::get_singleton()->is_front_facing_preserved_when_mirrored()) << 1), key);
-	key = hash_murmur3_one_64(_rt_hash_bytes(&trace_origin, sizeof(Vector3)), key);
 	// A micromap that landed or went changes the BLAS of every instance tracing its surface.
 	key = hash_murmur3_one_64(omm_version, key);
 	// So does a cage that landed or went.
@@ -7817,6 +8422,20 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	// Ranges given up add up; past a quarter of the persistent entries, everything is written again, compactly.
 	const uint32_t live = p.tlas_end + p.transparent_end + p.rows_end;
 	reset = reset || (p.garbage > 4096 && p.garbage * 4 > live);
+
+	// A new trace origin moves every kept entry by the difference; the TLASes get them all again (a partitioned one
+	// moves only its partitions' translations, its records being relative to each partition).
+	if (!reset && p.origin != trace_origin) {
+		const Vector3 delta = p.origin - trace_origin;
+		for (uint32_t i = 0; i < MIN(p.tlas_end, uint32_t(p.tlas.size())); i++) {
+			p.tlas[i].transform.origin += delta;
+		}
+		for (uint32_t i = 0; i < MIN(p.transparent_end, uint32_t(p.transparent.size())); i++) {
+			p.transparent[i].transform.origin += delta;
+		}
+		p.changed_all = true;
+	}
+	p.origin = trace_origin;
 
 	_rt_persistent_drop_lost(p);
 	if (reset || p_state->shadow_groups.self_shadow_bit == 0) {
@@ -7960,6 +8579,11 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		const Error cluster_err = clusters.flush();
 		ERR_FAIL_COND_V_MSG(cluster_err != OK, cluster_err, "Cluster acceleration structure build failed; skipping path tracing for this frame.");
 	}
+	// Diced surfaces' cluster BLASes (tessellation pattern templates), after the copies of their captured points.
+	if (dicer) {
+		const Error dice_err = dicer->flush_clusters();
+		ERR_FAIL_COND_V_MSG(dice_err != OK, dice_err, "Tessellation cluster build failed; skipping path tracing for this frame.");
+	}
 
 	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
 	if (persistent) {
@@ -7978,6 +8602,8 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		{ p_state->tlas, persistent ? Span<RD::AccelerationStructureInstance>(persistent->tlas.ptr(), persistent->tlas.size()) : Span<RD::AccelerationStructureInstance>(tlas_instance_scratch.ptr(), tlas_instance_scratch.size()) },
 		{ p_state->tlas_transparent, persistent ? Span<RD::AccelerationStructureInstance>(persistent->transparent.ptr(), persistent->transparent.size()) : Span<RD::AccelerationStructureInstance>(tlas_transparent_instance_scratch.ptr(), tlas_transparent_instance_scratch.size()) },
 	};
+	tlas_builds[0].origin = trace_origin;
+	tlas_builds[1].origin = trace_origin;
 	if (persistent) {
 		// The TLASes keep the persistent entries on the GPU: only the ones written since the last build and this
 		// frame's entries are sent. After a reset every entry is.
@@ -7989,12 +8615,24 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		tlas_builds[1].changed = Span<uint32_t>(persistent->changed_transparent.ptr(), persistent->changed_transparent.size());
 	}
 
-	// The cage block _write_cage_transforms() wrote follows every other record; hit shaders find its records by their
-	// instance index (RaytracingParams::rt_cage_records).
+	// The cage block follows every other record; hit shaders find its records by their instance index
+	// (RaytracingParams::rt_cage_records). Partitioned records hold their instance index, so the block is written
+	// once the CPU's keys are known.
+	RENDER_TIMESTAMP("RT Cage Transforms");
+	const bool partitioned = RD::get_singleton()->acceleration_structure_is_partitioned();
+	if (!_write_cage_transforms(p_state, partitioned ? tlas_builds[0].instances.size() : 0, tlas_builds[0].tlas)) {
+		// Their entries index records that won't be there.
+		cage_record_count = 0;
+		return ERR_CANT_CREATE;
+	}
 	if (cage_record_count > 0) {
 		uint32_t first = 0;
-		for (const RD::AccelerationStructureInstance &instance : tlas_builds[0].instances) {
-			first += instance.mask != 0 && instance.blas.is_valid();
+		if (partitioned) {
+			first = tlas_builds[0].instances.size();
+		} else {
+			for (const RD::AccelerationStructureInstance &instance : tlas_builds[0].instances) {
+				first += instance.mask != 0 && instance.blas.is_valid();
+			}
 		}
 		tlas_builds[0].appended_records = cage_records_buffer;
 		tlas_builds[0].appended_count = cage_record_count;
@@ -8072,6 +8710,7 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 				motion_indices.ptr(), motion_indices.size() * sizeof(int32_t), "RT Motion Index Buffer");
 	}
 	material_table.upload();
+	_upload_coverage(p_state);
 	_rt_update_or_grow_storage(p_state->motion_transform_buffer, p_state->motion_transform_buffer_capacity,
 			motion_transforms.ptr(), motion_transforms.size() * sizeof(RT_InstanceMotionData), "RT Motion Transform Buffer");
 }
@@ -8909,10 +9548,18 @@ private:
 		// BLAS are owner_record_lists[owner_first, owner_first + owner_count); owner_count UINT32_MAX: every one.
 		uint32_t owner_first = 0;
 		uint32_t owner_count = UINT32_MAX;
-		// The parts' far planes (mesh_set_parts_ray_planes()) of the assembly assembly_group: left out when the group's
-		// other parts are captured (a capture holds every owner record, so they trace each record already).
+		// The parts' far planes or cards (mesh_set_parts_ray_planes(), mesh_set_parts_ray_cards()) of the assembly
+		// assembly_group: left out when the group's other parts are captured (a capture holds every owner record, so they
+		// trace each record already).
 		bool ray_planes = false;
 		uint32_t assembly_group = 0;
+		// Far planes of a group of owner records traced as one aggregate (step 7f): source is the group's aggregate
+		// MultiMesh, owner_record_lists[owner_first, + owner_count) its owner records in copy order, and these the
+		// owner records and part records to trace them by instead, one entry per owner record, when the aggregate can't.
+		bool aggregate = false;
+		RID aggregate_owner_records;
+		RTInstanceSource aggregate_part_source;
+		uint32_t aggregate_assembly_parts = 0;
 		// A capture of some owner records only (RenderRaytracing::RecordSplit, plant-assemblies.md step 7c); null: all.
 		const RenderRaytracing::RecordSplit *record_split = nullptr;
 		bool rested_records = false; // With record_split: the entry traces the split's resting records only (step 7e).
@@ -8994,6 +9641,7 @@ private:
 	// Owner records of the entries _push_part_levels() splits by level, and its per-record scratch.
 	LocalVector<uint32_t> owner_record_lists;
 	LocalVector<uint8_t> part_level_scratch;
+	LocalVector<uint8_t> aggregated_scratch; // Per owner record: traced by its group's far aggregate (step 7f).
 	// Assemblies whose parts under records are captured this frame (their far planes stay out).
 	HashMap<uint32_t, const RenderRaytracing::RecordSplit *> captured_assemblies; // The owner records their capture holds (null: all).
 	void _push_part_levels(const Instance &p_inst, const PendingMMSurface &p_pending, const RenderRaytracing::RecordSplit *p_resting);
@@ -9088,6 +9736,7 @@ private:
 	void _update_rest_sets_ready();
 	// This frame's variant tables (RenderRaytracing::rest_variant_table) by set and entry key: their first word.
 	HashMap<uint64_t, uint32_t> rest_variant_tables;
+	void _add_dice_records(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data);
 
 	bool _hit_group_ready(const RTMaterialData *p_mat_data) const;
 	static bool _hit_group_fallback_ok(const ShaderData *p_shader, ShaderData::RTBlendClass p_blend_class);
@@ -9444,6 +10093,13 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		if (!held) {
 			continue;
 		}
+		if (pending.aggregate) {
+			// Its plants trace one entry each again, of which the filter below keeps the resting ones.
+			pending.aggregate = false;
+			pending.source = pending.aggregate_part_source;
+			pending.owner_records = pending.aggregate_owner_records;
+			pending.assembly_parts = pending.aggregate_assembly_parts;
+		}
 		// The records the parts' capture holds (a plant's parts are captured in the same frame).
 		const RenderRaytracing::RecordSplit *split = *held;
 		if (!split || pending.owner_count == UINT32_MAX) {
@@ -9464,6 +10120,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	_reserve_assembly_records();
 
 	LocalVector<MMFallback> fallbacks;
+	LocalVector<MMFallback> diced; // Captured merged surfaces, whose records diced on their own are added after the list.
 	// Per instance of mm_instances, its first fallback; the instance stays persistable only if every surface expands.
 	LocalVector<uint32_t> first_fallback;
 	first_fallback.resize(mm_instances.size());
@@ -9479,6 +10136,9 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 				continue;
 			}
 			const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
+			if (merged && pending.bake.captured) {
+				diced.push_back({ i, instance_data });
+			}
 			if (!merged && !pending.source.particles && !pending.bake.captured && !pending.owner_records.is_valid()) {
 				fallbacks.push_back({ i, instance_data });
 			} else {
@@ -9488,6 +10148,9 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	}
 	// process_surface updates and copies buffers, which RD forbids inside a compute list.
 	RD::get_singleton()->compute_list_end();
+	for (const MMFallback &d : diced) {
+		_add_dice_records(pending_mm_surfaces[d.pending_index], d.instance_data);
+	}
 	_update_rest_sets_ready();
 	if (!state->assembly_records.is_empty()) {
 		RD::get_singleton()->buffer_update(state->assembly_records_buffer, 0, state->assembly_records.size() * sizeof(RTAssemblyRecords), state->assembly_records.ptr());
@@ -9863,6 +10526,151 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	return persistable;
 }
 
+RenderRaytracing::PlaneAggregates *RenderRaytracing::plane_aggregates(RID p_owner, RID p_part, const AABB &p_plant_box) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	RTInstanceSource owner_source;
+	RTInstanceSource part_source;
+	if (!_rt_multimesh_source(p_owner, owner_source) || !_rt_multimesh_source(p_part, part_source)) {
+		return nullptr;
+	}
+	const float *owner_data = mesh_storage->multimesh_get_local_data_ptr(owner_source.base);
+	if (!owner_data) {
+		return nullptr;
+	}
+	const uint64_t key = p_owner.get_id() ^ (p_part.get_id() * 0x9E3779B97F4A7C15ull);
+	PlaneAggregates &aggregates = plane_aggregate_cache[key];
+	aggregates.last_used_frame = RSG::rasterizer->get_frame_number();
+	if (aggregates.owner_count == owner_source.count && aggregates.owner_change == owner_source.last_change && aggregates.part_change == part_source.last_change && aggregates.plant_box == p_plant_box) {
+		return &aggregates;
+	}
+	_free_plane_aggregates(aggregates);
+	aggregates.owner_count = owner_source.count;
+	aggregates.owner_change = owner_source.last_change;
+	aggregates.part_change = part_source.last_change;
+	aggregates.plant_box = p_plant_box;
+
+	// Bin by the cell of each record's origin; a record with no basis (hidden) joins no group.
+	HashMap<uint64_t, uint32_t> cells;
+	thread_local LocalVector<uint32_t> group_of;
+	group_of.resize(owner_source.count);
+	for (uint32_t r = 0; r < owner_source.count; r++) {
+		const Transform3D record = _rt_mm_record_transform(owner_data + (owner_source.current_offset + r) * owner_source.stride);
+		group_of[r] = UINT32_MAX;
+		if (record.basis.determinant() == 0.0f) {
+			continue;
+		}
+		const int64_t cx = int64_t(Math::floor(record.origin.x / PLANE_AGGREGATE_CELL));
+		const int64_t cz = int64_t(Math::floor(record.origin.z / PLANE_AGGREGATE_CELL));
+		const uint64_t cell = (uint64_t(uint32_t(int32_t(cx))) << 32) | uint64_t(uint32_t(int32_t(cz)));
+		const uint32_t *found = cells.getptr(cell);
+		uint32_t group;
+		if (found) {
+			group = *found;
+		} else {
+			group = aggregates.groups.size();
+			cells.insert(cell, group);
+			aggregates.groups.push_back(PlaneAggregateGroup());
+			aggregates.groups[group].box = record.xform(p_plant_box);
+		}
+		PlaneAggregateGroup &g = aggregates.groups[group];
+		g.box.merge_with(record.xform(p_plant_box));
+		g.max_scale = MAX(g.max_scale, MAX(record.basis.get_column(0).length(), MAX(record.basis.get_column(1).length(), record.basis.get_column(2).length())));
+		g.list_count++;
+		group_of[r] = group;
+	}
+	uint32_t first = 0;
+	for (PlaneAggregateGroup &g : aggregates.groups) {
+		g.list_first = first;
+		first += g.list_count;
+		g.list_count = 0;
+	}
+	aggregates.records.resize(first);
+	for (uint32_t r = 0; r < owner_source.count; r++) {
+		if (group_of[r] != UINT32_MAX) {
+			PlaneAggregateGroup &g = aggregates.groups[group_of[r]];
+			aggregates.records[g.list_first + g.list_count++] = r;
+		}
+	}
+	return &aggregates;
+}
+
+RID RenderRaytracing::plane_aggregate_multimesh(PlaneAggregates &p_aggregates, uint32_t p_group, RID p_owner, RID p_part, uint32_t p_parts) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	PlaneAggregateGroup &group = p_aggregates.groups[p_group];
+	if (group.multimesh.is_valid() && group.multimesh_parts == p_parts) {
+		return group.multimesh;
+	}
+	if (group.multimesh.is_valid()) {
+		mesh_storage->_multimesh_free(group.multimesh);
+		group.multimesh = RID();
+	}
+	RTInstanceSource owner_source;
+	RTInstanceSource part_source;
+	if (!_rt_multimesh_source(p_owner, owner_source) || !_rt_multimesh_source(p_part, part_source) || p_parts == 0 || p_parts > part_source.count) {
+		return RID();
+	}
+	const float *owner_data = mesh_storage->multimesh_get_local_data_ptr(owner_source.base);
+	const float *part_data = mesh_storage->multimesh_get_local_data_ptr(part_source.base);
+	if (!owner_data || !part_data) {
+		return RID();
+	}
+	// Copy i x parts + p: the group's i-th owner_source record times part_source record p (the order the hit reads the owner_source list in).
+	const uint32_t count = group.list_count * p_parts;
+	Vector<float> buffer;
+	buffer.resize(count * 12);
+	float *w = buffer.ptrw();
+	for (uint32_t i = 0; i < group.list_count; i++) {
+		const uint32_t r = p_aggregates.records[group.list_first + i];
+		const Transform3D record = _rt_mm_record_transform(owner_data + (owner_source.current_offset + r) * owner_source.stride);
+		for (uint32_t p = 0; p < p_parts; p++) {
+			const Transform3D copy = record * _rt_mm_record_transform(part_data + (part_source.current_offset + p) * part_source.stride);
+			for (int row = 0; row < 3; row++) {
+				w[row * 4 + 0] = float(copy.basis.rows[row][0]);
+				w[row * 4 + 1] = float(copy.basis.rows[row][1]);
+				w[row * 4 + 2] = float(copy.basis.rows[row][2]);
+				w[row * 4 + 3] = float(copy.origin[row]);
+			}
+			w += 12;
+		}
+	}
+	const RID multimesh = mesh_storage->_multimesh_allocate();
+	mesh_storage->_multimesh_initialize(multimesh);
+	mesh_storage->_multimesh_allocate_data(multimesh, int(count), RSE::MULTIMESH_TRANSFORM_3D);
+	mesh_storage->_multimesh_set_mesh(multimesh, mesh_storage->multimesh_get_mesh(p_part));
+	mesh_storage->_multimesh_set_rt_merged(multimesh, true);
+	mesh_storage->_multimesh_set_buffer(multimesh, buffer);
+	group.multimesh = multimesh;
+	group.multimesh_parts = p_parts;
+	return multimesh;
+}
+
+void RenderRaytracing::_free_plane_aggregates(PlaneAggregates &p_aggregates) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	for (PlaneAggregateGroup &group : p_aggregates.groups) {
+		if (group.multimesh.is_valid()) {
+			mesh_storage->_multimesh_free(group.multimesh); // Its merged entry goes with it (prepare_frame()).
+		}
+	}
+	p_aggregates.groups.clear();
+	p_aggregates.records.clear();
+	p_aggregates.owner_count = 0;
+}
+
+// Groups no view took for a while (their owner gone or near) let go of their aggregates.
+void RenderRaytracing::_sweep_plane_aggregates(uint32_t p_frame) {
+	static constexpr uint32_t PLANE_AGGREGATE_KEEP_FRAMES = 600;
+	LocalVector<uint64_t> gone;
+	for (KeyValue<uint64_t, PlaneAggregates> &kv : plane_aggregate_cache) {
+		if (p_frame - kv.value.last_used_frame > PLANE_AGGREGATE_KEEP_FRAMES) {
+			_free_plane_aggregates(kv.value);
+			gone.push_back(kv.key);
+		}
+	}
+	for (const uint64_t key : gone) {
+		plane_aggregate_cache.erase(key);
+	}
+}
+
 // Levels a rested mesh part under MultiMesh records keys its merged BLASes by (surface index x this + level).
 static constexpr uint32_t RT_PART_LEVEL_KEYS = 16;
 
@@ -9886,6 +10694,21 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	if (is_planes && !planes_on) {
 		return; // The planes stand in for far parts only, which this view never has.
 	}
+	// The parts' cards (mesh_set_parts_ray_cards(), mega-geometry-forest.md step 5d), the level between the parts and
+	// the planes: a record whose planes fail their test and whose cards pass theirs traces the cards part only.
+	float cards_error = 0.0f;
+	const RID cards = owner_mesh.is_valid() ? mesh_storage->mesh_get_parts_ray_cards(owner_mesh, cards_error) : RID();
+	const bool is_cards = cards.is_valid() && p_inst.assembly_part == cards;
+	const bool cards_on = cards.is_valid() && lod_threshold > 0.0f && !lod_orthogonal && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_ray_cards");
+	if (is_cards && !cards_on) {
+		return;
+	}
+	enum Band : uint8_t {
+		BAND_PARTS,
+		BAND_CARDS,
+		BAND_PLANES,
+	};
+	const Band own_band = is_planes ? BAND_PLANES : (is_cards ? BAND_CARDS : BAND_PARTS);
 	if (!owner_data || owner.count == 0) {
 		pending_mm_surfaces.push_back(p_pending); // Nothing to enter.
 		return;
@@ -9899,10 +10722,57 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 	const bool per_record = lod_threshold > 0.0f && !lod_orthogonal && first_level < max_level && mesh_storage->mesh_surface_has_lod(surface);
 	// The records' box as the cull job's: the part records' bounds grown by the deepest level's thinning.
 	const AABB box = per_record ? mesh_storage->multimesh_get_thinned_aabb(p_inst.assembly_part, thin, -1) : AABB();
-	// The planes' test takes the whole plant's box (the owner mesh's, parts included), the same for every part.
-	const AABB plant_box = planes_on ? mesh_storage->mesh_get_aabb(owner_mesh) : AABB();
+	// The planes' and cards' tests take the whole plant's box (the owner mesh's, parts included), the same for every part.
+	const AABB plant_box = (planes_on || cards_on) ? mesh_storage->mesh_get_aabb(owner_mesh) : AABB();
 	const float model_scale = p_inst.lod_model_scale * p_inst.lod_bias;
 	static constexpr uint8_t NOT_TRACED = 0xFF;
+
+	// Far aggregates (step 7f): a group whose box passes the planes' test with its largest record scale traces one
+	// aggregate; its records leave the per-record entries. The box is nearer than each of its plants and the scale at
+	// least each one's, so every plant in it passes too.
+	thread_local LocalVector<uint32_t> taken_groups;
+	thread_local LocalVector<RID> taken_multimeshes;
+	taken_groups.clear();
+	taken_multimeshes.clear();
+	RenderRaytracing::PlaneAggregates *aggregates = nullptr;
+	const uint32_t planes_kept = is_planes ? MIN(RendererRD::MeshStorage::parts_thinned(parts, thin, RendererRD::MeshStorage::parts_thin_level(first_level, shadow_only)), p_pending.source.count) : 0u;
+	if (is_planes && planes_kept > 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/mesh_lod_plane_aggregates")) {
+		aggregates = rt.plane_aggregates(p_pending.owner_records, p_inst.assembly_part, plant_box);
+	}
+	aggregated_scratch.resize(owner.count);
+	memset(aggregated_scratch.ptr(), 0, aggregated_scratch.size());
+	if (aggregates && aggregates->owner_count == owner.count) {
+		for (uint32_t g = 0; g < aggregates->groups.size(); g++) {
+			const RenderRaytracing::PlaneAggregateGroup &group = aggregates->groups[g];
+			if (group.list_count < 2) {
+				continue; // One plant: its own row is as good.
+			}
+			const AABB world = p_pending.instance_transform.xform(group.box);
+			const float gap = Vector3().max(world.position - lod_camera).max(lod_camera - (world.position + world.size)).length();
+			if (!RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale * group.max_scale, gap * lod_distance_multiplier, lod_threshold)) {
+				continue;
+			}
+			bool rests = true;
+			for (uint32_t i = 0; i < group.list_count && p_resting; i++) {
+				const uint32_t r = aggregates->records[group.list_first + i];
+				rests = rests && r < p_resting->rests.size() && p_resting->rests[r];
+			}
+			if (!rests) {
+				continue; // Some of its plants are captured.
+			}
+			const RID multimesh = rt.plane_aggregate_multimesh(*aggregates, g, p_pending.owner_records, p_inst.assembly_part, planes_kept);
+			if (!multimesh.is_valid()) {
+				continue;
+			}
+			taken_groups.push_back(g);
+			taken_multimeshes.push_back(multimesh);
+			rt.plane_aggregates_taken++;
+			rt.plane_aggregate_plants += group.list_count;
+			for (uint32_t i = 0; i < group.list_count; i++) {
+				aggregated_scratch[aggregates->records[group.list_first + i]] = 1;
+			}
+		}
+	}
 
 	uint32_t counts[RT_PART_LEVEL_KEYS] = {};
 	part_level_scratch.resize(owner.count);
@@ -9911,17 +10781,26 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 			part_level_scratch[r] = NOT_TRACED; // Its capture traces it.
 			continue;
 		}
+		if (aggregated_scratch[r]) {
+			part_level_scratch[r] = NOT_TRACED; // Its group's aggregate traces it.
+			continue;
+		}
 		uint32_t level = first_level;
-		if (per_record || planes_on) {
+		if (per_record || planes_on || cards_on) {
 			const Transform3D record = _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 			const Transform3D record_xform = p_pending.instance_transform * record;
 			// The record's own scale on the mesh's error, as the instance's scale is (lod_model_scale).
 			const float record_scale = MAX(record.basis.get_column(0).length(), MAX(record.basis.get_column(1).length(), record.basis.get_column(2).length()));
-			if (planes_on) {
+			if (planes_on || cards_on) {
 				const AABB plant = record_xform.xform(plant_box);
 				const float plant_gap = Vector3().max(plant.position - lod_camera).max(lod_camera - (plant.position + plant.size)).length();
-				const bool takes_planes = RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale * record_scale, plant_gap * lod_distance_multiplier, lod_threshold);
-				if (takes_planes != is_planes) {
+				Band band = BAND_PARTS;
+				if (planes_on && RendererRD::MeshStorage::ray_planes_take(planes_error, model_scale * record_scale, plant_gap * lod_distance_multiplier, lod_threshold)) {
+					band = BAND_PLANES;
+				} else if (cards_on && RendererRD::MeshStorage::ray_planes_take(cards_error, model_scale * record_scale, plant_gap * lod_distance_multiplier, lod_threshold)) {
+					band = BAND_CARDS;
+				}
+				if (band != own_band) {
 					part_level_scratch[r] = NOT_TRACED;
 					continue;
 				}
@@ -9951,11 +10830,37 @@ void RTTlasBuilder::_push_part_levels(const Instance &p_inst, const PendingMMSur
 		entry.surface_key = p_pending.surface_key * RT_PART_LEVEL_KEYS + level;
 		entry.owner_first = owner_record_lists.size();
 		entry.owner_count = counts[level];
-		entry.ray_planes = is_planes;
+		entry.ray_planes = is_planes || is_cards;
 		for (uint32_t r = 0; r < owner.count; r++) {
 			if (part_level_scratch[r] == level) {
 				owner_record_lists.push_back(r);
 			}
+		}
+		pending_mm_surfaces.push_back(entry);
+	}
+	for (uint32_t t = 0; t < taken_groups.size(); t++) {
+		const RenderRaytracing::PlaneAggregateGroup &group = aggregates->groups[taken_groups[t]];
+		PendingMMSurface entry = p_pending;
+		if (!_rt_multimesh_source(taken_multimeshes[t], entry.source)) {
+			continue;
+		}
+		entry.aggregate = true;
+		entry.aggregate_owner_records = p_pending.owner_records;
+		entry.aggregate_part_source = p_pending.source;
+		entry.aggregate_part_source.count = planes_kept;
+		entry.aggregate_assembly_parts = p_pending.assembly_parts;
+		entry.owner_records = RID();
+		// Copy i x planes_kept + p is the group's i-th owner record's part record p (RTAssemblyRecords::parts).
+		entry.assembly_parts = planes_kept;
+		entry.bake.lod = first_level;
+		entry.bake.record_scale = planes_kept < parts ? Math::sqrt(float(parts) / float(planes_kept)) : 1.0f;
+		entry.surface_key = p_pending.surface_key * RT_PART_LEVEL_KEYS + first_level;
+		entry.owner_first = owner_record_lists.size();
+		entry.owner_count = group.list_count;
+		entry.ray_planes = true;
+		entry.aabb = p_pending.instance_transform.xform(group.box);
+		for (uint32_t i = 0; i < group.list_count; i++) {
+			owner_record_lists.push_back(aggregates->records[group.list_first + i]);
 		}
 		pending_mm_surfaces.push_back(entry);
 	}
@@ -10354,7 +11259,7 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 	if (p_surface.deformed_kind != RT_PLAN_DEFORMED_NONE) {
 		const RTDeformedGeometrySource source = _deformed_source(p_inst, p_surface, p_lod);
 		if (source.is_deformed()) {
-			surf_data = rt.process_deformed_surface(surf->surface, source, dirty_blas_list, dirty_blas_update_list);
+			surf_data = rt.process_deformed_surface(source.dice_surface ? source.dice_surface : surf->surface, source, dirty_blas_list, dirty_blas_update_list);
 		}
 	}
 	if (surf_data) {
@@ -10401,10 +11306,10 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	}
 	source.swept_spheres = captured && rt.lss_enabled && surf->shader && surf->shader->hair_strands;
 	source.surface_counter = p_surface.surface_counter;
-	source.lod = captured ? p_lod : 0u;
+	source.lod = captured && !source.dice_surface ? p_lod : 0u;
 	// A capture keeps the mesh's LOD 0 triangles in order: its classic BLAS carries the surface's micromap (wind moves
-	// leaves, not their UVs).
-	if (captured && rt.omm_enabled && source.lod == 0 && !source.swept_spheres) {
+	// leaves, not their UVs). A dice mesh's triangles are not the mesh's.
+	if (captured && rt.omm_enabled && source.lod == 0 && !source.swept_spheres && !source.dice_surface) {
 		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
 	}
 	if (captured && cluster_lod_view.threshold > 0.0f) {
@@ -10431,7 +11336,9 @@ void RTTlasBuilder::_reserve_assembly_records() {
 	state->assembly_records.clear();
 	uint64_t needed = 0;
 	for (const PendingMMSurface &pending : pending_mm_surfaces) {
-		if (pending.assembly_parts != 0) {
+		if (pending.aggregate) {
+			needed += 1 + _rt_assembly_list_entries(pending.owner_count); // Its entry and its owner record list.
+		} else if (pending.assembly_parts != 0) {
 			needed += pending.bake.captured ? 1u : (pending.owner_count != UINT32_MAX ? pending.owner_count : pending.assembly_owner.count);
 			if (pending.bake.captured && pending.record_split) {
 				needed += _rt_assembly_list_entries(pending.record_split->captured.size()); // Its owner record list.
@@ -10458,15 +11365,20 @@ uint64_t RTTlasBuilder::_push_assembly_records(const PendingMMSurface &p_pending
 		return 0;
 	}
 	RTAssemblyRecords records;
-	MMInstanceData part;
-	if (p_pending.assembly_part.color_offset != UINT32_MAX || p_pending.assembly_part.custom_offset != UINT32_MAX) {
-		if (_resolve_instance_data(p_pending.assembly_part, part)) {
-			records.part_address = part.address;
-			records.part_layout = part.layout;
+	// A copy of owner record x part record (a capture or a far aggregate) puts both records' transforms back in the
+	// hit (assembly_owner_transform()), so both addresses are wanted even without colour or custom data.
+	const bool copies_hold_owner = p_owner_record == UINT32_MAX && p_pending.assembly_parts != 0;
+	const RTInstanceSource &part_source = p_pending.assembly_part;
+	if (part_source.gpu_buffer.is_valid() && (copies_hold_owner || part_source.color_offset != UINT32_MAX || part_source.custom_offset != UINT32_MAX)) {
+		RID part_buffer;
+		const uint64_t base = _rt_buffer_address(part_source.gpu_buffer, part_buffer);
+		if (base != 0) {
+			records.part_address = base + uint64_t(part_source.current_offset) * part_source.stride * sizeof(float);
+			records.part_layout = rt_pack_instance_data_layout(part_source.stride, part_source.color_offset, part_source.custom_offset);
 		}
 	}
 	const RTInstanceSource &owner = p_pending.assembly_owner;
-	if (owner.gpu_buffer.is_valid() && (owner.color_offset != UINT32_MAX || owner.custom_offset != UINT32_MAX)) {
+	if (owner.gpu_buffer.is_valid() && (copies_hold_owner || owner.color_offset != UINT32_MAX || owner.custom_offset != UINT32_MAX)) {
 		RID owner_source;
 		const uint64_t base = _rt_buffer_address(owner.gpu_buffer, owner_source);
 		if (base != 0) {
@@ -10478,22 +11390,25 @@ uint64_t RTTlasBuilder::_push_assembly_records(const PendingMMSurface &p_pending
 	records.parts = p_owner_record == UINT32_MAX ? p_pending.assembly_parts : 0u;
 	records.part_scale = p_pending.bake.record_scale;
 	r_source = state->assembly_records_buffer;
-	const RenderRaytracing::RecordSplit *split = p_owner_record == UINT32_MAX ? p_pending.record_split : nullptr;
-	const uint32_t list_entries = split ? _rt_assembly_list_entries(split->captured.size()) : 0u;
+	const RenderRaytracing::RecordSplit *split = p_owner_record == UINT32_MAX && !p_pending.aggregate ? p_pending.record_split : nullptr;
+	// The owner records of a capture of some of them (step 7c), or of a far aggregate (7f), in copy order.
+	const uint32_t *list = split ? split->captured.ptr() : (p_pending.aggregate ? owner_record_lists.ptr() + p_pending.owner_first : nullptr);
+	const uint32_t list_size = split ? split->captured.size() : (p_pending.aggregate ? p_pending.owner_count : 0u);
+	const uint32_t list_entries = list ? _rt_assembly_list_entries(list_size) : 0u;
 	if (state->assembly_records.size() + 1 + list_entries > state->assembly_records_capacity) {
 		return 0;
 	}
-	if (split) {
+	if (list) {
 		// The capture's owner records, in whole entries after its own (a capture of some owner records only, step 7c).
 		records.owner_list_address = state->assembly_records_address + uint64_t(state->assembly_records.size() + 1) * sizeof(RTAssemblyRecords);
 	}
 	const uint64_t address = state->assembly_records_address + uint64_t(state->assembly_records.size()) * sizeof(RTAssemblyRecords);
 	state->assembly_records.push_back(records);
-	if (split) {
+	if (list) {
 		const uint32_t first = state->assembly_records.size();
 		state->assembly_records.resize(first + list_entries);
 		memset(static_cast<void *>(state->assembly_records.ptr() + first), 0, list_entries * sizeof(RTAssemblyRecords));
-		memcpy(static_cast<void *>(state->assembly_records.ptr() + first), split->captured.ptr(), split->captured.size() * sizeof(uint32_t));
+		memcpy(static_cast<void *>(state->assembly_records.ptr() + first), list, list_size * sizeof(uint32_t));
 	}
 	return address;
 }
@@ -10625,6 +11540,9 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		// Split by level (_push_part_levels()): only the owner records at this entry's level.
 		const bool listed = p_pending.owner_count != UINT32_MAX;
 		const uint32_t entries = listed ? p_pending.owner_count : owner.count;
+		// Rested records of a split owner are counted too, so a hidden plant wakes once it shows again.
+		const uint64_t owner_id = p_pending.owner_records.get_id();
+		const bool counted = RenderRaytracing::coverage_wanted() && rt.record_split(p_pending.owner_records) != nullptr;
 		for (uint32_t e = 0; e < entries; e++) {
 			const uint32_t r = listed ? owner_record_lists[p_pending.owner_first + e] : e;
 			geom.instance_data_address = _push_assembly_records(p_pending, r, sources.instance_data);
@@ -10633,6 +11551,9 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			const uint32_t facing_flags = _push_tlas_instance(world, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 			_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 					prev_world != world ? _push_motion_transform(prev_world) : -1);
+			if (counted) {
+				rt.coverage_register(rt.geometry_data.size() - 1, owner_id, &r, 1, UINT32_MAX);
+			}
 		}
 		_record_stats(mark, entries, uint32_t(MIN(uint64_t(merged_sd.geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), merged_sd.geometry.primitive_count);
 		return true;
@@ -10642,12 +11563,48 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / MAX(p_pending.source.count, 1u);
 		geom.instance_data_address = _push_assembly_records(p_pending, UINT32_MAX, sources.instance_data);
 		geom.flags |= RT_GEOM_FLAG_ASSEMBLY;
+		// Each copy's own transform is owner record x part record, read back from both (3D records only).
+		const RTInstanceSource &part = p_pending.assembly_part;
+		if (part.stride >= 12 && MIN(part.color_offset, part.custom_offset) >= 12) {
+			geom.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
+		}
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
 			p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
+	if (p_pending.record_split && !p_pending.rested_records && p_pending.bake.captured && p_pending.record_split->owner != 0 && !p_pending.record_split->captured.is_empty()) {
+		// A capture of some owner records: copy k (k x kept parts + part, for parts) is the split's k-th captured record.
+		const RenderRaytracing::RecordSplit &split = *p_pending.record_split;
+		rt.coverage_register(rt.geometry_data.size() - 1, split.owner, split.captured.ptr(), split.captured.size(), MAX(p_pending.assembly_parts, 1u));
+	}
 	_record_stats(mark, 1, merged_sd.geometry.primitive_count, merged_sd.geometry.primitive_count);
 	return true;
+}
+
+// The surface's records diced on its own this view (RenderRaytracing::_apply_dice_records): each a TLAS instance on its
+// dice mesh's BLAS, under the MultiMesh's transform (its capture is in that space), reading its own record's data.
+void RTTlasBuilder::_add_dice_records(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data) {
+	LocalVector<RTDeformedGeometrySource> sources;
+	LocalVector<uint32_t> records;
+	rt.get_dice_record_sources(p_pending.mm_surf, captures, sources, records);
+	for (uint32_t i = 0; i < sources.size(); i++) {
+		RTDeformedGeometrySource &source = sources[i];
+		source.surface_counter = p_pending.surface_counter;
+		RTSurfaceData *surf_data = rt.process_deformed_surface(source.dice_surface, source, dirty_blas_list, dirty_blas_update_list);
+		if (!surf_data || !surf_data->blas.is_valid()) {
+			continue;
+		}
+		RT_GeometryData geom = surf_data->geometry;
+		RTGeometrySources geom_sources = surf_data->sources;
+		if (p_instance_data.address != 0) {
+			geom.instance_data_address = p_instance_data.address + uint64_t(records[i]) * p_instance_data.stride_bytes;
+			geom.instance_data_layout = p_instance_data.layout;
+			geom_sources.instance_data = p_instance_data.source;
+		}
+		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, surf_data->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		_push_tlas_entry(geom, geom_sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
+				p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
+	}
 }
 
 // Adds one TLAS instance per MultiMesh instance, all sharing the surface's BLAS.
@@ -10774,6 +11731,32 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	uint32_t pushed = 0;
 	uint64_t record_prims = 0;
 
+	// Resting plants the budget alone rests (RecordSplit::bone_parts), when the surface has bone parts: each part rigid
+	// at its own bone's record (the plant's records are its bones' in a row), so they sway as raster skins them,
+	// with no capture (rigid-part-trees.md; NVIDIA's forest demo poses its plants' parts so).
+	const Vector3i *bone_parts = nullptr;
+	uint32_t bone_part_count = 0;
+	uint32_t bones_per_plant = 0;
+	LocalVector<RTSurfaceData *> bone_part_surfaces;
+	if (resting && !resting->bone_parts.is_empty() && !cage && p_pending.bake.billboard_index == UINT32_MAX) {
+		bones_per_plant = mesh_storage->multimesh_bones_per_instance(source.base);
+		if (bones_per_plant > 1 && source.stride % bones_per_plant == 0) {
+			mesh_storage->mesh_surface_get_rt_bone_parts(p_pending.mesh_surface, bone_parts, bone_part_count);
+			bone_part_surfaces.resize(bone_part_count);
+			for (RTSurfaceData *&ps : bone_part_surfaces) {
+				ps = nullptr;
+			}
+		}
+	}
+	uint32_t posed = 0;
+	// A split owner's resting plants count their primary hits, so a hidden plant wakes once it shows again.
+	const bool counted = resting && resting->owner != 0 && RenderRaytracing::coverage_wanted();
+	uint32_t part_cache_key = 0;
+	uint32_t part_mesh_version = 0;
+	if (bone_part_count > 0) {
+		RenderRaytracing::_surface_cache_key(p_pending.mm_surf, part_cache_key, part_mesh_version);
+	}
+
 	for (uint32_t mi = 0; mi < source.count; mi++) {
 		if (resting && (mi >= resting->rests.size() || !resting->rests[mi])) {
 			continue;
@@ -10785,6 +11768,40 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			continue;
 		}
 		pushed++;
+		if (bone_part_count > 0 && mi < resting->bone_parts.size() && resting->bone_parts[mi]) {
+			const uint32_t bone_stride = source.stride / bones_per_plant;
+			bool whole = false;
+			for (uint32_t p = 0; p < bone_part_count && !whole; p++) {
+				if (!bone_part_surfaces[p]) {
+					bone_part_surfaces[p] = rt.process_surface_bone_part(p_pending.mm_surf, part_cache_key, part_mesh_version, p_pending.surface_counter, p, dirty_blas_list);
+				}
+				whole = !bone_part_surfaces[p] || !bone_part_surfaces[p]->blas.is_valid();
+			}
+			if (!whole) {
+				for (uint32_t p = 0; p < bone_part_count; p++) {
+					const uint32_t bone = uint32_t(bone_parts[p].x) < bones_per_plant ? uint32_t(bone_parts[p].x) : 0u;
+					const Transform3D part_world = p_pending.instance_transform * _rt_mm_record_transform(d + bone * bone_stride);
+					const Transform3D part_prev = p_pending.prev_instance_transform * _rt_mm_record_transform(prev_d + bone * bone_stride);
+					const int32_t part_motion = part_prev != part_world ? _push_motion_transform(part_prev) : -1;
+					RTSurfaceData *ps = bone_part_surfaces[p];
+					RT_GeometryData geom = ps->geometry;
+					RTGeometrySources sources = ps->sources;
+					if (p_instance_data.address != 0) {
+						geom.instance_data_address = p_instance_data.address + uint64_t(mi) * p_instance_data.stride_bytes;
+						geom.instance_data_layout = p_instance_data.layout;
+						sources.instance_data = p_instance_data.source;
+					}
+					const uint32_t facing_flags = _push_tlas_instance(part_world, ps->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+					_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, part_motion);
+					if (counted) {
+						rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
+					}
+					record_prims += ps->geometry.primitive_count;
+				}
+				posed++;
+				continue;
+			}
+		}
 		Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(prev_d);
 		if (p_pending.bake.billboard_index != UINT32_MAX) {
 			const uint32_t custom_offset = state->merge_billboards[p_pending.bake.billboard_index].custom_offset;
@@ -10842,12 +11859,20 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		}
 		const uint32_t facing_flags = _push_tlas_instance(world, record_surf->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index);
+		if (counted) {
+			rt.coverage_register(rt.geometry_data.size() - 1, resting->owner, &mi, 1, UINT32_MAX);
+		}
 	}
 
 	if (collect_render_info) {
 		const uint32_t vertices = mesh_storage->mesh_surface_get_vertices_drawn_count(p_pending.mesh_surface);
 		const uint32_t prim_count = _rt_indices_to_primitives(p_pending.mm_surf->primitive, vertices);
 		_record_stats(mark, pushed, cage ? prim_count * pushed : uint32_t(MIN(record_prims, uint64_t(UINT32_MAX))), prim_count);
+	}
+	// BERLENGA_BONE_PARTS_STATS=N: every N frames, each resting rigged surface's plants posed as bone parts.
+	static const int bone_parts_stats = OS::get_singleton()->get_environment("BERLENGA_BONE_PARTS_STATS").to_int();
+	if (resting && bone_parts_stats > 0 && RSG::rasterizer->get_frame_number() % uint64_t(bone_parts_stats) == 0) {
+		print_line(vformat("RT bone parts: %d of %d resting plants posed, %d parts, %d bones a plant", posed, pushed, bone_part_count, bones_per_plant));
 	}
 	return true;
 }
@@ -10938,8 +11963,10 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 		instance.blas = level_surfaces[0]->blas;
 		instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(_rt_tlas_flags(p_pending.key, facing));
 		rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-		job.mask_word = words[12] & 0xFF000000u;
-		job.sbt_flags_word[m] = words[13];
+		// Vulkan's partitioned write record holds id, mask, hit group offset and flags in words 18 to 21: packed as
+		// the regular record packs them; multimesh_tlas_records.glsl unpacks them.
+		job.mask_word = record_size == 104 ? words[19] << 24 : words[12] & 0xFF000000u;
+		job.sbt_flags_word[m] = record_size == 104 ? (words[20] & 0x00FFFFFFu) | (words[21] << 24) : words[13];
 		const uint32_t geometry_flags = facing.geometry_flags | _self_shadowing_flag(p_pending.key.tlas_mask);
 		for (uint32_t l = 0; l < levels; l++) {
 			RT_GeometryData geom = level_surfaces[l]->geometry;
@@ -11021,15 +12048,16 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		instance.blas = rt.rest_variant_geometry[(*variants)[0]].blas;
 		instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(_rt_tlas_flags(p_pending.key, facing));
 		rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-		job.mask_word = words[12] & 0xFF000000u;
-		job.sbt_flags_word[m] = words[13];
+		// Vulkan's partitioned write record holds id, mask, hit group offset and flags in words 18 to 21: packed as
+		// the regular record packs them; multimesh_tlas_records.glsl unpacks them.
+		job.mask_word = record_size == 104 ? words[19] << 24 : words[12] & 0xFF000000u;
+		job.sbt_flags_word[m] = record_size == 104 ? (words[20] & 0x00FFFFFFu) | (words[21] << 24) : words[13];
 	}
 
 	// One variant table per set and what its entries take from the tile: material, layers, instance uniforms, facing.
 	const uint64_t key = hash_murmur3_one_64(inst->rt_rest_variant_set,
 			hash_murmur3_one_64(uint64_t(uintptr_t(p_pending.mat_data)),
-					hash_murmur3_one_32(p_pending.layer_mask, hash_murmur3_one_32(p_pending.instance_uniforms_ofs,
-																	  hash_murmur3_one_32(p_pending.material_flags, hash_murmur3_one_32(uint32_t(p_pending.raster_mirror) | (uint32_t(p_pending.key.cull_mode) << 1) | (uint32_t(p_pending.key.tlas_mask) << 8)))))));
+					hash_murmur3_one_32(p_pending.layer_mask, hash_murmur3_one_32(p_pending.instance_uniforms_ofs, hash_murmur3_one_32(p_pending.material_flags, hash_murmur3_one_32(uint32_t(p_pending.raster_mirror) | (uint32_t(p_pending.key.cull_mode) << 1) | (uint32_t(p_pending.key.tlas_mask) << 8)))))));
 	uint32_t *first = rest_variant_tables.getptr(key);
 	if (!first) {
 		const uint32_t table_first = rt.rest_variant_table.size();
@@ -11561,6 +12589,8 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	rest_tile_table.clear();
 	_apply_cage_lod_readbacks();
 	_apply_rest_live_counts();
+	_apply_coverage_readbacks();
+	coverage_stats_rested = 0;
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
 	RTTlasBuilder builder(*this, p_render_data, ctx, r_captures, state);
 	for (const RID &blas : cage_blas) {
@@ -11576,12 +12606,6 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	_persistent_finish(state);
 	builder.finish();
-	RENDER_TIMESTAMP("RT Cage Transforms");
-	if (!_write_cage_transforms(state)) {
-		// Their entries index records that won't be there.
-		return nullptr;
-	}
-
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
 
 	state->transparent_instance_count = tlas_transparent_instances.blass.size() + (state->persistent && state->persistent->active ? state->persistent->active_transparent : 0);
@@ -13488,6 +14512,15 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 61;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(clusters.get_hit_buffer().is_valid() ? clusters.get_hit_buffer() : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
+		uniforms.push_back(u);
+	}
+	// Binding 62: primary-hit coverage per plant record (coverage_register(), rt_count_primary_coverage()). The zeroed
+	// stand-in holds no entries, so nothing is counted.
+	{
+		RD::Uniform u;
+		u.binding = 62;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->coverage_live ? p_state->coverage_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
 	}
 
