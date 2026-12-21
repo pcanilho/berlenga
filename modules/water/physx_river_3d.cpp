@@ -53,7 +53,6 @@
 #include "scene/resources/texture_rd.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
-
 namespace {
 
 // The scene's own PhysXFlow3D gas grid when it has exactly one, as PhysXFlowEmitter3D::find_public_flow() picks it:
