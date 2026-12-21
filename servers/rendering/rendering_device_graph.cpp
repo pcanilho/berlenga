@@ -1558,6 +1558,197 @@ void RenderingDeviceGraph::_boost_priority_for_render_commands(RecordedCommandSo
 	}
 }
 
+// Engine order (barrier-load.md). On NVIDIA GPUs before Blackwell, a queue that changes between draw, dispatch and copy
+// work changes "subchannel", and the front end waits for idle at each change ("Back-to-back mixing of draw, dispatch,
+// and copy calls on the same queue" is a source of WFIs: NVIDIA, Advanced API Performance: Async Compute and Overlap;
+// Nsight Graphics GPU Trace, Subchannel Switches). The 9 Dec 4090 traces count about one go-idle per subchannel switch.
+// Commands of one graph level are independent, so any order within a level is valid; this picks, for the whole
+// frame, the order of each level's engine classes that changes class the fewest times (a shortest path over the
+// levels, the state being the class the previous level ended on). Within a class the type order stays as before.
+RenderingDeviceGraph::EngineClass RenderingDeviceGraph::_engine_class(RecordedCommand::Type p_type) const {
+	switch (p_type) {
+		case RecordedCommand::TYPE_BUFFER_CLEAR:
+		case RecordedCommand::TYPE_BUFFER_COPY:
+		case RecordedCommand::TYPE_BUFFER_GET_DATA:
+		case RecordedCommand::TYPE_BUFFER_UPDATE:
+		case RecordedCommand::TYPE_TEXTURE_COPY:
+		case RecordedCommand::TYPE_TEXTURE_GET_DATA:
+		case RecordedCommand::TYPE_TEXTURE_RESOLVE:
+		case RecordedCommand::TYPE_TEXTURE_UPDATE:
+			return ENGINE_COPY;
+		case RecordedCommand::TYPE_TEXTURE_CLEAR_COLOR:
+		case RecordedCommand::TYPE_TEXTURE_CLEAR_DEPTH_STENCIL:
+			return driver_clears_with_copy_engine ? ENGINE_COPY : ENGINE_GRAPHICS;
+		case RecordedCommand::TYPE_DRAW_LIST:
+			return ENGINE_GRAPHICS;
+		case RecordedCommand::TYPE_COMPUTE_LIST:
+		case RecordedCommand::TYPE_RAYTRACING_LIST:
+		case RecordedCommand::TYPE_BOTTOM_LEVEL_ACCELERATION_STRUCTURE_BUILD:
+		case RecordedCommand::TYPE_TOP_LEVEL_ACCELERATION_STRUCTURE_BUILD:
+		case RecordedCommand::TYPE_BOTTOM_LEVEL_ACCELERATION_STRUCTURE_UPDATE:
+		case RecordedCommand::TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH:
+		case RecordedCommand::TYPE_MICROMAP_BUILD:
+		case RecordedCommand::TYPE_CLUSTER_BUILD:
+			return ENGINE_COMPUTE;
+		case RecordedCommand::TYPE_DRIVER_CALLBACK:
+			return ENGINE_CALLBACK;
+		case RecordedCommand::TYPE_NONE:
+		case RecordedCommand::TYPE_CAPTURE_TIMESTAMP:
+		case RecordedCommand::TYPE_FULL_BARRIER:
+		case RecordedCommand::TYPE_MAX:
+			return ENGINE_NONE;
+	}
+	return ENGINE_NONE;
+}
+
+uint32_t RenderingDeviceGraph::_count_engine_switches(const LocalVector<RecordedCommandSort> &p_sorted_commands, const LocalVector<uint32_t> &p_level_starts) const {
+	uint32_t switches = 0;
+	EngineClass last = ENGINE_NONE;
+	for (uint32_t i = 0; i < p_sorted_commands.size(); i++) {
+		const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_sorted_commands[i].index]]);
+		const EngineClass engine = _engine_class(command->type);
+		if (engine == ENGINE_NONE) {
+			continue;
+		}
+		switches += (last != ENGINE_NONE && last != engine) ? 1 : 0;
+		last = engine;
+	}
+	return switches;
+}
+
+void RenderingDeviceGraph::_order_levels_by_engine(LocalVector<RecordedCommandSort> &r_sorted_commands, const LocalVector<uint32_t> &p_level_starts) {
+	constexpr uint32_t STATES = ENGINE_CLASS_MAX + 1; // The class the order so far ends on, or ENGINE_NONE (none yet).
+	constexpr uint32_t PRIORITY_BITS = 4; // The type's own priority (PriorityTable, below 16) stays in the low bits.
+	const uint32_t level_count = p_level_starts.size() > 0 ? p_level_starts.size() - 1 : 0;
+	if (level_count == 0) {
+		return;
+	}
+	// Per level: the classes present, in their default order (copy, graphics, compute, callback).
+	thread_local LocalVector<uint8_t> level_masks;
+	level_masks.resize(level_count);
+	for (uint32_t l = 0; l < level_count; l++) {
+		uint8_t mask = 0;
+		for (uint32_t i = p_level_starts[l]; i < p_level_starts[l + 1]; i++) {
+			const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[r_sorted_commands[i].index]]);
+			const EngineClass engine = _engine_class(command->type);
+			if (engine != ENGINE_NONE) {
+				mask |= 1 << engine;
+			}
+		}
+		level_masks[l] = mask;
+	}
+
+	// Shortest path. cost[s]: fewest changes so far ending on class s. Per level and end state, the permutation and the
+	// state it came from, for the walk back. A permutation is stored as its classes, two bits each, plus its length.
+	struct Step {
+		uint8_t from = ENGINE_NONE;
+		uint8_t order = 0;
+		uint8_t length = 0;
+	};
+	thread_local LocalVector<Step> steps;
+	steps.resize(level_count * STATES);
+	uint32_t cost[STATES];
+	for (uint32_t s = 0; s < STATES; s++) {
+		cost[s] = s == ENGINE_NONE ? 0 : UINT32_MAX;
+	}
+	for (uint32_t l = 0; l < level_count; l++) {
+		uint32_t next_cost[STATES];
+		Step *level_steps = &steps[l * STATES];
+		for (uint32_t s = 0; s < STATES; s++) {
+			next_cost[s] = UINT32_MAX;
+			level_steps[s] = Step();
+		}
+		uint8_t classes[ENGINE_CLASS_MAX];
+		uint8_t length = 0;
+		for (uint8_t c = 0; c < ENGINE_CLASS_MAX; c++) {
+			if (level_masks[l] & (1 << c)) {
+				classes[length++] = c;
+			}
+		}
+		if (length == 0) {
+			// Nothing that switches: the state passes through.
+			for (uint32_t s = 0; s < STATES; s++) {
+				next_cost[s] = cost[s];
+				level_steps[s].from = s;
+			}
+		} else {
+			// Every permutation, the default order first (lexicographic), so ties keep the default order.
+			uint8_t perm[ENGINE_CLASS_MAX];
+			for (uint8_t k = 0; k < length; k++) {
+				perm[k] = classes[k];
+			}
+			while (true) {
+				uint8_t packed = 0;
+				for (uint8_t k = 0; k < length; k++) {
+					packed |= perm[k] << (2 * k);
+				}
+				const uint8_t first = perm[0];
+				const uint8_t last = perm[length - 1];
+				for (uint32_t s = 0; s < STATES; s++) {
+					if (cost[s] == UINT32_MAX) {
+						continue;
+					}
+					const uint32_t c = cost[s] + (length - 1) + ((s != ENGINE_NONE && s != first) ? 1 : 0);
+					if (c < next_cost[last]) {
+						next_cost[last] = c;
+						level_steps[last].from = s;
+						level_steps[last].order = packed;
+						level_steps[last].length = length;
+					}
+				}
+				// Next lexicographic permutation.
+				int i = int(length) - 2;
+				while (i >= 0 && perm[i] >= perm[i + 1]) {
+					i--;
+				}
+				if (i < 0) {
+					break;
+				}
+				int j = int(length) - 1;
+				while (perm[j] <= perm[i]) {
+					j--;
+				}
+				SWAP(perm[i], perm[j]);
+				for (int a = i + 1, b = int(length) - 1; a < b; a++, b--) {
+					SWAP(perm[a], perm[b]);
+				}
+			}
+		}
+		for (uint32_t s = 0; s < STATES; s++) {
+			cost[s] = next_cost[s];
+		}
+	}
+
+	// Walk back from the cheapest end state, writing each level's class ranks into the priorities, then sort each level.
+	uint32_t state = 0;
+	for (uint32_t s = 1; s < STATES; s++) {
+		if (cost[s] < cost[state]) {
+			state = s;
+		}
+	}
+	SortArray<RecordedCommandSort> command_sorter;
+	for (int64_t l = int64_t(level_count) - 1; l >= 0; l--) {
+		const Step step = steps[l * STATES + state];
+		uint8_t rank[ENGINE_CLASS_MAX] = {};
+		for (uint8_t k = 0; k < step.length; k++) {
+			rank[(step.order >> (2 * k)) & 3] = k + 1;
+		}
+		const uint32_t start = p_level_starts[l];
+		const uint32_t count = p_level_starts[l + 1] - start;
+		for (uint32_t i = start; i < start + count; i++) {
+			const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[r_sorted_commands[i].index]]);
+			const EngineClass engine = _engine_class(command->type);
+			const uint32_t own = r_sorted_commands[i].priority & ((1 << PRIORITY_BITS) - 1);
+			// Timestamps and full barriers first, as the type order has them (they are alone in their level).
+			r_sorted_commands[i].priority = (engine == ENGINE_NONE ? 0 : uint32_t(rank[engine]) << PRIORITY_BITS) | own;
+		}
+		if (count > 1) {
+			command_sorter.sort(&r_sorted_commands[start], count);
+		}
+		state = step.from;
+	}
+}
+
 void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group, bool p_async_queue) {
 	if (!driver_honors_barriers) {
 		return;
@@ -1888,6 +2079,10 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 					}
 				}
 				r_level_starts.push_back(r_sorted_commands.size());
+				if (engine_order) {
+					// New levels: order them for the fewest engine changes again.
+					_order_levels_by_engine(r_sorted_commands, r_level_starts);
+				}
 				bool group_valid[ASYNC_GROUP_MAX];
 				find_forks_and_joins(group_valid);
 			}
@@ -4177,12 +4372,22 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			// doing it ahead of recording gives the same order as doing it level by level.
 			thread_local LocalVector<uint32_t> level_starts;
 			level_starts.clear();
+			// With engine order on, the levels are ordered together after this (_order_levels_by_engine); the stats
+			// also count the frame as the boost alone would have ordered it.
+			thread_local LocalVector<RecordedCommandSort> boosted_commands;
+			const bool boost = !engine_order || stats_logging;
+			if (engine_order && stats_logging) {
+				boosted_commands = commands_sorted;
+			}
+			LocalVector<RecordedCommandSort> &boost_target = engine_order ? boosted_commands : commands_sorted;
 			uint32_t boosted_priority = 0;
 			uint32_t current_level = commands_sorted[0].level;
 			uint32_t current_level_start = 0;
 			for (uint32_t i = 0; i <= command_count; i++) {
 				if (i == command_count || current_level != commands_sorted[i].level) {
-					_boost_priority_for_render_commands(&commands_sorted[current_level_start], i - current_level_start, boosted_priority);
+					if (boost) {
+						_boost_priority_for_render_commands(&boost_target[current_level_start], i - current_level_start, boosted_priority);
+					}
 					level_starts.push_back(current_level_start);
 					if (i < command_count) {
 						current_level = commands_sorted[i].level;
@@ -4191,8 +4396,15 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 				}
 			}
 			level_starts.push_back(command_count);
+			if (engine_order) {
+				_order_levels_by_engine(commands_sorted, level_starts);
+			}
 
 			if (stats_logging) {
+				const uint32_t engine_switches = _count_engine_switches(commands_sorted, level_starts);
+				stats_engine_switches += engine_switches;
+				stats_engine_switches_default += engine_order ? _count_engine_switches(boosted_commands, level_starts) : engine_switches;
+				stats_engine_switches_max = MAX(stats_engine_switches_max, engine_switches);
 				// Barrier load: levels, full barriers and copy/compute ping-pongs of this frame.
 				uint32_t full_barriers = 0;
 				uint32_t ping_pongs = 0;
@@ -4247,8 +4459,12 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames, stats_async_scope_frames,
 						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels, stats_early_groups, stats_hoisted_commands,
 						stats_planned_frames ? stats_recorded_bytes / stats_planned_frames / 1024 : 0, double(stats_record_usec) / 120000.0, double(stats_segment_usec.get()) / 120000.0));
-				print_line(vformat("Render graph barriers: %.1f levels per frame (max %d), %.1f full barriers (max %d), %.1f copy/compute ping-pongs (max %d), over 120 frames.",
-						double(stats_graph_levels) / 120.0, stats_graph_levels_max, double(stats_full_barriers) / 120.0, stats_full_barriers_max, double(stats_ping_pongs) / 120.0, stats_ping_pongs_max));
+				print_line(vformat("Render graph barriers: %.1f levels per frame (max %d), %.1f full barriers (max %d), %.1f copy/compute ping-pongs (max %d), %.1f engine switches (max %d; %.1f in type order), over 120 frames.",
+						double(stats_graph_levels) / 120.0, stats_graph_levels_max, double(stats_full_barriers) / 120.0, stats_full_barriers_max, double(stats_ping_pongs) / 120.0, stats_ping_pongs_max,
+						double(stats_engine_switches) / 120.0, stats_engine_switches_max, double(stats_engine_switches_default) / 120.0));
+				stats_engine_switches = 0;
+				stats_engine_switches_default = 0;
+				stats_engine_switches_max = 0;
 				stats_graph_levels = 0;
 				stats_full_barriers = 0;
 				stats_ping_pongs = 0;
