@@ -3848,7 +3848,8 @@ void fragment() {
 			vec3 sv_d;
 			float sv_r;
 			float sv_h;
-			tm_ov_snow(wp, tm_pn, cliff, tm_dpx, tm_dpy, sv_d, sv_r, snow_dn, sv_h);
+			float sv_m; // the scan's relief (step 3c displacement), unused here: the snow keeps its own surface
+			tm_ov_snow(wp, tm_pn, cliff, tm_dpx, tm_dpy, sv_d, sv_r, snow_dn, sv_h, sv_m);
 			rough = clamp(rough * mix(1.0, sv_r, snow * (1.0 - snow_wet)), 0.02, 1.0);
 		}
 		sn = normalize(mix(sn, normalize(wn + snow_dn), snow));
