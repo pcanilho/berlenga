@@ -168,6 +168,10 @@ private:
 	int ssao_blur_passes = 2;
 	float ssao_fadeout_from = 50.0;
 	float ssao_fadeout_to = 300.0;
+	// Visibility-bitmask AO (rendering/environment/ssao/visibility_bitmask; env BERLENGA_SSAO_BITMASK=1/0 and
+	// BERLENGA_SSAO_THICKNESS=metres override): the gather's horizon scan with thick depth slabs instead of the disk taps.
+	bool ssao_visibility_bitmask = false;
+	float ssao_vb_thickness = 0.2;
 
 	RSE::EnvironmentSSILQuality ssil_quality = RSE::ENV_SSIL_QUALITY_MEDIUM;
 	bool ssil_half_size = false;
@@ -328,6 +332,7 @@ private:
 		SSAO_GATHER,
 		SSAO_GATHER_BASE,
 		SSAO_GATHER_ADAPTIVE,
+		SSAO_GATHER_VISIBILITY_BITMASK,
 		SSAO_GENERATE_IMPORTANCE_MAP,
 		SSAO_PROCESS_IMPORTANCE_MAPA,
 		SSAO_PROCESS_IMPORTANCE_MAPB,
@@ -352,7 +357,8 @@ private:
 		float NDC_to_view_mul[2];
 		float NDC_to_view_add[2];
 
-		float pad[2];
+		float vb_thickness;
+		float pad;
 		float half_screen_pixel_size_x025[2];
 
 		float radius;

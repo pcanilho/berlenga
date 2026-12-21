@@ -660,6 +660,12 @@ public:
 	static _FORCE_INLINE_ bool ray_planes_take(float p_error, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold) {
 		return p_error > 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_model_scale <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
 	}
+	// Whether a record whose material moves a vertex at most p_bound metres (vertex_motion_bound) is traced rigid, its
+	// motion under RAY_PLANES_PIXELS on screen (plant-assemblies.md step 7c): the same screen-space test, at the same
+	// tolerance, as the far planes and the paper's instance merging (NVIDIA, massive dynamic foliage, HPG 2026).
+	static _FORCE_INLINE_ bool motion_rests(float p_bound, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_bound >= 0.0f && p_mesh_lod_threshold > 0.0f && p_bound * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
 	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
 	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
 	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.

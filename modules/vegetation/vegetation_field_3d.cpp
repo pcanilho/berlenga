@@ -5510,19 +5510,22 @@ Color VegetationField3D::_mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<
 }
 
 // A mesh with instanced parts (a tree's shoots, ArrayMesh.parts) and no arrays given is read laid out flat: each part's
-// first 4096 records (a fair sample, shoot records being stored in random order) grown to keep the leaf area.
-static Ref<Mesh> _parts_flat(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
+// first 4096 records (a fair sample, shoot records being stored in random order) grown to keep the leaf area. The flat
+// mesh's arrays come with it (r_arrays): reading them back from the rendering server cost a GPU wait per surface, about
+// 200 in a cold bamboo grove launch (16 Dec).
+static Ref<Mesh> _parts_flat(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays, TypedArray<Array> &r_arrays) {
 	const Ref<ArrayMesh> am = p_mesh;
 	if (p_arrays || am.is_null() || am->get_parts().is_empty()) {
 		return Ref<Mesh>();
 	}
-	return PlantGenerator::flatten_parts_sampled(p_mesh, 4096);
+	return PlantGenerator::flatten_parts_sampled(p_mesh, 4096, &r_arrays);
 }
 
 Color VegetationField3D::_mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays) {
-	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays);
+	TypedArray<Array> flat_arrays;
+	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays, flat_arrays);
 	if (flat.is_valid() && flat != p_mesh) {
-		return _mesh_albedo_of(flat, nullptr);
+		return _mesh_albedo_of(flat, &flat_arrays);
 	}
 	double r = 0.0, g = 0.0, b = 0.0, area = 0.0;
 	for (int si = 0; si < p_mesh->get_surface_count(); si++) {
@@ -7926,9 +7929,10 @@ float VegetationField3D::_crown_base(const Ref<Mesh> &p_mesh, const TypedArray<A
 	if (p_mesh->has_meta(key)) {
 		return p_mesh->get_meta(key);
 	}
-	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays);
+	TypedArray<Array> flat_arrays;
+	const Ref<Mesh> flat = _parts_flat(p_mesh, p_arrays, flat_arrays);
 	if (flat.is_valid() && flat != p_mesh) {
-		const float flat_base = _crown_base(flat, nullptr);
+		const float flat_base = _crown_base(flat, &flat_arrays);
 		p_mesh->set_meta(key, flat_base);
 		return flat_base;
 	}

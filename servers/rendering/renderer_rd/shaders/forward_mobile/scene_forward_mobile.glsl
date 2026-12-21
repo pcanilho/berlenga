@@ -1781,6 +1781,20 @@ void main() {
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 
+#ifdef LIGHT_ANISOTROPY_USED
+	// The anisotropic lobe's frame squared to the normal it lights. The normal map (and decals) bend `normal` after the
+	// mesh's tangent frame is set, and D_GGX_anisotropic()/V_GGX_anisotropic() take T, B and N as orthonormal: a stale
+	// frame turned a tilt along the tangent into one towards the view. Gram-Schmidt, as pbrt-v4's shading frame and the
+	// path tracer's prepareBRDFData() (brdf_inc.glsl) do: the tangent onto the shaded plane, the binormal across it.
+	{
+		hvec3 t_sq = tangent - dot(tangent, normal) * normal;
+		if (dot(t_sq, t_sq) > half(1e-4)) {
+			tangent = normalize(t_sq);
+			binormal = cross(normal, tangent);
+		}
+	}
+#endif
+
 #ifndef AMBIENT_LIGHT_DISABLED
 #ifdef BENT_NORMAL_MAP_USED
 	hvec3 indirect_normal = bent_normal_vector;

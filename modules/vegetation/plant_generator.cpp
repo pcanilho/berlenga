@@ -11057,7 +11057,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts(const Ref<Mesh> &p_mesh) {
 // p_max_records > 0: each part's first records only, grown about their origin by sqrt(records / kept) so the leaf area
 // stays (the renderer's thinning, mesh_set_parts_thinning(): a tree's shoot records are stored in random order, so the
 // first ones are a fair sample). Part surfaces keep their names ("leaves", "bark"), which the field's numbers read.
-Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records) {
+Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, int p_max_records, TypedArray<Array> *r_arrays) {
 	const Ref<ArrayMesh> am = p_mesh;
 	if (am.is_null() || am->get_parts().is_empty()) {
 		return p_mesh;
@@ -11072,6 +11072,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			a[Mesh::ARRAY_CUSTOM0] = Variant();
 		}
 		out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, a, Array(), Dictionary(), c0);
+		if (r_arrays) {
+			r_arrays->push_back(a);
+		}
 		out->surface_set_material(i, p_mesh->surface_get_material(i));
 		out->surface_set_name(i, am->surface_get_name(i));
 	}
@@ -11146,6 +11149,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 				arr[Mesh::ARRAY_CUSTOM0] = c0;
 			}
 			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0);
+			if (r_arrays) {
+				r_arrays->push_back(arr);
+			}
 			out->surface_set_material(out->get_surface_count() - 1, pm->surface_get_material(si));
 			const Ref<ArrayMesh> pam = pm;
 			if (pam.is_valid()) {

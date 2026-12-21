@@ -1456,11 +1456,25 @@ varying vec2 v_wash; // Under the last flood's mark: x combed flat, y silted.
 varying float v_soft; // Distance softening, 0 near, 1 from 35 m.
 varying float v_wet;
 varying float v_frost;
+// Salt burn (8 bits) with the blade's half width as drawn packed in (the shader is at the 32 varying limit): the path
+// tracer has no screen derivatives, so the fragment filters the blade's detail and sheen by its ray footprint over this
+// width instead of fwidth(UV.x). Both are constant across a blade's width, so the integer part interpolates exactly.
 varying float v_salt;
 varying float v_snow; // under the snow surface: 1
 varying vec3 v_tint;
 varying float v_light;
 varying float v_trod; // Trodden flat on a worn path (its rest lean past any sward's own).
+
+#define GRASS_HALF_MAX 0.1
+float grass_pack_salt_half(float salt, float half_w) {
+	return round(clamp(salt, 0.0, 1.0) * 255.0) + 0.05 + 0.9 * clamp(half_w / GRASS_HALF_MAX, 0.0, 1.0);
+}
+float grass_unpack_salt(float v) {
+	return floor(v) / 255.0;
+}
+float grass_unpack_half(float v) {
+	return clamp((fract(v) - 0.05) / 0.9, 0.0, 1.0) * GRASS_HALF_MAX;
+}
 
 uniform float color_variation;
 uniform float fibre_shading = 0.8;
@@ -1871,7 +1885,7 @@ void grass_blade_pose(vec3 base_w, mat3 to_local, vec4 custom, float time, bool 
 // The blade's points from its pose (grass_blade_pose()): the bend, arch, taper, view-facing widening, fade and the
 // steps under it. For this frame's position and, in the motion pass's one call (step 3g), last frame's from last
 // frame's pose and camera.
-vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, float side, float rnd, mat3 to_local, vec3 base_w, vec3 cam_w, out vec3 r_tangent, out vec3 r_across) {
+vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, float side, float rnd, mat3 to_local, vec3 base_w, vec3 cam_w, out vec3 r_tangent, out vec3 r_across, out float r_half) {
 	vec2 off = pose0.xy;
 	float h = pose0.z;
 	float w = pose0.w;
@@ -1912,6 +1926,7 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	float tl = t * crop;
 	float taper = 1.0 - 0.9 * tl * tl;
 	p += across * side * w * taper;
+	vec3 half_w = across * w * taper; // Half the blade's width across its face, as drawn (for r_half).
 	// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
 	// view-space thickening), so the field stays full from every side. Always towards the main
 	// camera: in a shadow pass the light's camera would widen every blade across the sun and the
@@ -1924,7 +1939,9 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	if (cam_d > 1e-3) {
 		to_cam /= cam_d;
 		float edge = 1.0 - abs(to_cam.y);
-		p.xz += vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * side * w * taper * edge * view_facing;
+		vec2 widen = vec2(-to_cam.y, to_cam.x) * sign(to_cam.x + 1e-6) * w * taper * edge * view_facing;
+		p.xz += widen * side;
+		half_w.xz += widen;
 	}
 	// Outer band (Ghost of Tsushima, Horizon Zero Dawn): blades drop out one at a time in an even
 	// dither order and shrink to nothing before the radius, so the field has no edge; the ground under
@@ -1939,6 +1956,7 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	p += to_local * vec3(0.0, pose2.w, 0.0);
 	r_tangent = tangent;
 	r_across = across;
+	r_half = length(half_w) * abs(pose1.y);
 	return p;
 }
 
@@ -2044,6 +2062,7 @@ void vertex() {
 		vec3 p = vec3(0.0);
 		vec3 across = vec3(1.0, 0.0, 0.0);
 		vec3 tangent = vec3(0.0, 1.0, 0.0);
+		float blade_half = 0.0;
 		if (shape) {
 			float side_w = side;
 #ifdef GRASS_SHADOW_THIN
@@ -2054,7 +2073,7 @@ void vertex() {
 				side_w = side / clamp(shadow_thin.x / SHADOW_TEXEL, shadow_thin.y, 1.0);
 			}
 #endif
-			p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across);
+			p = grass_blade_point(pose0, pose1, pose2, v_hay, t, side_w, rnd, to_local, base_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, tangent, across, blade_half);
 			// Rounded across its width, as a real blade.
 			vec3 n = normalize(cross(across, tangent));
 			// Last frame's position in this one call (step 3g): last frame's pose (its half of the instance state, else worked
@@ -2077,7 +2096,8 @@ void vertex() {
 				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, PREV_TIME, stp, stp ? INSTANCE_STATE_PREVIOUS_0 : vec4(0.0), q0, q1, q2, q_graze, q_crop, q_hay, q_cut, q_fairy_dead, q_fairy, q_melt, q_wash, q_snow);
 #endif
 				vec3 q_tangent, q_across;
-				PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across);
+				float q_half;
+				PREVIOUS_VERTEX = grass_blade_point(q0, q1, q2, v_hay, t, side, rnd, to_local, base_w, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, q_tangent, q_across, q_half);
 			}
 			VERTEX = p;
 			NORMAL = normalize(n + across * side * 0.9);
@@ -2123,7 +2143,7 @@ void vertex() {
 		v_dry = rnd;
 		v_wet = 0.0;
 		v_frost = 0.0;
-		v_salt = grass_salt_burn(base_w.xz);
+		v_salt = grass_pack_salt_half(grass_salt_burn(base_w.xz), blade_half);
 		v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
 		v_tint = grass_patch_tint(base_w.xz, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
 		v_soft = 0.0;
@@ -2284,7 +2304,14 @@ void fragment() {
 	}
 	// Midrib and parallel veins (monocot leaves), faded out once a blade is under a few pixels wide.
 	float x = abs(UV.x - 0.5) * 2.0;
+	// The blade's width a pixel spans: raster's screen derivative; the path tracer's ray cone at the hit, widened after a
+	// diffuse bounce (RAY_PATH_FOOTPRINT), over the blade's width, so both filter the same detail and sheen at one size.
 	float fw = max(fwidth(UV.x), 1e-4);
+	float blade_half = grass_unpack_half(v_salt);
+	if (RAY_PATH_FOOTPRINT > 0.0 && blade_half > 0.0) {
+		fw = max(RAY_PATH_FOOTPRINT / (2.0 * blade_half), 1e-4);
+	}
+	float salt = grass_unpack_salt(v_salt);
 	float detail = 1.0 - smoothstep(0.08, 0.25, fw);
 	float rib = 1.0 - smoothstep(0.0, 0.12 + fw, x);
 	float veins = 0.5 + 0.5 * cos(x * 6.2832 * 3.5);
@@ -2323,7 +2350,7 @@ void fragment() {
 	vec3 mud_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float mud_c = grass_mud_apply(grass_ground_mud(mud_w.xz), mud_w, v_t * 0.3, c);
 	// Salt burn: the tips first, then down the blade.
-	c = mix(c, vec3(0.3, 0.22, 0.1) * v_tint, v_salt * smoothstep(1.0 - v_salt, 1.2 - 0.5 * v_salt, v_t));
+	c = mix(c, vec3(0.3, 0.22, 0.1) * v_tint, salt * smoothstep(1.0 - salt, 1.2 - 0.5 * salt, v_t));
 	// Hoarfrost rimes the stubs (frozen, they do not look wet).
 	float frost_c = v_frost * mix(0.4, 1.0, v_t);
 	c = mix(c, vec3(0.78, 0.8, 0.84), 0.6 * frost_c);

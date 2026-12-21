@@ -11,8 +11,10 @@ struct RTCaptureDraw {
 	vec4 dead_position; // xyz in capture space.
 	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST.
 	uint rest_tbn_offset; // In uints.
+	// A capture of some owner records only (plant-assemblies.md step 7c): 1 + its list's first word in
+	// rt_capture_record_lists; 0: the draw's record slots are the owner records.
+	uint record_list;
 	uint pad0;
-	uint pad1;
 };
 
 #define RT_CAPTURE_FLAG_NORMAL (1u << 0)
@@ -36,6 +38,12 @@ layout(set = RT_CAPTURE_UNIFORM_SET, binding = 1, std430) restrict writeonly buf
 	uint data[];
 }
 rt_capture_output;
+
+// The owner record lists of captures of some owner records only (RTCaptureDraw::record_list).
+layout(set = RT_CAPTURE_UNIFORM_SET, binding = 2, std430) restrict readonly buffer RTCaptureRecords {
+	uint data[];
+}
+rt_capture_record_lists;
 
 uint rt_capture_pack_unorm2(vec2 p_value) {
 	uvec2 v = uvec2(clamp(ivec2(p_value * 65535.0), ivec2(0), ivec2(0xFFFF)));
