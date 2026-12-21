@@ -1,0 +1,241 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="HapticPattern" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A haptic pattern: transient and continuous events with intensity and sharpness, and control curves.
+	</brief_description>
+	<description>
+		A [HapticPattern] follows the Core Haptics model: events start at a time, transients are single taps and continuous events last a duration, each with an intensity and a sharpness from 0 to 1. Two curves change the whole pattern over time: [member intensity_curve] multiplies intensity and [member sharpness_curve] adds to sharpness. Apple Haptic and Audio Pattern ([code].ahap[/code]) files load as [HapticPattern] resources and round-trip with [method parse_ahap] and [method to_ahap]; audio events are skipped. Play patterns with [method Haptics.play_pattern].
+		On Android and the web the pattern is translated to the richest form the device plays; what each form drops is listed in the [Haptics] description.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_event">
+			<return type="int" />
+			<param index="0" name="time" type="float" />
+			<param index="1" name="type" type="int" enum="HapticPattern.EventType" />
+			<param index="2" name="duration" type="float" default="0.0" />
+			<param index="3" name="intensity" type="float" default="1.0" />
+			<param index="4" name="sharpness" type="float" default="0.5" />
+			<description>
+				Adds an event and returns its index.
+			</description>
+		</method>
+		<method name="clear_events">
+			<return type="void" />
+			<description>
+				Removes every event.
+			</description>
+		</method>
+		<method name="create_from_ahap" qualifiers="static">
+			<return type="HapticPattern" />
+			<param index="0" name="json" type="String" />
+			<description>
+				Returns a new pattern parsed from AHAP JSON, or [code]null[/code] if the JSON has no [code]Pattern[/code] array.
+			</description>
+		</method>
+		<method name="get_event_attack" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's attack time, normalized from 0 to 1 as in AHAP.
+			</description>
+		</method>
+		<method name="get_event_decay" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's decay time, normalized from 0 to 1 as in AHAP.
+			</description>
+		</method>
+		<method name="get_event_duration" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's duration in seconds (continuous events).
+			</description>
+		</method>
+		<method name="get_event_intensity" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's intensity.
+			</description>
+		</method>
+		<method name="get_event_release" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's release time, normalized from 0 to 1 as in AHAP.
+			</description>
+		</method>
+		<method name="get_event_sharpness" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's sharpness.
+			</description>
+		</method>
+		<method name="get_event_time" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's start time in seconds.
+			</description>
+		</method>
+		<method name="get_event_type" qualifiers="const">
+			<return type="int" enum="HapticPattern.EventType" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event's type.
+			</description>
+		</method>
+		<method name="get_length" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the end of the last event or curve point, in seconds.
+			</description>
+		</method>
+		<method name="is_event_sustained" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns [code]true[/code] if the event's intensity is held until its end.
+			</description>
+		</method>
+		<method name="parse_ahap">
+			<return type="int" enum="Error" />
+			<param index="0" name="json" type="String" />
+			<description>
+				Replaces this pattern's events and curves with the ones in AHAP JSON. Dynamic parameters become steps in the curves.
+			</description>
+		</method>
+		<method name="remove_event">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Removes the event at [param index].
+			</description>
+		</method>
+		<method name="sample_intensity_scale" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="time" type="float" />
+			<description>
+				Returns [member intensity_curve] at [param time], held flat outside its points.
+			</description>
+		</method>
+		<method name="sample_sharpness_offset" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="time" type="float" />
+			<description>
+				Returns [member sharpness_curve] at [param time], held flat outside its points.
+			</description>
+		</method>
+		<method name="set_event_attack">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="attack" type="float" />
+			<description>
+				Sets the event's attack time, normalized from 0 to 1.
+			</description>
+		</method>
+		<method name="set_event_decay">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="decay" type="float" />
+			<description>
+				Sets the event's decay time, normalized from 0 to 1.
+			</description>
+		</method>
+		<method name="set_event_duration">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="duration" type="float" />
+			<description>
+				Sets the event's duration in seconds, at most 30.
+			</description>
+		</method>
+		<method name="set_event_intensity">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="intensity" type="float" />
+			<description>
+				Sets the event's intensity from 0 to 1.
+			</description>
+		</method>
+		<method name="set_event_release">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="release" type="float" />
+			<description>
+				Sets the event's release time, normalized from 0 to 1.
+			</description>
+		</method>
+		<method name="set_event_sharpness">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="sharpness" type="float" />
+			<description>
+				Sets the event's sharpness from 0 to 1.
+			</description>
+		</method>
+		<method name="set_event_sustained">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="sustained" type="bool" />
+			<description>
+				Sets whether the event's intensity is held until its end.
+			</description>
+		</method>
+		<method name="set_event_time">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="time" type="float" />
+			<description>
+				Sets the event's start time in seconds.
+			</description>
+		</method>
+		<method name="set_event_type">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="type" type="int" enum="HapticPattern.EventType" />
+			<description>
+				Sets the event's type.
+			</description>
+		</method>
+		<method name="to_ahap" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns this pattern as AHAP JSON.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="event_count" type="int" setter="set_event_count" getter="get_event_count" default="0">
+			Number of events.
+		</member>
+		<member name="intensity_curve" type="PackedVector2Array" setter="set_intensity_curve" getter="get_intensity_curve" default="PackedVector2Array()">
+			Control points (time in seconds, scale from 0 to 1) that multiply every event's intensity, interpolated linearly. Two points at the same time make a step.
+		</member>
+		<member name="sharpness_curve" type="PackedVector2Array" setter="set_sharpness_curve" getter="get_sharpness_curve" default="PackedVector2Array()">
+			Control points (time in seconds, offset from -1 to 1) added to every event's sharpness, interpolated linearly.
+		</member>
+		<member name="usage" type="int" setter="set_usage" getter="get_usage" enum="HapticPattern.Usage" default="0">
+			What the pattern is for. On Android it picks the vibration usage, so the matching per-category strength setting applies.
+		</member>
+	</members>
+	<constants>
+		<constant name="EVENT_TRANSIENT" value="0" enum="EventType">
+			A single short tap.
+		</constant>
+		<constant name="EVENT_CONTINUOUS" value="1" enum="EventType">
+			A vibration that lasts its duration.
+		</constant>
+		<constant name="USAGE_GAMEPLAY" value="0" enum="Usage">
+			Game feedback (Android [code]USAGE_MEDIA[/code]).
+		</constant>
+		<constant name="USAGE_INTERFACE" value="1" enum="Usage">
+			Interface feedback (Android [code]USAGE_TOUCH[/code]).
+		</constant>
+	</constants>
+</class>
