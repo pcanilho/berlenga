@@ -614,6 +614,9 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, false); // Required by VK_KHR_ray_tracing_pipeline when using pipeline libraries.
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
+	// NVIDIA's own spelling of shader execution reordering (2022): the path NVIDIA's titles and samples ship on (Indiana
+	// Jones, RTXPT). The path tracer prefers it where both are exposed (RenderingDeviceDriverVulkan::_ser_prefer_nv()).
+	_register_requested_device_extension(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
 	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
 	if (pipeline_stats_enabled) {
 		_register_requested_device_extension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, false);
@@ -998,6 +1001,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceVulkanMemoryModelFeatures memory_model_features = {};
 		VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features = {};
 		VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT raytracing_invocation_reorder_features = {};
+		VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV raytracing_invocation_reorder_nv_features = {};
 		VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracing_pipeline_features = {};
 		VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
@@ -1110,6 +1114,12 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			raytracing_invocation_reorder_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_EXT;
 			raytracing_invocation_reorder_features.pNext = next_features;
 			next_features = &raytracing_invocation_reorder_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
+			raytracing_invocation_reorder_nv_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
+			raytracing_invocation_reorder_nv_features.pNext = next_features;
+			next_features = &raytracing_invocation_reorder_nv_features;
 		}
 
 		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME)) {
@@ -1266,6 +1276,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 
 		if (enabled_device_extension_names.has(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
 			raytracing_capabilities.invocation_reorder_support = raytracing_invocation_reorder_features.rayTracingInvocationReorder;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
+			raytracing_capabilities.invocation_reorder_nv_support = raytracing_invocation_reorder_nv_features.rayTracingInvocationReorder;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
@@ -1824,6 +1838,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		ptlas_features.pNext = create_info_next;
 		ptlas_features.partitionedAccelerationStructure = VK_TRUE;
 		create_info_next = &ptlas_features;
+	}
+
+	VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV raytracing_invocation_reorder_nv_features = {};
+	if (raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_nv_support) {
+		raytracing_invocation_reorder_nv_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
+		raytracing_invocation_reorder_nv_features.pNext = create_info_next;
+		raytracing_invocation_reorder_nv_features.rayTracingInvocationReorder = VK_TRUE;
+		create_info_next = &raytracing_invocation_reorder_nv_features;
 	}
 
 	VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss_features = {};
@@ -10071,6 +10093,15 @@ uint64_t RenderingDeviceDriverVulkan::api_trait_get(ApiTrait p_trait) {
 	}
 }
 
+// Which spelling of shader execution reordering the path tracer's shaders use where the device has both: the EXT one
+// (VK_EXT_ray_tracing_invocation_reorder), unless BERLENGA_PT_SER_EXTENSION=nv picks NVIDIA's own
+// VK_NV_ray_tracing_invocation_reorder (the 4090 hair device-loss A/B, next-batch-hair-refit.md); NV where it is the only
+// one. Read once.
+bool RenderingDeviceDriverVulkan::_ser_prefer_nv(bool p_ext_available) {
+	static const String choice = OS::get_singleton()->get_environment("BERLENGA_PT_SER_EXTENSION").strip_edges().to_lower();
+	return !p_ext_available || choice == "nv";
+}
+
 bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 	switch (p_feature) {
 		case SUPPORTS_HALF_FLOAT:
@@ -10117,7 +10148,9 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
-			return raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_support;
+			return raytracing_capabilities.raytracing_pipeline_support && (raytracing_capabilities.invocation_reorder_support || raytracing_capabilities.invocation_reorder_nv_support);
+		case SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV:
+			return raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_nv_support && _ser_prefer_nv(raytracing_capabilities.invocation_reorder_support);
 		case SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES:
 			return raytracing_capabilities.linear_swept_spheres_support;
 		case SUPPORTS_COMPUTE_SHADER_DERIVATIVES:

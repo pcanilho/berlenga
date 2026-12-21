@@ -1250,6 +1250,7 @@ public:
 		// 64-bit integer atomics on storage buffers (Vulkan 1.2 shaderBufferInt64Atomics): the software rasterizer's
 		// depth and ID test (docs/ideas/software-raster.md).
 		SUPPORTS_BUFFER_INT64_ATOMICS,
+		SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV, // Shader execution reordering through the NV extension (GL_NV_shader_invocation_reorder).
 	};
 
 	enum SubgroupOperations {
