@@ -30,7 +30,7 @@ level is a barrier, and on NVIDIA a wait for idle, so the cost is the drained SM
 
 ## Owner (to confirm on the PC)
 
-Strongest suspect: the river's `WaterSolverGPU` shallow-water step (modules/godot_physx/water/water_solver.cpp).
+Strongest suspect: the river's `WaterSolverGPU` shallow-water step (modules/water/water_solver.cpp).
 For each physics tick it rewrites `buf_params` (dt, pass 0), dispatches, rewrites `buf_params` (pass 1) and
 dispatches again: two ping-pongs a tick, and physics catch-up runs several ticks a frame. The fix, by its owner:
 - pass index and dt as push constants, or one params array uploaded once per call and indexed per dispatch,
