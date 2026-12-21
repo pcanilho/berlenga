@@ -44,7 +44,6 @@ jobs:
       - name: Build (arm64 editor)
         run: |
           sw_vers; system_profiler SPDisplaysDataType | head -30
-          find ~/VulkanSDK -maxdepth 6 \( -name "MoltenVK.xcframework" -o -name "libMoltenVK*" -o -name "*.xcframework" \) | head -40
           scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7
           mkdir -p ed/Berlenga.app/Contents/MacOS
           cp bin/godot.macos.editor.arm64 ed/Berlenga.app/Contents/MacOS/Godot
