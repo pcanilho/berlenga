@@ -42,6 +42,7 @@
 #include "core/templates/safe_refcount.h"
 #include "core/version.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -112,8 +113,34 @@ static String _raygen_variant_preamble(uint32_t p_variant_mask) {
 
 // Shadow rays as inline ray queries (rendering/pathtracing/inline_shadow_rays; use_simple_shadows is its older
 // name). Read every frame, so a project or a bench can switch it while running.
+// inline_shadow_rays_auto: also inline while no traced material needs its own any-hit for shadows (last frame's), no
+// procedural instance and no swept spheres exist. The query then decides every candidate itself, with no callable
+// and no pipeline fallback, which is where it beats the traced ray (no any-hit launch, no payload, no live state saved
+// around a nested trace: NVIDIA RTX best practices; RTXPT traces visibility inline). A custom cut-out other than the
+// albedo's (grass back lighting, fire) turns it back to traced rays the next frame. Either way the image is the same.
 bool SceneShaderRaytracing::use_inline_shadow_rays() {
-	return bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET("rendering/pathtracing/use_simple_shadows"));
+	if (bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows"))) {
+		return true;
+	}
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto") || procedural_instance_count.get() != 0 ||
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres")) {
+		return false;
+	}
+	// inline_shadow_rays_auto_batched (off until the 4090 says): materials that need their own shadow any-hit (grass
+	// BACKLIGHT) no longer send the rays back to the pipeline when the query gathers their candidates and calls each
+	// hit group's shadow callable once after the walk (inline_shadow_call_batch). Exact either way; only the cost moves.
+	// UINT32_MAX (no traced frame yet) still waits for one.
+	const uint32_t callable_materials = shadow_callable_materials.get();
+	if (callable_materials != 0 && callable_materials != UINT32_MAX && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto_batched") && _shadow_callables_enabled() && _shadow_call_batch() > 0) {
+		return true;
+	}
+	return callable_materials == 0;
+}
+
+// rendering/pathtracing/inline_shadow_call_batch (restart), clamped as the shaders are built with it.
+int SceneShaderRaytracing::_shadow_call_batch() {
+	static const int batch = CLAMP(int(GLOBAL_GET("rendering/pathtracing/inline_shadow_call_batch")), 0, 4);
+	return batch;
 }
 
 // Inline shadow rays hand custom hit groups' candidates to their shadow callables instead of tracing the ray again
@@ -715,7 +742,26 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	// New slot: preprocess here; heavy compile is on worker.
 	CustomShaderEntry entry;
 	entry.is_procedural = p_is_procedural;
-	if (!_preprocess_shader(p_material, p_is_procedural, entry)) {
+	const bool preprocessed = _preprocess_shader(p_material, p_is_procedural, entry);
+	if (preprocessed && reserved_index != UINT32_MAX && hit_group_slots[reserved_index].preloaded) {
+		HitGroupSlot &held = hit_group_slots[reserved_index];
+		if (held.state == HGState::Ready && _entry_to_dict(held.entry) == _entry_to_dict(entry)) {
+			// The hit group the pipelines were built with from the last launch's code is this material's: it takes
+			// the slot with its uniform defaults, and nothing is rebuilt.
+			held.entry = entry;
+			held.reserved = false;
+			held.preloaded = false;
+			slot_order_dirty = true;
+			ready_version++;
+			last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+			return reserved_index;
+		}
+		// The code differs (another engine build generates it differently): the material takes a new slot and the
+		// preloaded one stays unused (dropped from the slot order on the next save).
+		reserved_index = UINT32_MAX;
+		source_hash_to_slot.erase(hash);
+	}
+	if (!preprocessed) {
 		// Failed slot still occupies an index so hash lookups stay stable.
 		HitGroupSlot failed_slot;
 		failed_slot.source_hash = hash;
@@ -772,7 +818,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 
 bool SceneShaderRaytracing::_has_filled_slots() const {
 	for (uint32_t i = 1; i < hit_group_slots.size(); i++) {
-		if (!hit_group_slots[i].reserved) {
+		if (!hit_group_slots[i].reserved || hit_group_slots[i].preloaded) {
 			return true;
 		}
 	}
@@ -833,6 +879,177 @@ void SceneShaderRaytracing::_save_slot_order() {
 		return;
 	}
 	f->store_string(text);
+	f.unref();
+	Ref<DirAccess> da = DirAccess::create_for_path(path);
+	if (da.is_null() || da->rename(tmp_path, path) != OK) {
+		DirAccess::remove_absolute(tmp_path);
+	}
+	_save_hit_group_entries();
+}
+
+String SceneShaderRaytracing::_hit_group_entries_path() const {
+	const String &cache_dir = ShaderRD::get_shader_cache_user_dir();
+	return cache_dir.is_empty() ? String() : cache_dir.path_join("RaytracingSPIRV").path_join("hit_group_entries.bin");
+}
+
+// Everything of an entry the hit group's code is made from (_make_pipeline_build_task); not the uniform defaults,
+// which only the material's buffer reads.
+Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entry) {
+	Dictionary d;
+	d["vertex_code"] = p_entry.vertex_code;
+	d["fragment_code"] = p_entry.fragment_code;
+	d["fragment_globals"] = p_entry.fragment_globals;
+	d["intersection_code"] = p_entry.intersection_code;
+	d["intersection_globals"] = p_entry.intersection_globals;
+	d["uniform_members"] = p_entry.uniform_members;
+	d["uniform_total_size"] = p_entry.uniform_total_size;
+	PackedInt64Array offsets;
+	for (uint32_t o : p_entry.uniform_offsets) {
+		offsets.push_back(o);
+	}
+	d["uniform_offsets"] = offsets;
+	Array textures;
+	for (const TextureUniformInfo &t : p_entry.texture_uniforms) {
+		Array a;
+		a.push_back(String(t.name));
+		a.push_back((int)t.hint);
+		a.push_back(t.use_color);
+		a.push_back(t.is_global);
+		a.push_back(t.buffer_offset);
+		textures.push_back(a);
+	}
+	d["texture_uniforms"] = textures;
+	uint32_t bits = 0;
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural };
+	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+		bits |= flags[i] ? (1u << i) : 0u;
+	}
+	d["flags"] = bits;
+	d["render_mode_defines"] = p_entry.render_mode_defines;
+	d["alpha_texture_buffer_offset"] = p_entry.alpha_texture_buffer_offset;
+	return d;
+}
+
+bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomShaderEntry &r_entry) {
+	static const char *keys[] = { "vertex_code", "fragment_code", "fragment_globals", "intersection_code", "intersection_globals", "uniform_members", "uniform_total_size", "uniform_offsets", "texture_uniforms", "flags", "render_mode_defines", "alpha_texture_buffer_offset" };
+	for (const char *k : keys) {
+		if (!p_dict.has(k)) {
+			return false;
+		}
+	}
+	r_entry.vertex_code = p_dict["vertex_code"];
+	r_entry.fragment_code = p_dict["fragment_code"];
+	r_entry.fragment_globals = p_dict["fragment_globals"];
+	r_entry.intersection_code = p_dict["intersection_code"];
+	r_entry.intersection_globals = p_dict["intersection_globals"];
+	r_entry.uniform_members = p_dict["uniform_members"];
+	r_entry.uniform_total_size = (uint32_t)(int64_t)p_dict["uniform_total_size"];
+	const PackedInt64Array offsets = p_dict["uniform_offsets"];
+	r_entry.uniform_offsets.clear();
+	for (int64_t o : offsets) {
+		r_entry.uniform_offsets.push_back((uint32_t)o);
+	}
+	const Array textures = p_dict["texture_uniforms"];
+	r_entry.texture_uniforms.clear();
+	for (const Variant &v : textures) {
+		const Array a = v;
+		if (a.size() != 5) {
+			return false;
+		}
+		TextureUniformInfo t;
+		t.name = StringName(String(a[0]));
+		t.hint = (ShaderLanguage::ShaderNode::Uniform::Hint)(int)a[1];
+		t.use_color = a[2];
+		t.is_global = a[3];
+		t.buffer_offset = (uint32_t)(int64_t)a[4];
+		r_entry.texture_uniforms.push_back(t);
+	}
+	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural };
+	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+		*flags[i] = (bits & (1u << i)) != 0;
+	}
+	r_entry.render_mode_defines = p_dict["render_mode_defines"];
+	r_entry.alpha_texture_buffer_offset = (uint32_t)(int64_t)p_dict["alpha_texture_buffer_offset"];
+	return true;
+}
+
+// The held slots whose material's hit group code the last launch saved become Ready at start-up: the first rebuild
+// of each variant then links every material the scene used last time at once, instead of one link per material as
+// they register (1, 10, 11, 13 groups on the 4090, 5-25 s a link). Vulkan has no incremental add to a ray tracing
+// pipeline (D3D12's AddToStateObject), so gathering the known shaders and linking once is the established route, as
+// Unreal's PSO precaching builds what the content will use before it is drawn.
+void SceneShaderRaytracing::_load_hit_group_entries() {
+	if (!GLOBAL_GET("rendering/pathtracing/precompile/recorded_hit_groups")) {
+		return;
+	}
+	const String path = _hit_group_entries_path();
+	if (path.is_empty() || !FileAccess::exists(path)) {
+		return;
+	}
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 1") {
+		return;
+	}
+	const Variant v = f->get_var();
+	if (v.get_type() != Variant::ARRAY) {
+		return;
+	}
+	const Array entries = v;
+	uint32_t loaded = 0;
+	for (const Variant &ev : entries) {
+		const Dictionary d = ev;
+		if (!d.has("a") || !d.has("b")) {
+			continue;
+		}
+		SourceHash128 hash;
+		hash.a = (uint64_t)(int64_t)d["a"];
+		hash.b = (uint64_t)(int64_t)d["b"];
+		HashMap<SourceHash128, uint32_t, SourceHash128Hasher>::Iterator it = source_hash_to_slot.find(hash);
+		if (it == source_hash_to_slot.end()) {
+			continue;
+		}
+		HitGroupSlot &slot = hit_group_slots[it->value];
+		if (!slot.reserved || slot.preloaded) {
+			continue;
+		}
+		CustomShaderEntry entry;
+		if (!_entry_from_dict(d, entry)) {
+			continue;
+		}
+		slot.entry = entry;
+		slot.state = HGState::Ready;
+		slot.preloaded = true;
+		loaded++;
+	}
+	if (loaded > 0) {
+		print_line(vformat("PT_PIPELINE recorded hit groups: %d of the last launch's materials built at start-up", loaded));
+	}
+}
+
+void SceneShaderRaytracing::_save_hit_group_entries() {
+	const String path = _hit_group_entries_path();
+	if (path.is_empty()) {
+		return;
+	}
+	Array entries;
+	for (uint32_t i = 1; i < hit_group_slots.size(); i++) {
+		const HitGroupSlot &slot = hit_group_slots[i];
+		if (slot.reserved || slot.state != HGState::Ready) {
+			continue;
+		}
+		Dictionary d = _entry_to_dict(slot.entry);
+		d["a"] = (int64_t)slot.source_hash.a;
+		d["b"] = (int64_t)slot.source_hash.b;
+		entries.push_back(d);
+	}
+	const String tmp_path = path + ".tmp";
+	Ref<FileAccess> f = FileAccess::open(tmp_path, FileAccess::WRITE);
+	if (f.is_null()) {
+		return;
+	}
+	f->store_pascal_string("berlenga-rt-hit-group-entries 1");
+	f->store_var(entries);
 	f.unref();
 	Ref<DirAccess> da = DirAccess::create_for_path(path);
 	if (da.is_null() || da->rename(tmp_path, path) != OK) {
@@ -1045,6 +1262,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
+	actions.usage_flag_pointers["ASSEMBLY_CUSTOM"] = &uses_instance_custom; // The owner record's, read the same way.
 	bool uses_custom_attribs = false;
 	actions.usage_flag_pointers["CUSTOM0"] = &uses_custom_attribs;
 	actions.usage_flag_pointers["CUSTOM1"] = &uses_custom_attribs;
@@ -1221,6 +1439,14 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 uint32_t SceneShaderRaytracing::ir_pass_flags(uint32_t p_rt_flags) {
 	// The passes read no sample count; hybrids follow RT_FLAG_IR_ENHANCED, which p_rt_flags already carries.
 	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_IR_PASSES;
+}
+
+uint32_t SceneShaderRaytracing::path_camera_flags(uint32_t p_rt_flags) {
+	return (p_rt_flags & ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT)) | RT_FLAG_PATH_CORE;
+}
+
+uint32_t SceneShaderRaytracing::path_bounce_flags(uint32_t p_rt_flags) {
+	return path_camera_flags(p_rt_flags) | (1u << RT_SAMPLE_MODE_SHIFT);
 }
 
 // Scene-feature prediction (docs/ideas/pipeline-precompilation.md, "Cold start: link once").
@@ -1455,7 +1681,7 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
 	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
 	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
-	const bool inline_shadows = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays") || GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows");
+	const bool inline_shadows = use_inline_shadow_rays();
 	if (inline_shadows && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
@@ -1489,6 +1715,7 @@ const VertexBuiltinDependency vertex_builtin_dependencies[] = {
 	{ "EYE_OFFSET", RTVertexCapture::DEP_CAMERA },
 	{ "VIEW_INDEX", RTVertexCapture::DEP_CAMERA },
 	{ "MODEL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
+	{ "ASSEMBLY_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "MODEL_NORMAL_MATRIX", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_WORLD", RTVertexCapture::DEP_MODEL_TRANSFORM },
 	{ "NODE_POSITION_VIEW", RTVertexCapture::DEP_CAMERA | RTVertexCapture::DEP_MODEL_TRANSFORM },
@@ -1965,6 +2192,15 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	if (shadow_single_site) {
 		inject_define(sources, "#define RT_SHADOW_SINGLE_SITE\n");
 	}
+	// rendering/pathtracing/shading_normal_adaptation: Iray's shading normal adaption in place of the grazing-angle lerp
+	// (brdf_inc.glsl clampShadingNormal()). Env BERLENGA_PT_SHADING_NORMAL_ADAPT=0/1 overrides it for A/B launches.
+	static const bool shading_normal_adapt = []() {
+		const String env = OS::get_singleton()->get_environment("BERLENGA_PT_SHADING_NORMAL_ADAPT");
+		return env.is_empty() ? bool(GLOBAL_GET("rendering/pathtracing/shading_normal_adaptation")) : env == "1";
+	}();
+	if (shading_normal_adapt) {
+		inject_define(sources, "#define RT_SHADING_NORMAL_ADAPT\n");
+	}
 	// rendering/pathtracing/shadow_resolve_at_end: with the single site, the shadow rays go at the end of the hit.
 	static const bool shadow_resolve_at_end = bool(GLOBAL_GET("rendering/pathtracing/shadow_resolve_at_end"));
 	if (shadow_resolve_at_end) {
@@ -1974,6 +2210,12 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
 	if (shadow_call_compact) {
 		inject_define(sources, "#define RT_SHADOW_CALL_COMPACT\n");
+	}
+	// rendering/pathtracing/inline_shadow_call_batch: custom candidates gathered during the query, one callable call per
+	// hit group after it (raytracing_inc.glsl, RTShadowCallData).
+	const int shadow_call_batch = _shadow_call_batch();
+	if (shadow_call_batch > 0) {
+		inject_define(sources, vformat("#define RT_SHADOW_CALL_BATCH\n#define RT_SHADOW_CALL_BATCH_MAX %du\n", shadow_call_batch));
 	}
 	// rendering/pathtracing/raygen_inline_shadows: the raygen's own shadow rays (media, light cache) inline as well.
 	static const bool raygen_inline_shadows = bool(GLOBAL_GET("rendering/pathtracing/raygen_inline_shadows"));
@@ -2565,7 +2807,8 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 // traces, so most of its GLSL is only compiled where a scene happens to need it. This adds the base stages of every
 // combination of the rt_flags bits that change the GLSL (found by asking _compile_context_key(), so a new bit is
 // covered without touching this: the raygen variants, debug view, timing, decals, the GI tier's gather, ...), the
-// same with the defines only some devices get (RT_LSS: linear swept spheres, on the 4090 but not on lavapipe), and
+// same with the defines only some devices get (RT_LSS: linear swept spheres, RT_CLUSTERS with hit streaming: on the
+// 4090 but not on lavapipe), and
 // every live hit group (material) against the plain and the all-on contexts, assembled by
 // _make_pipeline_build_task() exactly as a real build assembles them.
 namespace {
@@ -2639,6 +2882,10 @@ void SceneShaderRaytracing::_add_check_jobs(LocalVector<ShaderRD::CheckJob> &r_j
 	}
 	contexts.push_back({ 0, "#define RT_LSS\n", false });
 	contexts.push_back({ all, "#define RT_LSS\n", true });
+	// Cluster BLASes and hit-based geometry streaming (RTClusters::shader_defines()): devices with
+	// VK_NV_cluster_acceleration_structure only.
+	contexts.push_back({ 0, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", false });
+	contexts.push_back({ all, "#define RT_CLUSTERS\n#define RT_GEOMETRY_HIT_STREAMING\n#define RT_STREAMED_CLUSTERS\n", true });
 
 	for (const Context &c : contexts) {
 		const String context = vformat("PT context 0x%x%s", c.flags, c.defines.is_empty() ? String() : " +" + c.defines.strip_edges().replace("#define ", ""));
@@ -3278,6 +3525,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
+	// BERLENGA_RT_RADIANCE_OPAQUE=1 (environment, read at startup), timing only: camera and bounce rays take every
+	// candidate as opaque (no any-hit for them; cut-outs drawn solid), shadow rays unchanged. Measures what an opaque
+	// open sea for those rays could save (docs/ideas/water.md, "An opaque open sea per ray type").
+	if (OS::get_singleton()->get_environment("BERLENGA_RT_RADIANCE_OPAQUE").strip_edges() == "1") {
+		defines += "\n#define RT_RADIANCE_OPAQUE\n";
+		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
@@ -3290,17 +3544,25 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
-	// At most this many scattering events in water a path (-1: no limit); past them the water attenuates by similarity.
+	// At most this many scattering events in water a path with its own phase function (-1: no limit); past them the
+	// path walks the similar medium (scene_raytracing_raygen.glsl rt_medium_similar()).
 	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an
 	// override.cfg being read (9 Dec: a batch runner's launch traced the setting's default).
 	int medium_max_scatter = GLOBAL_GET("rendering/pathtracing/medium_max_scatter_events");
 	if (OS::get_singleton()->has_environment("BERLENGA_MEDIUM_MAX_SCATTER")) {
 		medium_max_scatter = OS::get_singleton()->get_environment("BERLENGA_MEDIUM_MAX_SCATTER").to_int();
 	}
-	print_line(vformat("Path tracing: at most %d scattering events in a medium a path (-1: no limit).", medium_max_scatter));
+	print_line(vformat("Path tracing: at most %d scattering events in a medium a path, then its similar medium (-1: no limit).", medium_max_scatter));
 	if (medium_max_scatter >= 0) {
 		defines += "\n#define RT_MEDIUM_MAX_SCATTER " + itos(medium_max_scatter) + "\n";
 	}
+	// Indirect rays read opacity micromaps two-state (RT_INDIRECT_RAY_FLAGS in raytracing_common_inc.glsl).
+	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && GLOBAL_GET("rendering/pathtracing/opacity_micromap_2state_indirect") &&
+			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
+		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
+	}
+	// Cluster BLASes (render_raytracing_clusters.cpp): hits add the cluster's first triangle.
+	defines += RTClusters::shader_defines();
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";
@@ -3314,6 +3576,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		hit_group_slots.push_back(default_slot);
 	}
 	_load_slot_order();
+	_load_hit_group_entries();
 	_load_recorded_variants();
 	_load_scene_features();
 
@@ -3389,6 +3652,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		actions.renames["MODEL_MATRIX"] = "read_model_matrix";
 		actions.renames["MODEL_NORMAL_MATRIX"] = "model_normal_matrix";
+		// A part's TLAS entry is its owner (or the owner's record) over the part's merged records
+		// (RenderingServer.mesh_set_parts): its object-to-world, before a merged record's own transform is folded in.
+		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["VIEW_MATRIX"] = "read_view_matrix";
 		actions.renames["INV_VIEW_MATRIX"] = "inv_view_matrix";
 		actions.renames["PROJECTION_MATRIX"] = "projection_matrix";
@@ -3406,6 +3673,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["UV2"] = "uv2_interp";
 		actions.renames["COLOR"] = "color_interp";
 		actions.renames["POINT_SIZE"] = "rt_point_size";
+		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant"; // raytracing_custom_globals_inc.glsl
+		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";
 		actions.renames["VERTEX_ID"] = "rt_vertex_id";
 
@@ -3433,10 +3702,34 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// shader hides from the camera with it (discard or ALPHA unless IN_SHADOW_PASS) still shadows and
 		// bounces light, as it still casts into the shadow maps in raster.
 		actions.renames["IN_SHADOW_PASS"] = "rt_in_shadow_pass";
+		actions.renames["SHADOW_TEXEL"] = "0.0"; // Traced shadows need no per-texel caster thinning.
 		actions.renames["PREVIOUS_FRAME"] = "false";
+		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_VALID"] = "false";
+		// No one-call motion vectors here (step 3g): PREVIOUS_VERTEX goes to a dummy.
+		actions.renames["PREVIOUS_VERTEX"] = "rt_previous_vertex";
+		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
+		actions.renames["PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX"] = "inv_view_matrix";
+		for (int i = 0; i < 4; i++) {
+			actions.renames["INSTANCE_STATE_PREVIOUS_" + itos(i)] = "vec4(0.0)";
+		}
+		actions.renames["INSTANCE_STATE_PREVIOUS_VALID"] = "false";
 		actions.renames["IN_PATH_TRACER"] = "true";
+		actions.renames["IN_BAKE_PASS"] = "false";
+		actions.renames["IN_RAY_TRACING"] = "true";
+		actions.renames["IN_DEPTH_ONLY_PASS"] = "false";
+		actions.renames["BAKE_OUTPUT0"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT1"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT2"] = "bake_output_unused";
+		actions.renames["BAKE_OUTPUT3"] = "bake_output_unused";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
 		actions.renames["CAMERA_CUTOUT_REACH"] = "false";
 		actions.renames["IN_ANY_HIT"] = "rt_in_any_hit"; // raytracing_custom_globals_inc.glsl
+		actions.renames["IN_RT_REST"] = "rt_in_rest"; // A rested copy's hit runs vertex() on its own record at rest.
+		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";

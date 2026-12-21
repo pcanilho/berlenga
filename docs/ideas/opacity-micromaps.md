@@ -109,8 +109,11 @@ What the bake has to match in this fork (read from `scene_raytracing_raygen.glsl
   - a grouped multi-surface BLAS: the group's key includes its members' micromaps, so a group with
     micromaps is its own variant;
   - MultiMesh, one TLAS instance per element: the surface's micromap BLAS;
-  - MultiMesh, merged (small MultiMeshes under `multimesh_merged_blas_max_triangles`): not yet. Its BLAS is
-    built inside a compute list, where the repeated index buffer cannot be uploaded; a follow-up.
+  - MultiMesh, merged (small MultiMeshes under `multimesh_merged_blas_max_triangles`, mesh parts under records,
+    their captures): the surface's micromap, through its per-triangle index replicated per copy by the merge shader
+    (no vertex offset, a storage buffer shared like the replicated indices, keyed by the micromap's serial), at LOD 0
+    or a level whose indices are the full mesh's (`mesh_surface_lod_matches_base()`: a tree's far shoots keep every
+    leaf at every level and thin by record). Plant-assemblies step 7b, 15 Dec.
 - **Persistent instances**: an instance whose slot is clean is not walked, so it would never pick up a
   micromap that lands later. A landed or released micromap changes a version in the slots' global key, so
   every slot is written again once (bakes arrive in bursts of at most 16 a frame, so a few full writes while
@@ -152,3 +155,18 @@ What the bake has to match in this fork (read from `scene_raytracing_raygen.glsl
 - Arm, *Evaluate Opacity Micromaps for ray-traced game assets* (learning path).
 - Microsoft, DirectX Raytracing 1.2 (opacity micromaps).
 - [valence-engine-rtx](https://github.com/Rman887/valence-engine-rtx) D96, commits listed above.
+
+## Two-state micromaps on indirect rays (7 Dec)
+
+Indiana Jones and the Great Circle (NVIDIA developer blog, 2025, "Path Tracing Optimizations in Indiana Jones:
+Opacity MicroMaps and Compaction of Dynamic BLASs"): shadow rays read the four-state micromaps (conservative, the
+any-hit resolves unknown micro-triangles), indirect rays pass `gl_RayFlagsForceOpacityMicromap2StateEXT` and skip
+alpha testing entirely on micromapped BLASes. On an RTX 5080 (Peru jungle): TraceMain 7.90 -> 3.58 ms, SHaRC update
+1.99 -> 0.89 ms, sun tracing 0.83 -> 0.71 ms; "good enough for the indirect lighting". AC Shadows (SIGGRAPH Advances
+2025) makes the same call for its GI: alpha testing is "too expensive for real-time in dense forests".
+
+Built: `rendering/pathtracing/opacity_micromap_2state_indirect` (restart, on; only with `opacity_micromaps`) defines
+RT_OMM_2STATE_INDIRECT, and bounces, caustic photons and the closest hit's specular inline ray trace with
+RT_INDIRECT_RAY_FLAGS. Camera and shadow rays keep the four-state micromap and the exact alpha test. Our unknown
+micro-triangles are promoted by the alpha at their centre (STATE_UNKNOWN_OPAQUE/TRANSPARENT), so the two-state form
+follows the texture rather than forcing everything opaque.

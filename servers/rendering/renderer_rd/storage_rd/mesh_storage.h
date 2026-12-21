@@ -30,8 +30,12 @@
 
 #pragma once
 
+#include "geometry_streaming.h"
+
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/self_list.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
@@ -41,8 +45,67 @@
 
 namespace RendererRD {
 
+struct MeshletJob;
+
+class GeometryPageRaster;
+
 class MeshStorage : public RendererMeshStorage {
 public:
+	// Bumped when the cluster hierarchy build changes its output (page file names include it).
+	// 2: compressed meshes' pages also hold the mesh's own position stream (raster page reads), groups sized for it.
+	static constexpr uint32_t CLUSTER_DAG_VERSION = 3;
+	// A run of a hierarchy's clusters (first_cluster .. + cluster_count, contiguous in the table and the index
+	// buffer) that clodBuild made as one group, or part of one split to fit a page. center/radius/error: the
+	// group's simplified bounds (the clusters' own error in the table rows); depth: the DAG level.
+	struct ClusterGroup {
+		uint32_t first_cluster = 0;
+		uint32_t cluster_count = 0;
+		uint32_t first_index = 0;
+		uint32_t index_count = 0;
+		uint32_t bytes = 0; // As a page counts them.
+		int32_t depth = 0;
+		float center[3] = {};
+		float radius = 0.0f;
+		float error = 0.0f;
+	};
+
+	// A cluster LOD hierarchy as the geometry page format takes it (GeometryPageBuilder::Input, docs/ideas/
+	// geometry-streaming-pool.md); host only. Clusters in table order (the rows' first index and count, also below),
+	// indices into the mesh's vertices in its own index format. Groups in packing order: coarse to fine, then by
+	// position (Morton order of their centers); group g's parents (the coarser groups holding clusters simplified from
+	// it, which a pager keeps resident before g) are group_parents[group_parent_offsets[g] .. [g + 1]), none for a root.
+	// Foliage hierarchies dilate open cluster borders as they simplify (meshoptimizer clodConfig::
+	// simplify_dilate_borders, Nanite-style area preservation), so a cluster's positions may differ from the mesh's:
+	// cluster c's are override_positions[3 * (cluster_position_first[c] + i)] for its i-th local vertex, numbered in
+	// first use by its indices, unless cluster_position_first[c] is INVALID_POSITIONS (or the vector is empty), when it
+	// reads the mesh's positions.
+	struct ClusterPages {
+		static constexpr uint32_t INVALID_POSITIONS = 0xFFFFFFFFu;
+		Vector<uint8_t> table; // CLUSTER_ROW_SIZE bytes a cluster.
+		Vector<uint8_t> indices;
+		bool index_16 = false;
+		uint32_t cluster_count = 0;
+		LocalVector<uint32_t> cluster_first_index;
+		LocalVector<uint32_t> cluster_index_count;
+		LocalVector<ClusterGroup> groups;
+		LocalVector<uint32_t> group_parent_offsets; // groups.size() + 1 entries.
+		LocalVector<uint32_t> group_parents;
+		// For a cut that keeps to resident groups (rt_cluster_cut.h): per cluster, the group holding it, its
+		// hierarchy group (clodBuild's, before page splits) and the one it was simplified from (< 0: original
+		// geometry). Hierarchy group h is groups refined_groups[refined_group_offsets[h] .. [h + 1]); it is swapped
+		// whole, so it counts as resident only when every part is.
+		LocalVector<uint32_t> cluster_group;
+		LocalVector<uint32_t> cluster_source_group;
+		LocalVector<int32_t> cluster_refined;
+		LocalVector<uint32_t> refined_group_offsets;
+		LocalVector<uint32_t> refined_groups;
+		LocalVector<uint32_t> cluster_position_first;
+		LocalVector<float> override_positions;
+		uint32_t vertex_bytes = 0; // Bytes a page stores per cluster vertex (the surface's vertex streams), as groups were sized.
+		bool foliage = false; // Built for pages only (mesh_set_cluster_foliage()); the resident draw does not use it.
+	};
+
+
 	enum DefaultRDBuffer {
 		DEFAULT_RD_BUFFER_VERTEX,
 		DEFAULT_RD_BUFFER_NORMAL,
@@ -73,6 +136,18 @@ private:
 	RID mesh_default_rd_buffers[DEFAULT_RD_BUFFER_MAX];
 
 	struct MeshInstance;
+
+	// The bytes a released surface's buffers are made again from (mesh buffer residency, step 5c), as uploaded.
+	struct BufferHost {
+		Vector<uint8_t> vertex; // With the uncompressed normal padding, as the vertex buffer holds it.
+		Vector<uint8_t> attribute;
+		Vector<uint8_t> index;
+		LocalVector<Vector<uint8_t>> lods;
+		BitField<RD::BufferCreationBits> vertex_flags = {};
+		BitField<RD::BufferCreationBits> other_flags = {};
+		bool index_16 = false;
+		uint64_t bytes = 0;
+	};
 
 	struct Mesh {
 		struct Surface {
@@ -121,10 +196,44 @@ private:
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
 				RID index_array;
+				// The level's indices are the full mesh's, in order (a plant part's leaves, which thin by record instead): what
+				// is made per triangle of the full mesh (an opacity micromap) serves it too.
+				bool matches_base = false;
 			};
 
 			LOD *lods = nullptr;
 			uint32_t lod_count = 0;
+
+			// Clusters (docs/ideas/gpu-driven-plants.md, step 5): per level (0 the full mesh, then each LOD, while they
+			// stay big), the level's triangles in cluster order in a second index buffer, and a table of the clusters
+			// for culling per cluster on the GPU. Only for big triangle meshes.
+			struct ClusterLevel {
+				RID index_buffer;
+				RID index_array;
+				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				uint32_t count = 0;
+				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
+				Vector<uint8_t> table_host;
+				uint32_t index_count = 0;
+				bool index_16 = false;
+			};
+			ClusterLevel *cluster_levels = nullptr;
+			uint32_t cluster_level_count = 0;
+			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
+			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
+			// The hierarchy as pages take it: the resident one's (cluster_dag), or a foliage one built for pages only.
+			ClusterPages *cluster_pages = nullptr;
+			uint32_t streaming_surface = 0xFFFFFFFFu; // GeometryStreaming id of its pages (docs/ideas/geometry-streaming-pool.md).
+			// Mesh buffer residency (docs/ideas/geometry-streaming-pool.md "Step 5c"): with
+			// rendering/streaming/release_mesh_buffers, a streamed static surface keeps its buffers' bytes on the host
+			// and drops the GPU buffers while nothing asks for them (everything drew and traced from pages); the
+			// accessors below bring them back (new RIDs, buffer_generation + 1). Holds keep them (the path tracer's).
+			BufferHost *buffer_host = nullptr;
+			uint32_t buffer_holds = 0;
+			uint32_t buffer_generation = 0;
+			uint64_t buffer_asked_frame = 0;
+			bool buffers_released = false;
+			uint64_t cluster_pages_build = 0; // the pages-only build this surface waits for (0: none)
 
 			AABB aabb;
 
@@ -142,6 +251,18 @@ private:
 			RID material;
 
 			uint32_t rt_invalidation_counter = 0; // Bump on geometry changes for RT cache invalidation.
+
+			// Meshlets for the mesh shading raster path, built on a worker after the surface is added
+			// (docs/ideas/raster-mesh-shader-clusters.md). meshlet_lods[0] is the full index buffer, then one
+			// range per LOD. Empty until built, and dropped for good when the geometry is edited in place.
+			struct MeshletRange {
+				uint32_t offset = 0; // First meshlet record.
+				uint32_t count = 0;
+			};
+			RID meshlet_buffer;
+			uint64_t meshlet_address = 0;
+			LocalVector<MeshletRange> meshlet_lods;
+			struct MeshletJob *meshlet_job = nullptr;
 
 			uint32_t render_index = 0;
 			uint64_t render_pass = 0;
@@ -165,6 +286,14 @@ private:
 
 		AABB aabb;
 		AABB custom_aabb;
+		LocalVector<RID> parts; // mesh_set_parts_bounds(): the part MultiMeshes, whose box mesh_get_aabb() adds
+		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
+		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
+		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
+		// No cluster LOD hierarchy (step 5c) for this mesh's surfaces (mesh_set_cluster_lod()).
+		bool cluster_lod_off = false;
+		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
+		bool cluster_foliage = false;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -183,6 +312,46 @@ private:
 	mutable RID_Owner<Mesh, true> mesh_owner;
 
 	uint64_t rt_invalidation_version = 0;
+
+	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
+
+	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
+	uint64_t buffer_frame = 0; // update_buffer_residency()'s frame.
+	LocalVector<Mesh::Surface *> buffer_surfaces; // Surfaces with a host copy.
+	struct BufferStats {
+		uint32_t released = 0; // Surfaces whose buffers are gone now.
+		uint64_t released_bytes = 0;
+		uint32_t restores = 0; // Since the last stats line.
+		uint64_t restore_usec = 0;
+	} buffer_stats;
+	void _buffers_keep_host(Mesh::Surface *p_surface, const Vector<uint8_t> &p_vertex, const Vector<uint8_t> &p_attribute, const Vector<uint8_t> &p_index, const RenderingServerTypes::SurfaceData &p_data, BitField<RD::BufferCreationBits> p_vertex_flags, BitField<RD::BufferCreationBits> p_other_flags);
+	void _buffers_free_host(Mesh::Surface *p_surface);
+	void _buffers_release(Mesh::Surface *p_surface);
+	void _buffers_restore(Mesh::Surface *p_surface);
+	_FORCE_INLINE_ void _buffers_use(Mesh::Surface *p_surface) {
+		p_surface->buffer_asked_frame = buffer_frame;
+		if (unlikely(p_surface->buffers_released)) {
+			_buffers_restore(p_surface);
+		}
+	}
+	// The path tracer keeps device addresses of the buffers in rows and caches it doesn't revisit through accessors:
+	// it holds them for good until its caches take and drop holds themselves (agreed with its owner, 15 Dec).
+	_FORCE_INLINE_ void _buffers_hold_for_raytracing(Mesh::Surface *p_surface) {
+		_buffers_use(p_surface);
+		if (p_surface->buffer_host && p_surface->buffer_holds == 0) {
+			p_surface->buffer_holds = 1;
+		}
+	}
+
+	/* MESHLETS */
+	/* MESHLETS */
+
+	bool meshlets_enabled = false;
+	LocalVector<Mesh::Surface *> meshlet_pending;
+	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	void _meshlets_drop(Mesh::Surface *p_surface);
+	static void _meshlets_build_job(void *p_job);
+
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
 
 	/* Mesh Instance API */
@@ -215,6 +384,7 @@ private:
 				weight_update_list(this), array_update_list(this) {}
 	};
 
+	Vector<RD::VertexAttribute> _mesh_surface_vertex_attributes(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
@@ -234,12 +404,16 @@ private:
 
 	struct MultiMesh {
 		RID mesh;
+		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning(): 0 none
+		float shadow_thin_keep_min = 1.0f;
 		int instances = 0;
 		RSE::MultimeshTransformFormat xform_format = RSE::MULTIMESH_TRANSFORM_3D;
 		bool uses_colors = false;
 		bool uses_custom_data = false;
 		int visible_instances = -1;
 		AABB aabb;
+		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
+		float reach = 0.0f;
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -269,8 +443,18 @@ private:
 
 		RID buffer; //storage buffer
 		RID uniform_set_3d;
+		// Mesh parts drawn under these records (RenderingServer.mesh_set_parts): per part MultiMesh, the set 2 of its
+		// draws, these records and state beside the part's records (binding 2). Freed with either buffer by RD.
+		HashMap<RID, RID> assembly_uniform_sets;
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
+		// Instance state (docs/ideas/gpu-driven-plants.md): what a material's instance_state() writes in compute each
+		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous.
+		RID state_buffer;
+		uint32_t state_per = 0; // vec4s per record
+		uint64_t state_frame = UINT64_MAX; // Frame the state was last written in.
+		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
+		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
@@ -418,8 +602,58 @@ public:
 
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
+	virtual void mesh_set_cluster_lod(RID p_mesh, bool p_enable) override;
+	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
+	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
+	// Its parts' box (RenderingServer.mesh_set_parts) in mesh space, merged into mesh_get_aabb().
+	virtual void mesh_set_parts_bounds(RID p_mesh, const Vector<RID> &p_multimeshes) override;
+	// Stochastic simplification of mesh parts (Cook, Halstead, Planck and Ryu 2007): of p_parts part records, those
+	// kept at level of detail p_level, the count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up,
+	// at least 1. Integer, so the cull fill (multimesh_cull.glsl), the scene shaders and the bounds agree. The kept
+	// records grow by sqrt(parts / kept) about their origin to keep the parts' area. p_level counts camera levels only
+	// (parts_thin_level()): a part mesh's shadow-only levels thin nothing.
+	static _FORCE_INLINE_ uint32_t parts_thin_level(uint32_t p_lod, uint32_t p_shadow_only_levels) {
+		return p_lod > p_shadow_only_levels ? p_lod - p_shadow_only_levels : 0u;
+	}
+	static _FORCE_INLINE_ uint32_t parts_thinned(uint32_t p_parts, uint32_t p_step, uint32_t p_level) {
+		if (p_step == 0 || p_parts == 0) {
+			return p_parts;
+		}
+		const uint32_t mul = p_step == 1 ? 192u : (p_step == 2 ? 128u : 96u);
+		uint32_t parts = p_parts;
+		for (uint32_t i = 0; i < p_level && parts > 1; i++) {
+			parts = (parts * mul + 255u) >> 8u;
+		}
+		return parts;
+	}
+	// A part MultiMesh's box grown by what its records reach past it when thinning at p_level (or any level, -1) scales
+	// them about their origin (parts_thinned()).
+	AABB multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level);
+	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
+	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
+	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
+	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
+	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
+	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
+	// Whether a record of a mesh whose parts have far planes takes the planes in place of its parts: the planes' error,
+	// scaled by the record as a level's edge length is (mesh_surface_get_lod()), against the screen-space threshold times
+	// RAY_PLANES_PIXELS. The record's parts and its planes test it alike, so exactly one of them traces it.
+	static constexpr float RAY_PLANES_PIXELS = 4.0f;
+	static _FORCE_INLINE_ bool ray_planes_take(float p_error, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_error > 0.0f && p_mesh_lod_threshold > 0.0f && p_error * p_model_scale <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	// Whether a record whose material moves a vertex at most p_bound metres (vertex_motion_bound) is traced rigid, its
+	// motion under RAY_PLANES_PIXELS on screen (plant-assemblies.md step 7c): the same screen-space test, at the same
+	// tolerance, as the far planes and the paper's instance merging (NVIDIA, massive dynamic foliage, HPG 2026).
+	static _FORCE_INLINE_ bool motion_rests(float p_bound, float p_lod_bias, float p_distance_threshold, float p_mesh_lod_threshold) {
+		return p_bound >= 0.0f && p_mesh_lod_threshold > 0.0f && p_bound * p_lod_bias <= p_distance_threshold * p_mesh_lod_threshold * RAY_PLANES_PIXELS;
+	}
+	AABB _mesh_get_own_aabb(RID p_mesh, RID p_skeleton);
+	// The rest pose's box, without the custom AABB a vertex-moving shader's owner declares (mesh_get_aabb() returns that
+	// one when set). The GPU-driven cull grows each cluster's sphere by how far the custom box reaches past this.
+	AABB mesh_get_rest_aabb(RID p_mesh) const;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;
@@ -474,9 +708,97 @@ public:
 		return surface->vertex_count;
 	}
 
+	_FORCE_INLINE_ bool mesh_surface_has_cluster_dag(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_dag;
+	}
+
+	// 64-byte rows of 5a grew to carry 5c's LOD bounds: multimesh_cull.glsl's Cluster.
+	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
+	// Cluster LOD hierarchy groups, the unit a geometry pager moves (docs/ideas/cluster-blas-main.md, nvpro
+	// vk_lod_clusters): each fits one CLUSTER_PAGE_SIZE page as GeometryPageBuilder lays it out: a header, per group
+	// a 16-byte record and per cluster a 32-byte one (GeometryPageBuilder::PageGroup, PageCluster; asserted in
+	// mesh_storage.cpp), each cluster's own vertices (the surface's vertex streams) and 3 bytes per triangle (local
+	// indices, counted 4-aligned here), the records, every stream and the indices each starting 16-aligned.
+	static constexpr uint32_t CLUSTER_PAGE_SIZE = 128 * 1024;
+	static constexpr uint32_t CLUSTER_PAGE_HEADER_BYTES = 80;
+	static constexpr uint32_t CLUSTER_PAGE_GROUP_BYTES = 16;
+	static constexpr uint32_t CLUSTER_PAGE_CLUSTER_BYTES = 32;
+	static constexpr uint32_t CLUSTER_PAGE_ALIGN_SLACK = (4 + 2) * 15; // Up to 4 streams (MAX_STREAMS), records, indices.
+
+	// Step 5's clusters of a level (0 the full mesh, i + 1 LOD i), if it has them (index array of the reordered
+	// triangles, table, count).
+	_FORCE_INLINE_ uint32_t mesh_surface_get_clusters(void *p_surface, uint32_t p_lod, RID &r_index_array, RID &r_table) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (s->cluster_dag) {
+			p_lod = 0; // The hierarchy picks its own detail per cluster.
+		}
+		if (p_lod >= s->cluster_level_count) {
+			return 0;
+		}
+		r_index_array = s->cluster_levels[p_lod].index_array;
+		r_table = s->cluster_levels[p_lod].table;
+		return s->cluster_levels[p_lod].count;
+	}
+
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
+	}
+
+	// The cluster LOD hierarchy (level 0 when cluster_dag), for the path tracer: its cluster-ordered index buffer and the
+	// host copy of its table (CLUSTER_ROW_SIZE bytes a row). 0 when the surface has none.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_cluster_dag(void *p_surface, RID &r_index_buffer, uint32_t &r_index_count, bool &r_index_16, Vector<uint8_t> &r_table) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (!s->cluster_dag || s->cluster_level_count == 0) {
+			return 0;
+		}
+		const Mesh::Surface::ClusterLevel &l = s->cluster_levels[0];
+		r_index_buffer = l.index_buffer;
+		r_index_count = l.index_count;
+		r_index_16 = l.index_16;
+		r_table = l.table_host;
+		return l.count;
+	}
+
+	// The cluster LOD hierarchy as the geometry pages take it (ClusterPages), or nullptr when the surface has none yet.
+	_FORCE_INLINE_ const ClusterPages *mesh_surface_get_cluster_pages(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_pages;
+	}
+
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->lod_count;
+	}
+
+	// The error (edge length) a LOD level was made at, as mesh_surface_get_lod() tests it; 0 for the full mesh.
+	_FORCE_INLINE_ float mesh_surface_get_lod_edge_length(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (p_lod == 0 || p_lod > s->lod_count) {
+			return 0.0f;
+		}
+		return s->lods[p_lod - 1].edge_length;
+	}
+	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
+	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		uint32_t count = 0;
+		while (count < s->lod_count && s->lods[count].edge_length < 0.0f) {
+			count++;
+		}
+		return count;
+	}
+
+	// Whether LOD level p_lod draws the full mesh's triangles in order (level 0 always does): what is made per triangle
+	// of the full mesh (an opacity micromap) serves the level too.
+	_FORCE_INLINE_ bool mesh_surface_lod_matches_base(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count || s->lods[p_lod - 1].matches_base;
+	}
+
+	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_index_count(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod == 0 || p_lod > s->lod_count ? s->index_count : s->lods[p_lod - 1].index_count;
 	}
 
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertices_drawn_count(void *p_surface) const {
@@ -488,6 +810,28 @@ public:
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->aabb;
 	}
+
+	struct VertexFetch {
+		RID buffer; // Invalid: the location's default buffer.
+		uint32_t offset = 0; // Bytes to the first vertex's value.
+		uint32_t stride = 0;
+		RD::DataFormat format = RD::DATA_FORMAT_MAX;
+	};
+	void mesh_surface_get_vertex_fetch(void *p_surface, VertexFetch r_fetch[RSE::ARRAY_CUSTOM3 + 1]);
+	// Mesh buffer residency (step 5c): once a frame before any list is filled, releases the buffers of surfaces nothing
+	// asked for lately and restores those draws asked for (mesh_surface_request_buffers()).
+	void update_buffer_residency(uint64_t p_frame);
+	// Whether the surface's GPU buffers are there now. A draw that finds them gone falls back (skips the vertex path)
+	// and asks for them with mesh_surface_request_buffers(): no buffer is made inside a draw list.
+	_FORCE_INLINE_ bool mesh_surface_buffers_resident(void *p_surface) const { return !reinterpret_cast<const Mesh::Surface *>(p_surface)->buffers_released; }
+	void mesh_surface_request_buffers(void *p_surface);
+	// Restores the buffers now when they are gone (fill/prepare time) and marks them asked for this frame.
+	_FORCE_INLINE_ void mesh_surface_use_buffers(void *p_surface) { _buffers_use(reinterpret_cast<Mesh::Surface *>(p_surface)); }
+	// Holds: caches that keep the buffers' RIDs or addresses without asking through the accessors every frame.
+	void mesh_surface_hold_buffers(void *p_surface);
+	void mesh_surface_drop_buffers_hold(void *p_surface);
+	_FORCE_INLINE_ uint32_t mesh_surface_get_buffer_generation(void *p_surface) const { return reinterpret_cast<const Mesh::Surface *>(p_surface)->buffer_generation; }
+	const BufferStats &get_buffer_stats() const { return buffer_stats; }
 
 	_FORCE_INLINE_ uint64_t mesh_surface_get_format(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
@@ -502,6 +846,7 @@ public:
 	// Get the vertex buffer RID for raytracing device address access.
 	_FORCE_INLINE_ RID mesh_surface_get_vertex_buffer(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_hold_for_raytracing(s);
 		return s->vertex_buffer;
 	}
 
@@ -552,12 +897,14 @@ public:
 	// Get the attribute buffer RID for raytracing device address access.
 	_FORCE_INLINE_ RID mesh_surface_get_attribute_buffer(void *p_surface) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_hold_for_raytracing(s);
 		return s->attribute_buffer;
 	}
 
 	// Index buffer for raytracing device address access. p_lod is 0 for the base mesh, else LOD index + 1.
 	_FORCE_INLINE_ RID mesh_surface_get_index_buffer(void *p_surface, uint32_t p_lod = 0) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_use(s);
 		if (p_lod == 0) {
 			return s->index_buffer;
 		} else {
@@ -577,13 +924,18 @@ public:
 		}
 	}
 
-	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count) const {
+	// A level with a negative edge length is shadow-only (RenderingServer::mesh_create_surface_data_from_arrays()):
+	// shadow passes (p_shadow) take it at its absolute error, every other pass skips it.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
 		int32_t current_lod = -1;
 		r_index_count = s->index_count;
 		for (uint32_t i = 0; i < s->lod_count; i++) {
-			float screen_size = s->lods[i].edge_length * p_model_scale / p_distance_threshold;
+			if (s->lods[i].edge_length < 0.0f && !p_shadow) {
+				continue;
+			}
+			float screen_size = Math::abs(s->lods[i].edge_length) * p_model_scale / p_distance_threshold;
 			if (screen_size > p_mesh_lod_threshold) {
 				break;
 			}
@@ -599,6 +951,7 @@ public:
 
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		const_cast<MeshStorage *>(this)->_buffers_use(s);
 
 		if (p_lod == 0) {
 			return s->index_array;
@@ -617,6 +970,7 @@ public:
 
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		_buffers_use(s);
 
 		s->version_lock.lock();
 
@@ -758,6 +1112,103 @@ public:
 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
 	virtual void update_mesh_instances() override;
 
+	/* CLUSTERS (docs/ideas/gpu-driven-plants.md, step 5): built on a worker, attached on the render thread */
+
+	struct ClusterBuildLevel {
+		Vector<uint8_t> indices;
+		Vector<uint8_t> table;
+		uint32_t count = 0;
+	};
+	struct ClusterBuild {
+		RID mesh;
+		uint32_t surface = 0;
+		uint64_t id = 0;
+		RenderingServerTypes::SurfaceData data; // copy-on-write copies of the surface's arrays
+		bool index_16 = false;
+		uint32_t min_triangles = 0;
+		bool lod = false;
+		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
+		uint32_t vertex_bytes = 0;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
+		// Results.
+		bool dag = false;
+		LocalVector<ClusterBuildLevel> levels;
+		ClusterPages *pages = nullptr; // The hierarchy's, when dag; handed to the surface or freed with the build.
+		bool stream = false; // rendering/streaming/geometry_streaming when the build started: also build the pages.
+		GeometryPageBuilder::Output *page_output = nullptr; // Its geometry pages, when stream (and no page file).
+		// rendering/streaming/geometry_page_cache when the build started (empty: pages stay in system memory).
+		String page_cache;
+		String page_file; // The pages on disk (stage B), when the cache had or took them; page_output then is gone.
+		~ClusterBuild() {
+			if (pages) {
+				memdelete(pages);
+			}
+			if (page_output) {
+				memdelete(page_output);
+			}
+		}
+	};
+	// Builds wait here (main thread only) until a worker slot frees: at most _cluster_builds_running_max() run at
+	// once, so a scene that makes and frees meshes faster than the workers finish holds only the arrays of meshes
+	// still alive (a waiting build of a freed surface is dropped at once, its arrays with it).
+	LocalVector<ClusterBuild *> cluster_build_queue;
+	LocalVector<ClusterBuild *> cluster_builds; // submitted to the worker pool
+	uint64_t cluster_build_next = 1;
+	static void _cluster_build_task(void *p_build);
+	static void _cluster_build_run(ClusterBuild *p_build);
+	void _cluster_builds_submit();
+	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
+	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
+	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only);
+	// Attaches the builds the workers finished (from the renderer, once per frame).
+	void process_cluster_builds(); // Also pumps geometry streaming once a frame.
+
+	/* GEOMETRY STREAMING (docs/ideas/geometry-streaming-pool.md): surfaces whose hierarchy has pages */
+	GeometryStreaming *geometry_streaming = nullptr; // Created with the first streamed surface.
+	GeometryPageRaster *geometry_page_raster = nullptr; // get_geometry_page_raster().
+	uint64_t geometry_streaming_frame = 0;
+	void _surface_attach_streaming(Mesh::Surface &r_surface, ClusterBuild *p_build);
+	void _surface_drop_streaming(Mesh::Surface &r_surface);
+	void _geometry_streaming_update();
+
+	GeometryStreaming *get_geometry_streaming() const { return geometry_streaming; }
+	// The raster's page traversal (step 4), when rendering/streaming/raster_pages is on and the device can read pages;
+	// created on first use.
+	GeometryPageRaster *get_geometry_page_raster();
+	// The vertex fetch layout the mesh shading path reads (16 words, scene_forward_clustered_mesh_inc.glsl): words 0-3
+	// (buffer addresses) zero, 4-14 strides, attribute offsets, arrays and custom formats of p_format, vertex count.
+	static void mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words);
+	// The raster traversal's table of a streamed surface (GeometryPageRaster, docs/ideas/geometry-streaming-pool.md
+	// step 4), PAGE_RASTER_* words: the page fetch header, then one row per hierarchy cluster (the cut's bounds and
+	// errors, its groups, the page group holding it and its index there), then the hierarchy-group table the rows
+	// point into. False when the surface has no pages or its hierarchy can't be cut by groups.
+	enum {
+		PAGE_RASTER_HEADER_WORDS = 16,
+		PAGE_RASTER_ROW_WORDS = 16,
+	};
+	bool mesh_surface_get_page_raster_table(void *p_surface, LocalVector<uint32_t> &r_words) const;
+	// The surface's GeometryStreaming id (group = its ClusterPages group index), 0xFFFFFFFF when it has no pages.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_streaming(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->streaming_surface;
+	}
+
+	// Uploads finished meshlet builds. Called once a frame.
+	void meshlets_process();
+	bool meshlets_is_enabled() const { return meshlets_enabled; }
+	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
+	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		const_cast<MeshStorage *>(this)->_buffers_use(const_cast<Mesh::Surface *>(s)); // The meshlets' header holds the buffers' addresses.
+		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
+			return false;
+		}
+		r_address = s->meshlet_address;
+		r_offset = s->meshlet_lods[p_lod].offset;
+		r_count = s->meshlet_lods[p_lod].count;
+		return true;
+	}
+
 	/* MULTIMESH API */
 
 	bool owns_multimesh(RID p_rid) { return multimesh_owner.owns(p_rid); }
@@ -786,6 +1237,8 @@ public:
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const override;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override;
 	virtual void _multimesh_mark_buffer_rd_changed(RID p_multimesh) override;
+	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
+	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) override;
 	virtual void _multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) override;
 	virtual int _multimesh_get_bones_per_instance(RID p_multimesh) const override;
 	virtual void _multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) override;
@@ -909,6 +1362,50 @@ public:
 		return mm ? mm->buffer : RID();
 	}
 
+	// Instance state (docs/ideas/gpu-driven-plants.md). A zeroed header: no state, vertex() works its values out itself.
+	RID instance_state_dummy_buffer;
+	_FORCE_INLINE_ RID get_instance_state_dummy_buffer() const { return instance_state_dummy_buffer; }
+
+	struct MultiMeshStateLayout {
+		RID records;
+		RID state;
+		uint32_t count = 0;
+		uint32_t stride = 0; // vec4s per record
+		uint32_t color_offset = 0xFFFFFFFF; // vec4 within a record
+		uint32_t custom_offset = 0xFFFFFFFF;
+		uint32_t current_base = 0; // vec4 where this frame's records start
+		uint32_t previous_base = 0;
+		uint32_t per = 0;
+		bool format_2d = false;
+	};
+	// Makes sure the MultiMesh holds a state buffer of p_per vec4s per record (0: none). Its 3D uniform set is made
+	// again when the buffer changes, and the MultiMesh's dependents are told.
+	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
+	// True once per frame: the caller writes the state for p_frame.
+	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
+	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+
+	// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): where the drawn half of the records sits.
+	struct MultiMeshCullLayout {
+		RID records;
+		RID mesh;
+		// A MultiMesh with instance bones (multimesh_set_bones_per_instance(), rigged trees) culls per drawn instance:
+		// count those, stride over each one's bone records, and test its first (root) record, which places it.
+		uint32_t count = 0; // visible instances
+		uint32_t stride = 0; // vec4s per drawn instance (one record, or its bones' records)
+		uint32_t base = 0; // vec4 where the records the draw reads start
+		uint32_t cull_flags = 0xFFFFFFFF; // vec4 where the state's CULL flags start
+		bool format_2d = false;
+		float shadow_thin_width = 0.0f; // multimesh_set_shadow_thinning()
+		float shadow_thin_keep_min = 1.0f;
+	};
+	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
+	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device
+	// addresses have no robust access); r_states invalid when it has none.
+	bool multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RID &r_states, uint32_t &r_records_vec4s, uint32_t &r_states_vec4s) const;
+
 	_FORCE_INLINE_ RID multimesh_get_3d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 		if (multimesh == nullptr) {
@@ -924,11 +1421,28 @@ public:
 			u.binding = 0;
 			u.append_id(multimesh->buffer);
 			uniforms.push_back(u);
+			RD::Uniform us;
+			us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			us.binding = 1;
+			us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+			uniforms.push_back(us);
+			RD::Uniform ua;
+			ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			ua.binding = 2;
+			ua.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(ua);
 			multimesh->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 
 		return multimesh->uniform_set_3d;
 	}
+
+	// The set 2 of a mesh part drawn under p_multimesh's records (RenderingServer.mesh_set_parts): the records and their
+	// state as multimesh_get_3d_uniform_set(), the part MultiMesh's records at binding 2.
+	RID multimesh_get_3d_assembly_uniform_set(RID p_multimesh, RID p_part, RID p_shader, uint32_t p_set) const;
+	// How a part MultiMesh's records read under another's (the scene shaders' draw_call.assembly word): its records,
+	// vec4s per record, colour and custom data bits. 0 when it can't be drawn as parts (not 3D, no records, too many).
+	uint32_t multimesh_get_assembly_word(RID p_part) const;
 
 	_FORCE_INLINE_ RID multimesh_get_2d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
@@ -993,6 +1507,16 @@ public:
 			u.binding = 0;
 			u.append_id(skeleton->buffer);
 			uniforms.push_back(u);
+			RD::Uniform us;
+			us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			us.binding = 1;
+			us.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(us);
+			RD::Uniform ua;
+			ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			ua.binding = 2; // Mesh parts' records (multimesh_get_3d_assembly_uniform_set()).
+			ua.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(ua);
 			skeleton->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 

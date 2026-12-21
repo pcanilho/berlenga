@@ -33,6 +33,7 @@
 #include "scene/resources/3d/sphere_shape_3d.h"
 #include "scene/resources/image_texture.h"
 #include "servers/rendering/rendering_server.h"
+#include "vegetation_motion_bound.h"
 
 // The ground cover's trample field where no GrassField3D keeps one (docs/ideas/world-links.md, contact 2): the
 // same field GrassField3D publishes as grass_trample_map / grass_trample_rect, which every PlantGenerator plant
@@ -51,6 +52,9 @@ class ContactTrample {
 	WaterCurrentBend current;
 	Ref<Image> image;
 	Ref<ImageTexture> texture;
+	LocalVector<Vector2> sent; // bend as last uploaded (motion bounds: the plants it changes redraw their shadows)
+	Vector2i sent_origin;
+	SceneTree *tree = nullptr;
 
 	static Vector2 _extent(const Node3D *p_node) { return WorldContracts::body_extent(p_node, 0.4f); }
 
@@ -116,6 +120,10 @@ class ContactTrample {
 
 	void _upload() {
 		RenderingServer *rs = RenderingServer::get_singleton();
+		Rect2 dirty;
+		if (tree && VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty)) {
+			VegetationMotionBound::bump_pressable_in(tree, dirty.grow(2.0f)); // a bent plant reaches past its root
+		}
 		Vector<uint8_t> data;
 		data.resize(res * res * 4);
 		uint16_t *w = (uint16_t *)data.ptrw();
@@ -143,6 +151,7 @@ public:
 	// One step round p_center; p_ground(pos) gives the ground height under a body, p_top the plants' height.
 	template <typename G>
 	void step(SceneTree *p_tree, const Vector3 &p_center, double p_delta, float p_top, const G &p_ground) {
+		tree = p_tree;
 		if (!p_tree || p_delta <= 0.0) {
 			return;
 		}

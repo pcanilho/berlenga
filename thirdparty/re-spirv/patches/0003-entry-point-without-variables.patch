@@ -1,0 +1,62 @@
+diff --git a/thirdparty/re-spirv/re-spirv.cpp b/thirdparty/re-spirv/re-spirv.cpp
+index 461197633a..a1e660e342 100644
+--- a/thirdparty/re-spirv/re-spirv.cpp
++++ b/thirdparty/re-spirv/re-spirv.cpp
+@@ -1376,6 +1376,7 @@ namespace respv {
+         uint32_t dstInlinedDecorationWordIndexMax = UINT32_MAX;
+         uint32_t dstInlinedVariableWordIndex = UINT32_MAX;
+         uint32_t dstInlinedVariableWordIndexMax = UINT32_MAX;
++        bool functionFirstLabelCopied = false;
+         callStack.emplace_back(SpvStartWordIndex);
+         while (!callStack.empty()) {
+             uint32_t callWordIndex = callStack.back().wordIndex;
+@@ -1385,6 +1386,7 @@ namespace respv {
+ 
+             bool copyWords = true;
+             bool copyWordsToVariables = false;
++            bool reserveInlinedVariables = false;
+             SpvOp opCode = SpvOp(dataWords[callWordIndex] & 0xFFFFU);
+             uint32_t wordCount = (dataWords[callWordIndex] >> 16U) & 0xFFFFU;
+             if (wordCount == 0) {
+@@ -1407,6 +1409,14 @@ namespace respv {
+                 sameBlockOperations.resize(sameBlockOperations.size() - callStack.back().sameBlockOperationsCount);
+                 callStack.back().blockId = dataWords[callWordIndex + 1];
+                 callStack.back().sameBlockOperationsCount = 0;
++
++                // Reserve the space for the variables of inlined functions right after the first label of a function
++                // that isn't inlined, as it may hold no variables of its own (a main() that only calls a function).
++                if ((callStack.back().functionId < UINT32_MAX) && !callStack.back().functionInlined && !functionFirstLabelCopied) {
++                    functionFirstLabelCopied = true;
++                    reserveInlinedVariables = true;
++                }
++
+                 break;
+             case SpvOpFunction: {
+                 uint32_t functionId = dataWords[callWordIndex + 2];
+@@ -1462,6 +1472,7 @@ namespace respv {
+ 
+                     dstInlinedVariableWordIndex = UINT32_MAX;
+                     dstInlinedVariableWordIndexMax = UINT32_MAX;
++                    functionFirstLabelCopied = false;
+                 }
+                 else {
+                     // Insert a label for the continue block that connects back to the start along with a branch.
+@@ -1730,6 +1741,18 @@ namespace respv {
+                 copyDecorations(copyDecorationIndex, dstInlinedDecorationWordIndex);
+             }
+ 
++            if (reserveInlinedVariables && (dstInlinedVariableWordIndex == UINT32_MAX)) {
++                FunctionDefinitionIterator functionIt = std::lower_bound(functionDefinitions.begin(), functionDefinitions.end(), callStack.back().functionId);
++                if (functionIt == functionDefinitions.end()) {
++                    fprintf(stderr, "Unable to find function %d.\n", callStack.back().functionId);
++                    return false;
++                }
++
++                dstInlinedVariableWordIndex = dstWordIndex;
++                dstWordIndex += functionIt->inlinedVariableWordCount;
++                dstInlinedVariableWordIndexMax = dstWordIndex;
++            }
++
+             if (!callStack.empty()) {
+                 callStack.back().wordIndex += wordCount;
+             }

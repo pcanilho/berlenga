@@ -72,6 +72,7 @@ struct RTSchedulerStats {
 	uint32_t budget_limited = 0; // Subset of held.
 	uint32_t invisible = 0; // Subset of held.
 	uint32_t measured_rebuilds = 0; // Subset of builds: rebuilt as their measured bounds grew (their AABB didn't).
+	uint32_t every_frame = 0; // Updated outside the budgets (RTSchedulerItem::every_frame); not in builds or refits.
 
 	uint32_t get_updated() const { return builds + refits; }
 };
@@ -98,9 +99,16 @@ class RTDynamicScheduler {
 	struct Candidate {
 		float score = 0.0f;
 		uint32_t order = 0;
-		uint32_t index = 0;
+		uint32_t index = 0; // The item, or the first member of its group.
+		uint32_t members = 0;
+		uint64_t triangles = 0; // Of all members.
 		bool forced = false;
 	};
+	// Per item: the next member of its group (UINT32_MAX: last or ungrouped), and whether an earlier member leads it.
+	LocalVector<uint32_t> group_next;
+	LocalVector<uint8_t> group_follower;
+	HashMap<uint32_t, uint32_t> group_tail;
+	bool admit_all = false; // While a group admitted whole takes its members' actions.
 	LocalVector<Candidate> mandatory;
 	LocalVector<Candidate> optional;
 	void _ensure_slot(uint32_t p_slot);

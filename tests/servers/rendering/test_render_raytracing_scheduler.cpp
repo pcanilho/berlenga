@@ -97,6 +97,28 @@ static uint32_t count_actions(const LocalVector<RTSchedulerAction> &p_actions, R
 	return count;
 }
 
+TEST_CASE("[RTDynamicScheduler] Every-frame items update each frame outside the budgets, once per frame") {
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 1;
+	budgets.build_triangles = 10;
+	budgets.update_triangles = 10;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items = make_items(8, 1000);
+	for (RTSchedulerItem &item : items) {
+		item.every_frame = true;
+	}
+	h.estimator.held.insert(3); // Out of view: still updated.
+	CHECK(count_actions(h.frame(items), RT_SCHEDULER_REBUILD) == 8);
+	for (int f = 0; f < 40; f++) {
+		CHECK(count_actions(h.frame(items), RT_SCHEDULER_REFIT) == 8);
+		CHECK(h.scheduler.get_stats().get_updated() == 0);
+		CHECK(h.scheduler.get_stats().every_frame == 8);
+		// A second viewport sharing the entries leaves them to the first.
+		CHECK(count_actions(h.run(items, 1), RT_SCHEDULER_HOLD) == 8);
+	}
+}
+
 TEST_CASE("[RTDynamicScheduler] New items build, then one in every rebuild_interval_frames updates is a rebuild") {
 	Harness h;
 	RTSchedulerBudgets budgets;
@@ -313,6 +335,52 @@ TEST_CASE("[RTDynamicScheduler] An oversized item still refits when it comes fir
 	h.frame(items);
 	const LocalVector<RTSchedulerAction> &actions = h.frame(items);
 	CHECK(count_actions(actions, RT_SCHEDULER_HOLD) <= 1);
+}
+
+TEST_CASE("[RTDynamicScheduler] A group updates or holds as one") {
+	// A plant's records and its parts (mesh_set_parts): 26 surfaces whose triangles together exceed the refit
+	// budget. Ungrouped, some would be held every frame and lag the rest.
+	Harness h;
+	RTSchedulerBudgets budgets;
+	budgets.update_triangles = 1500000;
+	budgets.build_triangles = 500000;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items;
+	for (uint32_t i = 0; i < 26; i++) {
+		items.push_back(make_item(i, 106000));
+		items[i].blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+		items[i].group = 7;
+	}
+	// Built together on their first frame, past the build budget, as the frame's first build.
+	CHECK(count_actions(h.frame(items), RT_SCHEDULER_REBUILD) == 26);
+	for (int f = 0; f < 3; f++) {
+		CHECK(count_actions(h.frame(items), RT_SCHEDULER_REFIT) == 26);
+		CHECK(h.scheduler.get_stats().held == 0);
+	}
+	// A second group that would take the budget past its limit waits whole; the turn passes to it next frame.
+	LocalVector<RTSchedulerItem> two;
+	for (const RTSchedulerItem &item : items) {
+		two.push_back(item);
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		RTSchedulerItem item = make_item(26 + i, 300000);
+		item.blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+		item.group = 9;
+		two.push_back(item);
+	}
+	h.frame(two); // the new group builds
+	for (int f = 0; f < 4; f++) {
+		const LocalVector<RTSchedulerAction> &actions = h.frame(two);
+		uint32_t first = 0;
+		uint32_t second = 0;
+		for (uint32_t i = 0; i < two.size(); i++) {
+			(i < 26 ? first : second) += actions[i] == RT_SCHEDULER_REFIT ? 1 : 0;
+		}
+		CHECK((first == 0 || first == 26));
+		CHECK((second == 0 || second == 4));
+		CHECK(first + second > 0);
+		CHECK(h.scheduler.get_stats().held == two.size() - first - second);
+	}
 }
 
 // Dynamic BLAS compaction: auto items refit until their bounds grow (docs/ideas/dynamic-blas-compaction.md).

@@ -578,6 +578,8 @@ out highp vec4 prev_clip_position;
 /* clang-format on */
 invariant gl_Position;
 
+vec3 previous_vertex_unused; // PREVIOUS_VERTEX: no one-call motion vectors in this renderer.
+
 void vertex_shader(vec4 vertex_angle_attrib_input,
 		vec3 compressed_aabb_size_input,
 		vec3 compressed_aabb_position_input,
@@ -713,6 +715,14 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 
 #ifdef Z_CLIP_SCALE_USED
 	float z_clip_scale = 1.0;
+#endif
+
+// The path tracer's rest variant outputs (RT_REST_VARIANT, RT_REST_TRANSFORM): only its record pass reads them.
+#ifdef RT_REST_VARIANT_USED
+	int rt_rest_variant = -1;
+#endif
+#ifdef RT_REST_TRANSFORM_USED
+	mat4 rt_rest_transform = mat4(1.0);
 #endif
 
 	float roughness = 1.0;
@@ -1062,6 +1072,9 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
+uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #define FLAGS_NON_UNIFORM_SCALE (1 << 4)
 

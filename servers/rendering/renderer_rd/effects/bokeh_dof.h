@@ -68,7 +68,7 @@ private:
 
 		float blur_size_near;
 		float blur_size_far;
-		uint32_t pad[2];
+		float depth_uv_scale[2]; // dynamic resolution: BokehBuffers::depth_uv_scale
 	};
 
 	enum BokehMode {
@@ -99,6 +99,7 @@ public:
 		Size2i base_texture_size;
 		RID base_texture;
 		RID depth_texture;
+		Vector2 depth_uv_scale = Vector2(1, 1); // dynamic resolution: the depth's rendered part (the view) in its UVs
 		RID secondary_texture;
 		RID half_texture[2];
 

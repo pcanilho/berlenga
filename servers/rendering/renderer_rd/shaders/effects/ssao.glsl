@@ -100,7 +100,8 @@ layout(push_constant, std430) uniform Params {
 	vec2 NDC_to_view_mul;
 	vec2 NDC_to_view_add;
 
-	vec2 pad2;
+	float vb_thickness; // VISIBILITY_BITMASK: the thickness each depth sample is taken to have (view-space metres).
+	float pad2;
 	vec2 half_screen_pixel_size_x025;
 
 	float radius;
@@ -183,12 +184,24 @@ float calculate_pixel_obscurance(vec3 p_pixel_normal, vec3 p_hit_delta, float p_
 	return max(0, NdotD - params.horizon_angle_threshold) * falloff_mult;
 }
 
+// Dynamic resolution: screen_size is the part of the screen rendered this frame (the whole screen without it).
+// Keeps a sample inside that part's deinterleaved texels, so it never reads depth left over from a larger frame.
+vec2 rendered_sample_uv(vec2 p_uv) {
+	const int texel_div = 2 * params.size_multiplier;
+	const vec2 rendered = vec2((params.screen_size + texel_div - 1) / texel_div);
+	if (all(greaterThan(rendered, 1.0 / params.half_screen_pixel_size - 0.5))) {
+		return p_uv;
+	}
+	return min(p_uv, (rendered - 0.5) * params.half_screen_pixel_size);
+}
+
 void SSAO_tap_inner(const int p_quality_level, inout float r_obscurance_sum, inout float r_weight_sum, const vec2 p_sampling_uv, const float p_mip_level, const vec3 p_pix_center_pos, vec3 p_pixel_normal, const float p_fallof_sq, const float p_weight_mod) {
+	const vec2 sampling_uv = rendered_sample_uv(p_sampling_uv);
 	// get depth at sample
-	float viewspace_sample_z = textureLod(source_depth_mipmaps, vec3(p_sampling_uv, params.pass), p_mip_level).x;
+	float viewspace_sample_z = textureLod(source_depth_mipmaps, vec3(sampling_uv, params.pass), p_mip_level).x;
 
 	// convert to viewspace
-	vec3 hit_pos = NDC_to_view_space(p_sampling_uv.xy, viewspace_sample_z).xyz;
+	vec3 hit_pos = NDC_to_view_space(sampling_uv.xy, viewspace_sample_z).xyz;
 	vec3 hit_delta = hit_pos - p_pix_center_pos;
 
 	float obscurance = calculate_pixel_obscurance(p_pixel_normal, hit_delta, p_fallof_sq);
@@ -243,6 +256,101 @@ void SSAOTap(const int p_quality_level, inout float r_obscurance_sum, inout floa
 
 	SSAO_tap_inner(p_quality_level, r_obscurance_sum, r_weight_sum, sampling_mirrored_uv, mip_level, p_pix_center_pos, p_pixel_normal, p_fallof_sq, p_weight_mod);
 }
+
+#ifdef VISIBILITY_BITMASK
+// Screen-space AO with visibility bitmasks (Therrien, Levesque and Gilet, "Screen Space Indirect Lighting with Visibility
+// Bitmask", 2023, arXiv 2301.11376): a GTAO-style horizon scan (Jimenez et al. 2016) where each depth sample is a slab
+// of finite thickness instead of an infinite wall, so thin geometry (grass blades, foliage, fences) occludes only the
+// angles it really covers and light passes behind it. Each slice's hemisphere is split into 32 sectors; a sample marks
+// the sectors between its front and back angles (set if at least half covered, the paper's round criterion).
+// The sectors here are equal shares of the slice's cosine-weighted visibility integral (the arc integral of GTAO,
+// cos(theta - n) |sin(theta)|), so the bit count is the cosine-weighted occlusion and an open slice gives exactly 1.
+#define VB_SECTORS 32
+#define M_PI 3.14159265358979323846
+const int vb_slices[4] = { 1, 2, 2, 3 };
+const int vb_steps[4] = { 4, 6, 8, 10 };
+
+// The slice's cumulative visibility integral from 0 to theta, signed (monotonic in theta over the hemisphere).
+float vb_arc(float p_theta, float p_n) {
+	float g = 0.25 * (-cos(2.0 * p_theta - p_n) + cos(p_n) + 2.0 * p_theta * sin(p_n));
+	return p_theta < 0.0 ? -g : g;
+}
+
+float vb_visibility(int p_quality_level, const vec2 p_screen_pos, const vec3 p_pos, const vec3 p_normal, const float p_lookup_radius, const float p_mip_offset, const uvec2 p_pixel) {
+	const vec3 view = normalize(-p_pos);
+	const int slices = vb_slices[p_quality_level];
+	const int steps = vb_steps[p_quality_level];
+	// Per pixel and per deinterleaved pass: interleaved gradient noise for the slice angle and the step offset (the
+	// edge-aware blur and the four passes' interleave average them).
+	const vec2 noise_pos = vec2(p_pixel * 2u + uvec2(params.pass_coord_offset));
+	const float noise_a = fract(52.9829189 * fract(dot(noise_pos, vec2(0.06711056, 0.00583715))));
+	const float noise_b = fract(noise_a * 1.61803398 + 0.5);
+	const float step_px = max(p_lookup_radius, 1.0) / float(steps + 1);
+	const float thickness = max(params.vb_thickness, 1e-4);
+
+	float vis_sum = 0.0;
+	float weight_sum = 0.0;
+	for (int i = 0; i < slices; i++) {
+		float phi = (float(i) + noise_a) * (M_PI / float(slices));
+		vec2 dir = vec2(cos(phi), sin(phi));
+		// The slice plane: the view vector and the screen direction taken into view space at this pixel's depth.
+		vec3 along = NDC_to_view_space(p_screen_pos + dir * params.half_screen_pixel_size, p_pos.z) - p_pos;
+		vec3 tangent = along - view * dot(along, view);
+		float tangent_len = length(tangent);
+		if (tangent_len < 1e-6) {
+			continue;
+		}
+		tangent /= tangent_len;
+		vec3 axis = cross(tangent, view);
+		vec3 proj_n = p_normal - axis * dot(p_normal, axis);
+		float proj_n_len = length(proj_n);
+		if (proj_n_len < 1e-4) {
+			continue;
+		}
+		float n = atan(dot(proj_n, tangent), dot(proj_n, view));
+		float lo = max(n - 0.5 * M_PI, -0.5 * M_PI);
+		float hi = min(n + 0.5 * M_PI, 0.5 * M_PI);
+		float arc_lo = vb_arc(lo, n);
+		float arc_total = vb_arc(hi, n) - arc_lo;
+		if (arc_total <= 1e-6) {
+			continue;
+		}
+		uint occluded = 0u;
+		for (int side = 0; side < 2; side++) {
+			vec2 side_dir = side == 0 ? dir : -dir;
+			for (int j = 0; j < steps; j++) {
+				float dist_px = (float(j) + 0.5 + noise_b) * step_px;
+				vec2 offset = round(side_dir * dist_px);
+				if (dot(offset, offset) < 0.25) {
+					continue;
+				}
+				vec2 sample_uv = rendered_sample_uv(p_screen_pos + offset * params.half_screen_pixel_size);
+				float mip = (p_quality_level < SSAO_DEPTH_MIPS_ENABLE_AT_QUALITY_PRESET) ? 0.0 : max(0.0, log2(length(offset)) + p_mip_offset);
+				float sample_z = textureLod(source_depth_mipmaps, vec3(sample_uv, params.pass), mip).x;
+				vec3 front = NDC_to_view_space(sample_uv, sample_z) - p_pos;
+				// The slab's back: the same sample pushed away from the camera by the thickness.
+				vec3 back = front + normalize(front + p_pos) * thickness;
+				float t_front = atan(dot(front, tangent), dot(front, view));
+				float t_back = atan(dot(back, tangent), dot(back, view));
+				float t_min = clamp(min(t_front, t_back), lo, hi);
+				float t_max = clamp(max(t_front, t_back), lo, hi);
+				float s_min = (vb_arc(t_min, n) - arc_lo) / arc_total;
+				float s_max = (vb_arc(t_max, n) - arc_lo) / arc_total;
+				uint a = uint(clamp(round(s_min * float(VB_SECTORS)), 0.0, float(VB_SECTORS)));
+				uint b = uint(clamp(round(s_max * float(VB_SECTORS)), 0.0, float(VB_SECTORS)));
+				if (b > a) {
+					uint count = b - a;
+					occluded |= (count >= 32u ? 0xFFFFFFFFu : ((1u << count) - 1u)) << a;
+				}
+			}
+		}
+		float w = proj_n_len * arc_total;
+		vis_sum += w * (1.0 - float(bitCount(occluded)) / float(VB_SECTORS));
+		weight_sum += w;
+	}
+	return weight_sum > 0.0 ? vis_sum / weight_sum : 1.0;
+}
+#endif
 
 void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, out float r_weight, const vec2 p_pos, int p_quality_level, bool p_adaptive_base) {
 	vec2 pos_rounded = trunc(p_pos);
@@ -313,6 +421,7 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 	}
 
 	// adds a more high definition sharp effect, which gets blurred out (reuses left/right/top/bottom samples that we used for edge detection)
+#ifndef VISIBILITY_BITMASK // its slabs take the near neighbours too
 	if (!p_adaptive_base && (p_quality_level >= SSAO_DETAIL_AO_ENABLE_AT_QUALITY_PRESET)) {
 		// disable in case of quality level 4 (reference)
 		if (p_quality_level != 4) {
@@ -335,6 +444,7 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 			obscurance_sum += params.detail_intensity * dot(additional_obscurance, edgesLRTB);
 		}
 	}
+#endif
 
 	// Sharp normals also create edges - but this adds to the cost as well
 	if (!p_adaptive_base && (p_quality_level >= SSAO_NORMAL_BASED_EDGES_ENABLE_AT_QUALITY_PRESET)) {
@@ -364,6 +474,10 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 	norm_xy /= vec2(norm_xy_length, -norm_xy_length);
 	norm_xy_length *= SSAO_TILT_SAMPLES_AMOUNT;
 
+#ifdef VISIBILITY_BITMASK
+	obscurance_sum = 1.0 - vb_visibility(p_quality_level, normalized_screen_pos, pix_center_pos, pixel_normal, pixel_lookup_radius, mip_offset, upos);
+	weight_sum = 1.0;
+#else
 	// standard, non-adaptive approach
 	if ((p_quality_level != 3) || p_adaptive_base) {
 		for (int i = 0; i < number_of_taps; i++) {
@@ -408,6 +522,7 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 		}
 	}
 #endif
+#endif // VISIBILITY_BITMASK
 
 	// early out for adaptive base - just output weight (used for the next pass)
 	if (p_adaptive_base) {

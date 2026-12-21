@@ -122,6 +122,11 @@ static float _rt_surface_area(const AABB &p_aabb) {
 }
 
 bool RTDynamicScheduler::_try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget) {
+	if (admit_all) {
+		stats.builds++;
+		stats.build_triangles += p_item.triangle_count;
+		return true;
+	}
 	if (stats.get_updated() >= budgets.max_operations) {
 		return false;
 	}
@@ -134,6 +139,11 @@ bool RTDynamicScheduler::_try_rebuild(const RTSchedulerItem &p_item, bool p_igno
 }
 
 bool RTDynamicScheduler::_try_refit(const RTSchedulerItem &p_item) {
+	if (admit_all) {
+		stats.refits++;
+		stats.refit_triangles += p_item.triangle_count;
+		return true;
+	}
 	if (stats.get_updated() >= budgets.max_operations) {
 		return false;
 	}
@@ -225,31 +235,97 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 
 	uint32_t &cursor = viewport_cursor[p_frame.viewport_id];
 
+	// Items of one group (RTSchedulerItem::group) are linked first member to last; the first stands for the group.
+	group_next.resize(p_items.size());
+	group_tail.clear();
 	for (uint32_t i = 0; i < p_items.size(); i++) {
-		const RTSchedulerItem &item = p_items[i];
+		group_next[i] = UINT32_MAX;
+		_ensure_slot(p_items[i].slot);
+		if (p_items[i].group == 0) {
+			continue;
+		}
+		uint32_t *tail = group_tail.getptr(p_items[i].group);
+		if (tail) {
+			group_next[*tail] = i;
+			*tail = i;
+		} else {
+			group_tail.insert(p_items[i].group, i);
+		}
+	}
+	group_follower.resize(p_items.size());
+	for (uint32_t i = 0; i < p_items.size(); i++) {
+		group_follower[i] = 0;
+	}
+	for (uint32_t i = 0; i < p_items.size(); i++) {
+		if (group_next[i] != UINT32_MAX) {
+			group_follower[group_next[i]] = 1;
+		}
+	}
+
+	for (uint32_t i = 0; i < p_items.size(); i++) {
 		r_actions[i] = RT_SCHEDULER_HOLD;
-		_ensure_slot(item.slot);
-
-		Candidate candidate;
-		candidate.index = i;
-		candidate.order = item.slot - cursor;
-		const float visibility = MAX(p_estimator.get_visibility(item), RT_SCHEDULER_VISIBILITY_FLOOR);
-
-		if (item.needs_build || !_has_history(item)) {
-			candidate.score = visibility + (_has_history(item) ? 0.0f : RT_SCHEDULER_NEW_ITEM_SCORE_BONUS);
-			mandatory.push_back(candidate);
+		if (group_follower[i]) {
 			continue;
 		}
 
-		const uint64_t since_update = frame - slot_last_update[item.slot];
-		if (since_update == 0) {
-			continue; // Already updated this frame by another viewport (shared entry).
+		// Cluster BLASes are rebuilt every frame whatever is chosen: only the capture and merge feeding them are
+		// scheduled here, each frame, outside the budgets. A group with such a member updates whole, as groups do.
+		bool every_frame = false;
+		for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
+			every_frame = every_frame || p_items[m].every_frame;
 		}
-		const real_t radius = item.aabb.size.length() * 0.5f;
-		candidate.forced = since_update >= budgets.max_stale_frames || slot_last_center[item.slot].distance_to(item.aabb.get_center()) > radius;
-		if (!candidate.forced && p_estimator.should_hold(item)) {
-			stats.held++;
-			stats.invisible++;
+		if (every_frame) {
+			for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
+				const RTSchedulerItem &item = p_items[m];
+				const bool history = _has_history(item);
+				if (history && !item.needs_build && frame == slot_last_update[item.slot]) {
+					continue; // Already updated this frame by another viewport (shared entry).
+				}
+				r_actions[m] = (item.needs_build || !history) ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_REFIT;
+				_record(item, uint16_t(MAX(budgets.rebuild_interval_frames, 1u)), r_actions[m] == RT_SCHEDULER_REBUILD);
+				stats.every_frame++;
+			}
+			continue;
+		}
+
+		Candidate candidate;
+		candidate.index = i;
+		candidate.order = p_items[i].slot - cursor;
+		float visibility = RT_SCHEDULER_VISIBILITY_FLOOR;
+		bool build = false;
+		bool new_item = false;
+		bool updated_this_frame = false;
+		bool hold = true;
+		uint64_t since_update = 0;
+		for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
+			const RTSchedulerItem &item = p_items[m];
+			candidate.members++;
+			candidate.triangles += item.triangle_count;
+			visibility = MAX(visibility, p_estimator.get_visibility(item));
+			if (item.needs_build || !_has_history(item)) {
+				build = true;
+				new_item = new_item || !_has_history(item);
+				continue;
+			}
+			const uint64_t since = frame - slot_last_update[item.slot];
+			updated_this_frame = updated_this_frame || since == 0;
+			since_update = MAX(since_update, since);
+			const real_t radius = item.aabb.size.length() * 0.5f;
+			candidate.forced = candidate.forced || since >= budgets.max_stale_frames || slot_last_center[item.slot].distance_to(item.aabb.get_center()) > radius;
+			hold = hold && p_estimator.should_hold(item);
+		}
+
+		if (build) {
+			candidate.score = visibility + (new_item ? RT_SCHEDULER_NEW_ITEM_SCORE_BONUS : 0.0f);
+			mandatory.push_back(candidate);
+			continue;
+		}
+		if (updated_this_frame) {
+			continue; // Already updated this frame by another viewport (shared entry); a group updates as one.
+		}
+		if (!candidate.forced && hold) {
+			stats.held += candidate.members;
+			stats.invisible += candidate.members;
 			continue;
 		}
 		candidate.score = visibility * float(1 + MIN(since_update, uint64_t(budgets.max_stale_frames)));
@@ -264,18 +340,42 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 	uint32_t limited = 0;
 	const uint32_t interval = MAX(budgets.rebuild_interval_frames, 1u);
 
+	// A group is admitted whole, under the budget its members' triangles take together (or as the frame's first
+	// update of its kind, as single items are), and its members then take their own actions without further checks:
+	// holding some members would show them a frame or more behind the rest (a plant's parts off its stems).
+	const auto admit_group = [&](const Candidate &p_candidate, bool p_build) {
+		if (p_build) {
+			return stats.build_triangles == 0 || stats.build_triangles + p_candidate.triangles <= budgets.build_triangles;
+		}
+		return stats.refit_triangles == 0 || stats.refit_triangles + p_candidate.triangles <= budgets.update_triangles;
+	};
+
 	// The first build of the frame ignores the triangle budget, so oversized items are never starved.
 	const uint32_t mandatory_unvisited = _rt_visit_in_order(mandatory, [&](const Candidate &p_candidate) {
 		if (!budget_left()) {
 			return false;
 		}
-		const RTSchedulerItem &item = p_items[p_candidate.index];
-		if (_try_rebuild(item, stats.build_triangles == 0)) {
-			r_actions[p_candidate.index] = RT_SCHEDULER_REBUILD;
-			_record(item, _rt_initial_rebuild_countdown(item.slot, frame, interval), true);
-		} else {
-			limited++;
+		if (p_candidate.members > 1) {
+			if (!admit_group(p_candidate, true)) {
+				limited += p_candidate.members;
+				return true;
+			}
+			admit_all = true;
 		}
+		for (uint32_t m = p_candidate.index; m != UINT32_MAX; m = group_next[m]) {
+			const RTSchedulerItem &item = p_items[m];
+			if (admit_all && !item.needs_build && _has_history(item)) {
+				const RTSchedulerAction action = _try_update(item, interval);
+				_record(item, action == RT_SCHEDULER_REBUILD ? uint16_t(interval) : uint16_t(MAX(slot_rebuild_countdown[item.slot], uint16_t(2)) - 1), action == RT_SCHEDULER_REBUILD);
+				r_actions[m] = action;
+			} else if (_try_rebuild(item, stats.build_triangles == 0)) {
+				r_actions[m] = RT_SCHEDULER_REBUILD;
+				_record(item, _rt_initial_rebuild_countdown(item.slot, frame, interval), true);
+			} else {
+				limited++;
+			}
+		}
+		admit_all = false;
 		return true;
 	});
 
@@ -284,19 +384,34 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 		if (!budget_left()) {
 			return false;
 		}
-		const RTSchedulerItem &item = p_items[p_candidate.index];
-		const RTSchedulerAction action = _try_update(item, interval);
-		if (action == RT_SCHEDULER_REBUILD) {
-			_record(item, uint16_t(interval), true);
-		} else if (action == RT_SCHEDULER_REFIT) {
-			_record(item, uint16_t(MAX(slot_rebuild_countdown[item.slot], uint16_t(2)) - 1), false);
-		} else {
-			limited++;
+		if (p_candidate.members > 1) {
+			if (!admit_group(p_candidate, false)) {
+				limited += p_candidate.members;
+				return true;
+			}
+			admit_all = true;
 		}
-		r_actions[p_candidate.index] = action;
+		for (uint32_t m = p_candidate.index; m != UINT32_MAX; m = group_next[m]) {
+			const RTSchedulerItem &item = p_items[m];
+			const RTSchedulerAction action = _try_update(item, interval);
+			if (action == RT_SCHEDULER_REBUILD) {
+				_record(item, uint16_t(interval), true);
+			} else if (action == RT_SCHEDULER_REFIT) {
+				_record(item, uint16_t(MAX(slot_rebuild_countdown[item.slot], uint16_t(2)) - 1), false);
+			} else {
+				limited++;
+			}
+			r_actions[m] = action;
+		}
+		admit_all = false;
 		return true;
 	});
-	limited += mandatory_unvisited + optional_unvisited;
+	for (uint32_t i = 0; i < mandatory_unvisited; i++) {
+		limited += mandatory[i].members;
+	}
+	for (uint32_t i = 0; i < optional_unvisited; i++) {
+		limited += optional[i].members;
+	}
 	stats.held += limited;
 	stats.budget_limited += limited;
 

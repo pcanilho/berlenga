@@ -33,6 +33,7 @@
 #include "core/math/convex_hull.h"
 #include "core/object/class_db.h"
 #include "core/templates/pair.h"
+#include "scene/resources/multimesh.h"
 #include "scene/resources/surface_tool.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -2014,7 +2015,7 @@ RID ArrayMesh::get_rid() const {
 }
 
 AABB ArrayMesh::get_aabb() const {
-	return aabb;
+	return parts_aabb == AABB() ? aabb : (aabb == AABB() ? parts_aabb : aabb.merge(parts_aabb));
 }
 
 void ArrayMesh::clear_surfaces() {
@@ -2291,6 +2292,74 @@ Ref<ArrayMesh> ArrayMesh::get_shadow_mesh() const {
 	return shadow_mesh;
 }
 
+void ArrayMesh::set_parts(const TypedArray<MultiMesh> &p_parts) {
+	parts.clear();
+	parts_aabb = AABB();
+	TypedArray<RID> rids;
+	for (int i = 0; i < p_parts.size(); i++) {
+		const Ref<MultiMesh> mm = p_parts[i];
+		if (mm.is_valid()) {
+			parts.push_back(mm);
+			rids.push_back(mm->get_rid());
+			const AABB box = mm->get_aabb();
+			parts_aabb = parts_aabb == AABB() ? box : parts_aabb.merge(box);
+		}
+	}
+	RS::get_singleton()->mesh_set_parts_thinning(mesh, parts_thinning);
+	RS::get_singleton()->mesh_set_parts(mesh, rids);
+}
+
+void ArrayMesh::set_parts_thinning(float p_keep_per_level) {
+	parts_thinning = CLAMP(p_keep_per_level, 0.375f, 1.0f);
+	RS::get_singleton()->mesh_set_parts_thinning(mesh, parts_thinning);
+}
+
+float ArrayMesh::get_parts_thinning() const {
+	return parts_thinning;
+}
+
+void ArrayMesh::_update_ray_planes() {
+	if (ray_planes.is_null() || ray_planes_error <= 0.0f) {
+		ray_planes_records.unref();
+		RS::get_singleton()->mesh_set_parts_ray_planes(mesh, RID(), 0.0f);
+		return;
+	}
+	if (ray_planes_records.is_null()) {
+		ray_planes_records.instantiate();
+		ray_planes_records->set_transform_format(MultiMesh::TRANSFORM_3D);
+		ray_planes_records->set_instance_count(1);
+		ray_planes_records->set_instance_transform(0, Transform3D());
+	}
+	ray_planes_records->set_mesh(ray_planes);
+	RS::get_singleton()->mesh_set_parts_ray_planes(mesh, ray_planes_records->get_rid(), ray_planes_error);
+}
+
+void ArrayMesh::set_ray_planes(const Ref<Mesh> &p_planes) {
+	ray_planes = p_planes;
+	_update_ray_planes();
+}
+
+Ref<Mesh> ArrayMesh::get_ray_planes() const {
+	return ray_planes;
+}
+
+void ArrayMesh::set_ray_planes_error(float p_error) {
+	ray_planes_error = MAX(p_error, 0.0f);
+	_update_ray_planes();
+}
+
+float ArrayMesh::get_ray_planes_error() const {
+	return ray_planes_error;
+}
+
+TypedArray<MultiMesh> ArrayMesh::get_parts() const {
+	TypedArray<MultiMesh> out;
+	for (int i = 0; i < parts.size(); i++) {
+		out.push_back(parts[i]);
+	}
+	return out;
+}
+
 void ArrayMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_blend_shape", "name"), &ArrayMesh::add_blend_shape);
 	ClassDB::bind_method(D_METHOD("get_blend_shape_count"), &ArrayMesh::get_blend_shape_count);
@@ -2329,6 +2398,14 @@ void ArrayMesh::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_shadow_mesh", "mesh"), &ArrayMesh::set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("get_shadow_mesh"), &ArrayMesh::get_shadow_mesh);
+	ClassDB::bind_method(D_METHOD("set_parts", "parts"), &ArrayMesh::set_parts);
+	ClassDB::bind_method(D_METHOD("get_parts"), &ArrayMesh::get_parts);
+	ClassDB::bind_method(D_METHOD("set_parts_thinning", "keep_per_level"), &ArrayMesh::set_parts_thinning);
+	ClassDB::bind_method(D_METHOD("get_parts_thinning"), &ArrayMesh::get_parts_thinning);
+	ClassDB::bind_method(D_METHOD("set_ray_planes", "planes"), &ArrayMesh::set_ray_planes);
+	ClassDB::bind_method(D_METHOD("get_ray_planes"), &ArrayMesh::get_ray_planes);
+	ClassDB::bind_method(D_METHOD("set_ray_planes_error", "error"), &ArrayMesh::set_ray_planes_error);
+	ClassDB::bind_method(D_METHOD("get_ray_planes_error"), &ArrayMesh::get_ray_planes_error);
 
 	ClassDB::bind_method(D_METHOD("_set_blend_shape_names", "blend_shape_names"), &ArrayMesh::_set_blend_shape_names);
 	ClassDB::bind_method(D_METHOD("_get_blend_shape_names"), &ArrayMesh::_get_blend_shape_names);
@@ -2341,6 +2418,10 @@ void ArrayMesh::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "blend_shape_mode", PROPERTY_HINT_ENUM, "Normalized,Relative"), "set_blend_shape_mode", "get_blend_shape_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NO_NODEPATH, "suffix:m"), "set_custom_aabb", "get_custom_aabb");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "shadow_mesh", PROPERTY_HINT_RESOURCE_TYPE, ArrayMesh::get_class_static()), "set_shadow_mesh", "get_shadow_mesh");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "parts", PROPERTY_HINT_ARRAY_TYPE, "MultiMesh"), "set_parts", "get_parts");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "parts_thinning", PROPERTY_HINT_RANGE, "0.375,1,0.125"), "set_parts_thinning", "get_parts_thinning");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ray_planes", PROPERTY_HINT_RESOURCE_TYPE, Mesh::get_class_static()), "set_ray_planes", "get_ray_planes");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_planes_error", PROPERTY_HINT_RANGE, "0,100,0.001,or_greater,suffix:m"), "set_ray_planes_error", "get_ray_planes_error");
 }
 
 void ArrayMesh::reload_from_file() {

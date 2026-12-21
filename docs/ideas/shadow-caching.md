@@ -68,7 +68,7 @@ stayed cached.
    part of a cached cascade too).
 2. **Scrolling, paged still part** (Insomniac scrolling plus Unreal's per-page invalidation): the cascade window is
    already snapped to whole texels, so a camera move shifts it by whole texels. The still layer is copied across by
-   that shift (two layers per cascade, ping-pong, so the copy never reads what it writes) and only the 128x128-texel
+   that shift (within the layer, through one scratch texture per light: see Memory below) and only the 128x128-texel
    pages that are newly exposed or whose still casters changed are drawn again, each run of pages as one rectangle
    with a projection of its own and only the casters over it. A page's still casters are summed into a signature
    (instance, its update version), so a caster that moves, comes, goes, changes mesh or material, or swaps by
@@ -118,7 +118,7 @@ Settings: `rendering/lights_and_shadows/directional_shadow/near_cascades_cached`
   mean 1,573 to 1,729; at the real sun's rate the max stays about 3,500 (one far cascade drawn whole). Worst tile
   46.1 dB. The PC decides whether the higher mean costs more than the lower peaks save.
 - Spread rebuild (`cached_sun_turn_spread_frames`, 4): a cascade about to follow the light keeps its layer while
-  the new one is drawn into a third texture in bands of page rows (each band about an even share of the casters
+  the new one is drawn into another texture of the light's pool in bands of page rows (each band about an even share of the casters
   left to draw), then takes over with its page signatures, so pages that changed meanwhile are drawn again then.
   The light's turn per frame is measured; a build starts so it ends as the old layer's hold runs out, aimed at the
   direction half a hold past that, so the new layer leads by half a hold when it takes over and lasts one and a
@@ -157,6 +157,27 @@ instance covers; instance shader parameters bump the version too (they may shape
 Cloud result (bench defaults, 4 cascades, plants sway 0.02 m, 240 frames, means after frame 100): shadow objects
 1,730 -> 1,161, primitives 1.23 M -> 0.50 M (uncached 4,059 / 1.86 M). Worst 256 px tile against uncached 45.6 dB
 with and without the bound (the turning sun's margin, unchanged); bound against no bound 61.5 dB.
+
+## Rigged trees: a bound from their bone poses (15 Dec 2026)
+
+TreeWind3D trees sway by their bones: it rewrites their MultiMesh records (bones_per_instance records per tree) every
+frame they are solved, which marked them changed, so every cascade redrew them every frame whatever their texel. UE 5.7
+bounds skinned Nanite foliage from its skinning matrices rather than a worst-case World Position Offset
+(https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage); the same here. TreeGenerator stores
+each bone's reach (`tree_bone_reach`: the furthest vertex skinned to it, from its pivot). For a solved pose a vertex
+v of bone b moves |P_b v - v| <= |P_b c - c| + |M_b - I| |v - c| with c the pivot, |M - I| the spectral norm
+(sqrt(3 - trace) for a rotation); blended vertices move no more than their largest bone. TreeWind3D adds the leaf
+flutter's most (0.32 x flutter_size x flutter_amount), takes the largest tree per MultiMesh and publishes it as
+`vertex_motion_bound` through `VegetationMotionBound::settle()`. The scene cull then treats record writes on a
+MultiMesh with instance bones and a bound as sway (no version bump, no moved frame), so `_shadow_caster_moving()`
+keeps it in cascades whose texel is over four times the bound. Snapped, flattened or thrown trees are damage, not
+sway: left out of the bound, they bump the instance once. The GPU cull grows the trees' boxes by the same bound.
+Checked by CPU skinning the solved records (hazel, oak, birch at 10 and 22 m/s): the move is 0.49-0.98 of the
+published bound, mean 0.8. Shadow bench `--rigged=320` (hazels in 16 MultiMeshes over 1.6 km, 2 km shadow
+distance, lavapipe, 160 frames): shadow primitives 62.1 M -> 44.5 M, draw calls 301 -> 222; frame 150 byte-identical
+with and without the bound (55.5 dB against uncached, the cache's usual sampling). Shadow objects p95 rose (680 ->
+1,191): a bound stepping up redraws the pages its cell covers. Large crowns keep large bounds (an oak's pose moves
+4-9 m from rest at 10 m/s), so they stay moving casters except in the coarsest cascades.
 
 ## Near cascades on grass: different sampling, not a loss (7 Dec 2026)
 
@@ -218,3 +239,50 @@ What the newest sources do about non-cacheable casters:
   (per cascade z), and LOD (each cascade's own texel LOD, chosen in the cull).
 - Proof: byte-identical atlas against four passes with the cache off and on (rt_memory-style identity on the
   shadow_cache bench), then the meadow PC job (draws and ms per cascade).
+
+### Single-pass cascades: built (8 Dec)
+- Setting `rendering/lights_and_shadows/directional_shadow/single_pass_cascades` (on). A light's cached cascades
+  copy their layers in first, then draw what moves in one render pass over their atlas region.
+- The cascades' scene data sit in a ShadowViews storage buffer (set 1 binding 49, std140: four clip rectangles,
+  then one SceneData per cascade). Instance flags bits 0-1 carry the cascade; bit 16 says a culled MultiMesh
+  record takes it from CullListViews (binding 48, the plants' cull layout). Spec constant bit 16 of packed_1.
+- Depth bias, normal bias and pancaking come from each cascade's own scene data, LOD from each cascade's list, so
+  nothing per cascade is lost.
+- Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw; MultiMesh
+  and cluster draws keep their own until the multi-view cull jobs land. A/B env BERLENGA_SHADOW_VIEW_MERGE=0.
+- Cloud proof (shadow_cache bench, cached, sun turning 0.05 deg a frame, 170 frames): off, on, and on without
+  merging are byte-identical; shadow draw calls 57.9 -> 45.3 a frame (-22%). Render passes per light 4 -> 1.
+- Next: the multi-view MultiMesh cull jobs (one job, several cascades, records tagged per view), then the meadow
+  on the 4090.
+- Multi-view MultiMesh jobs (on the plants' cull layout, PR 441): a culled MultiMesh in several cascades of a
+  merged pass is one cull job whose JobViews are the cascades (one a MultiMesh is not in rejects every record), one
+  indirect draw per LOD band for all of them; each record's cascade is read from CullListViews. Each view keeps the
+  bands its own job would have (JobView pads clamp the band), so LODs are unchanged. Cluster draws are skipped for
+  such jobs (their lists interleave views). A/B env BERLENGA_SHADOW_VIEW_JOBS=0.
+- Grass bench (meadow, cached, 150 frames, lavapipe): jobs on and off are byte-identical to each other; against
+  separate passes about 70-230 pixels of 518,400 differ by at most 16/255, worst 256 px tile 66 dB (gate 45), and
+  two runs of separate passes are byte-identical, so it is not run-to-run noise. Thin blades' edges land on
+  samples a hair differently once each cascade's projection is mapped into its rectangle of the region (the same
+  to_rect the cached pages use); a large-mesh scene (shadow_cache bench) shows no such pixel.
+
+## Memory: a pool per light (14 Dec)
+
+The first version made three full-size textures for each of the light's four cascade slots the moment a sun was
+cached (12 layers, 96 MB a sun with a 4096 atlas and 16-bit depth, 384 MB with 8192), whatever the light's split count,
+so a cascade could scroll from one texture into a second while a third was made ahead. What is needed is less, and is
+what Unreal's virtual shadow maps do with one physical page pool sized to the pages in use (Epic, "Virtual Shadow
+Maps", UE 5 docs: r.Shadow.Virtual.MaxPhysicalPages; cached static pages live in that same pool) rather than a fixed
+set per map:
+
+- One pool of single textures per light (8 slots), each made the first time it is drawn into. The scene cull hands
+  them out: a cached cascade holds one; a layer being made ahead for a turned light takes the first slot nobody
+  holds, and the old one is free again once it takes over.
+- A scroll stays within the cascade's texture: what both windows share goes to one scratch texture per light and
+  back, moved (a copy's source and destination may not overlap in one image), the two copies Insomniac's CSM
+  scrolling made per cascade (Acton, SIGGRAPH 2012 Advances), so the second texture per cascade is gone.
+- Bench (shadow_cache, lavapipe, 4096 atlas): every shot byte-identical to the three-texture version (sun 0.008 and
+  0.002 degrees a frame, 4 cascades; 0.008 with 2). Textures made: 4 cascades 12 to 8 (fast sun) and 9 (real
+  rate: up to four cascades make a layer ahead at once, one starting per frame); 2 cascades 12 to 2. RD total
+  163.8 to 131.8 / 139.1 MB, and 257.6 to 97.6 MB with 2 cascades.
+- What is left: the layers made ahead. Fewer at once (one build at a time) would cap a 4-cascade sun at 6, but
+  holds an old layer longer; not done without a tile test.

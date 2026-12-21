@@ -82,6 +82,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 		{ "grass_ground_view", "vec4" },
 		{ "grass_ground_dry", "vec4" },
 		{ "grass_ground_params", "vec4" },
+		{ "grass_canopy", "vec4" },
 		{ "crop_ground_map", "sampler2D" },
 		{ "crop_ground_plots", "sampler2D" },
 		{ "crop_ground_rect", "vec4" },
@@ -117,6 +118,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 		{ "vegetation_far_shade", "float" },
 		{ "vegetation_near_radius", "float" },
 	};
+	GLOBAL_DEF("rendering/vegetation/grass_cast_shadows", true); // Per frame (GrassField3D::_follow_blade_shadows()).
 	for (const auto &g : globals) {
 		Dictionary d;
 		d["type"] = g.type;

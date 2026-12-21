@@ -387,6 +387,10 @@ private:
 		int segment = 0; // Segment of a split stem.
 		int group = 0; // First bone of its axis.
 		double compliance = 0.0; // Radians per N m at its base.
+		// Along the bone: the share of its bend reached by each node's end (offset from the pivot, share), from its
+		// compliance profile; a branch off it inherits the share at its fork (RIG_ATTACH).
+		LocalVector<Vector2> bend_profile;
+		float attach = 1.0f;
 		bool stem = false;
 		// Accumulated over everything the bone carries: drag area (and its first moment), mass
 		// (and its first and second moments).
@@ -463,13 +467,13 @@ private:
 	LocalVector<ShootSite> shoot_sites;
 	bool shoots_on = false; // This build places its leafy twigs as shoots.
 	LocalVector<Vector4> shoot_occluders; // Leaf area of the placed shoots (centre, area) for the crown occlusion.
-	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build, set as the mesh's meta tree_shoots.
+	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build; the MultiMeshes become the mesh's parts.
 	static constexpr int SHOOT_PITCHES = 3;
 	static constexpr int SHOOT_COUNTS = 3; // Leaf count classes: two or fewer, three to five, six and more.
 	static constexpr int SHOOT_LENGTHS = 2;
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
-	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base);
+	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();
 	// Bracket fungi (trees.md 5g): fruiting bodies of wood-decay fungi on veteran trees, snags and
@@ -604,6 +608,9 @@ public:
 		for (BarkSet &b : shared_bark_sets) {
 			b = BarkSet();
 		}
+		for (Ref<Texture2D> &t : loaded_bark_textures) {
+			t.unref();
+		}
 		MutexLock lock(shared_shader_mutex);
 		shared_shaders.clear();
 	}
@@ -636,8 +643,11 @@ private:
 	// at the pruned, area-kept LOD 1 leaves; LOD 0 lives only in the near mesh.
 	bool far_lod1 = true;
 	// Instanced shoots (trees.md 9j, Paulo's pick 14 Dec): a broadleaf near mesh's leafy twigs drawn as a dozen shoot
-	// prototypes placed by transform (meta tree_shoots), not as each leaf's own vertices. On by default.
+	// prototypes placed by transform (the mesh's parts, ArrayMesh.parts), not as each leaf's own vertices. On by default.
 	bool shoot_instancing = true;
+	// Far meshes with instanced shoots carry three crossed opacity-micromap planes of their shoots (ArrayMesh.ray_planes,
+	// PlantGenerator::add_ray_planes()): the path tracer's last level of a far tree (plant-assemblies.md step 7d). On by default.
+	bool ray_planes = true;
 	// Cloud and other memory-bound still shots: far meshes start one LOD level further (the second: 15% of the leaves,
 	// wood from a centimetre, no bark relief), a quarter of the far memory. Off by default: the path tracer shows the
 	// fine shoots' shade in a crown (an olive's lit up without them).
@@ -804,6 +814,9 @@ public:
 	// The live shared shader for a tree shader loaded from the world cache (its meta _tree_shader_key holds the code it
 	// was shared under): one Shader object per code across cached and grown trees, and its fire code when a fire publishes.
 	static Ref<Shader> shared_shader_for_loaded(const Ref<Shader> &p_loaded);
+	// The live bark or moss texture (shared by every generator in the process) for one in a set loaded from the
+	// world cache, by its _tree_bark_texture key; the first loaded copy stands for it until a generator builds it.
+	static Ref<Texture2D> shared_texture_for_loaded(const Ref<Texture2D> &p_loaded);
 	// The share of a crown's lobes kept with p_leaves of its leaves on (Beer's law over leaves and wood, trees.md 8h);
 	// the crown hull and VegetationField3D's far trees thin by it alike.
 	static float crown_cover_share(float p_leaves);
@@ -1042,7 +1055,7 @@ public:
 	static constexpr float MOSS_SHELL_MIN_RADIUS = 0.05f;
 	static constexpr float BARK_TILE = 0.4f; // Metres of bark one texture tile covers.
 	static constexpr float LICHEN_TILE = 0.6f; // Metres of bark the lichen layer's tile covers.
-	static constexpr int RIG_STRIDE = 18;
+	static constexpr int RIG_STRIDE = 19;
 	// Rig record layout (Mesh meta "tree_rig", RIG_STRIDE floats per bone).
 	enum RigField {
 		RIG_PARENT,
@@ -1063,6 +1076,9 @@ public:
 		RIG_DIR_Z,
 		RIG_GROUP, // First bone of its stem (segments sway as one mode), else the bone itself.
 		RIG_MASS, // kg carried.
+		// The share of its parent's bend the bone's pivot takes: the parent's rotation where it forks off (Euler-Bernoulli,
+		// the integral of M / E I from the parent's base to the fork), 1 at the parent's tip.
+		RIG_ATTACH,
 	};
 
 private:
@@ -1179,8 +1195,9 @@ private:
 	// every generator (each new generator rebuilt them, about half a second a kind).
 	static BarkSet shared_bark_sets[BARK_MAX + 1]; // BARK_MAX: the moss set.
 	static Mutex shared_bark_mutex;
+	static Ref<Texture2D> loaded_bark_textures[(BARK_MAX + 1) * 3]; // Copies from loaded sets, by _tree_bark_texture.
 	static bool _shared_bark_get(int p_slot, BarkSet &r_set);
-	static void _shared_bark_put(int p_slot, const BarkSet &p_set);
+	static void _shared_bark_put(int p_slot, BarkSet &r_set);
 	const BarkSet &_moss_set();
 	static BarkKind _bark_kind(Preset p_preset);
 	static float _bark_tile_of(BarkKind p_kind) { return p_kind == BARK_CORK ? 1.2f : (p_kind == BARK_PINASTER ? 1.8f : BARK_TILE); } // Metres one tile of this family covers.
@@ -1320,6 +1337,8 @@ public:
 	float get_near_leaf_range() const { return near_leaf_range; }
 	void set_shoot_instancing(bool p_on) { shoot_instancing = p_on; }
 	bool get_shoot_instancing() const { return shoot_instancing; }
+	void set_ray_planes(bool p_on) { ray_planes = p_on; }
+	bool get_ray_planes() const { return ray_planes; }
 	void set_near_leaf_detail(bool p_on) {
 		near_leaf_detail = p_on;
 		mesh_cache.clear();

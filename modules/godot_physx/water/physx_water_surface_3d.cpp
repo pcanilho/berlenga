@@ -44,6 +44,10 @@
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "modules/modules_enabled.gen.h" // MODULE_TERRAIN_DEFORM_ENABLED
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+#include "modules/terrain_deform/world_cache.h"
+#endif
 #include "core/os/thread.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -112,6 +116,9 @@ shader_type spatial;
 render_mode blend_mix, cull_disabled, unshaded, fog_disabled, depth_test_disabled, depth_draw_never, shadows_disabled, rt_vertex_static;
 #elif defined(UNDERWATER_SURFACE)
 render_mode blend_mix, cull_disabled, unshaded, fog_disabled, depth_draw_never, shadows_disabled;
+#elif defined(BREAKER_LIP) && defined(RT) && defined(BREAKER_LIP_GPU)
+// The rings are shaped in vertex() from a texture rewritten every tick: captured every frame.
+render_mode cull_disabled, rt_blas_rebuild, rt_vertex_dynamic;
 #elif defined(BREAKER_LIP) && defined(RT)
 render_mode cull_disabled, rt_blas_rebuild;
 #elif defined(RT)
@@ -254,6 +261,18 @@ uniform sampler2D shore_wave_tex_b : hint_default_black, filter_linear, repeat_d
 uniform sampler2D shore_wave_tex_c : hint_default_black, filter_linear, repeat_disable;
 uniform vec2 shore_wave_omega = vec2(0.785, 0.695);
 uniform float shore_curl = 1.0;
+#if defined(BREAKER_LIP_GPU)
+// The plunging lips shaped here (physics/physx_3d/water/breakers_gpu): one record of four texels per ring of the
+// lip (PhysXWaterSurface3D::_breakers_compute()), 256 records a row; the mesh is ring slots whose UV2 is (slot,
+// vertex in the ring), lip_samples + 1 vertices along the top and as many back underneath.
+uniform sampler2D lip_rings_tex : filter_nearest, repeat_disable;
+uniform int lip_samples = 8;
+// physics/physx_3d/water/breakers_gpu_root: each ring moved so its root sits on the surface this frame draws (the
+// crest heights come from the CPU readbacks, a frame or more behind the GPU's).
+uniform bool lip_root_on_surface = false;
+// physics/physx_3d/water/breakers_gpu_splash: each slot carries a second tube, the splash-up the landed jet throws.
+uniform bool lip_splash = false;
+#endif
 uniform float shore_groups = 1.0;
 const float BREAKER = 0.78;
 // World XZ both height fields are centered on (set by PhysXWaterSurface3D).
@@ -1868,6 +1887,97 @@ void fragment() {
 
 void vertex() {
 	v_roller = 0.0;
+#if defined(BREAKER_LIP) && defined(BREAKER_LIP_GPU)
+	// The ring this vertex belongs to, from its record: the same cross-section PhysXWaterSurface3D's CPU build
+	// makes (a throw of u for tau_max, falling under gravity, riding the face below, sinking once landed).
+	{
+		int slot = int(UV2.x + 0.5);
+		int idx = int(UV2.y + 0.5);
+		ivec2 rc = ivec2((slot % 256) * 4, slot / 256);
+		vec4 r0 = texelFetch(lip_rings_tex, rc, 0);
+		vec4 r1 = texelFetch(lip_rings_tex, rc + ivec2(1, 0), 0);
+		vec4 r2 = texelFetch(lip_rings_tex, rc + ivec2(2, 0), 0);
+		vec4 r3 = texelFetch(lip_rings_tex, rc + ivec2(3, 0), 0);
+		vec3 crest = r0.xyz;
+		if (lip_root_on_surface && r0.w > -0.5) {
+			// The surface's height at the crest as this frame draws it (the node's height plus surface_offset(),
+			// read at the crest's rest point as _sample_height_at() reads its readbacks).
+			crest.y = MODEL_MATRIX[3].y + surface_offset(crest.xz).y;
+		}
+		vec3 up = vec3(0.0, 1.0, 0.0);
+		vec3 p = crest;
+		vec3 n = up;
+		float white = 0.0;
+		vec3 dir = vec3(r1.x, 0.0, r1.y);
+		int k = max(lip_samples, 1);
+		bool splash = lip_splash && idx >= 2 * (k + 1);
+		if (splash) {
+			// The splash-up (Peregrine 1983; Bonmarin 1989; Erinin et al. 2023): water the landed jet throws back up
+			// ahead of where it touched down. Parcels leave the touchdown point as it travels with the crest, each
+			// rising as high as the crest the jet fell from (Bonmarin's first splash-up "can rise as high as the
+			// original plunging crest elevation": vertical speed g tau_hit) and running ahead of the crest at 0.6 of
+			// the jet's own lead (the splash toe at 1.25-1.37 of the crest's speed, the jet tip at 1.45-1.53: Erinin
+			// et al. 2023, table 2 and 3). The sheet is where the parcels launched over the last splash_age are now.
+			const float g = 9.81;
+			int i2 = idx - 2 * (k + 1);
+			bool outer_side = i2 <= k;
+			int jj = outer_side ? i2 : 2 * k + 1 - i2;
+			float f = float(jj) / float(k);
+			float u = r1.z;
+			float tau_hit = r1.w;
+			float w0 = g * tau_hit;
+			float span = min(r3.z, 2.0 * w0 / g);
+			float th = r3.w * (1.0 - 0.5 * f);
+			if (r0.w > 0.5 && span > 0.0 && th > 0.005) {
+				float a = span * f;
+				float v = 0.6 * u;
+				vec3 land = crest + dir * (u * tau_hit) - up * (0.5 * g * tau_hit * tau_hit);
+				p = land + dir * (v * a) + up * (w0 * a - 0.5 * g * a * a);
+				n = normalize(dir * (w0 - g * a) - up * v);
+				white = 1.0;
+				if (!outer_side) {
+					p -= n * max(th, 0.02);
+					n = -n;
+				}
+			} else {
+				p = vec3(uintBitsToFloat(0x7fc00000u)); // no splash on this ring: its triangles drop out
+			}
+		} else if (r0.w > 0.5) {
+			const float g = 9.81;
+			bool outer_side = idx <= k;
+			int jj = outer_side ? idx : 2 * k + 1 - idx;
+			float f = float(jj) / float(k);
+			float u = r1.z;
+			float tau = r1.w * f;
+			float hc = r2.x;
+			float sink = r2.y;
+			float th = max(r2.z * (1.0 - 0.75 * f), 0.02);
+			float grow = r2.w;
+			white = clamp(0.05 + 0.75 * f * f * f * grow + sink, 0.0, 1.0);
+			n = normalize(dir * (g * tau) + up * u);
+			p = crest + dir * (u * tau) - up * (0.5 * g * tau * tau + sink * 0.8 * hc * f);
+			float ph = min(u * tau / r3.x, 1.0) * PI;
+			float face_y = crest.y - hc * (1.0 - pow(0.5 + 0.5 * cos(ph), r3.y));
+			p.y = max(p.y, face_y + th + 0.03);
+			if (!outer_side) {
+				p -= n * th;
+				p.y = max(p.y, face_y + 0.01);
+				n = -n;
+			}
+		} else if (r0.w < -0.5) {
+			p = vec3(uintBitsToFloat(0x7fc00000u)); // an empty slot: its triangles drop out
+		}
+		vec3 along = normalize(vec3(dir.z, 0.0, -dir.x) + vec3(1e-6, 0.0, 0.0));
+		vec3 t = along - n * dot(n, along);
+		t = dot(t, t) > 1e-8 ? normalize(t) : vec3(1.0, 0.0, 0.0);
+		mat4 inv_model = inverse(MODEL_MATRIX);
+		VERTEX = (inv_model * vec4(p, 1.0)).xyz;
+		NORMAL = normalize((inv_model * vec4(n, 0.0)).xyz);
+		TANGENT = normalize((inv_model * vec4(t, 0.0)).xyz);
+		BINORMAL = cross(NORMAL, TANGENT);
+		UV = vec2(white, 0.0);
+	}
+#endif
 #if defined(BREAKER_LIP)
 	// UV.x is the lip's white water (UV.y unused); the vertex is where it is drawn.
 	v_lip = 1.0;
@@ -3656,6 +3766,7 @@ void PhysXWaterSurface3D::contract_water_impulse(const Vector3 &p_position, floa
 }
 
 PhysXWaterSurface3D::~PhysXWaterSurface3D() {
+	_breakers_stop_thread();
 	_clear_body_foam();
 	_clear_cascades();
 }
@@ -3829,6 +3940,7 @@ static float _shore_cg(float p_omega, float p_h) {
 // breaking bore. Where the water is deeper than a quarter wavelength the
 // shore waves fade out and the FFT ocean carries the sea alone.
 void PhysXWaterSurface3D::_bake_shore_waves() {
+	_breakers_join(); // (the lips' build reads it)
 	shore_bake_serial++;
 	const int n = grid_resolution;
 	if (!shore_waves || cell_depth.size() != n * n || n < 4) {
@@ -4302,12 +4414,16 @@ static float _front_winding() {
 // The lips' material: the built-in water shader compiled with BREAKER_LIP and the surface material's
 // parameters, so it shades like the water but never moves its vertices (the path tracer then reads the mesh
 // directly instead of capturing it). A custom water_material draws the lips itself (vertex colour alpha 0).
+String PhysXWaterSurface3D::_breaker_defines() const {
+	return breaker_gpu_on ? String("#define BREAKER_LIP\n#define BREAKER_LIP_GPU\n") : String("#define BREAKER_LIP\n");
+}
+
 Ref<Material> PhysXWaterSurface3D::_breaker_material() {
 	if (water_material.is_null() || water_material->get_shader().is_null() || water_material->get_shader()->get_code() != _water_src()) {
 		return water_material;
 	}
 	if (breaker_material.is_null()) {
-		Ref<Shader> shader = water_shared_shader(String("#define BREAKER_LIP\n") + _water_src());
+		Ref<Shader> shader = water_shared_shader(_breaker_defines() + _water_src());
 		breaker_material.instantiate();
 		breaker_material->set_shader(shader);
 		List<PropertyInfo> uniforms;
@@ -4348,27 +4464,128 @@ struct _LipSlice {
 	_FORCE_INLINE_ const T &operator[](int p_index) const { return ptr[p_index]; }
 };
 
+// The lips' build, split so it can run on its own thread (physics/physx_3d/water/breakers_thread): _breakers_kick()
+// reads what only the main thread may (the transform, the time) and starts _breakers_compute(), which fills
+// breaker_job from the surface's grids and readbacks alone; _breakers_join() waits for it, and _breakers_apply()
+// hands the mesh and the spray to the scene. Every place that rebuilds a grid the compute reads joins first, so the
+// compute sees one tick's state, the same as it did on the physics thread.
 void PhysXWaterSurface3D::_update_breakers() {
+	_breakers_join();
+	_breakers_apply();
+	_breakers_kick();
+	if (!breaker_thread_on) {
+		_breakers_join();
+		_breakers_apply();
+	}
+}
+
+// The switches are read every frame, so a bench can time them against each other in one launch.
+void PhysXWaterSurface3D::_breakers_read_settings() {
+	const bool thread_on = bool(GLOBAL_GET("physics/physx_3d/water/breakers_thread"));
+	if (!thread_on && breaker_thread.is_started()) {
+		_breakers_stop_thread();
+	}
+	breaker_thread_on = thread_on;
+	breaker_gpu_samples = CLAMP(int(GLOBAL_GET("physics/physx_3d/water/breakers_gpu_samples")), 2, 32);
+	breaker_gpu_root = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu_root"));
+	breaker_gpu_splash = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu_splash"));
+	breaker_spacing = CLAMP(float(GLOBAL_GET("physics/physx_3d/water/breakers_crest_spacing")), 0.05f, 0.5f);
+	const bool gpu_on = bool(GLOBAL_GET("physics/physx_3d/water/breakers_gpu"));
+	if (gpu_on != breaker_gpu_on) {
+		breaker_gpu_on = gpu_on;
+		if (breaker_material.is_valid() && water_material.is_valid() && water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src()) {
+			breaker_material->set_shader(water_shared_shader(_breaker_defines() + _water_src()));
+		}
+	}
+}
+
+void PhysXWaterSurface3D::_breakers_kick() {
+	BreakerJob &j = breaker_job;
+	j.time = (float)Math::fmod(water_time, 3600.0);
+	j.to_local = get_global_transform().affine_inverse();
+	// Read once here: the node's transform is not read from other threads.
+	j.origin_y = get_global_position().y;
+	j.winding = _front_winding();
+	j.enabled = shore_waves && shore_wave_curl > 0.0f && is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
+	_breakers_read_settings();
+	j.gpu = breaker_gpu_on;
+	j.slot_capacity = breaker_gpu_capacity;
+	j.spacing = breaker_spacing;
+	j.pending = true;
+	if (!breaker_thread_on) {
+		_breakers_compute();
+		return;
+	}
+	if (!breaker_thread.is_started()) {
+		breaker_thread_quit.clear();
+		breaker_thread.start(&PhysXWaterSurface3D::_breakers_thread_main, this);
+	}
+	breaker_busy = true;
+	breaker_go.post();
+}
+
+void PhysXWaterSurface3D::_breakers_thread_main(void *p_self) {
+	PhysXWaterSurface3D *self = static_cast<PhysXWaterSurface3D *>(p_self);
+	while (true) {
+		self->breaker_go.wait();
+		if (self->breaker_thread_quit.is_set()) {
+			break;
+		}
+		self->_breakers_compute();
+		self->breaker_done.post();
+	}
+}
+
+void PhysXWaterSurface3D::_breakers_join() {
+	if (breaker_busy) {
+		breaker_done.wait();
+		breaker_busy = false;
+	}
+}
+
+void PhysXWaterSurface3D::_breakers_stop_thread() {
+	_breakers_join();
+	if (breaker_thread.is_started()) {
+		breaker_thread_quit.set();
+		breaker_go.post();
+		breaker_thread.wait_to_finish();
+	}
+}
+
+void PhysXWaterSurface3D::_breakers_compute() {
+	BreakerJob &j = breaker_job;
 	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	j.hide = false;
+	j.surface = RenderingServerTypes::SurfaceData();
+	j.has_mesh = false;
+	j.spray_points.clear();
+	j.spray_dirs.clear();
+	j.spray_weights.clear();
+	j.spray_rate = 0.0f;
+	j.spray_speed = 0.0f;
+	j.points = 0;
+	j.vertices = 0;
+	j.triangles = 0;
 	const int n = grid_resolution;
-	bool ready = shore_waves && shore_wave_curl > 0.0f && is_inside_tree() && !Engine::get_singleton()->is_editor_hint() && cell_depth.size() == n * n && shore_iribarren.size() == n * n;
+	bool ready = j.enabled && cell_depth.size() == n * n && shore_iribarren.size() == n * n;
 	for (int t = 0; ready && t < SHORE_TRAINS; t++) {
 		ready = shore_phase[t].size() == n * n && shore_height[t].size() == n * n && shore_stage[t].size() == n * n && shore_grad_x[t].size() == n * n && shore_grad_z[t].size() == n * n;
 	}
 	if (!ready) {
-		_hide_breakers();
+		j.hide = true;
+		j.compute_ms = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0f;
 		return;
 	}
 	const float g = 9.81f;
-	const float time = (float)Math::fmod(water_time, 3600.0);
+	const float time = j.time;
 	const Vector2 dom = active_domain_size;
-	const Transform3D to_local = get_global_transform().affine_inverse();
+	const Transform3D &to_local = j.to_local;
 	const Vector3 up(0, 1, 0);
 	// Cross-section samples from the crest to the lip's edge; the ring runs out along the top and back underneath.
 	constexpr int K = 8;
 	constexpr int RING = 2 * (K + 1);
-	// Crest spacing along the lip (m).
-	const float spacing = 0.2f;
+	// Crest spacing along the lip (m): physics/physx_3d/water/breakers_crest_spacing.
+	const float spacing = j.spacing;
 	// Droplets per second per metre of lip at full potential (Ihmsen's k_wc and k_ta).
 	const float k_wave_crest = 60.0f;
 	const float k_trapped_air = 220.0f;
@@ -4397,6 +4614,7 @@ void PhysXWaterSurface3D::_update_breakers() {
 		LocalVector<float> spray_weights;
 		LocalVector<float> spray_speeds;
 		int crest_points = 0;
+		float *rings = nullptr; // breakers_gpu: this piece's ring records (16 floats each), in place of the mesh
 	};
 	struct LipSegment {
 		int t = 0;
@@ -4406,13 +4624,15 @@ void PhysXWaterSurface3D::_update_breakers() {
 		float piece = 0.0f;
 		int first_vertex = 0;
 		int first_index = 0;
+		int first_slot = 0; // breakers_gpu
 	};
 	LocalVector<LipSegment> segments;
 	int vert_count = 0;
 	int index_count = 0;
-	const float winding = _front_winding();
-	// Read once here: the node's transform is not read from worker threads.
-	const float origin_y = get_global_position().y;
+	int slot_count = 0;
+	const bool gpu = j.gpu;
+	const float winding = j.winding;
+	const float origin_y = j.origin_y;
 
 	// This wave's height, stage and surf similarity at grid-relative p for train t (the material's
 	// shore_per_wave()): each wave breaks at its own place.
@@ -4475,6 +4695,20 @@ void PhysXWaterSurface3D::_update_breakers() {
 		const float hc = height * vary * inside; // crest to trough
 		if (alive < 0.02f || hc < 0.05f || k <= 1e-5f || !Math::is_finite(crest_y)) {
 			// Nothing thrown here: the ring shrinks to the crest, so the sheet tapers off.
+			if (o.rings != nullptr) {
+				float *rec = o.rings;
+				o.rings += 16;
+				rec[0] = (float)crest.x;
+				rec[1] = (float)crest.y;
+				rec[2] = (float)crest.z;
+				rec[3] = 0.0f;
+				rec[4] = (float)dir.x;
+				rec[5] = (float)dir.z;
+				for (int q = 6; q < 16; q++) {
+					rec[q] = 0.0f;
+				}
+				return;
+			}
 			for (int r = 0; r < RING; r++) {
 				o.verts.push_back(crest_local);
 				push_normal(up_local);
@@ -4533,13 +4767,30 @@ void PhysXWaterSurface3D::_update_breakers() {
 				face_at[j] = face_y;
 			}
 		}
-		for (int j = 0; j <= K; j++) {
+		if (o.rings != nullptr) {
+			// The ring's record: what the lip shader needs to rebuild this cross-section at any sample count.
+			float *rec = o.rings;
+			o.rings += 16;
+			// The splash-up once the jet has landed (breakers_gpu_splash): the time since it touched down, from the
+			// stage at the CPU's own rate (the lip's flight tau_hit spans the 0.45 of stage it grows over), and its
+			// sheet's thickness, which lasts the droplet region's 0.29-0.40 of a wave period (Erinin et al. 2023).
+			float splash_age = -1.0f;
+			float splash_th = 0.0f;
+			if (landed) {
+				splash_age = (s - 0.45f) / 0.45f * tau_hit;
+				const float period = (float)Math::TAU / MAX(shore_omega[p_t], 1e-3f);
+				splash_th = 0.15f * hc * MIN(2.0f * w, 1.0f) * inside * (1.0f - Math::smoothstep(0.29f * period, 0.40f * period, splash_age));
+			}
+			const float vals[16] = { (float)crest.x, (float)crest.y, (float)crest.z, 1.0f, (float)dir.x, (float)dir.z, u, tau_max, hc, sink, thick, grow, face_w, face_q, splash_age, splash_th };
+			memcpy(rec, vals, sizeof(vals));
+		}
+		for (int j = 0; o.rings == nullptr && j <= K; j++) {
 			o.verts.push_back(to_local.xform(outer[j]));
 			push_normal(to_local.basis.xform(nrm[j]).normalized());
 			o.colors.push_back(Color(white[j], 0, 0, 0));
 			o.uvs.push_back(Vector2(white[j], 0.0f));
 		}
-		for (int j = K; j >= 0; j--) {
+		for (int j = K; o.rings == nullptr && j >= 0; j--) {
 			Vector3 inner = outer[j] - nrm[j] * th[j];
 			inner.y = MAX(inner.y, face_at[j] + 0.01f); // the underside stays clear of the face too
 			o.verts.push_back(to_local.xform(inner));
@@ -4620,8 +4871,8 @@ void PhysXWaterSurface3D::_update_breakers() {
 		any_candidates = any_candidates || (shore_omega[t] > 0.0f && !breaker_candidates[t].is_empty());
 	}
 	if (!any_candidates) {
-		_hide_breakers();
-		breaker_stat_ms = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0f;
+		j.hide = true;
+		j.compute_ms = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0f;
 		return;
 	}
 
@@ -4791,9 +5042,10 @@ void PhysXWaterSurface3D::_update_breakers() {
 						if (!alive_any) {
 							continue;
 						}
-						segments.push_back({ t, a, b, pieces, len / pieces, vert_count, index_count });
+						segments.push_back({ t, a, b, pieces, len / pieces, vert_count, index_count, slot_count });
 						vert_count += (pieces + 1) * RING;
 						index_count += pieces * RING * 6;
+						slot_count += pieces + 2; // its rings, then an empty slot that parts it from the next piece
 					}
 				}
 			}
@@ -4806,12 +5058,23 @@ void PhysXWaterSurface3D::_update_breakers() {
 	PackedColorArray &colors = breaker_scratch.colors;
 	PackedVector2Array &uvs = breaker_scratch.uvs;
 	PackedInt32Array &indices = breaker_scratch.indices;
-	verts.resize(vert_count);
-	normals.resize(vert_count);
-	tangents.resize(vert_count * 4);
-	colors.resize(vert_count);
-	uvs.resize(vert_count);
-	indices.resize(index_count);
+	verts.resize(gpu ? 0 : vert_count);
+	normals.resize(gpu ? 0 : vert_count);
+	tangents.resize(gpu ? 0 : vert_count * 4);
+	colors.resize(gpu ? 0 : vert_count);
+	uvs.resize(gpu ? 0 : vert_count);
+	indices.resize(gpu ? 0 : index_count);
+	if (gpu) {
+		// Every slot starts empty (a NaN ring in the shader); the pieces fill theirs. Up to the slots the mesh has, so
+		// last tick's rings past this tick's end are emptied too.
+		j.slots = slot_count;
+		j.rings.resize(MAX(slot_count, j.slot_capacity) * 16);
+		float *w = j.rings.ptrw();
+		for (int q = 0; q < j.rings.size(); q += 16) {
+			memset(w + q, 0, 16 * sizeof(float));
+			w[q + 3] = -1.0f;
+		}
+	}
 	LocalVector<LipOut> outs;
 	outs.resize(segments.size());
 	{
@@ -4824,6 +5087,14 @@ void PhysXWaterSurface3D::_update_breakers() {
 		auto build_segment = [&](uint32_t p_index) {
 			const LipSegment &seg = segments[p_index];
 			LipOut &o = outs[p_index];
+			if (gpu) {
+				o.rings = j.rings.ptrw() + seg.first_slot * 16;
+				Vector3 dir, tangent;
+				for (int sidx = 0; sidx <= seg.pieces; sidx++) {
+					add_ring(o, seg.t, seg.a.lerp(seg.b, float(sidx) / seg.pieces), seg.piece, dir, tangent);
+				}
+				return;
+			}
 			const int vb = seg.first_vertex;
 			o.verts.ptr = wv + vb;
 			o.normals.ptr = wn + vb;
@@ -4865,9 +5136,9 @@ void PhysXWaterSurface3D::_update_breakers() {
 		}
 	}
 	// The spray, joined in order.
-	LocalVector<Vector3> spray_points;
-	LocalVector<Vector3> spray_dirs;
-	LocalVector<float> spray_weights;
+	LocalVector<Vector3> &spray_points = j.spray_points;
+	LocalVector<Vector3> &spray_dirs = j.spray_dirs;
+	LocalVector<float> &spray_weights = j.spray_weights;
 	float spray_rate = 0.0f;
 	float spray_speed_sum = 0.0f;
 	int crest_points = 0;
@@ -4881,16 +5152,9 @@ void PhysXWaterSurface3D::_update_breakers() {
 			spray_speed_sum += o.spray_speeds[i];
 		}
 	}
-	if (breaker_instance == nullptr) {
-		breaker_instance = memnew(MeshInstance3D);
-		breaker_instance->set_name("BreakerLips");
-		breaker_instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-		add_child(breaker_instance, false, INTERNAL_MODE_BACK);
-		breaker_mesh.instantiate();
-		breaker_instance->set_mesh(breaker_mesh);
-	}
-	breaker_mesh->clear_surfaces();
-	if (!indices.is_empty() && crest_points > 0) {
+	// The mesh in the renderer's own layout, packed here (RenderingServer::mesh_create_surface_data_from_arrays() is
+	// what ArrayMesh::add_surface_from_arrays() runs on the caller's thread), so the main thread only hands it over.
+	if (!gpu && !indices.is_empty() && crest_points > 0) {
 		Array arrays;
 		arrays.resize(Mesh::ARRAY_MAX);
 		arrays[Mesh::ARRAY_VERTEX] = verts;
@@ -4899,18 +5163,159 @@ void PhysXWaterSurface3D::_update_breakers() {
 		arrays[Mesh::ARRAY_COLOR] = colors;
 		arrays[Mesh::ARRAY_TEX_UV] = uvs;
 		arrays[Mesh::ARRAY_INDEX] = indices;
-		breaker_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
-		breaker_instance->set_material_override(_breaker_material());
-		breaker_instance->set_visible(true);
-	} else {
-		breaker_instance->set_visible(false);
+		j.has_mesh = RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&j.surface, RSE::PRIMITIVE_TRIANGLES, arrays) == OK;
 	}
-	breaker_stat_points = crest_points;
-	breaker_stat_vertices = crest_points > 0 ? verts.size() : 0;
-	breaker_stat_triangles = crest_points > 0 ? indices.size() / 3 : 0;
-	breaker_stat_spray_rate = spray_rate;
-	_update_breaker_spray(spray_points, spray_dirs, spray_weights, spray_rate, spray_rate > 0.0f ? spray_speed_sum / spray_rate : 0.0f);
-	breaker_stat_ms = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0f;
+	j.points = crest_points;
+	j.vertices = crest_points > 0 ? (gpu ? vert_count : verts.size()) : 0;
+	j.triangles = crest_points > 0 ? (gpu ? index_count / 3 : indices.size() / 3) : 0;
+	j.spray_rate = spray_rate;
+	j.spray_speed = spray_rate > 0.0f ? spray_speed_sum / spray_rate : 0.0f;
+	j.compute_ms = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0f;
+}
+
+void PhysXWaterSurface3D::_breakers_apply() {
+	BreakerJob &j = breaker_job;
+	if (!j.pending) {
+		return;
+	}
+	j.pending = false;
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	if (j.hide) {
+		_hide_breakers();
+		breaker_stat_ms = j.compute_ms;
+		return;
+	}
+	if (breaker_instance == nullptr) {
+		breaker_instance = memnew(MeshInstance3D);
+		breaker_instance->set_name("BreakerLips");
+		breaker_instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		add_child(breaker_instance, false, INTERNAL_MODE_BACK);
+		breaker_mesh.instantiate();
+		breaker_instance->set_mesh(breaker_mesh);
+	}
+	if (j.gpu) {
+		_breakers_apply_gpu(j.points > 0);
+	} else {
+		if (breaker_gpu_capacity > 0) {
+			breaker_gpu_capacity = 0; // (the switch went off: the CPU's mesh takes over)
+			breaker_instance->set_custom_aabb(AABB());
+		}
+		breaker_mesh->clear_surfaces();
+		if (j.has_mesh) {
+			const RenderingServerTypes::SurfaceData &sd = j.surface;
+			breaker_mesh->add_surface(sd.format, Mesh::PrimitiveType(sd.primitive), sd.vertex_data, sd.attribute_data, sd.skin_data, sd.vertex_count, sd.index_data, sd.index_count, sd.aabb, sd.blend_shape_data, sd.bone_aabbs, sd.lods, sd.uv_scale);
+			breaker_instance->set_material_override(_breaker_material());
+			breaker_instance->set_visible(true);
+		} else {
+			breaker_instance->set_visible(false);
+		}
+	}
+	breaker_stat_points = j.points;
+	breaker_stat_vertices = j.vertices;
+	breaker_stat_triangles = j.triangles;
+	breaker_stat_spray_rate = j.spray_rate;
+	_update_breaker_spray(j.spray_points, j.spray_dirs, j.spray_weights, j.spray_rate, j.spray_speed);
+	j.surface = RenderingServerTypes::SurfaceData(); // (the mesh holds its own copy)
+	breaker_stat_ms = j.compute_ms + (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0f;
+}
+
+// breakers_gpu: the lips' mesh is ring slots the lip shader shapes from lip_rings_tex (one record per ring); it is
+// rebuilt only when the slots run out (doubling), and the records are the only thing uploaded a tick.
+void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
+	BreakerJob &j = breaker_job;
+	const int samples = breaker_gpu_samples;
+	if (j.slots > breaker_gpu_capacity || samples != breaker_gpu_mesh_samples || breaker_gpu_splash != breaker_gpu_mesh_splash) {
+		int cap = MAX(breaker_gpu_capacity, 1024);
+		while (cap < j.slots) {
+			cap *= 2;
+		}
+		// A slot is the lip's tube of 2 (samples + 1) vertices, then (breakers_gpu_splash) the splash-up's as many.
+		const int tube = 2 * (samples + 1);
+		const int tubes = breaker_gpu_splash ? 2 : 1;
+		const int ring = tube * tubes;
+		PackedVector3Array verts;
+		PackedVector3Array normals;
+		PackedVector2Array uv2;
+		PackedInt32Array indices;
+		verts.resize(cap * ring);
+		normals.resize(cap * ring);
+		uv2.resize(cap * ring);
+		Vector3 *wv = verts.ptrw();
+		Vector3 *wn = normals.ptrw();
+		Vector2 *wu = uv2.ptrw();
+		for (int sl = 0; sl < cap; sl++) {
+			for (int r = 0; r < ring; r++) {
+				wv[sl * ring + r] = Vector3();
+				wn[sl * ring + r] = Vector3(0, 1, 0);
+				wu[sl * ring + r] = Vector2(sl, r);
+			}
+		}
+		// Quads between each slot and the next (an empty slot between two pieces drops the quads that would join
+		// them). Wound so the outside faces out: the CPU build's choice for a sheet that does not fold back over the
+		// face below (the crest runs so (b - a) x travel <= 0, so the face normal at the root points up, along the
+		// sheet's normal there).
+		const bool flip = breaker_job.winding <= 0.0f;
+		indices.resize((cap - 1) * ring * 6);
+		int32_t *wi = indices.ptrw();
+		int q = 0;
+		for (int sl = 0; sl + 1 < cap; sl++) {
+			for (int tb = 0; tb < tubes; tb++) {
+				const int r0 = sl * ring + tb * tube;
+				const int r1 = r0 + ring;
+				for (int r = 0; r < tube; r++) {
+					const int rn = (r + 1) % tube;
+					const int qa = r0 + r, qb = r1 + r, qc = r1 + rn, qd = r0 + rn;
+					wi[q++] = qa;
+					wi[q++] = flip ? qc : qb;
+					wi[q++] = flip ? qb : qc;
+					wi[q++] = qa;
+					wi[q++] = flip ? qd : qc;
+					wi[q++] = flip ? qc : qd;
+				}
+			}
+		}
+		Array arrays;
+		arrays.resize(Mesh::ARRAY_MAX);
+		arrays[Mesh::ARRAY_VERTEX] = verts;
+		arrays[Mesh::ARRAY_NORMAL] = normals;
+		arrays[Mesh::ARRAY_TEX_UV2] = uv2;
+		arrays[Mesh::ARRAY_INDEX] = indices;
+		breaker_mesh->clear_surfaces();
+		breaker_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+		breaker_gpu_capacity = cap;
+		breaker_gpu_mesh_samples = samples;
+		breaker_gpu_mesh_splash = breaker_gpu_splash;
+		// The rings land anywhere on the simulated square, up to a few metres above or below the water.
+		const Vector2 half = active_domain_size * 0.5f;
+		breaker_instance->set_custom_aabb(AABB(Vector3(-half.x, -20.0f, -half.y), Vector3(half.x * 2.0f, 40.0f, half.y * 2.0f)));
+	}
+	// The records, padded to the mesh's slots with empty ones (the slots past this tick's rings drop out).
+	const int rows = (breaker_gpu_capacity + 255) / 256;
+	Vector<uint8_t> bytes;
+	bytes.resize(rows * 256 * 16 * sizeof(float));
+	float *w = (float *)bytes.ptrw();
+	const int have = MIN((int)j.rings.size() / 16, rows * 256);
+	memcpy(w, j.rings.ptr(), have * 16 * sizeof(float));
+	for (int sl = have; sl < rows * 256; sl++) {
+		memset(w + sl * 16, 0, 16 * sizeof(float));
+		w[sl * 16 + 3] = -1.0f;
+	}
+	Ref<Image> img = Image::create_from_data(1024, rows, false, Image::FORMAT_RGBAF, bytes);
+	if (breaker_rings_tex.is_valid() && breaker_rings_tex->get_height() == rows) {
+		breaker_rings_tex->update(img);
+	} else {
+		breaker_rings_tex = ImageTexture::create_from_image(img);
+	}
+	Ref<Material> mat = _breaker_material();
+	Ref<ShaderMaterial> sm = mat;
+	if (sm.is_valid()) {
+		sm->set_shader_parameter("lip_rings_tex", breaker_rings_tex);
+		sm->set_shader_parameter("lip_samples", samples);
+		sm->set_shader_parameter("lip_root_on_surface", breaker_gpu_root);
+		sm->set_shader_parameter("lip_splash", breaker_gpu_splash);
+	}
+	breaker_instance->set_material_override(mat);
+	breaker_instance->set_visible(p_visible);
 }
 
 // The spray: one GPUParticles3D emitting from up to 512 points a tick, drawn from the lip's emitters in
@@ -7368,6 +7773,7 @@ float PhysXWaterSurface3D::_obstacle_reflect_at(float p_wx, float p_wz, Vector2 
 // J(v) = 6.9 + 20 log10(sqrt((v - 0.1)^2 + 1) + v - 0.1) dB, 0.5 at the shadow line). The two edges' waves add,
 // up to the open sea's. Measured on 1 m cells and spread to the map's pixels (alpha).
 void PhysXWaterSurface3D::_build_wave_obstacles() {
+	_breakers_join(); // (the lips' build reads it)
 	const int n = contact_map.get_resolution();
 	obstacle_pixels = contact_map.get_pixels();
 	obstacle_res = n;
@@ -8176,6 +8582,8 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			set_process_internal(true);
 		} break;
 		case NOTIFICATION_EXIT_WORLD: {
+			_breakers_stop_thread();
+			breaker_job.pending = false;
 			WorldContracts::unregister_water(this);
 			_disconnect_terrain();
 			set_physics_process_internal(false);
@@ -8187,6 +8595,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			_clear_body_foam();
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
+			_breakers_join(); // (this tick rebuilds what the lips read)
 			_origin_y();
 			_follow_weather(get_physics_process_delta_time());
 			_rain_inflow_update(get_physics_process_delta_time());
@@ -8232,6 +8641,9 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			// The lips started on this frame's physics tick: drawn this frame, as when the tick built them.
+			_breakers_join();
+			_breakers_apply();
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				if (step_mode == STEP_MODE_PER_FRAME) {
 					_frame_update();
@@ -8242,6 +8654,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 				_update_water_clips(get_process_delta_time());
 				// The first step settles the shader's features; shown by the fourth frame whatever happens.
 				if (features_settling > 0 && --features_settling == 0 && mesh_instance != nullptr) {
+					mesh_instance->set_material_override(water_material);
 					mesh_instance->set_visible(true);
 				}
 			} else if (water_material.is_valid()) {
@@ -8317,6 +8730,7 @@ void PhysXWaterSurface3D::_update_water_clips(double p_delta) {
 }
 
 void PhysXWaterSurface3D::_rebuild() {
+	_breakers_join(); // (the lips' build reads it)
 	if (!is_inside_world()) {
 		return;
 	}
@@ -8336,6 +8750,7 @@ void PhysXWaterSurface3D::_rebuild() {
 		add_child(mesh_instance, false, INTERNAL_MODE_BACK);
 	}
 	if (water_material.is_null()) {
+		_seed_shader_features();
 		Ref<Shader> shader = water_shared_shader(_water_src());
 		Ref<ShaderMaterial> m;
 		m.instantiate();
@@ -8343,7 +8758,9 @@ void PhysXWaterSurface3D::_rebuild() {
 		water_material = m;
 		shore_wave_activity_sent = -1.0f;
 	}
-	mesh_instance->set_material_override(water_material);
+	// While its features settle the surface is undrawn and carries no material, so the renderer compiles no pipelines
+	// for a variant a feature joining a frame later would drop (and wait for: see _seed_shader_features()).
+	mesh_instance->set_material_override(features_settling > 0 ? Ref<Material>() : Ref<Material>(water_material));
 
 	// Shape: a surface_mesh footprint fits the ripple grid to its bounds and
 	// masks everything outside it dry; without one, the plain square domain.
@@ -8450,6 +8867,7 @@ void PhysXWaterSurface3D::_rebuild() {
 }
 
 int PhysXWaterSurface3D::_sample_seabed(bool p_quiet) {
+	_breakers_join(); // (the lips' build reads it)
 	// One ray per ripple cell center, straight down from well above the water
 	// onto static bodies only: anything else it hits (a floater, a player) is
 	// excluded and the ray cast again. The seabed can rise above the water --
@@ -8527,6 +8945,7 @@ int PhysXWaterSurface3D::_sample_seabed(bool p_quiet) {
 // detail), every 2 m or at most 2048 points a side. Only for a square sea or lake (a surface_mesh footprint keeps its
 // own walls), and only where the terrain can sample itself in bulk.
 void PhysXWaterSurface3D::_bake_shore_ground() {
+	_breakers_join(); // (the lips' build reads it)
 	shore_ground.clear();
 	shore_ground_size = Vector2i();
 	Node *terrain = terrain_source.is_empty() ? nullptr : get_node_or_null(terrain_source);
@@ -8923,6 +9342,7 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 	_after_step();
 	if (features_settling > 0 && mesh_instance != nullptr) {
 		features_settling = 0; // the first step's features are in: drawn from now on
+		mesh_instance->set_material_override(water_material);
 		mesh_instance->set_visible(true);
 	}
 }
@@ -9112,6 +9532,7 @@ void PhysXWaterSurface3D::_bind_textures() {
 }
 
 void PhysXWaterSurface3D::_refresh_cpu_cache() {
+	_breakers_join(); // (the lips' build reads it)
 	// CPU-side cache for sample_height() only -- rendering doesn't touch
 	// this at all (see _bind_textures()). Non-blocking: just whatever the
 	// solver's last async readback landed, a few frames stale -- fine for
@@ -9840,6 +10261,45 @@ static String _water_rt_debug_defines() {
 	return defines;
 }
 
+// The features this surface's last run of the same scene ended with, from the world cache: a feature that joins after
+// the first draw drops the variant whose pipelines are compiling, and the renderer waits for each of them before it
+// lets the variant go (PipelineHashMapRD::clear_pipelines()). On the 4090 that was 42 s of the valley's load (two
+// water pipelines of ~20 s), and the new variant then compiled again. Starting from the last run's set compiles the
+// final variant once. The picture is the same either way: a feature compiled in draws nothing until the node turns
+// its uniform on (see "Feature variants" in the shader), so a guess too wide costs only compile time, and one too
+// narrow is what happened before. Keyed on the code, the node's path, the main scene and the command line.
+static constexpr const char *FEATURES_STAGE = "water_shader_features_v1";
+
+void PhysXWaterSurface3D::_seed_shader_features() {
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (!features_cache_name.is_empty() || Engine::get_singleton()->is_editor_hint() || !is_inside_tree() || !WorldCache::is_enabled() || !GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/shader_feature_variants")) {
+		return;
+	}
+	WorldCacheKey key(FEATURES_STAGE);
+	const CharString path = String(get_path()).utf8();
+	key.array(path.get_data(), path.length());
+	const CharString scene = String(GLOBAL_GET("application/run/main_scene")).utf8();
+	key.array(scene.get_data(), scene.length());
+	// The run's arguments, less those naming where its results go or how long it runs (a bench's --out differs every
+	// shot): a miss only costs what this saves.
+	for (const String &a : OS::get_singleton()->get_cmdline_user_args()) {
+		const String name = a.get_slicec('=', 0);
+		if (name.contains("out") || name.contains("shot") || name.contains("frame") || name.contains("perf") || name.contains("still") || name.begins_with("--ab")) {
+			continue;
+		}
+		const CharString c = a.utf8();
+		key.array(c.get_data(), c.length());
+	}
+	features_cache_name = key.finish();
+	uint32_t f = 0;
+	if (WorldCache::load(FEATURES_STAGE, features_cache_name, reinterpret_cast<uint8_t *>(&f), sizeof(f))) {
+		const uint32_t known = SHADER_FEATURE_SHORE_WAVES | SHADER_FEATURE_DETAIL | SHADER_FEATURE_CONTACT_FOAM | SHADER_FEATURE_FLOW | SHADER_FEATURE_SHORE_GROUND;
+		shader_features |= f & known;
+		print_verbose(vformat("PhysXWaterSurface3D: %s starts with shader features %d from its last run.", String(get_path()), shader_features));
+	}
+#endif
+}
+
 String PhysXWaterSurface3D::_water_src() const {
 	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
 }
@@ -9853,12 +10313,18 @@ void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
 	const bool ours = water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src();
 	shader_features |= p_feature;
 	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (!features_cache_name.is_empty()) {
+		const uint32_t f = shader_features;
+		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
+	}
+#endif
 	if (!ours) {
 		return; // a shader of the user's own
 	}
 	water_material->set_shader(water_shared_shader(_water_src()));
 	if (breaker_material.is_valid()) {
-		breaker_material->set_shader(water_shared_shader(String("#define BREAKER_LIP\n") + _water_src()));
+		breaker_material->set_shader(water_shared_shader(_breaker_defines() + _water_src()));
 	}
 	if (underwater_fog_material.is_valid()) {
 		underwater_fog_material->set_shader(water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src()));

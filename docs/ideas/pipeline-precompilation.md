@@ -201,11 +201,13 @@ GPU compilers inline every call, and two finite-difference normals evaluated a l
 compiled four times over: `tm_rock_detail` (the 8 KB `tm_rd_height`) and `tm_cl_normal` (`tm_cl_disp`, beds, joints and
 noise, called twice, so eight copies).
 
-Both are now written as four-iteration loops (`TerrainMaterial3D::get_shader_code`, `TM_COMPACT_LOOPS`): the same
-arithmetic in the same order, so a compiler that unrolls them gets the old code back and one that keeps the loop
-compiles the helper once. They are applied as replacements on the generated code, so the straight-line source stays
-readable; if an edit stops a pattern matching, a warning says so and that part compiles as written. Setting
-`rendering/terrain/material/compact_shader_loops` (on) turns it off.
+Both are now written as four-iteration loops: the same arithmetic in the same order, so a compiler that unrolls them
+gets the old code back and one that keeps the loop compiles the helper once. They were first applied as replacements
+on the generated code (`TM_COMPACT_LOOPS`); the terrain virtual texture work then wrote them, and the cliff relief's
+second normal and ledge-shadow march, as single-call-site loops in the source itself, marked `[[dont_unroll]]` so
+GPU compilers keep them too (docs/ideas/terrain-virtual-texture.md, "The ground shader's size"). Setting
+`rendering/terrain/material/compact_shader_loops` (on) off drops the `[[dont_unroll]]` marks and leaves the loops to
+the compiler.
 
 Lavapipe, harness with flat soil and a 70 degree rock face, rock detail live: colour pipeline 48.7 s to 26.7 s, the
 two depth pipelines 10.5 and 10.8 s to 3.9 and 6.2 s, first frame 100 s to 71 s, image byte-identical. On the dumped
@@ -336,3 +338,55 @@ Changes:
 
 PC check (first launch after a build, then a second): RT_LINK link ms on the second launch, PipelineCompilation
 waits on the valley's first launch of a new build, and the "Updated PSO cache" size after a run.
+
+## Link once per scene load (14 Dec)
+
+Run 1 on the 4090 (b929137b) still linked each variant several times while a scene loaded: a variant rebuilt with 1,
+2, 10, 13 groups as the materials registered (8 Dec meadow: 1, 10, 11, 13), and each link of libraries costs 5-25 s
+per variant on NVIDIA (PT_PIPELINE `pipeline` ms) and 6-9 s on lavapipe (RT_LINK lines, 14 Dec CI). PR 514's cache
+makes a repeated link cheap only when exactly the same set is linked again; the intermediate sets differ launch to
+launch with arrival timing.
+
+Practice: D3D12 grows a state object incrementally (`AddToStateObject`), which NVIDIA's ray tracing best practices
+recommend for streaming in hit groups; Vulkan has no equivalent, every `vkCreateRayTracingPipelinesKHR` with
+libraries is a full link (Vulkan guide, ray tracing chapter; VK_EXT_pipeline_library_group_handles only keeps group
+handles stable across links). Unreal precaches the PSOs content will use and creates them once off the render thread
+(PSO precaching docs; Epic tech blog "Game engines and shader stuttering"). So: gather what is known, link once.
+
+Change (rendering/pathtracing/precompile/recorded_hit_groups, on): next to the hit group slot file the renderer now
+records each material's hit group source (RaytracingSPIRV/hit_group_entries.bin: the preprocessed vertex/fragment and
+intersection code, uniform layout, texture uniforms and the flags that pick the hit group variant). At start-up the
+slots the last launch held are filled from that record and marked ready, so the first rebuild of each variant links
+the whole recorded set at once. When the material arrives and its entry matches the record exactly, it takes its slot
+with no rebuild; an edited material gets a new slot (one rebuild, as before) and the stale slot stays unused until the
+next launch rewrites the record. A first launch (no record) behaves as before. Logged once as
+`PT_PIPELINE recorded hit groups: N of the last launch's materials built at start-up`. No timing heuristics: the
+link set comes from what the scene used, not from waiting for arrivals (a hold-and-wait variant was tried and dropped).
+
+Check: the PT_PIPELINE rebuilding count per variant on a second launch (cloud: grass bench twice; PC: run 3's meadow
+launches), image unchanged.
+
+## Valley cold-start draw waits (15 Dec)
+
+Run 1 (b929137b) spent 260 s of the valley's first launch on main-thread pipeline waits. Split by cause:
+- Sea, 22 + 19.6 s: water pipelines dropped from the material at load and rebuilt at the first draw. Fixed by PR 530.
+- Landscape, 78 s at frame 78 inside `scenario_bake_material`: the terrain virtual texture's bake pass (draft PR 477,
+  not on main). Its pipelines have to be precompiled with the terrain material's others in that PR.
+- Two draw-time waits of 66.8 and 61.4 s in the first raster shot. Each was one high-priority PipelineCompilation
+  added at the moment of the wait, with 82 low-priority compiles queued behind. In other words, a draw found a key that
+  nothing had started. The second launch (run 2) did not wait, because the driver cache was warm.
+
+The valley can't be reproduced on lavapipe with ubershaders. The terrain material's generated shader is 312,097
+characters, each of its depth ubershader pipelines takes 18-20 s there, and the run is OOM-killed at about 9 GB
+even with two workers. A small project does reproduce one class of miss: the boot splash's ring viewport renders
+with 4x MSAA, and precompilation only assumes the project's `msaa_3d`, so its StandardMaterial3D colour pipelines
+start at the draw (0.8 s each on lavapipe). Precompiling every scene surface for each sample count any viewport uses
+was tried and dropped. The splash draws on frame 1, so its wait stays, and every valley surface (the terrain
+included) would compile 4x MSAA variants no one draws.
+
+To attribute the 4090's waits in run 3, `PIPELINE_STALL_LOG` lines now say whether the pipeline had been submitted
+before the draw (`precompiled 0` is a miss, `precompiled 1` was still compiling). For a colour pass they also give
+the framebuffer format that precompilation used (`precompile`) next to the draw's own and its sample count, plus the
+material code's head and length for generated shaders (the path is empty for those). Pair them with PR 526's
+`SLOW PIPELINE` lines (compile time per pipeline and material) to tell a miss from a pipeline that is simply too slow
+to build.

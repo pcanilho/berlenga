@@ -4787,28 +4787,82 @@ Paulo picked instanced shoots first (14 Dec 15:25Z). Built:
 - Each twig keeps its own base, heading and elevation (the prototype turned by at most half a band), its 3-sided tube
   drawn in the bark along the prototype's curve so the leaves sit on it; its node's leaf keep and the browse line keep
   or drop it whole.
-- Mesh meta `tree_shoots`: [prototype mesh, MultiMesh] pairs, records in the tree's space (64 bytes: transform and
+- `ArrayMesh.parts` (RenderingServer.mesh_set_parts, plant-assemblies.md step 1; first a mesh meta): one MultiMesh per prototype, records in the tree's space (64 bytes: transform and
   INSTANCE_CUSTOM.w = the crown's shade of the sky at the shoot). The shade is `_crown_occlusion` with each placed
   leaf's triangle area at its centroid as an extra occluder, read at each of its leaves and averaged, as grown leaves
   are counted (a formula leaf area at the shoot's centre read 2% deeper on the glade beech). The leaf shader's
   `shoot_parts` uniform reads it, and takes the tree's foot (wind height, fire foot, crown tone and other tree hashes)
-  from the instance uniform `shoot_tree_root` that each shoot node carries: rebuilt from each record's transform it
+  from the instance uniform `assembly_origin` that the parts get from their owner: rebuilt from each record's transform it
   fell either side of the hashes' quarter-metre cells by float error, and a tree's shoots could take another tree's
   crown tone (a stand beech's crown came out 3% darker). The far mesh carries the shoot material as meta
   `tree_shoot_leaves`.
-- VegetationField3D near cells draw, per tree, one MultiMeshInstance3D per prototype sharing the variant's MultiMesh
-  (up to 18 draws a near tree), with the cell's range and crossfade and `shoot_tree_root` set to the tree's
-  position. The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
+- A MeshInstance3D draws the parts by itself. VegetationField3D near cells draw trees as MultiMesh records, which parts
+  can't hang under yet, so per tree one MultiMeshInstance3D per prototype shares the variant's MultiMesh (up to 18
+  draws a near tree), with the cell's range and crossfade and the tree's frame as `assembly_*`; plant-assemblies.md
+  step 4 replaces these nodes (parts under MultiMesh records on the GPU-driven plants pass). The path tracer bakes each shoot MultiMesh into one merged structure (`RenderingServer.multimesh_set_rt_merged`,
   added for this: over `multimesh_merged_blas_max_triangles` a MultiMesh was expanded into one top-level entry per
   record, some 170,000 per glade beech for every near tree), shared by every tree of the variant as the grown leaves'
   near mesh was; prototype meshes stay uncompressed for the bake.
-- Off for needles, palms, clipped shrubs, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
+- Off for needles, palms, rigged trees and trees turned, sheared or burnt whole (cliff, stilts, root
   stones, beaver waist, fire bands), with `skip_lods`, and under 1,000 leafy shoots (`SHOOT_MIN_NODES`): deer wood
   saplings have under 200 (0.2 MB a mesh) and stand trees over 5,000; on a sapling's few prototypes the leaves read
   some 5% deeper in crown shade than its own (crown occlusion 0.67 vs 0.61), on stand trees within 1%.
+- The shoots' twigs are parts too (14 Dec): each prototype carries its twig's tube (band-mean radius: a tree's twigs are
+  one radius, a fork's second 0.8 of it) as a second surface, "bark", with the far mesh's bark as a part material
+  (meta `tree_shoot_bark`, `_lichen_material(m, true)`): the tree's foot from `assembly_origin`, and the tube's world
+  variation that `_tube` bakes (macro_tint's tone, twist's tile slide and the chestnut spiral) worked in the vertex
+  shader at the vertex's place in the tree with the same value noise (bark_hash, moss_noise ported bit for bit). The
+  tube drops at the first bark LOD level thicker than it, as `_bark_lods` drops it. Per-shoot tubes stay where the
+  bark's per-vertex work reaches twigs (bark lost, flood silt). Glade beech near bark 108 -> 34 MB; deer wood near
+  meshes 755 -> 445 MB; close-up twigs match raster and path traced (grey twig pixels within 0.3%). World cache
+  stage plant_sets_v7 (far meshes carry the part materials).
+- Clipped and grove shrubs (hedge_shrub: hawthorn, blackthorn, hazel, field maple, dog rose, camellia, loropetalum,
+  azalea, tea) take shoots too (14 Dec): their clump normals (5ad) ride in each record's INSTANCE_CUSTOM.rgb, the
+  bend direction at the shoot's leaves' mean in the shoot's own space, which the leaf shader leans the normal toward
+  by the baked leaves' 0.55; the crown box the bend reads holds the shoots' leaf centroids. Old/hedge forms, near
+  meshes 828 -> 326 MB for seven shrubs (tea 127 -> 81 MB); leaf area within 1.1% (tea 129.1 vs 130.5 m2, azalea
+  27.4 vs 27.3, hawthorn hedge 26.7 vs 26.5); raster crown green within 1.4%.
 - Checks (lavapipe, 14 Dec): stand beech near mesh leaf area 199 vs 200 m2, same profile by height and radius; crown
   occlusion mean beech 0.565 vs 0.562, glade beech 0.670 vs 0.678, glade oak 0.640 vs 0.648; inside the beech
   stand (`--stands --plot=0 --inside --raster`, every near cell loaded) mean brightness 72.6 vs 72.5.
 - Deer wood (`make_stand(STAND_DEER_WOOD, 2)`, every near mesh built): near meshes 3,246 MB to 755 MB. Glade oak
   variant 1: 860 MB to 134 MB (bark 4.3 M triangles stays). Far meshes (1,445 MB, mostly LOD 0 bark relief and twin
   leaves kept for the path tracer) are unchanged: next.
+
+### 8m. Branch bend joins at the fork; field check of whole-tree sway (16 Dec; Paulo: "All tree wind sways must come from measured data")
+
+**Fork bend.** TreeWind3D joined every bone to the whole of its parent's joint bend, even where the branch forks
+near the parent's base. A cantilever's slope at a point is the integral of M/EI from its base to that point
+(Euler-Bernoulli), and beam models of trees join a branch to the parent's slope at the fork (Kerzenmacher and
+Gardiner 1998; Sellier and Fourcaud 2005). The rig now carries each bone's share of its parent's compliance
+integral at the fork (`RIG_ATTACH`, from the same per-node M/EI sum as the stiffness, with the root plate in series),
+and the solver turns the child's frame by that share. Oak at 10 m/s, turbulence 0.3, over 20 s: limb tips mean
+0.60 -> 0.45 m, peak 2.43 -> 2.08 m; birch mean 0.74 -> 0.61 m. Trunk tilt at 0.4 H drops 10-20% the same way.
+
+**Field data used for the check** (no study reports branch-tip displacement in metres against wind speed; Jackson et
+al. 2021's synthesis of 435 trees gives only normalised fits):
+
+| Quantity | Measured | Source |
+|---|---|---|
+| Base bending moment | spotted gum, 25 m, dbh 0.72 m, crown 150 m2: mean M = 1688 V^1.81 N m (30-min means to 8 m/s, gusts to 22 m/s); Cd 0.87 on the crown area | James 2010 PhD (Melbourne), sec. 5.3.4, eq. 5.5 |
+| Peak base moments | hoop pine 23.5 m: 285 kN m at 11 m/s; red gum 14 m: 300 kN m at 27 m/s; Italian cypress 17 m: 19 kN m at 16 m/s | James 2010, Table 5.4 |
+| In-situ drag | gap-filled crown projection, U > 10 m/s: Norway spruce Cd 0.375, birch 0.082 (0.594 / 0.154 at 30 m/s) | Koizumi et al. 2016, J. Wood Sci. 62:363 |
+| Trunk tilt | live oak 6.5-7 m, 12.7 cm: 45.8 deg mean peak (16.9-64.2) at 2.6 m height at 49 m/s | Gilman and Masters 2006, FIU RCMP year 6, sec. 7 |
+| Frequency, damping | silver maple 19.7 m: trunk 0.34 Hz, 10.6%; branches 0.33 Hz, 3.5-7.5%; bare branch 1.0 Hz, 1.3% | James 2014, Arboric. Urban For. 40:125 |
+| | white spruce 12-17 m: 0.41 Hz, 11.2% | Flesch and Wilson 1999, Agric. For. Meteorol. 93:243 |
+
+**Result.** Effective drag coefficient on the silhouette at 10 m/s, from the solver's base moment
+(M / (q hm A_silhouette)): oak 0.27, birch 0.13. Both sit inside the field range (Koizumi's birch 0.08-0.15, his
+spruce 0.38, James' spotted gum about 0.56 at 10 m/s). Limb frequencies (oak 0.35-0.9 Hz, outer limbs 1.3-2.8 Hz)
+sit in the measured branch range, and a limb's static deflection is its drag per mass over omega squared, so
+limb tips of 0.5-0.8 m at 10 m/s follow from the measured frequencies. Probe: TreeWind3D.get_bone_bends composed
+as wind.gd's `_pose`, 200 steps of 0.1 s.
+
+**Hazel stems.** Hazel had no measured stem fit, so its stems grew by the pipe rule alone: 7 stems of 11-23 cm at
+6.8 m, base area about 2,060 cm2, 1.4-2.2 Hz, top 0.01 m at 10 m/s. Pajtik et al. 2025 (Forest Ecosystems
+13:100316) cut and weighed 30 multi-stemmed hazels of 1.5-7.9 m: thickest stem 1.5-10.8 cm (mean 4.4), 6-51 stems,
+total stem base area 15-733 cm2. Their Table 2 woody mass on height and on the thickest stem, set equal, give
+ln h = 0.1910 + 0.8955 ln d0 (cm): 6.9 cm at 6.8 m. That row now caps hazel's thickest stem at 1.3 m (an upper
+bound, d0 is measured at the base), with no crown bound (a shrub's crown rests on all its stems). Now 2.7-7.7 cm,
+stems 0.21-0.49 Hz, top 0.24 m and stem tilt 7.6 deg at 10 m/s. Base area 240 cm2 against about 395 cm2 for a
+mean 6.8 m shrub (Table 2, Sg on height): 7 stems sit at the low end of the measured 6-51.

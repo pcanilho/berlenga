@@ -9,901 +9,61 @@
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
-#ifdef MODE_RT_CAPTURE
-#include "rt_capture_inc.glsl"
-#endif
-
-#define SHADER_IS_SRGB false
-#define SHADER_SPACE_FAR 0.0
-#ifdef MODE_RT_CAPTURE
-#define SHADER_IN_PATH_TRACER true
+// The vertex stage body is in scene_forward_clustered_vertex_inc.glsl, written against these names.
+#define VS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
+#define VS_OUT(m_location, m_type, m_name) layout(location = m_location) out m_type m_name;
+#define VS_OUT_FLAT(m_location, m_type, m_name) layout(location = m_location) out flat m_type m_name;
+#ifdef MESH_SHADING_MESH
+// The mesh stage writes gl_MeshVerticesEXT[v].gl_Position from a global (ShaderRD::_mesh_stage_from_vertex()).
+#define VS_INVARIANT_POSITION
 #else
-#define SHADER_IN_PATH_TRACER false
-#endif
-
-#ifdef USE_MULTIVIEW
-#define OUTPUT_IS_MULTIVIEW true
-#else
-#define OUTPUT_IS_MULTIVIEW false
-#endif
-
-/* INPUT ATTRIBS */
-
-// Always contains vertex position in XYZ, can contain tangent angle in W.
-layout(location = 0) in vec4 vertex_angle_attrib;
-
-//only for pure render depth when normal is not used
-
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-// Contains Normal/Axis in RG, can contain tangent in BA.
-layout(location = 1) in vec4 axis_tangent_attrib;
-#endif
-
-// Location 2 is unused.
-
-#if defined(COLOR_USED)
-layout(location = 3) in vec4 color_attrib;
-#endif
-
-#ifdef UV_USED
-layout(location = 4) in vec2 uv_attrib;
-#endif
-
-#if defined(UV2_USED) || defined(USE_LIGHTMAP) || defined(MODE_RENDER_MATERIAL)
-layout(location = 5) in vec2 uv2_attrib;
-#endif
-
-#if defined(CUSTOM0_USED)
-layout(location = 6) in vec4 custom0_attrib;
-#endif
-
-#if defined(CUSTOM1_USED)
-layout(location = 7) in vec4 custom1_attrib;
-#endif
-
-#if defined(CUSTOM2_USED)
-layout(location = 8) in vec4 custom2_attrib;
-#endif
-
-#if defined(CUSTOM3_USED)
-layout(location = 9) in vec4 custom3_attrib;
-#endif
-
-#if defined(BONES_USED) || defined(USE_PARTICLE_TRAILS)
-layout(location = 10) in uvec4 bone_attrib;
-#endif
-
-#if defined(WEIGHTS_USED) || defined(USE_PARTICLE_TRAILS)
-layout(location = 11) in vec4 weight_attrib;
-#endif
-
-#ifdef MOTION_VECTORS
-layout(location = 12) in vec4 previous_vertex_attrib;
-
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-layout(location = 13) in vec4 previous_normal_attrib;
-#endif
-
-#endif // MOTION_VECTORS
-
-void axis_angle_to_tbn(vec3 axis, float angle, out vec3 tangent, out vec3 binormal, out vec3 normal) {
-	float c = cos(angle);
-	float s = sin(angle);
-	vec3 omc_axis = (1.0 - c) * axis;
-	vec3 s_axis = s * axis;
-	tangent = omc_axis.xxx * axis + vec3(c, -s_axis.z, s_axis.y);
-	binormal = omc_axis.yyy * axis + vec3(s_axis.z, c, -s_axis.x);
-	normal = omc_axis.zzz * axis + vec3(-s_axis.y, s_axis.x, c);
-}
-
-/* Varyings */
-
-layout(location = 0) out vec3 vertex_interp;
-
-#ifdef NORMAL_USED
-layout(location = 1) out vec3 normal_interp;
-#endif
-
-#if defined(COLOR_USED)
-layout(location = 2) out vec4 color_interp;
-#endif
-
-#ifdef UV_USED
-layout(location = 3) out vec2 uv_interp;
-#endif
-
-#if defined(UV2_USED) || defined(USE_LIGHTMAP)
-layout(location = 4) out vec2 uv2_interp;
-#endif
-
-#ifdef TANGENT_USED
-layout(location = 5) out vec3 tangent_interp;
-layout(location = 6) out vec3 binormal_interp;
-#endif
-
-#ifdef MOTION_VECTORS
-layout(location = 7) out vec4 screen_position;
-layout(location = 8) out vec4 prev_screen_position;
-#endif
-
-#ifdef MATERIAL_UNIFORMS_USED
-/* clang-format off */
-layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms {
-#MATERIAL_UNIFORMS
-} material;
-/* clang-format on */
-#endif
-
-float global_time;
-float global_prev_time;
-bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
-
-#ifdef MODE_DUAL_PARABOLOID
-
-layout(location = 9) out float dp_clip;
-
-#endif
-
-layout(location = 10) out flat uint instance_index_interp;
-
-#ifdef USE_MULTIVIEW
-#extension GL_EXT_multiview : enable
-#define ViewIndex gl_ViewIndex
-
-vec3 multiview_uv(vec2 uv) {
-	return vec3(uv, ViewIndex);
-}
-ivec3 multiview_uv(ivec2 uv) {
-	return ivec3(uv, int(ViewIndex));
-}
-layout(location = 11) out vec4 combined_projected;
-#else // USE_MULTIVIEW
-#define ViewIndex 0
-vec2 multiview_uv(vec2 uv) {
-	return uv;
-}
-ivec2 multiview_uv(ivec2 uv) {
-	return uv;
-}
-#endif //USE_MULTIVIEW
-
-#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
-layout(location = 12) out vec4 diffuse_light_interp;
-layout(location = 13) out vec4 specular_light_interp;
-
-#include "../scene_forward_vertex_lights_inc.glsl"
-
-void cluster_get_item_range(uint p_offset, out uint item_min, out uint item_max, out uint item_from, out uint item_to) {
-	uint item_min_max = cluster_buffer.data[p_offset];
-	item_min = item_min_max & 0xFFFFu;
-	item_max = item_min_max >> 16;
-
-	item_from = item_min >> 5;
-	item_to = (item_max == 0) ? 0 : ((item_max - 1) >> 5) + 1; //side effect of how it is stored, as item_max 0 means no elements
-}
-
-uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
-	int local_min = clamp(int(z_min) - int(i) * 32, 0, 31);
-	int mask_width = min(int(z_max) - int(z_min), 32 - local_min);
-	return bitfieldInsert(uint(0), uint(0xFFFFFFFF), local_min, mask_width);
-}
-#endif // !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
-
-#if defined(POINT_SIZE_USED) && defined(POINT_COORD_USED)
-layout(location = 14) out vec2 point_coord_interp;
-#endif
-
-invariant gl_Position;
-
-#GLOBALS
-
-#ifdef USE_DOUBLE_PRECISION
-// Helper functions for emulating double precision when adding floats.
-vec3 quick_two_sum(vec3 a, vec3 b, out vec3 out_p) {
-	vec3 s = a + b;
-	out_p = b - (s - a);
-	return s;
-}
-
-vec3 two_sum(vec3 a, vec3 b, out vec3 out_p) {
-	vec3 s = a + b;
-	vec3 v = s - a;
-	out_p = (a - (s - v)) + (b - v);
-	return s;
-}
-
-vec3 double_add_vec3(vec3 base_a, vec3 prec_a, vec3 base_b, vec3 prec_b, out vec3 out_precision) {
-	vec3 s, t, se, te;
-	s = two_sum(base_a, base_b, se);
-	t = two_sum(prec_a, prec_b, te);
-	se += t;
-	s = quick_two_sum(s, se, se);
-	se += te;
-	s = quick_two_sum(s, se, out_precision);
-	return s;
-}
-#endif
-
-uint multimesh_stride() {
-	uint stride = sc_multimesh_format_2d() ? 2 : 3;
-	stride += sc_multimesh_has_color() ? 1 : 0;
-	stride += sc_multimesh_has_custom_data() ? 1 : 0;
-	return stride;
-}
-
-void vertex_shader(vec3 vertex_input,
-#ifdef NORMAL_USED
-		in vec3 normal_input,
-#endif
-#ifdef TANGENT_USED
-		in vec3 tangent_input,
-		in vec3 binormal_input,
-#endif
-		in uint instance_index, in uint multimesh_offset, in SceneData scene_data, in mat3x4 in_model_matrix,
-#ifdef USE_DOUBLE_PRECISION
-		in vec3 model_precision,
-#endif
-		out vec4 screen_pos) {
-	vec4 instance_custom = vec4(0.0);
-#if defined(COLOR_USED)
-	color_interp = color_attrib;
-#endif
-
-	mat4 inv_view_matrix = transpose(mat4(scene_data.inv_view_matrix[0],
-			scene_data.inv_view_matrix[1],
-			scene_data.inv_view_matrix[2],
-			vec4(0.0, 0.0, 0.0, 1.0)));
-
-	mat4 model_matrix = transpose(mat4(in_model_matrix[0],
-			in_model_matrix[1],
-			in_model_matrix[2],
-			vec4(0.0, 0.0, 0.0, 1.0)));
-
-#ifdef USE_DOUBLE_PRECISION
-	vec3 view_precision = scene_data.inv_view_precision.xyz;
-#endif
-
-	mat3 model_normal_matrix;
-	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_NON_UNIFORM_SCALE)) {
-		model_normal_matrix = transpose(inverse(mat3(model_matrix)));
-	} else {
-		model_normal_matrix = mat3(model_matrix);
-	}
-
-	mat4 matrix;
-	mat4 read_model_matrix = model_matrix;
-
-	if (sc_multimesh()) {
-		//multimesh, instances are for it
-
-#ifdef USE_PARTICLE_TRAILS
-		uint trail_size = (instances.data[instance_index].flags >> INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT) & INSTANCE_FLAGS_PARTICLE_TRAIL_MASK;
-		uint stride = 3 + 1 + 1; //particles always uses this format
-
-		// A MultiMesh with instance bones uses the same layout and reads its current motion-vector half.
-		uint record_offset = bool(instances.data[instance_index].flags & INSTANCE_FLAGS_PARTICLES) ? 0u : multimesh_offset;
-		uint offset = stride * (trail_size * INSTANCE_INDEX + record_offset);
-
-#ifdef COLOR_USED
-		vec4 pcolor;
-#endif
-		{
-			uint boffset = offset + bone_attrib.x * stride;
-			matrix = mat4(transforms.data[boffset + 0], transforms.data[boffset + 1], transforms.data[boffset + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weight_attrib.x;
-#ifdef COLOR_USED
-			pcolor = transforms.data[boffset + 3] * weight_attrib.x;
-#endif
-		}
-		if (weight_attrib.y > 0.001) {
-			uint boffset = offset + bone_attrib.y * stride;
-			matrix += mat4(transforms.data[boffset + 0], transforms.data[boffset + 1], transforms.data[boffset + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weight_attrib.y;
-#ifdef COLOR_USED
-			pcolor += transforms.data[boffset + 3] * weight_attrib.y;
-#endif
-		}
-		if (weight_attrib.z > 0.001) {
-			uint boffset = offset + bone_attrib.z * stride;
-			matrix += mat4(transforms.data[boffset + 0], transforms.data[boffset + 1], transforms.data[boffset + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weight_attrib.z;
-#ifdef COLOR_USED
-			pcolor += transforms.data[boffset + 3] * weight_attrib.z;
-#endif
-		}
-		if (weight_attrib.w > 0.001) {
-			uint boffset = offset + bone_attrib.w * stride;
-			matrix += mat4(transforms.data[boffset + 0], transforms.data[boffset + 1], transforms.data[boffset + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weight_attrib.w;
-#ifdef COLOR_USED
-			pcolor += transforms.data[boffset + 3] * weight_attrib.w;
-#endif
-		}
-
-		instance_custom = transforms.data[offset + 4];
-
-#ifdef COLOR_USED
-		color_interp *= pcolor;
-#endif
-
-#else
-		uint stride = multimesh_stride();
-		uint offset = stride * (INSTANCE_INDEX + multimesh_offset);
-
-		if (sc_multimesh_format_2d()) {
-			matrix = mat4(transforms.data[offset + 0], transforms.data[offset + 1], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
-			offset += 2;
-		} else {
-			matrix = mat4(transforms.data[offset + 0], transforms.data[offset + 1], transforms.data[offset + 2], vec4(0.0, 0.0, 0.0, 1.0));
-			offset += 3;
-		}
-
-		if (sc_multimesh_has_color()) {
-#ifdef COLOR_USED
-			color_interp *= transforms.data[offset];
-#endif
-			offset += 1;
-		}
-
-		if (sc_multimesh_has_custom_data()) {
-			instance_custom = transforms.data[offset];
-		}
-
-#endif
-		//transpose
-		matrix = transpose(matrix);
-#if !defined(USE_DOUBLE_PRECISION) || defined(SKIP_TRANSFORM_USED) || defined(VERTEX_WORLD_COORDS_USED) || defined(MODEL_MATRIX_USED)
-		// Normally we can bake the multimesh transform into the model matrix, but when using double precision
-		// we avoid baking it in so we can emulate high precision.
-		read_model_matrix = model_matrix * matrix;
-#if !defined(USE_DOUBLE_PRECISION) || defined(SKIP_TRANSFORM_USED) || defined(VERTEX_WORLD_COORDS_USED)
-		model_matrix = read_model_matrix;
-#endif // !defined(USE_DOUBLE_PRECISION) || defined(SKIP_TRANSFORM_USED) || defined(VERTEX_WORLD_COORDS_USED)
-#endif // !defined(USE_DOUBLE_PRECISION) || defined(SKIP_TRANSFORM_USED) || defined(VERTEX_WORLD_COORDS_USED) || defined(MODEL_MATRIX_USED)
-		model_normal_matrix = model_normal_matrix * mat3(matrix);
-	}
-
-	vec3 vertex = vertex_input;
-#ifdef NORMAL_USED
-	vec3 normal_highp = normal_input;
-#endif
-
-#ifdef TANGENT_USED
-	vec3 tangent = tangent_input;
-	vec3 binormal = binormal_input;
-#endif
-
-#ifdef UV_USED
-	uv_interp = uv_attrib;
-#endif
-
-#if defined(UV2_USED) || defined(USE_LIGHTMAP)
-	uv2_interp = uv2_attrib;
-#endif
-
-	vec4 uv_scale = instances.data[instance_index].uv_scale;
-
-	if (uv_scale != vec4(0.0)) { // Compression enabled
-#ifdef UV_USED
-		uv_interp = (uv_interp - 0.5) * uv_scale.xy;
-#endif
-#if defined(UV2_USED) || defined(USE_LIGHTMAP)
-		uv2_interp = (uv2_interp - 0.5) * uv_scale.zw;
-#endif
-	}
-
-#ifdef OVERRIDE_POSITION
-	vec4 position = vec4(1.0);
-#endif
-
-#ifdef USE_MULTIVIEW
-	mat4 combined_projection = scene_data.projection_matrix;
-	mat4 projection_matrix = scene_data.projection_matrix_view[ViewIndex];
-	mat4 inv_projection_matrix = scene_data.inv_projection_matrix_view[ViewIndex];
-	vec3 eye_offset = scene_data.eye_offset[ViewIndex].xyz;
-#else
-	mat4 projection_matrix = scene_data.projection_matrix;
-	mat4 inv_projection_matrix = scene_data.inv_projection_matrix;
-	vec3 eye_offset = vec3(0.0, 0.0, 0.0);
-#endif //USE_MULTIVIEW
-
-//using world coordinates
-#if !defined(SKIP_TRANSFORM_USED) && defined(VERTEX_WORLD_COORDS_USED)
-
-	vertex = (model_matrix * vec4(vertex, 1.0)).xyz;
-
-#ifdef NORMAL_USED
-	normal_highp = model_normal_matrix * normal_highp;
-#endif
-
-#ifdef TANGENT_USED
-
-	tangent = model_normal_matrix * tangent;
-	binormal = model_normal_matrix * binormal;
-
-#endif
-#endif
-
-#ifdef Z_CLIP_SCALE_USED
-	float z_clip_scale = 1.0;
-#endif
-
-	float roughness_highp = 1.0;
-
-	mat4 read_view_matrix = transpose(mat4(scene_data.view_matrix[0],
-			scene_data.view_matrix[1],
-			scene_data.view_matrix[2],
-			vec4(0.0, 0.0, 0.0, 1.0)));
-
-#ifdef USE_DOUBLE_PRECISION
-	mat4 modelview = read_view_matrix * model_matrix;
-
-	// We separate the basis from the origin because the basis is fine with single point precision.
-	// Then we combine the translations from the model matrix and the view matrix using emulated doubles.
-	// We add the result to the vertex and ignore the final lost precision.
-	vec3 model_origin = model_matrix[3].xyz;
-	if (sc_multimesh()) {
-		modelview = modelview * matrix;
-
-		vec3 instance_origin = mat3(model_matrix) * matrix[3].xyz;
-		model_origin = double_add_vec3(model_origin, model_precision, instance_origin, vec3(0.0), model_precision);
-	}
-
-	// Overwrite the translation part of modelview with improved precision.
-	vec3 temp_precision; // Will be ignored.
-	modelview[3].xyz = double_add_vec3(model_origin, model_precision, inv_view_matrix[3].xyz, view_precision, temp_precision);
-	modelview[3].xyz = mat3(read_view_matrix) * modelview[3].xyz;
-#else
-	mat4 modelview = read_view_matrix * model_matrix;
-#endif
-	mat3 modelview_normal = mat3(read_view_matrix) * model_normal_matrix;
-	vec2 read_viewport_size = scene_data.viewport_size;
-
-#ifdef POINT_SIZE_USED
-	float point_size = 1.0;
-#endif
-
-#ifdef BILLBOARD_RENDER_MODE_USED
-	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
-#endif
-
-#ifdef MODE_RT_CAPTURE
-	// vertex()'s inputs, taken to view space like its outputs are below, but with the transforms before vertex()
-	// could override MODELVIEW_MATRIX: the rest pose the path tracer's hits re-run vertex() on.
-#if defined(SKIP_TRANSFORM_USED)
-	vec3 rt_rest_vertex = vertex;
-	vec3 rt_rest_normal = normal_highp;
-	vec3 rt_rest_tangent = tangent;
-	vec3 rt_rest_binormal = binormal;
-#elif defined(VERTEX_WORLD_COORDS_USED)
-	vec3 rt_rest_vertex = (read_view_matrix * vec4(vertex, 1.0)).xyz;
-	vec3 rt_rest_normal = mat3(read_view_matrix) * normal_highp;
-	vec3 rt_rest_tangent = mat3(read_view_matrix) * tangent;
-	vec3 rt_rest_binormal = mat3(read_view_matrix) * binormal;
-#else
-	vec3 rt_rest_vertex = (modelview * vec4(vertex, 1.0)).xyz;
-	vec3 rt_rest_normal = modelview_normal * normal_highp;
-	vec3 rt_rest_tangent = modelview_normal * tangent;
-	vec3 rt_rest_binormal = modelview_normal * binormal;
-#endif
-#endif
-
-	{
-#CODE : VERTEX
-	}
-
-	float roughness = roughness_highp;
-#ifdef NORMAL_USED
-	vec3 normal = normal_highp;
-#endif
-
-// using local coordinates (default)
-#if !defined(SKIP_TRANSFORM_USED) && !defined(VERTEX_WORLD_COORDS_USED)
-
-	vertex = (modelview * vec4(vertex, 1.0)).xyz;
-
-#ifdef NORMAL_USED
-	normal = modelview_normal * normal;
-#endif
-
-#ifdef TANGENT_USED
-
-	binormal = modelview_normal * binormal;
-	tangent = modelview_normal * tangent;
-#endif
-#endif // !defined(SKIP_TRANSFORM_USED) && !defined(VERTEX_WORLD_COORDS_USED)
-
-//using world coordinates
-#if !defined(SKIP_TRANSFORM_USED) && defined(VERTEX_WORLD_COORDS_USED)
-
-	vertex = (read_view_matrix * vec4(vertex, 1.0)).xyz;
-#ifdef NORMAL_USED
-	normal = (read_view_matrix * vec4(normal, 0.0)).xyz;
-#endif
-
-#ifdef TANGENT_USED
-	binormal = (read_view_matrix * vec4(binormal, 0.0)).xyz;
-	tangent = (read_view_matrix * vec4(tangent, 0.0)).xyz;
-#endif
-#endif
-
-#ifdef MODE_RT_CAPTURE
-	rt_capture_store(vertex, normal, tangent, binormal, rt_rest_vertex, rt_rest_normal, rt_rest_tangent, rt_rest_binormal, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
-#endif
-
-	vertex_interp = vertex;
-
-	// Normalize TBN vectors before interpolation, per MikkTSpace.
-	// See: http://www.mikktspace.com/
-#ifdef NORMAL_USED
-	normal_interp = normalize(normal);
-#endif
-
-#ifdef TANGENT_USED
-	tangent_interp = normalize(tangent);
-	binormal_interp = normalize(binormal);
-#endif
-
-#ifdef MODE_RENDER_DEPTH
-
-#ifdef MODE_DUAL_PARABOLOID
-
-	vertex_interp.z *= scene_data.dual_paraboloid_side;
-
-	dp_clip = vertex_interp.z; //this attempts to avoid noise caused by objects sent to the other parabolloid side due to bias
-
-	//for dual paraboloid shadow mapping, this is the fastest but least correct way, as it curves straight edges
-
-	vec3 vtx = vertex_interp;
-	float distance = length(vtx);
-	vtx = normalize(vtx);
-	vtx.xy /= 1.0 - vtx.z;
-	vtx.z = (distance / scene_data.z_far);
-	vtx.z = vtx.z * 2.0 - 1.0;
-	vertex_interp = vtx;
-
-#endif
-
-#endif //MODE_RENDER_DEPTH
-
-#ifdef OVERRIDE_POSITION
-	gl_Position = position;
-#else
-	gl_Position = projection_matrix * vec4(vertex_interp, 1.0);
-#endif
-
-#ifdef USE_MULTIVIEW
-	combined_projected = combined_projection * vec4(vertex_interp, 1.0);
-#endif
-
-#ifdef MOTION_VECTORS
-	screen_pos = gl_Position;
-#endif
-
-#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
-	diffuse_light_interp = vec4(0.0);
-	specular_light_interp = vec4(0.0);
-
-#ifdef USE_MULTIVIEW
-	vec3 view = -normalize(vertex_interp - eye_offset);
-	vec2 clip_pos = clamp((combined_projected.xy / combined_projected.w) * 0.5 + 0.5, 0.0, 1.0);
-#else
-	vec3 view = -normalize(vertex_interp);
-	vec2 clip_pos = clamp((gl_Position.xy / gl_Position.w) * 0.5 + 0.5, 0.0, 1.0);
-#endif
-
-	uvec2 screen_size = uvec2(1.0 / scene_data.screen_pixel_size);
-	uvec2 screen_pixel = clamp(uvec2(clip_pos * vec2(screen_size)), uvec2(0), screen_size - uvec2(1));
-	uvec2 cluster_pos = screen_pixel >> implementation_data.cluster_shift;
-	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
-	uint cluster_z = uint(clamp((-vertex_interp.z / scene_data.z_far) * 32.0, 0.0, 31.0));
-
-	{ //omni lights
-
-		uint cluster_omni_offset = cluster_offset;
-
-		uint item_min;
-		uint item_max;
-		uint item_from;
-		uint item_to;
-
-		cluster_get_item_range(cluster_omni_offset + implementation_data.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
-
-		for (uint i = item_from; i < item_to; i++) {
-			uint mask = cluster_buffer.data[cluster_omni_offset + i];
-			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
-			uint merged_mask = mask;
-
-			while (merged_mask != 0) {
-				uint bit = findMSB(merged_mask);
-				merged_mask &= ~(1u << bit);
-				uint light_index = 32 * i + bit;
-
-				if (!bool(omni_lights.data[light_index].mask & instances.data[instance_index].layer_mask)) {
-					continue; //not masked
-				}
-
-				if (omni_lights.data[light_index].bake_mode == LIGHT_BAKE_STATIC && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) {
-					continue; // Statically baked light and object uses lightmap, skip
-				}
-
-				light_process_omni_vertex(light_index, vertex, view, normal, roughness,
-						diffuse_light_interp.rgb, specular_light_interp.rgb);
-			}
-		}
-	}
-
-	{ //spot lights
-		uint cluster_spot_offset = cluster_offset + implementation_data.cluster_type_size;
-
-		uint item_min;
-		uint item_max;
-		uint item_from;
-		uint item_to;
-
-		cluster_get_item_range(cluster_spot_offset + implementation_data.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
-
-		for (uint i = item_from; i < item_to; i++) {
-			uint mask = cluster_buffer.data[cluster_spot_offset + i];
-			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
-			uint merged_mask = mask;
-
-			while (merged_mask != 0) {
-				uint bit = findMSB(merged_mask);
-				merged_mask &= ~(1u << bit);
-
-				uint light_index = 32 * i + bit;
-
-				if (!bool(spot_lights.data[light_index].mask & instances.data[instance_index].layer_mask)) {
-					continue; //not masked
-				}
-
-				if (spot_lights.data[light_index].bake_mode == LIGHT_BAKE_STATIC && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) {
-					continue; // Statically baked light and object uses lightmap, skip
-				}
-
-				light_process_spot_vertex(light_index, vertex, view, normal, roughness,
-						diffuse_light_interp.rgb, specular_light_interp.rgb);
-			}
-		}
-	}
-
-	{ // Directional light.
-
-		// We process the first directional light separately as it may have shadows.
-		vec3 directional_diffuse = vec3(0.0);
-		vec3 directional_specular = vec3(0.0);
-
-		for (uint i = 0; i < scene_data.directional_light_count; i++) {
-			if (!bool(directional_lights.data[i].mask & instances.data[instance_index].layer_mask)) {
-				continue; // Not masked, skip.
-			}
-
-			if (directional_lights.data[i].bake_mode == LIGHT_BAKE_STATIC && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) {
-				continue; // Statically baked light and object uses lightmap, skip.
-			}
-			if (i == 0) {
-				light_compute_vertex(normal, directional_lights.data[0].direction, view,
-						directional_lights.data[0].color * directional_lights.data[0].energy,
-						true, roughness,
-						directional_diffuse,
-						directional_specular);
-			} else {
-				light_compute_vertex(normal, directional_lights.data[i].direction, view,
-						directional_lights.data[i].color * directional_lights.data[i].energy,
-						true, roughness,
-						diffuse_light_interp.rgb,
-						specular_light_interp.rgb);
-			}
-		}
-
-		// Calculate the contribution from the shadowed light so we can scale the shadows accordingly.
-		float diff_avg = dot(diffuse_light_interp.rgb, vec3(0.33333));
-		float diff_dir_avg = dot(directional_diffuse, vec3(0.33333));
-		if (diff_avg > 0.0) {
-			diffuse_light_interp.a = diff_dir_avg / (diff_avg + diff_dir_avg);
-		} else {
-			diffuse_light_interp.a = 1.0;
-		}
-
-		diffuse_light_interp.rgb += directional_diffuse;
-
-		float spec_avg = dot(specular_light_interp.rgb, vec3(0.33333));
-		float spec_dir_avg = dot(directional_specular, vec3(0.33333));
-		if (spec_avg > 0.0) {
-			specular_light_interp.a = spec_dir_avg / (spec_avg + spec_dir_avg);
-		} else {
-			specular_light_interp.a = 1.0;
-		}
-
-		specular_light_interp.rgb += directional_specular;
-	}
-
-#endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
-
-#ifdef MODE_RENDER_DEPTH
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS)) {
-		if (gl_Position.z >= 0.9999) {
-			gl_Position.z = 0.9999;
-		}
-	}
-#endif
-#ifdef MODE_RENDER_MATERIAL
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_UV2_MATERIAL)) {
-		vec2 uv_dest_attrib;
-		if (uv_scale != vec4(0.0)) {
-			uv_dest_attrib = (uv2_attrib.xy - 0.5) * uv_scale.zw;
-		} else {
-			uv_dest_attrib = uv2_attrib.xy;
-		}
-
-		vec2 uv_offset = unpackHalf2x16(draw_call.uv_offset);
-		gl_Position.xy = (uv_dest_attrib + uv_offset) * 2.0 - 1.0;
-		gl_Position.z = 0.00001;
-		gl_Position.w = 1.0;
-	}
-#endif
-
-#ifdef Z_CLIP_SCALE_USED
-	if (!bool(scene_data.flags & SCENE_DATA_FLAGS_IN_SHADOW_PASS)) {
-		gl_Position.z = mix(gl_Position.w, gl_Position.z, z_clip_scale);
-	}
-#endif
-
-#ifdef POINT_SIZE_USED
-	if (sc_emulate_point_size) {
-		vec2 point_coords[6] = vec2[](
-				vec2(0, 1),
-				vec2(0, 0),
-				vec2(1, 1),
-				vec2(0, 0),
-				vec2(1, 0),
-				vec2(1, 1));
-
-		vec2 point_coord = point_coords[gl_VertexIndex % 6];
-		gl_Position.xy += (point_coord * 2.0 - 1.0) * (point_size / scene_data.viewport_size) * gl_Position.w;
-
-#ifdef POINT_COORD_USED
-		point_coord_interp = point_coord;
-#endif
-	} else {
-		gl_PointSize = point_size;
-	}
-#endif
-}
-
-void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position, vec3 p_compressed_aabb_size,
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-		vec4 p_normal_in,
-#ifdef NORMAL_USED
-		out vec3 r_normal,
-#endif
-		out vec3 r_tangent,
-		out vec3 r_binormal,
-#endif
-		out vec3 r_vertex) {
-
-	r_vertex = p_vertex_in.xyz * p_compressed_aabb_size + p_compressed_aabb_position;
-#ifdef NORMAL_USED
-	r_normal = oct_to_vec3(p_normal_in.xy * 2.0 - 1.0);
-#endif
-
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-
-	float binormal_sign;
-
-	// This works because the oct value (0, 1) maps onto (0, 0, -1) which encodes to (1, 1).
-	// Accordingly, if p_normal_in.z contains octahedral values, it won't equal (0, 1).
-	if (p_normal_in.z > 0.0 || p_normal_in.w < 1.0) {
-		// Uncompressed format.
-		vec2 signed_tangent_attrib = p_normal_in.zw * 2.0 - 1.0;
-		r_tangent = oct_to_vec3(vec2(signed_tangent_attrib.x, abs(signed_tangent_attrib.y) * 2.0 - 1.0));
-		binormal_sign = sign(signed_tangent_attrib.y);
-		r_binormal = normalize(cross(r_normal, r_tangent) * binormal_sign);
-	} else {
-		// Compressed format.
-		float angle = p_vertex_in.w;
-		binormal_sign = angle > 0.5 ? 1.0 : -1.0; // 0.5 does not exist in UNORM16, so values are either greater or smaller.
-		angle = abs(angle * 2.0 - 1.0) * M_PI; // 0.5 is basically zero, allowing to encode both signs reliably.
-		vec3 axis = r_normal;
-		axis_angle_to_tbn(axis, angle, r_tangent, r_binormal, r_normal);
-		r_binormal *= binormal_sign;
-	}
-#endif
-}
-
+#define VS_INVARIANT_POSITION invariant gl_Position;
+#endif
+#define VS_POSITION gl_Position
+#define VS_VERTEX_INDEX gl_VertexIndex
+#define VS_INSTANCE_INDEX gl_InstanceIndex
+#define VS_POINT_SIZE gl_PointSize
+#define VS_CLIP_DISTANCE gl_ClipDistance
+#define VS_BASE_INSTANCE gl_BaseInstance
+#define VS_DRAW_ID gl_DrawID
+#define VS_BASE_VERTEX gl_BaseVertex
+
+#ifdef MODE_VISIBILITY_RESOLVE
+// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws one full-screen triangle per material; its
+// fragment stage runs this vertex stage's body per triangle corner (scene_forward_clustered_vertex_inc.glsl).
 void main() {
-	uint instance_index = draw_call.instance_index;
-	if (!sc_multimesh()) {
-		instance_index += INSTANCE_INDEX;
-	}
-
-	instance_index_interp = instance_index;
-
-#ifdef MOTION_VECTORS
-	// Previous vertex.
-	vec3 prev_vertex;
-#ifdef NORMAL_USED
-	vec3 prev_normal;
-#endif
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-	vec3 prev_tangent;
-	vec3 prev_binormal;
-#endif
-
-	_unpack_vertex_attributes(
-			previous_vertex_attrib,
-			instances.data[instance_index].compressed_aabb_position_pad.xyz,
-			instances.data[instance_index].compressed_aabb_size_pad.xyz,
-
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-			previous_normal_attrib,
-#ifdef NORMAL_USED
-			prev_normal,
-#endif
-			prev_tangent,
-			prev_binormal,
-#endif
-			prev_vertex);
-
-	global_time = scene_data_block.prev_data.time;
-	global_previous_frame = true;
-	vertex_shader(prev_vertex,
-#ifdef NORMAL_USED
-			prev_normal,
-#endif
-#ifdef TANGENT_USED
-			prev_tangent,
-			prev_binormal,
-#endif
-			instance_index, draw_call.multimesh_motion_vectors_previous_offset, scene_data_block.prev_data, instances.data[instance_index].prev_transform,
-#ifdef USE_DOUBLE_PRECISION
-			instances.data[instance_index].prev_model_precision.xyz,
-#endif
-			prev_screen_position);
-#else
-	// Unused output.
-	vec4 screen_position;
-#endif
-
-	vec3 vertex;
-#ifdef NORMAL_USED
-	vec3 normal;
-#endif
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-	vec3 tangent;
-	vec3 binormal;
-#endif
-
-	_unpack_vertex_attributes(
-			vertex_angle_attrib,
-			instances.data[instance_index].compressed_aabb_position_pad.xyz,
-			instances.data[instance_index].compressed_aabb_size_pad.xyz,
-#if defined(NORMAL_USED) || defined(TANGENT_USED)
-			axis_tangent_attrib,
-#ifdef NORMAL_USED
-			normal,
-#endif
-			tangent,
-			binormal,
-#endif
-			vertex);
-
-	// Current vertex.
-	global_time = scene_data_block.data.time;
-	global_prev_time = scene_data_block.prev_data.time;
-	global_previous_frame = false;
-	vertex_shader(vertex,
-#ifdef NORMAL_USED
-			normal,
-#endif
-#ifdef TANGENT_USED
-			tangent,
-			binormal,
-#endif
-			instance_index, draw_call.multimesh_motion_vectors_current_offset, scene_data_block.data, instances.data[instance_index].transform,
-#ifdef USE_DOUBLE_PRECISION
-			instances.data[instance_index].model_precision.xyz,
-#endif
-
-			screen_position);
+	vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
+#else
+
+#ifdef USE_MESH_SHADING
+// Mesh shading variant: the task stage (culls meshlets, launches the mesh stage) and the mesh stage's declarations.
+// ShaderRD turns the VS_IN/VS_OUT declarations into globals the mesh stage fills and per-vertex outputs.
+#include "scene_forward_clustered_mesh_inc.glsl"
+#endif
+
+#ifndef MESH_SHADING_TASK
+#include "scene_forward_clustered_vertex_decls_inc.glsl"
+#ifdef MESH_SHADING_MESH
+#include "scene_forward_clustered_mesh_fetch_inc.glsl"
+#endif
+#include "scene_forward_clustered_vertex_inc.glsl"
+
+#ifdef MESH_SHADING_MESH
+// The mesh stage draws only draws without a cull list, so vertex_stage_main() takes the record from the task
+// stage's instance offset (VS_INSTANCE_INDEX).
+void vertex_main() {
+	vertex_stage_main();
+}
+#else
+void main() {
+	vertex_stage_main();
+}
+#endif
+#endif // !MESH_SHADING_TASK
+
+#endif
 
 #[fragment]
 
@@ -918,6 +78,20 @@ void main() {
 #else
 #define SHADER_IN_PATH_TRACER false
 #endif
+#define SHADER_IN_RT_REST false
+// IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
+#ifdef MODE_RENDER_MATERIAL
+#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#else
+#define SHADER_IN_BAKE_PASS false
+#endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the plain depth pre-pass), so a material can skip
+// its colour work there.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -928,6 +102,40 @@ void main() {
 /* Include half precision types. */
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
+
+#ifdef MODE_VISIBILITY_RESOLVE
+// The visibility resolve (docs/ideas/visibility-buffer.md, phase 2): the vertex stage's declarations, its outputs as
+// plain globals the resolve interpolates per pixel; its code follows the material's globals (visibility_resolve_inc.glsl).
+#define VS_IN_FRAGMENT
+#define VS_IN(m_location, m_type, m_name) m_type m_name;
+#define VS_OUT(m_location, m_type, m_name) m_type m_name;
+#define VS_OUT_FLAT(m_location, m_type, m_name) m_type m_name;
+#define VS_INVARIANT_POSITION
+vec4 vs_position;
+int vs_vertex_index;
+float vs_point_size;
+float vs_clip_distance[8];
+#define VS_POSITION vs_position
+#define VS_VERTEX_INDEX vs_vertex_index
+#define VS_INSTANCE_INDEX 0
+#define VS_POINT_SIZE vs_point_size
+#define VS_CLIP_DISTANCE vs_clip_distance
+#define VS_BASE_INSTANCE 0
+#define VS_DRAW_ID 0
+#define VS_BASE_VERTEX 0
+#define FS_IN(m_location, m_type, m_name)
+#define FS_IN_FLAT(m_location, m_type, m_name)
+vec4 vs_frag_coord;
+bool vs_front_facing;
+#define FS_FRAG_COORD vs_frag_coord
+#define FS_FRONT_FACING vs_front_facing
+#include "scene_forward_clustered_vertex_decls_inc.glsl"
+#else
+#define FS_IN(m_location, m_type, m_name) layout(location = m_location) in m_type m_name;
+#define FS_IN_FLAT(m_location, m_type, m_name) layout(location = m_location) in flat m_type m_name;
+#define FS_FRAG_COORD gl_FragCoord
+#define FS_FRONT_FACING gl_FrontFacing
+#endif
 
 /* Varyings */
 
@@ -950,18 +158,18 @@ layout(early_fragment_tests) in;
 #endif
 #endif // TEXTURE_STREAMING
 
-layout(location = 0) in vec3 vertex_interp;
+FS_IN(0, vec3, vertex_interp)
 
 #ifdef NORMAL_USED
-layout(location = 1) in vec3 normal_interp;
+FS_IN(1, vec3, normal_interp)
 #endif
 
 #if defined(COLOR_USED)
-layout(location = 2) in vec4 color_interp;
+FS_IN(2, vec4, color_interp)
 #endif
 
 #ifdef UV_USED
-layout(location = 3) in vec2 uv_interp;
+FS_IN(3, vec2, uv_interp)
 #endif
 
 #if defined(TEXTURE_STREAMING) || defined(STREAMING_UV_USED)
@@ -969,26 +177,33 @@ vec2 streaming_uv; // STREAMING_UV: written by the shader even with streaming of
 #endif
 
 #if defined(UV2_USED) || defined(USE_LIGHTMAP)
-layout(location = 4) in vec2 uv2_interp;
+FS_IN(4, vec2, uv2_interp)
 #endif
 
 #ifdef TANGENT_USED
-layout(location = 5) in vec3 tangent_interp;
-layout(location = 6) in vec3 binormal_interp;
+FS_IN(5, vec3, tangent_interp)
+FS_IN(6, vec3, binormal_interp)
 #endif
 
 #ifdef MOTION_VECTORS
-layout(location = 7) in vec4 screen_position;
-layout(location = 8) in vec4 prev_screen_position;
+FS_IN(7, vec4, screen_position)
+FS_IN(8, vec4, prev_screen_position)
 #endif
 
 #ifdef MODE_DUAL_PARABOLOID
 
-layout(location = 9) in float dp_clip;
+FS_IN(9, float, dp_clip)
 
 #endif
 
-layout(location = 10) in flat uint instance_index_interp;
+FS_IN_FLAT(10, uint, instance_index_interp)
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+FS_IN_FLAT(13, uint, shadow_view_interp)
+#endif
+
+#ifdef MODE_VISIBILITY_IDS
+FS_IN_FLAT(12, uint, visibility_record_interp)
+#endif
 
 #ifdef USE_LIGHTMAP
 // w0, w1, w2, and w3 are the four cubic B-spline basis functions
@@ -1060,10 +275,16 @@ vec3 multiview_uv(vec2 uv) {
 ivec3 multiview_uv(ivec2 uv) {
 	return ivec3(uv, int(ViewIndex));
 }
-layout(location = 11) in vec4 combined_projected;
+FS_IN(11, vec4, combined_projected)
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// A screen, depth or normal-roughness texture lookup's UV: the view's UV, scaled with dynamic resolution to the
+// rendered part's share of the buffers and kept half a texel inside it (dynamic-resolution.md, phase 2).
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv * share, share - 0.5 * scene_data_block.data.screen_pixel_size);
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
@@ -1071,12 +292,12 @@ ivec2 multiview_uv(ivec2 uv) {
 }
 #endif // !USE_MULTIVIEW
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
-layout(location = 12) in vec4 diffuse_light_interp;
-layout(location = 13) in vec4 specular_light_interp;
+FS_IN(12, vec4, diffuse_light_interp)
+FS_IN(13, vec4, specular_light_interp)
 #endif
 
 #if defined(POINT_SIZE_USED) && defined(POINT_COORD_USED)
-layout(location = 14) in vec2 point_coord_interp;
+FS_IN(14, vec2, point_coord_interp)
 #endif
 
 //defines to keep compatibility with vertex
@@ -1092,13 +313,14 @@ layout(location = 14) in vec2 point_coord_interp;
 #define global_time scene_data_block.data.time
 #define global_prev_time scene_data_block.prev_data.time
 #define global_previous_frame false
+float global_shadow_texel = 0.0; // SHADOW_TEXEL: the drawn view's (fragment_shader() sets it from its scene data)
 
 // SCENE_DEPTH: opaque scene depth at this fragment (pre-transparent depth copy).
 float scene_depth_fetch() {
 #if defined(USE_MULTIVIEW) && !defined(MODE_RENDER_SDF)
-	return texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(gl_FragCoord.xy), ViewIndex), 0).r;
+	return texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(FS_FRAG_COORD.xy), ViewIndex), 0).r;
 #else
-	return texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
+	return texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
 #endif
 }
 
@@ -1242,14 +464,15 @@ float peel_layer_depth(vec2 uv) {
 	}
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
-	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), uv, 0);
-	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), uv, 0);
+	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
+	vec4 second4 = textureGather(sampler2D(peel_depth_second, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
+	vec4 front4 = textureGather(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(uv), 0);
 	float second = max(max(second4.x, second4.y), max(second4.z, second4.w));
 	float front = max(max(front4.x, front4.y), max(front4.z, front4.w));
 	if (second > 0.0 && min(min(second4.x, second4.y), min(second4.z, second4.w)) <= 0.0) {
 		return 0.0; // the edge of the second layer
 	}
-	float own_lin = peel_linear_depth(gl_FragCoord.z);
+	float own_lin = peel_linear_depth(FS_FRAG_COORD.z);
 	if (second > 0.0) {
 		// The second layer: it must lie clearly behind this surface, and no other screen-reading surface clearly in
 		// front of this one there (else that second layer may be this very surface).
@@ -1267,12 +490,12 @@ float peel_layer_depth(vec2 uv) {
 	if (peel_linear_depth(front) - own_lin <= 0.01 + 0.01 * own_lin) {
 		return 0.0;
 	}
-	vec2 start = gl_FragCoord.xy * scene_data_block.data.screen_pixel_size;
+	vec2 start = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data_block.data.screen_pixel_size; // the view's UV
 	// A jump: a step well beyond the last one (a curved surface's slope grows smoothly, even toward its rim).
 	float prev = own_lin;
 	float prev_step = 0.01 + 0.01 * own_lin;
 	for (int i = 1; i <= 8; i++) {
-		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), mix(start, uv, float(i) * 0.125), 0.0).r;
+		float d = textureLod(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), multiview_uv(mix(start, uv, float(i) * 0.125)), 0.0).r;
 		if (d <= 0.0) {
 			return front;
 		}
@@ -1329,6 +552,13 @@ layout(location = 0) out vec4 normal_roughness_output_buffer;
 
 #ifdef MODE_RENDER_VOXEL_GI
 layout(location = 1) out uvec2 voxel_gi_buffer;
+#elif defined(MODE_VISIBILITY_IDS)
+// Triangle IDs (a shader version of their own, docs/ideas/visibility-buffer.md: only the framebuffer with the IDs'
+// attachment may take a pipeline whose fragment stage writes location 1): x = 1 + instance data index (24 bits) with the
+// primitive's low byte on top, y = a GPU-culled record's key with bit 31 set (the visible-record filter, step 5j), else
+// the primitive. Phase 1 counts distinct IDs per 2x2 quad (visibility_stats.glsl); the rare collision only merges two
+// triangles in a quad.
+layout(location = 1) out uvec2 visibility_id_output;
 #endif
 
 #endif //MODE_RENDER_NORMAL
@@ -1350,8 +580,12 @@ layout(location = 0) out vec4 frag_color;
 #endif // RENDER DEPTH
 
 #ifdef MOTION_VECTORS
-// w: the alpha that alpha_motion_vectors surfaces blend their motion by (ignored by opaque ones).
-layout(location = 2) out vec4 motion_vector;
+#ifndef MOTION_VECTOR_LOCATION
+#define MOTION_VECTOR_LOCATION 2
+#endif
+// w: the alpha that alpha_motion_vectors surfaces blend their motion by (ignored by opaque ones). In the prepass versions
+// with motion vectors (step 3h) the velocity attachment follows the version's own outputs (MOTION_VECTOR_LOCATION).
+layout(location = MOTION_VECTOR_LOCATION) out vec4 motion_vector;
 #endif
 
 #include "../scene_forward_aa_inc.glsl"
@@ -1452,7 +686,7 @@ vec4 volumetric_fog_process(vec2 screen_uv, float z) {
 		fog_pos.z = pow(fog_pos.z, implementation_data.volumetric_fog_detail_spread);
 	}
 
-	return volumetric_fog_sample(volumetric_fog_texture, volumetric_fog_noise, SAMPLER_LINEAR_CLAMP, fog_pos, sc_volumetric_fog_sampling(), uvec2(gl_FragCoord.xy), scene_data_block.data.frame_number);
+	return volumetric_fog_sample(volumetric_fog_texture, volumetric_fog_noise, SAMPLER_LINEAR_CLAMP, fog_pos, sc_volumetric_fog_sampling(), uvec2(FS_FRAG_COORD.xy), scene_data_block.data.frame_number);
 }
 
 vec3 fog_get_directional_color(uint index) {
@@ -1675,8 +909,32 @@ vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_amb
 	return p_ambient;
 }
 
+// The prepass already cut this surface's pixels (sc_color_after_prepass()): colour passes only, and not where the
+// alpha also feeds alpha-to-coverage edges.
+bool prepass_cut_done() {
+#if defined(MODE_RENDER_DEPTH) || defined(ALPHA_ANTIALIASING_EDGE_USED)
+	return false;
+#else
+	return sc_color_after_prepass();
+#endif
+}
+
 void fragment_shader(in SceneData scene_data) {
-	uint instance_index = instance_index_interp;
+	global_shadow_texel = scene_data.shadow_texel;
+	uint instance_index = instance_index_interp & 0xFFFFFFu;
+	{
+		// A MultiMesh record crossfading between two forms by its own distance (multimesh_cull.glsl, step 4): one
+		// form keeps the pixels under the share, the other the rest, by the same per-pixel threshold, so each pixel
+		// shows exactly one form, opaque, through the depth prepass (UE and Unity's dithered LOD crossfade).
+		uint record_fade = instance_index_interp >> 24u;
+		if (record_fade != 0u && !prepass_cut_done()) {
+			float share = float(record_fade & 0x7Fu) / 127.0;
+			float threshold = fract(52.9829189 * fract(dot(floor(FS_FRAG_COORD.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
+			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
+				discard;
+			}
+		}
+	}
 
 #ifdef PREMUL_ALPHA_USED
 	float premul_alpha = 1.0;
@@ -1703,6 +961,12 @@ void fragment_shader(in SceneData scene_data) {
 	float specular = 0.5;
 	vec3 emission = vec3(0.0);
 	float emission_indirect = 1.0;
+	// BAKE_OUTPUT0..3: what a material writes to the attachments in the bake pass (IN_BAKE_PASS).
+	vec4 bake_output0 = vec4(0.0);
+	vec4 bake_output1 = vec4(0.0);
+	vec4 bake_output2 = vec4(0.0);
+	vec4 bake_output3 = vec4(0.0);
+	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -1736,7 +1000,7 @@ void fragment_shader(in SceneData scene_data) {
 		// Dithered visibility-range fade (Unreal's dithered LOD transition): the fading draw stays in the opaque passes
 		// and keeps a share of its pixels equal to its fade, chosen by interleaved gradient noise (Jimenez 2014) that
 		// moves each frame for the temporal resolve; the depth prepass and the colour pass agree pixel for pixel.
-		vec2 p = gl_FragCoord.xy + 5.588238 * float(uint(scene_data.taa_frame_count) & 63U);
+		vec2 p = FS_FRAG_COORD.xy + 5.588238 * float(uint(scene_data.taa_frame_count) & 63U);
 		float noise = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 		if (noise >= alpha_highp) {
 			discard;
@@ -1755,7 +1019,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef NORMAL_USED
 	vec3 normal_highp = normal_interp;
 #if defined(DO_SIDE_CHECK)
-	if (!gl_FrontFacing) {
+	if (!FS_FRONT_FACING) {
 		normal_highp = -normal_highp;
 	}
 #endif // DO_SIDE_CHECK
@@ -1785,7 +1049,11 @@ void fragment_shader(in SceneData scene_data) {
 
 	float normal_map_depth = 1.0;
 
-	vec2 screen_uv = gl_FragCoord.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
+	vec2 screen_uv = FS_FRAG_COORD.xy * implementation_data.frag_coord_scale * scene_data.screen_pixel_size;
+	// Where the screen-space buffers (SSAO, SSIL, SSR) hold this pixel: the view's UV inside the part rendered this frame
+	// (dynamic resolution, scene_data_inc.glsl), half a texel inside its edge for bilinear reads. screen_uv itself.
+	const vec2 buffer_uv_scale = vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
+	const vec2 buffer_uv = min(screen_uv * buffer_uv_scale, buffer_uv_scale - 0.5 * scene_data.screen_pixel_size);
 
 	float sss_strength = 0.0;
 
@@ -1832,7 +1100,7 @@ void fragment_shader(in SceneData scene_data) {
 			scene_data.view_matrix[1],
 			scene_data.view_matrix[2],
 			vec4(0.0, 0.0, 0.0, 1.0)));
-	vec2 read_viewport_size = scene_data.viewport_size;
+	vec2 read_viewport_size = scene_data.viewport_size * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y); // VIEWPORT_SIZE: the rendered part with dynamic resolution
 
 #ifdef POINT_COORD_USED
 #ifdef POINT_SIZE_USED
@@ -1850,6 +1118,24 @@ void fragment_shader(in SceneData scene_data) {
 	{
 #CODE : FRAGMENT
 	}
+
+#if defined(PAGE_FEEDBACK_USED) && !defined(MODE_RENDER_DEPTH)
+	// Page feedback (id Tech 5; Call of Duty's terrain, Advances 2023): one pixel of each 8 x 8 cell, a different one
+	// each frame, stores the page it wanted; the CPU reads the buffer back a few frames later. Unsynchronised like
+	// Call of Duty's: overlapping fragments of that pixel may leave either request.
+	if (page_feedback != uvec2(0u) && !SHADER_IN_BAKE_PASS && !gl_HelperInvocation) {
+		uvec2 fb_px = uvec2(FS_FRAG_COORD.xy);
+		uint fb_pick = (scene_data.frame_number * 37u) & 63u;
+		if (((fb_px.x & 7u) | ((fb_px.y & 7u) << 3u)) == fb_pick) {
+			uvec2 fb_cell = fb_px >> 3u;
+			uint fb_w = (uint(scene_data.viewport_size.x) + 7u) >> 3u;
+			uint fb_i = fb_cell.y * fb_w + fb_cell.x;
+			if (fb_i < PAGE_FEEDBACK_CELLS) {
+				page_feedback_buffer.data[fb_i] = page_feedback;
+			}
+		}
+	}
+#endif
 
 	float roughness = roughness_highp;
 	float metallic = metallic_highp;
@@ -1888,7 +1174,7 @@ void fragment_shader(in SceneData scene_data) {
 		alpha = 1.0;
 	}
 #else
-	if (alpha < alpha_scissor_threshold) {
+	if (alpha < alpha_scissor_threshold && !prepass_cut_done()) {
 		discard;
 	}
 #endif // MODE_RENDER_MATERIAL
@@ -1949,7 +1235,7 @@ void fragment_shader(in SceneData scene_data) {
 		alpha = 1.0;
 	}
 #else
-	if (alpha < compute_alpha_hash_threshold(object_pos, alpha_hash_scale)) {
+	if (!prepass_cut_done() && alpha < compute_alpha_hash_threshold(object_pos, alpha_hash_scale)) {
 		discard;
 	}
 #endif // MODE_RENDER_MATERIAL
@@ -2100,7 +1386,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef USE_MULTIVIEW
 	uvec2 cluster_pos = uvec2(combined_uv.xy / scene_data.screen_pixel_size) >> implementation_data.cluster_shift;
 #else
-	uvec2 cluster_pos = uvec2(gl_FragCoord.xy * implementation_data.frag_coord_scale) >> implementation_data.cluster_shift;
+	uvec2 cluster_pos = uvec2(FS_FRAG_COORD.xy * implementation_data.frag_coord_scale) >> implementation_data.cluster_shift;
 #endif
 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
 
@@ -2274,6 +1560,20 @@ void fragment_shader(in SceneData scene_data) {
 #include "material_debug_capture_inc.glsl"
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
+
+#ifdef LIGHT_ANISOTROPY_USED
+	// The anisotropic lobe's frame squared to the normal it lights. The normal map (and decals) bend `normal` after the
+	// mesh's tangent frame is set, and D_GGX_anisotropic()/V_GGX_anisotropic() take T, B and N as orthonormal: a stale
+	// frame turned a tilt along the tangent into one towards the view. Gram-Schmidt, as pbrt-v4's shading frame and the
+	// path tracer's prepareBRDFData() (brdf_inc.glsl) do: the tangent onto the shaded plane, the binormal across it.
+	{
+		vec3 t_sq = tangent - dot(tangent, normal) * normal;
+		if (dot(t_sq, t_sq) > 1e-12) {
+			tangent = normalize(t_sq);
+			binormal = cross(normal, tangent);
+		}
+	}
+#endif
 
 #ifndef AMBIENT_LIGHT_DISABLED
 // Use bent normal for indirect lighting where possible
@@ -2623,9 +1923,9 @@ void fragment_shader(in SceneData scene_data) {
 
 	if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO)) {
 #ifdef USE_MULTIVIEW
-		float ssao = texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex)).r;
+		float ssao = texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(buffer_uv, ViewIndex)).r;
 #else
-		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), screen_uv).r;
+		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), buffer_uv).r;
 #endif
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, implementation_data.ssao_light_affect), implementation_data.ssao_ao_affect);
@@ -2795,9 +2095,9 @@ void fragment_shader(in SceneData scene_data) {
 
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL)) {
 #ifdef USE_MULTIVIEW
-			vec4 ssil = textureLod(sampler2DArray(ssil_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex), 0.0);
+			vec4 ssil = textureLod(sampler2DArray(ssil_buffer, SAMPLER_LINEAR_CLAMP), vec3(buffer_uv, ViewIndex), 0.0);
 #else
-			vec4 ssil = textureLod(sampler2D(ssil_buffer, SAMPLER_LINEAR_CLAMP), screen_uv, 0.0);
+			vec4 ssil = textureLod(sampler2D(ssil_buffer, SAMPLER_LINEAR_CLAMP), buffer_uv, 0.0);
 #endif // USE_MULTIVIEW
 			ambient_light *= 1.0 - ssil.a;
 			ambient_light += ssil.rgb * albedo.rgb;
@@ -2810,18 +2110,18 @@ void fragment_shader(in SceneData scene_data) {
 			float ssr_mip_level = 0.0;
 			if (resolve_ssr) {
 #ifdef USE_MULTIVIEW
-				ssr_mip_level = textureLod(sampler2DArray(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), vec3(screen_uv, ViewIndex), 0.0).x;
+				ssr_mip_level = textureLod(sampler2DArray(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), vec3(buffer_uv, ViewIndex), 0.0).x;
 #else
-				ssr_mip_level = textureLod(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), screen_uv, 0.0).x;
+				ssr_mip_level = textureLod(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), buffer_uv, 0.0).x;
 #endif // USE_MULTIVIEW
 
 				ssr_mip_level *= 14.0;
 			}
 
 #ifdef USE_MULTIVIEW
-			vec4 ssr = textureLod(sampler2DArray(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(screen_uv, ViewIndex), ssr_mip_level);
+			vec4 ssr = textureLod(sampler2DArray(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(buffer_uv, ViewIndex), ssr_mip_level);
 #else
-			vec4 ssr = textureLod(sampler2D(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), screen_uv, ssr_mip_level);
+			vec4 ssr = textureLod(sampler2D(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), buffer_uv, ssr_mip_level);
 #endif // USE_MULTIVIEW
 
 			if (resolve_ssr) {
@@ -3157,7 +2457,7 @@ void fragment_shader(in SceneData scene_data) {
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
 #ifndef USE_MULTIVIEW
-					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(gl_FragCoord.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
+					shadow *= texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), min(ivec2(FS_FRAG_COORD.xy), textureSize(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), 0) - 1), 0).r; // screen-space sun shadows (the 1x1 white stand-in when off)
 #endif
 				}
 				if (i < 4) {
@@ -3662,6 +2962,15 @@ void fragment_shader(in SceneData scene_data) {
 
 #ifdef MODE_RENDER_MATERIAL
 
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+		albedo_output_buffer = bake_output0;
+		normal_output_buffer = bake_output1;
+		orm_output_buffer = bake_output2;
+		emission_output_buffer = bake_output3;
+		depth_output_buffer.r = -vertex.z;
+		return;
+	}
+
 	albedo_output_buffer.rgb = albedo;
 	albedo_output_buffer.a = alpha;
 
@@ -3689,6 +2998,11 @@ void fragment_shader(in SceneData scene_data) {
 	}
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
 
+#ifdef MODE_VISIBILITY_IDS
+	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
+	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((uint(gl_PrimitiveID) & 0xFFu) << 24u), visibility_record_interp != 0u ? visibility_record_interp : (uint(gl_PrimitiveID) & 0x7FFFFFFFu));
+#endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;
@@ -3771,7 +3085,7 @@ void fragment_shader(in SceneData scene_data) {
 	// Weighted-blended OIT, McGuire/Bavoil eq. 10: post-projection depth,
 	// scene-scale independent. Reverse-Z, so the near-weight is d^3 directly.
 	// Path-traced transparency uses bounded peeling instead of this weight.
-	float oit_weighted_alpha = alpha * max(0.01, 3000.0 * pow(gl_FragCoord.z, 3.0));
+	float oit_weighted_alpha = alpha * max(0.01, 3000.0 * pow(FS_FRAG_COORD.z, 3.0));
 	oit_accum_buffer = vec4(frag_color.rgb * oit_weighted_alpha, oit_weighted_alpha);
 #ifdef OIT_EXTINCTION
 	// Optical depth, summed by additive blending (alpha 1 kept finite: 1e-4 transmittance is opaque at 8 bits).
@@ -3795,9 +3109,12 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 }
 
+#ifdef MODE_VISIBILITY_RESOLVE
+#include "visibility_resolve_inc.glsl"
+#else
 void main() {
 #ifdef UBERSHADER
-	bool front_facing = gl_FrontFacing;
+	bool front_facing = FS_FRONT_FACING;
 	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
 		discard;
 	} else if (uc_cull_mode() == POLYGON_CULL_FRONT && front_facing) {
@@ -3820,18 +3137,26 @@ void main() {
 		discard;
 #else
 		if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_BEHIND)) {
-			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
-			if (gl_FragCoord.z >= front * (1.0 - 1.0e-3)) {
+			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
+			if (FS_FRAG_COORD.z >= front * (1.0 - 1.0e-3)) {
 				discard; // the front layer itself, or nothing in front (front 0: no screen-reading surface here)
 			}
 		} else if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
-			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r;
-			if (gl_FragCoord.z < front * (1.0 - 1.0e-3)) {
+			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
+			if (FS_FRAG_COORD.z < front * (1.0 - 1.0e-3)) {
 				discard; // behind the front layer
 			}
 		}
 #endif
 	}
 #endif
-	fragment_shader(scene_data_block.data);
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+	if (sc_shadow_views()) {
+		fragment_shader(shadow_views.data[shadow_view_interp]);
+	} else
+#endif
+	{
+		fragment_shader(scene_data_block.data);
+	}
 }
+#endif // !MODE_VISIBILITY_RESOLVE

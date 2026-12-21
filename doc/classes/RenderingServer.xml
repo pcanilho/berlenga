@@ -2033,6 +2033,14 @@
 				Sets how the path tracer updates the bottom-level acceleration structure of the instance's dynamic geometry. Equivalent to [member GeometryInstance3D.rt_blas_update].
 			</description>
 		</method>
+		<method name="instance_set_rt_rest_variants">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="variants" type="RID[]" />
+			<description>
+				Gives the path tracer the rest variants of [param instance]'s MultiMesh. [param variants] are instances of one copy each (MultiMesh instances with the record at identity, usually never rastered, with no visible layers), drawn with the same mesh and material: variant [code]i[/code] is [code]variants[i][/code]. Where the path tracer rests [param instance] (a shader with [code]render_mode rt_vertex_rest_variants[/code]), it captures each variant once with [code]IN_RT_REST[/code] true, and traces each copy of [param instance] as an instance of the variant its [code]vertex()[/code] picks ([code]RT_REST_VARIANT[/code]), placed by [code]RT_REST_TRANSFORM[/code]. A variant is never traced on its own. Many instances may share the same variants. An empty array unlinks them.
+			</description>
+		</method>
 		<method name="instance_geometry_set_shader_parameter">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -2668,6 +2676,13 @@
 				Returns a mesh's custom aabb.
 			</description>
 		</method>
+		<method name="mesh_get_parts" qualifiers="const">
+			<return type="RID[]" />
+			<param index="0" name="mesh" type="RID" />
+			<description>
+				Returns the [MultiMesh] RIDs drawn as parts of [param mesh]. See [method mesh_set_parts].
+			</description>
+		</method>
 		<method name="mesh_get_surface">
 			<return type="Dictionary" />
 			<param index="0" name="mesh" type="RID" />
@@ -2691,12 +2706,53 @@
 				Sets a mesh's blend shape mode.
 			</description>
 		</method>
+		<method name="mesh_set_cluster_foliage">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]true[/code], the mesh's triangle surfaces get a foliage cluster LOD hierarchy for geometry streaming pages only (Forward+ only): its simplification pushes open borders, such as leaf and card edges, outward to keep the covered area, so each cluster keeps its own positions. What the mesh draws while resident does not change, including [method mesh_set_cluster_lod]'s choice. Default: [code]false[/code].
+			</description>
+		</method>
+		<method name="mesh_set_cluster_lod">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it. Default: [code]true[/code].
+			</description>
+		</method>
 		<method name="mesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="aabb" type="AABB" />
 			<description>
 				Sets a mesh's custom aabb.
+			</description>
+		</method>
+		<method name="mesh_set_parts">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="multimeshes" type="RID[]" />
+			<description>
+				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. A multimesh of the mesh draws its parts under each of its instances: every instance draws every part instance, in one draw per part that is culled and given its level of detail per instance on the GPU (Forward+ only; the Mobile and Compatibility renderers draw parts of mesh instances only). A part shader reads the instance that owns it with the vertex built-ins [code]ASSEMBLY_MATRIX[/code] (the owner's transform, times its multimesh instance's) and [code]ASSEMBLY_CUSTOM[/code] (that multimesh instance's custom data), since a part's [code]MODEL_MATRIX[/code] includes its own part instance's transform and [code]INSTANCE_CUSTOM[/code] is the part instance's. Instance shader parameters set on the owner are passed to its parts as well. The mesh's bounds include its parts' as they are when this is called, so set the parts after their instances. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
+			</description>
+		</method>
+		<method name="mesh_set_parts_ray_planes">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="planes" type="RID" />
+			<param index="2" name="error" type="float" />
+			<description>
+				Sets [param planes], a multimesh placed in the mesh's space like a part, as what the path tracer traces in place of every part of [param mesh] (see [method mesh_set_parts]) for each instance of a multimesh of the mesh where [param error], in the mesh's units and scaled by the instance, is under four times the mesh LOD threshold in pixels (Forward+): the last level of detail of a plant, such as three crossed alpha-scissor planes of its crown, whose opacity micromaps then do the alpha test (van Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage", 2026). Raster never draws it. The path tracer takes the planes only with its mesh levels of detail on ([code]rendering/pathtracing/mesh_lod[/code] and [code]rendering/pathtracing/mesh_lod_ray_planes[/code]), never while the other parts are captured (wind), nor when the mesh LOD threshold is 0 or the camera is orthogonal. An invalid [param planes] or an [param error] of 0 removes them.
+			</description>
+		</method>
+		<method name="mesh_set_parts_thinning">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="keep_per_level" type="float" />
+			<description>
+				Thins the parts of [param mesh] with distance (stochastic simplification, Cook et al. 2007), for a multimesh of the mesh in Forward+. From level of detail 1 on, each instance of the multimesh draws only the first part instances of each part multimesh, their count multiplied by [param keep_per_level] per level (rounded to 0.75, 0.5 or 0.375; 1.0 draws them all). The kept part instances grow about their own origin by the square root of the share dropped, so the parts' area stays the same. Store each part multimesh's instances in random order so that the first ones are a fair sample, and put each part's origin at its centre. The part meshes' levels of detail set the distances: a part mesh with more levels thins in more steps. The path tracer draws every part instance.
 			</description>
 		</method>
 		<method name="mesh_set_shadow_mesh">
@@ -3144,6 +3200,15 @@
 				Takes both an array of current data and an array of data for the previous physics tick.
 			</description>
 		</method>
+		<method name="multimesh_set_buffer_range">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="first_instance" type="int" />
+			<param index="2" name="buffer" type="PackedFloat32Array" />
+			<description>
+				Rewrites the records of the [MultiMesh] from [param first_instance] on, as many as [param buffer] holds, in the layout described in [method multimesh_set_buffer]. Only that range is uploaded. Meant for records that do not move: when motion vectors are in use, the previous frame's copy of the range is rewritten too, so an instance slot reused for another instance shows no motion. The instance AABB grows to the new records unless [method multimesh_set_custom_aabb] was used. Not for physics interpolated MultiMeshes.
+			</description>
+		</method>
 		<method name="multimesh_set_custom_aabb">
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3199,6 +3264,15 @@
 			<param index="1" name="min_degrees" type="float" />
 			<description>
 				For a multimesh with [method multimesh_set_rt_instanced]: the path tracer leaves out each instance outside the view (outside the camera's frustum widened by 15 degrees a side) that spans under [param min_degrees] as seen from the camera, unless it is within ten of its own sizes of the view, where its shadow could fall into it. The view itself always keeps every instance, so the camera's image is unchanged; small things beside and behind the camera stop costing top-level entries. The culled set is redone only when the camera has turned 7.5 degrees or moved 1 m since, so the path tracer's kept entries stay valid in between. [code]0[/code] (the default) keeps every instance.
+			</description>
+		</method>
+		<method name="multimesh_set_shadow_thinning">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="blade_width" type="float" />
+			<param index="2" name="keep_min" type="float" />
+			<description>
+				Coverage-preserving thinning of the [MultiMesh]'s records in directional shadow maps (GPU-driven culling, [member ProjectSettings.rendering/gpu_driven/shadow_thinning]): where a shadow texel is wider than [param blade_width] (world units), only a stable share [code]p = clamp(blade_width / texel, keep_min, 1)[/code] of the records casts, chosen by a hash of each record's position. The material widens what is kept by [code]1 / p[/code] in shadow passes (built-in [code]SHADOW_TEXEL[/code]), so the shadow's coverage stays. [param blade_width] [code]0[/code] turns it off.
 			</description>
 		</method>
 		<method name="multimesh_set_visible_instances">

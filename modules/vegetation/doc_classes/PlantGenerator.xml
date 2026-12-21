@@ -27,6 +27,14 @@
 				Gives a [PlantSpecies] impostors of its meshes ([method make_impostor]): its meshes move to [member PlantSpecies.near_meshes] and are drawn up to [param range] metres, the impostors beyond, with a dithered crossfade. Raster only: under path tracing [VegetationField3D] draws the meshes at every distance, so path tracing keeps the plants' depth and shadows. The species must not have near meshes yet.
 			</description>
 		</method>
+		<method name="add_ray_planes" qualifiers="static">
+			<return type="bool" />
+			<param index="0" name="mesh" type="ArrayMesh" />
+			<param index="1" name="size" type="int" default="256" />
+			<description>
+				Bakes the parts of [param mesh] ([member ArrayMesh.parts]) onto three crossed planes through their bounds, [param size] texels square each, and sets them as its [member ArrayMesh.ray_planes]: the path tracer's last level of the plant, where opacity micromaps do the alpha test. Each texel is solid with the probability of the parts' coverage there and carries the albedo, back light and normal of the nearest leaf. [member ArrayMesh.ray_planes_error] becomes the parts' area-weighted mean distance to their nearest plane. Returns [code]false[/code] when the mesh has no parts or their materials can't be read.
+			</description>
+		</method>
 		<method name="apply_preset_colors">
 			<return type="void" />
 			<description>
@@ -45,7 +53,7 @@
 			<return type="ArrayMesh" />
 			<param index="0" name="mesh" type="Mesh" />
 			<description>
-				Returns [param mesh] with its instanced parts (metadata [code]plant_parts[/code], see [member bamboo_parts]) laid out as plain surfaces, each part repeated at every placement with its own material. For bakes and checks that read a mesh's triangles. Returns [param mesh] itself when it has no parts.
+				Returns [param mesh] with its instanced parts ([member ArrayMesh.parts], see [member bamboo_parts]) laid out as plain surfaces, each part repeated at every placement with its own material. For bakes and checks that read a mesh's triangles. Returns [param mesh] itself when it has no parts.
 			</description>
 		</method>
 		<method name="generate">
@@ -67,6 +75,13 @@
 			<param index="1" name="wind_speed" type="float" default="0.0" />
 			<description>
 				How far the plant shader's wind can move [param mesh] from its rest shape, for sizing ray tracing cages: [code]angle[/code] the largest bend (radians) of any part, [code]offset[/code] the largest distance (m) any vertex moves, [code]reach[/code] the largest distance from a vertex to the base it bends about. The bound follows the shader's own terms (the main bend about each organ's base, the leaf cards' spray swing and flutter, the flutter along the normal) with the stiffness and sway of each surface's material. [param wind_speed] (m/s) gives the bound at that wind; 0 gives the hard caps, which pressing (trample, snow) also reaches.
+			</description>
+		</method>
+		<method name="get_displacement_bound" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				The most the plant shader can move any vertex of [param mesh] from its rest position (in the mesh's units), with every effect at its cap: a press laying a part down by 1.3 radians, the leaf cards' own turn, far cards grown as their neighbours drop out, and the far scale. Culling volumes grown by it hold the plant in every pose; [VegetationField3D] sets each plant mesh's custom AABB to its rest box grown by this.
 			</description>
 		</method>
 		<method name="get_last_sets_cached" qualifiers="static">
@@ -482,8 +497,8 @@
 		</method>
 	</methods>
 	<members>
-		<member name="bamboo_parts" type="bool" setter="set_bamboo_parts" getter="get_bamboo_parts" default="false">
-			If [code]true[/code], a bamboo culm's leafy twigs are grown once as a few prototypes and placed by transform (instanced parts): the mesh carries them as metadata [code]plant_parts[/code], pairs of a part mesh and a [MultiMesh] of its placements in the plant's space. The culm, its branches and the twigs' stems stay in the mesh.
+		<member name="bamboo_parts" type="bool" setter="set_bamboo_parts" getter="get_bamboo_parts" default="true">
+			If [code]true[/code], a bamboo culm's leafy twigs are grown once as a few prototypes and placed by transform (instanced parts): the mesh carries them as its [member ArrayMesh.parts], a [MultiMesh] a part with its placements in the plant's space (drawn with the mesh, see [method RenderingServer.mesh_set_parts], also under each record of a [MultiMesh] of the mesh). The culm, its branches and the twigs' stems stay in the mesh.
 		</member>
 		<member name="bank_face" type="float" setter="set_bank_face" getter="get_bank_face" default="1.3">
 			[constant PRESET_BANK_ROOTS] and [constant PRESET_BANK_ROOTS_WOODY]: the angle of the bank face the roots are grown on, in radians from level.
@@ -506,6 +521,9 @@
 		</member>
 		<member name="lods" type="bool" setter="set_lods" getter="get_lods" default="true">
 			If [code]true[/code], distance LODs are generated (meshoptimizer), so plants far from the camera draw a fraction of their triangles.
+		</member>
+		<member name="ray_proxies" type="bool" setter="set_ray_proxies" getter="get_ray_proxies" default="true">
+			If [code]true[/code], a plant with leaf cards gets a static stand-in for the path tracer's wide secondary rays (the mesh's [code]ray_proxy_mesh[/code], where the engine has it): a quarter of its leaves, grown to keep their covered area, and its stems at their coarsest LOD within a leaf's length. Camera rays always see the plant itself.
 		</member>
 		<member name="petal_color" type="Color" setter="set_petal_color" getter="get_petal_color" default="Color(1, 0.78, 0.05, 1)">
 			Colour of the petals and florets.

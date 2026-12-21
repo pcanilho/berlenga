@@ -37,19 +37,23 @@
 #include "water_wake_solver.h"
 
 #include "core/math/random_pcg.h"
+#include "core/os/semaphore.h"
 #include "core/os/spin_lock.h"
+#include "core/os/thread.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
+#include "scene/resources/material.h" // ShaderMaterial: get_water_material() returns it by Ref inline
+#include "scene/resources/mesh.h" // Mesh: get_surface_mesh() returns it by Ref inline
+#include "servers/rendering/rendering_server_types.h"
 
 #include "modules/world/world_contracts.h"
 
 #include <atomic>
 
 class Camera3D;
-class Mesh;
 class MeshInstance3D;
 class Material;
-class ShaderMaterial;
 class Texture2DRD;
 class Texture2D;
 class Image;
@@ -730,6 +734,60 @@ private:
 	LocalVector<StringName> breaker_params;
 	Ref<Material> _breaker_material();
 	void _update_breakers();
+	// The lips' build on its own thread (physics/physx_3d/water/breakers_thread, read every frame): see _update_breakers().
+	struct BreakerJob {
+		// In (main thread, _breakers_kick()).
+		float time = 0.0f;
+		Transform3D to_local;
+		float origin_y = 0.0f;
+		float winding = 1.0f;
+		bool enabled = false;
+		bool pending = false; // a compute not yet applied
+		bool gpu = false; // breakers_gpu: ring records instead of a mesh
+		int slot_capacity = 0; // the GPU mesh's ring slots at the kick
+		float spacing = 0.2f; // crest spacing along the lip (m)
+		// Out (_breakers_compute()).
+		bool hide = false;
+		bool has_mesh = false;
+		RenderingServerTypes::SurfaceData surface;
+		LocalVector<Vector3> spray_points;
+		LocalVector<Vector3> spray_dirs;
+		LocalVector<float> spray_weights;
+		float spray_rate = 0.0f;
+		float spray_speed = 0.0f;
+		int points = 0;
+		int vertices = 0;
+		int triangles = 0;
+		float compute_ms = 0.0f;
+		int slots = 0; // breakers_gpu: ring slots this tick's pieces take
+		Vector<float> rings; // breakers_gpu: 16 floats a slot (see the lip shader's lip_rings_tex)
+	} breaker_job;
+	// The lips shaped on the GPU (physics/physx_3d/water/breakers_gpu, read every frame; docs/ideas/water.md "The
+	// plunging lips' CPU cost", step 2): the CPU writes one record per ring, the lip shader builds the ring.
+	bool breaker_gpu_on = false;
+	bool breaker_gpu_root = false; // physics/physx_3d/water/breakers_gpu_root: ring roots on the GPU's surface height
+	int breaker_gpu_samples = 8; // physics/physx_3d/water/breakers_gpu_samples: cross-section samples (the CPU's 8)
+	int breaker_gpu_capacity = 0; // ring slots of the GPU mesh (0: the CPU's mesh)
+	int breaker_gpu_mesh_samples = 0;
+	bool breaker_gpu_splash = false; // physics/physx_3d/water/breakers_gpu_splash: the splash-up after the jet lands
+	bool breaker_gpu_mesh_splash = false;
+	float breaker_spacing = 0.2f; // physics/physx_3d/water/breakers_crest_spacing
+	Ref<ImageTexture> breaker_rings_tex;
+	void _breakers_apply_gpu(bool p_visible);
+	void _breakers_read_settings();
+	String _breaker_defines() const;
+	bool breaker_thread_on = true;
+	bool breaker_busy = false;
+	Thread breaker_thread;
+	Semaphore breaker_go;
+	Semaphore breaker_done;
+	SafeFlag breaker_thread_quit;
+	void _breakers_kick();
+	void _breakers_compute();
+	void _breakers_join();
+	void _breakers_apply();
+	void _breakers_stop_thread();
+	static void _breakers_thread_main(void *p_self);
 	float _sample_height_at(Vector3 p_world_pos, ObjectID p_wake, float p_origin_y) const;
 	void _hide_breakers();
 	void _update_breaker_spray(const LocalVector<Vector3> &p_points, const LocalVector<Vector3> &p_dirs, const LocalVector<float> &p_weights, float p_rate, float p_speed);
@@ -993,6 +1051,8 @@ private:
 	};
 	uint32_t shader_features = 0;
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
+	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
+	void _seed_shader_features();
 	String _water_src() const;
 	void _set_shader_feature(uint32_t p_feature, bool p_on);
 	Vector2 current;

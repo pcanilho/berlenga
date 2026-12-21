@@ -110,6 +110,10 @@ public:
 		// rendering/pathtracing/indirect_reuse_enhanced, with indirect_reuse: the Enhanced rules and the hybrid shift are
 		// compiled in only then (off, the trace's hit shader is about a sixth smaller).
 		RT_FLAG_IR_ENHANCED = (1 << 24),
+		// rendering/pathtracing/path_core 1 (docs/ideas/pt-core-occupancy.md, Form A): the path core's raygen variants, the
+		// sample mode field picking camera/finish (0) or bounce (1) (path_camera_flags(), path_bounce_flags()). Ray
+		// generation only (RT_HIT_STAGE_FLAGS_MASK), so they share the trace variant's hit groups; only raygens compile.
+		RT_FLAG_PATH_CORE = (1 << 25),
 		// The ray-traced GI tier's gather (docs/ideas/raster-selective-rt-tier.md): raygen traces one diffuse ray per
 		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
 		RT_FLAG_HYBRID_GI = (1 << 23),
@@ -137,15 +141,20 @@ public:
 
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
-	static_assert(uint32_t(RT_FLAG_IR_ENHANCED) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	static_assert(uint32_t(RT_FLAG_PATH_CORE) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
 	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
 	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
-	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~(RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT);
+	// RT_FLAG_PATH_CORE is raygen-only as well: the bounce variant shares the trace variant's hit groups.
+	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~((RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT) | uint32_t(RT_FLAG_PATH_CORE));
 
 	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp): sample mode cleared,
 	// RT_FLAG_IR_PASSES set.
 	static uint32_t ir_pass_flags(uint32_t p_rt_flags);
+	// The path core's variants of a traced variant p_rt_flags (rendering/pathtracing/path_core 1): RT_FLAG_PATH_CORE set,
+	// the sample mode field 0 for the camera and finish passes' raygen, 1 for the bounce passes'.
+	static uint32_t path_camera_flags(uint32_t p_rt_flags);
+	static uint32_t path_bounce_flags(uint32_t p_rt_flags);
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
@@ -356,6 +365,9 @@ public:
 	// rendering/pathtracing/curved_mirror_motion: Ray Reconstruction's specular motion and primary surface replacement
 	// follow the mirror's curvature (raytracing_closest_hit_common_inc.glsl, rt_hit_curvature()).
 	static constexpr int RT_PARAM_DLSS_RR_CURVED_MIRRORS = 126;
+	// rendering/pathtracing/shadow_transmittance_roulette: the light a shadow ray carries through back-lit, glass and
+	// blended casters, below which Russian roulette decides whether it goes on (0 = off: filtered down to 1e-3).
+	static constexpr int RT_PARAM_SHADOW_ROULETTE = 127;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture
@@ -376,6 +388,10 @@ public:
 	static uint32_t compute_scene_elision_flags();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
 	static inline SafeNumeric<uint32_t> procedural_instance_count{ 0u };
+	// Custom materials traced last frame whose shadow runs their own any-hit (RenderRaytracing::_refresh_custom_shader_slots),
+	// for rendering/pathtracing/inline_shadow_rays_auto. Unknown (UINT32_MAX) until the first traced frames, and while none
+	// has been seen for fewer than 30 refreshes in a row.
+	static inline SafeNumeric<uint32_t> shadow_callable_materials{ UINT32_MAX };
 
 	static bool is_debug_vis_mode(int p_debug_mode) { return p_debug_mode != 0 && p_debug_mode != RT_DEBUG_TIMING_HEATMAP; }
 	static RSE::PathtracingDenoiser get_effective_denoiser(RID p_environment);
@@ -610,6 +626,7 @@ public:
 	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
 	static bool use_inline_shadow_rays();
 	static bool _shadow_callables_enabled();
+	static int _shadow_call_batch();
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
 	static bool opaque_shadow_traversal();
@@ -698,6 +715,9 @@ public:
 		CustomShaderEntry entry;
 		// Held at start-up for a material the last launch had in this slot (_load_slot_order), not registered yet.
 		bool reserved = false;
+		// Held slot whose hit group code came from the last launch (_load_hit_group_entries): Ready before its material
+		// registers, so the pipeline holds it from the first rebuild. Its entry has no uniform defaults until then.
+		bool preloaded = false;
 	};
 
 	LocalVector<HitGroupSlot> hit_group_slots;
@@ -797,6 +817,13 @@ private:
 	String _slot_order_path() const;
 	void _load_slot_order();
 	void _save_slot_order();
+	// Recorded hit groups (docs/ideas/pipeline-precompilation.md, "Link once per scene load"): the code of each
+	// material's hit group, kept beside the slot order, so the next launch builds them all before the materials load.
+	String _hit_group_entries_path() const;
+	static Dictionary _entry_to_dict(const CustomShaderEntry &p_entry);
+	static bool _entry_from_dict(const Dictionary &p_dict, CustomShaderEntry &r_entry);
+	void _load_hit_group_entries();
+	void _save_hit_group_entries();
 	bool _has_filled_slots() const;
 
 	// Recorded variants (docs/ideas/pipeline-precompilation.md): the variants the last launches traced, most
