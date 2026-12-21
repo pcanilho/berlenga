@@ -91,6 +91,7 @@ void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::
 	for (const String &arg : OS::get_singleton()->get_cmdline_args()) {
 		if (arg.begins_with("--boot-splash-from=")) {
 			page_share = CLAMP(arg.get_slicec('=', 1).to_float(), 0.0, 0.99);
+			carried_on = true;
 			shown = page_share;
 			target = page_share;
 			phase_time = 1.0;
@@ -551,7 +552,7 @@ void BootSplash::_redraw() {
 	// No line for short waits: a progress indicator under a second reads as a flicker (Nielsen, "Response Times:
 	// The 3 Important Limits"). It fades in after LINE_DELAY.
 	const double elapsed = (OS::get_singleton()->get_ticks_usec() - start_usec) / 1000000.0;
-	const float line_alpha = page_share > 0.0 ? alpha : alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
+	const float line_alpha = carried_on ? alpha : alpha * (float)CLAMP((elapsed - LINE_DELAY) / 0.3, 0.0, 1.0);
 	if (line_alpha <= 0.0f) {
 		return;
 	}
